@@ -25,6 +25,18 @@ const lexer = (text: string, final = true): Lexer =>
 const readShortToken = (text: string, final: boolean): Token =>
   new Lexer({ bytes: encode(text), base: 0, final }, 0, { warn: ignore, names: new Map(), maxTokenBytes: 4 }).next();
 
+it('keeps a lone greater-than sign separate from the following token across spans', () => {
+  const bytes = encode('>q');
+  for (const data of [bytes, ...atEveryCut(bytes)]) {
+    const source = lexerForView(byteView(data), 0, 0, true, { warn: ignore, names: new Map(), maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES });
+    expect([source.next(), source.next(), source.next()]).toStrictEqual([
+      { kind: 'invalid', reason: 'stray-delimiter', start: 0, end: 1 },
+      { kind: 'keyword', keyword: 'other', start: 1, end: 2 },
+      { kind: 'eof', start: 2, end: 2 },
+    ]);
+  }
+});
+
 describe('token byte limit', () => {
   it('recognizes only token-byte resource-limit errors', () => {
     expect(
