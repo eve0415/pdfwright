@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "oxlint && oxfmt --check && pnpm run check:type-aware-coverage && pnpm test && pnpm run test:bun && pnpm run test:deno && pnpm run build && pnpm run check:packages",
+    "check": "oxlint && oxfmt --check && pnpm run check:type-aware-coverage && pnpm run check:runtime-types && pnpm test && pnpm run test:bun && pnpm run test:deno && pnpm run build && pnpm run check:packages",
     "lint": "status=0; oxlint --fix --fix-suggestions --fix-dangerously || status=1; oxfmt || status=1; pnpm run check:type-aware-coverage || status=1; exit \"$status\"",
     "test": "vitest run",
     "test:bun": "bun --bun node_modules/vitest/vitest.mjs run --project bun",
@@ -11,11 +11,13 @@
     "test:coverage": "vitest run --project node --coverage --testTimeout=30000",
     "build": "pnpm --recursive --filter=./packages/* run build",
     "check:type-aware-coverage": "node scripts/assertTypeAwareCoverage.ts",
+    "check:runtime-types": "tsrs -p packages/core/tsconfig.runtime.json --lib ESNext,DOM && tsrs -p packages/core/tsconfig.runtime.json --types @cloudflare/workers-types",
     "check:packages": "node scripts/checkPackages.ts"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",
     "@cloudflare/vitest-plugin": "1.9.2",
+    "@cloudflare/workers-types": "5.20261123.1",
     "@pdfwright/core": "workspace:*",
     "@pdfwright/illustrator": "workspace:*",
     "@types/node": "26.6.11",

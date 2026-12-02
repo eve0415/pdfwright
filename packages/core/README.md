@@ -2,6 +2,8 @@
 
 The core package of pdfwright, a TypeScript PDF library for print production.
 
+Core sources type-check against both `lib.dom` and `@cloudflare/workers-types`, checked separately by `pnpm run check:runtime-types` in the repository gate and CI.
+
 Install with `pnpm add @pdfwright/core`.
 
 See the [repository README](https://github.com/eve0415/pdfwright#readme) for usage and API details.
