@@ -48,9 +48,7 @@ const decodeRunLengthArray = (data: Uint8Array, output: BoundedOutput): Uint8Arr
         throw new ParseError('RunLengthDecode data ends inside a repeated run', position);
       }
       const byte = data[position + 1] ?? 0;
-      for (let count = 0; count < 257 - length; count++) {
-        output.push(byte);
-      }
+      output.pushRepeated(byte, 257 - length);
       position += 2;
     }
   }
@@ -61,22 +59,33 @@ const decodeRunLengthArray = (data: Uint8Array, output: BoundedOutput): Uint8Arr
 const readRunLengthSpans = (data: SegmentedStreamBytes, output: BoundedOutput): void => {
   const cursor = new SpanCursor(data);
   while (cursor.remaining > 0) {
-    const start = cursor.position;
-    const header = cursor.read() ?? 128;
-    if (header === 128) {
-      return;
-    }
-    const length = header < 128 ? header + 1 : 1;
-    if (cursor.remaining < length) {
-      const run = header < 128 ? 'literal' : 'repeated';
-      throw new ParseError(`RunLengthDecode data ends inside a ${run} run`, start);
-    }
-    if (header < 128) {
-      output.pushSpans(cursor, length);
-    } else {
-      const byte = cursor.read() ?? 0;
-      for (let count = 0; count < 257 - header; count++) {
-        output.push(byte);
+    const base = cursor.position;
+    const span = cursor.take(cursor.remaining);
+    let position = 0;
+    while (position < span.length) {
+      const header = span[position++] ?? 128;
+      if (header === 128) {
+        return;
+      }
+      if (header < 128) {
+        const length = header + 1;
+        const end = position + length;
+        if (end <= span.length) {
+          output.pushBytes(span.subarray(position, end));
+        } else {
+          if (end - span.length > cursor.remaining) {
+            throw new ParseError('RunLengthDecode data ends inside a literal run', base + position - 1);
+          }
+          output.pushSpans(span.subarray(position), cursor, length);
+        }
+        position = end;
+      } else {
+        const byte = position === span.length ? cursor.read() : span[position];
+        if (byte === undefined) {
+          throw new ParseError('RunLengthDecode data ends inside a repeated run', base + position - 1);
+        }
+        output.pushRepeated(byte, 257 - header);
+        position++;
       }
     }
   }

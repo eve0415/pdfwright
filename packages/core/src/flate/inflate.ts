@@ -316,15 +316,21 @@ const zlibSpans = (data: SegmentedStreamBytes): SpanCursor => {
   return cursor;
 };
 
-const trailerWord = (cursor: SpanCursor): number => bigEndianWord(cursor.peek(0) ?? 0, cursor.peek(1) ?? 0, cursor.peek(2) ?? 0, cursor.peek(3) ?? 0);
+const trailerWord = (reader: BitReader | SpanBitReader): number => {
+  if (reader.availableBits < 32) {
+    return 0;
+  }
+  const high = reader.readBits(16);
+  const low = reader.readBits(16);
+  return bigEndianWord(high & 255, high >>> 8, low & 255, low >>> 8);
+};
 
 const inflateZlibSpans = (data: SegmentedStreamBytes, output: InflateOutput): InflatedZlibWithEnd => {
   const cursor = zlibSpans(data);
   const reader = new SpanBitReader(cursor);
   const decoded = decodeRawSpans(reader, output);
   reader.alignByte();
-  const offset = cursor.position;
-  return zlibResult(decoded.data, offset, data.byteLength, trailerWord(cursor));
+  return zlibResult(decoded.data, reader.bitPosition / 8 + 2, data.byteLength, trailerWord(reader));
 };
 
 /** Decodes a zlib stream into `output`, whose length after a failure is what was inflated before it, and tells where the stream ends. */
@@ -382,18 +388,14 @@ const decodeCompressedChunks = function* (
   }
 };
 
-const checkChunkTrailer = (
-  input: Uint8Array | SpanCursor,
-  length: number,
-  trailerOffset: number,
-  checksum: number,
-  warnings: Array<FlateWarning> | undefined,
-): void => {
+const checkChunkTrailer = (data: StreamBytes, reader: BitReader | SpanBitReader, checksum: number, warnings: Array<FlateWarning> | undefined): void => {
+  const trailerOffset = reader.bitPosition / 8 + 2;
+  const length = data.byteLength;
   // RFC 1950, 2.2: the four-byte Adler-32 trailer follows the deflate blocks.
   if (length - trailerOffset < 4) {
     warnings?.push({ code: 'truncated-trailer', offset: trailerOffset });
   } else {
-    const expected = !isUint8Array(input) ? trailerWord(input) : new DataView(input.buffer, input.byteOffset + trailerOffset, 4).getUint32(0);
+    const expected = isUint8Array(data) ? new DataView(data.buffer, data.byteOffset + trailerOffset, 4).getUint32(0) : trailerWord(reader);
     if (checksum !== expected) {
       warnings?.push({ code: 'checksum-mismatch', offset: trailerOffset });
     }
@@ -452,7 +454,7 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
     yield rest;
   }
   reader.alignByte();
-  checkChunkTrailer(input, data.byteLength, reader.bitPosition / 8 + 2, checksum, warnings);
+  checkChunkTrailer(data, reader, checksum, warnings);
 };
 
 const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, options?: ChunkedInflateOptions): Generator<Uint8Array> {

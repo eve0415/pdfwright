@@ -2,6 +2,11 @@ import type { SpanCursor } from '../bytes/spanCursor.ts';
 
 import { ParseError } from '../error/parseError.ts';
 
+import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from './tables.ts';
+
+const huffmanError = (position: number, available: number, length: number): ParseError =>
+  new ParseError(available === 0 || length > available ? 'truncated Huffman code' : 'invalid Huffman code', Math.ceil(position / 8));
+
 // RFC 1951, 3.1.1: "Data elements are packed into bytes in order of increasing bit number within the byte, i.e., starting with the least-significant bit of the byte."
 export class BitReader {
   private position = 0;
@@ -31,6 +36,17 @@ export class BitReader {
       value |= (this.data[offset + 2] ?? 0) << (16 - shift);
     }
     return value & ((1 << count) - 1);
+  }
+
+  readCode(table: Uint16Array, width: number): number {
+    const available = Math.min(width, this.availableBits);
+    const entry = table[this.peekBits(available)] ?? 0;
+    const length = entry >>> HUFFMAN_SYMBOL_BITS;
+    if (available === 0 || length === 0 || length > available) {
+      throw huffmanError(this.position, available, length);
+    }
+    this.position += length;
+    return entry & HUFFMAN_SYMBOL_MASK;
   }
 
   readBits(count: number): number {
@@ -67,11 +83,18 @@ export class BitReader {
 export class SpanBitReader {
   private position = 0;
   private readonly cursor: SpanCursor;
-  private readonly length: number;
+  private readonly bitLength: number;
+  private span: Uint8Array;
+  private view: DataView;
+  private spanStart = 0;
+  private buffer = 0;
+  private bufferStart = -32;
 
   constructor(cursor: SpanCursor) {
     this.cursor = cursor;
-    this.length = cursor.remaining;
+    this.bitLength = cursor.remaining * 8;
+    this.span = cursor.take(cursor.remaining);
+    this.view = new DataView(this.span.buffer, this.span.byteOffset, this.span.byteLength);
   }
 
   get bitPosition(): number {
@@ -79,24 +102,74 @@ export class SpanBitReader {
   }
 
   get availableBits(): number {
-    return this.length * 8 - this.position;
+    return this.bitLength - this.position;
   }
 
   peekBits(count: number): number {
+    let shift = this.position - this.bufferStart;
+    if (shift + count > 32) {
+      shift = this.refill();
+    }
+    return (this.buffer >>> shift) & ((1 << count) - 1);
+  }
+
+  // Keep the cursor at the end of the borrowed span. A word that straddles spans can look ahead without consuming the next one.
+  private spanOffset(byte: number): number {
+    while (byte >= this.spanStart + this.span.length && this.cursor.remaining > 0) {
+      this.spanStart += this.span.length;
+      this.span = this.cursor.take(this.cursor.remaining);
+      this.view = new DataView(this.span.buffer, this.span.byteOffset, this.span.byteLength);
+    }
+    return byte - this.spanStart;
+  }
+
+  private refill(): number {
     const shift = this.position & 7;
-    let value = (this.cursor.peek(0) ?? 0) >>> shift;
-    if (count > 8 - shift) {
-      value |= (this.cursor.peek(1) ?? 0) << (8 - shift);
+    this.bufferStart = this.position - shift;
+    const offset = this.spanOffset(this.bufferStart / 8);
+    if (offset + 4 <= this.span.length) {
+      this.buffer = this.view.getUint32(offset, true);
+    } else {
+      let word = 0;
+      for (let index = 0; index < 4; index++) {
+        const at = offset + index;
+        const byte = at < this.span.length ? this.span[at] : this.cursor.peek(at - this.span.length);
+        word |= (byte ?? 0) << (8 * index);
+      }
+      this.buffer = word;
     }
-    if (count > 16 - shift) {
-      value |= (this.cursor.peek(2) ?? 0) << (16 - shift);
+    return shift;
+  }
+
+  readCode(table: Uint16Array, width: number): number {
+    let shift = this.position - this.bufferStart;
+    const remaining = this.bitLength - this.position;
+    if (remaining < width) {
+      const entry = table[this.peekBits(remaining)] ?? 0;
+      const length = entry >>> HUFFMAN_SYMBOL_BITS;
+      if (remaining === 0 || length === 0 || length > remaining) {
+        throw huffmanError(this.position, remaining, length);
+      }
+      this.position += length;
+      return entry & HUFFMAN_SYMBOL_MASK;
     }
-    return value & ((1 << count) - 1);
+    if (shift + width > 32) {
+      shift = this.refill();
+    }
+    const entry = table[(this.buffer >>> shift) & ((1 << width) - 1)] ?? 0;
+    if (entry === 0) {
+      throw huffmanError(this.position, width, 0);
+    }
+    this.position += entry >>> HUFFMAN_SYMBOL_BITS;
+    return entry & HUFFMAN_SYMBOL_MASK;
   }
 
   readBits(count: number): number {
+    if (this.availableBits < count) {
+      throw new ParseError('truncated deflate stream', Math.ceil(this.position / 8));
+    }
     const value = this.peekBits(count);
-    this.skipBits(count);
+    this.position += count;
     return value;
   }
 
@@ -104,14 +177,14 @@ export class SpanBitReader {
     if (this.availableBits < count) {
       throw new ParseError('truncated deflate stream', Math.ceil(this.position / 8));
     }
-    this.cursor.skip(((this.position & 7) + count) >>> 3);
     this.position += count;
   }
 
   /** Borrows up to count bytes from the current span after byte alignment. */
   readSpan(count: number): Uint8Array {
     this.alignByte();
-    const bytes = this.cursor.take(count);
+    const offset = this.spanOffset(this.position / 8);
+    const bytes = this.span.subarray(offset, offset + count);
     this.position += bytes.length * 8;
     return bytes;
   }

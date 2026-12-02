@@ -36,6 +36,12 @@ export class ByteWriter {
     this.used += bytes.length;
   }
 
+  writeRepeated(byte: number, count: number): void {
+    this.reserve(count);
+    this.buffer.fill(byte, this.used, this.used + count);
+    this.used += count;
+  }
+
   writeAscii(text: string): void {
     this.reserve(text.length);
     for (let index = 0; index < text.length; index++) {

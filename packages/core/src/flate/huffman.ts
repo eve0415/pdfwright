@@ -2,11 +2,10 @@ import type { BitReader } from './bitReader.ts';
 
 import { ParseError } from '../error/parseError.ts';
 
-import { reverseBits } from './tables.ts';
+import { HUFFMAN_SYMBOL_BITS, reverseBits } from './tables.ts';
 
 export class Huffman {
-  private readonly symbols: Int16Array;
-  private readonly lengths: Uint8Array;
+  private readonly table: Uint16Array;
   private readonly maxBits: number;
   readonly empty: boolean;
 
@@ -32,8 +31,7 @@ export class Huffman {
     }
     this.maxBits = maxBits;
     this.empty = maxBits === 0;
-    this.symbols = new Int16Array(1 << maxBits);
-    this.lengths = new Uint8Array(1 << maxBits);
+    this.table = new Uint16Array(1 << maxBits);
     const nextCodes = new Uint16Array(16);
     let code = 0;
     for (let bits = 1; bits <= 15; bits++) {
@@ -47,27 +45,14 @@ export class Huffman {
       }
       const reversed = reverseBits(nextCodes[length] ?? 0, length);
       nextCodes[length] = (nextCodes[length] ?? 0) + 1;
-      for (let index = reversed; index < this.symbols.length; index += 1 << length) {
-        this.symbols[index] = symbol;
-        this.lengths[index] = length;
+      const entry = (length << HUFFMAN_SYMBOL_BITS) | symbol;
+      for (let index = reversed; index < this.table.length; index += 1 << length) {
+        this.table[index] = entry;
       }
     }
   }
 
-  read(reader: Pick<BitReader, 'bitPosition' | 'availableBits' | 'peekBits' | 'skipBits'>): number {
-    const available = Math.min(this.maxBits, reader.availableBits);
-    if (available === 0) {
-      throw new ParseError('truncated Huffman code', Math.ceil(reader.bitPosition / 8));
-    }
-    const index = reader.peekBits(available);
-    const length = this.lengths[index] ?? 0;
-    if (length === 0) {
-      throw new ParseError('invalid Huffman code', Math.ceil(reader.bitPosition / 8));
-    }
-    if (length > available) {
-      throw new ParseError('truncated Huffman code', Math.ceil(reader.bitPosition / 8));
-    }
-    reader.skipBits(length);
-    return this.symbols[index] ?? 0;
+  read(reader: Pick<BitReader, 'readCode'>): number {
+    return reader.readCode(this.table, this.maxBits);
   }
 }
