@@ -885,6 +885,32 @@ describe('budget scopes', () => {
     expect(outcomes).toStrictEqual(['done', 'max-image-bytes']);
   });
 
+  it('bounds a scope opened inside a call on its document by what the call has left, charging the call', () => {
+    const outcomes = withOperation([first], budget(10), () => {
+      currentMeter().charge(4);
+      const inner = withScope([first], budget(1000), () => {
+        const remaining = currentMeter().remaining;
+        currentMeter().charge(5);
+        return [remaining, outcomeOf(charging(2))];
+      });
+      return [inner, currentMeter().used];
+    });
+    expect(outcomes).toStrictEqual([[6, 'max-processed-bytes'], 11]);
+  });
+
+  it('charges a scope once from a call whose budget lies inside it both directly and through an inner scope', () => {
+    const used = withScope([first, second], budget(100), () => {
+      const outer = currentMeter();
+      withScope([first], budget(100), () => {
+        withOperation([second], budget(1000), () => {
+          withOperation([first, second], budget(1000), charging(6));
+        });
+      });
+      return outer.used;
+    });
+    expect(used).toBe(6);
+  });
+
   it('restores the running operation after a scope that threw', () => {
     const used = withOperation([first], budget(100), () => {
       expect(() => {
