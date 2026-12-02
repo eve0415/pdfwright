@@ -30,7 +30,7 @@ export const asciiHexEnd = (data: ByteView): number | undefined => {
  * Decodes ASCIIHexDecode data into `output`, which refuses output past its limit; ParseError for a character that is not a hexadecimal digit.
  * ISO 32000-1:2008, 7.4.2: "All white-space characters ... shall be ignored. A GREATER-THAN SIGN (3Eh) indicates EOD. Any other characters shall cause an error. If the filter encounters the EOD marker after reading an odd number of hexadecimal digits, it shall behave as if a 0 (zero) followed the last digit."
  */
-export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): Uint8Array => {
+export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
   let high = -1;
   let base = 0;
   spans: for (const span of streamSpans(data)) {

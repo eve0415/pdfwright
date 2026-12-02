@@ -6,6 +6,8 @@ The repository gate and CI use `check:runtime-types` to check core and Illustrat
 
 Install with `pnpm add @pdfwright/core`.
 
+Type-checking against this package’s declarations requires TypeScript 5.7 or newer.
+
 See the [repository README](https://github.com/eve0415/pdfwright#readme) for usage and API details.
 
 ## Text reading order
@@ -19,6 +21,8 @@ Pass glyphs from `extractText` to `groupGlyphs(glyphs, layout)` to get one group
 `LoadedPage.reference` is a copy of the page's indirect reference. `LoadedPage.resources()`, `LoadedPage.lastModified()` and `LoadedPage.pieceInfo()` return copies of the values they read, including the bytes of any stream they return.
 
 ## Saving a created document
+
+`SavedPdf.toBytes()` joins the output into a fresh `Uint8Array<ArrayBuffer>`. Pass it directly to a `Response` or `Blob`, or to an API that takes a `BufferSource`. Buffered and streamed saves both use this return type.
 
 `save({ objectStreams: 'generate' })` packs eligible objects such as the page tree, pages and font dictionaries in ascending object number. Each object stream holds up to 100 members and up to 65,536 bytes of member data, including separators, within the reader's defaults of 100,000 members and 16 MiB of decoded stream data. Streams, the catalog, the Info dictionary, objects named by any stream's indirect Length, objects with nonzero generations, bare references, nulls, values that contain invalid tokens, values nested more than 100 levels and values larger than 65,536 bytes stay top-level.
 
@@ -89,6 +93,8 @@ Automatic generation checks the document's current signature state, including ed
 A full rewrite writes its cross-reference stream with Flate compression and PNG Up prediction and raises a header below PDF 1.5 to 1.5 when it writes a stream. With `'generate'`, the rewrite keeps untouched object streams and packs eligible top-level objects and members of unpacked streams under the same rules as a created save, including the 100-member and 65,536-byte bounds. When the highest object number, including the new cross-reference stream, would exceed one third of the final file length in bytes, rounded down, it writes the `'preserve'` full-rewrite bytes and reports `object-streams-skipped` in `warnings`. Buffered saves still carry source views, and saves with produced streams still generate those streams on each read.
 
 ## Decoding images
+
+JPEG rows and reassembled ICC profiles, PNG palettes and inflated ICC profiles, and the output of `pngToRgba8` each use `Uint8Array<ArrayBuffer>`. PNG samples use `Uint8Array<ArrayBuffer>` or `Uint16Array<ArrayBuffer>` according to the bit depth.
 
 `decodeJpeg` and `decodePng` decode image files with web-standard APIs only, so the same bytes decode to the same samples in browsers, Workers, Node, Deno and Bun. Neither converts colour: each returns the file's samples together with the colour information the file carries, for the caller to apply.
 
@@ -197,6 +203,8 @@ Generation mismatches return `absent` under either `generationMismatch` policy. 
 
 ## Reading loaded streams
 
+`decodeStream(reference).data` is a `Uint8Array<ArrayBuffer>` owned by the caller. `encodedStream(reference).data` can share the document’s backing buffers. `contiguousStreamBytes` preserves the backing type of a contiguous input and allocates an `ArrayBuffer` when joining spans.
+
 `LoadedDocument.encodedStream(reference)` returns the stream dictionary, stored bytes and filter chain. It follows references to the filter names and parameter dictionaries one step per entry. The returned dictionary and filter parameter dictionaries are copies. The dictionary holds the entries as written, including edits, so `Length` may differ from `data.byteLength`. Each read checks the retained spans before returning them, including when the stream is cached.
 
 `PdfObject` stream data and `EncodedStream.data` use `StreamBytes`. Data held by one span is a `Uint8Array`. `SegmentedStreamBytes` has a `byteLength` and at least two nonempty `spans` in stream order, which may share a backing buffer. A loaded stream can point directly into the input segments. Edited data may share its arrays with the document, and generated streams return fresh bytes. Leave these arrays intact and keep their buffers attached. An operation that reaches a borrowed buffer that was detached or resized below its retained byte range throws `InvalidArgumentError` with reason `detached-input`. `get(reference)` returns a fresh copy of the object, including a fresh array for each span. Use `contiguousStreamBytes(data)` when an API needs one array. It borrows a contiguous array and joins segmented data into a new one.
@@ -216,6 +224,14 @@ A reference to a free, absent, deleted or non-stream object throws `InvalidArgum
 Each decoded filter's output and the final result must fit `maxDecodedBytes`, even when no filter was applied. The option accepts a non-negative safe integer and defaults to the document's limit (16 MiB by default). The caller can set it higher or lower for a read. Invalid options throw `InvalidArgumentError` with reason `stream-options`. Past the byte limit the read throws `ResourceLimitError` with reason `max-decoded-bytes`. PNG predictors count the sample bytes after stripping row tags. Flate or LZW output before prediction is separately capped at the sample limit plus the possible row tags. Both stages count against `maxProcessedBytes`. The read can allocate buffers up to the requested limit plus space for row tags and decoder work.
 
 `filterOutputBytes` counts all bytes produced by the filters and predictors that ran, including the output before and after prediction and any row tags. Raw input and bytes passed through unchanged by Identity Crypt do not count. Set `maxFilterOutputBytes` to a non-negative safe integer to cap this sum. The decoder checks each stage against what remains before it produces output. Past the cap it throws `ResourceLimitError` with reason `max-filter-output-bytes`. When both have the same number of bytes left, the operation budget takes precedence over the filter allowance. By default the sum has no additional cap, and `maxDecodedBytes` and `maxProcessedBytes` still apply.
+
+## Byte outputs
+
+`md5`, `deflateRaw`, `deflateZlib`, `inflateRaw`, `srgbProfileBytes` and `serializeObject` return `Uint8Array<ArrayBuffer>`. The chunks from `createDeflateStream().push()`, `createDeflateStream().finish()` and `inflateChunks()`, and the `data` from `inflateZlib()`, have the same backing type.
+
+`pdfName`, `pdfNameFromBytes`, `pdfString` and `pdfLiteralString` return objects with owned `Uint8Array<ArrayBuffer>` bytes. So do the keys from `PdfDictionaryEntries.entries()`, the name from `LoadedPage.addResource()`, and the colorant names from `listColorants()` and `form.placement.colorants`. In `@pdfwright/core/testing`, `latin1Bytes()` and `buildPdf().bytes` also return `Uint8Array<ArrayBuffer>`.
+
+`parseIccProfile()` and `srgbColorSource().profile` expose `IccProfile<ArrayBuffer>`. This covers the copied profile bytes, its ID and identity, and samples held in its curves and lookup tables. General ICC types can describe profiles backed by other buffers.
 
 ## Reading content
 
@@ -325,7 +341,7 @@ const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unit
 | `italicAngle`, `isFixedPitch`         | From `post`, or `undefined` without one.                                                                                                                                                                                                                                                                                                                                               |
 | `postScriptName`, `familyName`        | `name` IDs 6 and 1, from the Windows English (United States) record first, then any other Windows record except the code-page encodings 3, 4 and 5, then the Unicode platform, then ASCII Macintosh Roman.                                                                                                                                                                             |
 | `embedding`                           | `OS/2` fsType as `{ fsType, permission, noSubsetting, bitmapOnly }`, where `permission` is `'installable'`, `'restricted'`, `'preview-and-print'` or `'editable'` (the least restrictive bit set). It is reported, never enforced.                                                                                                                                                     |
-| `tableTags`, `table(tag)`             | The sorted table tags, and a copy of one table's bytes (inflated for WOFF) or `undefined`.                                                                                                                                                                                                                                                                                             |
+| `tableTags`, `table(tag)`             | The sorted table tags, and an owned `Uint8Array<ArrayBuffer>` copy of one table (inflated for WOFF) or `undefined`.                                                                                                                                                                                                                                                                    |
 | `glyphId(codePoint)`                  | The glyph the Unicode `cmap` subtable (format 12 before format 4) maps a code point to, 0 when it maps nothing or a glyph past `glyphCount`.                                                                                                                                                                                                                                           |
 | `hasGlyph(codePoint)`                 | Whether `glyphId(codePoint)` is nonzero, as a boolean.                                                                                                                                                                                                                                                                                                                                 |
 | `advanceWidth(glyphId)`               | The `hmtx` advance width; glyphs at or past numberOfHMetrics take the last one listed.                                                                                                                                                                                                                                                                                                 |

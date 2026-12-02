@@ -1,3 +1,4 @@
+import type { IccProfile } from '../icc/iccProfile.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { GroupConversionReport } from './convertGroups.ts';
 
@@ -654,7 +655,7 @@ const meshShadingData = (document: ReturnType<typeof loadDocument>): Uint8Array 
 };
 
 /** The CIE Y of a colour in a profile's PCS, the luminosity ISO 32000-1:2008, 11.5.3 asks for from a CIE-based group. */
-const luminance = (profile: ReturnType<typeof parseIccProfile>, values: ReadonlyArray<number>): number => {
+const luminance = (profile: IccProfile, values: ReadonlyArray<number>): number => {
   const pcs = sourceEvaluator(profile, 'relativeColorimetric', 'icc')(values);
   return (pcs.space === 'XYZ' ? pcs.values[1] : labToXyz(pcs.values)[1]) ?? Number.NaN;
 };

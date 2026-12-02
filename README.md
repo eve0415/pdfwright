@@ -4,6 +4,8 @@ pdfwright is a TypeScript PDF library for print production. This repository is t
 
 ## Packages
 
+Type-checking against either package’s declarations requires TypeScript 5.7 or newer.
+
 | Package                                          | Role                                                         |
 | ------------------------------------------------ | ------------------------------------------------------------ |
 | [`@pdfwright/core`](packages/core)               | The core package                                             |

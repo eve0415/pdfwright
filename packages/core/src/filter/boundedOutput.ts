@@ -71,7 +71,7 @@ export class BoundedOutput {
     }
   }
 
-  toUint8Array(): Uint8Array {
+  toUint8Array(): Uint8Array<ArrayBuffer> {
     return this.writer.toUint8Array();
   }
 }

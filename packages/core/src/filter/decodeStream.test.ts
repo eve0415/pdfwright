@@ -15,7 +15,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdf
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
-import { decodeStream, decodeToImage, decodeWithEnds } from './decodeStream.ts';
+import { decodeOwnedStream, decodeStream, decodeWithEnds } from './decodeStream.ts';
 
 const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER);
 
@@ -571,10 +571,10 @@ describe('stopping at an image filter', () => {
     ]);
     const meter = unlimited();
     const context = { maxDecodedBytes: 1024, meter, warn: ignore, deref };
-    expect(() => decodeToImage(input, context)).toThrow(error);
+    expect(() => decodeOwnedStream(input, context, true, undefined)).toThrow(error);
     expect(meter.used).toBe(data.length);
     const nextMeter = unlimited();
-    expect(() => decodeToImage(input, { ...context, meter: nextMeter })).toThrow(expect.objectContaining({ reason }));
+    expect(() => decodeOwnedStream(input, { ...context, meter: nextMeter }, true, undefined)).toThrow(expect.objectContaining({ reason }));
     expect(nextMeter.used).toBe(data.length);
   });
 
@@ -585,9 +585,9 @@ describe('stopping at an image filter', () => {
       ['DecodeParms', pdfArray([NULL, dictionary([['EarlyChange', pdfName('Oops')]])])],
     ]);
     const meter = unlimited();
-    expect(() => decodeToImage(input, { maxDecodedBytes: 1024, meter, warn: ignore })).toThrow(ParseError);
+    expect(() => decodeOwnedStream(input, { maxDecodedBytes: 1024, meter, warn: ignore }, true, undefined)).toThrow(ParseError);
     expect(meter.used).toBe(data.length);
-    expect(() => decodeToImage(input, { maxDecodedBytes: 1024, meter: unlimited(), warn: ignore })).toThrow(filterRefused);
+    expect(() => decodeOwnedStream(input, { maxDecodedBytes: 1024, meter: unlimited(), warn: ignore }, true, undefined)).toThrow(filterRefused);
   });
 });
 
@@ -771,17 +771,22 @@ const readFilterChain = (data: StreamBytes, entries: Array<[string, PdfDirectObj
   const meter = processedBytesBudget(budget);
   const outputMeter = new WorkBudget(output, 'max-filter-output-bytes', 'filter output budget exhausted');
   const warnings: Array<LoadWarning> = [];
-  const result = outcome(() =>
-    decodeStream(stream(data, entries), {
-      maxDecodedBytes: limit,
-      meter,
-      outputMeter,
-      deref,
-      copyIdentity: true,
-      warn: warning => {
-        warnings.push(warning);
-      },
-    }),
+  const result = outcome(
+    () =>
+      decodeOwnedStream(
+        stream(data, entries),
+        {
+          maxDecodedBytes: limit,
+          meter,
+          outputMeter,
+          deref,
+          warn: warning => {
+            warnings.push(warning);
+          },
+        },
+        false,
+        undefined,
+      ).data,
   );
   return { result, warnings, rawWork: meter.used, outputWork: outputMeter.used };
 };

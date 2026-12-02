@@ -79,7 +79,8 @@ export class PdfDictionaryEntries {
     return this.get(nameBytes) !== undefined;
   }
 
-  *entries(): IterableIterator<[Uint8Array, PdfDirectObject]> {
+  /** Iterates the entries with a fresh copy of each name. */
+  *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
     for (const { key, value } of this.values.values()) {
       if (value.kind !== 'null') {
         yield [Uint8Array.from(key), value];

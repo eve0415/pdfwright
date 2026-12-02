@@ -16,7 +16,7 @@ const CONSTANTS = [
 
 export interface Md5 {
   update: (bytes: Uint8Array) => Md5;
-  digest: () => Uint8Array;
+  digest: () => Uint8Array<ArrayBuffer>;
 }
 
 // RFC 1321, 3.3 initializes the four-word buffer; 3.4 processes each 16-word block with four rounds.
@@ -110,4 +110,4 @@ export const createMd5 = (): Md5 => {
 };
 
 /** Returns the 16-byte MD5 digest of the input bytes. */
-export const md5 = (data: Uint8Array): Uint8Array => createMd5().update(data).digest();
+export const md5 = (data: Uint8Array): Uint8Array<ArrayBuffer> => createMd5().update(data).digest();

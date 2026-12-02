@@ -24,7 +24,7 @@ export const ascii85End = (data: ByteView): number | undefined => {
  * Decodes ASCII85Decode data into `output`, which refuses output past its limit; ParseError for a character outside the encoding or a group above 2^32 - 1.
  * ISO 32000-1:2008, 7.4.3: characters ! through u carry base-85 digits, z stands for four zero bytes, ~> ends the data and white space is ignored.
  */
-export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Array => {
+export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Array<ArrayBuffer> => {
   let value = 0;
   let digits = 0;
   let base = 0;

@@ -52,7 +52,7 @@ export const borrowBytes = (bytes: Uint8Array): Uint8Array => {
 };
 
 /** Checks a retained view before reading it. A fixed-length view that falls out of bounds reports length zero. */
-export const checkByteLength = (bytes: Uint8Array, length?: number): Uint8Array => {
+export const checkByteLength = <Backing extends ArrayBufferLike>(bytes: Uint8Array<Backing>, length?: number): Uint8Array<Backing> => {
   const actual = bytes.length;
   if (length !== undefined && actual !== length) {
     throw detachedInput();

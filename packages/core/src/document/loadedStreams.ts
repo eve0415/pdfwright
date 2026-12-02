@@ -9,7 +9,7 @@ import type { EditedObjects } from './editedObjects.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStream, decodeToImage, readStreamFilters } from '../filter/decodeStream.ts';
+import { decodeOwnedStream, readStreamFilters } from '../filter/decodeStream.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
@@ -38,7 +38,7 @@ export interface DecodeStreamOptions {
 /** A stream's data after decoding, the bytes produced by its filters, the filters still to apply, and any warnings from the decoders. */
 export interface DecodedStream {
   /** The caller's own array, which can be changed without affecting the document or another read. */
-  readonly data: Uint8Array;
+  readonly data: Uint8Array<ArrayBuffer>;
   /** The total bytes produced by the filters and predictors that ran, including predictor input and row tags. Raw input and bytes passed through unchanged by Identity Crypt are excluded. */
   readonly filterOutputBytes: number;
   /** Empty unless the read stopped at an image filter. The decode parameters are copies. */
@@ -108,11 +108,11 @@ const resolveStream = (objects: EditedObjects, reference: PdfReference): PdfStre
   if (file !== undefined && file.kind !== 'null') {
     throw new UnsupportedFeatureError('reading an external-file stream is not supported', 'external-stream');
   }
-  return objects.materializeStream(reference.objectNumber, value);
+  return value;
 };
 
 export const readEncodedStream = (objects: EditedObjects, reference: PdfReference): EncodedStream => {
-  const stream = resolveStream(objects, reference);
+  const stream = objects.materializeStream(reference.objectNumber, resolveStream(objects, reference));
   const filters = readStreamFilters(stream, value => objects.deref(value));
   streamSpans(stream.data);
   return { dictionary: cloneDictionary(stream.dictionary), data: stream.data, filters };
@@ -138,13 +138,12 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
   }
 
   const stream = resolveStream(objects, reference);
+  const generated = objects.generateStream(reference.objectNumber);
   const warnings: Array<LoadWarning> = [];
   const meter = currentMeter();
   const outputMeter = new FilterOutputMeter(filterLimit ?? Number.POSITIVE_INFINITY, meter);
-  const produced = objects.producedStreams.has(reference.objectNumber);
   const context: DecodeContext = {
     maxDecodedBytes,
-    copyIdentity: !produced,
     meter,
     outputMeter,
     deref: value => objects.deref(value),
@@ -152,6 +151,6 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
       warnings.push(warning);
     },
   };
-  const { data, remainingFilters } = imageFilters === 'stop' ? decodeToImage(stream, context) : { data: decodeStream(stream, context), remainingFilters: [] };
+  const { data, remainingFilters } = decodeOwnedStream(stream, context, imageFilters === 'stop', generated);
   return { data, filterOutputBytes: outputMeter.used, remainingFilters, warnings };
 };

@@ -9,7 +9,7 @@ const EOD = 257;
 
 /** LZWDecode output, and the offset after the byte that holds the end of the EOD code, or undefined where the data has none. */
 export interface DecodedLzw {
-  readonly data: Uint8Array;
+  readonly data: Uint8Array<ArrayBuffer>;
   readonly end: number | undefined;
 }
 
@@ -73,5 +73,5 @@ export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyCha
 };
 
 /** Decodes LZWDecode data into `options.output` (`decodeLzwWithEnd`). */
-export const decodeLzw = (data: StreamBytes, options: { readonly earlyChange: number; readonly output: BoundedOutput }): Uint8Array =>
+export const decodeLzw = (data: StreamBytes, options: { readonly earlyChange: number; readonly output: BoundedOutput }): Uint8Array<ArrayBuffer> =>
   decodeLzwWithEnd(data, options).data;

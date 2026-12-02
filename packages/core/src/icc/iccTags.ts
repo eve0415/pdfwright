@@ -8,14 +8,14 @@ import { iccSignature } from './iccSignature.ts';
 export type Matrix3 = readonly [number, number, number, number, number, number, number, number, number];
 
 /** An identity, gamma, sampled, or parametric ICC transfer curve; parametric types 0–4 and malformed tag errors follow ICC.1:2022, 10.6 and 10.18. */
-export type Curve =
+export type Curve<Buffer extends ArrayBufferLike = ArrayBufferLike> =
   | { readonly kind: 'identity' }
   | { readonly kind: 'gamma'; readonly gamma: number }
-  | { readonly kind: 'table'; readonly values: Uint8Array | Uint16Array }
+  | { readonly kind: 'table'; readonly values: Uint8Array<Buffer> | Uint16Array<Buffer | ArrayBuffer> }
   | { readonly kind: 'parametric'; readonly functionType: 0 | 1 | 2 | 3 | 4; readonly params: ReadonlyArray<number> };
 
 export interface ReadCurve {
-  readonly curve: Curve;
+  readonly curve: Curve<ArrayBuffer>;
   readonly consumed: number;
 }
 

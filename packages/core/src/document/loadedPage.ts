@@ -59,7 +59,7 @@ export interface LoadedPage {
    * A stream value is added as a new object that keeps its data, as `LoadedDocument.set` does. Only the page, its own resources object, or new copies of resources other pages share are changed; while another page's Resources does not parse, a category object read from the file is copied once, since that Resources may name it, and later additions change the copy in place.
    * A Resources that does not parse or is not a dictionary throws ParseError before anything changes.
    */
-  addResource: (category: ResourceCategory, value: PdfObject, options?: { prefix?: string }) => Uint8Array;
+  addResource: (category: ResourceCategory, value: PdfObject, options?: { prefix?: string }) => Uint8Array<ArrayBuffer>;
   /**
    * Adds a content stream after the existing ones, which are never rewritten: raw content bytes, or content drawn with a builder whose resources are added to the page under unused names.
    * With isolate (the default) the existing content is wrapped in q and Q, so the new content starts in the default graphics state.

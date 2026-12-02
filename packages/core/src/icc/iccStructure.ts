@@ -19,7 +19,7 @@ export interface Xyz {
 }
 
 /** The declared ICC size, version, class, colour spaces, intent, illuminant, and profile ID under ICC.1:2022, 7.2; invalid fields raise InvalidProfileError during parsing. */
-export interface IccHeader {
+export interface IccHeader<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly size: number;
   readonly version: { readonly major: number; readonly minor: number; readonly bugfix: number };
   readonly profileClass: ProfileClass;
@@ -27,7 +27,7 @@ export interface IccHeader {
   readonly pcs: DataColorSpace;
   readonly renderingIntent: RenderingIntent;
   readonly illuminant: Xyz;
-  readonly profileId: Uint8Array;
+  readonly profileId: Uint8Array<Buffer>;
 }
 
 export interface IccTagRecord {
@@ -42,11 +42,11 @@ export interface IccWarning {
   readonly offset: number;
 }
 
-export interface IccStructure {
-  readonly header: IccHeader;
+export interface IccStructure<Buffer extends ArrayBufferLike> {
+  readonly header: IccHeader<ArrayBuffer>;
   readonly tags: ReadonlyArray<IccTagRecord>;
-  readonly identity: Uint8Array;
-  readonly bytes: Uint8Array;
+  readonly identity: Uint8Array<ArrayBuffer>;
+  readonly bytes: Uint8Array<Buffer>;
   readonly warnings: ReadonlyArray<IccWarning>;
 }
 
@@ -101,7 +101,7 @@ const space = (text: string, offset: number): DataColorSpace => {
 
 const fixed = (view: DataView, offset: number): number => view.getInt32(offset) / 65_536;
 
-const readHeader = (bytes: Uint8Array, view: DataView): IccHeader => {
+const readHeader = (bytes: Uint8Array, view: DataView): IccHeader<ArrayBuffer> => {
   // ICC.1:2022, 7.2.1 Table 17 fixes all header field positions and the 128-byte header length.
   const size = view.getUint32(0);
   if (size < 132 || size > bytes.length) {
@@ -189,11 +189,11 @@ const readTags = (bytes: Uint8Array, view: DataView, warnings: Array<IccWarning>
   return tags;
 };
 
-export const parseIccStructure = (source: Uint8Array, copySource = true): IccStructure => {
+const readStructure = <Buffer extends ArrayBufferLike>(source: Uint8Array, retain: (source: Uint8Array) => Uint8Array<Buffer>): IccStructure<Buffer> => {
   if (source.length < 132) {
     throw new InvalidProfileError('truncated ICC profile', 'truncated', { offset: source.length });
   }
-  const copy = copySource ? Uint8Array.from(source) : source;
+  const copy = retain(source);
   const view = new DataView(copy.buffer, copy.byteOffset, copy.byteLength);
   const header = readHeader(copy, view);
   const bytes = copy.subarray(0, header.size);
@@ -208,3 +208,7 @@ export const parseIccStructure = (source: Uint8Array, copySource = true): IccStr
   }
   return { header, tags, identity, bytes, warnings };
 };
+
+export const parseIccStructure = (source: Uint8Array): IccStructure<ArrayBuffer> => readStructure(source, bytes => Uint8Array.from(bytes));
+
+export const parseBorrowedIccStructure = (source: Uint8Array): IccStructure<ArrayBufferLike> => readStructure(source, bytes => bytes);
