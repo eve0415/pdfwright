@@ -1,7 +1,7 @@
 import type { ByteView } from '../bytes/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
-import { byteAt, byteView } from '../bytes/spanView.ts';
+import { byteAt, byteView, SpanView } from '../bytes/spanView.ts';
 import { InvalidProfileError } from '../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -66,7 +66,7 @@ const rgbColr = (bytes: ByteView, box: Box, maxProfileBytes: number): boolean =>
     throw new ResourceLimitError('image-working-bytes', `JP2 embedded ICC profile exceeds the in-memory ceiling (${String(maxProfileBytes)} bytes)`);
   }
   try {
-    const profile = parseIccProfile('containing' in bytes ? bytes.slice(box.content + 3, box.end) : bytes.subarray(box.content + 3, box.end));
+    const profile = parseIccProfile(bytes instanceof SpanView ? bytes.slice(box.content + 3, box.end) : bytes.subarray(box.content + 3, box.end));
     return profile.header.colorSpace === 'RGB';
   } catch (error: unknown) {
     if (error instanceof InvalidProfileError || error instanceof UnsupportedFeatureError) {

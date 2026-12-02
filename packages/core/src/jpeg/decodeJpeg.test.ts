@@ -2471,3 +2471,12 @@ describe('JPEG stream spans', () => {
     });
   });
 });
+
+it('decodes a Uint8Array subclass with a containing getter', () => {
+  class Jpeg extends Uint8Array {
+    get containing(): string {
+      return 'metadata';
+    }
+  }
+  expect(decodedRows(new Jpeg(grayJpeg([0x3f])))).toStrictEqual(Array.from({ length: 8 }, () => new Uint8Array(8).fill(128)));
+});

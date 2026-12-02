@@ -157,7 +157,7 @@ const join = (chunks: ReadonlyArray<StreamBytes>): Uint8Array => {
   const output = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
-    for (const span of 'spans' in chunk ? chunk.spans : [chunk]) {
+    for (const span of isUint8Array(chunk) ? [chunk] : chunk.spans) {
       output.set(span, offset);
       offset += span.length;
     }

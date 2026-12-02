@@ -1,5 +1,6 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 import { updateAdler32 } from './adler32.ts';
@@ -196,7 +197,7 @@ export const deflateZlib = (data: Uint8Array, options?: DeflateOptions): Uint8Ar
 /** Compresses one stream's decoded bytes in span order. */
 export const deflateStreamBytes = (data: StreamBytes): Uint8Array => {
   const deflater = new ZlibDeflater();
-  for (const span of 'spans' in data ? data.spans : [data]) {
+  for (const span of !isUint8Array(data) ? data.spans : [data]) {
     deflater.write(span);
   }
   return deflater.finish();

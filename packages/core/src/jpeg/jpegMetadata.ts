@@ -1,6 +1,6 @@
 import type { ByteView } from '../bytes/spanView.ts';
 
-import { byteAt } from '../bytes/spanView.ts';
+import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -77,7 +77,7 @@ export const assembleIccProfile = (chunks: IccChunks, offset: number, maxBytes: 
   const profile = new Uint8Array(length);
   let position = 0;
   for (const { data, start, end } of parts) {
-    if ('containing' in data) {
+    if (data instanceof SpanView) {
       data.copyTo(profile, position, start, end);
     } else {
       profile.set(data.subarray(start, end), position);
@@ -100,7 +100,7 @@ export const readExifOrientation = (data: ByteView, bounds: Bounds): ExifOrienta
   if (length < 8) {
     return undefined;
   }
-  const view = 'containing' in data ? undefined : new DataView(data.buffer, data.byteOffset + tiff, length);
+  const view = data instanceof SpanView ? undefined : new DataView(data.buffer, data.byteOffset + tiff, length);
   const uint16 = (offset: number, little = false): number => {
     if (view !== undefined) {
       return view.getUint16(offset, little);

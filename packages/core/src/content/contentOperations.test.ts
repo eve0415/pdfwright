@@ -685,26 +685,19 @@ describe('readContentOperations', () => {
 });
 
 // A view of `bytes` that counts the bytes read through it by index.
-interface Counted {
-  readonly view: Uint8Array;
-  readonly reads: () => number;
-}
-
-const counted = (bytes: Uint8Array): Counted => {
-  let reads = 0;
-  const view = new Proxy(bytes, {
+const counted = (bytes: Uint8Array, count: { reads: number }): Uint8Array => {
+  return new Proxy(bytes, {
     get: (target, key) => {
       if (typeof key === 'string' && /^\d+$/u.test(key)) {
-        reads++;
+        count.reads++;
         return target[Number(key)];
       }
       if (key === 'subarray' || key === 'slice') {
         return key === 'subarray' ? target.subarray.bind(target) : target.slice.bind(target);
       }
-      return key === 'length' ? target.length : undefined;
+      return key === 'length' || key === 'byteLength' ? target.length : undefined;
     },
   });
-  return { view, reads: () => reads };
 };
 
 const padded = (value: number): string => String(value).padStart(7, '0');
@@ -745,10 +738,12 @@ describe('work on hostile inline images', () => {
   ])('reads each byte a bounded number of times for %s, at 250 images and at 1,000', (_, make, after) => {
     const perByte = [250, 1000].map(images => {
       const bytes = latin1Bytes(make(images));
-      const { view, reads } = counted(bytes);
-      const read = [...readContent(view, 256)].map(({ operator }) => operator);
+      const count = { reads: 0 };
+      const middle = Math.floor(bytes.length / 2);
+      const spans = [counted(bytes.subarray(0, middle), count), counted(bytes.subarray(middle), count)];
+      const read = [...readContent({ byteLength: bytes.length, spans }, 256)].map(({ operator }) => operator);
       expect(read).toStrictEqual([...Array.from({ length: images }, () => 'BI'), ...after]);
-      return reads() / bytes.length;
+      return count.reads / bytes.length;
     });
     expect(perByte.map(value => value <= 4)).toStrictEqual([true, true]);
   });
@@ -1134,4 +1129,17 @@ B) Tj [(C) -15 <4445>] TJ ET 0 0 m 2 3 l 0 0 1 1 re W* n 1 0 0 rg 1 0 0 0 K S f*
       );
     });
   });
+});
+
+it('reads the bytes of a Uint8Array subclass with a spans getter', () => {
+  class Content extends Uint8Array {
+    override get byteLength(): number {
+      return super.byteLength;
+    }
+
+    get spans(): ReadonlyArray<Uint8Array> {
+      return [latin1Bytes('Q'), latin1Bytes(' ')];
+    }
+  }
+  expect([...readContentOperations(new Content(latin1Bytes('q ')))]).toStrictEqual([{ operator: 'q', operands: [], stream: 0, offset: 0 }]);
 });

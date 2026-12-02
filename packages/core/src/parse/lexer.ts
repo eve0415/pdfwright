@@ -1,9 +1,9 @@
-import type { ByteView, SpanView } from '../bytes/spanView.ts';
+import type { ByteView } from '../bytes/spanView.ts';
 import type { InvalidObjectReason } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { byteAt } from '../bytes/spanView.ts';
+import { byteAt, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -602,4 +602,4 @@ const EMPTY = new Uint8Array();
 
 /** Creates a lexer over one contiguous or segmented window. */
 export const lexerForView = (bytes: ByteView, base: number, start: number, final: boolean, context: LexContext): Lexer =>
-  'containing' in bytes ? new Lexer({ bytes: EMPTY, base, final }, start, context, bytes) : new Lexer({ bytes, base, final }, start, context);
+  bytes instanceof SpanView ? new Lexer({ bytes: EMPTY, base, final }, start, context, bytes) : new Lexer({ bytes, base, final }, start, context);

@@ -3,6 +3,8 @@ import type { ByteWriter } from './byteWriter.ts';
 
 import { streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
+import { isUint8Array } from './isUint8Array.ts';
+
 interface LocatedSpan {
   readonly bytes: Uint8Array;
   readonly start: number;
@@ -128,13 +130,13 @@ export class SpanView {
 
 export type ByteView = Uint8Array | SpanView;
 
-export const byteView = (data: StreamBytes): ByteView => ('spans' in data ? new SpanView(data) : data);
+export const byteView = (data: StreamBytes): ByteView => (isUint8Array(data) ? data : new SpanView(data));
 
-export const byteAt = (data: ByteView, position: number): number | undefined => ('containing' in data ? data.at(position) : data[position]);
+export const byteAt = (data: ByteView, position: number): number | undefined => (data instanceof SpanView ? data.at(position) : data[position]);
 
 /** Borrows one range of a byte view. */
 export const byteRange = (data: ByteView, start: number, end: number): StreamBytes =>
-  'containing' in data ? data.range(start, end) : data.subarray(start, end);
+  data instanceof SpanView ? data.range(start, end) : data.subarray(start, end);
 
 /** Appends a bounded range from one or several spans. */
 export const writeByteRange = (writer: ByteWriter, bytes: ByteView, start: number, end: number): void => {

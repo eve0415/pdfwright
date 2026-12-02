@@ -1,6 +1,7 @@
 import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanCursor } from '../bytes/spanCursor.ts';
 
 /** The matte a row was preblended with and the decoded soft-mask alpha of each of its pixels. */
@@ -106,7 +107,7 @@ export const convertImageRow = (input: Uint8Array, parameters: RowParameters): U
 
 /** Borrows complete rows from their spans and assembles at most one split row at a time. The caller has checked the total byte count. */
 export const imageByteRows = function* (data: StreamBytes, rowBytes: number): Generator<Uint8Array> {
-  if (!('spans' in data)) {
+  if (isUint8Array(data)) {
     for (let start = 0; start < data.length; start += rowBytes) {
       yield data.subarray(start, start + rowBytes);
     }
