@@ -7,9 +7,57 @@ import { md5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { contiguousStreamBytes, retainStreamBytes, sameStreamBytes, streamSpans } from './streamBytes.ts';
+import { contiguousStreamBytes, copyStreamBytes, retainStreamBytes, sameStreamBytes, streamSpans } from './streamBytes.ts';
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
+
+it('refuses non-object stream descriptors with a typed error', () => {
+  for (const value of [null, undefined, 17, 'bytes', false, 19n, Symbol('bytes')]) {
+    const read = () => retainStreamBytes(value);
+    expect(read).toThrow(InvalidArgumentError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+  }
+});
+
+it('requires at least two spans in a segmented descriptor', () => {
+  const first = Uint8Array.of(17);
+  const second = Uint8Array.of(43, 71);
+  const data = { byteLength: 3, spans: [first, second] };
+  expect(retainStreamBytes(data)).toStrictEqual(data);
+  const read = () => retainStreamBytes({ byteLength: 2, spans: [second] });
+  expect(read).toThrow(InvalidArgumentError);
+  expect(read).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+});
+
+it('compares bytes independently of shared buffers, view offsets and span boundaries', () => {
+  const bytes = Uint8Array.of(17, 29, 43, 71, 101, 131);
+  const first = bytes.subarray(0, 3);
+  const second = bytes.subarray(3);
+  const values = [first, bytes.subarray(0, 3), first.slice(), second, second.slice(), { byteLength: 3, spans: [first.subarray(0, 1), first.subarray(1)] }];
+  expect(values.map(left => values.map(right => sameStreamBytes(left, right)))).toStrictEqual([
+    [true, true, true, false, false, true],
+    [true, true, true, false, false, true],
+    [true, true, true, false, false, true],
+    [false, false, false, true, true, false],
+    [false, false, false, true, true, false],
+    [true, true, true, false, false, true],
+  ]);
+});
+
+it.each(['contiguous', 'segmented'] as const)('charges an owned %s copy at its budget and one byte past it', layout => {
+  const bytes = Uint8Array.of(17, 29, 43, 71, 101, 131);
+  const input = layout === 'contiguous' ? bytes : { byteLength: 6, spans: [bytes.subarray(0, 2), bytes.subarray(2, 3), bytes.subarray(3)] };
+  const cost = layout === 'contiguous' ? 6 : 6 + 128 + 3 * 256;
+  const meter = processedBytesBudget(cost);
+  const copy = copyStreamBytes(input, meter);
+  expect(copy).toStrictEqual(input);
+  expect(meter.used).toBe(cost);
+  const over = () => copyStreamBytes(input, processedBytesBudget(cost - 1));
+  expect(over).toThrow(ResourceLimitError);
+  expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  bytes.fill(0);
+  expect(contiguousStreamBytes(copy)).toStrictEqual(Uint8Array.of(17, 29, 43, 71, 101, 131));
+});
 
 it.each([
   ['contiguous reader', contiguousStreamBytes],
