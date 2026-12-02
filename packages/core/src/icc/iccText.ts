@@ -64,7 +64,7 @@ const localized = (bytes: Uint8Array, view: DataView, range: { start: number; en
   const length = view.getUint32(selected + 4);
   const offset = view.getUint32(selected + 8);
   try {
-    return new TextDecoder('utf-16be', { fatal: true }).decode(bytes.subarray(start + offset, start + offset + length));
+    return new TextDecoder('utf-16be', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(start + offset, start + offset + length));
   } catch {
     return invalid(selected);
   }

@@ -39,6 +39,9 @@ jobs:
       - name: Check that type-aware linting reaches every package
         run: pnpm run check:type-aware-coverage
 
+      - name: Check core sources against DOM and Workers types
+        run: pnpm run check:runtime-types
+
   build:
     name: Build
     runs-on: ubuntu-24.04-arm
