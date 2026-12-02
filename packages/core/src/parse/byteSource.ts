@@ -118,8 +118,8 @@ export class ByteSource {
     return found;
   }
 
-  /** Last occurrence of a byte pattern, including one crossing segment boundaries. */
-  lastIndexOf(pattern: ReadonlyArray<number>): number {
+  /** The last occurrence of a byte pattern that starts at `from` or later, including one crossing segment boundaries; -1 when there is none. No byte before `from` is read. */
+  lastIndexOf(pattern: ReadonlyArray<number>, from = 0): number {
     if (pattern.length === 0) {
       return this.length;
     }
@@ -127,8 +127,13 @@ export class ByteSource {
     for (let index = this.segments.length - 1; index >= 0; index--) {
       const segment = this.segment(index);
       base -= segment.length;
-      for (let local = segment.lastIndexOf(pattern[0] ?? 0); local >= 0; local = local === 0 ? -1 : segment.lastIndexOf(pattern[0] ?? 0, local - 1)) {
-        const candidate = base + local;
+      if (base + segment.length <= from) {
+        break;
+      }
+      const low = Math.max(from - base, 0);
+      const candidates = low > 0 ? segment.subarray(low) : segment;
+      for (let local = candidates.lastIndexOf(pattern[0] ?? 0); local >= 0; local = local === 0 ? -1 : candidates.lastIndexOf(pattern[0] ?? 0, local - 1)) {
+        const candidate = base + low + local;
         if (pattern.every((byte, offset) => this.byteAt(candidate + offset) === byte)) {
           return candidate;
         }
@@ -188,15 +193,17 @@ export class ByteSource {
   }
 
   /**
-   * The offset of the first byte from `offset` on that is not white space, nor, with `comments`, part of a comment, or the source's length; each byte is read once, across segments.
+   * The offset of the first byte from `offset` on and before `to` that is not white space, nor, with `comments`, part of a comment, or else `to` or the source's length, whichever is smaller; each byte is read once, across segments.
    * ISO 32000-1:2008, 7.2.3: a comment runs from % to the end of the line, and the end-of-line marker is white space.
    */
-  blankEnd(offset: number, comments: boolean): number {
+  blankEnd(offset: number, comments: boolean, to: number = this.length): number {
+    const end = Math.min(to, this.length);
     let comment = false;
     for (let index = this.segmentIndex(Math.max(offset, 0)); index < this.segments.length; index++) {
       const segment = this.segment(index);
       const base = this.starts[index] ?? 0;
-      for (let local = Math.max(offset - base, 0); local < segment.length; local++) {
+      const stop = Math.min(segment.length, end - base);
+      for (let local = Math.max(offset - base, 0); local < stop; local++) {
         const byte = segment[local] ?? 0;
         if (comment && byte !== 0x0a && byte !== 0x0d) {
           continue;
@@ -209,7 +216,7 @@ export class ByteSource {
         }
       }
     }
-    return Math.max(offset, this.length);
+    return Math.max(offset, end);
   }
 
   /** Whether `bytes` lies in the memory of a segment, so that holding it keeps no memory alive beyond the source's. */

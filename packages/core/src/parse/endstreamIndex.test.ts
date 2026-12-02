@@ -58,7 +58,7 @@ describe('endstream index', () => {
     const source = new ByteSource(encode(text));
     expect(searches(source, [13, 12])).toStrictEqual([
       [undefined, 9],
-      [12, 21],
+      [12, 9],
     ]);
   });
 
@@ -69,7 +69,17 @@ describe('endstream index', () => {
     ]);
   });
 
-  it('reads a search at its charge and refuses it one byte below, keeping what the refused search read', () => {
+  it('reads forward from where the first search starts, and from the start of the source up to there once a search starts before it', () => {
+    // Keywords at 2 and 1,014 in 1,030 bytes; endobj follows the second, at 1,024.
+    const source = new ByteSource(encode(`a endstream b${'x'.repeat(1000)} endstream endobj`));
+    expect(searches(source, [20, 0, 5])).toStrictEqual([
+      [1014, 16 + 1024 - 20],
+      [1014, 20],
+      [1014, 0],
+    ]);
+  });
+
+  it('reads a search at its charge and refuses it one byte below, keeping nothing the refused search could not be charged for', () => {
     // 1,017 bytes: the keyword at 1,001 is the last, 16 bytes from the end, and the white space after it ends at 1,011.
     const source = new ByteSource(encode(`${'e'.repeat(1000)} endstream endobj`));
     expect(searches(source, [0])).toStrictEqual([[1001, 16 + 1011]]);
@@ -79,7 +89,19 @@ describe('endstream index', () => {
     const index = new EndstreamIndex(source);
     expect(() => index.search(0, processedBytesBudget(16 + 1011 - 1))).toThrow(ResourceLimitError);
     const meter = unlimited();
-    expect([index.search(0, meter), meter.used]).toStrictEqual([1001, 0]);
+    expect([index.search(0, meter), meter.used]).toStrictEqual([1001, 1011]);
+  });
+
+  it('reads no further backward, nor through white space after a keyword, than the meter allows', () => {
+    // The only keyword is 1,000 bytes from the end, so 100 bytes of budget do not reach it reading backward.
+    const backward = new EndstreamIndex(new ByteSource(encode(`endstream${'x'.repeat(1000)}`)));
+    // Keywords at 2 and 1,013 in 1,022 bytes, the first followed by 1,000 spaces.
+    const blank = new EndstreamIndex(new ByteSource(encode(`a endstream${' '.repeat(1000)}b endstream`)));
+    for (const index of [backward, blank]) {
+      expect(() => index.search(0, processedBytesBudget(100))).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    }
+    const [first, second] = [unlimited(), unlimited()];
+    expect([backward.search(0, first), first.used, blank.search(0, second), second.used]).toStrictEqual([0, 1009 + 9, 2, 1022]);
   });
 
   it('reads no further forward than the meter allows', () => {
@@ -116,11 +138,11 @@ describe('properties', () => {
     );
   });
 
-  it('charges searches the same in total however they are ordered', () => {
+  it('charges nothing for searches made again, in any order', () => {
     fc.assert(
       fc.property(input, ({ segments, starts }) => {
-        const total = (order: ReadonlyArray<number>): number => searches(new ByteSource(segments), order).reduce((sum, [, charged]) => sum + charged, 0);
-        expect(total(starts)).toStrictEqual(total(starts.toReversed()));
+        const charges = searches(new ByteSource(segments), [...starts, ...starts.toReversed()]).map(([, charged]) => charged);
+        expect(charges.slice(starts.length)).toStrictEqual(starts.map(() => 0));
       }),
     );
   });
