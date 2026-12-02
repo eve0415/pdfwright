@@ -123,10 +123,22 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
   charged: new WeakSet(),
 });
 
+// Throws the error of the first budget of `enclosing`, or one it lies inside, that has already run out, so that work under it is refused before it starts rather than after its first charge.
+const refuseExhausted = (enclosing: ReadonlyArray<Operation>): void => {
+  for (const { budgets } of enclosing) {
+    for (const budget of [budgets.meter, ...budgets.meter.enclosing, budgets.images, ...budgets.images.enclosing]) {
+      if (budget.used > budget.limit) {
+        throw budget.error();
+      }
+    }
+  }
+};
+
 // Runs one public call on `owners` against the budget scopes running on them, or under fresh budgets of `limits` when none is.
 // A single scope that works on every one of the documents lends the call its budgets; otherwise the call's budgets of `limits` lie inside those of the nearest scope on each document. Either way the call keeps an image set of its own, so an image converted again in another call counts again.
 const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const scopes = nearestOwners(owners, operation => operation.kind === 'scope');
+  refuseExhausted(scopes);
   const [scope] = scopes;
   if (scope === undefined) {
     return installed({ owners, budgets: operationBudgets(limits), kind: 'call' }, run);
@@ -157,6 +169,7 @@ export const withOperation = <T>(owners: ReadonlyArray<object>, limits: Operatio
  */
 export const withScope = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T, kind: Operation['kind'] = 'scope'): T => {
   const enclosing = nearestOwners(owners, () => true);
+  refuseExhausted(enclosing);
   return installed({ owners, budgets: enclosing.length === 0 ? operationBudgets(limits) : nestedBudgets(limits, enclosing), kind }, run);
 };
 

@@ -955,6 +955,27 @@ describe('budget scopes', () => {
     expect(outcomes).toStrictEqual(['max-image-bytes', 'done', 'max-image-bytes']);
   });
 
+  it('refuses a call or scope inside a scope that has run out before it does any work', () => {
+    const outcomes = withScope([first], budget(10), () => {
+      const inner = outcomeOf(() => {
+        withScope([first], budget(1000), charging(11));
+      });
+      const started: Array<string> = [];
+      const scope = outcomeOf(() => {
+        withScope([first], budget(1000), () => {
+          started.push('scope');
+        });
+      });
+      const call = outcomeOf(() => {
+        withOperation([first], budget(1000), () => {
+          started.push('call');
+        });
+      });
+      return [inner, scope, call, started];
+    });
+    expect(outcomes).toStrictEqual(['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', []]);
+  });
+
   it('restores the running operation after a scope that threw', () => {
     const used = withOperation([first], budget(100), () => {
       expect(
