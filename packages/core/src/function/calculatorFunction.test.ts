@@ -70,6 +70,17 @@ describe('calculator operators', () => {
     expect(cases.map(([operands]) => calculator(`{ ${operands} bitshift }`)([])[0])).toStrictEqual(cases.map(([, expected]) => expected));
   });
 
+  // ISO 32000-1:2008, 7.10.5.1 uses the PostScript definitions of copy and roll.
+  it.each([
+    ['copy', '4 9 2 copy', '4 9 3 copy', [4, 9, 4, 9], 'calculator-stack-underflow'],
+    ['roll', '4 9 0 -1 roll', '4 9 -1 -1 roll', [4, 9], 'calculator-range'],
+  ] as const)('runs %s at its count limit and rejects one count beyond it', (_, within, past, expected, reason) => {
+    expect(calculator(`{ ${within} }`, 0, expected.length)([])).toStrictEqual(expected);
+    const evaluate = calculator(`{ ${past} }`, 0, expected.length);
+    expect(() => evaluate([])).toThrow(ParseError);
+    expect(() => evaluate([])).toThrow(expect.objectContaining({ reason }));
+  });
+
   it('limits the operand stack to 100 values', () => {
     const atLimit = calculator(`{ ${'0 '.repeat(100)}${'pop '.repeat(99)}}`);
     const pastLimit = calculator(`{ ${'0 '.repeat(101)}${'pop '.repeat(100)}}`);
@@ -115,6 +126,13 @@ describe('calculator programs', () => {
 
   it.each(['1 2 add', '{ } { }', '5', '{ 1', '{ 1 } }'])('rejects the program %j as a syntax error', body => {
     expect(parseReason(() => calculator(body))).toBe('calculator-syntax');
+  });
+
+  it('rejects a leading closing brace before reading the outer procedure', () => {
+    const body = '} { { 1 }';
+    const build = () => calculator(body);
+    expect(build).toThrow(ParseError);
+    expect(build).toThrow(expect.objectContaining({ reason: 'calculator-syntax' }));
   });
 
   // ISO 32000-1:2008, 7.2.2, Table 1: the white-space characters are NUL, HT, LF, FF, CR and SP, and every other byte outside the delimiters is regular.
