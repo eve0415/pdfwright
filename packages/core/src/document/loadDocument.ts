@@ -10,7 +10,7 @@ import type { ContentBuilder } from './contentBuilder.ts';
 import type { ObjectChange } from './editedObjects.ts';
 import type { FormCatalogEdit } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
-import type { ImageOptions, PdfImage } from './image.ts';
+import type { ImageOptions, ImageSourceOptions, PdfImage } from './image.ts';
 import type { LoadedPage, ObjectResolver } from './loadedPage.ts';
 import type { DecodedStream, DecodeStreamOptions, EncodedStream } from './loadedStreams.ts';
 import type { OperationLimits } from './operation.ts';
@@ -159,6 +159,7 @@ export interface LoadedDocument {
   decodeStream: (reference: PdfReference, options?: DecodeStreamOptions) => DecodedStream;
   /**
    * Reads a stream's encoded bytes and filter chain.
+   * The spans of an appended prepared image share memory with saves and with other documents that attach the same source. Keep the spans unchanged and their buffers attached.
    * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    */
@@ -177,8 +178,11 @@ export interface LoadedDocument {
   object: (value: PdfObject) => PdfReference;
   /** A Separation colour space for content appended to this document's pages. */
   separation: (options: SeparationOptions) => Separation;
-  /** An image for content appended to this document's pages; its objects are written when content first draws it. */
-  image: (options: ImageOptions) => PdfImage;
+  /**
+   * Flate-compresses raw samples and any soft mask at registration, even if the image is never drawn or the document is never saved.
+   * Attaching a prepared source shares its encoding and reuses the document's handle for that source and colour space. The image objects are written when content first draws the image.
+   */
+  image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   /** A transparency group for content appended to this document's pages. */
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
   /** Saves the document with its changes as chunks: views of the source and new buffers. */
@@ -315,7 +319,7 @@ class LoadedPdf implements LoadedDocument {
     return this.handles.separation(options);
   }
 
-  image(options: ImageOptions): PdfImage {
+  image(options: ImageOptions | ImageSourceOptions): PdfImage {
     return this.handles.image(options);
   }
 

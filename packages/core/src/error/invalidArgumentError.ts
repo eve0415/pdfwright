@@ -7,6 +7,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
  * - `color-conversion` — An incremental save cannot carry the colour conversion.
  * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
+ * - `invalid-image-options` — An image attachment supplies raw fields alongside a prepared source.
  * - `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
  * - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
  * - `object-streams-incremental` — An incremental save requests generation of object streams.
@@ -15,7 +16,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `object-number-in-use` — A candidate object number reaches or exceeds the first generated object stream number.
  * - `duplicate-object-number` — An object number is offered more than once for object-stream generation.
  * - `not-a-stream` — A stream read names a different kind of object or an absent object.
- * - `invalid-stream-data` — A stream's spans or byte length are invalid.
+ * - `invalid-stream-data` — A byte input has an unsupported type, invalid spans or an invalid length.
  * - `detached-input` — An input buffer was detached or resized below a retained byte range.
  * - `invalid-rational` — A rational value has a denominator that is not positive.
  * - `cyclic-object` — An array or dictionary being copied, written, compared or digested contains itself.
@@ -27,6 +28,7 @@ export type InvalidArgumentReason =
   | 'signed-document'
   | 'color-conversion'
   | 'invalid-save-options'
+  | 'invalid-image-options'
   | 'invalid-form-matrix'
   | 'invalid-object-stream-mode'
   | 'object-streams-incremental'
