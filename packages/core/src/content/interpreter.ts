@@ -2572,21 +2572,13 @@ class Interpreter {
     if (position === undefined) {
       return false;
     }
-    return endsWhereRenderersEnd(
-      position.source,
-      position.start,
-      image.data.byteLength,
-      directValues(image.parameters),
-      space,
-      {
-        maxDecodedBytes: this.document.maxDecodedBytes,
-        meter: currentMeter(),
-        warn: (): void => {
-          // What a decode warns of leaves where the data ends as it is.
-        },
+    return endsWhereRenderersEnd(position.source, position.start, image.data, directValues(image.parameters), space, {
+      maxDecodedBytes: this.document.maxDecodedBytes,
+      meter: currentMeter(),
+      warn: (): void => {
+        // What a decode warns of leaves where the data ends as it is.
       },
-      image.data,
-    );
+    });
   }
 
   private checkInlineImageEnd(step: Step, image: InlineImage<StreamBytes>, space: InlineImageSpace): void {

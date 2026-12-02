@@ -2,7 +2,7 @@ import type { InlineImageSpace } from './inlineImageEnd.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { byteView } from '../bytes/spanView.ts';
+import { byteRange, byteView } from '../bytes/spanView.ts';
 import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
@@ -34,7 +34,7 @@ const alike = (content: string, space: InlineImageSpace = GRAY, budget = Number.
   if (image === undefined) {
     throw new Error('the content holds no inline image');
   }
-  return endsWhereRenderersEnd(bytes, image.data.byteOffset - bytes.byteOffset, image.data.length, directValues(image.parameters), space, {
+  return endsWhereRenderersEnd(bytes, image.data.byteOffset - bytes.byteOffset, image.data, directValues(image.parameters), space, {
     maxDecodedBytes: 1_000_000,
     meter: processedBytesBudget(budget),
     warn: quiet,
@@ -250,7 +250,11 @@ it('keeps renderer agreement and charged work for filtered images across every c
     const parameters = directValues(first.parameters);
     const read = (bytes: ReturnType<typeof byteView>) => {
       const meter = processedBytesBudget(1_000_000);
-      const agrees = endsWhereRenderersEnd(bytes, start, first.data.length, parameters, GRAY, { maxDecodedBytes: 512, meter, warn: quiet });
+      const agrees = endsWhereRenderersEnd(bytes, start, byteRange(bytes, start, start + first.data.length), parameters, GRAY, {
+        maxDecodedBytes: 512,
+        meter,
+        warn: quiet,
+      });
       return { agrees, work: meter.used };
     };
     const one = read(content);

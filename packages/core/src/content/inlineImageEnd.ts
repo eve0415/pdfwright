@@ -3,7 +3,7 @@ import type { DecodeContext, FilterStep } from '../filter/decodeStream.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
-import { byteAt, byteRange, byteView } from '../bytes/spanView.ts';
+import { byteAt, byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeWithEnds } from '../filter/decodeStream.ts';
@@ -206,15 +206,14 @@ const endsAtMarker = (step: FilterStep): boolean => step.end !== undefined && on
 export const endsWhereRenderersEnd = (
   stream: ByteView,
   start: number,
-  length: number,
+  data: StreamBytes,
   parameters: ReadonlyArray<PdfDirectObject>,
   space: InlineImageSpace,
   context: DecodeContext,
-  knownData?: StreamBytes,
 ): boolean => {
   // The data is read a bounded number of times below, besides what decoding it charges.
+  const length = data.byteLength;
   context.meter.charge(length);
-  const data = knownData ?? byteRange(stream, start, start + length);
   const found = reading(parameters, space);
   if (found.kind === 'differs') {
     return false;
