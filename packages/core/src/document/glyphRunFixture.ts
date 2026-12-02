@@ -26,6 +26,18 @@ export const glyphFont: TrueTypeFont = parseTrueTypeFont(
   }),
 );
 
+export const hebrewFont: TrueTypeFont = parseTrueTypeFont(
+  syntheticTrueType({
+    name: 'Hebrew-Regular',
+    unitsPerEm: 2048,
+    glyphs: [{ advance: 1024 }, { advance: 768, box: [0, 0, 700, 1400] }, { advance: 512, box: [0, 0, 470, 1400] }],
+    characters: [
+      [0x05_d0, 1],
+      [0x05_d1, 2],
+    ],
+  }),
+);
+
 export const positioned = (glyphId: number, xAdvance: number, yAdvance = 0, xOffset = 0, yOffset = 0): PositionedGlyph => ({
   glyphId,
   xAdvance,

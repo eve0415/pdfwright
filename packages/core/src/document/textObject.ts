@@ -14,14 +14,14 @@ import { glyphCommands } from './drawGlyphs.ts';
  */
 export interface TextBuilder {
   /**
-   * Draws already-shaped clusters of an embedded font, in source order; the caller supplies original glyph IDs and X/Y advances and offsets in font units, with positive Y upward.
+   * Draws already-shaped clusters of an embedded font in logical source order, including right-to-left runs. The caller supplies original glyph IDs, including 0 for .notdef, and X/Y advances and offsets in font units, with positive Y upward.
    * Does no shaping, GSUB/GPOS reading, bidirectional reordering, line breaking or fallback; keep reordered glyphs in one cluster.
    * Selects the font and size with Tf and sets character spacing and rise to 0, horizontal scaling to 100 and rendering mode to 0; options.matrix starts the run independently of earlier text positioning and defaults to identity.
    * Writes Tm and Tj per glyph (ISO 32000-1:2008, 9.4.2–9.4.4), ending with both the pen and line origin at the sum of advances; offsets do not move the pen, and subsequent show or move starts there.
-   * Positions are rounded at the content's fractionDigits, without cumulative rounding; all glyph measurements, matrix components and emitted positions must be finite with magnitude at most 2,147,483,647, and size must be positive at that precision.
+   * The matrix and size are rounded to the content's fractionDigits before computing positions, then each position is rounded independently. All glyph measurements, matrix components and emitted positions must be finite with magnitude at most 2,147,483,647, and size must be positive at that precision.
    * One-glyph clusters use ToUnicode (9.10.3); multi-glyph clusters use one ActualText span (14.9.4), requiring PDF 1.4, with no individual Unicode mappings; extractText exposes the source through its actualText spans once per cluster.
-   * Fixed limits: 65,535 glyphs and 1 MiB of source UTF-16 bytes per call, 256 UTF-16 code units per cluster, and 65,535 CIDs and 1 MiB of retained UTF-16 mapping bytes per font; excess throws ResourceLimitError with glyph-run-glyphs, glyph-run-text, glyph-cluster-text, font-character-codes or font-unicode-bytes respectively.
-   * InvalidArgumentError reasons distinguish glyph-id, glyph-position, glyph-cluster, glyph-source-text and glyph-font; composite and invisible-overprint checks are the same as show.
+   * Fixed limits: 65,535 glyphs and 1 MiB of source UTF-16 bytes per call, 256 UTF-16 code units per cluster, and 65,535 distinct glyph-and-text pairs and 1 MiB of retained UTF-16 mapping bytes per embedded font, shared with show. Excess throws ResourceLimitError with reason glyph-run-glyphs, glyph-run-text, glyph-cluster-text, font-character-codes or font-unicode-bytes respectively.
+   * A font handle from another document throws InvalidArgumentError with reason glyph-font. Other argument errors use glyph-id, glyph-position, glyph-cluster or glyph-source-text. Composite and invisible-overprint checks are the same as show.
    * An empty run changes nothing; failure leaves earlier content, CIDs and text state intact.
    */
   drawGlyphs: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>, options: DrawGlyphsOptions) => void;

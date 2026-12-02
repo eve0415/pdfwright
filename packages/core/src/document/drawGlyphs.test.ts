@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { buildPdf } from '../testing/pdfBuilder.ts';
 
-import { glyphFont, ligaturePair, positioned } from './glyphRunFixture.ts';
+import { glyphFont, hebrewFont, ligaturePair, positioned } from './glyphRunFixture.ts';
 
 const pageBox = { mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) };
 const sources = (bytes: Uint8Array): string => {
@@ -56,6 +56,29 @@ describe('drawGlyphs', () => {
     ]);
     expect(page.actualText).toStrictEqual([{ text: 'fi', language: undefined, glyphs: [0, 1] }]);
     expect(sources(bytes)).toBe('fi');
+  });
+
+  it('places a logical right-to-left run in font units using the rounded starting matrix', () => {
+    const document = createDocument({ fractionDigits: 2 });
+    const font = embedFont(document, hebrewFont);
+    document.addPage(pageBox).draw(content => {
+      content.text(text => {
+        text.drawGlyphs(
+          font,
+          [
+            { text: 'א', glyphs: [positioned(1, -768, 0, -768)] },
+            { text: 'ב', glyphs: [positioned(2, -512, 0, -512)] },
+          ],
+          { size: 16, matrix: [1.004, 0, 0, 1, 100.004, 60.004] },
+        );
+      });
+    });
+    const bytes = document.save().toBytes();
+    expect(extractText(loadDocument(bytes), 0).glyphs.map(g => [g.gid, g.origin])).toStrictEqual([
+      [1, [94, 60]],
+      [2, [90, 60]],
+    ]);
+    expect(sources(bytes)).toBe('אב');
   });
 
   it('applies both advances and offsets under a rotated matrix and makes move relative to the final pen', () => {
