@@ -330,3 +330,23 @@ describe('icc multi-process lut tags', () => {
     expect(failure(tag, 46)).toStrictEqual({ reason: 'bad-tag-data', offset: START + 48 });
   });
 });
+
+it('rejects ranges outside the supplied multi-process tag', () => {
+  const tag = multiLutTag('mAB ', [3, 3], { b: identities(3) });
+  for (const [start, end] of [
+    [-1, tag.length],
+    [0, tag.length + 1],
+  ] as const) {
+    const read = () => readMultiLut(tag, start, end);
+    expect(read).toThrow(InvalidProfileError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'bad-tag-data', offset: start }));
+  }
+});
+
+it('rejects a CLUT whose last axis exceeds the entry cap by less than one grid width', () => {
+  // 64 * 37 * 109 * 65 is 16,777,280: rounding the remaining capacity up would admit 64 extra entries.
+  const grid = [64, 37, 109, 65];
+  const tag = multiLutTag('mAB ', [4, 1], { b: identities(1), a: identities(4), clut: { grid, precision: 1, values: [] } }, ['b', 'a', 'clut']);
+  expect(() => read(tag)).toThrow(ResourceLimitError);
+  expect(() => read(tag)).toThrow(expect.objectContaining({ reason: 'icc-clut-entries' }));
+});

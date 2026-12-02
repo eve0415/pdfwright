@@ -87,3 +87,53 @@ describe('properties', () => {
     );
   });
 });
+
+it('uses all four bytes of a box length when skipping a large box', () => {
+  const before = box('free', new Uint8Array(0x1_00_00_00 - 8));
+  expect(jpxHasRgbColor(jpx(rgb, 8, before), 0)).toBe(true);
+});
+
+it('requires each ordinary box to hold its eight-byte header', () => {
+  expect(jpxHasRgbColor(jpx(rgb, 8, box('free', new Uint8Array())), 0)).toBe(true);
+  const short = new Uint8Array(7);
+  new DataView(short.buffer).setUint32(0, 7);
+  short.set(new TextEncoder().encode('fre'), 4);
+  expect(jpxHasRgbColor(jpx(rgb, 8, short), 0)).toBe(false);
+});
+
+it('rejects a header box one byte beyond the data even when its colour box is complete', () => {
+  const bytes = jpx(rgb);
+  expect(jpxHasRgbColor(bytes, 0)).toBe(true);
+  new DataView(bytes.buffer).setUint32(signature.length, bytes.length - signature.length + 1);
+  expect(jpxHasRgbColor(bytes, 0)).toBe(false);
+});
+
+it('accepts an embedded ICC profile only for colour method 2', () => {
+  const profile = srgbProfileBytes();
+  const payload = Uint8Array.from([2, 0, 0, ...profile]);
+  expect(jpxHasRgbColor(jpx(box('colr', payload)), profile.length)).toBe(true);
+  payload[0] = 3;
+  expect(jpxHasRgbColor(jpx(box('colr', payload)), profile.length)).toBe(false);
+});
+
+it('returns false for invalid and unsupported embedded ICC profiles', () => {
+  for (const [offset, value] of [
+    [36, 0],
+    [8, 5],
+  ] as const) {
+    const profile = srgbProfileBytes();
+    profile[offset] = value;
+    const payload = Uint8Array.from([2, 0, 0, ...profile]);
+    expect(jpxHasRgbColor(jpx(box('colr', payload)), profile.length)).toBe(false);
+  }
+});
+
+it('refuses colour boxes shorter than the method, precedence and approximation fields across spans', () => {
+  for (const payload of [Uint8Array.of(2, 0, 0), Uint8Array.of(2, 0), Uint8Array.of(2), new Uint8Array()]) {
+    const bytes = jpx(box('colr', payload));
+    expect(jpxHasRgbColor(bytes, 0)).toBe(false);
+    for (const split of atEveryCut(bytes)) {
+      expect(jpxHasRgbColor(split, 0)).toBe(false);
+    }
+  }
+});
