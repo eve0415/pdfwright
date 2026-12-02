@@ -7,7 +7,11 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
  * - `color-conversion` — An incremental save cannot carry the colour conversion.
  * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
- * - `invalid-image-options` — An image attachment supplies raw fields alongside a prepared source.
+ * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or supplies invalid limits.
+ * - `image-data-length` — Flate image data does not fill the declared row layout.
+ * - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
+ * - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
+ * - `invalid-image-data` — Encoded image data is malformed or uses an unsupported encoding.
  * - `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
  * - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
  * - `object-streams-incremental` — An incremental save requests generation of object streams.
@@ -34,6 +38,10 @@ export type InvalidArgumentReason =
   | 'color-conversion'
   | 'invalid-save-options'
   | 'invalid-image-options'
+  | 'image-data-length'
+  | 'image-predictor-layout'
+  | 'image-jpeg-layout'
+  | 'invalid-image-data'
   | 'invalid-form-matrix'
   | 'invalid-object-stream-mode'
   | 'object-streams-incremental'

@@ -158,9 +158,15 @@ describe('fixture builder reachability', () => {
   });
 });
 
-it('keeps JPEG decoding and additional writers out of loadDocument and its stream readers', async () => {
+it('includes the JPEG reader for image validation without additional writers in loadDocument', async () => {
   const { modules, code } = await bundled('loadDocument', ROOTS.loadDocument);
-  expect(modules.filter(file => file.startsWith(path.join(SOURCE, 'jpeg') + path.sep))).toStrictEqual([]);
+  expect(sourceModules(modules).filter(file => file.startsWith('jpeg/'))).toStrictEqual([
+    'jpeg/decodeJpeg.ts',
+    'jpeg/jpegCoefficients.ts',
+    'jpeg/jpegMetadata.ts',
+    'jpeg/jpegProgressive.ts',
+    'jpeg/jpegSyntax.ts',
+  ]);
   expect(
     modules
       .map(file => path.relative(SOURCE, file))

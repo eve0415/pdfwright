@@ -80,7 +80,7 @@ export interface PdfDocument {
   addPage: (options: PageOptions) => PdfPage;
   separation: (options: SeparationOptions) => Separation;
   /**
-   * Flate-compresses raw samples and any soft mask at registration, even if the image is never drawn or the document is never saved.
+   * Validates and copies encoded Flate/JPEG input under a 16 MiB decoded-size limit, or Flate-compresses raw samples and any soft mask at registration, even if the image is never drawn or the document is never saved.
    * Attaching a prepared source shares its encoding and reuses the document's handle for that source and colour space.
    */
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
@@ -303,7 +303,7 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       documentPieceInfo = pieceInfoRecord(modificationDate, input.data);
     },
     group: handles.group,
-    image: handles.image,
+    image: imageOptions => withOperation([document], limits, () => handles.image(imageOptions)),
     separation: handles.separation,
     addPage: (page: PageOptions): PdfPage => {
       const normalized: PageOptions = { mediaBox: normalize(page.mediaBox) };

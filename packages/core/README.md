@@ -64,11 +64,58 @@ for (const document of documents) {
 const saved = documents.map(document => document.save());
 ```
 
-`PrepareImageOptions` takes the same dimensions, samples and optional soft mask, with `components` instead of `colorSpace`: 1 for gray or Separation, 3 for RGB, 4 for CMYK, and 1 for a 1-bit stencil.
+`PrepareImageOptions` takes the same dimensions, raw or encoded data and optional soft mask, with `components` instead of `colorSpace`: 1 for gray or Separation, 3 for RGB, 4 for CMYK, and 1 for a 1-bit stencil.
 Attaching requires a matching colour space and bit depth; a mismatch, a forged source handle or a Separation from another document throws `ValidationError` without a reason.
-Supplying raw image fields alongside a prepared source throws `InvalidArgumentError` with reason `invalid-image-options`.
+Supplying raw or encoded image fields alongside a prepared source throws `InvalidArgumentError` with reason `invalid-image-options`.
 The returned `PdfImage` belongs to the attaching document; the prepared source can be shared by created and loaded documents, including different documents' Separations.
 Attaching the same source with the same colour space in one document returns the same `PdfImage` and uses one image XObject.
+
+Both `document.image` and `prepareImage` also accept encoded data instead of `samples`, with `bytes` below holding the complete zlib stream:
+
+```ts
+import { createDocument } from '@pdfwright/core';
+
+const document = createDocument();
+const image = document.image({
+  width: 2000,
+  height: 2000,
+  colorSpace: 'DeviceRGB',
+  bitsPerComponent: 8,
+  data: bytes,
+  filter: 'FlateDecode',
+});
+```
+
+`ImageData` accepts `{ samples }`, `{ data, filter: 'FlateDecode', decodeParms? }` or `{ data, filter: 'DCTDecode' }` for the image and for its optional soft mask.
+Encoded `data` must be a `Uint8Array`; raw samples also accept `Uint8ClampedArray`.
+Raw and encoded fields cannot be combined, even when a field is `undefined` (`InvalidArgumentError`, `invalid-image-options`).
+
+Flate data is inflated once during registration, checked for a complete zlib wrapper and checksum, and required to fill exactly the declared byte-aligned rows, including packed 1-bit stencils.
+`ImageDecodeParms` uses `predictor`, `colors`, `bitsPerComponent` and `columns`, with PDF defaults 1, 1, 8 and 1.
+Predictor 1 leaves the samples unchanged; 2 reverses TIFF horizontal differences; values 10 or greater use PNG row tags 0–4, including the per-row selection of predictor 15 (ISO 32000-1:2008, 7.4.4.4).
+For prediction, the components, bit depth and columns must equal the image's layout, and every row must be complete, including its PNG tag.
+The same rules apply to a mask's own dimensions and one 8-bit component.
+
+JPEG registration reads the headers with `decodeJpeg` without decoding sample rows.
+It accepts 8-bit sequential and progressive frames and checks the frame dimensions and component count: 1 for gray or Separation, 3 for RGB and 4 for CMYK (ISO 32000-1:2008, 7.4.8 and 8.9.5.1).
+A JPEG cannot be a 1-bit stencil.
+Four-component JPEGs with Adobe APP14 get `/Decode [1 0 1 0 1 0 1 0]`, following the reader's `invertedCmyk` hint; other JPEGs keep their normal decode range.
+The JPEG reader's row, coefficient, scan and work limits still apply during header reading; malformed entropy codes that only sample decoding can detect are not checked by registration.
+
+Encoded input validation has a decoded-size limit of 16 MiB per image or mask by default and a processed-bytes budget of 1 GiB across both.
+A loaded document uses its configured `maxDecodedBytes` and `maxProcessedBytes` instead.
+For a reusable source, `prepareImage(options, { maxDecodedBytes, maxProcessedBytes })` sets these limits independently; each must be a non-negative safe integer.
+The budget counts encoded bytes once before copying and reading them, inflated bytes including PNG row tags, and predictor output bytes.
+Past a limit, validation throws `ResourceLimitError` with reason `max-decoded-bytes` or `max-processed-bytes`; the JPEG reader's other limits keep their existing reasons.
+Raw sample compression and attachment of an already validated source do not spend this validation budget.
+
+Encoded length mismatches throw `InvalidArgumentError` with reason `image-data-length`, predictor layout mismatches use `image-predictor-layout`, and JPEG frame mismatches use `image-jpeg-layout`.
+Malformed or unsupported encoded data uses `invalid-image-data`.
+
+Encoded arrays are copied before validation, and decode parameters are snapshotted.
+The copied stream bytes are written unchanged, without recompression; validation never runs again on attachment or save.
+The caller can change or release the input after registration, just as with raw samples.
+During Flate validation the encoded copy, inflater scratch and decoded output coexist; predictor reversal may also allocate an output array, all released when validation finishes.
 
 Encoding reads the caller's arrays synchronously without retaining or copying the raw samples.
 During encoding, the input, compression scratch and encoded output coexist; after the call returns, the library keeps only the encoded image and soft-mask arrays plus their dimensions and component layout.
@@ -329,6 +376,8 @@ Resolving a stream's `Length`, `Filter` or `DecodeParms` can parse objects and d
 ## Work per operation
 
 Two limits bound the work of one operation on a document, each with its own reason: `maxProcessedBytes` (`max-processed-bytes`) bounds the bytes decoded and parsed, and `maxImageBytes` (`max-image-bytes`) bounds the decoded image bytes that colour conversion reads. Past either, the operation throws `ResourceLimitError` with that reason.
+
+Encoded image registration with `document.image` also runs as one operation and charges its validation work.
 
 An operation is `loadDocument` itself, or one later call that reads the document: a `LoadedDocument` or `LoadedPage` method, `save`, or a function that takes the document, such as `convertToCmyk`, `listFonts`, `extractText`, `readMetadata` or `checkPdfX4`. Each call starts with its whole budgets, not with what earlier calls left. Parsed objects and decoded object streams that an earlier call left in the document's caches cost nothing to read again, so a repeated call can cost less than the first, or as much again once the caches have dropped what it reads. A streamed save generates its converted images again on every read, so each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one stream from `toStream`) has budgets of its own.
 
@@ -643,7 +692,11 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
 - `color-conversion` — An incremental save cannot carry the colour conversion.
 - `invalid-save-options` — The save options are not an object or name an invalid save mode.
-- `invalid-image-options` — An image attachment supplies raw fields alongside a prepared source.
+- `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or supplies invalid limits.
+- `image-data-length` — Flate image data does not fill the declared row layout.
+- `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
+- `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
+- `invalid-image-data` — Encoded image data is malformed or uses an unsupported encoding.
 - `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
 - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
 - `object-streams-incremental` — An incremental save requests generation of object streams.

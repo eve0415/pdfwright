@@ -184,6 +184,7 @@ export { cmyk, gray, rgb } from './document/color.ts';
 export type { DeviceColor } from './document/color.ts';
 export type { GraphicsStateOptions, PaintOptions } from './document/contentBuilder.ts';
 export type { Separation, SeparationOptions } from './document/separation.ts';
+export type { ImageData, ImageDecodeParms, PrepareImageLimits } from './document/encodedImage.ts';
 export { prepareImage } from './document/image.ts';
 export type { ImageColorSpace, ImageOptions, ImageSourceOptions, PdfImage, PreparedImage, PrepareImageOptions } from './document/image.ts';
 export type { GroupOptions, PdfGroup } from './document/group.ts';

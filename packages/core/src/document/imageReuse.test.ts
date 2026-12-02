@@ -31,14 +31,15 @@ const noise = (length: number): Uint8Array => {
   });
 };
 
-const longOptions = (): ImageOptions => ({
-  width: 128,
-  height: 128,
-  colorSpace: 'DeviceRGB',
-  bitsPerComponent: 8,
-  samples: noise(128 * 128 * 3),
-  softMask: { width: 128, height: 130, samples: noise(128 * 130) },
-});
+const longOptions = () =>
+  ({
+    width: 128,
+    height: 128,
+    colorSpace: 'DeviceRGB',
+    bitsPerComponent: 8,
+    samples: noise(128 * 128 * 3),
+    softMask: { width: 128, height: 130, samples: noise(128 * 130) },
+  }) satisfies ImageOptions;
 
 const payloads = (saved: BufferedSavedPdf): ReadonlyArray<Uint8Array> => saved.chunks.filter(chunk => chunk.length >= 16_384);
 
@@ -221,7 +222,7 @@ describe('encoded image reuse', () => {
     const options = longOptions();
     const source = prepareImage({ ...options, components: 3 });
     options.samples.fill(0);
-    options.softMask?.samples.fill(0);
+    options.softMask.samples.fill(0);
     expect([Object.isFrozen(source), Object.keys(source)]).toStrictEqual([true, ['kind']]);
     const empty = createDocument();
     empty.addPage({ mediaBox: box });

@@ -17,6 +17,7 @@ import { createContentHooks, createResourceRecord, groupRecord, separationRecord
 import { colorantKey, createSeparationRecord } from './separation.ts';
 
 export interface HandleOptions {
+  readonly maxDecodedBytes?: number;
   readonly fractionDigits: number;
   readonly asciiOnlyColorants: boolean;
 }
@@ -89,7 +90,7 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       return handle;
     },
     image: (imageOptions): PdfImage => {
-      const { record, source } = createImageRecord(imageOptions, separation => separationRecord(records, separation));
+      const { record, source } = createImageRecord(imageOptions, separation => separationRecord(records, separation), options.maxDecodedBytes);
       if (source === undefined) {
         return registerImage(record);
       }

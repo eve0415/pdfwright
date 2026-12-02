@@ -1,0 +1,423 @@
+import type { ImageOptions, ImageSourceOptions, PrepareImageOptions } from './image.ts';
+
+import { zlibSync } from 'fflate';
+import { describe, expect, it } from 'vitest';
+
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { decodeStream } from '../filter/decodeStream.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
+import { pt } from '../length/length.ts';
+import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
+
+import { createDocumentHandles } from './documentHandles.ts';
+import { imageJpeg } from './encodedImageFixture.ts';
+import { imageObject, softMaskObject } from './image.ts';
+import { prepareImage } from './image.ts';
+import { entry, pageResource, reload } from './inspectSaved.ts';
+import { loadDocument } from './loadDocument.ts';
+import { currentMeter, withOperation } from './operation.ts';
+import { createDocument } from './pdfDocument.ts';
+import { rect } from './rect.ts';
+import { imageRecord } from './resourceRecord.ts';
+
+const box = rect(pt(0), pt(0), pt(24), pt(24));
+const gray = { width: 2, height: 2, colorSpace: 'DeviceGray', bitsPerComponent: 8 } as const;
+const samples = Uint8Array.of(23, 197, 79, 143);
+const encoded = { ...gray, filter: 'FlateDecode', data: deflateZlib(samples) } as const;
+const save = (options: ImageOptions | ImageSourceOptions) => {
+  const document = createDocument();
+  const image = document.image(options);
+  document.addPage({ mediaBox: box }).draw(content => {
+    content.image(image, [24, 0, 0, 24, 0, 0]);
+  });
+  return document.save();
+};
+describe.each(['direct', 'prepared'] as const)('%s encoded image', mode => {
+  const attach = (options: ImageOptions): ImageOptions | ImageSourceOptions =>
+    mode === 'direct' ? options : { source: prepareImage({ ...options, components: 1 }), colorSpace: options.colorSpace };
+
+  it('writes the same complete PDF from raw and Flate samples, including an encoded soft mask', () => {
+    const softMask = { width: 1, height: 3, samples: Uint8Array.of(51, 219, 97) };
+    const raw = save({ ...gray, samples, softMask });
+    const written = save(attach({ ...encoded, softMask: { width: 1, height: 3, data: deflateZlib(softMask.samples), filter: 'FlateDecode' } }));
+    expect(written.toBytes()).toStrictEqual(raw.toBytes());
+  });
+
+  it.each([3, 5])('rejects %s decoded bytes when four are declared', length => {
+    {
+      const run = () => save(attach({ ...encoded, data: deflateZlib(new Uint8Array(length)) }));
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'image-data-length' }));
+    }
+  });
+
+  it.each([1, 2, 10, 11, 12, 13, 14, 15, 16])('accepts predictor %s and retains its exact stream', predictor => {
+    // Two unequal rows; every PNG tag and TIFF horizontal difference has a distinct reconstruction.
+    const inputs = [
+      [0, 23, 197, 0, 79, 143],
+      [1, 23, 174, 1, 79, 64],
+      [2, 23, 197, 2, 56, 202],
+      [3, 23, 186, 3, 68, 5],
+      [4, 23, 174, 4, 56, 202],
+      [1, 23, 174, 4, 56, 202],
+    ];
+    const predicted = predictor === 1 ? samples : predictor === 2 ? Uint8Array.of(23, 174, 79, 64) : Uint8Array.from(inputs[Math.min(predictor - 10, 5)] ?? []);
+    const data = deflateZlib(predicted);
+    const written = reload(save(attach({ ...encoded, data, decodeParms: { predictor, columns: 2, colors: 1, bitsPerComponent: 8 } })));
+    const image = pageResource(written, 0, 'XObject', 'Im1');
+    if (image.kind !== 'stream') {
+      throw new Error('missing image stream');
+    }
+    expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
+    withOperation([], { maxProcessedBytes: 1000, maxImageBytes: 1000 }, () => {
+      expect(
+        decodeStream(image, {
+          maxDecodedBytes: 4,
+          meter: currentMeter(),
+          warn: warning => {
+            throw new Error(warning.code);
+          },
+        }),
+      ).toStrictEqual(samples);
+    });
+  });
+
+  it.each([
+    { columns: 1, colors: 1, bitsPerComponent: 8 },
+    { columns: 2, colors: 3, bitsPerComponent: 8 },
+    { columns: 2, colors: 1, bitsPerComponent: 1 },
+  ])('rejects a predictor layout that disagrees with the image: %j', decodeParms => {
+    {
+      const run = () => save(attach({ ...encoded, decodeParms: { predictor: 12, ...decodeParms } }));
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'image-predictor-layout' }));
+    }
+  });
+
+  it('rejects an extra PNG row tag even when the reconstructed byte count matches', () => {
+    const data = deflateZlib(Uint8Array.of(0, 23, 197, 0, 79, 143, 0));
+    {
+      const run = () => save(attach({ ...encoded, data, decodeParms: { predictor: 15, columns: 2 } }));
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'image-data-length' }));
+    }
+  });
+
+  it.each(['checksum', 'truncated', 'tag', 'predictor'] as const)('rejects malformed Flate input: %s', kind => {
+    const data = encoded.data.slice();
+    if (kind === 'checksum') {
+      data[data.length - 1] = 0;
+    }
+    const options =
+      kind === 'tag'
+        ? { ...encoded, data: deflateZlib(Uint8Array.of(5, 23, 197, 0, 79, 143)), decodeParms: { predictor: 15, columns: 2 } }
+        : kind === 'predictor'
+          ? { ...encoded, decodeParms: { predictor: 3 } }
+          : { ...encoded, data: kind === 'truncated' ? data.subarray(0, 3) : data };
+    {
+      const run = () => save(attach(options));
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+    }
+  });
+});
+
+describe('encoded image ownership and limits', () => {
+  it('copies encoded image and mask arrays before returning', () => {
+    const data = encoded.data.slice();
+    const mask = deflateZlib(Uint8Array.of(47, 201));
+    const options = { ...encoded, data, softMask: { width: 2, height: 1, filter: 'FlateDecode', data: mask } } as const;
+    const expected = save(options).toBytes();
+    const source = prepareImage({ ...options, components: 1 });
+    data.fill(0);
+    mask.fill(0);
+    expect(save({ source, colorSpace: 'DeviceGray' }).toBytes()).toStrictEqual(expected);
+  });
+
+  it('retains an independent encoding and shares both stream arrays across attachments and writes', () => {
+    const data = zlibSync(samples, { level: 0 });
+    const alpha = Uint8Array.of(13, 109, 201);
+    const maskData = zlibSync(alpha, { level: 0 });
+    expect(data).not.toStrictEqual(deflateZlib(samples));
+    const source = prepareImage({ ...encoded, data, components: 1, softMask: { width: 3, height: 1, data: maskData, filter: 'FlateDecode' } });
+    const records = [0, 1].map(() => {
+      const handles = createDocumentHandles({ fractionDigits: 5, asciiOnlyColorants: false });
+      return imageRecord(handles.records, handles.image({ source, colorSpace: 'DeviceGray' }));
+    });
+    const previous: Array<Uint8Array> = [];
+    for (const record of records) {
+      if (record.softMask === undefined) {
+        throw new Error('missing mask');
+      }
+      for (let write = 0; write < 2; write++) {
+        for (const [index, object] of [imageObject(record), softMaskObject(record.softMask)].entries()) {
+          if (object.kind !== 'stream') {
+            throw new Error('missing stream');
+          }
+          expect(object.data).toStrictEqual(index === 0 ? data : maskData);
+          if (previous[index] === undefined) {
+            previous[index] = contiguousStreamBytes(object.data);
+          }
+          expect(object.data).toBe(previous[index]);
+        }
+      }
+    }
+  });
+
+  it.each([1, 2, 15])('validates packed stencil rows with predictor %s', predictor => {
+    const packed = Uint8Array.of(0xb3, 0x80, 0x69, 0);
+    const predicted = predictor === 1 ? packed : predictor === 2 ? Uint8Array.of(0xea, 0, 0x5d, 0x80) : Uint8Array.of(0, 0xb3, 0x80, 0, 0x69, 0);
+    const options: ImageOptions = {
+      width: 9,
+      height: 2,
+      colorSpace: 'ImageMask',
+      bitsPerComponent: 1,
+      data: deflateZlib(predicted),
+      filter: 'FlateDecode',
+      decodeParms: { predictor, columns: 9, bitsPerComponent: 1 },
+    };
+    const written = reload(save(options));
+    const stream = pageResource(written, 0, 'XObject', 'Im1');
+    if (stream.kind !== 'stream') {
+      throw new Error('missing stencil');
+    }
+    withOperation([], { maxProcessedBytes: 1000, maxImageBytes: 1000 }, () => {
+      expect(
+        decodeStream(stream, {
+          maxDecodedBytes: 4,
+          meter: currentMeter(),
+          warn: () => {
+            throw new Error('unexpected warning');
+          },
+        }),
+      ).toStrictEqual(packed);
+    });
+    expect(entry(written, stream, 'Decode')).toStrictEqual(pdfArray([pdfInteger(1), pdfInteger(0)]));
+  });
+
+  it('uses PDF predictor defaults and snapshots parameters', () => {
+    const decodeParms = { predictor: 2 };
+    const data = deflateZlib(samples);
+    const source = prepareImage({ width: 1, height: 4, components: 1, bitsPerComponent: 8, data, filter: 'FlateDecode', decodeParms });
+    decodeParms.predictor = 3;
+    const written = reload(save({ source, colorSpace: 'DeviceGray' }));
+    const parms = entry(written, pageResource(written, 0, 'XObject', 'Im1'), 'DecodeParms');
+    expect(['Predictor', 'Colors', 'BitsPerComponent', 'Columns'].map(key => entry(written, parms, key))).toStrictEqual([2, 1, 8, 1].map(pdfInteger));
+  });
+
+  it.each([null, 'predictor', { predictor: 1.5 }, { colors: 0 }, { columns: Number.POSITIVE_INFINITY }, { bitsPerComponent: 3 }])(
+    'rejects invalid decode parameters %j',
+    decodeParms => {
+      const options = { ...encoded };
+      Object.assign(options, { decodeParms });
+      {
+        const run = () => save(options);
+        expect(run).toThrow(InvalidArgumentError);
+        expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+      }
+    },
+  );
+
+  it.each([new Uint8ClampedArray([1, 2]), new Uint16Array([1, 2]), [1, 2]])('accepts Uint8Array and rejects an unsupported encoded array %j', data => {
+    expect(prepareImage({ ...encoded, components: 1 }).kind).toBe('PreparedImage');
+    const options = { ...encoded };
+    Object.assign(options, { data });
+    {
+      const run = () => save(options);
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'invalid-stream-data' }));
+    }
+  });
+
+  it.each([{ maxDecodedBytes: -1 }, { maxProcessedBytes: 1.5 }])('rejects invalid validation limits %j', limits => {
+    {
+      const run = () => prepareImage({ ...encoded, components: 1 }, limits);
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+    }
+  });
+
+  it('counts the mask and main image against one validation budget', () => {
+    const options: PrepareImageOptions = { ...encoded, components: 1, softMask: { width: 2, height: 2, data: encoded.data, filter: 'FlateDecode' } };
+    const cost = 2 * (encoded.data.length + samples.length);
+    expect(prepareImage(options, { maxProcessedBytes: cost }).kind).toBe('PreparedImage');
+    {
+      const run = () => prepareImage(options, { maxProcessedBytes: cost - 1 });
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    }
+    {
+      const run = () => prepareImage({ ...options, softMask: { width: 2, height: 3, data: encoded.data, filter: 'FlateDecode' } });
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'image-data-length' }));
+    }
+  });
+
+  it('charges validation once and reuses the encoded arrays on both saves', () => {
+    const document = createDocument();
+    withOperation([document], { maxProcessedBytes: 1000, maxImageBytes: 1000 }, () => {
+      const image = document.image(encoded);
+      const used = currentMeter().used;
+      expect(used).toBe(encoded.data.length + samples.length);
+      document.addPage({ mediaBox: box }).draw(content => {
+        content.image(image, [24, 0, 0, 24, 0, 0]);
+      });
+      const first = document.save();
+      const second = document.save();
+      expect(currentMeter().used).toBe(used);
+      expect(second.toBytes()).toStrictEqual(first.toBytes());
+      expect(second.toBytes()).toStrictEqual(save({ ...gray, samples }).toBytes());
+    });
+  });
+
+  it('returns the same unrecompressed payloads on two saves in each of two documents', () => {
+    const bytes = Uint8Array.from({ length: 16_384 }, (_, index) => (index * 73 + 19) % 256);
+    const data = zlibSync(bytes, { level: 0 });
+    const source = prepareImage({ width: 128, height: 128, components: 1, bitsPerComponent: 8, data, filter: 'FlateDecode' });
+    let previous: Uint8Array | undefined;
+    for (let documentIndex = 0; documentIndex < 2; documentIndex++) {
+      const document = createDocument();
+      document.image({ source, colorSpace: 'DeviceGray' });
+      for (let write = 0; write < 2; write++) {
+        const payloads = document.save().chunks.filter(chunk => chunk.length >= 16_384);
+        expect(payloads).toStrictEqual([data]);
+        previous ??= payloads[0];
+        expect(payloads[0]).toBe(previous);
+      }
+    }
+  });
+
+  it.each([1, 12])('bounds inflated and predicted output for predictor %s at the limit and one past it', predictor => {
+    const data = predictor === 1 ? encoded.data : deflateZlib(Uint8Array.of(2, 23, 197, 2, 56, 202));
+    const options: PrepareImageOptions = { ...encoded, components: 1, data, decodeParms: { predictor, columns: 2 } };
+    const cost = data.length + (predictor === 1 ? 4 : 6 + 4);
+    expect(prepareImage(options, { maxDecodedBytes: 4, maxProcessedBytes: cost }).kind).toBe('PreparedImage');
+    {
+      const run = () => prepareImage(options, { maxDecodedBytes: 3 });
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    }
+    {
+      const run = () => prepareImage(options, { maxProcessedBytes: cost - 1 });
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    }
+  });
+
+  it('uses a loaded document’s decoded-size limit for registration', () => {
+    const bytes = createDocument().save().toBytes();
+    expect(loadDocument(bytes, { maxDecodedBytes: 4 }).image(encoded).kind).toBe('PdfImage');
+    {
+      const run = () => loadDocument(bytes, { maxDecodedBytes: 3 }).image(encoded);
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    }
+  });
+
+  it('shares the loaded document’s processed-bytes meter', () => {
+    const document = loadDocument(createDocument().save().toBytes());
+    const cost = encoded.data.length + samples.length;
+    const register = (maxProcessedBytes: number) => withOperation([document], { maxProcessedBytes, maxImageBytes: 1000 }, () => document.image(encoded));
+    expect(register(cost).kind).toBe('PdfImage');
+    {
+      const run = () => register(cost - 1);
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    }
+  });
+
+  it.each(['data', 'filter', 'decodeParms'] as const)('rejects %s alongside a prepared source or raw samples', field => {
+    const source = prepareImage({ ...gray, components: 1, samples });
+    const options: ImageSourceOptions = { source, colorSpace: 'DeviceGray' };
+    Object.assign(options, { [field]: undefined });
+    {
+      const run = () => save(options);
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+    }
+    const raw = { ...gray, samples };
+    Object.assign(raw, { [field]: undefined });
+    {
+      const run = () => save(raw);
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+    }
+  });
+});
+
+describe('JPEG image registration', () => {
+  it('checks JPEG decoded-size and encoded-byte budgets at the boundary', () => {
+    const data = imageJpeg(3);
+    const options: PrepareImageOptions = { width: 8, height: 8, components: 3, bitsPerComponent: 8, data, filter: 'DCTDecode' };
+    expect(prepareImage(options, { maxDecodedBytes: 192, maxProcessedBytes: data.length }).kind).toBe('PreparedImage');
+    {
+      const run = () => prepareImage(options, { maxDecodedBytes: 191 });
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    }
+    {
+      const run = () => prepareImage(options, { maxProcessedBytes: data.length - 1 });
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    }
+  });
+  it.each([1, 3, 4] as const)('preserves baseline and progressive JPEG streams with %s components', components => {
+    for (const progressive of [false, true]) {
+      for (const adobe of [false, true]) {
+        const data = imageJpeg(components, progressive, adobe);
+        const colorSpace = components === 1 ? 'DeviceGray' : components === 3 ? 'DeviceRGB' : 'DeviceCMYK';
+        const source = prepareImage({ width: 8, height: 8, components, bitsPerComponent: 8, data, filter: 'DCTDecode' });
+        const written = reload(save({ source, colorSpace }));
+        const image = pageResource(written, 0, 'XObject', 'Im1');
+        if (image.kind !== 'stream') {
+          throw new Error('missing JPEG image');
+        }
+        expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
+        expect(entry(written, image, 'Filter')).toStrictEqual(pdfName('DCTDecode'));
+        expect(image.dictionary.get(pdfName('Decode').bytes)).toStrictEqual(
+          components === 4 && adobe ? pdfArray([1, 0, 1, 0, 1, 0, 1, 0].map(pdfInteger)) : undefined,
+        );
+      }
+    }
+  });
+
+  it.each([{ width: 7 }, { height: 9 }, { colorSpace: 'DeviceGray' }, { colorSpace: 'DeviceCMYK' }] as const)(
+    'rejects a declaration inconsistent with the JPEG frame: %j',
+    change => {
+      const options: ImageOptions = { width: 8, height: 8, colorSpace: 'DeviceRGB', bitsPerComponent: 8, data: imageJpeg(3), filter: 'DCTDecode', ...change };
+      {
+        const run = () => save(options);
+        expect(run).toThrow(InvalidArgumentError);
+        expect(run).toThrow(expect.objectContaining({ reason: 'image-jpeg-layout' }));
+      }
+    },
+  );
+
+  it('rejects JPEG stencil data and truncated headers', () => {
+    {
+      const run = () => save({ width: 8, height: 8, colorSpace: 'ImageMask', bitsPerComponent: 1, data: imageJpeg(1), filter: 'DCTDecode' });
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'image-jpeg-layout' }));
+    }
+    {
+      const run = () => save({ ...encoded, filter: 'DCTDecode', data: Uint8Array.of(255, 216, 255) });
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+    }
+  });
+
+  it('accepts an encoded gray JPEG soft mask', () => {
+    const data = imageJpeg(1);
+    const written = reload(save({ ...encoded, softMask: { width: 8, height: 8, data, filter: 'DCTDecode' } }));
+    const mask = entry(written, pageResource(written, 0, 'XObject', 'Im1'), 'SMask');
+    if (mask.kind !== 'stream') {
+      throw new Error('missing mask');
+    }
+    expect(contiguousStreamBytes(mask.data)).toStrictEqual(data);
+    expect(entry(written, mask, 'Filter')).toStrictEqual(pdfName('DCTDecode'));
+    expect([...decodeJpeg(data).rows()].flatMap(row => [...row])).toStrictEqual(Array.from({ length: 64 }, () => 32));
+  });
+});
