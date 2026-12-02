@@ -1,4 +1,5 @@
-import type { CodespaceRange } from './parseCMap.ts';
+import type { CMapCode } from './mappingTable.ts';
+import type { CidMapping, CodespaceRange } from './parseCMap.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -92,6 +93,37 @@ describe('CMaps', () => {
     const cmap = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <02> <FFFF> endbfrange');
     expect([0, 1, 2].map(value => cmap.unicode({ value, length: 1 }))).toStrictEqual(['\uFFFF', '\uFFFD', '\uFFFD']);
   });
+
+  it.each([100, 200, 400])('reads only the winning mapping for each of %i distinct codes past overlapping narrow ranges', count => {
+    let narrowEnds = 0;
+    let wideStarts = 0;
+    const cids: Array<CidMapping> = [
+      {
+        length: 2,
+        get low(): number {
+          wideStarts++;
+          return 0;
+        },
+        high: count * 2 + 4,
+        cid: 1000,
+      },
+      ...Array.from({ length: count }, (_, index): CidMapping => ({
+        length: 2,
+        low: index + 1,
+        get high(): number {
+          narrowEnds++;
+          return index + 2;
+        },
+        cid: 2000 + index,
+      })),
+    ];
+    const cmap = new CMap({ ...parseCMap(latin1Bytes(''), 32), cids });
+    narrowEnds = 0;
+    wideStarts = 0;
+    const values = Array.from({ length: count }, (_, index) => count + 3 + index);
+    expect(values.map(value => cmap.mapped({ length: 2, value }))).toStrictEqual(values.map(value => 1000 + value));
+    expect({ narrowEnds, wideStarts }).toStrictEqual({ narrowEnds: 0, wideStarts: count });
+  });
 });
 
 const hexOf = (bytes: ReadonlyArray<number>): string => `<${bytes.map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;
@@ -101,6 +133,18 @@ const matches = (range: CodespaceRange, bytes: Uint8Array, offset: number): bool
   offset + range.low.length <= bytes.length &&
   [...range.low].every((low, index) => (bytes[offset + index] ?? -1) >= low && (bytes[offset + index] ?? 256) <= (range.high[index] ?? -1));
 
+const codeHex = (value: number, length: number): string => `<${value.toString(16).padStart(length * 2, '0')}>`;
+
+// A single-code mapping wins over any range. Among ranges, the highest lower bound wins; equal bounds and duplicate singles prefer the last definition.
+const linearMapping = (mappings: ReadonlyArray<CidMapping>, { length, value }: CMapCode): CidMapping | undefined =>
+  mappings.findLast(mapping => mapping.length === length && mapping.low === value && mapping.high === value) ??
+  mappings.reduce<CidMapping | undefined>((best, mapping) => {
+    if (mapping.length === length && mapping.low <= value && value <= mapping.high && (best === undefined || best.low <= mapping.low)) {
+      return mapping;
+    }
+    return best;
+  }, undefined);
+
 describe('properties', () => {
   // Codespace ranges of 1 to 4 bytes over the byte values 0 to 7, so that random strings often match a range in part.
   const bound = fc.integer({ min: 0, max: 7 });
@@ -108,6 +152,41 @@ describe('properties', () => {
     .integer({ min: 1, max: 4 })
     .chain(length => fc.array(fc.tuple(bound, bound), { minLength: length, maxLength: length }))
     .map((pairs): CodespaceRange => ({ low: Uint8Array.from(pairs, ([a, b]) => Math.min(a, b)), high: Uint8Array.from(pairs, ([a, b]) => Math.max(a, b)) }));
+
+  const length = fc.integer({ min: 1, max: 4 });
+  const value = fc.integer({ min: 0, max: 64 });
+  const codeRange = fc.record({ length, low: value, high: value });
+
+  it('agrees with a linear scan for sorted and unsorted CMaps with overlapping, nested, duplicate and reversed ranges', () => {
+    fc.assert(
+      fc.property(length, fc.integer({ min: 0, max: 40 }), fc.array(codeRange, { maxLength: 15 }), (size, base, extra) => {
+        const local = (low: number, high: number) => ({ length: size, low: base + low, high: base + high });
+        const mappings = [local(0, 16), local(7, 20), local(4, 6), local(7, 13), local(7, 13), local(10, 10), local(10, 10), local(15, 11), ...extra].map(
+          (mapping, index): CidMapping => ({ ...mapping, cid: 0x40_00 + index * 256 }),
+        );
+        const codes = [1, 2, 3, 4].flatMap(length => Array.from({ length: 66 }, (_, value): CMapCode => ({ length, value })));
+        for (const input of [mappings, mappings.toSorted((left, right) => left.length - right.length || left.low - right.low)]) {
+          const rows = input.map(({ length, low, high, cid }) => [`${codeHex(low, length)} ${codeHex(high, length)}`, cid] as const);
+          const cids = rows.map(([bounds, cid]) => `${bounds} ${String(cid)}`).join(' ');
+          const unicode = rows.map(([bounds, cid]) => `${bounds} ${codeHex(cid, 2)}`).join(' ');
+          const count = String(rows.length);
+          const cmap = cmapOf(
+            `${count} begincidrange ${cids} endcidrange ${count} beginnotdefrange ${cids} endnotdefrange ${count} beginbfrange ${unicode} endbfrange`,
+          );
+          expect(codes.map(code => [cmap.mapped(code), cmap.notdef(code), cmap.unicode(code)])).toStrictEqual(
+            codes.map(code => {
+              const mapping = linearMapping(input, code);
+              if (mapping === undefined) {
+                return [undefined, undefined, undefined];
+              }
+              const mapped = mapping.cid + code.value - mapping.low;
+              return [mapped, mapping.cid, String.fromCodePoint(mapped)];
+            }),
+          );
+        }
+      }),
+    );
+  });
 
   it('splits any string into codes that consume it exactly, each valid one matching a range and each invalid one matching none', () => {
     fc.assert(
