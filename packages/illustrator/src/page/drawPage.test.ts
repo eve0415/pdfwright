@@ -4,6 +4,7 @@ import type { LoadedDocument, PdfObject } from '@pdfwright/core';
 import {
   contiguousStreamBytes,
   PdfDictionaryEntries,
+  UnsupportedFeatureError,
   ValidationError,
   createDocument,
   inflateZlib,
@@ -105,6 +106,44 @@ const model = (
   bleed === undefined ? { artboards: [artboard], layers, lastModified: date } : { artboards: [artboard], bleed, layers, lastModified: date };
 
 describe('visible Illustrator page', () => {
+  it('writes distinct process colors to the fill and stroke channels', () => {
+    const painted: PathItem = {
+      kind: 'path',
+      geometry: path.geometry,
+      fill: { paint: { kind: 'process', cmyk: [0.1, 0.2, 0.3, 0.4] } },
+      stroke: { paint: { kind: 'process', cmyk: [0.7, 0.6, 0.5, 0.4] }, width: 2 },
+    };
+    // ISO 32000-1:2008, 8.6.8, Table 74: k sets nonstroking CMYK, K sets stroking CMYK.
+    expect(pageContent(render(model([{ name: 'Art', items: [painted] }])))).toBe(
+      'q\n1 0 0 1 0 0 cm\nq\n/GS1 gs\n0.1 0.2 0.3 0.4 k\n0.7 0.6 0.5 0.4 K\n2 w\n10 10 m\n40 10 l\n40 30 l\n10 30 l\nh\nB\nQ\nQ\n',
+    );
+  });
+
+  it.each([
+    { edge: 'left', touching: { x: -13, y: 10, width: 10, height: 20 }, inside: { x: -12, y: 10, width: 10, height: 20 }, rect: [0, 13, 1, 33] },
+    { edge: 'bottom', touching: { x: 10, y: -23, width: 20, height: 20 }, inside: { x: 10, y: -22, width: 20, height: 20 }, rect: [13, 0, 33, 1] },
+  ])('omits art touching the $edge media edge and keeps a one-point overlap', ({ touching, inside, rect }) => {
+    // ISO 32000-1:2008, 14.11.2.1: the ArtBox is constrained by the MediaBox, with CropBox as its default.
+    const boxes = [touching, inside].map(bounds => {
+      const raster: Item = { kind: 'raster', width: 1, height: 1, bounds, color: { space: 'cmyk', samples: new Uint8Array(4) }, alpha: Uint8Array.of(255) };
+      const art = render(model([{ name: 'Art', items: [raster] }], { width: 100, height: 70, bleed: 3 }))
+        .page(0)
+        .boxes().ArtBox;
+      return { rect: art.rect, explicit: art.explicit };
+    });
+    expect(boxes).toStrictEqual([
+      { rect: [0, 0, 106, 76], explicit: false },
+      { rect, explicit: true },
+    ]);
+  });
+
+  it('refuses an open subpath before drawing it', () => {
+    const open: PathItem = { ...path, geometry: { subpaths: [{ ...outline, closed: false }] } };
+    const draw = () => drawPage(createDocument(), model([{ name: 'Art', items: [open] }]));
+    expect(draw).toThrow(UnsupportedFeatureError);
+    expect(draw).toThrow(expect.objectContaining({ reason: 'illustrator-open-path' }));
+  });
+
   it('places paths and clips in a bleed-offset CMYK page and leaves hidden layers out', () => {
     const loaded = render(
       model(

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { parseNativeLiteral } from '../read/nativeTokenizer.ts';
 
-import { escapeNativeString, escapeXmlIdentifier, layerXmlIdentifiers } from './nativeString.ts';
+import { escapeNativeBytes, escapeNativeString, escapeXmlIdentifier, layerXmlIdentifiers } from './nativeString.ts';
 
 const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const hasControl = (value: string): boolean => {
@@ -18,6 +18,17 @@ const hasControl = (value: string): boolean => {
 };
 
 describe('native strings', () => {
+  it('escapes control and binary bytes while preserving printable ASCII', () => {
+    // PostScript Language Reference, 3.2.2: octal escapes encode one byte, and literal delimiters need a backslash.
+    const bytes = Uint8Array.of(31, 32, 126, 127, 128, 40, 41, 92, 255);
+    expect(escapeNativeBytes(bytes)).toStrictEqual(new TextEncoder().encode(String.raw`(\037 ~\177\200\(\)\\\377)`));
+  });
+
+  it('preserves valid UTF-8 bytes while escaping literal delimiters', () => {
+    const encoder = new TextEncoder();
+    expect(escapeNativeBytes(encoder.encode('é (Ω)\\'))).toStrictEqual(encoder.encode(String.raw`(é \(Ω\)\\)`));
+  });
+
   it('escapes PostScript punctuation while keeping UTF-8 name bytes', () => {
     expect(decode(escapeNativeString(String.raw`Die (outer) \ ＣＵＴ`))).toBe(String.raw`(Die \(outer\) \\ ＣＵＴ)`);
     expect(decode(escapeNativeString(''))).toBe('()');

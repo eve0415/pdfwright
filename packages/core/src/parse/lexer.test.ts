@@ -10,7 +10,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
-import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer, isTokenLimit } from './lexer.ts';
 import { WindowEndError } from './windowEndError.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
@@ -26,6 +26,18 @@ const readShortToken = (text: string, final: boolean): Token =>
   new Lexer({ bytes: encode(text), base: 0, final }, 0, { warn: ignore, names: new Map(), maxTokenBytes: 4 }).next();
 
 describe('token byte limit', () => {
+  it('recognizes only token-byte resource-limit errors', () => {
+    expect(
+      [
+        new ResourceLimitError('max-token-bytes', 'token'),
+        new ResourceLimitError('max-processed-bytes', 'operation'),
+        new Error('token'),
+        { reason: 'max-token-bytes' },
+        null,
+      ].map(isTokenLimit),
+    ).toStrictEqual([true, false, false, false, false]);
+  });
+
   it.each([
     { syntax: 'name', source: '/#41', extra: 'B', token: { kind: 'name', bytes: Uint8Array.of(65), start: 0, end: 4 } },
     { syntax: 'number', source: '+.25', extra: '0', token: { kind: 'real', value: 0.25, start: 0, end: 4 } },
@@ -128,6 +140,24 @@ const nameLengths = (text: string): Array<number> => lex(text).tokens.map(token 
 const sameNameArray = (left: Token, right: Token): boolean => left.kind === 'name' && right.kind === 'name' && left.bytes === right.bytes;
 
 describe('pdf lexer', () => {
+  it('reports a malformed first name-escape digit to the irregular-token callback', () => {
+    const irregular: Array<readonly [number, string]> = [];
+    const source = new Lexer({ bytes: encode('/A#G1 /B#41'), base: 40, final: true }, 0, {
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      warn: ignore,
+      irregularToken: (offset, kind) => {
+        irregular.push([offset, kind]);
+      },
+    });
+    // ISO 32000-1:2008, 7.3.5: a name escape has two hexadecimal digits; the malformed spelling is preserved.
+    expect([source.next(), source.next(), source.next()]).toStrictEqual([
+      { kind: 'name', bytes: Uint8Array.of(65, 35, 71, 49), start: 0, end: 5 },
+      { kind: 'name', bytes: Uint8Array.of(66, 65), start: 6, end: 11 },
+      { kind: 'eof', start: 11, end: 11 },
+    ]);
+    expect(irregular).toStrictEqual([[40, 'name']]);
+  });
+
   it('reads the integer and real forms of 7.3.3', () => {
     expect(summaries('123 43445 +17 -98 0')).toStrictEqual([123, 43_445, 17, -98, 0]);
     expect(summaries('34.5 -3.62 +123.6 4. -.002 0.0 .5')).toStrictEqual([34.5, -3.62, 123.6, 4, -0.002, 0, 0.5]);
@@ -240,6 +270,11 @@ describe('pdf lexer', () => {
       [0x90, 0x1f, 0xa0],
     ]);
     expect(lex('<> ()').tokens.map(token => summary(token))).toStrictEqual(['hex', 'literal']);
+  });
+
+  it('pads an odd zero hexadecimal digit instead of dropping it', () => {
+    // ISO 32000-1:2008, 7.3.4.3: an odd final hexadecimal digit gets a low nibble of zero.
+    expect(stringBytes('<0> <1> <A0 0>')).toStrictEqual([[0], [0x10], [0xa0, 0]]);
   });
 
   // ISO 32000-1:2008, 7.3.4.3: a hexadecimal string holds the digits 0-9 and A-F or a-f.

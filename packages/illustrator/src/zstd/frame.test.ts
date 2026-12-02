@@ -1,4 +1,4 @@
-import { InvalidArgumentError } from '@pdfwright/core';
+import { InvalidArgumentError, UnsupportedFeatureError } from '@pdfwright/core';
 import fc from 'fast-check';
 import { decompress } from 'fzstd';
 import { describe, expect, it } from 'vitest';
@@ -36,6 +36,27 @@ const blockHeader = (frame: Uint8Array, position: number) => {
 };
 
 describe('raw Zstandard frames', () => {
+  it('rejects a frame with any one magic byte changed', () => {
+    // RFC 8878, 3.1.1: all four bytes identify an ordinary Zstandard frame.
+    for (const [index, byte] of MAGIC.entries()) {
+      const frame = Uint8Array.from([...MAGIC, 0, 0x58, ...EMPTY_LAST_RAW_BLOCK]);
+      frame[index] = byte ^ 1;
+      const normalize = () => normalizeZstandardFrame(frame);
+      expect(normalize).toThrow(UnsupportedFeatureError);
+      expect(normalize).toThrow(expect.objectContaining({ code: 'unsupported-feature' }));
+    }
+  });
+
+  it('uses a raw block when compression ties its size and compresses when smaller', () => {
+    // RFC 8878, 3.1.1.2: the raw block header gives its byte count and final-block bit.
+    const tied = new Uint8Array(7).fill(65);
+    expect(encodeZstandardFrame(tied)).toStrictEqual(Uint8Array.from([...MAGIC, 0, 0x58, 57, 0, 0, ...tied]));
+    const smaller = new Uint8Array(8).fill(65);
+    const frame = encodeZstandardFrame(smaller);
+    expect(blockHeader(frame, 6)).toStrictEqual({ last: true, type: 2, size: 7 });
+    expect(decompress(frame)).toStrictEqual(smaller);
+  });
+
   it('writes the observed frame header and one empty final block', () => {
     expect(encodeRawFrame(new Uint8Array())).toStrictEqual(new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0, 0x58, 1, 0, 0]));
   });
