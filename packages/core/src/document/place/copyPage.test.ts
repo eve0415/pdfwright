@@ -445,7 +445,7 @@ describe('what a copy leaves behind', () => {
     expect([copiedNumbers(target, source), page.leftBehind.severedReferences]).toStrictEqual([[90], 7]);
   });
 
-  it('copies direct actions and annotations as null and keeps dictionaries outside the field tree', () => {
+  it('copies actions, form fields and document structure held as direct values as null, and keeps dictionaries that only look like them', () => {
     const source = load('/Resources<</Properties<</A 5 0 R/B 6 0 R/C 7 0 R>>>>', [
       { number: 5, body: '<</S/JavaScript/JS(script)>>' },
       {
@@ -457,9 +457,9 @@ describe('what a copy leaves behind', () => {
     const target = createDocument();
     const page = copyPage(target, source, 0);
     expect([copiedNumbers(target, source), copiesOf(target), page.leftBehind.severedReferences]).toStrictEqual([
-      [6, 7],
-      ['<</FT/Tx/V(value)>>', '<</Group<</S/Transparency>>/Field<</T(name)/Kids[]>>/Title<</T(x)>>/Keep 1>>'],
-      3,
+      [6],
+      ['<</Group<</S/Transparency>>/Title<</T(x)>>/Keep 1>>'],
+      5,
     ]);
   });
 
@@ -484,7 +484,7 @@ describe('what a copy leaves behind', () => {
     expect([copiedNumbers(target, source), page.leftBehind.severedReferences]).toStrictEqual([[16], 6]);
   });
 
-  it('copies only Resources, Group and Contents from the page', () => {
+  it('follows no page entry other than Resources, Group and Contents', () => {
     const source = load(
       '/Resources<<>>/Contents 4 0 R/Annots[10 0 R]/Metadata 11 0 R/PieceInfo 12 0 R/Thumb 13 0 R/B[14 0 R]/AA 15 0 R/StructParents 0/Trans 16 0 R',
       [
@@ -575,33 +575,169 @@ describe('what a copy leaves behind', () => {
     expect(copyPage(target, source, 0).leftBehind).toStrictEqual({ severedReferences: 0, droppedEntries: 0, resourceless: 3 });
   });
 
-  it('severs references to fields with a recognised FT in the catalog field tree or a widget’s ancestry', () => {
+  it.each(['Btn', 'Tx', 'Ch', 'Sig'])('leaves a dictionary with field type %s behind', type => {
+    const source = load('/Resources<</Properties<</Field 6 0 R/Keep 7 0 R>>>>', [
+      { number: 6, body: `<</FT/${type}/T(field)/V(secret)>>` },
+      { number: 7, body: '<</Private 42>>' },
+    ]);
+    const target = createDocument();
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      '<</Properties<</Keep 0 0 R>>>>',
+      ['<</Private 42>>'],
+      1,
+    ]);
+  });
+
+  it('leaves a root field without FT and a named child with Parent behind', () => {
     const source = load(
-      '/Annots 18 0 R/Resources<</Properties<</Widget 6 0 R/PageField 7 0 R/CatalogField 9 0 R/Unknown 10 0 R/String 11 0 R/Detached 12 0 R/OtherParent 13 0 R>>>>',
+      '/Resources<</Properties<</Root 6 0 R/Terminal 7 0 R/Indirect 8 0 R/WrongName 9 0 R/WrongType 10 0 R/StringType 11 0 R>>>>',
       [
-        { number: 6, body: '<</Subtype/Widget/Rect[0 0 1 1]/Parent 8 0 R>>' },
-        { number: 7, body: '<</FT/Btn/T(page)/Kids[8 0 R]>>' },
-        { number: 8, body: '<</Parent 7 0 R/Kids[6 0 R]>>' },
-        { number: 9, body: '<</FT 15 0 R/T(catalog)/Parent 17 0 R>>' },
-        { number: 10, body: '<</FT/Other/Parent 17 0 R>>' },
-        { number: 11, body: '<</FT(Tx)/Parent 17 0 R>>' },
-        { number: 12, body: '<</FT/Sig>>' },
-        { number: 13, body: '<</FT/Ch>>' },
-        { number: 14, body: '<</Fields[17 0 R]>>' },
-        { number: 15, body: '/Tx' },
-        { number: 16, body: '<</Subtype/Text/Rect[1 1 2 2]/Parent 13 0 R>>' },
-        { number: 17, body: '<</T(group)/Kids 19 0 R>>' },
-        { number: 18, body: '[6 0 R 16 0 R]' },
-        { number: 19, body: '[9 0 R 10 0 R 11 0 R]' },
+        { number: 6, body: '<</T(root)/Kids[7 0 R]/DA(secret)>>' },
+        { number: 7, body: '<</T(terminal)/Parent 6 0 R/V(secret)>>' },
+        { number: 8, body: '<</FT 12 0 R/T(indirect)/V(secret)>>' },
+        { number: 9, body: '<</T/ResourceName/Kids[]>>' },
+        { number: 10, body: '<</FT/Other/T(property)/Kids[]>>' },
+        { number: 11, body: '<</FT(Tx)/T(property)/Kids[]>>' },
+        { number: 12, body: '/Tx' },
       ],
-      { catalog: '/AcroForm 14 0 R' },
+      { catalog: '/AcroForm<</Fields[6 0 R 8 0 R]>>' },
     );
     const target = createDocument();
-    const page = copyPage(target, source, 0);
-    expect([page.resources === undefined ? undefined : syntax(page.resources), copiesOf(target), page.leftBehind.severedReferences]).toStrictEqual([
-      '<</Properties<</Unknown 5 0 R/String 2 0 R/Detached 1 0 R/OtherParent 0 0 R>>>>',
-      ['<</FT/Ch>>', '<</FT/Sig>>', '<</FT(Tx)/Parent 3 0 R>>', '<</T(group)/Kids 4 0 R>>', '[null 5 0 R 2 0 R]', '<</FT/Other/Parent 3 0 R>>'],
-      4,
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      '<</Properties<</WrongName 2 0 R/WrongType 1 0 R/StringType 0 0 R>>>>',
+      ['<</FT(Tx)/T(property)/Kids[]>>', '<</FT/Other/T(property)/Kids[]>>', '<</T/ResourceName/Kids[]>>'],
+      3,
+    ]);
+  });
+
+  it.each([
+    { category: 'ExtGState', resource: '<</Type/ExtGState/CA 0.5>>' },
+    { category: 'ColorSpace', resource: '/DeviceGray' },
+    { category: 'Pattern', resource: '<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceGray>>>>' },
+    { category: 'Shading', resource: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]>>' },
+    { category: 'XObject', resource: streamBody('/Subtype/Form/BBox[0 0 1 1]/Resources<<>>', '1 g') },
+    { category: 'Font', resource: FONT },
+    { category: 'Properties', resource: '<</Private 42>>' },
+  ])('keeps the names Title and Next in the $category resource map', ({ category, resource }) => {
+    const source = load(`/Resources<</${category} 5 0 R>>`, [
+      { number: 5, body: '<</Title 6 0 R/Next 6 0 R>>' },
+      { number: 6, body: resource },
+    ]);
+    const target = createDocument();
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      `<</${category} 0 0 R>>`,
+      ['<</Title 1 0 R/Next 1 0 R>>', category === 'XObject' ? '<</Subtype/Form/BBox[0 0 1 1]/Resources<<>>>> stream 1 g' : resource],
+      0,
+    ]);
+  });
+
+  it.each([
+    { names: 'S and P', input: '/S/DeviceGray/P 6 0 R', output: '/S/DeviceGray/P 0 0 R' },
+    { names: 'Rect and Subtype', input: '/Rect 6 0 R/Subtype/DeviceGray', output: '/Rect 0 0 R/Subtype/DeviceGray' },
+  ])('keeps the names $names in a direct ColorSpace resource map', ({ input, output }) => {
+    const source = load(`/Resources<</ColorSpace<<${input}>>>>`, [{ number: 6, body: '/DeviceRGB' }]);
+    const target = createDocument();
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      `<</ColorSpace<<${output}>>>>`,
+      ['/DeviceRGB'],
+      0,
+    ]);
+  });
+
+  it('keeps the names in an inherited resource map', () => {
+    const source = load('', [{ number: 6, body: FONT }], { pages: '/Resources<</Font<</Title 6 0 R/Prev 6 0 R>>>>' });
+    const target = createDocument();
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      '<</Font<</Title 0 0 R/Prev 0 0 R>>>>',
+      [FONT],
+      0,
+    ]);
+  });
+
+  it.each([
+    { category: 'XObject', entry: '/Subtype/Form/BBox[0 0 1 1]', stream: true },
+    { category: 'Pattern', entry: '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1', stream: true },
+    {
+      category: 'Font',
+      entry: '/Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<<>>/Encoding<<>>/FirstChar 0/LastChar 0/Widths[0]',
+      stream: false,
+    },
+  ])('keeps the names in the resource map of a nested $category', ({ category, entry, stream }) => {
+    const source = load(`/Resources<</${category}<</R 5 0 R>>>>`, [
+      { number: 5, body: stream ? streamBody(`${entry}/Resources 6 0 R`, '') : `<<${entry}/Resources 6 0 R>>` },
+      { number: 6, body: '<</Font<</Title 7 0 R/Last 7 0 R>>>>' },
+      { number: 7, body: FONT },
+    ]);
+    const target = createDocument();
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      `<</${category}<</R 0 0 R>>>>`,
+      [`<<${entry}/Resources 1 0 R>>${stream ? ' stream ' : ''}`, '<</Font<</Title 2 0 R/Last 2 0 R>>>>', FONT],
+      0,
+    ]);
+  });
+
+  it('keeps the resource map of a tiling pattern with an indirect PatternType', () => {
+    const dictionary = '/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<</Font<</Title 6 0 R/First 6 0 R>>>>';
+    const source = load('/Resources<</Pattern<</R 5 0 R>>>>', [
+      { number: 5, body: streamBody(`/PatternType 7 0 R${dictionary}`, '') },
+      { number: 6, body: FONT },
+      { number: 7, body: '1' },
+    ]);
+    const target = createDocument();
+    const { resources, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+      '<</Pattern<</R 0 0 R>>>>',
+      [`<</PatternType 2 0 R${dictionary.replaceAll('6 0 R', '1 0 R')}>> stream `, FONT, '1'],
+      0,
+    ]);
+  });
+
+  it.each(['/Properties<</Alias 5 0 R>>/Font 5 0 R', '/Font 5 0 R/Properties<</Alias 5 0 R>>'])(
+    'keeps a resource map even when another reference to it is severed',
+    entries => {
+      const source = load(`/Resources<<${entries}>>`, [
+        { number: 5, body: '<</Title 6 0 R/Parent 6 0 R>>' },
+        { number: 6, body: FONT },
+      ]);
+      const target = createDocument();
+      const { resources, leftBehind } = copyPage(target, source, 0);
+      const expected = entries.replace('/Alias 5 0 R', '').replace('/Font 5 0 R', '/Font 0 0 R');
+      expect([resources === undefined ? undefined : syntax(resources), copiesOf(target), leftBehind.severedReferences]).toStrictEqual([
+        `<<${expected}>>`,
+        ['<</Title 1 0 R/Parent 1 0 R>>', FONT],
+        1,
+      ]);
+    },
+  );
+
+  it.each([
+    { entry: 'AcroForm', page: '', catalog: '/AcroForm<</Fields[6 0 R]>>', objects: [{ number: 6, body: '<</T(unreadable' }] },
+    {
+      entry: 'Annots',
+      page: '/Annots[6 0 R]',
+      catalog: '',
+      objects: [
+        { number: 6, body: '<</Subtype/Widget/Rect[0 0 1 1]/Parent 7 0 R>>' },
+        { number: 7, body: '<</T(unreadable' },
+      ],
+    },
+  ])('copies the artwork when $entry points to an unreadable field', ({ page, catalog, objects }) => {
+    const source = load(`/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>${page}`, [{ number: 4, body: CONTENT }, { number: 5, body: FONT }, ...objects], {
+      catalog,
+    });
+    const target = createDocument();
+    const { resources, contents, leftBehind } = copyPage(target, source, 0);
+    expect([resources === undefined ? undefined : syntax(resources), contents, copiesOf(target), leftBehind]).toStrictEqual([
+      '<</Font<</F1 0 0 R>>>>',
+      [1],
+      [FONT, '<<>> stream BT /F1 9 Tf ET'],
+      { severedReferences: 0, droppedEntries: 0, resourceless: 0 },
     ]);
   });
 });
