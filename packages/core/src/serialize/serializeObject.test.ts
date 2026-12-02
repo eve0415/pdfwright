@@ -61,6 +61,16 @@ const writeWith = (value: PdfDirectObject, limits: WalkLimits): string => {
 };
 
 describe('object serialization', () => {
+  it('starts repeated-value accounting at the serialization depth boundary', () => {
+    const shared = pdfArray([pdfInteger(17), pdfInteger(29)]);
+    const value = pdfArray([shared, shared]);
+    const limits = { recursionDepth: 1, trackAfterValues: 1000, maxRepeatedValues: 2 };
+    expect(writeWith(value, limits)).toBe('[[17 29] [17 29]]');
+    const write = () => writeWith(value, { ...limits, maxRepeatedValues: 1 });
+    expect(write).toThrow(ResourceLimitError);
+    expect(write).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+  });
+
   it.each(['array', 'dictionary'] as const)('writes %s nesting deeper than a call stack holds', kind => {
     const depth = 100_000;
     let value: PdfDirectObject = pdfInteger(7);
