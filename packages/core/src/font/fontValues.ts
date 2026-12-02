@@ -65,7 +65,7 @@ export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array |
   try {
     return decodeStream(stream, {
       maxDecodedBytes: source.maxDecodedBytes,
-      join: source.objects.store.joinStream,
+      joinIdentity: source.objects.store.joinStream,
       meter: currentMeter(),
       warn: (): void => {
         // Flate trailer warnings leave the decoded data usable; the reader of the data reports what it lacks.

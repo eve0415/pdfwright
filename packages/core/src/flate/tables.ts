@@ -1,3 +1,7 @@
+// RFC 1951, 3.2.6: the largest fixed literal/length symbol is 287, which fits in nine bits.
+export const HUFFMAN_SYMBOL_BITS = 9;
+export const HUFFMAN_SYMBOL_MASK: number = (1 << HUFFMAN_SYMBOL_BITS) - 1;
+
 // RFC 1951, 3.2.5: base values and extra-bit counts for length symbols 257-285 and distance symbols 0-29.
 export const LENGTH_BASE: ReadonlyArray<number> = [
   3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,

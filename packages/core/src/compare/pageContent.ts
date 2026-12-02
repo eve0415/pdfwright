@@ -50,7 +50,7 @@ export const decodeForComparison = (document: DocumentInternals, stream: PdfObje
       ok: true,
       bytes: decodeStream(stream, {
         maxDecodedBytes: document.maxDecodedBytes,
-        join: document.objects.store.joinStream,
+        joinIdentity: document.objects.store.joinStream,
         meter: currentMeter(),
         warn: ignore,
         deref: value => document.objects.deref(value),

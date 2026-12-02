@@ -7,11 +7,11 @@ import type { XrefEntry } from '../xref/xrefSection.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -605,7 +605,7 @@ describe('object store', () => {
   });
 
   it('keeps a split stream, its joined array and another object at their combined cache cost', () => {
-    const payload = 'z'.repeat(1000);
+    const payload = 'z204af03vR'.repeat(100);
     const pdf = buildPdf([
       {
         xref: 'classic',
@@ -637,7 +637,7 @@ describe('object store', () => {
           if (stream.kind !== 'stream') {
             throw new Error('expected a fixture stream');
           }
-          return join ? decodeStream(stream, { ...context, meter: currentMeter(), join: cache.joinStream }) : stream;
+          return join ? cache.joinStream(stream.data) : stream;
         };
         const first = read();
         cache.resolve(2, 0);
@@ -650,6 +650,60 @@ describe('object store', () => {
       { reused: true, value: latin1Bytes(payload) },
       { reused: false, value: latin1Bytes(payload) },
     ]);
+
+    const joinAfterBothReads = (parsedObjectCacheBytes: number) =>
+      inOperation(() => {
+        const cache = new ObjectStoreOutsideOperation(source, index, { ...context, parsedObjectCacheBytes });
+        const meter = currentMeter();
+        const stream = cache.resolve(1, 0);
+        const other = cache.resolve(2, 0);
+        if (stream.kind !== 'stream') {
+          throw new Error('expected a fixture stream');
+        }
+        const before = meter.used;
+        const first = cache.joinStream(stream.data);
+        const joinCharge = meter.used - before;
+        const reread = cache.resolve(1, 0);
+        if (reread.kind !== 'stream') {
+          throw new Error('expected a fixture stream');
+        }
+        const beforeReread = meter.used;
+        const second = cache.joinStream(reread.data);
+        const reusedCharge = meter.used - beforeReread;
+        return { first, second, joinCharge, reusedCharge, otherKept: cache.resolve(2, 0) === other };
+      });
+    const bytes = latin1Bytes(payload);
+    const saved = { first: bytes, second: bytes, joinCharge: bytes.length, reusedCharge: 0 };
+    expect(joinAfterBothReads(joinedThreshold)).toStrictEqual({ ...saved, otherKept: true });
+    expect(joinAfterBothReads(joinedThreshold - 1)).toStrictEqual({ ...saved, otherKept: false });
+  });
+
+  it.each(['flate', 'none'] as const)('joins a split %s object stream only when it has no filter', encoding => {
+    const pdf = fiveStreams(encoding);
+    const objectNumber = 10;
+    const start = pdf.text.indexOf('\nstream\n', pdf.offsets.get(objectNumber)) + '\nstream\n'.length;
+    const cut = start + 3;
+    const segmentedSource = new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]);
+    const contiguous = storeFrom(pdf.bytes, lastSection(pdf.sections)).store;
+    const segmented = storeFrom(pdf.bytes, lastSection(pdf.sections), { source: segmentedSource }).store;
+    const one = inOperation(() => ({ member: contiguous.resolve(20, 0), charged: currentMeter().used }));
+    expect(one.member).toStrictEqual(literal('a1'));
+    const encoded = contiguous.resolve(objectNumber, 0);
+    if (encoded.kind !== 'stream') {
+      throw new Error('expected an object stream');
+    }
+    expect(inOperation(() => ({ member: segmented.resolve(20, 0), charged: currentMeter().used }))).toStrictEqual({
+      member: one.member,
+      charged: one.charged + 128 + 2 * 256 + (encoding === 'none' ? encoded.data.byteLength : 0),
+    });
+    const stored = segmented.resolve(objectNumber, 0);
+    if (stored.kind !== 'stream' || isUint8Array(stored.data)) {
+      throw new Error('expected a split object stream');
+    }
+    inOperation(() => {
+      expect(segmented.joinStream(stored.data)).toStrictEqual(encoded.data);
+      expect(currentMeter().used).toBe(encoding === 'none' ? 0 : stored.data.byteLength);
+    });
   });
 
   it('tells data that is a view of a segmented source from copied data without walking the segments on each read', () => {
@@ -850,13 +904,14 @@ describe('object store', () => {
 });
 
 // Object streams 1 + 3k for k below n, each holding the string `(head k)` as object 2 + 3k and an empty dictionary as object 3 + 3k; every stream but the last takes the next stream's dictionary as its DecodeParms, so reading object 2 decodes all n streams, each inside the decode of the one before.
-const decodeParmsChain = (n: number): TestPdf =>
+const decodeParmsChain = (n: number, encoding: 'none' | 'flate' = 'none'): TestPdf =>
   buildPdf([
     {
       xref: 'stream',
       objects: [],
       objectStreams: Array.from({ length: n }, (_, k) => ({
         number: 1 + 3 * k,
+        encoding,
         members: [
           { number: 2 + 3 * k, body: `(head ${String(k)})` },
           { number: 3 + 3 * k, body: '<< >>' },
@@ -865,6 +920,13 @@ const decodeParmsChain = (n: number): TestPdf =>
       })),
     },
   ]);
+
+const splitDecodeParmsChain = (count: number): ObjectStore => {
+  const pdf = decodeParmsChain(count, 'flate');
+  const cut = pdf.text.indexOf('\nstream\n') + '\nstream\n'.length + 3;
+  const source = new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]);
+  return storeFrom(pdf.bytes, lastSection(pdf.sections), { source }).store;
+};
 
 // In-file streams 1 to n: every stream but the last takes the next stream object as its Length, which is not an integer, so reading object 1 parses all n streams, each inside the parse of the one before, and recovers every Length but the last.
 const lengthChain = (n: number): ReadonlyArray<TestObject> =>
@@ -908,6 +970,13 @@ describe('nested resolution', () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(() => store.resolve(20, 0)).toThrow(expect.objectContaining(error));
     }
+  });
+
+  it('counts nested object-stream decodes when the first encoded stream spans two segments', () => {
+    expect(splitDecodeParmsChain(32).resolve(2, 0)).toStrictEqual(literal('head 0'));
+    const over = () => splitDecodeParmsChain(33).resolve(2, 0);
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(depthExceeded);
   });
 
   it.each([0, 1_048_576])('reads a member behind 32 object streams, each decoded inside the decode of the one before, at a cache budget of %i', budget => {

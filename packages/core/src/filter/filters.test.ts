@@ -1,11 +1,15 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
+import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
 import { ascii85End, decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
 import { asciiHexEnd, decodeAsciiHex as decodeAsciiHexInto } from './asciiHex.ts';
@@ -452,5 +456,185 @@ describe('properties', () => {
         expect(comparison(decoded, bytes)).toStrictEqual([bytes.byteLength, -1]);
       }),
     );
+  });
+});
+
+const readSpans = <T>(filter: string, decode: (output: BoundedOutput) => T, limit: number, budget = LIMIT) => {
+  const output = new BoundedOutput(limit, filter, processedBytesBudget(budget));
+  return { result: outcome(() => decode(output)), written: output.length };
+};
+
+const expectSpanLimits = <T>(read: (limit: number, budget?: number) => ReturnType<typeof readSpans<T>>, length: number) => {
+  expect(read(length - 1).result).toStrictEqual({ type: ResourceLimitError, reason: 'max-decoded-bytes' });
+  expect(read(length, length - 1).result).toStrictEqual({ type: ResourceLimitError, reason: 'max-processed-bytes' });
+};
+
+const readAsciiHexSpans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
+  readSpans('ASCIIHexDecode', output => decodeAsciiHexInto(data, output), limit, budget);
+
+describe('segmented AsciiHex', () => {
+  it('preserves pairs, whitespace, EOD and an odd final digit at every cut', () => {
+    const data = latin1Bytes('d 5E19>xx');
+    const expected = { result: { value: Uint8Array.of(0xd5, 0xe1, 0x90) }, written: 3 };
+    for (const split of atEveryCut(data)) {
+      expect(readAsciiHexSpans(split, 3, 3)).toStrictEqual(expected);
+      expectSpanLimits((limit, budget) => readAsciiHexSpans(split, limit, budget), 3);
+    }
+  });
+
+  it('preserves invalid digit offsets and missing EOD at every cut', () => {
+    for (const text of ['2D cG4>', 'd 5E19']) {
+      const bytes = latin1Bytes(text);
+      for (const split of atEveryCut(bytes)) {
+        expect(readAsciiHexSpans(split)).toStrictEqual(readAsciiHexSpans(bytes));
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated input equivalently across cuts', () => {
+      fc.assert(
+        fc.property(seeded(2048, 255), fc.boolean(), cutPositions, (bytes, upper, cuts) => {
+          const text = hexEncode(bytes);
+          const data = latin1Bytes(`${upper ? text.toUpperCase() : text}>`);
+          expect(readAsciiHexSpans(atCuts(data, cuts))).toStrictEqual(readAsciiHexSpans(data));
+        }),
+      );
+    });
+  });
+});
+
+const readAscii85Spans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
+  readSpans('ASCII85Decode', output => decodeAscii85Into(data, output), limit, budget);
+
+describe('segmented Ascii85', () => {
+  it('preserves groups, z, a partial group and a split terminator at every cut', () => {
+    const payload = Uint8Array.of(31, 97, 199, 13, 0, 0, 0, 0, 235, 19);
+    const text = ascii85Encode(payload);
+    const data = latin1Bytes(`${text}~>xyz`);
+    const expected = { result: { value: payload }, written: payload.length };
+    for (const split of atEveryCut(data)) {
+      expect(readAscii85Spans(split, payload.length, payload.length)).toStrictEqual(expected);
+      expectSpanLimits((limit, budget) => readAscii85Spans(split, limit, budget), payload.length);
+    }
+  });
+
+  it('preserves corrupt group offsets and truncated terminators at every cut', () => {
+    for (const text of ['z!z~>', 'zz!~>', 'zuuuuu~>', 'zz~', 'zz~ >']) {
+      const bytes = latin1Bytes(text);
+      for (const split of atEveryCut(bytes)) {
+        expect(readAscii85Spans(split)).toStrictEqual(readAscii85Spans(bytes));
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated input equivalently across cuts', () => {
+      fc.assert(
+        fc.property(seeded(2048, 255), cutPositions, (bytes, cuts) => {
+          const data = latin1Bytes(`${ascii85Encode(bytes)}~>`);
+          expect(readAscii85Spans(atCuts(data, cuts))).toStrictEqual(readAscii85Spans(data));
+        }),
+      );
+    });
+  });
+});
+
+const readRunLengthSpans = (data: StreamBytes, limit = LIMIT, budget?: number) =>
+  readSpans('RunLengthDecode', output => decodeRunLengthInto(data, output), limit, budget);
+
+describe('segmented RunLength', () => {
+  it('preserves literal and repeated runs and EOD at every cut', () => {
+    const data = Uint8Array.of(2, 43, 128, 7, 254, 219, 128, 71);
+    const payload = Uint8Array.of(43, 128, 7, 219, 219, 219);
+    const expected = { result: { value: payload }, written: payload.length };
+    for (const split of atEveryCut(data)) {
+      expect(readRunLengthSpans(split, payload.length, payload.length)).toStrictEqual(expected);
+      expectSpanLimits((limit, budget) => readRunLengthSpans(split, limit, budget), payload.length);
+      expect(readRunLengthSpans(split, 2)).toStrictEqual({ result: { type: ResourceLimitError, reason: 'max-decoded-bytes' }, written: 0 });
+      expect(readRunLengthSpans(split, 2, 1)).toStrictEqual(readRunLengthSpans(data, 2, 1));
+    }
+  });
+
+  it('preserves truncated run errors at every cut', () => {
+    for (const bytes of [Uint8Array.of(0, 23, 1, 29), Uint8Array.of(0, 23, 255)]) {
+      for (const split of atEveryCut(bytes)) {
+        expect(readRunLengthSpans(split)).toStrictEqual(readRunLengthSpans(bytes));
+        expect(readRunLengthSpans(split, 1)).toStrictEqual(readRunLengthSpans(bytes, 1));
+      }
+    }
+  });
+
+  it('decodes a complete final run without an EOD byte at every cut', () => {
+    const literal = Uint8Array.of(254, 219, 2, 43, 128, 7);
+    const repeated = Uint8Array.of(2, 43, 128, 7, 254, 219);
+    for (const [bytes, payload] of [
+      [literal, Uint8Array.of(219, 219, 219, 43, 128, 7)],
+      [repeated, Uint8Array.of(43, 128, 7, 219, 219, 219)],
+    ] as const) {
+      const expected = { result: { value: payload }, written: payload.length };
+      expect(readRunLengthSpans(bytes)).toStrictEqual(expected);
+      for (const split of atEveryCut(bytes)) {
+        expect(readRunLengthSpans(split)).toStrictEqual(expected);
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated runs equivalently across cuts', () => {
+      const run = fc.oneof(
+        fc.uint8Array({ minLength: 1, maxLength: 128 }).map(bytes => [bytes.length - 1, ...bytes]),
+        fc.tuple(fc.integer({ min: 129, max: 255 }), fc.integer({ min: 0, max: 255 })),
+      );
+      fc.assert(
+        fc.property(fc.array(run, { minLength: 16, maxLength: 64 }), cutPositions, (runs, cuts) => {
+          const data = Uint8Array.of(...runs.flat(), 128);
+          expect(readRunLengthSpans(atCuts(data, cuts))).toStrictEqual(readRunLengthSpans(data));
+        }),
+      );
+    });
+  });
+});
+
+const readLzwSpans = (data: StreamBytes, earlyChange: number, limit = LIMIT, budget?: number) =>
+  readSpans('LZWDecode', output => decodeLzwWithEnd(data, { earlyChange, output }), limit, budget);
+
+describe('segmented Lzw', () => {
+  it.each([0, 1] as const)('preserves split codes and EOD with EarlyChange %i at every cut', earlyChange => {
+    const payload = Uint8Array.of(67, 91, 67, 91, 67, 207);
+    const data = packCodes(lzwEncode(payload, earlyChange, false));
+    for (const split of atEveryCut(data)) {
+      expect(readLzwSpans(split, earlyChange, payload.length, payload.length)).toStrictEqual({
+        result: { value: { data: payload, end: data.length } },
+        written: payload.length,
+      });
+      expectSpanLimits((limit, budget) => readLzwSpans(split, earlyChange, limit, budget), payload.length);
+    }
+  });
+
+  it('preserves undefined-code offsets and truncated codes at every cut', () => {
+    const corrupt = packCodes([
+      [256, 9],
+      [83, 9],
+      [291, 9],
+      [257, 9],
+    ]);
+    const incomplete = corrupt.subarray(0, 3);
+    for (const bytes of [corrupt, incomplete]) {
+      for (const split of atEveryCut(bytes)) {
+        expect(readLzwSpans(split, 1)).toStrictEqual(readLzwSpans(bytes, 1));
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated codes equivalently across cuts, including width changes and table clears', () => {
+      fc.assert(
+        fc.property(seeded(12_000, 255), fc.constantFrom(0, 1), fc.boolean(), cutPositions, (bytes, earlyChange, clear, cuts) => {
+          const data = packCodes(lzwEncode(bytes, earlyChange, clear));
+          expect(readLzwSpans(atCuts(data, cuts), earlyChange)).toStrictEqual(readLzwSpans(data, earlyChange));
+        }),
+      );
+    });
   });
 });

@@ -126,7 +126,7 @@ const writeComponent = (row: Uint8Array, { index, bits }: Component, value: numb
 const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array => {
   const { colors, bitsPerComponent: bits, columns } = parameters;
   const rowBytes = Math.ceil((colors * bits * columns) / 8);
-  meter?.charge(data.length);
+  meter?.charge(data.byteLength);
   const output = Uint8Array.from(data);
   const modulus = 2 ** bits;
   for (let start = 0; start + rowBytes <= output.length; start += rowBytes) {

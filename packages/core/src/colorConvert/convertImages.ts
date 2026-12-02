@@ -7,6 +7,7 @@ import type { PdfStream } from '../font/fontValues.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderingIntent } from '../icc/iccStructure.ts';
 import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ResourceVisit } from '../resourceGraph/walkResources.ts';
 import type { RowMatte } from './imageRows.ts';
 import type { PaintPlan } from './paintScan.ts';
@@ -22,7 +23,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { undoPredictor } from '../filter/predictor.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
-import { inflateChunks } from '../flate/inflate.ts';
+import { inflateStreamChunks } from '../flate/inflate.ts';
 import { decodedData } from '../font/fontValues.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -431,9 +432,9 @@ class ImageChunkCursor {
   }
 }
 
-const flateImageChunks = function* (data: Uint8Array, expected: number): Generator<Uint8Array> {
+const flateImageChunks = function* (data: StreamBytes, expected: number): Generator<Uint8Array> {
   try {
-    yield* inflateChunks(data, { maxOutputBytes: expected, copyInput: false });
+    yield* inflateStreamChunks(data, { maxOutputBytes: expected });
   } catch (error: unknown) {
     // ISO 32000-1:2008, 8.9.3 and 7.4.4.4: the image dimensions and predictor determine the number of bytes in the rows.
     if (error instanceof ResourceLimitError) {
@@ -465,8 +466,8 @@ const imageRows = function* (scan: ImageScan, image: PdfStream, geometry: ImageG
     return;
   }
   chargeImageRead({ image: geometry, declared: geometry.inputRow * geometry.height, encoded: image.data });
-  const bytes = scan.internals.objects.store.joinStream(image.data);
-  const cursor = new ImageChunkCursor(flate ? flateImageChunks(bytes, expected) : [bytes]);
+  const chunks = flate ? flateImageChunks(image.data, expected) : [scan.internals.objects.store.joinStream(image.data)];
+  const cursor = new ImageChunkCursor(chunks);
   let previous: Uint8Array = new Uint8Array(geometry.inputRow);
   for (let row = 0; row < geometry.height; row++) {
     const encoded = cursor.take(encodedRow);

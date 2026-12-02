@@ -34,7 +34,7 @@ export interface ObjectStreamContext extends XrefContext {
   readonly maxObjectStreamMembers: number;
   /** Follows an indirect Filter or DecodeParms of the object stream. */
   readonly deref?: (value: PdfDirectObject | undefined) => PdfObject | undefined;
-  readonly join?: DecodeContext['join'];
+  readonly joinIdentity?: DecodeContext['joinIdentity'];
 }
 
 const TYPE = pdfName('Type').bytes;
@@ -123,8 +123,8 @@ export const decodeObjectStream = (objectNumber: number, stream: PdfObject, cont
       `object stream ${String(objectNumber)} declares ${String(count)} members, more than maxObjectStreamMembers (${String(context.maxObjectStreamMembers)})`,
     );
   }
-  const { maxDecodedBytes, warn, deref, join } = context;
-  const decode: DecodeContext = { maxDecodedBytes, meter, warn, join };
+  const { maxDecodedBytes, warn, deref, joinIdentity } = context;
+  const decode: DecodeContext = { maxDecodedBytes, meter, warn, joinIdentity };
   const data = decodeStream(stream, deref === undefined ? decode : { ...decode, deref });
   if (first > data.length) {
     throw new ParseError(`object stream ${String(objectNumber)} has First beyond its data`, 0);

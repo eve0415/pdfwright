@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { SpanCursor } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
 
-import { BitReader } from './bitReader.ts';
+import { BitReader, SpanBitReader } from './bitReader.ts';
 
 // 2^29 bytes is 2^32 bits, the first position at which a 32-bit shift of a bit count wraps.
 const BOUNDARY_BYTE = 2 ** 29;
@@ -150,4 +151,15 @@ describe('BitReader on a small array', () => {
     expect(() => reader.readBits(8)).toThrow(ParseError);
     expect(() => reader.readBits(8)).toThrow(expect.objectContaining({ offset: 1 }));
   });
+});
+
+it.each([3, 4, 5])('reads across a span cut at byte %i near a bit buffer refill', cut => {
+  const padded = Uint8Array.of(0, 0x37, 0xc4, 0x5b, 0x8a, 0x19, 0xe3, 0x45, 0x72, 0);
+  const bytes = padded.subarray(1, 9);
+  const cursor = new SpanCursor({ byteLength: bytes.length, spans: [bytes.subarray(0, cut), bytes.subarray(cut)] });
+  const reader = new SpanBitReader(cursor);
+  expect([reader.readBits(16), cursor.position]).toStrictEqual([0xc4_37, cut]);
+  expect([reader.readBits(16), reader.bitPosition, cursor.position]).toStrictEqual([0x8a_5b, 32, cut]);
+  expect([reader.peekBits(16), reader.bitPosition]).toStrictEqual([0xe3_19, 32]);
+  expect([reader.readBits(16), reader.readBits(16), reader.availableBits]).toStrictEqual([0xe3_19, 0x72_45, 0]);
 });

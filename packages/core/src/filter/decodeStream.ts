@@ -9,7 +9,7 @@ import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
+import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
@@ -26,8 +26,8 @@ export interface DecodeContext {
   readonly maxDecodedBytes: number;
   /** Whether a contiguous identity result needs its own array. */
   readonly copyIdentity?: boolean;
-  /** Supplies read-only contiguous data, charging a join when it needs to copy the spans. */
-  readonly join?: ((data: StreamBytes) => Uint8Array) | undefined;
+  /** Supplies contiguous identity data to an internal reader, charging a join when it needs to copy the spans. */
+  readonly joinIdentity?: ((data: StreamBytes) => Uint8Array) | undefined;
   /** The operation's processed-bytes budget: the stream's raw length and every filter's output are charged to it, failed decodes included. */
   readonly meter: WorkMeter;
   /** Optional meter for filter and predictor output, which also charges the operation's meter. */
@@ -249,11 +249,11 @@ export interface FilterOutput {
   readonly end: number | undefined;
 }
 
-const inflate = (data: Uint8Array, context: DecodeContext, limit: number): FilterOutput => {
+const inflate = (data: StreamBytes, context: DecodeContext, limit: number): FilterOutput => {
   const output = new InflateOutput(limit, context.meter);
-  const inflated = ((): ReturnType<typeof inflateZlibInto> => {
+  const inflated = ((): ReturnType<typeof inflateStreamInto> => {
     try {
-      return inflateZlibInto(data, output);
+      return inflateStreamInto(data, output);
     } catch (error: unknown) {
       // The inflater's output limit comes from maxDecodedBytes. The meter running out keeps its own reason.
       if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
@@ -287,7 +287,7 @@ const checkDecodedLength = (length: number, limit: number): void => {
   }
 };
 
-const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: DecodeContext): FilterOutput => {
+const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: DecodeContext, readEnd = false): FilterOutput => {
   switch (name) {
     case 'FlateDecode': {
       const parameters = predictorParameters(values);
@@ -313,27 +313,19 @@ const applyFilter = ({ name, values }: DecoderStep, data: Uint8Array, context: D
       return { data: undoPredictor(decoded, parameters, context.meter), end };
     }
     case 'ASCIIHexDecode': {
-      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: asciiHexEnd(data) };
+      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: readEnd && isUint8Array(data) ? asciiHexEnd(data) : undefined };
     }
     case 'ASCII85Decode': {
-      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: ascii85End(data) };
+      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: readEnd && isUint8Array(data) ? ascii85End(data) : undefined };
     }
     case 'RunLengthDecode': {
-      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: runLengthEnd(data) };
-    }
-    case 'Crypt': {
-      validateCrypt(values);
-      checkDecodedLength(data.byteLength, context.maxDecodedBytes);
-      // The Identity crypt filter has no end-of-data marker.
-      return { data, end: undefined };
+      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: readEnd && isUint8Array(data) ? runLengthEnd(data) : undefined };
     }
     default: {
       throw unsupportedFilter(name);
     }
   }
 };
-
-const decoderInput = (data: StreamBytes, context: DecodeContext): Uint8Array => context.join?.(data) ?? contiguousStreamBytes(data, context.meter);
 
 const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>, context: DecodeContext): Uint8Array => {
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
@@ -346,21 +338,18 @@ const applyFilters = (input: StreamBytes, filters: ReadonlyArray<PlannedFilter>,
       validateCrypt(step.values);
       checkDecodedLength(data.byteLength, context.maxDecodedBytes);
     } else {
-      if (!DECODER_KEYS.has(step.name)) {
-        throw unsupportedFilter(step.name);
-      }
-      data = applyFilter(step, decoderInput(data, context), outputContext).data;
+      data = applyFilter(step, data, outputContext).data;
     }
   }
   checkDecodedLength(data.byteLength, context.maxDecodedBytes);
   if (context.copyIdentity === true && data === input) {
-    if (isUint8Array(input)) {
-      context.meter.charge(input.byteLength);
-      return Uint8Array.from(input);
-    }
-    return contiguousStreamBytes(input, context.meter);
+    context.meter.charge(input.byteLength);
+    return isUint8Array(input) ? Uint8Array.from(input) : contiguousStreamBytes(input);
   }
-  return decoderInput(data, context);
+  if (isUint8Array(data)) {
+    return data;
+  }
+  return context.joinIdentity?.(data) ?? contiguousStreamBytes(data, context.meter);
 };
 
 /**
@@ -438,17 +427,18 @@ export interface FilterSteps {
  * Applies the filters up to the first image filter as decodeToImage does, and tells for each where in its input it ended: what is needed to find where data that is not delimited by a length, such as an inline image's (ISO 32000-1:2008, 8.9.7), ends.
  * When no image filter follows the last filter, returns undefined if its output exceeds `finalLimit` and that limit is at most `maxDecodedBytes`.
  */
-export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
+export const decodeWithEnds = (stream: PdfStream & { readonly data: Uint8Array }, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
   context.meter.charge(stream.data.byteLength);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   const steps: Array<FilterOutput & { readonly input: Uint8Array }> = [];
-  let data = decoderInput(stream.data, context);
+  let data = stream.data;
   for (const [index, step] of prefix.entries()) {
     const checksSamples = index === prefix.length - 1 && remainingFilters.length === 0 && finalLimit !== undefined && finalLimit <= context.maxDecodedBytes;
     const decode = checksSamples ? { ...outputContext, maxDecodedBytes: finalLimit } : outputContext;
     try {
-      const output = applyFilter(step, data, decode);
+      // Identity Crypt has no end-of-data marker. The image chain already validated its parameters.
+      const output = step.name === 'Crypt' ? { data, end: undefined } : applyFilter(step, data, decode, true);
       checkDecodedLength(output.data.byteLength, decode.maxDecodedBytes);
       steps.push({ ...output, input: data });
       data = output.data;

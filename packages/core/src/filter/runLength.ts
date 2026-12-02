@@ -1,5 +1,8 @@
+import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { SpanCursor } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
 
 /** Where RunLengthDecode data ends: the offset after its EOD byte 128, found by stepping over the runs, or undefined where none comes (ISO 32000-1:2008, 7.4.5). */
@@ -19,7 +22,15 @@ export const runLengthEnd = (data: Uint8Array): number | undefined => {
  * Decodes RunLengthDecode data into `output`, which refuses output past its limit; ParseError for a run the data ends inside.
  * ISO 32000-1:2008, 7.4.5: a length byte of 0 to 127 copies the next length + 1 bytes, 129 to 255 repeats the next byte 257 - length times, and 128 marks EOD.
  */
-export const decodeRunLength = (data: Uint8Array, output: BoundedOutput): Uint8Array => {
+export const decodeRunLength = (data: StreamBytes, output: BoundedOutput): Uint8Array => {
+  if (isUint8Array(data)) {
+    return decodeRunLengthArray(data, output);
+  }
+  readRunLengthSpans(data, output);
+  return output.toUint8Array();
+};
+
+const decodeRunLengthArray = (data: Uint8Array, output: BoundedOutput): Uint8Array => {
   let position = 0;
   while (position < data.length) {
     const length = data[position] ?? 128;
@@ -37,11 +48,45 @@ export const decodeRunLength = (data: Uint8Array, output: BoundedOutput): Uint8A
         throw new ParseError('RunLengthDecode data ends inside a repeated run', position);
       }
       const byte = data[position + 1] ?? 0;
-      for (let count = 0; count < 257 - length; count++) {
-        output.push(byte);
-      }
+      output.pushRepeated(byte, 257 - length);
       position += 2;
     }
   }
   return output.toUint8Array();
+};
+
+// ISO 32000-1:2008, 7.4.5: a literal run is complete only when all of its data bytes are present.
+const readRunLengthSpans = (data: SegmentedStreamBytes, output: BoundedOutput): void => {
+  const cursor = new SpanCursor(data);
+  while (cursor.remaining > 0) {
+    const base = cursor.position;
+    const span = cursor.take(cursor.remaining);
+    let position = 0;
+    while (position < span.length) {
+      const header = span[position++] ?? 128;
+      if (header === 128) {
+        return;
+      }
+      if (header < 128) {
+        const length = header + 1;
+        const end = position + length;
+        if (end <= span.length) {
+          output.pushBytes(span.subarray(position, end));
+        } else {
+          if (end - span.length > cursor.remaining) {
+            throw new ParseError('RunLengthDecode data ends inside a literal run', base + position - 1);
+          }
+          output.pushSpans(span.subarray(position), cursor, length);
+        }
+        position = end;
+      } else {
+        const byte = position === span.length ? cursor.read() : span[position];
+        if (byte === undefined) {
+          throw new ParseError('RunLengthDecode data ends inside a repeated run', base + position - 1);
+        }
+        output.pushRepeated(byte, 257 - header);
+        position++;
+      }
+    }
+  }
 };
