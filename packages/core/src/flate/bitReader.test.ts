@@ -4,6 +4,53 @@ import { SpanCursor } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
 
 import { BitReader, SpanBitReader } from './bitReader.ts';
+import { Huffman } from './huffman.ts';
+
+const readers = [
+  { name: 'contiguous', create: (data: Uint8Array) => new BitReader(data) },
+  {
+    name: 'spans',
+    create: (data: Uint8Array) => new SpanBitReader(new SpanCursor({ byteLength: data.length, spans: [data.subarray(0, 1), data.subarray(1)] })),
+  },
+];
+
+describe.each(readers)('Huffman reading over $name bytes', ({ create }) => {
+  it('reads a code using exactly the last available bit', () => {
+    const reader = create(Uint8Array.of(0x53, 0x7f));
+    reader.skipBits(15);
+    expect(new Huffman([1, 2], 0).read(reader)).toBe(0);
+    expect([reader.bitPosition, reader.availableBits]).toStrictEqual([16, 0]);
+  });
+
+  it('refuses a code that needs one more bit than is available', () => {
+    const reader = create(Uint8Array.of(0x53, 0x80));
+    reader.skipBits(15);
+    const read = () => new Huffman([1, 2], 0).read(reader);
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ offset: 2 }));
+    expect([reader.bitPosition, reader.availableBits]).toStrictEqual([15, 1]);
+  });
+
+  it.each([1, 2])('refuses an unused Huffman prefix with %i bits remaining', remaining => {
+    const reader = create(Uint8Array.of(0x53, 0xc0));
+    reader.skipBits(16 - remaining);
+    const read = () => new Huffman([2], 0).read(reader);
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ offset: 2 }));
+    expect([reader.bitPosition, reader.availableBits]).toStrictEqual([16 - remaining, remaining]);
+  });
+
+  it('allows skipping every remaining bit and refuses one more', () => {
+    const reader = create(Uint8Array.of(0x53, 0xa7));
+    reader.skipBits(16);
+    expect([reader.bitPosition, reader.availableBits]).toStrictEqual([16, 0]);
+    const skip = () => {
+      reader.skipBits(1);
+    };
+    expect(skip).toThrow(ParseError);
+    expect(skip).toThrow(expect.objectContaining({ offset: 2 }));
+  });
+});
 
 // 2^29 bytes is 2^32 bits, the first position at which a 32-bit shift of a bit count wraps.
 const BOUNDARY_BYTE = 2 ** 29;

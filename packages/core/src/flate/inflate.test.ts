@@ -23,6 +23,37 @@ import { concat, foxText, largeData, randomData, seededInput } from './testData.
 
 const dataSet = (): Array<Uint8Array> => [new Uint8Array(), new Uint8Array([123]), foxText(), randomData()];
 
+it('refuses borrowed compressed input detached after a chunk is yielded', () => {
+  const payload = Uint8Array.of(17, 29, 43);
+  const compressed = deflateZlib(payload).slice();
+  const chunks = inflateChunks(compressed, { copyInput: false });
+  expect(chunks.next()).toStrictEqual({ done: false, value: payload });
+  compressed.buffer.transfer();
+  let failure: unknown;
+  try {
+    chunks.next();
+  } catch (error: unknown) {
+    failure = error;
+  }
+  expect(failure).toBeInstanceOf(InvalidArgumentError);
+  expect(failure).toMatchObject({ reason: 'detached-input' });
+});
+
+it('copies from a distance of 32768 bytes and refuses 32769', () => {
+  const bytes = Uint8Array.from({ length: 32_769 }, (_, index) => (index * 37 + 11) % 256);
+  const output = new InflateOutput(bytes.length + 3, undefined);
+  output.append(bytes);
+  output.copy(32_768, 3, 7);
+  const expected = Uint8Array.of(...bytes, 48, 85, 122);
+  expect(output.toUint8Array()).toStrictEqual(expected);
+  const over = () => {
+    output.copy(32_769, 1, 7);
+  };
+  expect(over).toThrow(ParseError);
+  expect(over).toThrow(expect.objectContaining({ offset: 7 }));
+  expect(output.toUint8Array()).toStrictEqual(expected);
+});
+
 const CODE_LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 // The code-length code of the hand-built dynamic blocks: symbols 0-12 take four bits and 13-18 five, which fills the code space exactly.
