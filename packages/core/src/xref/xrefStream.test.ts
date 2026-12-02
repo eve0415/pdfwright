@@ -107,7 +107,7 @@ describe('cross-reference streams', () => {
     expect(text.slice(section.trailerStart, section.trailerEnd)).toBe('<</Type/XRef/Size 4/W[1 2 1]/Root 1 0 R/Length 16>>');
   });
 
-  it.each(['unfiltered', 'Flate'] as const)('reads a split %s payload with only the span descriptor charges', filter => {
+  it.each(['unfiltered', 'Flate'] as const)('charges for descriptors and any join when reading a split %s payload', filter => {
     const prefix = '/Type/XRef/Size 4097/W[1 0 0]/Index[0 4097]' + (filter === 'Flate' ? '/Filter/FlateDecode' : '');
     const data = new Uint8Array(4097);
     data.fill(1, 3000);
@@ -130,7 +130,7 @@ describe('cross-reference streams', () => {
       });
     const contiguous = readSource(bytes);
     const split = readSource([bytes.subarray(0, start + 2), bytes.subarray(start + 2, start + 4000), bytes.subarray(start + 4000)]);
-    expect(split).toStrictEqual({ section: contiguous.section, charged: contiguous.charged + 128 + 3 * 256 });
+    expect(split).toStrictEqual({ section: contiguous.section, charged: contiguous.charged + 128 + 3 * 256 + (filter === 'unfiltered' ? data.byteLength : 0) });
   });
 
   it('defaults an absent type field to 1 and an absent generation to 0', () => {

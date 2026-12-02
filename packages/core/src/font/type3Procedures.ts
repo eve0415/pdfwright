@@ -29,7 +29,7 @@ export const normalised = ([x1, y1, x2, y2]: readonly [number, number, number, n
  * The procedure paints when it contains a painting, text-showing, Do or inline-image operator.
  */
 export const readProcedure = (source: FontSource, procedure: PdfStream): ProcedureSummary => {
-  const data = decodedData(source, procedure, 'content');
+  const data = decodedData(source, procedure);
   if (typeof data === 'string') {
     return { paints: undefined, box: undefined };
   }

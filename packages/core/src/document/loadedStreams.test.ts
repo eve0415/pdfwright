@@ -17,6 +17,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { decodedData } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
@@ -517,6 +518,30 @@ const splitFile = (entries: string, bytes: Uint8Array) => {
 };
 
 describe('split stream reads', () => {
+  it.each([1, 10, 100])('joins and charges unfiltered data once across %i internal reads', reads => {
+    const bytes = latin1Bytes('Samples 239 17 97. '.repeat(97));
+    const document = loadDocument(splitFile('', bytes).spans);
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new Error('expected document internals');
+    }
+    withDocumentOperation(document, () => {
+      const stream = internals.objects.deref(reference);
+      if (stream?.kind !== 'stream' || isUint8Array(stream.data)) {
+        throw new Error('expected a split stream');
+      }
+      const meter = currentMeter();
+      const before = meter.used;
+      const results = Array.from({ length: reads }, () => decodedData(internals, stream));
+      expect(results).toStrictEqual(Array.from({ length: reads }, () => bytes));
+      expect(new Set(results).size).toBe(1);
+      expect(meter.used - before).toBe((reads + 1) * bytes.length);
+      const after = meter.used;
+      expect(internals.objects.store.joinStream(stream.data)).toBe(results[0]);
+      expect(meter.used).toBe(after);
+    });
+  });
+
   it('decodes split Flate data without charging or caching a join', () => {
     const payload = latin1Bytes('Odd samples, 19 217 83. '.repeat(12));
     const encoded = deflateZlib(payload);

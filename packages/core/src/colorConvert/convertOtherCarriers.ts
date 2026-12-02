@@ -149,7 +149,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
   const resources = own?.kind === 'dictionary' ? own.entries : carrier.resources;
   // Carriers that share a resource dictionary search its categories for free names once.
   const named = own?.kind === 'dictionary' ? value : undefined;
-  const bytes = decodedData(scan.internals, stream, 'content');
+  const bytes = decodedData(scan.internals, stream);
   if (typeof bytes === 'string') {
     throw new ValidationError(`${carrier.kind} content cannot be read: ${bytes}`, 'color-operator');
   }

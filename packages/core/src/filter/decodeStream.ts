@@ -26,7 +26,7 @@ export interface DecodeContext {
   readonly maxDecodedBytes: number;
   /** Whether a contiguous identity result needs its own array. */
   readonly copyIdentity?: boolean;
-  /** Supplies contiguous identity data to an image or content reader, charging a join when it needs to copy the spans. */
+  /** Supplies contiguous identity data to an internal reader, charging a join when it needs to copy the spans. */
   readonly joinIdentity?: ((data: StreamBytes) => Uint8Array) | undefined;
   /** The operation's processed-bytes budget: the stream's raw length and every filter's output are charged to it, failed decodes included. */
   readonly meter: WorkMeter;

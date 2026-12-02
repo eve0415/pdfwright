@@ -678,7 +678,7 @@ describe('object store', () => {
     expect(joinAfterBothReads(joinedThreshold - 1)).toStrictEqual({ ...saved, otherKept: false });
   });
 
-  it.each(['flate', 'none'] as const)('reads a member of a split %s object stream without charging or caching a join', encoding => {
+  it.each(['flate', 'none'] as const)('joins a split %s object stream only when it has no filter', encoding => {
     const pdf = fiveStreams(encoding);
     const objectNumber = 10;
     const start = pdf.text.indexOf('\nstream\n', pdf.offsets.get(objectNumber)) + '\nstream\n'.length;
@@ -688,18 +688,21 @@ describe('object store', () => {
     const segmented = storeFrom(pdf.bytes, lastSection(pdf.sections), { source: segmentedSource }).store;
     const one = inOperation(() => ({ member: contiguous.resolve(20, 0), charged: currentMeter().used }));
     expect(one.member).toStrictEqual(literal('a1'));
+    const encoded = contiguous.resolve(objectNumber, 0);
+    if (encoded.kind !== 'stream') {
+      throw new Error('expected an object stream');
+    }
     expect(inOperation(() => ({ member: segmented.resolve(20, 0), charged: currentMeter().used }))).toStrictEqual({
       member: one.member,
-      charged: one.charged + 128 + 2 * 256,
+      charged: one.charged + 128 + 2 * 256 + (encoding === 'none' ? encoded.data.byteLength : 0),
     });
-    const encoded = contiguous.resolve(objectNumber, 0);
     const stored = segmented.resolve(objectNumber, 0);
-    if (encoded.kind !== 'stream' || stored.kind !== 'stream' || isUint8Array(stored.data)) {
+    if (stored.kind !== 'stream' || isUint8Array(stored.data)) {
       throw new Error('expected a split object stream');
     }
     inOperation(() => {
       expect(segmented.joinStream(stored.data)).toStrictEqual(encoded.data);
-      expect(currentMeter().used).toBe(stored.data.byteLength);
+      expect(currentMeter().used).toBe(encoding === 'none' ? 0 : stored.data.byteLength);
     });
   });
 

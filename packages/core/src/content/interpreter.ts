@@ -1498,7 +1498,7 @@ class Interpreter {
   }
 
   private decoded(stream: PdfStream, where: string): Uint8Array | undefined {
-    const data = decodedData(this.document, stream, 'content');
+    const data = decodedData(this.document, stream);
     if (typeof data !== 'string') {
       return data;
     }

@@ -368,7 +368,7 @@ const lzw: Check = context => {
       }
     }
     for (const object of contentStreams(context)) {
-      const bytes = decodedData(context.internals, object, 'content');
+      const bytes = decodedData(context.internals, object);
       if (typeof bytes === 'string') {
         return unchecked(
           'PDF/X-4 prohibits LZW, and this rule cannot check inline images because form, pattern, glyph or appearance content could not be read',

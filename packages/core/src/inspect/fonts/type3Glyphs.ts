@@ -87,7 +87,7 @@ const readProcedure = (document: DocumentInternals, value: PdfDirectObject, reso
   if (stream?.kind !== 'stream') {
     return UNREADABLE;
   }
-  const data = decodedData(document, stream, 'content');
+  const data = decodedData(document, stream);
   if (typeof data === 'string') {
     return UNREADABLE;
   }

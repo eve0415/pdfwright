@@ -61,11 +61,11 @@ export const numbersOf = (source: FontSource, value: PdfDirectObject | undefined
 export const withoutSubsetTag = (name: string): string => (/^[A-Z]{6}\+/u.test(name) ? name.slice(7) : name);
 
 /** A stream's decoded data, or the reason it cannot be decoded; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
-export const decodedData = (source: FontSource, stream: PdfStream, usage?: 'content' | 'image'): Uint8Array | string => {
+export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array | string => {
   try {
     return decodeStream(stream, {
       maxDecodedBytes: source.maxDecodedBytes,
-      joinIdentity: usage === undefined ? undefined : source.objects.store.joinStream,
+      joinIdentity: source.objects.store.joinStream,
       meter: currentMeter(),
       warn: (): void => {
         // Flate trailer warnings leave the decoded data usable; the reader of the data reports what it lacks.

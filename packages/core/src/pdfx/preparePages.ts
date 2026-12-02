@@ -364,7 +364,7 @@ class TransparencyScan {
     }
     // ISO 32000-1:2008, 7.8.3: a form written without Resources takes its resources from "the resource dictionary of the page on which they are used".
     const resources = entriesOf(this.internals, object.dictionary.get(key('Resources'))) ?? this.page;
-    const bytes = decodedData(this.internals, object, 'content');
+    const bytes = decodedData(this.internals, object);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'unreadable-resource');
     }
@@ -394,7 +394,7 @@ class TransparencyScan {
     }
     // A tiling pattern written without Resources is read with the page's, as a form is, so that what it finds does not depend on which content stream paints it first.
     const resources = entriesOf(this.internals, entries.get(key('Resources'))) ?? this.page;
-    const bytes = decodedData(this.internals, pattern, 'content');
+    const bytes = decodedData(this.internals, pattern);
     if (typeof bytes === 'string') {
       throw new ValidationError(`pattern content cannot be read: ${bytes}`, 'unreadable-resource');
     }
@@ -493,7 +493,7 @@ class TransparencyScan {
     if (stream?.kind !== 'stream') {
       return;
     }
-    const bytes = decodedData(this.internals, stream, 'content');
+    const bytes = decodedData(this.internals, stream);
     if (typeof bytes === 'string') {
       throw new ValidationError(`glyph procedure cannot be read: ${bytes}`, 'unreadable-resource');
     }
