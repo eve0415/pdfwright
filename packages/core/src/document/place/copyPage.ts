@@ -1240,10 +1240,18 @@ const fontGroups = (edited: EditedObjects, closure: Closure, direct: ReadonlyArr
   for (const node of direct) {
     nodes.push(node);
   }
-  // Node ids: the font nodes in order, then the name objects they hold their names in.
-  const ids = new Map<PdfDictionaryEntries, number>(nodes.map((node, id) => [node.entries, id] as const));
+  // Start nodes for the same dictionary in one group, retaining each node's owner for copy and reuse checks.
+  const ids = new Map<PdfDictionaryEntries, number>();
+  const parent: Array<number> = [];
+  for (const [id, { entries }] of nodes.entries()) {
+    const first = ids.get(entries);
+    parent.push(first ?? id);
+    if (first === undefined) {
+      ids.set(entries, id);
+    }
+  }
+  // Name objects get ids after the font nodes.
   const nameIds = new Map<number, number>();
-  const parent: Array<number> = nodes.map((_, id) => id);
   const find = (id: number): number => {
     let root = id;
     while ((parent[root] ?? root) !== root) {

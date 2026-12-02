@@ -1322,6 +1322,16 @@ describe('subset tags', () => {
     ]);
   });
 
+  it('gives a direct font and descriptor one subset tag across both copies of the resources', () => {
+    const fontMap = `<</Font<</F1<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Sans/FontDescriptor${DESCRIPTOR}>>>>>>`;
+    const retaggedMap = fontMap.replaceAll('ABCDEF+', 'ABCDEG+');
+    expect(copiedWithHeldTag('/Resources 5 0 R/Group<</S/Transparency/CS 5 0 R>>', [{ number: 5, body: fontMap }])).toStrictEqual([
+      '0 0 R',
+      retaggedMap,
+      retaggedMap,
+    ]);
+  });
+
   it('gives a re-copied font the tag of its own reused descriptor, not that of another font with the same tag', () => {
     const source = loadDocument(
       buildPdf([
