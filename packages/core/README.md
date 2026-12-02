@@ -669,7 +669,7 @@ Why a colorant is named without being painted there.
 Why a paint leaves no mark.
 
 - `optional-content` — Optional content hides it (ISO 32000-1:2008, 8.11.3.1).
-- `alpha` — Its alpha constant multiplied by that of its groups is 0. In a Type 3 glyph procedure both alpha constants must be 0 because a renderer may paint the glyph with either. For an image or image mask, only the groups' alpha counts because a renderer may draw a downsampled image at any value of its own alpha.
+- `alpha` — Its alpha constant multiplied by that of its groups is 0. In a Type 3 glyph procedure both alpha constants must be 0 because a renderer may paint the glyph with either. For an image or image mask, only the groups' alpha counts because Ghostscript 10.05.1 draws a downsampled image or image mask at any value of its own alpha.
 - `soft-mask-group` — It is in the group of a soft mask, whose paints make the mask (11.6.5.2).
 - `empty-pattern` — It paints in a Pattern space with no pattern chosen, whose initial colour "causes nothing to be painted" (8.6.8, Table 74).
 
@@ -680,10 +680,10 @@ Why the colour a paint deposits is not known.
 - `image-samples` — An image, whose samples are not read.
 - `shading` — A shading, or a shading pattern.
 - `colour-unresolved` — A colour space or colour that cannot be read or resolved, a tint transform that cannot be evaluated, an Indexed index past hival, which renderers paint differently, or a Type 3 glyph whose procedure cannot be read.
-- `none-colorant` — A Separation space whose colorant is None, or a DeviceN space whose colorants are all None. ISO 32000-1:2008, 8.6.6.4 requires no visible output, but some renderers paint in the alternate space.
+- `none-colorant` — A Separation space whose colorant is None, or a DeviceN space whose colorants are all None. ISO 32000-1:2008, 8.6.6.4 requires no visible output, but MuPDF 1.25.1 paints the Separation space and Ghostscript 10.05.1 paints the DeviceN space in the alternate space.
 - `no-appearance` — An annotation without a normal appearance to draw, or a widget whose appearance a reader constructs (12.7.2, NeedAppearances), which renderers draw differently.
-- `default-colour-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. Renderers may use the nearest stream drawing the content that has a Default space or the stream that selected the colour.
-- `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3).
+- `default-colour-space` — A device colour whose Default space is not ICCBased or whose replacement differs between resource dictionaries. ISO 32000-1:2008, 8.6.5.6 uses the current resource dictionary. MuPDF 1.25.1 skips non-ICCBased replacements. Ghostscript 10.05.1 uses the nearest stream drawing the content that has a Default space, and Poppler 25.03 uses the stream that selected the colour.
+- `optional-content` — A paint that some renderers hide and others draw because of a visibility expression VE, the AllOn policy, a policy other than the four of Table 99, an OCGs entry that is not an array of groups, or an annotation's OC entry (ISO 32000-1:2008, 8.11.2.2 and 8.11.3.3). Ghostscript 10.05.1 ignores VE and, when printing, an annotation's OC. MuPDF 1.25.1 ignores VE and reads the AllOn policy and null OCGs entries differently. Poppler 25.03 reads an unknown policy differently.
 - `blend-mode` — A blend mode other than Normal, which composites the colour with what is below.
 - `transfer-function` — A transfer function, which changes the colour a device receives (10.4).
 
