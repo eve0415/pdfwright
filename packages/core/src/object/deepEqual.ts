@@ -1,11 +1,14 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
-import type { PdfObject } from './pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import type { StreamBytes } from './streamBytes.ts';
+
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
 import { nullEntriesOf } from './pdfDictionaryEntries.ts';
 import { sameStreamBytes } from './streamBytes.ts';
+import { DEFAULT_WALK_LIMITS } from './valueWalk.ts';
 
 /**
  * `strict`: kinds must match (integer 1 differs from real 1) and strings must share their literal or hexadecimal form.
@@ -69,6 +72,15 @@ const walkedBytes = (left: PdfObject, right: PdfObject): number => {
   return bytes !== undefined && bytes.byteLength === heldBytes(right)?.byteLength ? bytes.byteLength : 0;
 };
 
+type ArrayItems = Extract<PdfObject, { kind: 'array' }>['items'];
+type ContainerStorage = ArrayItems | PdfDictionaryEntries;
+
+type ComparisonFrame =
+  | { kind: 'array'; left: ArrayItems; right: ArrayItems; children: ReturnType<ArrayItems['entries']> }
+  | { kind: 'dictionary'; left: PdfDictionaryEntries; right: PdfDictionaryEntries; children: ReturnType<PdfDictionaryEntries['entries']> };
+
+const isArrayStorage = (storage: ContainerStorage): storage is ArrayItems => Array.isArray(storage);
+
 class Equality {
   private readonly mode: EqualityMode;
   private readonly meter: WorkBudget | undefined;
@@ -78,7 +90,7 @@ class Equality {
     this.meter = meter;
   }
 
-  equal(left: PdfObject, right: PdfObject): boolean {
+  equal(left: PdfObject, right: PdfObject, depth = 0): boolean {
     this.meter?.charge(1 + walkedBytes(left, right));
     if (this.mode === 'lenient' && numberOf(left) !== undefined) {
       return numberOf(left) === numberOf(right);
@@ -87,28 +99,157 @@ class Equality {
       return (
         right.kind === 'array' &&
         left.items.length === right.items.length &&
-        left.items.every((item, index) => this.equal(item, right.items[index] ?? { kind: 'null' }))
+        (depth >= DEFAULT_WALK_LIMITS.recursionDepth
+          ? this.deep(left.items, right.items)
+          : left.items.every((item, index) => this.equal(item, right.items[index] ?? { kind: 'null' }, depth + 1)))
       );
     }
     if (left.kind === 'dictionary') {
-      return right.kind === 'dictionary' && this.entries(left.entries, right.entries);
+      return right.kind === 'dictionary' && this.entries(left.entries, right.entries, depth);
     }
     if (left.kind === 'stream') {
-      return right.kind === 'stream' && this.entries(left.dictionary, right.dictionary) && sameStreamBytes(left.data, right.data);
+      return right.kind === 'stream' && this.entries(left.dictionary, right.dictionary, depth) && sameStreamBytes(left.data, right.data);
     }
     return scalarEqual(left, right, this.mode);
   }
 
-  private entries(left: PdfDictionaryEntries, right: PdfDictionaryEntries): boolean {
+  private entries(left: PdfDictionaryEntries, right: PdfDictionaryEntries, depth: number): boolean {
     if (left.size !== right.size) {
       return false;
+    }
+    if (depth >= DEFAULT_WALK_LIMITS.recursionDepth) {
+      return this.deep(left, right);
     }
     // The walk below passes the left side's null entries without comparing them; it is charged for them up front.
     this.meter?.charge(nullEntriesOf(left));
     for (const [key, value] of left.entries()) {
       this.meter?.charge(key.length);
       const other = right.get(key);
-      if (other === undefined || !this.equal(value, other)) {
+      if (other === undefined || !this.equal(value, other, depth + 1)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private deep(left: ContainerStorage, right: ContainerStorage): boolean {
+    const frames: Array<ComparisonFrame> = [];
+    // A repeat on only one side can still reach a difference on the other.
+    const active = new Map<ContainerStorage, ContainerStorage>();
+    let otherPartners: Map<ContainerStorage, Set<ContainerStorage>> | undefined;
+    const leave = (frame: ComparisonFrame): void => {
+      const others = otherPartners?.get(frame.left);
+      if (others === undefined) {
+        active.delete(frame.left);
+      } else {
+        // Later partners finish before the first partner does.
+        others.delete(frame.right);
+        if (others.size === 0) {
+          otherPartners?.delete(frame.left);
+        }
+      }
+      frames.pop();
+    };
+    let entering = true;
+    while (entering || frames.length > 0) {
+      if (entering) {
+        if (this.meter === undefined && isArrayStorage(left) && isArrayStorage(right) && left.length === 1 && right.length === 1) {
+          // Brent's cycle check holds one checkpoint per run of single-item arrays.
+          // Metered walks check every pair so they refuse a cycle at the same charge.
+          let leftMark = left;
+          let rightMark = right;
+          let distance = 0;
+          let span = 1;
+          for (;;) {
+            const first: PdfDirectObject | undefined = left[0];
+            const second: PdfDirectObject | undefined = right[0];
+            if (first?.kind !== 'array' || second?.kind !== 'array' || first.items.length !== 1 || second.items.length !== 1) {
+              break;
+            }
+            left = first.items;
+            right = second.items;
+            distance++;
+            if (left === leftMark && right === rightMark) {
+              throw new InvalidArgumentError('the compared values contain themselves', 'cyclic-object');
+            }
+            if (distance === span) {
+              leftMark = left;
+              rightMark = right;
+              span *= 2;
+              distance = 0;
+            }
+          }
+        }
+        const partner = active.get(left);
+        if (partner === undefined) {
+          active.set(left, right);
+        } else {
+          const others = otherPartners?.get(left);
+          if (partner === right || others?.has(right) === true) {
+            throw new InvalidArgumentError('the compared values contain themselves', 'cyclic-object');
+          }
+          if (others === undefined) {
+            otherPartners ??= new Map();
+            otherPartners.set(left, new Set([right]));
+          } else {
+            others.add(right);
+          }
+        }
+        if (isArrayStorage(left) && isArrayStorage(right)) {
+          frames.push({ kind: 'array', left, right, children: left.entries() });
+        } else if (!isArrayStorage(left) && !isArrayStorage(right)) {
+          this.meter?.charge(nullEntriesOf(left));
+          frames.push({ kind: 'dictionary', left, right, children: left.entries() });
+        } else {
+          return false;
+        }
+        entering = false;
+      }
+      const frame = frames.at(-1);
+      if (frame === undefined) {
+        break;
+      }
+      let first: PdfObject;
+      let second: PdfObject | undefined;
+      if (frame.kind === 'array') {
+        const next = frame.children.next();
+        if (next.done) {
+          leave(frame);
+          continue;
+        }
+        const [index, item] = next.value;
+        if (!(index in frame.left)) {
+          continue;
+        }
+        first = item;
+        second = frame.right[index] ?? { kind: 'null' };
+      } else {
+        const next = frame.children.next();
+        if (next.done) {
+          leave(frame);
+          continue;
+        }
+        const [key, item] = next.value;
+        this.meter?.charge(key.length);
+        first = item;
+        second = frame.right.get(key);
+      }
+      if (second === undefined) {
+        return false;
+      }
+      if (first.kind === 'array' || first.kind === 'dictionary') {
+        this.meter?.charge(1);
+        if (first.kind === 'array' && second.kind === 'array' && first.items.length === second.items.length) {
+          left = first.items;
+          right = second.items;
+        } else if (first.kind === 'dictionary' && second.kind === 'dictionary' && first.entries.size === second.entries.size) {
+          left = first.entries;
+          right = second.entries;
+        } else {
+          return false;
+        }
+        entering = true;
+      } else if (!this.equal(first, second)) {
         return false;
       }
     }
@@ -118,6 +259,7 @@ class Equality {
 
 /**
  * Structural equality of two values without following references; dictionaries compare as key sets, treating null values as absent (7.3.7).
+ * Throws InvalidArgumentError with reason cyclic-object if a repeated pair prevents the comparison from reaching a difference.
  * A `meter` is charged as the comparison goes, 1 per value visited, 1 per null dictionary entry walked past, and the bytes of each dictionary key looked up and each string, name or stream data compared, so that it stops at the budget.
  */
 export const deepEqual = (left: PdfObject, right: PdfObject, mode: EqualityMode, meter?: WorkBudget): boolean => new Equality(mode, meter).equal(left, right);

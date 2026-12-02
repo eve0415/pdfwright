@@ -19,7 +19,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `invalid-stream-data` — A byte input has an unsupported type, invalid spans or an invalid length.
  * - `detached-input` — An input buffer was detached or resized below a retained byte range.
  * - `invalid-rational` — A rational value has a denominator that is not positive.
- * - `cyclic-object` — An array or dictionary to copy or write contains itself.
+ * - `cyclic-object` — An array or dictionary being copied, written, compared or digested contains itself.
  * - `sparse-array` — An array to copy or write has a hole or an undefined item.
  * - `stream-options` — A decoded stream read has invalid options.
  * - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
