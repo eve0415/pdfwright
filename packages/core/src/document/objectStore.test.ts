@@ -795,6 +795,43 @@ describe('object store', () => {
     });
   });
 
+  it.each(['replace', 'delete'])('drops a joined source stream when an adopted edit will %s it', edit => {
+    const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: streamBody('', 'abcdefg') }] }]);
+    const cut = pdf.text.indexOf('abcdefg') + 3;
+    const source = new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { source });
+    const objects = new EditedObjects(store);
+    const reference = pdfReference(1, 0);
+
+    inOperation(() => {
+      const older = objects.fork();
+      const original = objects.resolve(1, 0);
+      if (original.kind !== 'stream' || isUint8Array(original.data)) {
+        throw new Error('expected a split stream');
+      }
+      if (edit === 'replace') {
+        objects.set(reference, { ...original, data: latin1Bytes('78901') });
+      } else {
+        objects.delete(reference);
+      }
+      const newer = objects.fork();
+      objects.adopt(older);
+      expect(store.joinStream(original.data)).toStrictEqual(latin1Bytes('abcdefg'));
+      const meter = currentMeter();
+      const retainedBytes = (): number => {
+        const before = meter.used;
+        expect(store.joinStream(original.data)).toStrictEqual(latin1Bytes('abcdefg'));
+        return original.data.byteLength - (meter.used - before);
+      };
+      const cachedBefore = retainedBytes();
+      objects.adopt(newer);
+      const current = objects.resolve(1, 0);
+      expect(current.kind === 'stream' ? store.joinStream(current.data) : current).toStrictEqual(edit === 'replace' ? latin1Bytes('78901') : { kind: 'null' });
+      expect([cachedBefore, retainedBytes()]).toStrictEqual([7, 0]);
+      expect(store.resolve(1, 0)).toBe(original);
+    });
+  });
+
   it.each(['flate', 'none'] as const)('joins a split %s object stream only when it has no filter', encoding => {
     const pdf = fiveStreams(encoding);
     const objectNumber = 10;
