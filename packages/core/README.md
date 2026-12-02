@@ -2,7 +2,7 @@
 
 The core package of pdfwright, a TypeScript PDF library for print production.
 
-Core sources type-check against both `lib.dom` and `@cloudflare/workers-types`, checked separately by `pnpm run check:runtime-types` in the repository gate and CI.
+The repository gate and CI use `check:runtime-types` to check core and Illustrator sources separately against `lib.dom` and `@cloudflare/workers-types`.
 
 Install with `pnpm add @pdfwright/core`.
 
@@ -182,7 +182,7 @@ Both decoders check their size limits against the headers before decoding any sa
 
 ## Locating loaded objects
 
-`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged.
+`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged. It throws `InvalidArgumentError` for a value that is not a PDF reference.
 
 | Result                                     | Meaning                                                                                                              |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |

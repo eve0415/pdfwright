@@ -28,7 +28,7 @@ import { signatureProtection } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { pdfInteger, pdfName, validateReferenceNumbers } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -147,6 +147,7 @@ export interface LoadedDocument {
    * A mismatched in-use generation returns `absent`, regardless of generationMismatch; object-stream members have generation 0, and a free entry returns `free` regardless of generation.
    * Edited and deleted objects keep their source locations; newly added objects return `absent`, even after saving, until the saved bytes are loaded again.
    * Locations describe the index, not whether an object is readable or already cached; querying leaves warnings and caches unchanged.
+   * A value that is not a PDF reference throws InvalidArgumentError.
    */
   objectLocation: (reference: PdfReference) => ObjectLocation;
   /**
@@ -434,17 +435,28 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => this.objects.get(reference));
   }
 
-  objectLocation(reference: PdfReference): ObjectLocation {
-    const entry = this.objects.store.index.get(reference.objectNumber);
+  objectLocation(reference: unknown): ObjectLocation {
+    if (typeof reference !== 'object' || reference === null || !('kind' in reference) || reference.kind !== 'reference') {
+      throw new InvalidArgumentError('object location requires a reference');
+    }
+    if (!('objectNumber' in reference) || !('generation' in reference)) {
+      throw new InvalidArgumentError('object location requires an object number and generation');
+    }
+    const { objectNumber, generation } = reference;
+    if (typeof objectNumber !== 'number' || typeof generation !== 'number') {
+      throw new InvalidArgumentError('the object number and generation must be numbers');
+    }
+    validateReferenceNumbers(objectNumber, generation);
+    const entry = this.objects.store.index.get(objectNumber);
     if (entry.type === FREE) {
       return { kind: 'free' };
     }
     // ISO 32000-1:2008, 7.5.8.3, Table 18: type 1 stores the file offset and generation; type 2 stores the containing stream number and member index.
-    if (entry.type === IN_FILE && entry.generation === reference.generation) {
+    if (entry.type === IN_FILE && entry.generation === generation) {
       return { kind: 'file', offset: entry.location };
     }
     // ISO 32000-1:2008, 7.5.7: compressed objects have generation 0.
-    if (entry.type === COMPRESSED && reference.generation === 0) {
+    if (entry.type === COMPRESSED && generation === 0) {
       return { kind: 'object-stream', stream: entry.location, index: entry.generation };
     }
     return { kind: 'absent' };
