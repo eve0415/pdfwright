@@ -1,3 +1,4 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { FlateWarning } from './inflate.ts';
 
 import fc from 'fast-check';
@@ -11,6 +12,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { comparison } from '../testing/byteComparison.ts';
+import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
 import { adler32 } from './adler32.ts';
 import { BitWriter } from './bitWriter.ts';
@@ -755,5 +757,60 @@ describe('stored block copies', () => {
     });
     expect(inflateRaw(counted)).toStrictEqual(payload);
     expect(indexedReads).toBe(6);
+  });
+});
+
+describe('segmented zlib streams', () => {
+  const payload = Uint8Array.of(13, 219, 61, 203, 64, 179, 249);
+  const stored = deflateZlib(payload, { level: 0 });
+  const fixed = zlib(fixedBlock(...[...payload].map(fixedSymbol), fixedSymbol(256)), payload);
+  const dynamic = zlib(dynamicBlock(lengths(257, { 61: 2, 219: 1, 256: 2 }), [0], [219, 61, 219, 256]), Uint8Array.of(219, 61, 219));
+  const read = (bytes: StreamBytes, limit = 1000, budget = 1000) => {
+    const output = new InflateOutput(limit, processedBytesBudget(budget));
+    const result = outcome(() => inflateZlibInto(bytes, output));
+    return { result, written: output.length };
+  };
+
+  it.each([
+    ['stored LEN and NLEN', stored],
+    ['fixed Huffman codes', fixed],
+    ['dynamic tables and codes', dynamic],
+    ['truncated trailer', fixed.subarray(0, fixed.length - 2)],
+    ['checksum warning and trailing data', concat([fixed.subarray(0, fixed.length - 1), Uint8Array.of(0, 61)])],
+    ['bad header', concat([Uint8Array.of(0, 0), fixed.subarray(2)])],
+    ['bad stored length', concat([stored.subarray(0, 5), Uint8Array.of(0, 0), stored.subarray(7)])],
+    ['truncated stored block', stored.subarray(0, 10)],
+    ['truncated dynamic table', dynamic.subarray(0, 9)],
+    ['truncated fixed code', fixed.subarray(0, 4)],
+  ])('preserves output, warnings, offsets and partial writes at every cut in %s', (_name, bytes) => {
+    const expected = read(bytes);
+    for (const split of atEveryCut(bytes)) {
+      expect(read(split)).toStrictEqual(expected);
+    }
+  });
+
+  it('enforces both output limits through stored block spans', () => {
+    for (const split of atEveryCut(stored)) {
+      expect(read(split, payload.length, payload.length)).toStrictEqual(read(stored, payload.length, payload.length));
+      expect(read(split, payload.length - 1)).toStrictEqual({
+        result: { type: ResourceLimitError, reason: 'max-output-bytes' },
+        written: payload.length - 1,
+      });
+      expect(read(split, payload.length, payload.length - 1)).toStrictEqual({
+        result: { type: ResourceLimitError, reason: 'max-processed-bytes' },
+        written: payload.length - 1,
+      });
+    }
+  });
+
+  describe('properties', () => {
+    it('matches contiguous decoding across generated cuts and block types', () => {
+      fc.assert(
+        fc.property(seededInput(4096, 31), fc.constantFrom(0, 1, 6, 9), cutPositions, (bytes, level, cuts) => {
+          const encoded = deflate(bytes, { level });
+          expect(read(atCuts(encoded, cuts), bytes.length)).toStrictEqual(read(encoded, bytes.length));
+        }),
+      );
+    });
   });
 });

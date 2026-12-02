@@ -1,3 +1,5 @@
+import type { SpanCursor } from '../bytes/spanCursor.ts';
+
 import { ParseError } from '../error/parseError.ts';
 
 // RFC 1951, 3.1.1: "Data elements are packed into bytes in order of increasing bit number within the byte, i.e., starting with the least-significant bit of the byte."
@@ -58,5 +60,63 @@ export class BitReader {
 
   alignByte(): void {
     this.position = Math.ceil(this.position / 8) * 8;
+  }
+}
+
+/** Reads RFC 1951, 3.1.1 bit fields across spans, with offsets relative to the start of the deflate data. */
+export class SpanBitReader {
+  private position = 0;
+  private readonly cursor: SpanCursor;
+  private readonly length: number;
+
+  constructor(cursor: SpanCursor) {
+    this.cursor = cursor;
+    this.length = cursor.remaining;
+  }
+
+  get bitPosition(): number {
+    return this.position;
+  }
+
+  get availableBits(): number {
+    return this.length * 8 - this.position;
+  }
+
+  peekBits(count: number): number {
+    const shift = this.position & 7;
+    let value = (this.cursor.peek(0) ?? 0) >>> shift;
+    if (count > 8 - shift) {
+      value |= (this.cursor.peek(1) ?? 0) << (8 - shift);
+    }
+    if (count > 16 - shift) {
+      value |= (this.cursor.peek(2) ?? 0) << (16 - shift);
+    }
+    return value & ((1 << count) - 1);
+  }
+
+  readBits(count: number): number {
+    const value = this.peekBits(count);
+    this.skipBits(count);
+    return value;
+  }
+
+  skipBits(count: number): void {
+    if (this.availableBits < count) {
+      throw new ParseError('truncated deflate stream', Math.ceil(this.position / 8));
+    }
+    this.cursor.skip(((this.position & 7) + count) >>> 3);
+    this.position += count;
+  }
+
+  /** Borrows up to count bytes from the current span after byte alignment. */
+  readBytes(count: number): Uint8Array {
+    this.alignByte();
+    const bytes = this.cursor.take(count);
+    this.position += bytes.length * 8;
+    return bytes;
+  }
+
+  alignByte(): void {
+    this.skipBits((8 - (this.position & 7)) & 7);
   }
 }

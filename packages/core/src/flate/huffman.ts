@@ -54,7 +54,7 @@ export class Huffman {
     }
   }
 
-  read(reader: BitReader): number {
+  read(reader: Pick<BitReader, 'bitPosition' | 'availableBits' | 'peekBits' | 'skipBits'>): number {
     const available = Math.min(this.maxBits, reader.availableBits);
     if (available === 0) {
       throw new ParseError('truncated Huffman code', Math.ceil(reader.bitPosition / 8));

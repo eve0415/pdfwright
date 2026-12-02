@@ -1,13 +1,16 @@
 import type { WorkMeter } from '../error/workBudget.ts';
+import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { SpanCursor } from '../bytes/spanCursor.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';
-import { BitReader } from './bitReader.ts';
+import { BitReader, SpanBitReader } from './bitReader.ts';
 import { ChunkedInflateOutput } from './chunkedInflateOutput.ts';
 import { Huffman } from './huffman.ts';
 import { CODE_LENGTH_ORDER, DISTANCE_BASE, DISTANCE_EXTRA, FIXED_DISTANCE_LENGTHS, FIXED_LITERAL_LENGTHS, LENGTH_BASE, LENGTH_EXTRA } from './tables.ts';
@@ -113,7 +116,7 @@ export class InflateOutput {
 
 const FIXED: [Huffman, Huffman] = [new Huffman(FIXED_LITERAL_LENGTHS, 0), new Huffman(FIXED_DISTANCE_LENGTHS, 0)];
 
-const repeatCount = (symbol: number, reader: BitReader): number => {
+const repeatCount = (symbol: number, reader: BitReader | SpanBitReader): number => {
   if (symbol === 16) {
     return reader.readBits(2) + 3;
   }
@@ -123,7 +126,7 @@ const repeatCount = (symbol: number, reader: BitReader): number => {
   return reader.readBits(7) + 11;
 };
 
-const dynamicTrees = (reader: BitReader): [Huffman, Huffman] => {
+const dynamicTrees = (reader: BitReader | SpanBitReader): [Huffman, Huffman] => {
   // RFC 1951, 3.2.7 encodes the code-length alphabet in a fixed permutation, then run-length encodes the two trees.
   const literalCount = reader.readBits(5) + 257;
   const distanceCount = reader.readBits(5) + 1;
@@ -170,7 +173,7 @@ const dynamicTrees = (reader: BitReader): [Huffman, Huffman] => {
   ];
 };
 
-const decodeCompressed = (reader: BitReader, output: InflateOutput, trees: readonly [Huffman, Huffman]): void => {
+const decodeCompressed = (reader: BitReader | SpanBitReader, output: InflateOutput, trees: readonly [Huffman, Huffman]): void => {
   // RFC 1951, 3.2.5 maps symbols 257-285 to lengths and distance symbols 0-29 to backward distances.
   for (;;) {
     const symbol = trees[0].read(reader);
@@ -209,8 +212,19 @@ const copyStored = (reader: BitReader, output: InflateOutput | ChunkedInflateOut
   }
 };
 
-const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
-  const reader = new BitReader(data);
+const copyStoredSpans = (reader: SpanBitReader, output: InflateOutput, length: number): void => {
+  let remaining = length;
+  while (remaining > 0) {
+    const bytes = reader.readBytes(remaining);
+    if (bytes.length === 0) {
+      reader.readBits(8);
+    }
+    output.append(bytes);
+    remaining -= bytes.length;
+  }
+};
+
+const decodeRaw = (reader: BitReader | SpanBitReader, output: InflateOutput): DecodedRaw => {
   let last = 0;
   while (last === 0) {
     last = reader.readBits(1);
@@ -223,7 +237,11 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
       if (((length ^ complement) & 0xff_ff) !== 0xff_ff) {
         throw new ParseError('invalid stored block length', Math.ceil(reader.bitPosition / 8));
       }
-      copyStored(reader, output, length);
+      if (reader instanceof SpanBitReader) {
+        copyStoredSpans(reader, output, length);
+      } else {
+        copyStored(reader, output, length);
+      }
     } else if (blockType === 1 || blockType === 2) {
       const trees = blockType === 1 ? FIXED : dynamicTrees(reader);
       decodeCompressed(reader, output, trees);
@@ -236,44 +254,62 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
 
 /** Decodes a raw DEFLATE stream under the output limit. */
 export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array =>
-  decodeRaw(data, new InflateOutput(maxOutputBytes(options), undefined)).data;
+  decodeRaw(new BitReader(data), new InflateOutput(maxOutputBytes(options), undefined)).data;
 
-/** Decodes a zlib stream into `output`, whose length after a failure is what was inflated before it, and tells where the stream ends. */
-export const inflateZlibInto = (data: Uint8Array, output: InflateOutput): InflatedZlibWithEnd => {
-  // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
-  if (data.length < 2) {
-    throw new ParseError('truncated zlib header', data.length);
+// RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
+const checkZlibHeader = (length: number, cmf: number, flg: number): void => {
+  if (length < 2) {
+    throw new ParseError('truncated zlib header', length);
   }
-  const cmf = data[0] ?? 0;
-  const flg = data[1] ?? 0;
   if ((cmf & 15) !== 8 || cmf >>> 4 > 7 || (cmf * 256 + flg) % 31 !== 0) {
     throw new ParseError('invalid zlib header', 0);
   }
   if ((flg & 0x20) !== 0) {
     throw new UnsupportedFeatureError('preset dictionaries are unsupported');
   }
-  const decoded = decodeRaw(data.subarray(2), output);
-  const trailerOffset = decoded.bytesConsumed + 2;
+};
+
+const zlibResult = (data: Uint8Array, trailerOffset: number, length: number, expected: number): InflatedZlibWithEnd => {
   const warnings: Array<FlateWarning> = [];
   // RFC 1950, 2.2 ends the stream with a four-byte ADLER32 field; without all four bytes there is no checksum to compare.
-  if (data.length - trailerOffset < 4) {
+  if (length - trailerOffset < 4) {
     warnings.push({ code: 'truncated-trailer', offset: trailerOffset });
-  } else {
-    // RFC 1950, 2.2 stores the Adler-32 checksum most-significant byte first.
-    const expected =
-      ((data[trailerOffset] ?? 0) * 16_777_216 +
-        (data[trailerOffset + 1] ?? 0) * 65_536 +
-        (data[trailerOffset + 2] ?? 0) * 256 +
-        (data[trailerOffset + 3] ?? 0)) >>>
-      0;
-    if (adler32(decoded.data) !== expected) {
-      warnings.push({ code: 'checksum-mismatch', offset: trailerOffset });
-    }
-    if (data.length > trailerOffset + 4) {
-      warnings.push({ code: 'trailing-data', offset: trailerOffset + 4 });
-    }
+    return { data, warnings, end: undefined };
   }
-  return { data: decoded.data, warnings, end: data.length - trailerOffset < 4 ? undefined : trailerOffset + 4 };
+  if (adler32(data) !== expected) {
+    warnings.push({ code: 'checksum-mismatch', offset: trailerOffset });
+  }
+  const end = trailerOffset + 4;
+  if (length > end) {
+    warnings.push({ code: 'trailing-data', offset: end });
+  }
+  return { data, warnings, end };
+};
+
+// RFC 1950, 2.2 stores the Adler-32 checksum most-significant byte first.
+const bigEndianWord = (a: number, b: number, c: number, d: number): number => a * 16_777_216 + b * 65_536 + c * 256 + d;
+
+const inflateZlibSpans = (data: SegmentedStreamBytes, output: InflateOutput): InflatedZlibWithEnd => {
+  const cursor = new SpanCursor(data);
+  checkZlibHeader(data.byteLength, cursor.read() ?? 0, cursor.read() ?? 0);
+  const reader = new SpanBitReader(cursor);
+  const decoded = decodeRaw(reader, output);
+  reader.alignByte();
+  const offset = cursor.position;
+  const checksum = bigEndianWord(cursor.peek(0) ?? 0, cursor.peek(1) ?? 0, cursor.peek(2) ?? 0, cursor.peek(3) ?? 0);
+  return zlibResult(decoded.data, offset, data.byteLength, checksum);
+};
+
+/** Decodes a zlib stream into `output`, whose length after a failure is what was inflated before it, and tells where the stream ends. */
+export const inflateZlibInto = (data: StreamBytes, output: InflateOutput): InflatedZlibWithEnd => {
+  if (!isUint8Array(data)) {
+    return inflateZlibSpans(data, output);
+  }
+  checkZlibHeader(data.length, data[0] ?? 0, data[1] ?? 0);
+  const decoded = decodeRaw(new BitReader(data.subarray(2)), output);
+  const offset = decoded.bytesConsumed + 2;
+  const checksum = bigEndianWord(data[offset] ?? 0, data[offset + 1] ?? 0, data[offset + 2] ?? 0, data[offset + 3] ?? 0);
+  return zlibResult(decoded.data, offset, data.length, checksum);
 };
 
 /** Decodes a zlib stream and reports recoverable wrapper warnings. */
@@ -331,17 +367,7 @@ const checkChunkTrailer = (config: { data: Uint8Array; trailerOffset: number; ch
 };
 
 const decodeChunks = function* (data: Uint8Array, limit: number, warnings?: Array<FlateWarning>): Generator<Uint8Array> {
-  if (data.length < 2) {
-    throw new ParseError('truncated zlib header', data.length);
-  }
-  const cmf = data[0] ?? 0;
-  const flg = data[1] ?? 0;
-  if ((cmf & 15) !== 8 || cmf >>> 4 > 7 || (cmf * 256 + flg) % 31 !== 0) {
-    throw new ParseError('invalid zlib header', 0);
-  }
-  if ((flg & 0x20) !== 0) {
-    throw new UnsupportedFeatureError('preset dictionaries are unsupported');
-  }
+  checkZlibHeader(data.length, data[0] ?? 0, data[1] ?? 0);
   const reader = new BitReader(data.subarray(2));
   const output = new ChunkedInflateOutput(limit);
   let checksum = 1;
