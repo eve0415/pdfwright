@@ -31,7 +31,8 @@ export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyCha
   let previous: Uint8Array | undefined;
   let base = 0;
   for (const span of streamSpans(data)) {
-    for (const [offset, byte] of span.entries()) {
+    for (let offset = 0; offset < span.length; offset++) {
+      const byte = span[offset] ?? 0;
       buffer = buffer * 256 + byte;
       bits += 8;
       while (bits >= width) {
