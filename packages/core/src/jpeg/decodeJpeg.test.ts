@@ -2510,3 +2510,23 @@ it.each(['one array', 'spans'] as const)('walks a restart-dense scan in %s witho
   expect(views).toBe(0);
   expect([...jpeg.rows()]).toStrictEqual(grayDcRows(image));
 });
+
+it('decodes a progressive scan ending in a stuffed FF before EOI', () => {
+  const bytes = jpeg(
+    [Q_EIGHT, DC_CATEGORIES, sof({ height: 8, width: 8, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0]], [0, 0, 0])],
+    entropyBytes(dcBits(17)),
+  );
+  expect(bytes.subarray(-4)).toStrictEqual(Uint8Array.of(0xff, 0, 0xff, 0xd9));
+  const rows = Array.from({ length: 8 }, () => new Uint8Array(8).fill(145));
+  for (const input of [bytes, ...atEveryCut(bytes)]) {
+    expect([...decodeJpeg(input).rows()]).toStrictEqual(rows);
+  }
+});
+
+it('refuses a stray marker inside an entropy code even when its prefix and code are split', () => {
+  const base = dcJpeg({ width: 16, height: 8, differences: [1, 1] });
+  const bytes = Uint8Array.of(...base.subarray(0, -4), 0xff, 0xd0, 0xff, 0xd9);
+  for (const input of [bytes, ...atEveryCut(bytes)]) {
+    expect(jpegResult(input)).toStrictEqual({ type: ParseError, reason: 'image-invalid', offset: 149 });
+  }
+});

@@ -1156,3 +1156,14 @@ it.each([
   expect(read).toThrow(InvalidArgumentError);
   expect(read).toThrow(expect.objectContaining({ reason: undefined, message: expect.stringMatching(/^readContentOperations: content must be a Uint8Array/u) }));
 });
+
+it('keeps an EI preceded by a non-space byte inside inline image data across cuts', () => {
+  const bytes = latin1Bytes('q BI /F /Fl ID abEI cd EI Q');
+  for (const input of [bytes, ...atEveryCut(bytes)]) {
+    expect([...readContentOperations(input)]).toStrictEqual([
+      { operator: 'q', operands: [], stream: 0, offset: 0 },
+      { operator: 'BI', operands: [], stream: 0, offset: 2, inlineImage: { parameters: [pdfName('F'), pdfName('Fl')], data: latin1Bytes('abEI cd') } },
+      { operator: 'Q', operands: [], stream: 0, offset: 26 },
+    ]);
+  }
+});

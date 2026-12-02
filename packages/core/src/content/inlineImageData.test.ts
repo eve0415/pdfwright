@@ -3,9 +3,11 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { byteView } from '../bytes/spanView.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
+import { atEveryCut } from '../testing/streamCuts.ts';
 
 import { endsAtFirstEi, InlineImageEnds, inlineImageData } from './inlineImageData.ts';
 
@@ -248,4 +250,11 @@ describe('where every renderer ends inline image data', () => {
   it('reads the data and the white space after it, and no byte of what follows, however many images share the stream', () => {
     expect([readsOfImages(100), readsOfImages(400)]).toStrictEqual([600, 2400]);
   });
+});
+
+it('rejects data with an earlier EI pair even when its letters are split by a cut', () => {
+  const bytes = latin1Bytes('xxEIxx EI');
+  for (const input of [bytes, ...atEveryCut(bytes)]) {
+    expect(endsAtFirstEi(byteView(input), 0, 6)).toBe(false);
+  }
 });
