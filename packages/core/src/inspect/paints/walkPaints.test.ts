@@ -148,6 +148,13 @@ describe('the paints of a page', () => {
     ]);
   });
 
+  it('resolves an Indexed colour only when the paint supplies one index', () => {
+    // ISO 32000-1:2008, 8.6.6.3 and Table 74: an Indexed colour takes a single integer index into its lookup table.
+    const resources = '/ColorSpace<</I[/Indexed/DeviceRGB 1<000000FF0000>]>>';
+    const content = `/I cs 1 sc ${FILL} 1 0 sc ${FILL}`;
+    expect(described({ content, resources })).toStrictEqual(['fill DeviceRGB 1 0 0', 'fill unknown colour-unresolved']);
+  });
+
   it('evaluates the tint transform of a spot colour at tint 0, which can be black', () => {
     const spaces =
       '/ColorSpace<</Ink[/Separation/Ink/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]/Pair[/DeviceN[/A/B]/DeviceCMYK<</FunctionType 2/Domain[0 1 0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>]>>';
@@ -283,11 +290,12 @@ describe('paints that leave no mark', () => {
     ];
     const resources = '/ExtGState<</Clear<</ca 0>>>>/XObject<</Im 100 0 R/Mask 101 0 R/G 102 0 R>>';
     const content = '/Clear gs 1 0 0 rg /Im Do /Mask Do BI /IM true /W 8 /H 1 ID \u0000 EI /G Do';
-    expect(described({ content, resources }, objects)).toStrictEqual([
-      'image unknown image-samples',
-      'image-mask DeviceRGB 1 0 0',
-      'image-mask DeviceRGB 1 0 0',
-      'image none alpha',
+    const { paints } = walk({ content, resources }, objects);
+    expect(paints.map(paint => [describePaint(paint), paint.inline])).toStrictEqual([
+      ['image unknown image-samples', false],
+      ['image-mask DeviceRGB 1 0 0', false],
+      ['image-mask DeviceRGB 1 0 0', true],
+      ['image none alpha', false],
     ]);
   });
 
@@ -299,9 +307,21 @@ describe('paints that leave no mark', () => {
 
   it('reports the paints of a soft mask group as leaving no mark', () => {
     const group = form(100, `0 g ${FILL}`, '/Group<</S/Transparency/CS/DeviceGray>>');
-    expect(described({ content: `/M gs 1 g ${FILL}`, resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 100 0 R>>>>>>' }, [group])).toStrictEqual([
-      'fill none soft-mask-group',
-      'fill DeviceGray 1',
+    const { paints } = walk({ content: `/M gs 1 g ${FILL}`, resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 100 0 R>>>>>>' }, [group]);
+    expect(paints.map(paint => [describePaint(paint), paint.sources])).toStrictEqual([
+      ['fill none soft-mask-group', [{ kind: 'page' }, { kind: 'soft-mask', objectNumber: 100 }]],
+      ['fill DeviceGray 1', [{ kind: 'page' }]],
+    ]);
+  });
+
+  it('reports the soft mask applied to an enclosing transparency group', () => {
+    // ISO 32000-1:2008, Table 52: SMask resets inside the group, and the enclosing soft mask applies when the group is composited.
+    const objects = [form(100, '', '/Group<</S/Transparency/CS/DeviceGray>>'), form(101, `0.25 g ${FILL}`, '/Group<</S/Transparency/CS/DeviceGray>>')];
+    const resources = '/ExtGState<</M<</SMask<</S/Luminosity/G 100 0 R>>>>>>/XObject<</G 101 0 R>>';
+    const { paints } = walk({ content: '/G Do /M gs /G Do', resources }, objects);
+    expect(paints.map(paint => [describePaint(paint), paint.softMasked])).toStrictEqual([
+      ['fill DeviceGray 0.25', false],
+      ['fill DeviceGray 0.25', true],
     ]);
   });
 });
@@ -367,6 +387,39 @@ describe('paints whose colour is unknown', () => {
 });
 
 describe('patterns and Type 3 glyphs', () => {
+  it('reports whether each tiling pattern in the paint sources is coloured', () => {
+    // ISO 32000-1:2008, 8.7.3.3: PaintType 1 sets colours in its cell, while PaintType 2 takes the colour of the paint that draws it.
+    const cell = '/PatternType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>';
+    const objects = [
+      { number: 100, body: streamBody(`${cell}/PaintType 1`, `0.25 g ${FILL}`) },
+      { number: 101, body: streamBody(`${cell}/PaintType 2`, FILL) },
+    ];
+    const resources = '/ColorSpace<</Base[/Pattern/DeviceGray]>>/Pattern<</C 100 0 R/U 101 0 R>>';
+    const { paints } = walk({ content: `/Pattern cs /C scn ${FILL} /Base cs 0.75 /U scn ${FILL}`, resources }, objects);
+    expect(paints.map(paint => [describePaint(paint), paint.sources])).toStrictEqual([
+      ['fill DeviceGray 0.25', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 100, coloured: true }]],
+      ['fill DeviceGray 0.75', [{ kind: 'page' }, { kind: 'tiling-pattern', objectNumber: 101, coloured: false }]],
+    ]);
+  });
+
+  it('reports a transfer function on the paint that draws a tiling cell', () => {
+    // ISO 32000-1:2008, 11.6.7: the tiling cell is implicitly enclosed in a group drawn with the paint's graphics state.
+    const cell = {
+      number: 100,
+      body: streamBody(
+        '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</ExtGState<</Identity<</TR/Identity>>>>>>',
+        `/Identity gs 0.25 g ${FILL}`,
+      ),
+    };
+    const resources = '/Pattern<</C 100 0 R>>/ExtGState<</Inv<</TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>';
+    const content = `/Pattern cs /C scn ${FILL} /Inv gs ${FILL}`;
+    const { paints } = walk({ content, resources }, [cell]);
+    expect(paints.map(paint => [describePaint(paint), paint.transfer])).toStrictEqual([
+      ['fill DeviceGray 0.25', false],
+      ['fill unknown transfer-function [DeviceGray 0.25]', true],
+    ]);
+  });
+
   it("paints an uncoloured tiling pattern's cell in the colour scn gave, whatever colour its cell sets", () => {
     const pattern: TestObject = {
       number: 100,
@@ -423,9 +476,10 @@ describe('patterns and Type 3 glyphs', () => {
 
   it('reports a Type 3 glyph whose procedure is missing as unknown, and a d0 glyph by its own paints', () => {
     const objects = [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 d0 0 0 1 rg 0 0 750 750 re f') }];
-    expect(described({ content: 'BT /T3 10 Tf 1 0 0 rg (ab) Tj ET', resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual([
+    expect(described({ content: `BT /T3 10 Tf 1 0 0 rg (ab) Tj ET 0.75 g ${FILL}`, resources: '/Font<</T3 100 0 R>>' }, objects)).toStrictEqual([
       'fill DeviceRGB 0 0 1',
       'text-fill unknown colour-unresolved',
+      'fill DeviceGray 0.75',
     ]);
   });
 });
