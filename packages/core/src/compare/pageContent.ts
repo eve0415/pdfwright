@@ -184,8 +184,9 @@ const samePieces = (a: ContentSequence, b: ContentSequence, breaks: boolean): bo
   return l.done === true && r.done === true;
 };
 
-// The inserted line feed is redundant after white space in plain tokens. Defer to the lexer around comments, strings and inline images.
-const redundantBreaks = ({ streams }: ContentSequence): boolean => {
+// ISO 32000-1:2008, 7.7.3.3, Table 30: divisions are allowed only between tokens. A line feed preserves ordinary divisions, but ID reads image data only within its own stream.
+// Without a line feed, the boundary must already have white space and comparison must interpret comments and strings before deciding equality.
+const matchingBreaks = ({ streams }: ContentSequence, lineFeeds: boolean): boolean => {
   const checked = new Set<StreamBytes>();
   for (let index = 0; index + 1 < streams.length; index++) {
     const stream = streams[index];
@@ -193,13 +194,15 @@ const redundantBreaks = ({ streams }: ContentSequence): boolean => {
       continue;
     }
     const spans = streamSpans(stream);
-    const last = spans.at(-1)?.at(-1);
-    if (last === undefined || !isWhitespace(last)) {
-      return false;
+    if (!lineFeeds) {
+      const last = spans.at(-1)?.at(-1);
+      if (last === undefined || !isWhitespace(last)) {
+        return false;
+      }
     }
     currentMeter().charge(stream.byteLength);
     for (const span of spans) {
-      if (span.includes(0x25) || span.includes(0x28) || span.includes(0x3c) || span.includes(0x49)) {
+      if (span.includes(0x49) || (!lineFeeds && (span.includes(0x25) || span.includes(0x28) || span.includes(0x3c)))) {
         return false;
       }
     }
@@ -492,8 +495,8 @@ export const comparePageContent = (page: number, sides: PageSides, differences: 
   const b = decoded.b.content;
   if (
     sameStreams(a, b) ||
-    (withBreakLength(a) === withBreakLength(b) && samePieces(a, b, true)) ||
-    (a.length === b.length && samePieces(a, b, false) && redundantBreaks(a) && redundantBreaks(b))
+    (withBreakLength(a) === withBreakLength(b) && samePieces(a, b, true) && matchingBreaks(a, true) && matchingBreaks(b, true)) ||
+    (a.length === b.length && samePieces(a, b, false) && matchingBreaks(a, false) && matchingBreaks(b, false))
   ) {
     return;
   }

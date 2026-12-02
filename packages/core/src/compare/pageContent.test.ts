@@ -6,7 +6,7 @@ import type { DocumentComparison, PdfDifference } from './pdfDifference.ts';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
-import { MAX_CONTENT_OPERANDS } from '../content/contentOperations.ts';
+import { MAX_CONTENT_OPERANDS, readContentOperations } from '../content/contentOperations.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -134,6 +134,32 @@ describe('page content comparison', () => {
       equal: false,
       differences: [{ kind: 'page-content', page: 0, operationsA: 6, operationsB: 7, commonPrefix: 3, commonSuffix: 2 }],
     });
+  });
+
+  it('compares a stream division between inline image data and EI as the content reader does', () => {
+    const image = 'BI /W 2 /H 1 /CS /G /BPC 8 ID ab';
+    const layouts = [[image, 'EI Q'], [`${image}\nEI Q`], [image, 'EI', 'Q']];
+    const pages = layouts.map(streams =>
+      document(
+        `[${streams.map((_, index) => `${String(index + 4)} 0 R`).join(' ')}]`,
+        streams.map((data, index) => ({ number: index + 4, body: streamBody('', data) })),
+      ),
+    );
+    const operations = layouts.map(streams =>
+      Array.from(readContentOperations(streams.map(latin1Bytes)), ({ operator, operands, inlineImage }) => ({ operator, operands, inlineImage })),
+    );
+    expect(operations.map(sequence => sequence.map(operation => operation.operator))).toStrictEqual([
+      ['BI', 'EI', 'Q'],
+      ['BI', 'Q'],
+      ['BI', 'EI', 'Q'],
+    ]);
+    expect(operations[1]).toStrictEqual(operations[0]?.filter(operation => operation.operator !== 'EI'));
+    expect(operations[2]).toStrictEqual(operations[0]);
+    expect(pages.map(left => pages.map(right => compareDocuments(left, right).equal))).toStrictEqual([
+      [true, false, true],
+      [false, true, false],
+      [true, false, true],
+    ]);
   });
 
   it('reports operation counts and the common prefix and suffix', () => {
