@@ -31,8 +31,8 @@ export const atCuts = (data: Uint8Array, positions: ReadonlyArray<number>): Stre
 
 type Outcome<T> =
   | { readonly value: T }
-  | { readonly type: new (...args: never[]) => Error; readonly reason: ParseError['reason']; readonly offset: number }
-  | { readonly type: new (...args: never[]) => Error; readonly reason: ResourceLimitError['reason'] | UnsupportedFeatureError['reason'] };
+  | { readonly type: new (...args: Array<never>) => Error; readonly reason: ParseError['reason']; readonly offset: number }
+  | { readonly type: new (...args: Array<never>) => Error; readonly reason: ResourceLimitError['reason'] | UnsupportedFeatureError['reason'] };
 
 export const outcome = <T>(decode: () => T): Outcome<T> => {
   try {

@@ -223,19 +223,19 @@ describe('properties', () => {
   });
 });
 
-describe('segmented predictors', () => {
-  const read = (data: StreamBytes, parameters: PredictorParameters, limit: number) => {
-    const meter = processedBytesBudget(limit);
-    const result = outcome(() => undoPredictorMetered(data, parameters, meter));
-    return { result, used: meter.used };
-  };
+const readPredictorSpans = (data: StreamBytes, parameters: PredictorParameters, limit: number) => {
+  const meter = processedBytesBudget(limit);
+  const result = outcome(() => undoPredictorMetered(data, parameters, meter));
+  return { result, used: meter.used };
+};
 
+describe('segmented predictors', () => {
   it('reverses TIFF components and keeps a partial final row at every cut', () => {
     const bytes = Uint8Array.of(0x32, 0x4f, 0x1e, 0x1a, 0x77);
     const parameters = { predictor: 2, colors: 1, bitsPerComponent: 4, columns: 3 };
     for (const split of atEveryCut(bytes)) {
-      expect(read(split, parameters, 5)).toStrictEqual({ result: { value: Uint8Array.of(0x35, 0x9f, 0x1f, 0x0a, 0x77) }, used: 5 });
-      expect(read(split, parameters, 4)).toStrictEqual(read(bytes, parameters, 4));
+      expect(readPredictorSpans(split, parameters, 5)).toStrictEqual({ result: { value: Uint8Array.of(0x35, 0x9f, 0x1f, 0x0a, 0x77) }, used: 5 });
+      expect(readPredictorSpans(split, parameters, 4)).toStrictEqual(readPredictorSpans(bytes, parameters, 4));
     }
   });
 
@@ -245,8 +245,8 @@ describe('segmented predictors', () => {
     const bytes = pngEncode(decoded, [0, 1, 2, 3, 4, 2], 3);
     const value = Uint8Array.from(decoded.flat());
     for (const split of atEveryCut(bytes)) {
-      expect(read(split, parameters, value.length)).toStrictEqual({ result: { value }, used: value.length });
-      expect(read(split, parameters, value.length - 1)).toStrictEqual(read(bytes, parameters, value.length - 1));
+      expect(readPredictorSpans(split, parameters, value.length)).toStrictEqual({ result: { value }, used: value.length });
+      expect(readPredictorSpans(split, parameters, value.length - 1)).toStrictEqual(readPredictorSpans(bytes, parameters, value.length - 1));
     }
   });
 
@@ -254,7 +254,7 @@ describe('segmented predictors', () => {
     const parameters = { predictor: 12, colors: 1, bitsPerComponent: 8, columns: 3 };
     for (const bytes of [Uint8Array.of(2, 49, 27, 91, 5), Uint8Array.of(2, 49, 27, 91, 3)]) {
       for (const split of atEveryCut(bytes)) {
-        expect(read(split, parameters, 3)).toStrictEqual(read(bytes, parameters, 3));
+        expect(readPredictorSpans(split, parameters, 3)).toStrictEqual(readPredictorSpans(bytes, parameters, 3));
       }
     }
   });
@@ -279,7 +279,7 @@ describe('segmented predictors', () => {
               [12, png],
             ] as const) {
               const parameters = { predictor, bitsPerComponent, colors, columns };
-              expect(read(atCuts(data, cuts), parameters, data.length)).toStrictEqual(read(data, parameters, data.length));
+              expect(readPredictorSpans(atCuts(data, cuts), parameters, data.length)).toStrictEqual(readPredictorSpans(data, parameters, data.length));
             }
           },
         ),
