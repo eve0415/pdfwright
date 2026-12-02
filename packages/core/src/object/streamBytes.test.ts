@@ -7,7 +7,7 @@ import { md5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 
-import { contiguousStreamBytes, retainStreamBytes, sameStreamBytes } from './streamBytes.ts';
+import { contiguousStreamBytes, retainStreamBytes, sameStreamBytes, streamSpans } from './streamBytes.ts';
 
 const split = (data: Uint8Array) => ({ byteLength: data.length, spans: [data.subarray(0, 2), data.subarray(2)] });
 
@@ -40,6 +40,11 @@ describe('segmented stream bytes', () => {
     const read = () => contiguousStreamBytes(retained);
     expect(read).toThrow(InvalidArgumentError);
     expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+  });
+
+  it('reads a byte array with a spans property as one span', () => {
+    const bytes = Object.assign(Uint8Array.of(5, 11), { spans: [Uint8Array.of(19), Uint8Array.of(29)] });
+    expect(streamSpans(bytes)).toStrictEqual([bytes]);
   });
 
   it('hashes all spans in their byte order', () => {

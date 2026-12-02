@@ -10,7 +10,7 @@ const fixture = (spans: ReadonlyArray<Uint8Array>) => {
   return { view: new SpanView(data), joined: contiguousStreamBytes(data) };
 };
 
-const { view, joined } = fixture([Uint8Array.of(1, 5), Uint8Array.of(3, 5, 6), Uint8Array.of(5, 7)]);
+const threeSpans = () => fixture([Uint8Array.of(1, 5), Uint8Array.of(3, 5, 6), Uint8Array.of(5, 7)]);
 
 const checkRange = (view: SpanView, bytes: Uint8Array, start: number, end: number): void => {
   const expected = bytes.subarray(start, end);
@@ -26,6 +26,7 @@ const checkRange = (view: SpanView, bytes: Uint8Array, start: number, end: numbe
 };
 
 it('reads both sides of span boundaries and refuses to locate the end position', () => {
+  const { view, joined } = threeSpans();
   expect(view.length).toBe(joined.length);
   expect([6, 0, 2, 1, 4, 5, 3, 7, -1].map(position => view.at(position))).toStrictEqual([
     joined[6],
@@ -53,7 +54,24 @@ it('reads both sides of span boundaries and refuses to locate the end position',
   }
 });
 
+it('finds the first byte of a span after forward and backward seeks', () => {
+  const { view, joined } = threeSpans();
+  const seeks = [
+    [0, 0, 2],
+    [5, 5, 7],
+    [2, 2, 5],
+    [0, 0, 2],
+    [2, 2, 5],
+    [5, 5, 7],
+  ] as const;
+  for (const [position, start, end] of seeks) {
+    expect(view.containing(position)).toStrictEqual({ start, bytes: joined.subarray(start, end) });
+  }
+  expect(threeSpans().view.containing(5)).toStrictEqual({ start: 5, bytes: Uint8Array.of(5, 7) });
+});
+
 it('reads bounded ranges within and across spans, including empty ranges', () => {
+  const { view, joined } = threeSpans();
   for (const [start, end] of [
     [0, 2],
     [2, 5],
@@ -71,10 +89,12 @@ it('reads bounded ranges within and across spans, including empty ranges', () =>
 });
 
 it('refuses invalid source and target ranges before writing to the destination', () => {
+  const { view } = threeSpans();
   const target = Uint8Array.of(11, 12, 13);
   for (const [start, end] of [
     [-1, 2],
     [0, 1.5],
+    [0.5, 2],
     [2, 1],
     [4, 8],
     [8, 8],

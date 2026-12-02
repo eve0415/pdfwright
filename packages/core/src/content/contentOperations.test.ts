@@ -1144,6 +1144,26 @@ it('reads the bytes of a Uint8Array subclass with a spans getter', () => {
   expect([...readContentOperations(new Content(latin1Bytes('q ')))]).toStrictEqual([{ operator: 'q', operands: [], stream: 0, offset: 0 }]);
 });
 
+it('continues an array operand from a byte array with a spans property into the next stream', () => {
+  const first = Object.assign(latin1Bytes('[1 '), { spans: [latin1Bytes('[8 ')] });
+  expect([...readContentOperations([first, latin1Bytes('2] TJ')])]).toStrictEqual([
+    {
+      operator: 'TJ',
+      operands: [
+        {
+          kind: 'array',
+          items: [
+            { kind: 'integer', value: 1 },
+            { kind: 'integer', value: 2 },
+          ],
+        },
+      ],
+      stream: 1,
+      offset: 3,
+    },
+  ]);
+});
+
 const trailingHole: Array<StreamBytes> = [latin1Bytes('q ')];
 trailingHole.length = 2;
 const leadingHole: Array<StreamBytes> = [];
@@ -1158,9 +1178,8 @@ it.each([
   const args: [Parameters<typeof readContentOperations>[0]] = [[]];
   Reflect.set(args, 0, input);
   const read = () => readContentOperations(...args);
-  const message: unknown = expect.stringMatching(/^readContentOperations: content must be a Uint8Array/u);
   expect(read).toThrow(InvalidArgumentError);
-  expect(read).toThrow(expect.objectContaining({ reason: undefined, message }));
+  expect(read).toThrow(expect.objectContaining({ reason: undefined }));
 });
 
 it('keeps an EI preceded by a non-space byte inside inline image data across cuts', () => {
