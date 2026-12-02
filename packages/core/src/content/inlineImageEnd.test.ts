@@ -25,6 +25,19 @@ const jpeg = (comment: string, scan: string): string =>
 
 const GRAY: InlineImageSpace = { kind: 'components', count: 1 };
 
+it('requires both SOI bytes before accepting a JPEG end marker', () => {
+  for (const [first, second, expected] of [
+    [0xff, 0xd8, 4],
+    [0, 0xd8, undefined],
+    [0xff, 0, undefined],
+  ] as const) {
+    const bytes = Uint8Array.of(first, second, 0xff, 0xd9);
+    for (const input of [bytes, ...atEveryCut(bytes)]) {
+      expect(jpegEnd(byteView(input))).toBe(expected);
+    }
+  }
+});
+
 const text = (bytes: Uint8Array): string => latin1Text(bytes);
 
 // Whether every renderer ends the data of the inline image of the content where this reads it, with the space given and a budget of `budget` bytes.

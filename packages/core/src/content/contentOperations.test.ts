@@ -67,6 +67,31 @@ const imageData = (content: string | ReadonlyArray<string>): Array<string> =>
   operations(content).flatMap(({ operator, inlineImage }) => (inlineImage === undefined ? [operator] : [latin1Text(inlineImage.data)]));
 
 describe('content operations', () => {
+  it.each(['array', 'spans'] as const)('refuses a detached %s after yielding an inline image', layout => {
+    const bytes = latin1Bytes('BI /W 1 /H 1 /BPC 8 /CS /G ID x EI').slice();
+    const input = layout === 'array' ? bytes : { byteLength: bytes.length, spans: [bytes.subarray(0, 10), bytes.subarray(10)] };
+    const reader = readContentOperations(input);
+    expect(reader.next()).toStrictEqual({
+      done: false,
+      value: {
+        operator: 'BI',
+        operands: [],
+        stream: 0,
+        offset: 0,
+        inlineImage: { parameters: [name('W'), integer(1), name('H'), integer(1), name('BPC'), integer(8), name('CS'), name('G')], data: Uint8Array.of(120) },
+      },
+    });
+    bytes.buffer.transfer();
+    let failure: unknown;
+    try {
+      reader.next();
+    } catch (error: unknown) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(InvalidArgumentError);
+    expect(failure).toMatchObject({ reason: 'detached-input' });
+  });
+
   it('reads each operator with its parsed operands and offset', () => {
     expect(operations('1 0 0 1 10 20.5 cm\n/F1 12 Tf [(A) -50 (B)] TJ')).toStrictEqual([
       {

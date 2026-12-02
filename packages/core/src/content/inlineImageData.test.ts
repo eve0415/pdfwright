@@ -3,13 +3,13 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { byteView } from '../bytes/spanView.ts';
+import { byteView, SpanView } from '../bytes/spanView.ts';
 import { pdfArray, pdfName } from '../object/pdfObject.ts';
-import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, Lexer, lexerForView } from '../parse/lexer.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atEveryCut } from '../testing/streamCuts.ts';
 
-import { endsAtFirstEi, InlineImageEnds, inlineImageData } from './inlineImageData.ts';
+import { endsAtFirstEi, InlineImageEnds, inlineImageData, inlineImageExtent } from './inlineImageData.ts';
 
 const integer = (value: number): PdfDirectObject => ({ kind: 'integer', value });
 
@@ -71,6 +71,50 @@ const jpeg = (comment: string, scan: string): string => `ÿØ${segment(0xfe, com
 const dct = (filter: PdfDirectObject): Array<PdfDirectObject> => [pdfName('F'), filter, ...gray(1, 1, 8)];
 
 describe('inline image data', () => {
+  it('scans for EI when ImageMask is false and BitsPerComponent is absent', () => {
+    const parameters = [
+      pdfName('W'),
+      integer(48),
+      pdfName('H'),
+      integer(1),
+      pdfName('IM'),
+      { kind: 'boolean', value: false } as const,
+      pdfName('CS'),
+      pdfName('G'),
+    ];
+    expect(read('ID\nA EI B EI Q', parameters)).toStrictEqual(['A', ' B EI Q']);
+  });
+
+  it.each(['width', 'height'] as const)('scans for EI when only the %s is a real', dimension => {
+    const real: PdfDirectObject = { kind: 'real', value: 6 };
+    const parameters = [
+      pdfName('W'),
+      dimension === 'width' ? real : integer(1),
+      pdfName('H'),
+      dimension === 'height' ? real : integer(1),
+      pdfName('BPC'),
+      integer(8),
+      pdfName('CS'),
+      pdfName('G'),
+    ];
+    expect(read('ID\nA EI B EI Q', parameters)).toStrictEqual(['A', ' B EI Q']);
+  });
+
+  it('scans for EI when row bits exceed safe integer precision even if the byte length is safe', () => {
+    const prefix = latin1Bytes('ID A EI B');
+    const suffix = latin1Bytes(' EI Q');
+    const zero = Uint8Array.of(0);
+    const end = 3 + 2 ** 51;
+    const bytes = new SpanView({
+      byteLength: end + suffix.length,
+      locateSpan: position =>
+        position < prefix.length ? { bytes: prefix, start: 0 } : position >= end ? { bytes: suffix, start: end } : { bytes: zero, start: position },
+    });
+    const lexer = lexerForView(bytes, 0, 2, true, { warn: quiet, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: new Map() });
+    expect(inlineImageExtent(lexer, gray(2 ** 50, 1, 16), new InlineImageEnds(bytes))).toStrictEqual({ start: 3, end: 4 });
+    expect(lexer.position).toBe(7);
+  });
+
   it('measures unfiltered data from width, height, components and bits, so EI inside the samples does not end it', () => {
     expect(read('ID\nA EI B EI Q', gray(6, 1, 8))).toStrictEqual(['A EI B', ' Q']);
   });
