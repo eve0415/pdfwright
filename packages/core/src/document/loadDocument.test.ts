@@ -822,6 +822,26 @@ describe('object locations', () => {
     trailer: '/Root 1 0 R',
   };
 
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a number', 1],
+    ['a different kind', { ...pdfReference(1, 0), kind: 'integer' }],
+    ['a missing object number', { kind: 'reference', generation: 0 }],
+    ['a missing generation', { kind: 'reference', objectNumber: 1 }],
+    ['a string object number', { kind: 'reference', objectNumber: '1', generation: 0 }],
+    ['object number zero', { kind: 'reference', objectNumber: 0, generation: 0 }],
+    ['an object number past the limit', { kind: 'reference', objectNumber: 2_147_483_648, generation: 0 }],
+    ['a negative generation', { kind: 'reference', objectNumber: 1, generation: -1 }],
+    ['a generation past the limit', { kind: 'reference', objectNumber: 1, generation: 65_536 }],
+  ] as const)('refuses %s as an object location reference', (_label, reference) => {
+    const document = loadDocument(base.bytes);
+    const input = Object.defineProperty({ reference: pdfReference(1, 0) }, 'reference', { value: reference });
+    const locate = () => document.objectLocation(input.reference);
+    expect(locate).toThrow(InvalidArgumentError);
+    expect(locate).toThrow(expect.objectContaining({ code: 'invalid-argument', reason: undefined }));
+  });
+
   it.each(['classic', 'stream'] as const)('reports file offsets, free entries and absent numbers in a %s cross-reference section', xref => {
     const pdf = buildPdf([
       { xref, objects: [catalog, pages, { number: 4, generation: 3, body: '(file)' }], free: [{ number: 3, generation: 2 }], trailer: '/Root 1 0 R' },
@@ -833,11 +853,13 @@ describe('object locations', () => {
       document.objectLocation(pdfReference(3, 2)),
       document.objectLocation(pdfReference(3, 0)),
       document.objectLocation(pdfReference(xref === 'classic' ? 5 : 6, 0)),
+      document.objectLocation(pdfReference(2_147_483_647, 65_535)),
     ]).toStrictEqual([
       { kind: 'file', offset: pdf.offsets.get(1) },
       { kind: 'file', offset: pdf.offsets.get(4) },
       { kind: 'free' },
       { kind: 'free' },
+      { kind: 'absent' },
       { kind: 'absent' },
     ]);
   });

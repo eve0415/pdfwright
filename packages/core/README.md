@@ -182,7 +182,7 @@ Both decoders check their size limits against the headers before decoding any sa
 
 ## Locating loaded objects
 
-`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged.
+`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged. It throws `InvalidArgumentError` for a value that is not a PDF reference.
 
 | Result                                     | Meaning                                                                                                              |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
