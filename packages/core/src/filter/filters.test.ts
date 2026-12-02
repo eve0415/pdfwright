@@ -565,6 +565,21 @@ describe('segmented RunLength', () => {
     }
   });
 
+  it('decodes a complete final run without an EOD byte at every cut', () => {
+    const literal = Uint8Array.of(254, 219, 2, 43, 128, 7);
+    const repeated = Uint8Array.of(2, 43, 128, 7, 254, 219);
+    for (const [bytes, payload] of [
+      [literal, Uint8Array.of(219, 219, 219, 43, 128, 7)],
+      [repeated, Uint8Array.of(43, 128, 7, 219, 219, 219)],
+    ] as const) {
+      const expected = { result: { value: { data: payload, end: undefined } }, written: payload.length };
+      expect(readRunLengthSpans(bytes)).toStrictEqual(expected);
+      for (const split of atEveryCut(bytes)) {
+        expect(readRunLengthSpans(split)).toStrictEqual(expected);
+      }
+    }
+  });
+
   describe('properties', () => {
     it('decodes generated runs equivalently across cuts', () => {
       const run = fc.oneof(
