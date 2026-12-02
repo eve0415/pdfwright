@@ -368,6 +368,18 @@ describe('zlib inflation', () => {
 });
 
 describe('malformed deflate data', () => {
+  it('reports the byte containing an invalid length code after two literals', () => {
+    // RFC 1951, 3.2.6: code 285 is the last length code; the three-bit header and three eight-bit codes put code 286's end in byte four.
+    const expected = new TextEncoder().encode('AB'.repeat(130));
+    const accepted = fixedBlock(fixedSymbol(65), fixedSymbol(66), fixedSymbol(285), fixedDistance(1), fixedSymbol(256));
+    expect(chunked(zlib(accepted, expected))).toStrictEqual(expected);
+    const refused = fixedBlock(fixedSymbol(65), fixedSymbol(66), fixedSymbol(286), fixedSymbol(256));
+    for (const decode of decoders(refused, zlib(refused))) {
+      expect(decode).toThrow(ParseError);
+      expect(decode).toThrow(expect.objectContaining({ offset: 4 }));
+    }
+  });
+
   it.each(malformedRaw)('inflateRaw, inflateZlib and inflateChunks refuse %s', (_, raw, message) => {
     const wrapped = zlib(raw);
     for (const decode of decoders(raw, wrapped)) {
@@ -445,6 +457,50 @@ describe('zlib trailer warnings', () => {
 });
 
 describe('chunked zlib inflate', () => {
+  it('caps chunked output at 256 MiB by default, accepting the limit and refusing one more byte', () => {
+    const limit = 256 * 1024 * 1024;
+    const full = new Uint8Array(65_535).fill(65);
+    // RFC 1951, 3.2.4: repeated stored-block spans share their payload without joining the encoded or decoded stream.
+    const stored = (length: number): StreamBytes => {
+      const spans = [Uint8Array.of(0x78, 0x01)];
+      let a = 1;
+      let b = 0;
+      for (let offset = 0; offset < length; offset += full.length) {
+        const count = Math.min(full.length, length - offset);
+        const byte = count === full.length ? 65 : 66;
+        spans.push(
+          Uint8Array.of(offset + count === length ? 1 : 0, count & 255, count >>> 8, ~count & 255, (~count >>> 8) & 255),
+          count === full.length ? full : new Uint8Array(count).fill(byte),
+        );
+        // RFC 1950, 2.2: the Adler sums for count equal bytes, with the incoming first sum added once per byte.
+        b = (b + count * a + (byte * count * (count + 1)) / 2) % 65_521;
+        a = (a + byte * count) % 65_521;
+      }
+      spans.push(Uint8Array.of(b >>> 8, b & 255, a >>> 8, a & 255));
+      return { spans, byteLength: spans.reduce((sum, span) => sum + span.length, 0) };
+    };
+    const warnings: Array<FlateWarning> = [];
+    const tailStart = Math.floor(limit / full.length) * full.length;
+    let length = 0;
+    let mismatch = -1;
+    for (const chunk of inflateStreamChunks(stored(limit), { onWarning: warning => warnings.push(warning) })) {
+      const different = chunk.findIndex((byte, index) => byte !== (length + index < tailStart ? 65 : 66));
+      if (mismatch < 0 && different >= 0) {
+        mismatch = length + different;
+      }
+      length += chunk.length;
+    }
+    expect([length, mismatch, warnings]).toStrictEqual([limit, -1, []]);
+    let error: unknown;
+    try {
+      inflateStreamChunks(stored(limit + 1)).next();
+    } catch (error_: unknown) {
+      error = error_;
+    }
+    expect(error).toBeInstanceOf(ResourceLimitError);
+    expect(error).toMatchObject({ reason: 'max-output-bytes' });
+  }, 60_000);
+
   it('reports trailer warnings while returning decoded chunks', () => {
     const input = new TextEncoder().encode('stream payload');
     const compressed = deflateZlib(input);

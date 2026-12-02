@@ -222,6 +222,16 @@ describe('compression level validation', () => {
 });
 
 describe('incremental deflate output', () => {
+  it('emits no empty chunks or bytes for empty pushes', () => {
+    const stream = createDeflateStream();
+    const before = stream.push(new Uint8Array());
+    const first = stream.push(Uint8Array.of(1));
+    const second = stream.push(Uint8Array.of(2, 3));
+    const after = stream.push(new Uint8Array());
+    expect([before, first, second, after]).toStrictEqual([[], [Uint8Array.of(0x78, 0x9c)], [], []]);
+    expect(concat([...before, ...first, ...second, ...after, stream.finish()])).toStrictEqual(deflateZlib(Uint8Array.of(1, 2, 3)));
+  });
+
   it('emits bounded pieces byte-identical to one-shot compression across input boundaries', () => {
     const input = Uint8Array.from({ length: 1_100_000 }, (_, index) => (index * 73 + (index >>> 8)) & 255);
     for (const level of [0, 6, 9] as const) {
