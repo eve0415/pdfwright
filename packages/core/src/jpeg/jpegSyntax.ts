@@ -1,7 +1,7 @@
-import type { ByteView } from '../bytes/spanView.ts';
+import type { ByteView, SpanView } from '../bytes/spanView.ts';
 import type { ParseReason } from '../error/parseError.ts';
 
-import { byteAt as at, SpanView } from '../bytes/spanView.ts';
+import { byteAt as at } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 
 /** One component of a frame header: its identifier, sampling factors and quantization table selector (ITU-T T.81 (1992), B.2.2). */
@@ -363,4 +363,4 @@ class SpanEntropyReader extends EntropyReader {
 
 /** Selects an entropy reader once per scan. */
 export const entropyReader = (data: ByteView, start: number, end: number): EntropyReader =>
-  data instanceof SpanView ? new SpanEntropyReader(data, start, end) : new EntropyReader(data, start, end);
+  'containing' in data ? new SpanEntropyReader(data, start, end) : new EntropyReader(data, start, end);

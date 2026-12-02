@@ -2,7 +2,10 @@ import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts
 
 import { streamBytesFromSpans } from '../object/streamBytes.ts';
 
-import { isUint8Array } from './isUint8Array.ts';
+interface LocatedSpan {
+  readonly bytes: Uint8Array;
+  readonly start: number;
+}
 
 /** Indexed access to one stream, caching the last span for sequential reads. */
 export class SpanView {
@@ -61,7 +64,7 @@ export class SpanView {
   }
 
   /** The span containing an in-bounds position and its byte offset in the stream. */
-  containing(position: number): { readonly bytes: Uint8Array; readonly start: number } {
+  containing(position: number): LocatedSpan {
     if (position < this.start || position >= this.end) {
       this.locate(position);
     }
@@ -122,6 +125,6 @@ export class SpanView {
 
 export type ByteView = Uint8Array | SpanView;
 
-export const byteView = (data: StreamBytes): ByteView => (isUint8Array(data) ? data : new SpanView(data));
+export const byteView = (data: StreamBytes): ByteView => ('spans' in data ? new SpanView(data) : data);
 
-export const byteAt = (data: ByteView, position: number): number | undefined => (data instanceof SpanView ? data.at(position) : data[position]);
+export const byteAt = (data: ByteView, position: number): number | undefined => ('containing' in data ? data.at(position) : data[position]);

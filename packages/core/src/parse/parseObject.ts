@@ -51,7 +51,7 @@ const referenceAfter = (lexer: Lexer, first: Extract<Token, { kind: 'integer' }>
 };
 
 const invalid = (lexer: Lexer, token: Token, reason: Extract<PdfDirectObject, { kind: 'invalid' }>['reason']): PdfDirectObject => {
-  const bytes = lexer.bytes.slice(token.start, token.end);
+  const bytes = lexer.slice(token.start, token.end);
   lexer.warn({ code: 'invalid-token', detail: `kept the token ${latin1(bytes)} as raw bytes (${reason})` }, token.start);
   return { kind: 'invalid', bytes, reason };
 };

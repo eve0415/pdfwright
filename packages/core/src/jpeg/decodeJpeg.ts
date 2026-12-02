@@ -6,7 +6,7 @@ import type { ProgressiveScan, ProgressiveScanComponent } from './jpegProgressiv
 import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent, SegmentBounds } from './jpegSyntax.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { byteAt, byteView, SpanView } from '../bytes/spanView.ts';
+import { byteAt, byteView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -513,7 +513,7 @@ const scanEnd = (data: ByteView, start: number, frameHeight: number, steps: Work
   let restarts = 0;
   let invalidSkippedOffset: number | undefined;
   for (let position = start; position < stop;) {
-    if (data instanceof SpanView) {
+    if ('containing' in data) {
       position = data.indexOf(0xff, position, stop);
       if (position < 0) {
         break;

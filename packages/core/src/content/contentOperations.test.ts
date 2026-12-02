@@ -1,4 +1,5 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
 
 import fc from 'fast-check';
@@ -13,6 +14,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
+import { atCuts, atEveryCut, cutPositions, outcome as streamOutcome } from '../testing/streamCuts.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
 import { readContent, readContentOperations, readContentSpans } from './contentOperations.ts';
@@ -1046,5 +1048,90 @@ describe('properties', () => {
         expect(outcome(readContentOperations(streams.map(text => latin1Bytes(text))))).toStrictEqual(expected);
       }),
     );
+  });
+});
+
+const contentResult = (data: StreamBytes | ReadonlyArray<StreamBytes>, options?: ReadContentOptions) =>
+  streamOutcome(() => {
+    const reader = readContentOperations(data, options);
+    const operations: Array<ContentOperation> = [];
+    for (let step = reader.next(); ; step = reader.next()) {
+      if (step.done === true) {
+        return { operations, rest: step.value };
+      }
+      operations.push(step.value);
+    }
+  });
+
+const everyByte = (data: Uint8Array) => ({ byteLength: data.length, spans: Array.from(data, (_, i) => data.subarray(i, i + 1)) });
+
+describe('content stream spans', () => {
+  const tokens = String.raw`q /ABC#20def 5.25 /RelativeColorimetric ri /P << /N [true null -.2 [123 (nested (parentheses)\053) <af 2>] /bad#x /nul#00] >> BDC
+BT /F1 12 Tf 0 3 Td (A\
+B) Tj [(C) -15 <4445>] TJ ET 0 0 m 2 3 l 0 0 1 1 re W* n 1 0 0 rg 1 0 0 0 K S f* /X Do /S sh EMC BX ) { + 7 undocumented EX Q (rest)`;
+  const source = latin1Bytes(`% q ignored\r\n${tokens}`);
+  const filters = [
+    ['no filter', 'BI /W 6 /H 1 /BPC 8 /CS /G ID a EI b\nEI'],
+    ['ASCIIHexDecode', 'BI /F /AHx ID 41 42> EI'],
+    ['ASCII85Decode', 'BI /F /A85 ID 5sb~> EI'],
+    ['FlateDecode', 'BI /F /Fl ID \u0078\u0001\u0073\u0004\u0000\u0000\u0042\u0000\u0042 EI'],
+    ['LZWDecode', 'BI /F /LZW ID \u0080\u0010\u0060\u0020 EI'],
+    ['RunLengthDecode', 'BI /F /RL ID \u0000a\u0080 EI'],
+    ['CCITTFaxDecode', 'BI /F /CCF ID \u0000\u0010\u0001 EI'],
+    ['DCTDecode', dctImage(jpeg('fake EI inside'))],
+  ] as const;
+
+  it('keeps all tokens, operands and offsets the same at every cut', () => {
+    const expected = contentResult(source);
+    for (const split of [...atEveryCut(source), everyByte(source)]) {
+      expect(contentResult(split)).toStrictEqual(expected);
+    }
+  });
+
+  it.each(filters)('ends a %s inline image identically at every cut', (_, image) => {
+    const data = latin1Bytes(`q ${image}\r\n0 0 m Q`);
+    const expected = contentResult(data);
+    for (const split of [...atEveryCut(data), everyByte(data)]) {
+      expect(contentResult(split)).toStrictEqual(expected);
+    }
+  });
+
+  it('keeps lexical boundaries between streams while continuing operands', () => {
+    const data = [latin1Bytes('[12 (a) % keep this as a comment'), latin1Bytes('34 /Key#20Name] TJ')];
+    expect(contentResult(data.map(everyByte))).toStrictEqual(contentResult(data));
+  });
+
+  it.each(['(broken', '<9za> Tj', '[/A 22 >>', '<< /K 12 /X >> Tj'])('preserves the parse error and offset in %s', content => {
+    const data = latin1Bytes(content);
+    const expected = contentResult(data);
+    expect(expected).toHaveProperty('type', ParseError);
+    for (const split of [...atEveryCut(data), everyByte(data)]) {
+      expect(contentResult(split)).toStrictEqual(expected);
+    }
+  });
+
+  it('enforces the operations, nesting and token limits at their boundaries', () => {
+    for (const [allowed, excess, options, reason] of [
+      ['q Q', 'q Q q', { maxOperations: 2 }, 'max-operations'],
+      [nested(2), nested(3), { maxNesting: 2 }, 'max-nesting'],
+      [`/${'A'.repeat(65_535)} Do`, `/${'A'.repeat(65_536)} Do`, {}, 'max-token-bytes'],
+    ] as const) {
+      const valid = latin1Bytes(allowed);
+      const optionsAtLimit = contentResult(valid, options);
+      expect(optionsAtLimit).toHaveProperty('value');
+      expect(contentResult(everyByte(valid), options)).toStrictEqual(optionsAtLimit);
+      expect(contentResult(everyByte(latin1Bytes(excess)), options)).toStrictEqual({ type: ResourceLimitError, reason });
+    }
+  });
+
+  describe('properties', () => {
+    it('keeps a long literal string and the operators around it at arbitrary cuts', () => {
+      fc.assert(
+        fc.property(fc.integer({ min: 500, max: 1600 }), cutPositions, (size, cuts) => {
+          const data = latin1Bytes(`[(${'(a)\\053\r\n'.repeat(size)}) 12 <ff01>] TJ Q`);
+          expect(contentResult(atCuts(data, cuts))).toStrictEqual(contentResult(data));
+        }),
+      );
+    });
   });
 });

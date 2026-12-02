@@ -1,6 +1,8 @@
+import type { ByteView } from '../bytes/spanView.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
+import { byteAt } from '../bytes/spanView.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 /** The value of the first key among `names` in the key and value operands of an inline image. */
@@ -86,12 +88,12 @@ const BLOCK = 64;
  * Each lookup reads at most one block's bytes, and each table entry is computed once, so the lookups of one stream read each byte a bounded number of times however many images ask.
  */
 class RunEnds {
-  private readonly bytes: Uint8Array;
+  private readonly bytes: ByteView;
   // Whether the run continues past `position`.
-  private readonly continues: (bytes: Uint8Array, position: number) => boolean;
+  private readonly continues: (bytes: ByteView, position: number) => boolean;
   private table: Int32Array | undefined = undefined;
 
-  constructor(bytes: Uint8Array, continues: (bytes: Uint8Array, position: number) => boolean) {
+  constructor(bytes: ByteView, continues: (bytes: ByteView, position: number) => boolean) {
     this.bytes = bytes;
     this.continues = continues;
   }
@@ -132,11 +134,11 @@ class RunEnds {
   }
 }
 
-const whitespaceContinues = (bytes: Uint8Array, position: number): boolean => isWhitespace(bytes[position] ?? 0);
+const whitespaceContinues = (bytes: ByteView, position: number): boolean => isWhitespace(byteAt(bytes, position) ?? 0);
 
 // ITU-T T.81 (1992), B.1.1.5: entropy-coded data runs to the next marker that is not a stuffed 0xFF00 or an RSTm; the last byte of the stream cannot start a marker.
-export const scanContinues = (bytes: Uint8Array, position: number): boolean =>
-  position + 1 < bytes.length && !(bytes[position] === MARKER && bytes[position + 1] !== 0 && !isRestart(bytes[position + 1] ?? 0));
+export const scanContinues = (bytes: ByteView, position: number): boolean =>
+  position + 1 < bytes.length && !(byteAt(bytes, position) === MARKER && byteAt(bytes, position + 1) !== 0 && !isRestart(byteAt(bytes, position + 1) ?? 0));
 
 /**
  * What the searches for the ends of one content stream's inline images learn, so that together they stay linear in the stream's length: where white-space runs and JPEG scan data end, and the marker positions from which a JPEG walk found no end.
@@ -144,12 +146,12 @@ export const scanContinues = (bytes: Uint8Array, position: number): boolean =>
  * The tables take at most 4 bytes per 64 bytes of the stream each, and the record of failed walks one bit per byte, each allocated only when first needed.
  */
 export class InlineImageEnds {
-  private readonly bytes: Uint8Array;
+  private readonly bytes: ByteView;
   private readonly whitespace: RunEnds;
   private readonly scans: RunEnds;
   private failed: Uint8Array | undefined = undefined;
 
-  constructor(bytes: Uint8Array) {
+  constructor(bytes: ByteView) {
     this.bytes = bytes;
     this.whitespace = new RunEnds(bytes, whitespaceContinues);
     this.scans = new RunEnds(bytes, scanContinues);
@@ -159,7 +161,12 @@ export class InlineImageEnds {
   eiAfter(from: number): number | undefined {
     const { bytes } = this;
     const end = this.whitespace.end(from);
-    return end > from && bytes[end] === 0x45 && bytes[end + 1] === 0x49 && (end + 2 >= bytes.length || isWhitespace(bytes[end + 2] ?? 0)) ? end : undefined;
+    return end > from &&
+      byteAt(bytes, end) === 0x45 &&
+      byteAt(bytes, end + 1) === 0x49 &&
+      (end + 2 >= bytes.length || isWhitespace(byteAt(bytes, end + 2) ?? 0))
+      ? end
+      : undefined;
   }
 
   /**
@@ -168,7 +175,7 @@ export class InlineImageEnds {
    */
   jpegEi(start: number): number | undefined {
     const { bytes } = this;
-    if (bytes[start] !== MARKER || bytes[start + 1] !== 0xd8) {
+    if (byteAt(bytes, start) !== MARKER || byteAt(bytes, start + 1) !== 0xd8) {
       return undefined;
     }
     const markers: Array<number> = [];
@@ -176,8 +183,8 @@ export class InlineImageEnds {
     let found: number | undefined;
     while (position + 1 < bytes.length && !this.failedFrom(position)) {
       markers.push(position);
-      const code = bytes[position + 1] ?? 0;
-      if (bytes[position] !== MARKER) {
+      const code = byteAt(bytes, position + 1) ?? 0;
+      if (byteAt(bytes, position) !== MARKER) {
         break;
       }
       if (code === 0xd9) {
@@ -193,7 +200,7 @@ export class InlineImageEnds {
         position += 2;
         continue;
       }
-      const length = (bytes[position + 2] ?? 0) * 256 + (bytes[position + 3] ?? 0);
+      const length = (byteAt(bytes, position + 2) ?? 0) * 256 + (byteAt(bytes, position + 3) ?? 0);
       if (position + 3 >= bytes.length || length < 2) {
         break;
       }
@@ -225,19 +232,22 @@ export class InlineImageEnds {
  * 8.9.7 does not say how the end of the data is found. `inlineImageData` measures unfiltered data and passes an EI that white space does not surround; Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 end `ID AEI` at that EI, and paint what follows.
  * The bytes read are those of the data and of the white space after it, so that the images of a stream are read once between them.
  */
-export const endsAtFirstEi = (stream: Uint8Array, start: number, length: number): boolean => {
+export const endsAtFirstEi = (stream: ByteView, start: number, length: number): boolean => {
   const end = start + length;
   for (let index = start; index + 1 < end; index++) {
-    if (stream[index] === 0x45 && stream[index + 1] === 0x49) {
+    if (byteAt(stream, index) === 0x45 && byteAt(stream, index + 1) === 0x49) {
       return false;
     }
   }
   let position = end;
-  while (position < stream.length && isWhitespace(stream[position] ?? 0)) {
+  while (position < stream.length && isWhitespace(byteAt(stream, position) ?? 0)) {
     position++;
   }
   return (
-    position > end && stream[position] === 0x45 && stream[position + 1] === 0x49 && (position + 2 >= stream.length || isWhitespace(stream[position + 2] ?? 0))
+    position > end &&
+    byteAt(stream, position) === 0x45 &&
+    byteAt(stream, position + 1) === 0x49 &&
+    (position + 2 >= stream.length || isWhitespace(byteAt(stream, position + 2) ?? 0))
   );
 };
 
@@ -248,31 +258,39 @@ export const endsAtFirstEi = (stream: Uint8Array, start: number, length: number)
  * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, so that an EI sequence inside a COM segment or the scan data does not end it, when white space and EI follow EOI.
  * Other data, and data that these do not end, ends before the white-space character that precedes the first EI between white-space characters.
  */
+const imageBytes = (bytes: ByteView, start: number, end: number): Uint8Array => {
+  if (!('containing' in bytes)) {
+    return bytes.subarray(start, end);
+  }
+  const { bytes: span, start: base } = start < end ? bytes.containing(start) : { bytes: new Uint8Array(), start };
+  return end <= base + span.length ? span.subarray(start - base, end - base) : bytes.slice(start, end);
+};
+
 export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): Uint8Array => {
-  const { bytes } = lexer;
-  const start = lexer.position + (isWhitespace(bytes[lexer.position] ?? 0) ? 1 : 0);
+  const { source: bytes } = lexer;
+  const start = lexer.position + (isWhitespace(byteAt(bytes, lexer.position) ?? 0) ? 1 : 0);
   const length = unfilteredImageLength(parameters);
   const exact = length === undefined || start + length >= bytes.length ? undefined : ends.eiAfter(start + length);
   if (exact !== undefined && length !== undefined) {
     lexer.seek(exact + 2);
-    return bytes.subarray(start, start + length);
+    return imageBytes(bytes, start, start + length);
   }
   const jpeg = firstFilterIsDct(parameters) ? ends.jpegEi(start) : undefined;
   if (jpeg !== undefined) {
     lexer.seek(jpeg + 2);
-    return bytes.subarray(start, jpeg - 1);
+    return imageBytes(bytes, start, jpeg - 1);
   }
   for (let position = start; position + 1 < bytes.length; position++) {
     if (
-      bytes[position] === 0x45 &&
-      bytes[position + 1] === 0x49 &&
-      isWhitespace(bytes[position - 1] ?? 0x20) &&
-      (position + 2 >= bytes.length || isWhitespace(bytes[position + 2] ?? 0x20))
+      byteAt(bytes, position) === 0x45 &&
+      byteAt(bytes, position + 1) === 0x49 &&
+      isWhitespace(byteAt(bytes, position - 1) ?? 0x20) &&
+      (position + 2 >= bytes.length || isWhitespace(byteAt(bytes, position + 2) ?? 0x20))
     ) {
       lexer.seek(position + 2);
-      return bytes.subarray(start, Math.max(start, position - 1));
+      return imageBytes(bytes, start, Math.max(start, position - 1));
     }
   }
   lexer.seek(bytes.length);
-  return bytes.subarray(start);
+  return imageBytes(bytes, Math.min(start, bytes.length), bytes.length);
 };
