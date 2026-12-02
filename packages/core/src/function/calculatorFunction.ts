@@ -391,6 +391,13 @@ const arithmeticOperation = (operator: string, stack: Array<Value>): boolean => 
   return false;
 };
 
+// ISO 32000-1:2008, 7.10.5.1: input values form the initial stack, and a stack with capacity 100 suffices.
+const checkStackLength = (length: number): void => {
+  if (length > 100) {
+    throw new ResourceLimitError('calculator-stack-values', 'calculator stack exceeds 100 values');
+  }
+};
+
 // Braces delimit only the expressions of if and ifelse, each run at most once where it stands, so a run executes no more tokens than the program has and nests no deeper than its braces, both limited when it is read.
 const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
   const run = (body: ReadonlyArray<Token>): void => {
@@ -406,9 +413,7 @@ const execute = (tokens: ReadonlyArray<Token>, stack: Array<Value>): void => {
         // ISO 32000-1:2008, 7.10.5.1: the language has no names, so a word that is not an operator is a syntax error.
         throw error(`unknown operator ${token}`, 'calculator-syntax');
       }
-      if (stack.length > 100) {
-        throw new ResourceLimitError('calculator-stack-values', 'calculator stack exceeds 100 values');
-      }
+      checkStackLength(stack.length);
     }
   };
   run(tokens);
@@ -420,6 +425,7 @@ export const createCalculatorFunction = (data: Uint8Array, inputs: number, outpu
     if (values.length !== inputs) {
       throw error('input dimension mismatch', 'calculator-dimension');
     }
+    checkStackLength(values.length);
     const stack: Array<Value> = [...values];
     execute(tokens, stack);
     // ISO 32000-1:2008, 7.10.5.1: the values left on the stack are the outputs, as many as Range gives and all numbers.

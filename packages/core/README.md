@@ -442,7 +442,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 
 - `alignment-steps` — Work steps spent aligning found and expected text.
 - `calculator-procedure-depth` — Nesting depth of braces in calculator function source, including the outer braces.
-- `calculator-stack-values` — Values on the calculator operand stack.
+- `calculator-stack-values` — More than 100 values on the calculator operand stack, including the initial inputs.
 - `calculator-tokens` — Tokens in calculator function source.
 - `carrier-walk-steps` — Steps spent walking resource carriers.
 - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.

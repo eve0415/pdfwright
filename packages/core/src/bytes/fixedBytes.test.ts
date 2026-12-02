@@ -72,3 +72,20 @@ describe('fixed bytes', () => {
     ]);
   });
 });
+
+it('borrows and retains fixed input with a custom buffer tag', () => {
+  const bytes = Uint8Array.of(17, 29);
+  Object.defineProperty(bytes.buffer, Symbol.toStringTag, { value: 'TaggedBuffer' });
+  const view = borrowBytes(bytes);
+  expect([view.buffer === bytes.buffer, [...view], fixedBytes(bytes) === bytes]).toStrictEqual([true, [17, 29], true]);
+});
+
+it('copies resizable input with a shadowed resizable property', () => {
+  const buffer = resizable(3);
+  const bytes = new Uint8Array(buffer, 1, 2);
+  bytes.set([23, 41]);
+  Object.defineProperty(buffer, 'resizable', { value: false });
+  const copy = fixedBytes(bytes);
+  buffer.resize(0);
+  expect([...copy]).toStrictEqual([23, 41]);
+});

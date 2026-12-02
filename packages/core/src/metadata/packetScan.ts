@@ -20,8 +20,9 @@ export interface PacketRoles {
   readonly orphans: ReadonlySet<number>;
 }
 
-/** How many packet headers a byte scan finds, by where each lies. */
+/** Counts packet headers by location, using decoded data in place of source bytes for filtered metadata streams. */
 export interface ScannedPackets {
+  /** In the stream named by the catalog's Metadata entry, including when another Metadata entry names the same stream. */
   readonly document: number;
   readonly components: number;
   readonly orphans: number;
@@ -130,7 +131,8 @@ export const scanPackets = (document: DocumentInternals, roles: PacketRoles): Sc
   const counts = { document: 0, components: 0, orphans: 0, superseded: 0, insideOtherStreams: 0 };
   const decoded = new Map<number, number | undefined>();
   for (const objectNumber of [roles.document, ...roles.components, ...roles.orphans]) {
-    if (objectNumber === undefined) {
+    // ISO 32000-1:2008, 7.3.10: multiple references can name the same object.
+    if (objectNumber === undefined || decoded.has(objectNumber)) {
       continue;
     }
     const found = decodedCount(document, objectNumber);
