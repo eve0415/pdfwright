@@ -8,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { undoPredictor, validatePredictor } from '../filter/predictor.ts';
+import { undoPredictor } from '../filter/predictor.ts';
 import { InflateOutput, inflateZlibInto } from '../flate/inflate.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -16,7 +16,7 @@ import { pdfDictionary, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
 /** Flate predictor parameters with PDF defaults: predictor 1, colors 1, bitsPerComponent 8 and columns 1 (ISO 32000-1:2008, 7.4.4, Tables 8 and 10). A predictor other than 1 must match the image's row layout. */
 export interface ImageDecodeParms {
-  /** 1 for no prediction, 2 for TIFF horizontal differences, or 10 or greater for PNG prediction with a tag before every row. */
+  /** 1 for no prediction, 2 for TIFF horizontal differences, or 10 to 15 for PNG prediction with a tag before every row. */
   readonly predictor?: number;
   /** Components per pixel in each predicted row. */
   readonly colors?: number;
@@ -125,9 +125,9 @@ const flateEncoding = (data: Uint8Array, input: ImageData, layout: ImageLayout, 
   ) {
     throw new InvalidArgumentError('invalid image predictor parameters', 'invalid-image-data');
   }
-  validatePredictor(parameters);
-  if (!Number.isSafeInteger(parameters.predictor)) {
-    throw new InvalidArgumentError('image predictor must be an integer', 'invalid-image-data');
+  // ISO 32000-1:2008, 7.4.4.4, Table 10 defines only these predictor values.
+  if (![1, 2, 10, 11, 12, 13, 14, 15].includes(parameters.predictor)) {
+    throw new InvalidArgumentError('undefined image predictor', 'invalid-image-data');
   }
   if (parameters.predictor !== 1 && (parameters.columns !== width || parameters.colors !== components || parameters.bitsPerComponent !== bitsPerComponent)) {
     throw new InvalidArgumentError('predictor parameters do not match the image row layout', 'image-predictor-layout');

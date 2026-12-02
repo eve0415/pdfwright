@@ -54,7 +54,7 @@ describe.each(['direct', 'prepared'] as const)('%s encoded image', mode => {
     }
   });
 
-  it.each([1, 2, 10, 11, 12, 13, 14, 15, 16])('accepts predictor %s and retains its exact stream', predictor => {
+  it.each([1, 2, 10, 11, 12, 13, 14, 15])('accepts predictor %s and retains its exact stream', predictor => {
     // Two unequal rows; every PNG tag and TIFF horizontal difference has a distinct reconstruction.
     const inputs = [
       [0, 23, 197, 0, 79, 143],
@@ -83,6 +83,19 @@ describe.each(['direct', 'prepared'] as const)('%s encoded image', mode => {
         }),
       ).toStrictEqual(samples);
     });
+  });
+
+  it.each([0, 3, 9, 16, 255])('refuses undefined predictor %s', predictor => {
+    const run = () => save(attach({ ...encoded, data: deflateZlib(Uint8Array.of(0, 23, 197, 0, 79, 143)), decodeParms: { predictor, columns: 2 } }));
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+  });
+
+  it('reports a short PNG stream as a row-length mismatch', () => {
+    const data = deflateZlib(Uint8Array.of(0, 23, 197, 0, 79));
+    const run = () => save(attach({ ...encoded, data, decodeParms: { predictor: 15, columns: 2 } }));
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'image-data-length' }));
   });
 
   it.each([
