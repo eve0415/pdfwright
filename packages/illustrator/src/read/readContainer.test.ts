@@ -31,10 +31,12 @@ import {
   zstandardWrapped,
 } from '../testing/illustratorShapedPdf.ts';
 import { rawZstandardFrame } from '../testing/rawZstandardFrame.ts';
+import { writeIllustratorPdfExample } from '../testing/writeIllustratorPdfExample.ts';
 import { encodeRawFrame, encodeZstandardFrame } from '../zstd/frame.ts';
 
 import { IllustratorContainerError } from './illustratorContainerError.ts';
 import { readIllustratorContainer, readPrivateStream } from './readContainer.ts';
+import { readIllustratorPdf } from './readIllustratorPdf.ts';
 
 const encoder = new TextEncoder();
 const native = encoder.encode('%!PS-Adobe-3.0 \r%%Title: (Container)\r%%EndComments\r%AI5_BeginLayer\r');
@@ -866,4 +868,25 @@ describe('properties', () => {
       ),
     );
   });
+});
+
+it('borrows segmented private-data blocks through the allowance check and reads the same native payload', () => {
+  const stored = zlibWrapped(encoder.encode('private payload for segmented input'));
+  const pdf = illustratorShapedPdf({ streams: [{ key: 'AIPDFPrivateData1', stored }] });
+  const decode = new TextDecoder('latin1');
+  const first = decode.decode(pdf).indexOf(decode.decode(stored));
+  const cuts = [pdf.subarray(0, first + 2), pdf.subarray(first + 2, first + 9), pdf.subarray(first + 9)];
+  const loaded = loadDocument(cuts);
+  const reference = pdfReference(10, 0);
+  const encoded = loaded.encodedStream(reference);
+  expect(readPrivateStream(loaded, reference, 'AIPDFPrivateData1', stored.length)).toStrictEqual({ data: encoded.data, charged: stored.length });
+  const tooLarge = () => readPrivateStream(loaded, reference, 'AIPDFPrivateData1', stored.length - 1);
+  expect(tooLarge).toThrow(ResourceLimitError);
+  expect(tooLarge).toThrow(expect.objectContaining({ reason: 'max-native-bytes' }));
+  const loadedParts = readIllustratorContainer(cuts, decompress);
+  const singleParts = readIllustratorContainer(pdf, decompress);
+  expect({ ...loadedParts, pageTrimSize: loadedParts.pageTrimSize(0) }).toStrictEqual({ ...singleParts, pageTrimSize: singleParts.pageTrimSize(0) });
+  const artwork = writeIllustratorPdfExample();
+  const parts = Array.from({ length: Math.ceil(artwork.length / 17) }, (_, index) => artwork.subarray(index * 17, (index + 1) * 17));
+  expect(readIllustratorPdf(parts, { zstandard: decompress })).toStrictEqual(readIllustratorPdf(artwork, { zstandard: decompress }));
 });

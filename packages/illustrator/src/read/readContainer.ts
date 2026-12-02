@@ -1,4 +1,4 @@
-import type { Length, LoadedDocument, PdfDictionaryEntries, PdfObject } from '@pdfwright/core';
+import type { Length, LoadedDocument, PdfDictionaryEntries, PdfObject, StreamBytes } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
@@ -112,7 +112,7 @@ const blockLimitError = (): ResourceLimitError =>
   new ResourceLimitError('max-native-bytes', `Illustrator private-data blocks exceed maxNativeBytes plus ${String(BLOCK_ALLOWANCE_BYTES)} bytes`);
 
 interface PrivateStream {
-  readonly data: Uint8Array;
+  readonly data: StreamBytes;
   readonly charged: number;
 }
 
@@ -134,7 +134,7 @@ export const readPrivateStream = (loaded: LoadedDocument, value: PdfObject | und
       // Identity Crypt passes its input through without producing any bytes, but the bytes joined as a block still count.
       return { data, charged: Math.max(data.length, filterOutputBytes) };
     }
-    return { data: contiguousStreamBytes(encoded.data), charged: encoded.data.byteLength };
+    return { data: encoded.data, charged: encoded.data.byteLength };
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError && error.reason === 'max-filter-output-bytes') {
       throw blockLimitError();
@@ -152,13 +152,15 @@ export const readPrivateStream = (loaded: LoadedDocument, value: PdfObject | und
 // The object a value is written in: its own when it is a reference, or else the object that holds it.
 const objectNumberOf = (value: PdfObject | undefined, holder: number): number => (value?.kind === 'reference' ? value.objectNumber : holder);
 
-const join = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
-  const size = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+const join = (chunks: ReadonlyArray<StreamBytes>): Uint8Array => {
+  const size = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
   const output = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {
-    output.set(chunk, offset);
-    offset += chunk.length;
+    for (const span of 'spans' in chunk ? chunk.spans : [chunk]) {
+      output.set(span, offset);
+      offset += span.length;
+    }
   }
   return output;
 };
@@ -233,7 +235,7 @@ const decodeWrapped = (joined: Uint8Array, offset: number, zstandard: ZstandardD
 
 /** Resolves the first page's Illustrator page-piece data, joins its private-data blocks and decompresses the native payload they wrap, limiting the blocks' stored or filter-produced bytes to `maxNativeBytes` plus 1 MiB and the payload to `maxNativeBytes`. */
 export const readIllustratorContainer = (
-  pdf: Uint8Array,
+  pdf: Uint8Array | ReadonlyArray<Uint8Array>,
   zstandard: ZstandardDecompressor,
   maxNativeBytes: number = DEFAULT_MAX_NATIVE_BYTES,
 ): ContainerFacts => {
@@ -308,13 +310,13 @@ export const readIllustratorContainer = (
   // The blocks are read in order against what remains of one total, so the first block to cross it stops the work and no later block is read.
   const blockLimit = Math.min(maxNativeBytes + BLOCK_ALLOWANCE_BYTES, Number.MAX_SAFE_INTEGER);
   let remaining = blockLimit;
-  const blocks: Array<Uint8Array> = [];
+  const blocks: Array<StreamBytes> = [];
   for (const { name } of indexed) {
     const { data, charged } = readPrivateStream(loaded, privateData.get(key(name)), name, remaining);
     blocks.push(data);
     remaining -= charged;
   }
-  const blockLengths = blocks.map(block => block.length);
+  const blockLengths = blocks.map(block => block.byteLength);
   const joined = join(blocks);
   const offset = wrapperOffset(joined, blockLengths);
   // The returned header owns its bytes even when the unfiltered block is a view of the PDF.
@@ -334,7 +336,9 @@ export const readIllustratorContainer = (
     windowDescriptor: compression.kind === 'zstandard' ? compression.windowDescriptor : undefined,
     pageDate,
     applicationDate,
-    metaData: privateData.has(key('AIMetaData')) ? readPrivateStream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit).data : undefined,
+    metaData: privateData.has(key('AIMetaData'))
+      ? contiguousStreamBytes(readPrivateStream(loaded, privateData.get(key('AIMetaData')), 'AIMetaData', blockLimit).data)
+      : undefined,
     native,
     pageCount: loaded.pageCount,
     // ISO 32000-1:2008, 14.11.2: the TrimBox, which defaults to the CropBox, bounds the finished page, reduced to its intersection with the MediaBox; 7.7.3.4: UserUnit scales its default units.

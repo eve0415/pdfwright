@@ -86,7 +86,7 @@ const checkPages = (facts: ContainerFacts, artboards: IllustratorDocument['artbo
 
 /** Reads the container and its native data; every public refusal comes from here. */
 export const readIllustratorPdfParts = (
-  pdf: Uint8Array,
+  pdf: Uint8Array | ReadonlyArray<Uint8Array>,
   zstandard: ZstandardDecompressor,
   maxNativeBytes?: number,
   unsupportedContent?: UnsupportedNativeContent,
@@ -98,11 +98,11 @@ export const readIllustratorPdfParts = (
 };
 
 /**
- * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with the native header and the container facts a test asserts on.
+ * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with its native header and container facts. The PDF may be one array or an ordered array of input segments.
  *
  * A PDF without Illustrator page-piece data, and native data with several artboards whose PDF has another number of pages or a page whose TrimBox is not its artboard's size, raise `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, an external-file stream, an unsupported stream filter and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data or recovered model and more than 1000 artboards in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
  */
-export const readIllustratorPdf = (pdf: Uint8Array, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
+export const readIllustratorPdf = (pdf: Uint8Array | ReadonlyArray<Uint8Array>, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {
   const supplied: unknown = options;
   if (typeof supplied !== 'object' || supplied === null || !('zstandard' in supplied) || typeof supplied.zstandard !== 'function') {
     throw new InvalidArgumentError('options.zstandard must be a Zstandard frame decoder');
