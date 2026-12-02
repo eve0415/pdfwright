@@ -1,3 +1,9 @@
+import type { ByteView } from './spanView.ts';
+
+import { streamSpans } from '../object/streamBytes.ts';
+
+import { byteRange } from './spanView.ts';
+
 export class ByteWriter {
   private buffer = new Uint8Array(256);
   private used = 0;
@@ -34,6 +40,13 @@ export class ByteWriter {
     this.reserve(bytes.length);
     this.buffer.set(bytes, this.used);
     this.used += bytes.length;
+  }
+
+  /** Appends a bounded range from one or several spans. */
+  writeRange(bytes: ByteView, start: number, end: number): void {
+    for (const span of streamSpans(byteRange(bytes, start, end))) {
+      this.writeBytes(span);
+    }
   }
 
   writeRepeated(byte: number, count: number): void {

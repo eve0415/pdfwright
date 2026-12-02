@@ -13,7 +13,7 @@ import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
-import { readContent, readContentSpans } from '../content/contentOperations.ts';
+import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { inherited } from '../document/loadedPage.ts';
@@ -23,7 +23,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { WorkBudget } from '../error/workBudget.ts';
-import { decodeStream } from '../filter/decodeStream.ts';
+import { decodeStreamBytes } from '../filter/decodeStream.ts';
 import { simpleGlyphNames } from '../font/simpleFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
@@ -45,7 +45,7 @@ export const carrierScanBudget = (limit: number): WorkBudget =>
 export interface PlannedOutput {
   /** Whether conversion rewrote any operator or added any overprint state. */
   readonly changed: boolean;
-  readonly bytes: Uint8Array;
+  readonly bytes: StreamBytes;
   readonly overprintAdjustments: number;
   readonly newInlineImages: ReadonlyArray<NamedInlineImage>;
   readonly overprintNames: OverprintNames;
@@ -265,7 +265,7 @@ interface Facts {
   readonly reads: ReadonlyArray<Read>;
   /** In plan mode, every name its operators look up in its resources, which Resources written for it from its scope must hold as that scope does. */
   readonly lookups: ReadonlyArray<Lookup>;
-  bytes: Uint8Array | undefined;
+  bytes: StreamBytes | undefined;
   reached: boolean;
   interpreted: boolean;
   /** The values of its lookups were computed for a reach, so computing them for another is charged. */
@@ -385,11 +385,11 @@ interface Shape {
 }
 
 // ISO 32000-1:2008, Table 113: a d1 glyph "specifies only shape", which its paths, image masks and anything it paints draw in the colours of the text that shows it; what text in it paints is not followed, so it counts as painting with both.
-const shapeOf = (bytes: Uint8Array, maxNesting: number): Shape => {
+const shapeOf = (bytes: StreamBytes, maxNesting: number): Shape => {
   let fill = false;
   let stroke = false;
   const names = new Map<string, Uint8Array>();
-  for (const { operator, operands } of readContent(bytes, maxNesting)) {
+  for (const { operator, operands } of readContentByteSpans(bytes, maxNesting)) {
     fill ||= SHAPE_FILL.has(operator);
     stroke ||= SHAPE_STROKE.has(operator);
     const [name] = operands;
@@ -455,11 +455,10 @@ const decoded = (
   internals: DocumentInternals,
   stream: PdfStream,
   lookUp: (value: PdfDirectObject | undefined) => PdfObject | undefined,
-): Uint8Array | string => {
+): StreamBytes | string => {
   try {
-    return decodeStream(stream, {
+    return decodeStreamBytes(stream, {
       maxDecodedBytes: internals.maxDecodedBytes,
-      joinIdentity: internals.objects.store.joinStream,
       meter: currentMeter(),
       warn: (): void => {
         // Flate trailer warnings leave the decoded data usable; reading the data reports what it lacks.
@@ -472,26 +471,6 @@ const decoded = (
     }
     throw error;
   }
-};
-
-// Page discovery needs only the graphics state at each Do. An inline image paints without changing that state, so its bytes become spaces of the same length, which keeps every Do offset, and only the page pass converts it.
-// The span of an inline image starts at any operands left on the stack before BI, which the content reader discards with the image, so blanking the span keeps them from the next operator.
-const withoutInlineImages = (bytes: Uint8Array, maxNesting: number): Uint8Array => {
-  let mayHoldImage = false;
-  for (let index = bytes.indexOf(0x42); index !== -1 && !mayHoldImage; index = bytes.indexOf(0x42, index + 1)) {
-    mayHoldImage = bytes[index + 1] === 0x49;
-  }
-  if (!mayHoldImage) {
-    return bytes;
-  }
-  let blanked: Uint8Array | undefined;
-  for (const operation of readContentSpans(bytes, maxNesting)) {
-    if (operation.operator === 'BI' && operation.inlineImage !== undefined) {
-      blanked ??= Uint8Array.from(bytes);
-      blanked.fill(0x20, operation.start, operation.end);
-    }
-  }
-  return blanked ?? bytes;
 };
 
 const nameRead = (reads: Map<string, Read>, intern: Intern, kind: 'space' | 'state', name: Uint8Array): void => {
@@ -542,11 +521,11 @@ interface StreamReads {
  * Names that Do, Tf, scn, SCN and sh select are not reads, because they select what the content paints rather than how it converts, and names in other operands are not read at all.
  * In plan mode it also gives every name the operators look up in the stream's resources, those reads and the names Do, Tf, scn, SCN, sh, BDC and DP look up (ISO 32000-1:2008, Table 33), which Resources written for the stream from its scope must hold.
  */
-const readsOf = (bytes: Uint8Array, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): StreamReads => {
+const readsOf = (bytes: StreamBytes, config: { mode: Mode; kind: StreamKind; maxNesting: number; intern: Intern }): StreamReads => {
   const { mode, kind, maxNesting, intern } = config;
   const reads = new Map<string, Read>();
   const lookups = new Map<string, Lookup>();
-  for (const operation of readContent(bytes, maxNesting)) {
+  for (const operation of readContentByteSpans(bytes, maxNesting)) {
     const { operator, operands } = operation;
     const [operand] = operands;
     if (operator === 'gs' && operand?.kind === 'name') {
@@ -777,7 +756,7 @@ class PaintScan {
   /** The Type 3 fonts whose glyphs have been given fallback roots: indirect ones by `referenceKey`, direct ones by their dictionary. */
   private readonly walkedFonts = new Set<string>();
   private readonly walkedDirectFonts = new WeakSet<PdfDictionaryEntries>();
-  private readonly outputs = new Map<string, Array<{ readonly bytes: Uint8Array; readonly id: number }>>();
+  private readonly outputs = new Map<string, Array<{ readonly bytes: StreamBytes; readonly id: number }>>();
   private readonly fallbackScopes = new WeakMap<PdfDictionaryEntries, string>();
   /** What the walk for carriers that nothing paints has gone through, which every page shares. */
   private readonly walkedKeys = new Set<string>();
@@ -1323,7 +1302,7 @@ class PaintScan {
   }
 
   /** What reading `invocation`'s stream once tells: its lengths, first operator and reads; undefined for a glyph procedure that does not start with d0 (ISO 32000-1:2008, Table 113), which the scan does not follow. */
-  private factsOf(invocation: Invocation, bytes: Uint8Array | undefined): Facts | undefined {
+  private factsOf(invocation: Invocation, bytes: StreamBytes | undefined): Facts | undefined {
     const key = factsKey(invocation);
     if (this.facts.has(key)) {
       return this.facts.get(key);
@@ -1340,7 +1319,7 @@ class PaintScan {
       }
       data = read;
     }
-    const [first] = readContent(data, this.internals.maxNesting);
+    const [first] = readContentByteSpans(data, this.internals.maxNesting);
     if (invocation.kind === 'glyph' && first?.operator !== 'd0') {
       // A glyph that starts with d1 describes only a shape and its colour operators are ignored, so it is read once and not kept.
       this.facts.set(key, undefined);
@@ -1352,8 +1331,8 @@ class PaintScan {
     }
     const facts: Facts = {
       id: this.intern(`facts ${key}`),
-      encoded: invocation.stream?.data.byteLength ?? data.length,
-      decoded: data.length,
+      encoded: invocation.stream?.data.byteLength ?? data.byteLength,
+      decoded: data.byteLength,
       first: first?.operator,
       ...(invocation.kind === 'page'
         ? { reads: [], lookups: [] }
@@ -1367,7 +1346,7 @@ class PaintScan {
     return facts;
   }
 
-  private bytesFor(invocation: Invocation, facts: Facts): Uint8Array {
+  private bytesFor(invocation: Invocation, facts: Facts): StreamBytes {
     const { bytes } = facts;
     if (bytes !== undefined) {
       facts.bytes = undefined;
@@ -1380,15 +1359,15 @@ class PaintScan {
     return typeof read === 'string' ? invalid(`${invocation.kind} content cannot be read: ${read}`) : read;
   }
 
-  private outputId(bytes: Uint8Array, adjustments: number, images: ReadonlyArray<NamedInlineImage>): number {
+  private outputId(bytes: StreamBytes, adjustments: number, images: ReadonlyArray<NamedInlineImage>): number {
     // An image XObject that conversion writes holds the image data, the profile it keeps and, for a transcoded JPEG, samples that the intent and source space produce.
     const imageText = images
-      .map(image => `${image.name}:${hex(md5(image.data))}:${image.keptProfile === undefined ? '' : hex(md5(image.keptProfile))}:${image.produced ?? ''}`)
+      .map(image => `${image.name}:${hex(streamMd5(image.data))}:${image.keptProfile === undefined ? '' : hex(md5(image.keptProfile))}:${image.produced ?? ''}`)
       .join(',');
-    const key = `${hex(md5(bytes))}|${String(bytes.length)}|${String(adjustments)}|${imageText}`;
+    const key = `${hex(streamMd5(bytes))}|${String(bytes.byteLength)}|${String(adjustments)}|${imageText}`;
     const group = this.outputs.get(key) ?? [];
     // Equal digests group outputs, and the bytes decide, so that a collision cannot merge different content.
-    const found = group.find(item => sameBytes(item.bytes, bytes));
+    const found = group.find(item => sameStreamBytes(item.bytes, bytes));
     if (found !== undefined) {
       return found.id;
     }
@@ -1415,9 +1394,9 @@ class PaintScan {
       } else if (invocation.kind !== 'page') {
         names = this.overprintNamesIn(invocation.scope).names;
       }
-      const content = invocation.kind === 'page' ? withoutInlineImages(bytes, this.internals.maxNesting) : bytes;
       const { scope } = invocation;
-      const rewritten = rewriteContentColors(this.document, content, {
+      const rewritten = rewriteContentColors(this.document, bytes, {
+        skipInlineImages: invocation.kind === 'page',
         resources: scope.entries,
         options: this.options,
         initialState: state,
@@ -1919,7 +1898,7 @@ class PaintScan {
   }
 
   /** The reach of `invocation`, interpreting its stream when no earlier invocation converts alike, or undefined for a glyph the scan does not follow. */
-  private reachOf(invocation: Invocation, bytes?: Uint8Array): { reach: Reach; fresh: boolean } | undefined {
+  private reachOf(invocation: Invocation, bytes?: StreamBytes): { reach: Reach; fresh: boolean } | undefined {
     const facts = this.factsOf(invocation, bytes);
     if (facts === undefined) {
       return undefined;
@@ -1997,7 +1976,7 @@ class PaintScan {
   }
 
   /** Visits `root` and everything it paints, depth first with an explicit stack so that nesting does not deepen the call stack. */
-  visit(root: Invocation, bytes?: Uint8Array): Reach | undefined {
+  visit(root: Invocation, bytes?: StreamBytes): Reach | undefined {
     const found = this.reachOf(root, bytes);
     if (found === undefined) {
       return undefined;

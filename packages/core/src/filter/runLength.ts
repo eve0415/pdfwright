@@ -1,15 +1,17 @@
+import type { ByteView } from '../bytes/spanView.ts';
 import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanCursor } from '../bytes/spanCursor.ts';
+import { byteAt } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 
 /** Where RunLengthDecode data ends: the offset after its EOD byte 128, found by stepping over the runs, or undefined where none comes (ISO 32000-1:2008, 7.4.5). */
-export const runLengthEnd = (data: Uint8Array): number | undefined => {
+export const runLengthEnd = (data: ByteView): number | undefined => {
   let position = 0;
   while (position < data.length) {
-    const length = data[position] ?? 128;
+    const length = byteAt(data, position) ?? 128;
     if (length === 128) {
       return position + 1;
     }

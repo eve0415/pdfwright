@@ -1,6 +1,8 @@
+import type { ByteView } from '../bytes/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
+import { byteAt } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
@@ -13,9 +15,9 @@ const writeGroup = (output: BoundedOutput, value: number, count: number): void =
 };
 
 /** Where ASCII85Decode data ends: the offset after its EOD marker `~>`, or undefined where no `~` comes or the first is not followed by `>` (ISO 32000-1:2008, 7.4.3). */
-export const ascii85End = (data: Uint8Array): number | undefined => {
-  const tilde = data.indexOf(0x7e);
-  return tilde >= 0 && data[tilde + 1] === 0x3e ? tilde + 2 : undefined;
+export const ascii85End = (data: ByteView): number | undefined => {
+  const tilde = 'containing' in data ? data.indexOf(0x7e, 0, data.length) : data.indexOf(0x7e);
+  return tilde >= 0 && byteAt(data, tilde + 1) === 0x3e ? tilde + 2 : undefined;
 };
 
 /**

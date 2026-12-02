@@ -6,6 +6,7 @@ import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
 import type { FillRule } from './clip.ts';
 import type { ContentOperand, ContentOperation, InlineImage, SpannedContentOperation } from './contentOperations.ts';
@@ -20,14 +21,15 @@ import { currentMeter } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { decodedData, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
+import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nullEntriesOf, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
-import { directValues, MAX_OPERATIONS, readContent, readTransientContent } from './contentOperations.ts';
+import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
@@ -778,7 +780,7 @@ interface IgnoredSelections {
 /** A content stream to interpret inside the current one. */
 interface Nested {
   readonly value: PdfDirectObject | undefined;
-  readonly data: Uint8Array;
+  readonly data: StreamBytes;
   readonly scope: Scope;
   /** An annotation appearance starts with no marked-content sequence open; other streams continue those of the stream that draws them. */
   readonly markedContent: 'inherit' | 'fresh';
@@ -805,9 +807,8 @@ interface PaintCount {
 /** The operation being executed in one stream, with its location formatted when needed. */
 class Step {
   readonly scope: Scope;
-  operation: SpannedContentOperation = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
+  operation: SpannedContentOperation<StreamBytes> = { operator: '', operands: [], stream: 0, offset: 0, start: 0, endStream: 0, end: 0 };
   /** The streams the operation is read from. */
-  streams: ReadonlyArray<Uint8Array> = [];
 
   constructor(scope: Scope) {
     this.scope = scope;
@@ -993,16 +994,15 @@ class Interpreter {
     }
   }
 
-  run(streams: ReadonlyArray<Uint8Array>, scope: Scope): void {
+  run(streams: ReadonlyArray<StreamBytes>, scope: Scope): void {
     // Bytes that produce no operations, such as comments, are invisible to maxOperations, so the bytes lexed are bounded apart.
-    this.contentBytes += streams.reduce((sum, stream) => sum + stream.length, 0);
+    this.contentBytes += streams.reduce((sum, stream) => sum + stream.byteLength, 0);
     if (this.contentBytes > this.maxContentBytes) {
       throw new ResourceLimitError('max-content-bytes', `the page interprets more than maxContentBytes (${String(this.maxContentBytes)} bytes) of content`);
     }
     try {
       const step = new Step(scope);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      step.streams = streams;
       for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
@@ -1187,17 +1187,31 @@ class Interpreter {
   }
 
   // 7.8.2 joins a page's content streams; MuPDF 1.25.1 and Poppler 25.03 carry a comment the end of one stream leaves open into the next, where Ghostscript 10.05.1 and this end it.
-  commentsAcrossStreams(streams: ReadonlyArray<Uint8Array>): void {
+  commentsAcrossStreams(streams: ReadonlyArray<StreamBytes>): void {
     for (const [index, stream] of streams.entries()) {
       if (index === streams.length - 1) {
         break;
       }
-      let start = stream.length;
-      while (start > 0 && stream[start - 1] !== 0x0a && stream[start - 1] !== 0x0d) {
-        start--;
-      }
-      if (stream.subarray(start).includes(0x25)) {
-        this.ambiguity(`content stream ${String(index)} ends in a comment that renderers carry into the next`);
+      const spans = streamSpans(stream);
+      let comment = false;
+      let line = true;
+      for (let spanIndex = spans.length - 1; line && spanIndex >= 0; spanIndex--) {
+        const span = spans[spanIndex];
+        for (let position = (span?.length ?? 0) - 1; position >= 0; position--) {
+          const byte = span?.[position];
+          if (byte === 0x0a || byte === 0x0d) {
+            line = false;
+            break;
+          }
+          if (byte === 0x25) {
+            comment = true;
+            break;
+          }
+        }
+        if (comment) {
+          this.ambiguity(`content stream ${String(index)} ends in a comment that renderers carry into the next`);
+          break;
+        }
       }
     }
   }
@@ -1497,8 +1511,8 @@ class Interpreter {
     return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
   }
 
-  private decoded(stream: PdfStream, where: string): Uint8Array | undefined {
-    const data = decodedData(this.document, stream);
+  private decoded(stream: PdfStream, where: string): StreamBytes | undefined {
+    const data = decodedBytes(this.document, stream);
     if (typeof data !== 'string') {
       return data;
     }
@@ -1648,7 +1662,7 @@ class Interpreter {
       parentScope: Scope;
       drawing: FormDrawing;
       /** The stream's data, when the caller has decoded it already. */
-      decoded?: Uint8Array | undefined;
+      decoded?: StreamBytes | undefined;
     },
   ): void {
     const { base, source } = drawing;
@@ -2092,9 +2106,9 @@ class Interpreter {
   }
 
   // 9.6.5: a glyph procedure's first operator is d0 or d1.
-  private described(data: Uint8Array): 'd0' | 'd1' | undefined {
+  private described(data: StreamBytes): 'd0' | 'd1' | undefined {
     try {
-      const first = readContent(data, this.document.maxNesting).next();
+      const first = readContentByteSpans(data, this.document.maxNesting).next();
       const operator = first.done === true ? undefined : first.value.operator;
       return operator === 'd0' || operator === 'd1' ? operator : undefined;
     } catch (error: unknown) {
@@ -2363,7 +2377,7 @@ class Interpreter {
       const visibility = this.optionalContent === undefined ? 'none' : this.visibility(annotation.get(OPTIONAL_CONTENT));
       const hidden: Hiding = visibility === 'hidden' || visibility === 'contested' ? 'contested' : false;
       const where = `the appearance of annotation ${String(index)}`;
-      let decoded: Uint8Array | undefined;
+      let decoded: StreamBytes | undefined;
       if (missingAppearance !== undefined) {
         // A stream that cannot be decoded draws nothing, and is reported as a missing one.
         decoded = stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where) : undefined;
@@ -2464,7 +2478,7 @@ class Interpreter {
     }
   }
 
-  private painting(operation: ContentOperation, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
+  private painting(operation: ContentOperation<StreamBytes>, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
     const { scope } = step;
     const { operator } = operation;
     const paint = PATH_PAINTS.get(operator);
@@ -2554,22 +2568,29 @@ class Interpreter {
   }
 
   // Whether every renderer ends the data of an inline image where this does (`endsWhereRenderersEnd`). The data is a view of the stream that holds EI.
-  private endsPlainly(step: Step, image: InlineImage, space: InlineImageSpace): boolean {
-    const stream = step.streams[step.operation.endStream];
-    const { data } = image;
-    if (stream?.buffer !== data.buffer || data.byteOffset < stream.byteOffset || data.byteOffset + data.length > stream.byteOffset + stream.length) {
+  private endsPlainly(step: Step, image: InlineImage<StreamBytes>, space: InlineImageSpace): boolean {
+    const position = step.operation.imagePosition;
+    if (position === undefined) {
       return false;
     }
-    return endsWhereRenderersEnd(stream, data.byteOffset - stream.byteOffset, data.length, directValues(image.parameters), space, {
-      maxDecodedBytes: this.document.maxDecodedBytes,
-      meter: currentMeter(),
-      warn: (): void => {
-        // What a decode warns of leaves where the data ends as it is.
+    return endsWhereRenderersEnd(
+      position.source,
+      position.start,
+      image.data.byteLength,
+      directValues(image.parameters),
+      space,
+      {
+        maxDecodedBytes: this.document.maxDecodedBytes,
+        meter: currentMeter(),
+        warn: (): void => {
+          // What a decode warns of leaves where the data ends as it is.
+        },
       },
-    });
+      image.data,
+    );
   }
 
-  private checkInlineImageEnd(step: Step, image: InlineImage, space: InlineImageSpace): void {
+  private checkInlineImageEnd(step: Step, image: InlineImage<StreamBytes>, space: InlineImageSpace): void {
     try {
       if (!this.endsPlainly(step, image, space)) {
         this.ambiguity(`${step.where}: renderers end the data of the inline image in other places`);
@@ -2603,7 +2624,7 @@ class Interpreter {
     return ranges === undefined ? { kind: 'unknown' } : { kind: 'components', count: ranges.length / 2 };
   }
 
-  private inlineImage(step: Step, image: InlineImage): void {
+  private inlineImage(step: Step, image: InlineImage<StreamBytes>): void {
     const { scope } = step;
     const parameter = (keys: ReadonlyArray<string>): ContentOperand | undefined => {
       for (let index = 0; index + 1 < image.parameters.length; index += 2) {

@@ -2,11 +2,13 @@ import type { InlineImageSpace } from './inlineImageEnd.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { byteView } from '../bytes/spanView.ts';
 import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
+import { atEveryCut } from '../testing/streamCuts.ts';
 
 import { directValues, readContent } from './contentOperations.ts';
 import { ccittEnd, endsWhereRenderersEnd, jpegEnd } from './inlineImageEnd.ts';
@@ -227,4 +229,34 @@ describe('the end every renderer gives inline image data', () => {
       G3_TAGGED.length,
     ]);
   });
+});
+
+it('keeps renderer agreement and charged work for filtered images across every cut', () => {
+  const filters = [
+    ['/AHx', '1370>'],
+    ['/A85', text(encodeAscii85(Uint8Array.of(19, 112)))],
+    ['/Fl', text(deflateZlib(Uint8Array.of(19, 112)))],
+    ['/LZW', lzw([19, 112])],
+    ['/RL', '\u0001\u0013p\u0080'],
+    ['/DCT', jpeg(' EI in the comment ', 'xy')],
+  ] as const;
+  for (const [filter, encoded] of filters) {
+    const content = latin1Bytes(`BI /W 2 /H 1 /BPC 8 /CS /G /F ${filter} ID ${encoded}\nEI`);
+    const first = [...readContent(content, 32)][0]?.inlineImage;
+    if (first === undefined) {
+      throw new Error('expected an inline image');
+    }
+    const start = first.data.byteOffset - content.byteOffset;
+    const parameters = directValues(first.parameters);
+    const read = (bytes: ReturnType<typeof byteView>) => {
+      const meter = processedBytesBudget(1_000_000);
+      const agrees = endsWhereRenderersEnd(bytes, start, first.data.length, parameters, GRAY, { maxDecodedBytes: 512, meter, warn: quiet });
+      return { agrees, work: meter.used };
+    };
+    const one = read(content);
+    expect(one.agrees).toBe(true);
+    for (const split of atEveryCut(content)) {
+      expect(read(byteView(split))).toStrictEqual(one);
+    }
+  }
 });

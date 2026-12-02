@@ -2,7 +2,8 @@ import type { ByteView } from '../bytes/spanView.ts';
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { Lexer } from '../parse/lexer.ts';
 
-import { byteAt } from '../bytes/spanView.ts';
+import { byteAt, byteRange } from '../bytes/spanView.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 /** The value of the first key among `names` in the key and value operands of an inline image. */
@@ -258,27 +259,29 @@ export const endsAtFirstEi = (stream: ByteView, start: number, length: number): 
  * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's EOI marker, so that an EI sequence inside a COM segment or the scan data does not end it, when white space and EI follow EOI.
  * Other data, and data that these do not end, ends before the white-space character that precedes the first EI between white-space characters.
  */
-const imageBytes = (bytes: ByteView, start: number, end: number): Uint8Array => {
-  if (!('containing' in bytes)) {
-    return bytes.subarray(start, end);
-  }
-  const { bytes: span, start: base } = start < end ? bytes.containing(start) : { bytes: new Uint8Array(), start };
-  return end <= base + span.length ? span.subarray(start - base, end - base) : bytes.slice(start, end);
-};
+interface InlineImageExtent {
+  readonly start: number;
+  readonly end: number;
+}
 
 export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): Uint8Array => {
+  const { start, end } = inlineImageExtent(lexer, parameters, ends);
+  return contiguousStreamBytes(byteRange(lexer.source, start, end));
+};
+
+export const inlineImageExtent = (lexer: Lexer, parameters: ReadonlyArray<PdfDirectObject>, ends: InlineImageEnds): InlineImageExtent => {
   const { source: bytes } = lexer;
-  const start = lexer.position + (isWhitespace(byteAt(bytes, lexer.position) ?? 0) ? 1 : 0);
+  const start = inlineImageStart(lexer);
   const length = unfilteredImageLength(parameters);
   const exact = length === undefined || start + length >= bytes.length ? undefined : ends.eiAfter(start + length);
   if (exact !== undefined && length !== undefined) {
     lexer.seek(exact + 2);
-    return imageBytes(bytes, start, start + length);
+    return { start, end: start + length };
   }
   const jpeg = firstFilterIsDct(parameters) ? ends.jpegEi(start) : undefined;
   if (jpeg !== undefined) {
     lexer.seek(jpeg + 2);
-    return imageBytes(bytes, start, jpeg - 1);
+    return { start, end: jpeg - 1 };
   }
   for (let position = start; position + 1 < bytes.length; position++) {
     if (
@@ -288,9 +291,13 @@ export const inlineImageData = (lexer: Lexer, parameters: ReadonlyArray<PdfDirec
       (position + 2 >= bytes.length || isWhitespace(byteAt(bytes, position + 2) ?? 0x20))
     ) {
       lexer.seek(position + 2);
-      return imageBytes(bytes, start, Math.max(start, position - 1));
+      return { start, end: Math.max(start, position - 1) };
     }
   }
   lexer.seek(bytes.length);
-  return imageBytes(bytes, Math.min(start, bytes.length), bytes.length);
+  return { start, end: bytes.length };
 };
+
+/** The first stored image byte after ID and its white space (ISO 32000-1:2008, 8.9.7). */
+const inlineImageStart = (lexer: Lexer): number =>
+  Math.min(lexer.source.length, lexer.position + (isWhitespace(byteAt(lexer.source, lexer.position) ?? 0) ? 1 : 0));

@@ -1,7 +1,7 @@
 import type { ContentOperand } from '../../content/contentOperations.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 
-import { readContent } from '../../content/contentOperations.ts';
+import { readContentByteSpans } from '../../content/contentOperations.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -387,7 +387,7 @@ class CMapReader {
 export const parseCMap = (bytes: Uint8Array, maxNesting: number): ParsedCMap => {
   const reader = new CMapReader();
   try {
-    for (const { operator, operands } of readContent(bytes, maxNesting)) {
+    for (const { operator, operands } of readContentByteSpans(bytes, maxNesting)) {
       reader.operation(operator, operands);
     }
   } catch (error) {

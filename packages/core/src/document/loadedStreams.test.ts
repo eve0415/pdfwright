@@ -577,23 +577,12 @@ describe('split stream reads', () => {
     bytes => {
       const document = loadDocument(splitFile('/Filter/Crypt', bytes).spans);
       const internals = internalsOf(document);
-      const page = internals?.pages[0];
-      if (internals === undefined || page === undefined) {
-        throw new Error('expected a page');
+      if (internals === undefined) {
+        throw new Error('expected document internals');
       }
       const stored = document.encodedStream(reference).data;
       expect(isUint8Array(stored)).toBe(false);
-      const joined = withDocumentOperation(document, () => {
-        const content = pageContent(internals, page);
-        const joined = content.streams[0];
-        if (joined === undefined) {
-          throw new Error('expected a content stream');
-        }
-        const before = currentMeter().used;
-        expect(internals.objects.store.joinStream(stored)).toBe(joined);
-        expect(currentMeter().used).toBe(before);
-        return joined;
-      });
+      const joined = withDocumentOperation(document, () => internals.objects.store.joinStream(stored));
       const first = withDocumentOperation(document, () => {
         const meter = currentMeter();
         const before = meter.used;

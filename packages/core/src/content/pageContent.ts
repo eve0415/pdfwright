@@ -1,8 +1,9 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { PageEntry } from '../document/pageTree.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { decodedBytes } from '../font/fontValues.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { unreadable } from './unreadable.ts';
@@ -11,7 +12,7 @@ const CONTENTS = pdfName('Contents').bytes;
 
 /** A page's decoded content streams, and why any of them could not be read. */
 export interface PageContent {
-  readonly streams: ReadonlyArray<Uint8Array>;
+  readonly streams: ReadonlyArray<StreamBytes>;
   /** The index in the Contents array of each stream read. */
   readonly indexes: ReadonlyArray<number>;
   readonly problems: ReadonlyArray<string>;
@@ -25,7 +26,7 @@ const label = (index: number): string => `content stream ${String(index)}`;
  */
 export const pageContent = (document: DocumentInternals, page: PageEntry): PageContent => {
   const problems: Array<string> = [];
-  const streams: Array<Uint8Array> = [];
+  const streams: Array<StreamBytes> = [];
   const indexes: Array<number> = [];
   try {
     const dictionary = document.objects.resolve(page.reference.objectNumber, page.reference.generation);
@@ -38,12 +39,12 @@ export const pageContent = (document: DocumentInternals, page: PageEntry): PageC
       if (stream === undefined || stream.kind === 'null') {
         continue;
       }
-      const data = stream.kind === 'stream' ? decodedData(document, stream) : `${label(index)} is not a stream`;
+      const data = stream.kind === 'stream' ? decodedBytes(document, stream) : `${label(index)} is not a stream`;
       if (typeof data === 'string') {
         problems.push(`${label(index)} cannot be read: ${data}`);
         continue;
       }
-      total += data.length;
+      total += data.byteLength;
       if (total > document.maxDecodedBytes) {
         throw new ResourceLimitError(
           'max-decoded-bytes',

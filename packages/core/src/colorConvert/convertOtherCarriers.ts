@@ -11,8 +11,8 @@ import { createColorTransform } from '../color/createColorTransform.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { deflateZlib } from '../flate/deflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { deflateStreamBytes } from '../flate/deflate.ts';
+import { decodedBytes } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal } from '../object/pdfObject.ts';
 
@@ -116,13 +116,13 @@ const planOutput = (scan: Scan, carrier: PlannedCarrier, stream: PdfStream = car
       `a ${carrier.kind} without Resources whose conversion adds resources needs the form pass of the same plan to give it Resources first`,
     );
   }
-  if (output.bytes.length > scan.internals.maxDecodedBytes) {
+  if (output.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', `converted ${carrier.kind} exceeds maxDecodedBytes`);
   }
   scan.streams.push({
     reference: carrier.reference,
     stream,
-    data: deflateZlib(output.bytes),
+    data: deflateStreamBytes(output.bytes),
     resources: carrier.resources,
     names: output.overprintNames,
     overprintAdjustments: 0,
@@ -149,7 +149,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
   const resources = own?.kind === 'dictionary' ? own.entries : carrier.resources;
   // Carriers that share a resource dictionary search its categories for free names once.
   const named = own?.kind === 'dictionary' ? value : undefined;
-  const bytes = decodedData(scan.internals, stream);
+  const bytes = decodedBytes(scan.internals, stream);
   if (typeof bytes === 'string') {
     throw new ValidationError(`${carrier.kind} content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -167,7 +167,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
     inlineNames: start => images().free(start),
     cache: place.cache,
   });
-  if (rewritten.bytes.length > scan.internals.maxDecodedBytes) {
+  if (rewritten.bytes.byteLength > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', `converted ${carrier.kind} exceeds maxDecodedBytes`);
   }
   if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
@@ -176,7 +176,7 @@ const planCurrent = (scan: Scan, carrier: PlannedCarrier, place: { cache: SpaceC
   scan.streams.push({
     reference: carrier.reference,
     stream,
-    data: deflateZlib(rewritten.bytes),
+    data: deflateStreamBytes(rewritten.bytes),
     resources,
     names,
     overprintAdjustments: rewritten.overprintAdjustments,

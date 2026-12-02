@@ -29,8 +29,10 @@ export class SpanView {
   }
 
   private locate(position: number): void {
-    let index = this.index + 1;
-    if (position < this.end || position >= (this.starts[index + 1] ?? this.length) || this.end === 0) {
+    const backward = position < this.start;
+    let index = this.index + (backward ? -1 : 1);
+    const near = backward ? position >= (this.starts[index] ?? this.length) : position < (this.starts[index + 1] ?? this.length);
+    if (!near || this.end === 0) {
       let low = 0;
       let high = this.starts.length;
       while (low + 1 < high) {
@@ -128,3 +130,7 @@ export type ByteView = Uint8Array | SpanView;
 export const byteView = (data: StreamBytes): ByteView => ('spans' in data ? new SpanView(data) : data);
 
 export const byteAt = (data: ByteView, position: number): number | undefined => ('containing' in data ? data.at(position) : data[position]);
+
+/** Borrows one range of a byte view. */
+export const byteRange = (data: ByteView, start: number, end: number): StreamBytes =>
+  'containing' in data ? data.range(start, end) : data.subarray(start, end);

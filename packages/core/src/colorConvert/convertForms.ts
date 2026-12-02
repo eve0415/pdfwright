@@ -2,17 +2,19 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { PdfStream } from '../font/fontValues.ts';
 import type { PdfReference } from '../object/pdfObject.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { NamedInlineImage } from './inlineResources.ts';
 import type { PaintPlan, PlannedForm } from './paintScan.ts';
 import type { ColorEntryState, FormUse, OverprintNames, RewriteColorOptions } from './rewriteContent.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { byteView } from '../bytes/spanView.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { deflateZlib } from '../flate/deflate.ts';
-import { decodedData } from '../font/fontValues.ts';
+import { deflateStreamBytes } from '../flate/deflate.ts';
+import { decodedBytes } from '../font/fontValues.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
@@ -41,7 +43,7 @@ interface Scope {
   readonly kept: ReadonlySet<string>;
   readonly assignments: Map<string, Assignment>;
   /** The decoded content that renaming Do operators edits. */
-  readonly source: () => Uint8Array;
+  readonly source: () => StreamBytes;
   readonly nameEdits: Array<NameEdit>;
   readonly generated: GeneratedNames;
 }
@@ -73,7 +75,7 @@ interface FormPlan extends Scope {
   readonly planned: PlannedForm;
   readonly original: PdfReference;
   readonly stream: PdfStream;
-  readonly data: Uint8Array;
+  readonly data: StreamBytes;
   readonly entry: ColorEntryState;
   readonly overprintNames: OverprintNames;
   readonly overprintAdjustments: number;
@@ -126,27 +128,25 @@ const assign = (internals: DocumentInternals, scope: Scope, use: FormUse, plan: 
   scope.assignments.set(key, { name: Uint8Array.from(use.name), plan });
 };
 
-const applyNameEdits = (bytes: Uint8Array, edits: ReadonlyArray<NameEdit>): Uint8Array => {
-  if (edits.length === 0) {
-    return bytes;
-  }
+const applyNameEdits = (bytes: StreamBytes, edits: ReadonlyArray<NameEdit>): Uint8Array => {
   const writer = new ByteWriter();
+  const source = byteView(bytes);
   let offset = 0;
   for (const edit of edits.toSorted((left, right) => left.start - right.start)) {
     if (edit.start < offset) {
       throw new ValidationError('overlapping form calls', 'color-operator');
     }
-    writer.writeBytes(bytes.subarray(offset, edit.start));
+    writer.writeRange(source, offset, edit.start);
     writer.writeAscii(edit.text);
     offset = edit.end;
   }
-  writer.writeBytes(bytes.subarray(offset));
+  writer.writeRange(source, offset, source.length);
   return writer.toUint8Array();
 };
 
 const NOTHING_KEPT: ReadonlySet<string> = new Set();
 
-const newScope = (planned: { readonly resources: PdfDictionaryEntries; readonly scope: number }, source: () => Uint8Array, plan: PaintPlan): Scope => ({
+const newScope = (planned: { readonly resources: PdfDictionaryEntries; readonly scope: number }, source: () => StreamBytes, plan: PaintPlan): Scope => ({
   resources: planned.resources,
   kept: plan.borrowed.get(planned.scope) ?? NOTHING_KEPT,
   assignments: new Map(),
@@ -165,7 +165,7 @@ class FormWriter {
   private readonly options: RewriteColorOptions;
   private readonly plan: PaintPlan;
   /** The decoded content of each stream that renaming edits, decoded once however many copies of it are renamed. */
-  private readonly sources = new Map<PdfStream, Uint8Array>();
+  private readonly sources = new Map<PdfStream, StreamBytes>();
 
   constructor(document: LoadedDocument, internals: DocumentInternals, options: RewriteColorOptions, plan: PaintPlan) {
     this.document = document;
@@ -228,12 +228,12 @@ class FormWriter {
     }
   }
 
-  private decoded(stream: PdfStream): Uint8Array {
+  private decoded(stream: PdfStream): StreamBytes {
     const known = this.sources.get(stream);
     if (known !== undefined) {
       return known;
     }
-    const bytes = decodedData(this.internals, stream);
+    const bytes = decodedBytes(this.internals, stream);
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be converted: ${bytes}`, 'color-operator');
     }
@@ -241,7 +241,7 @@ class FormWriter {
     return bytes;
   }
 
-  private pageSource(index: number): Uint8Array {
+  private pageSource(index: number): StreamBytes {
     const entry = this.internals.pages[index];
     if (entry === undefined) {
       throw new ValidationError('page entry is missing', 'color-operator');
@@ -277,7 +277,7 @@ class FormWriter {
     return resources;
   }
 
-  private finalFormData(plan: FormPlan): Uint8Array {
+  private finalFormData(plan: FormPlan): StreamBytes {
     let data = plan.data;
     let images = 0;
     if (plan.nameEdits.length > 0) {
@@ -291,17 +291,17 @@ class FormWriter {
       data = rewritten.bytes;
       images = rewritten.inlineImageBytes;
     }
-    if (data.length > this.internals.maxDecodedBytes) {
+    if (data.byteLength > this.internals.maxDecodedBytes) {
       throw new ResourceLimitError('max-decoded-bytes', 'converted form exceeds maxDecodedBytes');
     }
     // A copy that one conversion of a form gives more than one scope repeats that conversion's writing, which costs the content it converts, the samples of the inline images it converts again, and the content it writes.
     if (plan.planned.repeated) {
-      this.plan.budget.charge(plan.planned.decodedLength + images + data.length);
+      this.plan.budget.charge(plan.planned.decodedLength + images + data.byteLength);
     }
     return data;
   }
 
-  private writeForm(plan: FormPlan, data: Uint8Array): PdfReference | undefined {
+  private writeForm(plan: FormPlan, data: StreamBytes): PdfReference | undefined {
     const dictionary = new PdfDictionaryEntries(plan.stream.dictionary.entries());
     const mapped = this.mappedResources(plan);
     let discarded: PdfReference | undefined;
@@ -324,7 +324,7 @@ class FormWriter {
     dictionary.set(FILTER, pdfName('FlateDecode'));
     dictionary.delete(DECODE_PARMS);
     dictionary.delete(LENGTH);
-    this.document.set(outputReference(plan), { kind: 'stream', dictionary, data: deflateZlib(data) });
+    this.document.set(outputReference(plan), { kind: 'stream', dictionary, data: deflateStreamBytes(data) });
     return discarded;
   }
 
@@ -362,7 +362,7 @@ class FormWriter {
       const stream = this.document.object({
         kind: 'stream',
         dictionary: new PdfDictionaryEntries([[FILTER, pdfName('FlateDecode')]]),
-        data: deflateZlib(renamed),
+        data: deflateStreamBytes(renamed),
       });
       page.entries.set(CONTENTS, stream);
     }
@@ -386,7 +386,7 @@ class FormWriter {
     }
     let { data } = scope.stream;
     if (renamed !== undefined) {
-      data = deflateZlib(renamed);
+      data = deflateStreamBytes(renamed);
       dictionary.set(FILTER, pdfName('FlateDecode'));
       dictionary.delete(DECODE_PARMS);
       dictionary.delete(LENGTH);
@@ -400,7 +400,7 @@ class FormWriter {
       return undefined;
     }
     const data = applyNameEdits(scope.source(), scope.nameEdits);
-    if (data.length > this.internals.maxDecodedBytes) {
+    if (data.byteLength > this.internals.maxDecodedBytes) {
       throw new ResourceLimitError('max-decoded-bytes', `renamed ${what} content exceeds maxDecodedBytes`);
     }
     return data;

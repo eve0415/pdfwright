@@ -1,4 +1,7 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
+
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 
 import { updateAdler32 } from './adler32.ts';
 import { BitWriter } from './bitWriter.ts';
@@ -188,5 +191,14 @@ export const createDeflateStream = (options?: DeflateOptions): DeflateStream => 
 export const deflateZlib = (data: Uint8Array, options?: DeflateOptions): Uint8Array => {
   const deflater = new ZlibDeflater(options);
   deflater.write(data);
+  return deflater.finish();
+};
+
+/** Compresses one stream's decoded bytes in span order. */
+export const deflateStreamBytes = (data: StreamBytes): Uint8Array => {
+  const deflater = new ZlibDeflater();
+  for (const span of streamSpans(data)) {
+    deflater.write(span);
+  }
   return deflater.finish();
 };

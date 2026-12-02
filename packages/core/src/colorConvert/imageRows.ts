@@ -1,4 +1,7 @@
 import type { ColorTransform } from '../color/createColorTransform.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
+
+import { SpanCursor } from '../bytes/spanCursor.ts';
 
 /** The matte a row was preblended with and the decoded soft-mask alpha of each of its pixels. */
 export interface RowMatte {
@@ -99,4 +102,31 @@ export const convertImageRow = (input: Uint8Array, parameters: RowParameters): U
     }
   }
   return result;
+};
+
+/** Borrows complete rows from their spans and assembles at most one split row at a time. The caller has checked the total byte count. */
+export const imageByteRows = function* (data: StreamBytes, rowBytes: number): Generator<Uint8Array> {
+  if (!('spans' in data)) {
+    for (let start = 0; start < data.length; start += rowBytes) {
+      yield data.subarray(start, start + rowBytes);
+    }
+    return;
+  }
+  const cursor = new SpanCursor(data);
+  while (cursor.remaining > 0) {
+    const first = cursor.take(rowBytes);
+    if (first.length === rowBytes) {
+      yield first;
+      continue;
+    }
+    const row = new Uint8Array(rowBytes);
+    row.set(first);
+    let filled = first.length;
+    while (filled < rowBytes) {
+      const rest = cursor.take(rowBytes - filled);
+      row.set(rest, filled);
+      filled += rest.length;
+    }
+    yield row;
+  }
 };

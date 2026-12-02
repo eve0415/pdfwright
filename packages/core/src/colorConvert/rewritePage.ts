@@ -7,7 +7,7 @@ import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
-import { deflateZlib } from '../flate/deflate.ts';
+import { deflateStreamBytes } from '../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfDictionary, pdfName } from '../object/pdfObject.ts';
 
@@ -131,7 +131,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
     if (rewritten.operators === 0 && rewritten.overprintAdjustments === 0) {
       continue;
     }
-    if (rewritten.bytes.length > internals.maxDecodedBytes) {
+    if (rewritten.bytes.byteLength > internals.maxDecodedBytes) {
       throw new ResourceLimitError('max-decoded-bytes', `converted page content exceeds maxDecodedBytes (${String(internals.maxDecodedBytes)} bytes)`);
     }
     const page = document.get(entry.reference);
@@ -140,7 +140,7 @@ export const rewritePageColors = (document: LoadedDocument, options: RewriteColo
     }
     prepared.push({
       reference: entry.reference,
-      encoded: deflateZlib(rewritten.bytes),
+      encoded: deflateStreamBytes(rewritten.bytes),
       oldContent: page.entries.get(CONTENTS),
       resources,
       overprintNames: names,

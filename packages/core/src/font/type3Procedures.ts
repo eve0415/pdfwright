@@ -5,7 +5,7 @@ import { readMeteredContent } from '../content/contentOperations.ts';
 import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 
-import { decodedData, numberOf } from './fontValues.ts';
+import { decodedBytes, numberOf } from './fontValues.ts';
 
 // ISO 32000-1:2008, 8.5.3.1, Table 60 path-painting operators other than n, which ends a path without painting it; sh (8.7.4.2); the text-showing operators of Table 109; Do, which paints an XObject; and BI, an inline image (8.9.7).
 const PAINTING = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'sh', 'Tj', 'TJ', "'", '"', 'Do', 'BI']);
@@ -29,7 +29,7 @@ export const normalised = ([x1, y1, x2, y2]: readonly [number, number, number, n
  * The procedure paints when it contains a painting, text-showing, Do or inline-image operator.
  */
 export const readProcedure = (source: FontSource, procedure: PdfStream): ProcedureSummary => {
-  const data = decodedData(source, procedure);
+  const data = decodedBytes(source, procedure);
   if (typeof data === 'string') {
     return { paints: undefined, box: undefined };
   }

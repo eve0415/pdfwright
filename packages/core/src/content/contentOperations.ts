@@ -5,16 +5,16 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
 
-import { byteAt, byteView } from '../bytes/spanView.ts';
+import { byteRange, byteView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { retainStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
-import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
+import { contiguousStreamBytes, retainStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
+import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 import { WindowEndError } from '../parse/windowEndError.ts';
 
-import { InlineImageEnds, inlineImageData } from './inlineImageData.ts';
+import { InlineImageEnds, inlineImageExtent } from './inlineImageData.ts';
 
 // An operator cannot consume an unbounded stack, even when the stream has few or no operators.
 export const MAX_CONTENT_OPERANDS = 16_384;
@@ -39,40 +39,41 @@ const DEFAULT_MAX_NESTING = 256;
 export type ContentOperand = PdfDirectObject | { readonly kind: 'stray-delimiter'; readonly bytes: Uint8Array };
 
 /** An inline image (ISO 32000-1:2008, 8.9.7): the parameters between BI and ID, and the data between ID and EI. */
-export interface InlineImage {
+export interface InlineImage<Data extends StreamBytes = Uint8Array> {
   /** The key and value operands between BI and ID, in order and unchecked, keys abbreviated or not (Tables 93 and 94). */
   readonly parameters: ReadonlyArray<ContentOperand>;
   /**
-   * The data between ID and EI as stored, not decoded: a view of the bytes of the stream that holds ID as they were given, or of the copy made of content whose memory is shared or resizable.
+   * The stored bytes between ID and EI. The public reader returns a view for a range held by one span and an owned array for a range crossing spans.
    * It starts after the one white-space character that follows ID, or at the byte after ID when none does.
    * Unfiltered data whose W, H, BPC and CS (a device colour space or Indexed, by name), or W, H and IM, give its length, each row padded to a whole byte (8.9.3), ends there when white space and EI follow, so that EI bytes among the samples do not end it.
    * Data whose first filter is DCTDecode ends before the white-space character that precedes the EI after the JPEG's end marker, when its markers lead there and white space and EI follow it, so that EI bytes in a COM segment or the scan data do not end it.
    * Other data, and data those rules do not end, ends before the white-space character that precedes the first EI followed by white space or the end of the stream, or runs to the end of the stream when no EI follows.
    */
-  readonly data: Uint8Array;
+  readonly data: Data;
 }
 
 /** One content operation (ISO 32000-1:2008, 7.8.2): an operator with the operands before it. */
-export interface ContentOperation {
+export interface ContentOperation<Data extends StreamBytes = Uint8Array> {
   /** The operator's bytes as Latin-1 text: any keyword but `true`, `false` and `null`, whether ISO 32000-1:2008, Annex A defines it or not. */
   readonly operator: string;
   /** The operands since the operator before, in order; for BI, those before BI. */
   readonly operands: ReadonlyArray<ContentOperand>;
   /** For BI, the inline image that ID and EI delimit; the ID and EI operators are consumed with it. Absent when no ID follows the parameters, which then become operands of the operator after them. */
-  readonly inlineImage?: InlineImage;
+  readonly inlineImage?: InlineImage<Data>;
   /** The index of the stream the operator is in, among the streams given. */
   readonly stream: number;
   /** The operator's byte offset within its stream. */
   readonly offset: number;
 }
 
-export interface SpannedContentOperation extends ContentOperation {
+export interface SpannedContentOperation<Data extends StreamBytes = Uint8Array> extends ContentOperation<Data> {
   /** First operand byte, or the operator byte when it has no operands or its first operand is in an earlier stream; an offset in `stream`. */
   readonly start: number;
   /** The index of the stream `end` is in: `stream`, or for an inline image the stream holding EI, which can be a later one. */
   readonly endStream: number;
   /** First byte after the operator, including EI for an inline image; an offset in `endStream`. */
   readonly end: number;
+  readonly imagePosition?: { readonly source: ByteView; readonly start: number };
 }
 
 /** Whether equal name operands read from one stream share one array, or each has its own so that no operation shares an array with another. */
@@ -83,6 +84,7 @@ type OperationStorage = 'fresh' | 'reused';
 
 const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken']): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+  keywordSpelling: true,
   warn: (): void => {
     // Malformed operands are kept as values; the reader of the operations decides what they mean.
   },
@@ -90,18 +92,11 @@ const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken'])
   irregularToken,
 });
 
-const isOperator = (token: Token): boolean => token.kind === 'keyword' && token.keyword !== 'true' && token.keyword !== 'false' && token.keyword !== 'null';
+const isOperator = (token: Token): token is Extract<Token, { kind: 'keyword' }> =>
+  token.kind === 'keyword' && token.keyword !== 'true' && token.keyword !== 'false' && token.keyword !== 'null';
 
 const isStray = (token: Token): boolean =>
   token.kind === 'arrayClose' || token.kind === 'dictionaryClose' || (token.kind === 'invalid' && token.reason === 'stray-delimiter');
-
-const operatorOf = (bytes: ByteView, start: number, end: number): string => {
-  let operator = '';
-  for (let index = start; index < end; index++) {
-    operator += String.fromCodePoint(byteAt(bytes, index) ?? 0);
-  }
-  return operator;
-};
 
 // A stray delimiter reads as null where the inline image data length is computed from the parameters.
 /** The operands as values, a stray delimiter read as null, so that key and value pairs keep their places. */
@@ -129,15 +124,11 @@ interface Closing {
   readonly depth: number;
 }
 
-type OperationBuffer = { -readonly [Key in keyof SpannedContentOperation]: SpannedContentOperation[Key] };
+type OperationBuffer<Data extends StreamBytes> = { -readonly [Key in keyof SpannedContentOperation<Data>]: SpannedContentOperation<Data>[Key] };
 
 /** Lexes bytes from start, counting arrays and dictionaries opened and closed from depth, and returns the end of the token that closes the last one, or the depth still open at the end. */
-const EMPTY = new Uint8Array();
-const lexerFor = (bytes: ByteView, base: number, start: number, final: boolean, context: LexContext): Lexer =>
-  'containing' in bytes ? new Lexer({ bytes: EMPTY, base, final }, start, context, bytes) : new Lexer({ bytes, base, final }, start, context);
-
 const closingEnd = (bytes: ByteView, start: number, depth: number, context: LexContext): Closing => {
-  const lexer = lexerFor(bytes, 0, start, true, context);
+  const lexer = lexerForView(bytes, 0, start, true, context);
   let open = depth;
   for (let token = lexer.next(); token.kind !== 'eof'; token = lexer.next()) {
     if (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen') {
@@ -170,13 +161,12 @@ const operandView = (pieces: ReadonlyArray<StreamBytes>): ByteView => {
   return byteView(streamBytesFromSpans(spans, length));
 };
 
-const range = (bytes: ByteView, start: number, end: number): StreamBytes => ('containing' in bytes ? bytes.range(start, end) : bytes.subarray(start, end));
-
 /** Reads operations from successive streams with one operand stack, as the streams of a page's Contents array are read. */
-class OperationReader {
+class OperationReader<Data extends StreamBytes> {
   private readonly maxNesting: number;
   private readonly meter: WorkBudget | undefined;
-  private readonly buffer: OperationBuffer | undefined;
+  private readonly buffer: OperationBuffer<Data> | undefined;
+  private readonly outputImage: (data: StreamBytes) => Data;
   private readonly names: NameSharing;
   private readonly irregularToken: LexContext['irregularToken'];
   private operands: Array<ContentOperand> = [];
@@ -185,7 +175,15 @@ class OperationReader {
   private image: PendingImage | undefined = undefined;
   private open: OpenOperand | undefined = undefined;
 
-  constructor(maxNesting: number, meter: WorkBudget | undefined, names: NameSharing, storage: OperationStorage, irregularToken: LexContext['irregularToken']) {
+  constructor(
+    maxNesting: number,
+    meter: WorkBudget | undefined,
+    names: NameSharing,
+    storage: OperationStorage,
+    outputImage: (data: StreamBytes) => Data,
+    irregularToken: LexContext['irregularToken'],
+  ) {
+    this.outputImage = outputImage;
     this.maxNesting = maxNesting;
     this.meter = meter;
     this.buffer = storage === 'reused' ? { operator: '', operands: this.operands, stream: 0, offset: 0, start: 0, endStream: 0, end: 0 } : undefined;
@@ -213,7 +211,7 @@ class OperationReader {
 
   // Parsed once from all its pieces; still open after the last stream, it throws ParseError as it would in one stream.
   private parseOpen(open: OpenOperand, context: LexContext): ContentOperand {
-    const lexer = lexerFor(operandView(open.pieces), open.offset, 0, true, context);
+    const lexer = lexerForView(operandView(open.pieces), open.offset, 0, true, context);
     return parseObject(lexer, this.maxNesting, CONTENT_VALUE_LIMIT);
   }
 
@@ -238,12 +236,12 @@ class OperationReader {
     }
     this.open = undefined;
     const end = closed.end ?? bytes.length;
-    open.pieces.push(range(bytes, 0, end));
+    open.pieces.push(byteRange(bytes, 0, end));
     this.append(this.parseOpen(open, context), open.stream, open.offset);
     return end;
   }
 
-  *read(data: StreamBytes, stream: number, last: boolean): Generator<SpannedContentOperation> {
+  *read(data: StreamBytes, stream: number, last: boolean): Generator<SpannedContentOperation<Data>> {
     const bytes = byteView(data);
     const context = quiet(this.names, this.irregularToken);
     const imageEnds = new InlineImageEnds(bytes);
@@ -255,9 +253,9 @@ class OperationReader {
       }
       start = resumed;
     }
-    const lexer = lexerFor(bytes, 0, start, true, context);
+    const lexer = lexerForView(bytes, 0, start, true, context);
     // A stream other than the last may end inside an array or dictionary operand, which this lexer reports by throwing WindowEndError.
-    const unfinished = last ? undefined : lexerFor(bytes, 0, 0, false, context);
+    const unfinished = last ? undefined : lexerForView(bytes, 0, 0, false, context);
     try {
       for (let token = lexer.peek(); token.kind !== 'eof'; token = lexer.peek()) {
         if (isStray(token)) {
@@ -280,7 +278,7 @@ class OperationReader {
               }
               // Lexing the piece alone throws ParseError for a token that the end of the stream cuts, such as a string.
               const { depth } = closingEnd(bytes, token.start, 0, context);
-              this.open = { pieces: [range(bytes, token.start, bytes.length)], stream, offset: token.start, depth };
+              this.open = { pieces: [byteRange(bytes, token.start, bytes.length)], stream, offset: token.start, depth };
               return;
             }
             lexer.seek(unfinished.position);
@@ -291,15 +289,16 @@ class OperationReader {
           continue;
         }
         lexer.next();
-        const operator = operatorOf(bytes, token.start, token.end);
+        const operator = token.spelling ?? token.keyword;
         const { image } = this;
         if (image !== undefined) {
           this.image = undefined;
           // ISO 32000-1:2008, 8.9.7: "BI and ID shall bracket a series of key-value pairs specifying the characteristics of the image, such as its dimensions and colour space; the image data shall follow between the ID and EI operators".
           if (operator === 'ID') {
             const parameters = this.take();
-            const data = inlineImageData(lexer, directValues(parameters), imageEnds);
-            yield {
+            const extent = inlineImageExtent(lexer, directValues(parameters), imageEnds);
+            const data = this.outputImage(byteRange(bytes, extent.start, extent.end));
+            const imageOperation: OperationBuffer<Data> = {
               operator: 'BI',
               operands: image.operands,
               inlineImage: { parameters, data },
@@ -309,6 +308,10 @@ class OperationReader {
               endStream: stream,
               end: lexer.position,
             };
+            if (this.buffer !== undefined) {
+              imageOperation.imagePosition = { source: bytes, start: extent.start };
+            }
+            yield imageOperation;
             continue;
           }
           // Without ID the parameters stay on the operand stack for the operator that follows them.
@@ -352,7 +355,7 @@ class OperationReader {
   }
 
   // A BI still waiting for its ID when the content ends is reported without an image; the operands left over are returned.
-  *finish(): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> {
+  *finish(): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
     const { image } = this;
     this.image = undefined;
     if (image !== undefined) {
@@ -378,22 +381,33 @@ class OperationReader {
 export const readContentSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
-): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> => spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh');
+): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> =>
+  spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', contiguousStreamBytes);
+
+const borrowedImage = (data: StreamBytes): StreamBytes => data;
+
+/** Reads operations with offsets and inline image views in their original spans. */
+export const readContentByteSpans = (
+  content: StreamBytes | ReadonlyArray<StreamBytes>,
+  maxNesting: number,
+): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
+  spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', borrowedImage);
 
 const isStreamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): content is ReadonlyArray<StreamBytes> => Array.isArray(content);
 
 const streamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): ReadonlyArray<StreamBytes> => (isStreamList(content) ? content : [content]);
 
 // Content the interpreter reads is bounded by its maxOperations and maxContentBytes, so readContent and readContentSpans charge no meter.
-const spannedOperations = function* (
+const spannedOperations = function* <Data extends StreamBytes>(
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
   meter: WorkBudget | undefined,
   names: NameSharing,
   storage: OperationStorage,
+  outputImage: (data: StreamBytes) => Data,
   irregularToken?: LexContext['irregularToken'],
-): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> {
-  const reader = new OperationReader(maxNesting, meter, names, storage, irregularToken);
+): Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>> {
+  const reader = new OperationReader(maxNesting, meter, names, storage, outputImage, irregularToken);
   const streams = streamList(content);
   for (const [index, bytes] of streams.entries()) {
     yield* reader.read(bytes, index, index === streams.length - 1);
@@ -409,14 +423,14 @@ export const readTransientContent = (
   content: ReadonlyArray<StreamBytes>,
   maxNesting: number,
   irregularToken?: LexContext['irregularToken'],
-): Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused', irregularToken);
+): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
+  spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused', borrowedImage, irregularToken);
 
 // Each operation past maxOperations is refused before it is yielded.
-const withoutSpans = function* (
-  reader: Generator<SpannedContentOperation, ReadonlyArray<ContentOperand>>,
+const withoutSpans = function* <Data extends StreamBytes>(
+  reader: Generator<SpannedContentOperation<Data>, ReadonlyArray<ContentOperand>>,
   maxOperations: number,
-): Generator<ContentOperation, ReadonlyArray<ContentOperand>> {
+): Generator<ContentOperation<Data>, ReadonlyArray<ContentOperand>> {
   let count = 0;
   try {
     for (let step = reader.next(); ; step = reader.next()) {
@@ -426,8 +440,8 @@ const withoutSpans = function* (
       if (++count > maxOperations) {
         throw new ResourceLimitError('max-operations', `the content has more than maxOperations (${String(maxOperations)}) operations`);
       }
-      const { start: _start, endStream: _endStream, end: _end, ...operation } = step.value;
-      yield operation;
+      const { operator, operands, stream, offset, inlineImage } = step.value;
+      yield inlineImage === undefined ? { operator, operands, stream, offset } : { operator, operands, stream, offset, inlineImage };
     }
   } finally {
     // A caller that stops early closes the reader too, so that a metered reader charges what it lexed.
@@ -440,11 +454,15 @@ export const readContent = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
-  withoutSpans(spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh'), Number.POSITIVE_INFINITY);
+  withoutSpans(spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', contiguousStreamBytes), Number.POSITIVE_INFINITY);
 
 /** Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`. */
-export const readMeteredContent = (content: StreamBytes, maxNesting: number, meter: WorkBudget): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
-  withoutSpans(spannedOperations(content, maxNesting, meter, 'per-stream', 'fresh'), Number.POSITIVE_INFINITY);
+export const readMeteredContent = (
+  content: StreamBytes,
+  maxNesting: number,
+  meter: WorkBudget,
+): Generator<ContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
+  withoutSpans(spannedOperations(content, maxNesting, meter, 'per-stream', 'fresh', borrowedImage), Number.POSITIVE_INFINITY);
 
 /** Options for `readContentOperations`; a value outside its type throws InvalidArgumentError when it is called. */
 export interface ReadContentOptions {
@@ -477,8 +495,9 @@ const limit = (value: unknown, fallback: number, name: string): number => {
  * Parsing nests a call for each level of nesting, so a `maxNesting` far above the default can exhaust the runtime's call stack on deeply nested content, which throws the runtime's RangeError.
  * The options are checked when the function is called: a limit that is undefined or null takes its default, as `LoadOptions` limits do, and one that is not a non-negative integer, or content that does not hold valid stream bytes, throws InvalidArgumentError.
  *
- * Memory does not grow with the operations read, with two exceptions: an array or dictionary operand that continues into later streams is joined into one copy of its bytes, and a stream whose inline images need it gets tables for finding their ends, at most a quarter of the stream's length (one bit per byte once a DCT image's JPEG markers lead to no end marker, and 4 bytes per 64 once a run of white space after measured data, or JPEG scan data, crosses a 64-byte boundary). Stopping early, as a `break` out of a `for...of` loop does, reads nothing further. The work is linear in the content's length.
- * The content is not copied: inline image data is a view of it, so the content must not change until iteration ends, nor while the data is in use. Content whose memory is a SharedArrayBuffer or a resizable ArrayBuffer is copied when the function is called. Every other value read is a new object, and no two operations share one.
+ * One stream can be held by an array of bytes or by a `SegmentedStreamBytes` value; an array of stream values represents distinct streams. Each offset counts bytes from the first span of its stream, and tokens may cross spans.
+ * The reader borrows the input and indexes its spans. A name, number or operator crossing a span boundary can use a temporary buffer up to the token cap. Inline images can require tables for finding their ends, at most a quarter of the stream's length. Stopping early reads nothing further.
+ * Inline image data in the public result borrows one span when it fits and is copied into one array when it spans several. Keep input bytes intact while the reader is active and while a borrowed view is in use. Shared or resizable input arrays are copied when the function is called. Each other parsed value belongs to its operation.
  * No document is read, so nothing counts toward a document's operation limits.
  */
 export const readContentOperations = (
@@ -492,5 +511,5 @@ export const readContentOperations = (
   const maxNesting = limit(options.maxNesting, DEFAULT_MAX_NESTING, 'maxNesting');
   const maxOperations = limit(options.maxOperations, MAX_OPERATIONS, 'maxOperations');
   const streams = streamList(content).map(bytes => retainStreamBytes(bytes));
-  return withoutSpans(spannedOperations(streams, maxNesting, undefined, 'none', 'fresh'), maxOperations);
+  return withoutSpans(spannedOperations(streams, maxNesting, undefined, 'none', 'fresh', contiguousStreamBytes), maxOperations);
 };

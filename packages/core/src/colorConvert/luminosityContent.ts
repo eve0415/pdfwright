@@ -1,7 +1,9 @@
 import type { ContentOperand, InlineImage, SpannedContentOperation } from '../content/contentOperations.ts';
+import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
-import { readContentSpans } from '../content/contentOperations.ts';
+import { byteView } from '../bytes/spanView.ts';
+import { readContentByteSpans } from '../content/contentOperations.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatNumber } from '../number/formatNumber.ts';
@@ -43,7 +45,7 @@ interface OperationRewrite {
   readonly replacement: string | Uint8Array | undefined;
 }
 
-const rewriteNamedSpace = (operation: SpannedContentOperation, state: ColourState): OperationRewrite => {
+const rewriteNamedSpace = (operation: SpannedContentOperation<StreamBytes>, state: ColourState): OperationRewrite => {
   const family = name(operation.operands[0]);
   if (family === 'DeviceRGB' || family === 'RGB') {
     const stroke = operation.operator === 'CS';
@@ -55,7 +57,11 @@ const rewriteNamedSpace = (operation: SpannedContentOperation, state: ColourStat
   throw new UnsupportedFeatureError('luminosity mask contains another colour space');
 };
 
-const rewriteSample = (operation: SpannedContentOperation, state: ColourState, rgbToGray: (values: ReadonlyArray<number>) => number): OperationRewrite => {
+const rewriteSample = (
+  operation: SpannedContentOperation<StreamBytes>,
+  state: ColourState,
+  rgbToGray: (values: ReadonlyArray<number>) => number,
+): OperationRewrite => {
   const { operator } = operation;
   const selected = operator === operator.toUpperCase() ? state.strokeRgb : state.fillRgb;
   const grayOperator = operator === operator.toUpperCase() ? 'G' : 'g';
@@ -66,9 +72,9 @@ const rewriteSample = (operation: SpannedContentOperation, state: ColourState, r
 };
 
 const rewriteInline = (
-  operation: SpannedContentOperation,
+  operation: SpannedContentOperation<StreamBytes>,
   state: ColourState,
-  convert: ((image: InlineImage) => Uint8Array | null) | undefined,
+  convert: ((image: InlineImage<StreamBytes>) => Uint8Array | null) | undefined,
 ): OperationRewrite => {
   if (operation.inlineImage === undefined || convert === undefined) {
     throw new UnsupportedFeatureError('luminosity mask contains unsupported inline content');
@@ -78,9 +84,9 @@ const rewriteInline = (
 };
 
 const rewriteOperation = (
-  operation: SpannedContentOperation,
+  operation: SpannedContentOperation<StreamBytes>,
   state: ColourState,
-  config: { gray: (values: ReadonlyArray<number>) => number; inline?: ((image: InlineImage) => Uint8Array | null) | undefined },
+  config: { gray: (values: ReadonlyArray<number>) => number; inline?: ((image: InlineImage<StreamBytes>) => Uint8Array | null) | undefined },
 ): OperationRewrite => {
   const { operator } = operation;
   const rgbToGray = config.gray;
@@ -111,15 +117,15 @@ const rewriteOperation = (
 };
 
 /** Rewrites a DeviceRGB luminosity group's colour operators to DeviceGray without changing its geometry. */
-export const rewriteDeviceRgbLuminosity = (
-  bytes: Uint8Array,
+export const rewriteDeviceRgbLuminosity = <Data extends StreamBytes>(
+  bytes: Data,
   rgbToGray: (values: ReadonlyArray<number>) => number = deviceRgbLuminosity,
-  inline?: (image: InlineImage) => Uint8Array | null,
-): Uint8Array => {
+  inline?: (image: InlineImage<StreamBytes>) => Uint8Array | null,
+): Data | Uint8Array => {
   let state: ColourState = { fillRgb: false, strokeRgb: false };
   const stack: Array<ColourState> = [];
   const edits: Array<{ start: number; end: number; replacement: string | Uint8Array }> = [];
-  for (const operation of readContentSpans(bytes, 256)) {
+  for (const operation of readContentByteSpans(bytes, 256)) {
     if (operation.operator === 'q') {
       stack.push(state);
       continue;
@@ -142,9 +148,10 @@ export const rewriteDeviceRgbLuminosity = (
     return bytes;
   }
   const writer = new ByteWriter();
+  const source = byteView(bytes);
   let position = 0;
   for (const edit of edits) {
-    writer.writeBytes(bytes.subarray(position, edit.start));
+    writer.writeRange(source, position, edit.start);
     if (typeof edit.replacement === 'string') {
       writer.writeAscii(edit.replacement);
     } else {
@@ -152,6 +159,6 @@ export const rewriteDeviceRgbLuminosity = (
     }
     position = edit.end;
   }
-  writer.writeBytes(bytes.subarray(position));
+  writer.writeRange(source, position, source.length);
   return writer.toUint8Array();
 };
