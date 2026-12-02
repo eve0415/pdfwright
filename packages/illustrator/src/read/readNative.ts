@@ -26,6 +26,7 @@ import type { PdfDate } from '@pdfwright/core';
 
 import { ParseError, ResourceLimitError, UnsupportedFeatureError, pt, subtract } from '@pdfwright/core';
 
+import { sameAlternate } from '../model/spotAlternate.ts';
 import { decodeSpotName, spotNameBytes, spotNameKey } from '../model/spotName.ts';
 import { GROUP_NESTING_LIMIT } from '../model/validateDocument.ts';
 import { formatNativeNumber, nativeFractionDigits } from '../native/formatNativeNumber.ts';
@@ -396,6 +397,8 @@ interface LayerState {
   readonly ambiguous: Set<GraphicKey>;
   /** The identity given to each paint and transparency line text. */
   readonly identities: Map<string, number>;
+  /** The alternate of each colorant defined by a native paint line, shared by all layers. */
+  readonly spots: Map<string, SpotColor['alternate']>;
   /** The transparency line other than the neutral one that set the transparency in effect when no object has used it yet. */
   unusedTransparency: LineRecord | undefined;
   /** A clipping group with opacity adds an ordinary group to the model, so the layer needs a second depth check. */
@@ -404,7 +407,7 @@ interface LayerState {
   readonly groupOffsets: WeakMap<Item, number>;
 }
 
-const initialLayerState = (lock: boolean): LayerState => ({
+const initialLayerState = (lock: boolean, spots: LayerState['spots']): LayerState => ({
   graphic: {
     fill: undefined,
     stroke: undefined,
@@ -425,6 +428,7 @@ const initialLayerState = (lock: boolean): LayerState => ({
   saved: [],
   ambiguous: new Set(),
   identities: new Map(),
+  spots,
   unusedTransparency: undefined,
   wrapsClip: false,
   groupOffsets: new WeakMap(),
@@ -646,6 +650,16 @@ const consumeStateLine = (cursor: Cursor, state: LayerState): boolean => {
   if (paintOperator !== null) {
     const record = cursor.takeRecord();
     const paint = paintOperator[1] === undefined ? parsePaint(record) : readRgbSpot(record);
+    if (paint.kind === 'spot') {
+      const key = spotNameKey(spotNameBytes(paint.spot));
+      const { alternate } = paint.spot;
+      const earlier = state.spots.get(key);
+      if (earlier === undefined) {
+        state.spots.set(key, alternate);
+      } else if (!sameAlternate(earlier, alternate)) {
+        throw new ParseError('native spot colorant bytes have conflicting definitions', record.offset, 'native-spot-identity');
+      }
+    }
     // A paint is identified by its value, so that the same colour written two ways is one paint.
     const channel = FILL_PAINTS.has(paintOperator[1] ?? paintOperator[2] ?? '') ? 'fill' : 'stroke';
     setGraphic(state, channel, tagged(state, JSON.stringify(paint), paint));
@@ -1512,7 +1526,7 @@ const checkModelDepth = (items: ReadonlyArray<Item>, offsets: WeakMap<Item, numb
   }
 };
 
-const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog): Layer => {
+const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: SkipLog, spots: LayerState['spots']): Layer => {
   const cursor = cursorFrom(records, axes);
   expectLine(cursor, '%AI5_BeginLayer');
   const lbLine = cursor.takeRecord();
@@ -1556,7 +1570,7 @@ const parseLayer = (records: ReadonlyArray<NativeRecord>, axes: ModelAxes, log: 
   if (!hidden || peekLine(cursor) !== 'LB') {
     expectLine(cursor, '0 Xw');
   }
-  const state = initialLayerState(itemLock);
+  const state = initialLayerState(itemLock, spots);
   const { items } = parseItems(cursor, { ending: 'layer', depth: 0 }, state, log);
   if (state.wrapsClip) {
     checkModelDepth(items, state.groupOffsets, 0);
@@ -1960,7 +1974,8 @@ export const readNative = (native: Uint8Array, lastModified: PdfDate, unsupporte
   const log = skipLog(unsupportedContent);
   const spans = layerSpans(records);
   refuseOutsideLayers(records, spans);
-  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log));
+  const spots: LayerState['spots'] = new Map();
+  const layers = spans.map(({ start, end }) => parseLayer(records.slice(start, end + 1), frame, log, spots));
   const title = header.get('%%Title');
   const document: IllustratorDocument = {
     artboards,

@@ -1280,6 +1280,24 @@ describe('grammar of files saved by Illustrator', () => {
       expect(result.skipped).toStrictEqual([]);
     });
 
+    it.each([
+      { definition: 'CMYK components', fill: '0.07 0.19 0.31 0.43 (Copper Wash) 0.375 x', stroke: String.raw`0.07 0.19 0.31 0.44 (Copper\040Wash) 0.25 X` },
+      { definition: 'RGB components', fill: rgbSpot, stroke: '0.07 0.19 0.31 0.43 0.57 0.68 0.82 (Copper Wash) 0.25 1 XX' },
+      { definition: 'native CMYK components', fill: rgbSpot, stroke: '0.07 0.19 0.31 0.44 0.56 0.68 0.82 (Copper Wash) 0.25 1 XX' },
+      { definition: 'alternate space', fill: rgbSpot, stroke: '0.07 0.19 0.31 0.43 (Copper Wash) 0.25 X' },
+    ])('refuses one colorant with conflicting $definition across layers', ({ fill, stroke }) => {
+      const bytes = savedNative(
+        [
+          [...blackFill, fill, ...savedPath(first, ['f'])],
+          [...blackFill, '0 R', defaultStyle, stroke, ...savedPath(second, ['s'])],
+        ],
+        date,
+      );
+      const read = () => readNative(bytes, date);
+      expect(read).toThrow(ParseError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'native-spot-identity', offset: lineStart(bytes, stroke) }));
+    });
+
     it('reads a compound path whose RGB spot fill is written with two decimal spellings', () => {
       const body = [...blackFill, '0 Ae', '*u', rgbSpot, ...savedPath(first, ['f']), rgbSpot.replace('0.07', '0.070'), ...savedPath(second, ['f']), '*U'];
       expect(read(body)).toStrictEqual([[filled([first, second], copper)]]);

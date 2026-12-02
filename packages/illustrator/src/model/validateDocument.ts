@@ -19,6 +19,7 @@ import { formatNativeNumber } from '../native/formatNativeNumber.ts';
 
 import { coordinateNumber } from './coordinateNumber.ts';
 import { firstArtboard } from './firstArtboard.ts';
+import { sameAlternate } from './spotAlternate.ts';
 import { decodeSpotName, spotNameBytes, spotNameKey } from './spotName.ts';
 
 /** The deepest group and clipping-group nesting a document may have, counted from a layer's own items; the reader holds native data to the same limit. */
@@ -87,11 +88,6 @@ const checkAlternate = (alternate: unknown): void => {
     throw new ValidationError('spot alternate space must be cmyk or rgb', 'illustrator-model');
   }
 };
-
-const sameAlternate = (left: SpotColor['alternate'], right: SpotColor['alternate']): boolean =>
-  left.space === right.space &&
-  left.components.every((component, index) => component === right.components[index]) &&
-  (left.space !== 'rgb' || (right.space === 'rgb' && left.nativeCmyk.every((component, index) => component === right.nativeCmyk[index])));
 
 // Native strings are written as UTF-8 in a literal string on one native line, which a C0 control or U+007F could end or break.
 const nativeText = (value: unknown, name: string): string => {
