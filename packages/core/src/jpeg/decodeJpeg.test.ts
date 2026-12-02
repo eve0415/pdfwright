@@ -2380,6 +2380,22 @@ describe('JPEG stream spans', () => {
     ],
     [0x7f],
   );
+  const stuffed = dcJpeg({ width: 16, height: 8, differences: [64, 1023] });
+  const restartScan = [0x7f, 0xff, 0xff, 0xd0, 0x7f];
+  const restartedProgressive = jpeg(
+    [
+      Q_ONE,
+      DC_ZERO,
+      dht(0x10, [1], [0]),
+      dri(1),
+      sof({ height: 8, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }),
+      sos([[1, 0]], [0, 0, 0]),
+      restartScan,
+      segment(0xfe, [1, 5]),
+      sos([[1, 0]], [1, 63, 0]),
+    ],
+    restartScan,
+  );
   const icc = (sequence: number, count: number, samples: ReadonlyArray<number>) =>
     segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, sequence, count, ...samples]);
   const exif = segment(0xe1, [0x45, 0x78, 0x69, 0x66, 0, 0, 0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
@@ -2392,6 +2408,8 @@ describe('JPEG stream spans', () => {
     ['extended', extended],
     ['CMYK', cmyk],
     ['progressive', progressive],
+    ['progressive with fill and restarts in each scan', restartedProgressive],
+    ['a valid stuffed byte in DC magnitude bits', stuffed],
     ['metadata', metadata],
     ['one ICC chunk', singleIcc],
     ['truncated', rgb.subarray(0, -1)],
@@ -2437,10 +2455,17 @@ describe('JPEG stream spans', () => {
 
   describe('properties', () => {
     it('decodes sampled JPEGs with the same result across arbitrary cuts', () => {
+      const factors = fc.tuple(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }));
+      const sampling = fc
+        .array(factors, { minLength: 3, maxLength: 4 })
+        .filter(items => items.reduce((sum, [horizontal, vertical]) => sum + horizontal * vertical, 0) <= 10)
+        .map(items => items.map(([horizontal, vertical]) => horizontal * 16 + vertical));
       fc.assert(
-        fc.property(grayImages, cutPositions, (image, cuts) => {
-          const data = dcJpeg(image);
-          expect(jpegResult(atCuts(data, cuts))).toStrictEqual(jpegResult(data));
+        fc.property(fc.integer({ min: 9, max: 37 }), fc.integer({ min: 9, max: 43 }), sampling, cutPositions, (width, height, sampling, cuts) => {
+          const data = dcJpeg(sampled(width, height, sampling));
+          const one = jpegResult(data);
+          expect(one).toHaveProperty('value');
+          expect(jpegResult(atCuts(data, cuts))).toStrictEqual(one);
         }),
       );
     });

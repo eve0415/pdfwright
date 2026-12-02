@@ -515,16 +515,12 @@ const scanEnd = (data: ByteView, start: number, frameHeight: number, steps: Work
   for (let position = start; position < stop;) {
     if ('containing' in data) {
       position = data.indexOf(0xff, position, stop);
-      if (position < 0) {
-        break;
-      }
     } else {
-      while (position < stop && data[position] !== 0xff) {
-        position++;
-      }
-      if (position === stop) {
-        break;
-      }
+      const found = data.subarray(position, stop).indexOf(0xff);
+      position = found < 0 ? -1 : position + found;
+    }
+    if (position < 0) {
+      break;
     }
     let markerPosition = position + 1;
     while (markerPosition < stop && byteAt(data, markerPosition) === 0xff) {
@@ -1070,6 +1066,7 @@ const positiveInteger = (value: number | undefined, fallback: number, name: stri
 
 /**
  * Reads a baseline, extended sequential or progressive 8-bit Huffman JPEG (ITU-T T.81 (1992), B.2, Annex F and Annex G), grey, three-component or four-component, with any sampling factors from 1 to 4, its components coded in one scan or in several, and returns its headers with a row decoder.
+ * Encoded bytes can be held by one array or by ordered spans. Keep the arrays intact and their buffers attached while iterating rows.
  * A sequential frame in one scan is decoded one MCU row at a time; a sequential frame in several scans, interleaved or not, and a progressive frame are decoded through a buffer of their quantized coefficients, each scan with the Huffman tables and restart interval in effect at its SOS marker, and each component with the quantization table in effect when its first scan starts.
  * At eighth scale each block gives one sample from its DC coefficient. Sequential scans still decode their AC symbols, and progressive AC scans are walked for markers and byte stuffing without decoding their Huffman codes or coefficients.
  * A progressive frame's scans follow T.81's progression: a component's first DC scan before its AC scans, one first scan for each coefficient, and each refinement one bit below the scan before it; AC scans and refinements may be absent, so a file of DC scans alone is decoded.
