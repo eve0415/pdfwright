@@ -1,7 +1,7 @@
 import type { ContentBuilder } from './contentBuilder.ts';
 import type { FontHost } from './fontRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
-import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage } from './image.ts';
+import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage, PreparedImage } from './image.ts';
 import type { PieceInfoInput } from './pieceInfo.ts';
 import type { DocumentRecords, GroupRecord } from './resourceRecord.ts';
 import type { Separation, SeparationOptions } from './separation.ts';
@@ -37,6 +37,7 @@ export interface DocumentHandles {
 export const createDocumentHandles = (options: HandleOptions): DocumentHandles => {
   const documentSeparations = new Map<string, Separation>();
   const images: Array<ImageRecord> = [];
+  const preparedAttachments = new WeakMap<PreparedImage, Map<ImageRecord['colorSpace'], PdfImage>>();
   const groups: Array<GroupRecord> = [];
   const fontHost = createFontHost();
   const records: DocumentRecords = {
@@ -48,6 +49,12 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
     fontCommits: fontHost.commits,
   };
   const { fractionDigits } = options;
+  const registerImage = (record: ImageRecord): PdfImage => {
+    const handle: PdfImage = Object.freeze({ kind: 'PdfImage' });
+    records.images.set(handle, record);
+    images.push(record);
+    return handle;
+  };
   return {
     records,
     fontHost,
@@ -82,10 +89,21 @@ export const createDocumentHandles = (options: HandleOptions): DocumentHandles =
       return handle;
     },
     image: (imageOptions): PdfImage => {
-      const record = createImageRecord(imageOptions, separation => separationRecord(records, separation));
-      const handle: PdfImage = Object.freeze({ kind: 'PdfImage' });
-      records.images.set(handle, record);
-      images.push(record);
+      const { record, source } = createImageRecord(imageOptions, separation => separationRecord(records, separation));
+      if (source === undefined) {
+        return registerImage(record);
+      }
+      let attachments = preparedAttachments.get(source);
+      if (attachments === undefined) {
+        attachments = new Map();
+        preparedAttachments.set(source, attachments);
+      }
+      const existing = attachments.get(record.colorSpace);
+      if (existing !== undefined) {
+        return existing;
+      }
+      const handle = registerImage(record);
+      attachments.set(record.colorSpace, handle);
       return handle;
     },
     separation: (separationOptions): Separation => {

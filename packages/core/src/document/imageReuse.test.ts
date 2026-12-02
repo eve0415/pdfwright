@@ -1,4 +1,5 @@
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
+import type { ContentBuilder } from './contentBuilder.ts';
 import type { ImageOptions, ImageSourceOptions, PrepareImageOptions } from './image.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -7,7 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { pt } from '../length/length.ts';
-import { pdfArray, pdfInteger } from '../object/pdfObject.ts';
+import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
 
 import { cmyk } from './color.ts';
 import { createDocumentHandles } from './documentHandles.ts';
@@ -176,6 +177,43 @@ describe('encoded image reuse', () => {
     expect(payloads(second)).toHaveLength(2);
     for (const [index, bytes] of payloads(second).entries()) {
       expect(bytes).toBe(previous[index]);
+    }
+  });
+
+  it.each(['created', 'loaded'] as const)('writes one image object for repeated prepared attachments in a %s document', kind => {
+    const blank = createDocument();
+    blank.addPage({ mediaBox: box });
+    const source = prepareImage({ ...grayImage, components: 1 });
+    const write = (mode: 'once' | 'repeated' | 'separation' | 'raw') => {
+      const document = kind === 'created' ? createDocument() : reload(blank.save());
+      const image = mode === 'raw' ? document.image(grayImage) : document.image({ source, colorSpace: 'DeviceGray' });
+      const secondSpace = mode === 'separation' ? document.separation({ name: 'Spot', alternate: cmyk(0, 1, 0, 0) }) : 'DeviceGray';
+      const second = mode === 'once' ? image : mode === 'raw' ? document.image(grayImage) : document.image({ source, colorSpace: secondSpace });
+      const draw = (content: ContentBuilder): void => {
+        content.image(image, [10, 0, 0, 20, 0, 0]);
+        content.image(second, [10, 0, 0, 20, 10, 0]);
+      };
+      if ('addPage' in document) {
+        document.addPage({ mediaBox: box }).draw(draw);
+      } else {
+        document.page(0).appendContent(draw);
+      }
+      const saved = document.save();
+      const size = reload(saved).structure.trailer.get(pdfName('Size').bytes);
+      if (size?.kind !== 'integer') {
+        throw new Error('missing trailer Size');
+      }
+      return { saved, size: size.value, image, second };
+    };
+    const once = write('once');
+    const repeated = write('repeated');
+    expect(repeated.size).toBe(once.size);
+    expect(repeated.saved.toBytes()).toStrictEqual(once.saved.toBytes());
+    expect(repeated.second).toBe(repeated.image);
+    for (const mode of ['separation', 'raw'] as const) {
+      const distinct = write(mode);
+      expect(distinct.size).toBe(once.size + 1);
+      expect(distinct.second).not.toBe(distinct.image);
     }
   });
 

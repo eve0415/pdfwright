@@ -169,7 +169,15 @@ const imageComponents = (colorSpace: ImageColorSpace | 'ImageMask'): 1 | 3 | 4 =
   }
 };
 
-export const createImageRecord = (options: ImageOptions | ImageSourceOptions, resolveSeparation: (separation: Separation) => SeparationRecord): ImageRecord => {
+interface ImageRegistration {
+  readonly record: ImageRecord;
+  readonly source: PreparedImage | undefined;
+}
+
+export const createImageRecord = (
+  options: ImageOptions | ImageSourceOptions,
+  resolveSeparation: (separation: Separation) => SeparationRecord,
+): ImageRegistration => {
   const { colorSpace, source } = options;
   if (source !== undefined && ('width' in options || 'height' in options || 'samples' in options || 'bitsPerComponent' in options || 'softMask' in options)) {
     throw new InvalidArgumentError('a prepared image attachment cannot include raw image fields', 'invalid-image-options');
@@ -184,7 +192,10 @@ export const createImageRecord = (options: ImageOptions | ImageSourceOptions, re
   if (record.components !== components || record.bitsPerComponent !== bitsPerComponent) {
     throw new ValidationError('prepared image components or bit depth do not match its colour space');
   }
-  return { width: record.width, height: record.height, colorSpace: resolved, data: record.data, softMask: record.softMask };
+  return {
+    record: { width: record.width, height: record.height, colorSpace: resolved, data: record.data, softMask: record.softMask },
+    source,
+  };
 };
 
 // ISO 32000-1:2008, 8.9.5.1, Table 89 defines image XObject dictionaries; 11.6.5, Table 145 requires a grayscale soft-mask image.
