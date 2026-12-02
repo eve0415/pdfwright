@@ -1,8 +1,36 @@
 import { PdfwrightError } from './pdfwrightError.ts';
 
 /**
- * Why a validation failed, for the failures callers are expected to handle by reason.
- * `foreign-form` is a placed form drawn outside the document that owns it.
+ * `ValidationError.reason` describes a requirement the input or document state violates.
+ *
+ * - `document-id-required` — The requested metadata needs a document identifier.
+ * - `metadata-date-required` — The requested metadata needs an explicit date.
+ * - `xmp-unreadable` — The existing or edited XMP packet cannot be read.
+ * - `xmp-unrepresentable` — A value to write to XMP contains a character XML cannot represent.
+ * - `signed-document` — The document has signatures the requested operation would invalidate.
+ * - `output-intent-conflict` — An output intent is malformed, conflicts with the requested printing condition or lacks required identifying information.
+ * - `application-data` — The edit would invalidate PieceInfo application data.
+ * - `default-gray` — A DefaultGray space would remap DeviceGray colours and the conversion policy preserves it.
+ * - `default-cmyk-conflict` — An existing DefaultCMYK space conflicts with the requested CMYK conversion.
+ * - `unreadable-resource` — An object or resource needed by the operation cannot be read.
+ * - `color-space` — A colour space, colour resource or colour-bearing value cannot be used by the operation.
+ * - `color-operator` — A content operation cannot be interpreted or rewritten for colour conversion.
+ * - `overprint-mode-change` — The converted content cannot preserve its overprint behaviour.
+ * - `blend-space-change` — The conversion would change the blend space and its compositing behaviour.
+ * - `pdf-extensions` — The document uses PDF extensions that prevent PDF/X-4 version lowering.
+ * - `colorant-ascii-only` — The colorant policy requires printable ASCII name bytes.
+ * - `reserved-colorant` — The special colorant All or None is disallowed by the colorant policy.
+ * - `invisible-overprint` — The selected overprint settings make a mark invisible.
+ * - `raw-content-unchecked` — The raw content cannot be checked for invisible overprint.
+ * - `font-embedding-restricted` — The font's embedding permissions do not allow the requested embedding.
+ * - `glyph-missing` — Text includes a character the font does not map to a glyph, or an unpaired surrogate.
+ * - `text-object` — A text or graphics operation violates the current text or path scope.
+ * - `foreign-form` — A placed form is drawn outside the document that owns it.
+ * - `page-box-empty` — A page box selected for placement has no area inside the MediaBox.
+ * - `illustrator-spot-identity` — Illustrator spot colorants with the same name bytes have conflicting definitions.
+ * - `illustrator-model` — The Illustrator artwork model or an Illustrator write option is invalid.
+ * - `illustrator-page-count` — The number of PDF pages differs from the number of Illustrator artboards.
+ * - `illustrator-page-size` — A PDF page's size differs from the size of its Illustrator artboard.
  */
 export type ValidationReason =
   | 'document-id-required'

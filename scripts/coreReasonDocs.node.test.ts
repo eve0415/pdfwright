@@ -1,0 +1,70 @@
+import { readFile } from 'node:fs/promises';
+
+import { expect, it } from 'vitest';
+
+import { reExports } from './packageEntries.ts';
+
+const core = new URL('../packages/core/', import.meta.url);
+const readme = await readFile(new URL('README.md', core), 'utf8');
+const entries = await Promise.all(
+  ['src/index.ts', 'src/testing.ts'].map(async path => {
+    const entry = new URL(path, core);
+    return reExports(await readFile(entry, 'utf8'))
+      .filter(({ name, typeOnly }) => typeOnly && name.endsWith('Reason'))
+      .map(({ name, from }) => ({ name, source: new URL(from, entry) }));
+  }),
+);
+
+const declaration = (name: string, text: string): RegExpMatchArray | null => new RegExp(`^export type ${name}\\s*=\\s*([^;]+);`, 'mu').exec(text);
+
+const terms = (union: string): Array<string> =>
+  union
+    .replace(/^\|/u, '')
+    .split('|')
+    .map(term => term.trim());
+
+const members = async (name: string, source: URL): Promise<Array<string>> => {
+  const text = await readFile(source, 'utf8');
+  const union = declaration(name, text.replaceAll(/\/\*\*[\s\S]*?\*\//gu, ''))?.[1]?.trim();
+  if (union === undefined) {
+    const imported = new RegExp(`^import type \\{[^}]*\\b${name}\\b[^}]*\\} from '([^']+)';`, 'mu').exec(text)?.[1];
+    if (imported === undefined) {
+      throw new Error(`missing declaration for ${name}`);
+    }
+    return members(name, new URL(imported, source));
+  }
+  const exclude = /^Exclude<(\w+),\s*([^>]+)>$/u.exec(union);
+  if (exclude?.[1] !== undefined && exclude[2] !== undefined) {
+    const omitted = new Set(terms(exclude[2]));
+    return (await members(exclude[1], source)).filter(member => !omitted.has(`'${member}'`));
+  }
+  return (
+    await Promise.all(
+      terms(union).map(async term => {
+        const literal = /^'([\w-]+)'$/u.exec(term)?.[1];
+        if (literal !== undefined) {
+          return [literal];
+        }
+        if (!/^\w+$/u.test(term)) {
+          throw new Error(`unsupported member of ${name}: ${term}`);
+        }
+        return members(term, source);
+      }),
+    )
+  ).flat();
+};
+
+const reasons = (list: string): Array<string> => Array.from(list.matchAll(/^- `([\w-]+)` — .+$/gmu), match => match[1] ?? '');
+
+it.each(entries.flat())('documents $name in declaration order', async ({ name, source }) => {
+  const text = await readFile(source, 'utf8');
+  const before = text.slice(0, declaration(name, text)?.index).trimEnd();
+  const doc = before.slice(before.lastIndexOf('/**')).replaceAll(/^ \* /gmu, '');
+  const heading = name === 'ResourceLimitReason' ? '## Resource limit errors' : `### \`${name}\``;
+  const section = readme.split(`${heading}\n`)[1]?.split(/^#{1,6} /mu)[0] ?? '';
+  const docList = doc.match(/^- `.+$/gmu) ?? [];
+  const readmeList = section.match(/^- `.+$/gmu) ?? [];
+  const expected = await members(name, source);
+  expect({ doc: reasons(doc), readme: reasons(section) }).toStrictEqual({ doc: expected, readme: expected });
+  expect(readmeList).toStrictEqual(docList);
+});

@@ -36,7 +36,12 @@ export type GlyphSource =
   | { readonly kind: 'soft-mask'; readonly group: PdfReference | undefined };
 
 /**
- * Why a glyph has no text, or `notdef` for a .notdef glyph whatever its text: its code selects the font's .notdef glyph; nothing maps it; its text depends on a predefined CMap or a registry–ordering–UCS2 map the CMap provider did not supply; or the font cannot decode the string.
+ * Why a glyph has no text, or why the glyph's code selects .notdef regardless of its text.
+ *
+ * - `notdef` — The code selects the font's .notdef glyph.
+ * - `no-mapping` — Nothing maps the glyph to text.
+ * - `predefined-cmap-unavailable` — The CMap provider did not supply the predefined CMap or registry–ordering–UCS2 map the text depends on.
+ * - `undecodable` — The font cannot decode the shown string.
  */
 export type GlyphTextReason = 'notdef' | 'no-mapping' | 'predefined-cmap-unavailable' | 'undecodable';
 

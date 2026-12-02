@@ -12,7 +12,8 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { pdfReference } from '../object/pdfObject.ts';
+import { contiguousStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
@@ -22,6 +23,7 @@ import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
+import { EditedObjects } from './editedObjects.ts';
 import { heapEstimate, ObjectStore as ObjectStoreOutsideOperation, syntaxLength } from './objectStore.ts';
 import { currentMeter, withOperation } from './operation.ts';
 
@@ -676,6 +678,130 @@ describe('object store', () => {
     const saved = { first: bytes, second: bytes, joinCharge: bytes.length, reusedCharge: 0 };
     expect(joinAfterBothReads(joinedThreshold)).toStrictEqual({ ...saved, otherKept: true });
     expect(joinAfterBothReads(joinedThreshold - 1)).toStrictEqual({ ...saved, otherKept: false });
+  });
+
+  it.each([
+    { source: 'file', edit: 'replace' },
+    { source: 'file', edit: 'delete' },
+    { source: 'edit', edit: 'replace' },
+    { source: 'edit', edit: 'delete' },
+  ])('drops a joined stream from the $source when the edit is $edit', ({ source, edit }) => {
+    const pdf = buildPdf([{ xref: 'classic', objects: [{ number: 1, body: streamBody('', 'abcdefg') }] }]);
+    const cut = pdf.text.indexOf('abcdefg') + 3;
+    const bytes = new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]);
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { source: bytes });
+    const objects = new EditedObjects(store);
+    const reference = pdfReference(1, 0);
+
+    inOperation(() => {
+      const stored = objects.resolve(1, 0);
+      if (stored.kind !== 'stream' || isUint8Array(stored.data)) {
+        throw new Error('expected a split stream');
+      }
+      if (source === 'edit') {
+        objects.set(reference, stored);
+      }
+      const previous = objects.resolve(1, 0);
+      if (previous.kind !== 'stream') {
+        throw new Error('expected a stream');
+      }
+      const replacement = streamBytesFromSpans([latin1Bytes('78'), latin1Bytes('901')], 5);
+      const joined = store.joinStream(previous.data);
+      expect(joined).toStrictEqual(latin1Bytes('abcdefg'));
+      const meter = currentMeter();
+      const retainedBytes = (): number => {
+        const before = meter.used;
+        expect(store.joinStream(previous.data)).toStrictEqual(joined);
+        return joined.byteLength - (meter.used - before);
+      };
+      const cachedBefore = retainedBytes();
+      if (edit === 'replace') {
+        objects.set(reference, { ...previous, data: replacement });
+      } else {
+        objects.delete(reference);
+      }
+      const current = objects.resolve(1, 0);
+      const read = current.kind === 'stream' ? store.joinStream(current.data) : current;
+      expect(read).toStrictEqual(edit === 'replace' ? latin1Bytes('78901') : { kind: 'null' });
+      expect([cachedBefore, retainedBytes()]).toStrictEqual([7, 0]);
+    });
+  });
+
+  it.each(['file', 'edit'] as const)('reuses the cache budget of a discarded join from the %s', origin => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: streamBody('', 'abcdefg') },
+          { number: 2, body: '(next)' },
+        ],
+      },
+    ]);
+    const cut = pdf.text.indexOf('abcdefg') + 3;
+    const source = new ByteSource([pdf.bytes.subarray(0, cut), pdf.bytes.subarray(cut)]);
+    const startxref = lastSection(pdf.sections);
+    const { store: uncached } = storeFrom(pdf.bytes, startxref, { source });
+    const costs = [1, 2].map(number => {
+      const object = uncached.parse(number);
+      if (object === undefined) {
+        throw new Error('expected a fixture object');
+      }
+      return heapEstimate(syntaxLength(object.source));
+    });
+    const combined = costs.reduce((total, cost) => total + cost, streamDescriptorBytes(2));
+    const check = (parsedObjectCacheBytes: number): boolean => {
+      const { store } = storeFrom(pdf.bytes, startxref, { source, parsedObjectCacheBytes });
+      return inOperation(() => {
+        const objects = new EditedObjects(store);
+        const reference = pdfReference(1, 0);
+        const stored = store.resolve(1, 0);
+        if (stored.kind !== 'stream') {
+          throw new Error('expected a fixture stream');
+        }
+        if (origin === 'edit') {
+          objects.set(reference, stored);
+        }
+        const previous = objects.resolve(1, 0);
+        if (previous.kind !== 'stream') {
+          throw new Error('expected a stream');
+        }
+        expect(store.joinStream(previous.data)).toStrictEqual(latin1Bytes('abcdefg'));
+        objects.delete(reference);
+        expect(store.resolve(2, 0)).toStrictEqual(literal('next'));
+        return store.resolve(1, 0) === stored;
+      });
+    };
+    expect([check(combined), check(combined - 1)]).toStrictEqual([true, false]);
+  });
+
+  it('drops a joined stream when its edit is undone', () => {
+    const { store } = storeOf([{ number: 1, body: streamBody('', 'abcdefg') }]);
+    const objects = new EditedObjects(store);
+    const reference = pdfReference(1, 0);
+
+    inOperation(() => {
+      const saved = objects.fork();
+      const original = objects.resolve(1, 0);
+      if (original.kind !== 'stream') {
+        throw new Error('expected a stream');
+      }
+      objects.set(reference, { ...original, data: streamBytesFromSpans([latin1Bytes('78'), latin1Bytes('901')], 5) });
+      const edited = objects.resolve(1, 0);
+      if (edited.kind !== 'stream') {
+        throw new Error('expected an edited stream');
+      }
+      const meter = currentMeter();
+      const retainedBytes = (): number => {
+        const before = meter.used;
+        expect(store.joinStream(edited.data)).toStrictEqual(latin1Bytes('78901'));
+        return edited.data.byteLength - (meter.used - before);
+      };
+      retainedBytes();
+      const cachedBefore = retainedBytes();
+      objects.adopt(saved);
+      expect(data(objects.resolve(1, 0))).toBe('abcdefg');
+      expect([cachedBefore, retainedBytes()]).toStrictEqual([5, 0]);
+    });
   });
 
   it.each(['flate', 'none'] as const)('joins a split %s object stream only when it has no filter', encoding => {

@@ -9,7 +9,14 @@ import { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 
 export { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 
-/** Why a parser kept a token as raw bytes instead of reading it as an object. */
+/**
+ * Why a parser kept a token as raw bytes.
+ *
+ * - `malformed-number` — The token is not a well-formed PDF number.
+ * - `integer-out-of-range` — The integer falls outside the supported range.
+ * - `real-out-of-range` — The real falls outside the supported range.
+ * - `unknown-keyword` — The token is not a recognised PDF object keyword.
+ */
 export type InvalidObjectReason = 'malformed-number' | 'integer-out-of-range' | 'real-out-of-range' | 'unknown-keyword';
 
 // ISO 32000-1:2008, 7.3.8.1: "All streams shall be indirect objects", so array items and dictionary values are direct objects only.

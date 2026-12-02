@@ -133,7 +133,7 @@ describe('calculator programs', () => {
   it('builds 16 levels of braces and rejects 17', () => {
     expect(calculator(nestedBraces(15))([])).toStrictEqual([1]);
     expect(() => calculator(nestedBraces(16))).toThrow(ResourceLimitError);
-    expect(() => calculator(nestedBraces(16))).toThrow(expect.objectContaining({ reason: 'calculator-procedure-nesting' }));
+    expect(() => calculator(nestedBraces(16))).toThrow(expect.objectContaining({ reason: 'calculator-procedure-depth' }));
   });
 
   it('builds 10,000 tokens and rejects 10,001', () => {
@@ -148,7 +148,7 @@ describe('calculator programs', () => {
     const atLimit = calculator(runNested(14));
     const sequential = calculator(`{ ${'true { 1 pop } if '.repeat(20)}1 }`);
     expect([atLimit([]), sequential([])]).toStrictEqual([[2], [1]]);
-    expect(() => calculator(runNested(15))).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'calculator-procedure-nesting' }));
+    expect(() => calculator(runNested(15))).toThrow(expect.objectContaining({ constructor: ResourceLimitError, reason: 'calculator-procedure-depth' }));
   });
 
   // ISO 32000-1:2008, 7.10.5.1, Table 42 lists the operators, whose meaning PostScript defines.

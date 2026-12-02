@@ -93,7 +93,19 @@ export type XmpUnreadableReason = XmlRefusal | 'undecodable' | 'unbound-prefix' 
 
 export type ReadXmp = { readonly ok: true; readonly packet: ReadPacket } | { readonly ok: false; readonly reason: XmpUnreadableReason };
 
-/** Why `readXmp` cannot read a packet: a DOCTYPE declaration, an entity other than the five XML predefines, a character XML does not allow, XML that is not well-formed, bytes that do not decode, a prefix bound to no namespace, or a structure other than the RDF subset of XMP Part 1, 7.4. */
+/**
+ * Why `readXmp` cannot read a packet (XMP Part 1, 7.4).
+ *
+ * - `doctype` — The XML contains a DOCTYPE declaration.
+ * - `undefined-entity` — The XML uses an entity other than the five XML predefines.
+ * - `invalid-character` — The packet contains a character XML does not allow.
+ * - `not-well-formed` — The XML is not well-formed.
+ * - `undecodable` — The packet bytes cannot be decoded as XML.
+ * - `unbound-prefix` — A name has a prefix bound to no namespace.
+ * - `no-rdf` — The packet has no rdf:RDF element.
+ * - `multiple-rdf` — The packet has more than one rdf:RDF element.
+ * - `not-xmp` — The RDF does not follow the XMP subset.
+ */
 export type XmpRefusalReason = Exclude<XmpUnreadableReason, 'too-deep' | 'too-many-attributes' | 'too-many-tokens'>;
 
 /** The packet `readXmp` read, or why it is not an XMP packet. */

@@ -66,7 +66,7 @@ export const readCalculatorProgram = (data: Uint8Array): ReadonlyArray<Calculato
   for (const word of words) {
     if (word === '{') {
       if (frames.length > 16) {
-        throw new ResourceLimitError('calculator-procedure-nesting', 'calculator function nesting exceeds 16');
+        throw new ResourceLimitError('calculator-procedure-depth', 'calculator function nesting exceeds 16');
       }
       frames.push([]);
     } else if (word === '}') {
