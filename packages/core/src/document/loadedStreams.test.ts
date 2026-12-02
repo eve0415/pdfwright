@@ -449,6 +449,30 @@ describe('encoded stream ownership', () => {
     expect(document.decodeStream(reference).data).toStrictEqual(unzlibSync(contiguousStreamBytes(stored.data)));
   });
 
+  it.each(['detach', 'shrink'] as const)('refuses to hand out encoded bytes after a segment is changed by %s', change => {
+    const payload = '0123456789abcdefghijklmnop';
+    const file = fixture(streamBody('', payload));
+    const start = file.text.indexOf(payload) + 3;
+    const end = start + 12;
+    for (const warm of [false, true]) {
+      const buffer = new ArrayBuffer(end - start, { maxByteLength: payload.length });
+      const middle = new Uint8Array(buffer);
+      middle.set(file.bytes.subarray(start, end));
+      const document = loadDocument([file.bytes.slice(0, start), middle, file.bytes.slice(end)]);
+      const read = () => document.encodedStream(reference);
+      if (warm) {
+        read();
+      }
+      if (change === 'detach') {
+        buffer.transfer();
+      } else {
+        buffer.resize(11);
+      }
+      expect(read).toThrow(InvalidArgumentError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+    }
+  });
+
   it('reads replaced data and dictionaries, without copying a stream’s supplied bytes', () => {
     const document = load('/Filter/ASCIIHexDecode', hex(raw));
     document.replaceStreamData(reference, predictorRows, { filter: 'FlateDecode' });

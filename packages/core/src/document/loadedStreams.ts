@@ -12,6 +12,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { decodeStream, decodeToImage, readStreamFilters } from '../filter/decodeStream.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 
 import { currentMeter } from './operation.ts';
 
@@ -113,6 +114,7 @@ const resolveStream = (objects: EditedObjects, reference: PdfReference): PdfStre
 export const readEncodedStream = (objects: EditedObjects, reference: PdfReference): EncodedStream => {
   const stream = resolveStream(objects, reference);
   const filters = readStreamFilters(stream, value => objects.deref(value));
+  streamSpans(stream.data);
   return { dictionary: cloneDictionary(stream.dictionary), data: stream.data, filters };
 };
 
