@@ -19,6 +19,22 @@ import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 import { withBudget } from './withBudget.ts';
 
+// How a call ended: done, or the class of the error it threw and the reason that error carries.
+const refusal = (run: () => void): string => {
+  try {
+    run();
+    return 'done';
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return `ResourceLimitError ${error.reason}`;
+    }
+    if (error instanceof InvalidArgumentError) {
+      return `InvalidArgumentError ${String(error.reason)}`;
+    }
+    throw error;
+  }
+};
+
 const outcomeOf = (run: () => void): string => {
   try {
     run();
@@ -156,22 +172,98 @@ describe('withBudget', () => {
     expect([inCallback(checksumCost + trailerCost), inCallback(checksumCost + trailerCost - 1)]).toStrictEqual(['done', 'max-processed-bytes']);
   });
 
-  it('refuses an empty list, a value loadDocument did not return, and limits that are not non-negative integers', () => {
+  it('refuses an empty list, a value loadDocument did not return, options that are not a plain object, and limits that are not non-negative safe integers', () => {
     const document = load();
-    expect(() => withBudget([], {}, () => 0)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'budget-documents' }));
-    // @ts-expect-error -- a created document is not a loaded one
-    expect(() => withBudget([createDocument()], {}, () => 0)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'budget-documents' }));
-    for (const maxProcessedBytes of [-1, 1.5, Number.NaN]) {
-      expect(() => withBudget([document], { maxProcessedBytes }, () => 0)).toThrow(
-        expect.objectContaining({ name: 'InvalidArgumentError', reason: 'budget-options' }),
-      );
+    expect(
+      refusal(() => {
+        void withBudget([], {}, () => 0);
+      }),
+    ).toBe('InvalidArgumentError budget-documents');
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- a created document is not a loaded one
+        void withBudget([createDocument()], {}, () => 0);
+      }),
+    ).toBe('InvalidArgumentError budget-documents');
+    for (const maxProcessedBytes of [-1, 1.5, Number.NaN, 2 ** 53]) {
+      expect(
+        refusal(() => {
+          void withBudget([document], { maxProcessedBytes }, () => 0);
+        }),
+      ).toBe('InvalidArgumentError budget-options');
     }
-    expect(() => withBudget([document], { maxImageBytes: -1 }, () => 0)).toThrow(
-      expect.objectContaining({ name: 'InvalidArgumentError', reason: 'budget-options' }),
-    );
-    // @ts-expect-error -- options must be an object
-    expect(() => withBudget([document], null, () => 0)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'budget-options' }));
-    expect(withBudget([document], { maxProcessedBytes: 0 }, () => outcomeOf(() => document.decodeStream(checksum)))).toBe('max-processed-bytes');
+    expect(
+      refusal(() => {
+        void withBudget([document], { maxImageBytes: -1 }, () => 0);
+      }),
+    ).toBe('InvalidArgumentError budget-options');
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- options must be an object
+        void withBudget([document], null, () => 0);
+      }),
+    ).toBe('InvalidArgumentError budget-options');
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- options must be a plain object
+        void withBudget([document], [], () => 0);
+      }),
+    ).toBe('InvalidArgumentError budget-options');
+    // The largest safe integer is a limit like any other, and 0 refuses the first byte.
+    expect(
+      refusal(() =>
+        withBudget([document], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => document.decodeStream(checksum)),
+      ),
+    ).toBe('done');
+    expect(
+      refusal(() => {
+        void withBudget([document], { maxProcessedBytes: 0 }, () => document.decodeStream(trailer));
+      }),
+    ).toBe('ResourceLimitError max-processed-bytes');
+  });
+
+  it('reads the list once, so that clearing or growing the caller array inside the callback changes nothing', () => {
+    const cleared = load();
+    const shrinking = [cleared];
+    expect(
+      refusal(() => {
+        withBudget(shrinking, { maxProcessedBytes: 0 }, () => {
+          shrinking.length = 0;
+          cleared.decodeStream(checksum);
+        });
+      }),
+    ).toBe('ResourceLimitError max-processed-bytes');
+    // A document added inside the callback is not listed, so it runs under its own smaller limit rather than the scope's.
+    const large = load();
+    const small = load(checksumCost - 1);
+    const growing = [large];
+    expect(
+      refusal(() => {
+        withBudget(growing, {}, () => {
+          growing.push(small);
+          small.decodeStream(checksum);
+        });
+      }),
+    ).toBe('ResourceLimitError max-processed-bytes');
+    expect(
+      refusal(() => {
+        void withBudget([large], {}, () => large.decodeStream(checksum));
+      }),
+    ).toBe('done');
+  });
+
+  it('charges a scope three levels deep to the outermost, at its limit and one byte under it', () => {
+    const deepest = (maxProcessedBytes: number): string => {
+      const document = load();
+      return refusal(() => {
+        const used = withBudget([document], { maxProcessedBytes }, () => {
+          withBudget([document], {}, () => withBudget([document], {}, () => document.decodeStream(checksum)));
+          return currentMeter().used;
+        });
+        expect(used).toBe(checksumCost);
+      });
+    };
+    expect([deepest(checksumCost), deepest(checksumCost - 1)]).toStrictEqual(['done', 'ResourceLimitError max-processed-bytes']);
   });
 
   it('refuses a callback that returns a promise, after charging the work it did before', async () => {
@@ -183,18 +275,70 @@ describe('withBudget', () => {
       return Promise.reject(new Error('dropped'));
     };
     const first = load();
-    // @ts-expect-error -- run must be synchronous
-    expect(() => withBudget([first], { maxProcessedBytes: checksumCost }, reading(first))).toThrow(InvalidArgumentError);
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must be synchronous
+        void withBudget([first], { maxProcessedBytes: checksumCost }, reading(first));
+      }),
+    ).toBe('InvalidArgumentError budget-callback');
     const second = load();
-    // @ts-expect-error -- run must be synchronous
-    expect(() => withBudget([second], { maxProcessedBytes: checksumCost }, reading(second))).toThrow(expect.objectContaining({ reason: 'budget-callback' }));
-    const third = load();
-    // @ts-expect-error -- run must be synchronous
-    expect(() => withBudget([third], { maxProcessedBytes: checksumCost - 1 }, reading(third))).toThrow(
-      expect.objectContaining({ reason: 'max-processed-bytes' }),
-    );
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must be synchronous
+        void withBudget([second], { maxProcessedBytes: checksumCost - 1 }, reading(second));
+      }),
+    ).toBe('ResourceLimitError max-processed-bytes');
     await Promise.resolve();
-    expect(decoded).toBe(2);
+    expect(decoded).toBe(1);
+  });
+
+  it('refuses a generator, an async generator or another iterator, whose work would run after the scope, and a run that is not a function', () => {
+    const document = load();
+    let started = 0;
+    const generator = function* (): Generator<number> {
+      started++;
+      yield document.decodeStream(checksum).data.length;
+    };
+    const asyncGenerator = async function* (): AsyncGenerator<number> {
+      started++;
+      await Promise.resolve();
+      yield document.decodeStream(checksum).data.length;
+    };
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must do its work before it returns
+        void withBudget([document], { maxProcessedBytes: 0 }, generator);
+      }),
+    ).toBe('InvalidArgumentError budget-callback');
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must do its work before it returns
+        void withBudget([document], { maxProcessedBytes: 0 }, asyncGenerator);
+      }),
+    ).toBe('InvalidArgumentError budget-callback');
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must do its work before it returns
+        void withBudget([document], {}, () => [1, 2].values());
+      }),
+    ).toBe('InvalidArgumentError budget-callback');
+    // An async iterable that is not itself an iterator, such as a stream.
+    const iterable = { [Symbol.asyncIterator]: asyncGenerator };
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must do its work before it returns
+        void withBudget([document], {}, () => iterable);
+      }),
+    ).toBe('InvalidArgumentError budget-callback');
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must be a function
+        void withBudget([document], {}, 0);
+      }),
+    ).toBe('InvalidArgumentError budget-callback');
+    // An array is iterable but not an iterator, so it is returned as it is.
+    expect(withBudget([document], {}, () => [1, 2])).toStrictEqual([1, 2]);
+    expect(started).toBe(0);
   });
 });
 
@@ -253,5 +397,17 @@ describe('withBudget and streamed saves', () => {
       'done',
       'max-image-bytes',
     ]);
+  });
+
+  // Reads the save once in a scope inside a scope with this image limit.
+  const nested = (maxImageBytes: number): string => {
+    const { document, saved } = converted();
+    return refusal(() => {
+      void withBudget([document], { maxImageBytes }, () => withBudget([document], {}, () => saved.toBytes()));
+    });
+  };
+
+  it('charges the image bytes of a scope inside another to the outer, at its limit and one byte under it', () => {
+    expect([nested(declared), nested(declared - 1)]).toStrictEqual(['done', 'ResourceLimitError max-image-bytes']);
   });
 });

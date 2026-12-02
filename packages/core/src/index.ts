@@ -80,7 +80,7 @@ export type { PdfForm, PlacementReport } from './document/formRecord.ts';
 export { loadDocument } from './document/loadDocument.ts';
 export type { LoadOptions, LoadedDocument, ObjectLocation, SaveOptions } from './document/loadDocument.ts';
 export { withBudget } from './document/withBudget.ts';
-export type { BudgetOptions } from './document/withBudget.ts';
+export type { BudgetOptions, BudgetResult } from './document/withBudget.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
 export type { StreamFilter } from './filter/decodeStream.ts';
 export type { DocumentStructure, StructureStatus } from './document/readStructure.ts';
