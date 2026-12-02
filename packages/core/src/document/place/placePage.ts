@@ -135,7 +135,7 @@ interface Features {
   readonly expression: boolean;
   readonly layers: ReadonlySet<number | undefined>;
   readonly overprint: boolean;
-  readonly colorants: ReadonlyArray<Uint8Array>;
+  readonly colorants: ReadonlyArray<Uint8Array<ArrayBuffer>>;
 }
 
 // Scan copied dictionaries without decoding painting streams, so a single content stream can keep its encoding.

@@ -46,7 +46,7 @@ export interface TrueTypeEmbedding {
 }
 
 /** A TrueType font read from an sfnt or WOFF 1.0 file. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
-export interface TrueTypeFont {
+export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike> {
   /** The container the font was read from. */
   readonly format: 'sfnt' | 'woff';
   /** `head` unitsPerEm, from 16 to 16384. */
@@ -84,7 +84,7 @@ export interface TrueTypeFont {
   /** The tags of the font's tables, sorted. */
   readonly tableTags: ReadonlyArray<string>;
   /** A copy of the bytes of the table with this tag, inflated for a WOFF file, or undefined when the font has no such table. */
-  readonly table: (tag: string) => Uint8Array | undefined;
+  readonly table: (tag: string) => Uint8Array<Backing> | undefined;
   /** The glyph ID the Unicode `cmap` subtable maps a code point to; 0 when it maps it to nothing, to a glyph past glyphCount, or when the argument is not a code point. */
   readonly glyphId: (codePoint: number) => number;
   /** Whether `glyphId(codePoint)` is not 0. */
@@ -170,7 +170,7 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
  * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth does that work once per code point.
  * Malformed files throw ParseError with a `font-*` reason; CFF outlines, collections, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a font past `maxFontBytes` or `maxFontTables`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
-export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOptions = {}): TrueTypeFont => {
+export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOptions = {}): TrueTypeFont<ArrayBuffer> => {
   const limits = {
     maxFontBytes: positiveInteger(options.maxFontBytes ?? DEFAULT_MAX_FONT_BYTES, 'maxFontBytes'),
     maxFontTables: positiveInteger(options.maxFontTables ?? DEFAULT_MAX_FONT_TABLES, 'maxFontTables'),
@@ -200,7 +200,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
     const glyph = cmap.glyph(codePoint) ?? 0;
     return glyph < glyphCount ? glyph : 0;
   };
-  const font: TrueTypeFont = Object.freeze({
+  const font: TrueTypeFont<ArrayBuffer> = Object.freeze({
     format,
     unitsPerEm: headValues.unitsPerEm,
     glyphCount,
@@ -218,7 +218,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
     familyName: names?.familyName,
     embedding: os2 === undefined ? undefined : embeddingOf(os2),
     tableTags: Object.freeze([...tables.keys()].toSorted()),
-    table: (tag: string): Uint8Array | undefined => {
+    table: (tag: string): Uint8Array<ArrayBuffer> | undefined => {
       const bytes = tables.get(tag);
       // new Uint8Array copies the elements, where slice on a subclass such as Node.js Buffer returns a view.
       return bytes === undefined ? undefined : new Uint8Array(bytes);

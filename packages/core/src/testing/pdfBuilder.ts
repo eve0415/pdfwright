@@ -55,7 +55,7 @@ export interface TestSection {
 /** A built test PDF, with the text and offsets a test needs to damage it on purpose: edit `text` and encode it again with `latin1Bytes`. */
 export interface TestPdf {
   /** The file, one byte per character of `text`. */
-  readonly bytes: Uint8Array;
+  readonly bytes: Uint8Array<ArrayBuffer>;
   /** The file as Latin-1 text. */
   readonly text: string;
   /** Offset of the header of each object the sections write at top level, object streams included and cross-reference streams not, by object number; for a number written more than once, the offset of the last copy written, whichever copy the cross-reference data indexes. */
@@ -86,7 +86,7 @@ interface Entry {
 }
 
 /** Encodes text as Latin-1, one byte per character, for a test PDF's bytes or binary data inside a `TestObject` body; throws `BuildPdfError` `not-latin1` for a character above U+00FF, which has no single byte. */
-export const latin1Bytes = (text: string): Uint8Array => {
+export const latin1Bytes = (text: string): Uint8Array<ArrayBuffer> => {
   const bytes = new Uint8Array(text.length);
   for (let index = 0; index < bytes.length; index++) {
     const codePoint = text.codePointAt(index) ?? 0;

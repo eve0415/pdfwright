@@ -8,13 +8,13 @@ import { iccSignature } from './iccSignature.ts';
 import { readCurve } from './iccTags.ts';
 
 /** An ICC lutAtoB or lutBtoA pipeline of curves, optional matrix and CLUT stages under ICC.1:2022, 10.12–10.13; malformed offsets raise InvalidProfileError reason `bad-tag-data`. */
-export interface MultiLut {
+export interface MultiLut<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly kind: 'lutAtoB' | 'lutBtoA';
-  readonly b: ReadonlyArray<Curve>;
+  readonly b: ReadonlyArray<Curve<Buffer | ArrayBuffer>>;
   readonly matrix?: { readonly m: Matrix3; readonly offset: readonly [number, number, number] } | undefined;
-  readonly m?: ReadonlyArray<Curve> | undefined;
-  readonly clut?: Clut | undefined;
-  readonly a?: ReadonlyArray<Curve> | undefined;
+  readonly m?: ReadonlyArray<Curve<Buffer | ArrayBuffer>> | undefined;
+  readonly clut?: Clut<Buffer> | undefined;
+  readonly a?: ReadonlyArray<Curve<Buffer | ArrayBuffer>> | undefined;
 }
 
 interface Parts {
@@ -58,11 +58,11 @@ const partLimit = (parts: Parts, current: number, tagEnd: number): number => {
   return end;
 };
 
-const curves = (bytes: Uint8Array, config: { start: number; relative: number; count: number; end: number }): Array<Curve> | undefined => {
+const curves = (bytes: Uint8Array, config: { start: number; relative: number; count: number; end: number }): Array<Curve<ArrayBuffer>> | undefined => {
   if (config.relative === 0) {
     return undefined;
   }
-  const result: Array<Curve> = [];
+  const result: Array<Curve<ArrayBuffer>> = [];
   let cursor = config.start + config.relative;
   for (let index = 0; index < config.count; index++) {
     const item = readCurve(bytes, cursor, config.end);
@@ -94,10 +94,10 @@ const matrixPart = (view: DataView, config: { start: number; relative: number; e
   };
 };
 
-const clutPart = (
-  view: DataView,
+const clutPart = <Buffer extends ArrayBufferLike>(
+  view: DataView<Buffer>,
   config: { start: number; relative: number; end: number; inputChannels: number; outputChannels: number },
-): Clut | undefined => {
+): Clut<Buffer> | undefined => {
   if (config.relative === 0) {
     return undefined;
   }
@@ -132,7 +132,7 @@ const clutPart = (
   return { gridPoints, inputChannels: config.inputChannels, outputChannels: config.outputChannels, values };
 };
 
-export const readMultiLut = (bytes: Uint8Array, start: number, end: number): MultiLut => {
+export const readMultiLut = <Buffer extends ArrayBufferLike>(bytes: Uint8Array<Buffer>, start: number, end: number): MultiLut<Buffer> => {
   // ICC.1:2022, 10.12.1 Table 45 and 10.13.1 Table 47: offsets are relative to the tag and zero omits an element.
   if (start < 0 || end > bytes.length || end - start < 32) {
     fail(start);

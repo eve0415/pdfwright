@@ -61,7 +61,7 @@ export type DeclaredOnlyReason =
 /** A colorant name kept as bytes, its kind, painted and selected uses, declarations, and alternate definitions under ISO 32000-1:2008, 8.6.6.4 and 14.11.4. */
 export interface ColorantUse {
   /** The colorant name as bytes, with #xx escapes decoded, in an array of its own that the caller may change. */
-  readonly name: Uint8Array;
+  readonly name: Uint8Array<ArrayBuffer>;
   /** `spot` for a name that any colour space on the page gives as a spot colorant, as a component or as an extra Colorants entry, even where an NChannel space's Process dictionary also lists it; `painted`, `selected` and `declared` then include its uses as that process component. A SeparationInfo device colorant takes the kind of the colour spaces that name it, and a kind from its name only where none does. */
   readonly kind: ColorantKind;
   /** Empty when no painting operator reached the colorant. A colorant painted anywhere on the page is painted, whatever else declares it. */

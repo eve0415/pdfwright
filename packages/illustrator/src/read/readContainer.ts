@@ -44,7 +44,7 @@ export interface ContainerFacts {
   readonly numBlock: number | undefined;
   readonly blockLengths: ReadonlyArray<number>;
   /** Block 1 when it holds only a text header and the compression wrapper starts block 2; `undefined` when the wrapper starts block 1. */
-  readonly privateDataHeader: Uint8Array | undefined;
+  readonly privateDataHeader: Uint8Array<ArrayBuffer> | undefined;
   readonly compression: NativePayloadCompression;
   readonly frameHeaderDescriptor: number | undefined;
   readonly windowDescriptor: number | undefined;
@@ -153,7 +153,7 @@ export const readPrivateStream = (loaded: LoadedDocument, value: PdfObject | und
 // The object a value is written in: its own when it is a reference, or else the object that holds it.
 const objectNumberOf = (value: PdfObject | undefined, holder: number): number => (value?.kind === 'reference' ? value.objectNumber : holder);
 
-const join = (chunks: ReadonlyArray<StreamBytes>): Uint8Array => {
+const join = (chunks: ReadonlyArray<StreamBytes>): Uint8Array<ArrayBuffer> => {
   const size = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
   const output = new Uint8Array(size);
   let offset = 0;

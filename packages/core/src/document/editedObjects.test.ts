@@ -487,7 +487,7 @@ describe('forks', () => {
 describe('produced streams', () => {
   it('reads a produced stream by running its producer on every read, until a later set or delete drops it', () => {
     let calls = 0;
-    const produce = function* produce(): Generator<Uint8Array> {
+    const produce = function* produce(): Generator<Uint8Array<ArrayBuffer>> {
       calls++;
       yield Uint8Array.of(1, 2);
       yield Uint8Array.of(3);

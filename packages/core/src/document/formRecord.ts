@@ -23,7 +23,7 @@ export interface PlacementReport {
   /** New copied objects, their estimated heap bytes including direct roots, and objects reused from earlier placements. */
   readonly copied: { readonly objects: number; readonly bytes: number; readonly reused: number };
   /** Colorant names declared by copied Separation and DeviceN colour spaces, sorted by name bytes with #xx escapes decoded. Each name is an array of its own. */
-  readonly colorants: ReadonlyArray<Uint8Array>;
+  readonly colorants: ReadonlyArray<Uint8Array<ArrayBuffer>>;
   /** Whether a copied graphics state enables stroking or nonstroking overprint. */
   readonly overprint: boolean;
   /** The source's output intent names, which stay with that document. */

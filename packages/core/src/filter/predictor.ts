@@ -51,7 +51,7 @@ export const predictorInputLimit = (parameters: PredictorParameters, maxDecodedB
 };
 
 // ISO 32000-1:2008, 7.4.4.4: "The postprediction data for each PNG-predicted row shall begin with an explicit algorithm tag", and the PNG group predicts each byte from the corresponding byte of earlier samples.
-const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array => {
+const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array<ArrayBuffer> => {
   const rowBytes = pngRowBytes(parameters);
   const bytesPerPixel = Math.max(1, Math.ceil((parameters.colors * parameters.bitsPerComponent) / 8));
   const rowCount = Math.ceil(data.length / (rowBytes + 1));
@@ -123,7 +123,7 @@ const writeComponent = (row: Uint8Array, { index, bits }: Component, value: numb
 };
 
 // ISO 32000-1:2008, 7.4.4.4, NOTE 1: "TIFF Predictor 2 predicts that each colour component of a sample is the same as the corresponding colour component of the sample immediately to its left."
-const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array => {
+const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array<ArrayBuffer> => {
   const { colors, bitsPerComponent: bits, columns } = parameters;
   const rowBytes = Math.ceil((colors * bits * columns) / 8);
   meter?.charge(data.byteLength);
@@ -143,7 +143,11 @@ const undoTiff = (data: Uint8Array, parameters: PredictorParameters, meter: Work
  * Reverses the predictor an LZWDecode or FlateDecode stream was encoded with (ISO 32000-1:2008, 7.4.4.4, Table 10).
  * With a meter, the output length is charged to it before the output is allocated; standalone image decoding passes none, since its own limits bound it.
  */
-export const undoPredictor = (data: Uint8Array, parameters: PredictorParameters, meter: WorkMeter | undefined): Uint8Array => {
+export const undoPredictor = <Backing extends ArrayBufferLike>(
+  data: Uint8Array<Backing>,
+  parameters: PredictorParameters,
+  meter: WorkMeter | undefined,
+): Uint8Array<Backing | ArrayBuffer> => {
   if (parameters.predictor === 1) {
     return data;
   }
