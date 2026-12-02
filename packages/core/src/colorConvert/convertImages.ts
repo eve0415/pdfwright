@@ -637,7 +637,7 @@ const transcodeJpegImage = (
 
 const planUntaggedJpx = (scan: ImageScan, target: { reference: PdfReference; image: PdfStream }): void => {
   const { reference, image } = target;
-  if (!jpxHasRgbColor(scan.internals.objects.store.joinStream(image.data), Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
+  if (!jpxHasRgbColor(image.data, Math.min(scan.internals.maxDecodedBytes, MAX_IMAGE_WORKING_BYTES))) {
     throw new UnsupportedFeatureError('JPX image has no classifiable RGB colour space', 'jpx-color-space');
   }
   if (scan.options.compressedRgbImages === 'refuse' || scan.options.compressedRgbImages === 'transcode') {
