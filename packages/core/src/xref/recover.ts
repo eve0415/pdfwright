@@ -12,6 +12,7 @@ import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
@@ -423,14 +424,16 @@ class Scanner {
   // Readable copies found so far.
   private recovered = 0;
 
-  // Where each stream whose Length does not hold ends: the load's index of the source when it has one, which shares the offsets of the joined buffer, else one of the reconstruction's own.
+  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own. A reconstruction cannot resolve an indirect Length, so it reads its index uncharged, once at most, as it reads the whole buffer for headers and trailers.
   private readonly findEndstream: EndstreamSearch;
 
   constructor(source: ByteSource, context: RecoveryContext) {
     // A reconstruction scans one contiguous buffer; a source held as several segments is joined for it.
     this.bytes = source.segments.length === 1 ? (source.segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes;
     this.source = new ByteSource(this.bytes);
-    this.findEndstream = context.findEndstream ?? new EndstreamIndex(this.source).search;
+    const endstreams = new EndstreamIndex(this.source);
+    const uncharged = processedBytesBudget(Number.POSITIVE_INFINITY);
+    this.findEndstream = dataStart => endstreams.search(dataStart, uncharged);
     this.context = context;
   }
 

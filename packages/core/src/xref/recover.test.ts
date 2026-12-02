@@ -62,6 +62,10 @@ const chargedBy = (text: string): number =>
     return currentMeter().used;
   });
 
+// Object 5, a stream whose Length, which holds, is object 4, which a reconstruction cannot resolve; the Length is written with six digits, so that only the data differs between files.
+const indirectLength = (data: string): string =>
+  `%PDF-1.7\n5 0 obj\n<</Length 4 0 R>>\nstream\n${data}\nendstream\nendobj\n4 0 obj\n${String(data.length).padStart(6, '0')}\nendobj\n`;
+
 // Two top-level copies of object 1, a string of 1000 a's and then `later`.
 const copies = (later: string): string => `%PDF-1.4\n1 0 obj (${'a'.repeat(1000)}) endobj\n1 0 obj (${later}) endobj\n`;
 
@@ -303,6 +307,12 @@ describe('cross-reference reconstruction', () => {
     // Objects 11 and 12 share `(a)` in stream 3; in the later stream 4, 11 is `(a)` again and 12 is `(b)`.
     const text = `%PDF-1.5\n${paddedStreamObject(3, 2, '11 0 12 0 ', '(a)')}${paddedStreamObject(4, 2, '11 0 12 4 ', '(a) (b)')}`;
     expect(reconstruct(text).reconstruction.ambiguous).toStrictEqual([12]);
+  });
+
+  it('charges nothing for finding where a stream whose Length it cannot resolve ends, however long the stream', () => {
+    const short = indirectLength('q 1 Q');
+    const long = indirectLength(`q ${'1 '.repeat(50_000)}Q`);
+    expect([reconstruct(long).reconstruction.objects, chargedBy(long) - chargedBy(short)]).toStrictEqual([2, 0]);
   });
 
   it('charges the bytes it compares between two copies up to the first byte that differs', () => {

@@ -677,7 +677,7 @@ export const loadDocument = (input: Uint8Array | ReadonlyArray<Uint8Array>, opti
 };
 
 const load = (source: ByteSource, { options, limits }: { options: LoadOptions; limits: OperationLimits }): LoadedDocument => {
-  // One index of the source's endstream keywords serves the cross-reference streams, a reconstruction and the document's later reads.
+  // One index of the source's endstream keywords serves the cross-reference streams and the document's reads.
   const endstreams = new EndstreamIndex(source);
   const session: LoadSession = {
     source,
