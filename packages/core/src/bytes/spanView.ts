@@ -122,6 +122,6 @@ export class SpanView {
 
 export type ByteView = Uint8Array | SpanView;
 
-export const byteView = (data: StreamBytes): ByteView => isUint8Array(data) ? data : new SpanView(data);
+export const byteView = (data: StreamBytes): ByteView => (isUint8Array(data) ? data : new SpanView(data));
 
-export const byteAt = (data: ByteView, position: number): number | undefined => data instanceof SpanView ? data.at(position) : data[position];
+export const byteAt = (data: ByteView, position: number): number | undefined => (data instanceof SpanView ? data.at(position) : data[position]);

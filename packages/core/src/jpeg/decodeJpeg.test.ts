@@ -1,3 +1,4 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { DecodeJpegOptions } from './decodeJpeg.ts';
 
 import fc from 'fast-check';
@@ -9,6 +10,7 @@ import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { md5 } from '../hash/md5.ts';
+import { atCuts, atEveryCut, cutPositions, outcome as jpegOutcome } from '../testing/streamCuts.ts';
 
 import { createInverseDctScratch, decodeJpeg, inverseDct, inverseDctInto } from './decodeJpeg.ts';
 
@@ -2352,5 +2354,95 @@ describe('properties', () => {
         expect(decodedRows(bytes, { colorTransform: 1 })).toStrictEqual(expected);
       }),
     );
+  });
+});
+
+const jpegResult = (data: StreamBytes, options?: DecodeJpegOptions) =>
+  jpegOutcome(() => {
+    const { rows, ...headers } = decodeJpeg(data, options);
+    return { headers, rows: [...rows()] };
+  });
+
+describe('JPEG stream spans', () => {
+  const rgb = dcJpeg({ ...ROBUSTNESS_BASE, before: [[0xff], adobe(0), segment(0xfe, [0xff, 0xd9])] });
+  const extended = rgb.map((byte, index) => (byte === 0xc0 && rgb[index - 1] === 0xff ? 0xc1 : byte));
+  const gray = dcJpeg({ width: 9, height: 8, differences: [1, -2] });
+  const cmyk = dcJpeg({ width: 9, height: 8, sampling: [0x11, 0x11, 0x11, 0x11], differences: [1, -2, 3, -4, 5, -6, 7, -8], before: [adobe(2)] });
+  const progressive = jpeg(
+    [
+      Q_ONE,
+      DC_ZERO,
+      dht(0x10, [1], [0]),
+      sof({ height: 8, width: 8, components: [[1, 0x11, 0]], marker: 0xc2 }),
+      sos([[1, 0]], [0, 0, 0]),
+      [0x7f],
+      sos([[1, 0]], [1, 63, 0]),
+    ],
+    [0x7f],
+  );
+  const icc = (sequence: number, count: number, samples: ReadonlyArray<number>) =>
+    segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, sequence, count, ...samples]);
+  const exif = segment(0xe1, [0x45, 0x78, 0x69, 0x66, 0, 0, 0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
+  const metadata = dcJpeg({ width: 8, height: 8, differences: [1], before: [icc(2, 2, [3, 5]), exif, icc(1, 2, [7, 11])] });
+  const singleIcc = dcJpeg({ width: 8, height: 8, differences: [1], before: [icc(1, 1, [7, 11, 3, 5])] });
+  const invalidStuffed = grayJpeg([0x7f, 0xff, 0x00, 0xff, 0x00]);
+  const cases = [
+    ['gray', gray],
+    ['baseline with restarts and fill', rgb],
+    ['extended', extended],
+    ['CMYK', cmyk],
+    ['progressive', progressive],
+    ['metadata', metadata],
+    ['one ICC chunk', singleIcc],
+    ['truncated', rgb.subarray(0, -1)],
+    ['corrupt stuffed entropy', invalidStuffed],
+  ] as const;
+
+  it.each(cases)('preserves %s decoding at every byte boundary at both scales', (_, data) => {
+    const singles = { byteLength: data.length, spans: Array.from(data, (_, index) => data.subarray(index, index + 1)) };
+    for (const scale of ['full', 'eighth'] as const) {
+      const expected = jpegResult(data, { scale });
+      for (const split of [...atEveryCut(data), singles]) {
+        expect(jpegResult(split, { scale })).toStrictEqual(expected);
+      }
+    }
+  });
+
+  const limits = [
+    ['maxDecodedBytes', gray, 72, 71],
+    ['maxRowBytes', gray, 137, 136],
+    ['maxScans', progressive, 2, 1],
+    ['maxCoefficientBytes', progressive, 128, 127],
+    ['maxDecodedBytes', metadata, 4, 3],
+    ['maxDecodeSteps', gray, 130, 129],
+  ] as const;
+
+  it.each(limits)('keeps the %s limit and refusal identical with one-byte spans', (name, data, atLimit, pastLimit) => {
+    const split = { byteLength: data.length, spans: Array.from(data, (_, index) => data.subarray(index, index + 1)) };
+    const scale = data === metadata ? 'eighth' : 'full';
+    const allowed = { scale, [name]: atLimit } as const;
+    const refused = { scale, [name]: pastLimit } as const;
+    const expected = jpegResult(data, allowed);
+    expect(expected).toHaveProperty('value');
+    expect(jpegResult(split, allowed)).toStrictEqual(expected);
+    const reason = {
+      maxDecodedBytes: 'max-decoded-bytes',
+      maxRowBytes: 'max-row-bytes',
+      maxScans: 'max-scans',
+      maxCoefficientBytes: 'max-coefficient-bytes',
+      maxDecodeSteps: 'max-decode-steps',
+    }[name];
+    expect(jpegResult(split, refused)).toStrictEqual({ type: ResourceLimitError, reason });
+  });
+
+  describe('properties', () => {
+    it('decodes sampled JPEGs with the same result across arbitrary cuts', () => {
+      fc.assert(
+        fc.property(grayImages, cutPositions, (image, cuts) => {
+          const data = dcJpeg(image);
+          expect(jpegResult(atCuts(data, cuts))).toStrictEqual(jpegResult(data));
+        }),
+      );
+    });
   });
 });

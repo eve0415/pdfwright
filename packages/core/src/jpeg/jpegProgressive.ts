@@ -1,7 +1,8 @@
-import type { Component, Frame, HuffmanTable } from './jpegSyntax.ts';
+import type { ByteView } from '../bytes/spanView.ts';
+import type { Component, EntropyReader, Frame, HuffmanTable } from './jpegSyntax.ts';
 
 import { nonInterleavedGrid, paddedGrids } from './jpegCoefficients.ts';
-import { EntropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
+import { entropyReader, invalid, ZIGZAG } from './jpegSyntax.ts';
 
 /** One component of a progressive scan header with the Huffman tables its SOS marker latched: a DC first scan needs only the DC table, an AC scan only the AC table, and a DC refinement neither. */
 export interface ProgressiveScanComponent {
@@ -14,7 +15,7 @@ export interface ProgressiveScanComponent {
 
 /** One scan of a progressive frame: its entropy-coded data, the parameters its SOS marker latched, and its band and bit positions (ITU-T T.81 (1992), B.2.3). */
 export interface ProgressiveScan {
-  readonly data: Uint8Array;
+  readonly data: ByteView;
   readonly start: number;
   readonly end: number;
   readonly components: ReadonlyArray<ProgressiveScanComponent>;
@@ -158,7 +159,7 @@ const kindOf = (scan: ProgressiveScan): ScanKind => {
  */
 export const decodeProgressiveScan = (scan: ProgressiveScan, frame: Frame, buffers: ReadonlyArray<Int16Array>, coefficientsPerBlock: 1 | 64 = 64): void => {
   const grids = paddedGrids(frame);
-  const reader = new EntropyReader(scan.data, scan.start, scan.end);
+  const reader = entropyReader(scan.data, scan.start, scan.end);
   const kind = kindOf(scan);
   const predictors = scan.components.map(() => 0);
   const [only] = scan.components;
