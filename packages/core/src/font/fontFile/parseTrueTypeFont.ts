@@ -45,7 +45,7 @@ export interface TrueTypeEmbedding {
   readonly bitmapOnly: boolean;
 }
 
-/** A TrueType font read from an sfnt or WOFF 1.0 file. The handle and every value it returns are immutable; lengths and positions are in font units unless a member says otherwise. */
+/** A TrueType font read from an sfnt or WOFF 1.0 file. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
 export interface TrueTypeFont {
   /** The container the font was read from. */
   readonly format: 'sfnt' | 'woff';

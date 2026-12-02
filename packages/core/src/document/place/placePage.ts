@@ -502,7 +502,7 @@ const formRecord = (
  * The caller may place into a created or loaded document, including the source itself. The form's size includes source rotation and UserUnit.
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves.
- * On draw, reachable optional content groups in the source configuration are registered with their default states in the target. Use optionalContent: 'refuse' to reject pages that use layers.
+ * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'refuse' to reject pages that use layers.
  * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap or decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */

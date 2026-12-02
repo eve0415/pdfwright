@@ -22,7 +22,7 @@ export interface ReadIllustratorPdfOptions {
 
 /** What `readIllustratorPdf` recovers from the first page's Illustrator page-piece data. */
 export interface IllustratorPdfContents {
-  /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with every optional field materialized and every number at the native copy's precision. */
+  /** The layer artwork in model coordinates, measured from the first artboard's lower-left corner wherever the native copy puts it, with every artboard in page order, with artwork defaults materialized and every number at the native copy's precision; optional names and original name bytes remain absent when not needed, and negative zero is read as zero. */
   readonly document: IllustratorDocument;
   /** The native content left out of `document` because the model cannot hold it, one entry per kind, ordered by first offset; empty when nothing was left out, as for this package's output. */
   readonly skipped: ReadonlyArray<SkippedNativeContent>;
@@ -100,6 +100,7 @@ export const readIllustratorPdfParts = (
 /**
  * Reads the Illustrator-native layer copy of a PDF's first page back into an `IllustratorDocument`, with its native header and container facts. The PDF may be one array or an ordered array of input segments.
  *
+ * Conflicting alternate colours for the same spot name bytes in retained artwork raise ParseError with reason 'native-spot-identity' in either unsupported-content mode. Empty groups and groups containing only a clipping path are retained; groups emptied by skipped content are omitted and counted as 'emptied-group'.
  * A PDF without Illustrator page-piece data, and native data with several artboards whose PDF has another number of pages or a page whose TrimBox is not its artboard's size, raise `ValidationError`; malformed container objects, dates, native bytes and numbers raise `ParseError`; an unknown compression wrapper, an external-file stream, an unsupported stream filter and native grammar the reader does not support raise `UnsupportedFeatureError`; native data larger than `options.maxNativeBytes` and groups and clipping groups nested deeper than 128 levels in the native data or recovered model and more than 1000 artboards in the native data raise `ResourceLimitError`; and an `options.zstandard` that is not a function or returns something other than a `Uint8Array`, an `options.maxNativeBytes` that is not a non-negative safe integer, or an `options.unsupportedContent` other than `'skip'` and `'refuse'` raises `InvalidArgumentError`. Native content the model cannot hold is left out of `document` and counted in `skipped`, or refused under `options.unsupportedContent: 'refuse'`.
  */
 export const readIllustratorPdf = (pdf: Uint8Array | ReadonlyArray<Uint8Array>, options: ReadIllustratorPdfOptions): IllustratorPdfContents => {

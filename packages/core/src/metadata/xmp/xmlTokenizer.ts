@@ -1,6 +1,6 @@
 import { RefusalError } from './xmlRefusal.ts';
 
-/** A range of the decoded text, as UTF-16 code unit offsets: start inclusive, end exclusive. */
+/** A half-open range: start inclusive, end exclusive. XmpProperty.span uses byte offsets in the input packet; tokenizer spans use UTF-16 code unit offsets in decoded text. */
 export interface XmlSpan {
   readonly start: number;
   readonly end: number;

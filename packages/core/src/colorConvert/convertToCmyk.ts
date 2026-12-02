@@ -42,7 +42,7 @@ export interface ConvertToCmykOptions extends Omit<RewriteColorOptions, 'sourceR
   readonly outputProfile: Uint8Array;
   /** Printing condition and existing-intent policy. */
   readonly outputIntent: Omit<OutputIntentOptions, 'outputProfile' | 'pdfx'>;
-  /** PDF/X-4 page and metadata options; false omits those steps. */
+  /** PDF/X-4 page and metadata options; omitted or false skips those steps. The optional version accepts only 'PDF/X-4' and does not change the output. */
   readonly pdfx?: (PdfX4MetadataOptions & PdfX4PageOptions & { readonly version?: 'PDF/X-4' }) | false;
 }
 

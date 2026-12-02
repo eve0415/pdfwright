@@ -482,7 +482,7 @@ const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, option
   yield* decodeChunks(data, limit);
 };
 
-/** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated and the input copied when called, before iteration starts. */
+/** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated when called, before iteration starts. The input is copied by default; with copyInput: false it is borrowed until iteration ends. */
 export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions): Generator<Uint8Array> => {
   const limit = maxOutputBytes(options);
   return scanThenDecodeChunks(options?.copyInput === false ? borrowBytes(data) : Uint8Array.from(data), limit, options);
