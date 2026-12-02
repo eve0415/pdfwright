@@ -397,6 +397,46 @@ describe('withBudget', () => {
     expect(called).toBe(0);
   });
 
+  it('refuses a value that only claims the promise prototype with the typed error, and runs no promise subclass constructor', () => {
+    const document = load();
+    const claimed: unknown = Object.create(Promise.prototype);
+    expect(refusal(() => withBudget([document], {}, () => claimed))).toBe('InvalidArgumentError budget-callback');
+    // A proxy that reports the promise prototype and a then method without being a promise.
+    const proxied = new Proxy<object>(
+      {},
+      {
+        getPrototypeOf: () => Promise.prototype,
+        has: (_, property) => property === 'then',
+        get: (_, property) => (property === 'then' ? (): undefined => undefined : undefined),
+      },
+    );
+    expect(refusal(() => withBudget([document], {}, () => proxied))).toBe('InvalidArgumentError budget-callback');
+    const wrapped = new Proxy(Promise.resolve(1), {});
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must do its work before it returns
+        void withBudget([document], {}, () => wrapped);
+      }),
+    ).toBe('InvalidArgumentError budget-callback');
+    let constructed = 0;
+    class Counted extends Promise<number> {
+      constructor(executor: (resolve: (value: number) => void) => void) {
+        constructed++;
+        super(executor);
+      }
+    }
+    const counted = new Counted(resolve => {
+      resolve(1);
+    });
+    expect(
+      refusal(() => {
+        // @ts-expect-error -- run must do its work before it returns
+        void withBudget([document], {}, () => counted);
+      }),
+    ).toBe('InvalidArgumentError budget-callback');
+    expect(constructed).toBe(1);
+  });
+
   it('refuses a generator, an async generator or another iterator, whose work would run after the scope, and a run that is not a function', () => {
     const document = load();
     let started = 0;

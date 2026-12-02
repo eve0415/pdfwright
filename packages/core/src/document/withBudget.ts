@@ -86,7 +86,11 @@ export const withBudget = <T>(documents: ReadonlyArray<LoadedDocument>, options:
     // A dropped native promise may still reject; handling that here keeps it from surfacing as an unhandled rejection. Any other thenable rejects only once its own then is called, which would run caller code after the scope, so it is left alone.
     const value: unknown = result;
     if (typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Promise.prototype) {
-      void Promise.prototype.then.call(value, undefined, () => undefined);
+      try {
+        void Promise.prototype.then.call(value, undefined, () => undefined);
+      } catch {
+        // A value that only claims the prototype, such as Object.create(Promise.prototype) or a proxy, is no promise and has no rejection to absorb.
+      }
     }
     throw new InvalidArgumentError('withBudget: run returned a promise, and calls after its first await would run outside the scope', 'budget-callback');
   }
