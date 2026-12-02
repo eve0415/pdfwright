@@ -658,6 +658,8 @@ export const glyphStartState = (state: ColorEntryState): ColorEntryState => {
   return state.overprintMode === 1 && (fill || stroke) ? { ...state, overprintMode: 0 } : state;
 };
 
+export const REWRITE_MAX_NESTING = 256;
+
 /** The graphics state a page starts in (ISO 32000-1:2008, 8.4.1, Table 52). */
 export const DEFAULT_STATE: ColorEntryState = {
   fill: { kind: 'deviceGray' },
@@ -725,7 +727,7 @@ export const contentUses = (
   config: Omit<ContextConfig, 'overprintNames'> & { readonly lookUp: LookUp },
 ): ContentUses => {
   const context = newContext(document, config, { mode: 'uses', lookUp: config.lookUp });
-  for (const operation of readContentByteSpans(bytes, 256)) {
+  for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
     rewriteOperation(context, operation);
   }
   return {
@@ -754,7 +756,7 @@ export const rewriteContentColors = <Data extends StreamBytes>(
     });
   const context = newContext(document, config, { mode: 'convert', lookUp });
   let operators = 0;
-  for (const operation of readContentByteSpans(bytes, 256)) {
+  for (const operation of readContentByteSpans(bytes, REWRITE_MAX_NESTING)) {
     if (config.skipInlineImages === true && operation.inlineImage !== undefined) {
       continue;
     }

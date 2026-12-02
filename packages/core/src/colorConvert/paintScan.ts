@@ -13,6 +13,7 @@ import type { ResourceCarrier } from './resourceCarriers.ts';
 import type { ColorEntryState, ContentUses, FormUse, OverprintNames, RewriteColorOptions, SiteColor, TextFont } from './rewriteContent.ts';
 import type { SourceSpace, SpaceCache } from './sourceSpace.ts';
 
+import { byteAt, byteRange, byteView, SpanView } from '../bytes/spanView.ts';
 import { readContentByteSpans } from '../content/contentOperations.ts';
 import { pageContent } from '../content/pageContent.ts';
 import { internalsOf } from '../document/documentInternals.ts';
@@ -29,13 +30,13 @@ import { md5 } from '../hash/md5.ts';
 import { streamMd5 } from '../hash/streamMd5.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName } from '../object/pdfObject.ts';
-import { sameStreamBytes } from '../object/streamBytes.ts';
+import { sameStreamBytes, streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 import { shadingPatternState } from '../resourceGraph/shadingPatternState.ts';
 
 import { combineContentStreams } from './combinedContent.ts';
 import { inlineNameIndex } from './inlineResources.ts';
 import { carrierSeen, directFontKey, pageHolderKey, referenceKey, resourceCarriers } from './resourceCarriers.ts';
-import { contentUses, DEFAULT_STATE, glyphStartState, rewriteContentColors } from './rewriteContent.ts';
+import { contentUses, DEFAULT_STATE, glyphStartState, REWRITE_MAX_NESTING, rewriteContentColors } from './rewriteContent.ts';
 import { resolveSourceSpace, spaceCache, spaceKey } from './sourceSpace.ts';
 
 // Every scan of a conversion charges the same repeat-work budget.
@@ -472,6 +473,50 @@ const decoded = (
     }
     throw error;
   }
+};
+
+const BLANK_CONTENT = new Uint8Array(4096).fill(0x20);
+
+// Page discovery reads inline-image parameters under the document's limit; the colour rewrite uses its own limit for the operations that remain.
+const pageDiscoveryContent = (data: StreamBytes, maxNesting: number): StreamBytes => {
+  if (maxNesting === REWRITE_MAX_NESTING) {
+    return data;
+  }
+  const view = byteView(data);
+  const nextB = (start: number): number => (view instanceof SpanView ? view.indexOf(0x42, start, view.length) : view.indexOf(0x42, start));
+  let mayHoldImage = false;
+  for (let index = nextB(0); index >= 0 && !mayHoldImage; index = nextB(index + 1)) {
+    mayHoldImage = byteAt(view, index + 1) === 0x49;
+  }
+  if (!mayHoldImage) {
+    return data;
+  }
+  const parts: Array<Uint8Array> = [];
+  let start = 0;
+  for (const operation of readContentByteSpans(data, maxNesting)) {
+    if (maxNesting < REWRITE_MAX_NESTING || operation.inlineImage === undefined) {
+      continue;
+    }
+    for (const span of streamSpans(byteRange(view, start, operation.start))) {
+      if (span.length > 0) {
+        parts.push(span);
+      }
+    }
+    // Reuse white space of the same length so later Do operators keep their offsets.
+    for (let length = operation.end - operation.start; length > 0; length -= BLANK_CONTENT.length) {
+      parts.push(length >= BLANK_CONTENT.length ? BLANK_CONTENT : BLANK_CONTENT.subarray(0, length));
+    }
+    start = operation.end;
+  }
+  if (start === 0) {
+    return data;
+  }
+  if (start < view.length) {
+    for (const span of streamSpans(byteRange(view, start, view.length))) {
+      parts.push(span);
+    }
+  }
+  return streamBytesFromSpans(parts, view.length);
 };
 
 const nameRead = (reads: Map<string, Read>, intern: Intern, kind: 'space' | 'state', name: Uint8Array): void => {
@@ -1396,7 +1441,8 @@ class PaintScan {
         names = this.overprintNamesIn(invocation.scope).names;
       }
       const { scope } = invocation;
-      const rewritten = rewriteContentColors(this.document, bytes, {
+      const content = invocation.kind === 'page' ? pageDiscoveryContent(bytes, this.internals.maxNesting) : bytes;
+      const rewritten = rewriteContentColors(this.document, content, {
         skipInlineImages: invocation.kind === 'page',
         resources: scope.entries,
         options: this.options,
