@@ -287,7 +287,7 @@ const checkDecodedLength = (length: number, limit: number): void => {
   }
 };
 
-const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: DecodeContext): FilterOutput => {
+const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: DecodeContext, readEnd = false): FilterOutput => {
   switch (name) {
     case 'FlateDecode': {
       const parameters = predictorParameters(values);
@@ -313,13 +313,13 @@ const applyFilter = ({ name, values }: DecoderStep, data: StreamBytes, context: 
       return { data: undoPredictor(decoded, parameters, context.meter), end };
     }
     case 'ASCIIHexDecode': {
-      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: asciiHexEnd(data) };
+      return { data: bounded(name, context, output => decodeAsciiHex(data, output)), end: readEnd ? asciiHexEnd(data) : undefined };
     }
     case 'ASCII85Decode': {
-      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: ascii85End(data) };
+      return { data: bounded(name, context, output => decodeAscii85(data, output)), end: readEnd ? ascii85End(data) : undefined };
     }
     case 'RunLengthDecode': {
-      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: runLengthEnd(data) };
+      return { data: bounded(name, context, output => decodeRunLength(data, output)), end: readEnd ? runLengthEnd(data) : undefined };
     }
     default: {
       throw unsupportedFilter(name);
@@ -439,7 +439,7 @@ export const decodeWithEnds = (stream: PdfStream & { readonly data: Uint8Array }
     const decode = checksSamples ? { ...outputContext, maxDecodedBytes: finalLimit } : outputContext;
     try {
       // Identity Crypt has no end-of-data marker. The image chain already validated its parameters.
-      const output = step.name === 'Crypt' ? { data, end: undefined } : applyFilter(step, data, decode);
+      const output = step.name === 'Crypt' ? { data, end: undefined } : applyFilter(step, data, decode, true);
       checkDecodedLength(output.data.byteLength, decode.maxDecodedBytes);
       steps.push({ ...output, input: data });
       data = output.data;
