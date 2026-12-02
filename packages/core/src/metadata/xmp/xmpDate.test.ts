@@ -107,6 +107,12 @@ describe('dates in XMP', () => {
     ]).toStrictEqual(['equal', 'equal', 'different', 'equal', 'equal', 'different']);
   });
 
+  it('compares a minute from its first second to the second before the next minute', () => {
+    const pdf = "D:202403011245+05'45'";
+    const times = ['06:59:59', '07:00:00', '07:00:59', '07:01:00'];
+    expect(times.map(time => agreement(pdf, `2024-03-01T${time}Z`))).toStrictEqual(['different', 'equal', 'equal', 'different']);
+  });
+
   it('compares times in the years 0 to 99 as those years', () => {
     expect([
       agreement('D:19990101000000Z', '0099-01-01T00:00:00Z'),

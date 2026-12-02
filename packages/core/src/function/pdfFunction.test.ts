@@ -302,6 +302,12 @@ describe('sampled functions', () => {
     expect([reversed([0]), reversed([0.25]), single([0]), single([1]), linear([0.25])]).toStrictEqual([[1], [0.75], [0x80 / 255], [0x80 / 255], [0.25]]);
   });
 
+  it('clips encoded inputs to both ends of the sample table', () => {
+    // ISO 32000-1:2008, 7.10.2 clips each encoded coordinate to [0, Size − 1] before interpolation.
+    const evaluate = createPdfFunction(sampledFunction({ Domain: numbers([0, 4]), Encode: numbers([-1, 3]) }, Uint8Array.of(64, 192)));
+    expect([0, 1, 1.5, 2, 3].map(input => evaluate([input]))).toStrictEqual([[64 / 255], [64 / 255], [128 / 255], [192 / 255], [192 / 255]]);
+  });
+
   it('builds eight inputs and rejects nine', () => {
     expect(createPdfFunction(sampledInputs(8))(Array.from({ length: 8 }, () => 0.5))).toStrictEqual([1]);
     expect(() => createPdfFunction(sampledInputs(9))).toThrow(ParseError);
