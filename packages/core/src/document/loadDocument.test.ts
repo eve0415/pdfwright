@@ -20,6 +20,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { currentMeter, withOperation } from './operation.ts';
+import { placePage } from './place/placePage.ts';
 import { rect } from './rect.ts';
 
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
@@ -302,6 +303,22 @@ describe('loading documents', () => {
       ['intact', []],
       ['intact', ['duplicate-key']],
     ]);
+  });
+
+  it('does not report a readable object as dropped when it has a duplicate key', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [catalog, pages, { number: 3, body: '<</A 1/A 2>>' }],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const value = document.get(pdfReference(3, 0));
+    const saved = document.save();
+    const expected = { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('A').bytes, pdfInteger(2)]]) };
+    expect([value, saved.warnings, loadDocument(saved.toBytes()).get(pdfReference(3, 0))]).toStrictEqual([expected, [], expected]);
   });
 
   it('reports a generated file cut to 90 percent and names bytes lost by a full save', () => {
@@ -685,6 +702,39 @@ describe('save modes', () => {
     });
     const saved = document.save();
     expect([saved.warnings, loadDocument(saved.chunks).catalog().get(pdfName('Version').bytes)]).toStrictEqual([[], pdfName('1.5')]);
+  });
+});
+
+describe('catalog edits while drawing a form', () => {
+  it('reports a catalog replaced by a non-dictionary before installing the form layers', () => {
+    const source = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R]/D<<>>>>>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</Properties<</Layer 5 0 R>>>>/Contents 4 0 R>>' },
+            { number: 4, body: streamBody('', '/OC /Layer BDC 1 2 3 4 re f EMC') },
+            { number: 5, body: '<</Type/OCG/Name(Ink)>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const target = loadDocument(onePage.bytes);
+    const form = placePage(target, source, 0);
+    const pageReference = target.page(0).reference;
+    const before = target.get(pageReference);
+    target.set(pdfReference(1, 0), pdfInteger(17));
+    const draw = (): void => {
+      target.page(0).appendContent(content => {
+        content.form(form, [1, 0, 0, 1, 0, 0]);
+      });
+    };
+    expect(draw).toThrow(ParseError);
+    expect(draw).toThrow(expect.objectContaining({ offset: 0 }));
+    expect([target.get(pdfReference(1, 0)), target.get(pageReference)]).toStrictEqual([pdfInteger(17), before]);
   });
 });
 
