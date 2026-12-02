@@ -12,8 +12,8 @@ export type PdfwrightErrorCode =
 export class PdfwrightError extends Error {
   readonly code: PdfwrightErrorCode;
 
-  constructor(message: string, code: PdfwrightErrorCode) {
-    super(message);
+  constructor(message: string, code: PdfwrightErrorCode, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'PdfwrightError';
     this.code = code;
   }

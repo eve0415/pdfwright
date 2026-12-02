@@ -310,13 +310,13 @@ export const createPdfFunctionReader = (resolve: FunctionResolver = value => val
   let count = 0;
   const reuse = (built: Built, depth: number): Built => {
     if (depth + built.height > MAX_NESTING) {
-      throw new ResourceLimitError('function-nesting', `PDF function nesting exceeds ${String(MAX_NESTING)}`);
+      throw new ResourceLimitError('function-depth', `PDF function nesting exceeds ${String(MAX_NESTING)}`);
     }
     return built;
   };
   const read = (value: PdfObject, depth: number): Built => {
     if (depth > MAX_NESTING) {
-      throw new ResourceLimitError('function-nesting', `PDF function nesting exceeds ${String(MAX_NESTING)}`);
+      throw new ResourceLimitError('function-depth', `PDF function nesting exceeds ${String(MAX_NESTING)}`);
     }
     if (value.kind === 'reference') {
       // ISO 32000-1:2008, 7.3.10: an indirect object is one object however many references name it, so its function is built once.

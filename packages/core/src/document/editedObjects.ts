@@ -338,6 +338,11 @@ export class EditedObjects implements ObjectResolver {
         this.store.discardStreamJoin(number, previous.value, replacement !== undefined && 'value' in replacement ? replacement.value : undefined);
       }
     }
+    for (const [number, replacement] of other.changes) {
+      if (!this.changes.has(number)) {
+        this.store.discardStreamJoin(number, undefined, 'value' in replacement ? replacement.value : undefined);
+      }
+    }
     this.changes.clear();
     for (const [objectNumber, change] of other.changes) {
       this.changes.set(objectNumber, change);

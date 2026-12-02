@@ -20,7 +20,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
  * - `font-character-codes` — Distinct characters an embedded font shows, at most 65,535, the two-byte codes after CID 0.
  * - `function-cycle` — A PDF function refers to itself, directly or through other functions.
- * - `function-nesting` — Nesting depth of PDF function objects.
+ * - `function-depth` — Nesting depth of PDF function objects.
  * - `function-objects` — Function objects built by one PDF function reader.
  * - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32.
  * - `graphics-state-depth` — Graphics-state saves within one content stream.
@@ -28,7 +28,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `icc-tags` — Tags in an ICC profile.
  * - `image-working-bytes` — Bytes in an RGB image’s ICC profile under the conversion working limit.
  * - `inline-image-working-bytes` — Combined input and output bytes for inline RGB image conversion.
- * - `luminosity-function-samples` — Samples generated for a luminosity shading function.
  * - `marked-content-depth` — Nested marked-content sequences during content interpretation.
  * - `max-carrier-scan-steps` — Repeated work during colour conversion, bounded by maxCarrierScanSteps.
  * - `max-coefficient-bytes` — Quantized coefficients a JPEG decode stores for a frame coded in several scans, bounded by maxCoefficientBytes.
@@ -92,7 +91,7 @@ export type ResourceLimitReason =
   | 'cover-comparisons'
   | 'font-character-codes'
   | 'function-cycle'
-  | 'function-nesting'
+  | 'function-depth'
   | 'function-objects'
   | 'glyph-component-depth'
   | 'graphics-state-depth'
@@ -100,7 +99,6 @@ export type ResourceLimitReason =
   | 'icc-tags'
   | 'image-working-bytes'
   | 'inline-image-working-bytes'
-  | 'luminosity-function-samples'
   | 'marked-content-depth'
   | 'max-carrier-scan-steps'
   | 'max-coefficient-bytes'

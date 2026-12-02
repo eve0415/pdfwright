@@ -25,6 +25,36 @@ describe('mapping tables', () => {
     const table = new MappingTable([range('first', 50, 50), range('range', 0, 100), range('second', 50, 50)]);
     expect([table.find({ value: 50, length: 1 })?.id, table.find({ value: 51, length: 1 })?.id]).toStrictEqual(['second', 'range']);
   });
+
+  it.each([128, 1024, 8192])('bounds each lookup in %i sorted disjoint ranges', count => {
+    const ranges = Array.from({ length: count }, (_, index) => range(String(index), 3 * index + 1, 3 * index + 2, 2));
+    const table = new MappingTable(ranges);
+    const maxSteps = Math.ceil(Math.log2(count + 1));
+    for (let index = 0; index < count; index += count / 16) {
+      const hit = { steps: 0 };
+      const miss = { steps: 0 };
+      expect(table.find({ length: 2, value: 3 * index + 2 }, hit)).toBe(ranges[index]);
+      expect(table.find({ length: 2, value: 3 * index }, miss)).toBeUndefined();
+      expect(hit.steps).toBeGreaterThan(0);
+      expect(hit.steps).toBeLessThanOrEqual(maxSteps);
+      expect(miss.steps).toBeGreaterThan(0);
+      expect(miss.steps).toBeLessThanOrEqual(maxSteps);
+    }
+  });
+
+  it.each([128, 1024, 8192])('bounds each lookup with a covering range and %i narrow ranges', count => {
+    const wide = range('wide', 0, 4 * count, 2);
+    const narrow = Array.from({ length: count }, (_, index) => range(String(index), 3 * index + 1, 3 * index + 2, 2));
+    const table = new MappingTable([wide, ...narrow]);
+    // At each depth the search can visit both children on the path to the start cutoff and on the path to the winner.
+    const maxSteps = 4 * Math.ceil(Math.log2(count + 1)) + 1;
+    for (let index = 0; index <= count; index += count / 16) {
+      const work = { steps: 0 };
+      expect(table.find({ length: 2, value: 3 * index }, work)).toBe(wide);
+      expect(work.steps).toBeGreaterThan(0);
+      expect(work.steps).toBeLessThanOrEqual(maxSteps);
+    }
+  });
 });
 
 // The mapping a linear scan finds: the last single-code mapping with the code's length and value, else the range of that length holding the code with the highest low bound.

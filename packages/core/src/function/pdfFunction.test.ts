@@ -223,7 +223,7 @@ describe('pdf functions', () => {
     const read = createPdfFunctionReader(value => resolveObject(objects, value));
     expect(read(pdfReference(17, 0))([0.5])).toStrictEqual([0]);
     expect(() => read(evenStitching([pdfReference(17, 0)]))).toThrow(ResourceLimitError);
-    expect(() => read(evenStitching([pdfReference(17, 0)]))).toThrow(expect.objectContaining({ reason: 'function-nesting' }));
+    expect(() => read(evenStitching([pdfReference(17, 0)]))).toThrow(expect.objectContaining({ reason: 'function-depth' }));
   });
 
   it('limits the number of functions one graph builds', () => {
@@ -548,7 +548,7 @@ describe('function readers', () => {
   it('builds 16 levels of nesting and rejects 17', () => {
     expect(createPdfFunction(directChain(16))([0.3])).toStrictEqual([0.3]);
     expect(() => createPdfFunction(directChain(17))).toThrow(ResourceLimitError);
-    expect(() => createPdfFunction(directChain(17))).toThrow(expect.objectContaining({ reason: 'function-nesting' }));
+    expect(() => createPdfFunction(directChain(17))).toThrow(expect.objectContaining({ reason: 'function-depth' }));
   });
 
   it('forgets a reference whose build failed, so a second read fails the same way', () => {
