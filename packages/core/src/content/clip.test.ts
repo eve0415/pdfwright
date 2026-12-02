@@ -1,4 +1,5 @@
 import type { Quad } from './clip.ts';
+import type { Matrix } from './matrix.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +9,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 
 import { Clip, rectanglePath } from './clip.ts';
-import { IDENTITY } from './matrix.ts';
+import { IDENTITY, transformPoint } from './matrix.ts';
 import { PathBuilder } from './path.ts';
 
 const quad = ([left, bottom, right, top]: readonly [number, number, number, number]): Quad => [left, bottom, right, bottom, right, top, left, top];
@@ -304,6 +305,15 @@ const measured = <T>(classify: () => T): readonly [T, number] => {
   return [answer, currentMeter().used - before];
 };
 
+// Rectangles 0…100, 1…99 and so on, each inside the one before, intersected in that order.
+const nested = (count: number): Clip =>
+  Array.from({ length: count }, (_, index) => index).reduce(
+    (clip, index) => clip.intersect(rectanglePath([index, index, 100 - index, 100 - index], IDENTITY), 'nonzero'),
+    Clip.NONE,
+  );
+
+const TURN_30: Matrix = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6), -Math.sin(Math.PI / 6), Math.cos(Math.PI / 6), 0, 0];
+
 describe('clip work', () => {
   it(
     'charges a point test 4 bytes for each path it visits and each edge it walks',
@@ -323,11 +333,55 @@ describe('clip work', () => {
   );
 
   it(
+    'answers a point farther than 1e-6 inside an axis-aligned rectangle, or a chain of them, without walking edges',
+    inOperationOf(() => {
+      const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
+      const quarterTurn = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], [0, 1, -1, 0, 0, 0]), 'nonzero');
+      const turned = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], TURN_30), 'nonzero');
+      const chain = nested(50);
+      expect([
+        measured(() => square.classifyPoint(50, 50)),
+        measured(() => quarterTurn.classifyPoint(-50, 50)),
+        measured(() => chain.classifyPoint(50, 50)),
+        measured(() => chain.classifyPoint(60, 50)),
+        // A rectangle turned 30° is walked edge by edge.
+        measured(() => turned.classifyPoint(0, 50)),
+      ]).toStrictEqual([
+        ['inside', 4],
+        ['inside', 4],
+        ['inside', 4],
+        ['outside', 4],
+        ['inside', 20],
+      ]);
+    }),
+  );
+
+  it(
+    'walks the edges of a rectangle for a point within 1e-6 of its sides, where a corner counts only within 1e-6 of the corner point',
+    inOperationOf(() => {
+      const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
+      const chain = nested(50);
+      expect([
+        measured(() => square.classifyPoint(100 + 5e-7, 50)),
+        measured(() => square.classifyPoint(100 + 5e-7, 100 + 5e-7)),
+        measured(() => square.classifyPoint(100 + 9e-7, 100 + 9e-7)),
+        // Next to the innermost rectangle, 49…51, the chain walks that rectangle's 4 edges and answers each of the other 49 from its bounds.
+        measured(() => chain.classifyPoint(51 + 5e-7, 50)),
+      ]).toStrictEqual([
+        ['inside', 20],
+        ['inside', 20],
+        ['outside', 20],
+        ['inside', 216],
+      ]);
+    }),
+  );
+
+  it(
     'charges a quad test for the setup, the five samples and four times the edges of each path whose bounds it meets',
     inOperationOf(() => {
       const comb = Clip.NONE.intersect(manyVertices(100), 'nonzero');
       const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
-      // 1 for the bounds, 16 for the setup, 5 × 101 for the samples and 4 × 100 for the edges make 922 steps; the square's samples take 5 steps each and its edges 4 × 4.
+      // 1 for the bounds, 16 for the setup, 5 × 101 for the samples and 4 × 100 for the edges make 922 steps; the square's samples take 1 step each and its edges 4 × 4.
       expect([
         measured(() => comb.classifyQuad(quad([40, 40, 60, 60]))),
         measured(() => comb.classifyQuad(quad([200, 200, 210, 210]))),
@@ -335,7 +389,7 @@ describe('clip work', () => {
       ]).toStrictEqual([
         ['inside', 3688],
         ['outside', 4],
-        ['inside', 232],
+        ['inside', 152],
       ]);
     }),
   );
@@ -369,6 +423,32 @@ const RULES = ['nonzero', 'even-odd'] as const;
 
 // A coordinate with a fraction no integer clip coordinate shares, so that a quad's corners and grid points lie on no clip edge.
 const offCoordinate = small.map(value => value + 0.3137);
+
+// Draws a rectangle from opposite corners by re, by lines counter-clockwise, or by lines clockwise back to the first corner and closed.
+const draw = (path: PathBuilder, [x0, y0, x1, y1, how]: readonly [number, number, number, number, string]): void => {
+  if (how === 're') {
+    path.rectangle([x0, y0, x1 - x0, y1 - y0]);
+    return;
+  }
+  const corners =
+    how === 'clockwise'
+      ? ([
+          [x0, y1],
+          [x1, y1],
+          [x1, y0],
+          [x0, y0],
+        ] as const)
+      : ([
+          [x1, y0],
+          [x1, y1],
+          [x0, y1],
+        ] as const);
+  path.moveTo(x0, y0);
+  for (const [x, y] of corners) {
+    path.lineTo(x, y);
+  }
+  path.close();
+};
 
 describe('properties', () => {
   it(
@@ -432,6 +512,59 @@ describe('properties', () => {
             expect(disagreeing).toStrictEqual([]);
           },
         ),
+      );
+    }),
+  );
+
+  it(
+    'answers points and quads against chains of axis-aligned rectangles as the walk over their edges does',
+    inOperationOf(() => {
+      // 2^1014 keeps 50 times a coordinate within the magnitude the rectangle test takes and 2^1016 does not, 3e306 makes differences of coordinates overflow, and 1e308 makes coordinates overflow.
+      const scale = fc.constantFrom(1, 1e-7, 1e-3, 1e3, 1e150, 2 ** 1014, 2 ** 1016, 3e306, 1e308);
+      const corner = fc.integer({ min: -50, max: 50 });
+      // Opposite corners, drawn by re, by lines counter-clockwise, or by lines clockwise back to the first corner and closed.
+      const rectangle = fc.tuple(corner, corner, corner, corner, fc.constantFrom('re', 'counter-clockwise', 'clockwise'));
+      const matrix = fc.constantFrom<Matrix>(IDENTITY, [2, 0, 0, 0.5, 3, -7], [0, 1, -1, 0, 0, 0], [-1, 0, 0, 1, 0, 0], [0.5, 0, 0, -4, 1e-3, 0], TURN_30);
+      // A point between opposite corners of a rectangle in page space, at each corner or at a fraction of the way, which takes no difference of coordinates that could overflow, moved by a multiple of 1e-7 to land on either side of 1e-6 from a side.
+      const between = fc.oneof({ arbitrary: fc.constantFrom(0, 1), weight: 3 }, { arbitrary: fc.double({ min: -0.5, max: 1.5, noNaN: true }), weight: 1 });
+      const step = fc.integer({ min: -12, max: 12 });
+      const point = fc.tuple(fc.nat(), between, between, step, step);
+      fc.assert(
+        fc.property(
+          scale,
+          fc.array(rectangle, { minLength: 1, maxLength: 3 }),
+          matrix,
+          fc.array(point, { minLength: 1, maxLength: 12 }),
+          (factor, shapes, ctm, picks) => {
+            const rectangles = shapes.map(([x0, y0, x1, y1, how]) => [x0 * factor, y0 * factor, x1 * factor, y1 * factor, how] as const);
+            // The rectangle alone, and the same rectangle with a second subpath of one point at its first corner, which adds no edge and leaves its bounds as they are but is walked edge by edge, under the even-odd rule, by which a rectangle is filled the same.
+            let [plain, walked] = [Clip.NONE, Clip.NONE];
+            for (const box of rectangles) {
+              const alone = new PathBuilder(ctm);
+              draw(alone, box);
+              const decoy = new PathBuilder(ctm);
+              draw(decoy, box);
+              decoy.moveTo(box[0], box[1]);
+              [plain, walked] = [plain.intersect(alone, 'nonzero'), walked.intersect(decoy, 'even-odd')];
+            }
+            const points = picks.map(([which, u, v, stepX, stepY]) => {
+              const [x0, y0, x1, y1] = rectangles[which % rectangles.length] ?? [0, 0, 0, 0];
+              const [[ax, ay], [bx, by]] = [transformPoint(ctm, x0, y0), transformPoint(ctm, x1, y1)];
+              return [(1 - u) * ax + u * bx + stepX * 1e-7, (1 - v) * ay + v * by + stepY * 1e-7] as const;
+            });
+            const quads = points.map(([x, y], index) => {
+              const [otherX, otherY] = points[(index + 1) % points.length] ?? [x, y];
+              return quad([Math.min(x, otherX), Math.min(y, otherY), Math.max(x, otherX), Math.max(y, otherY)]);
+            });
+            const answers = (clip: Clip): ReadonlyArray<unknown> => [
+              ...points.map(([x, y]) => clip.classifyPoint(x, y)),
+              ...quads.map(corners => clip.classifyQuad(corners)),
+            ];
+            expect(answers(plain)).toStrictEqual(answers(walked));
+          },
+        ),
+        // A rectangle from y −1.5e308 to 1.5e308, where the difference between a point high inside it and its lower side overflows.
+        { examples: [[3e306, [[0, -50, 1, 50, 'counter-clockwise']], IDENTITY, [[0, 0.5, 0.85, 0, 0]]]] },
       );
     }),
   );

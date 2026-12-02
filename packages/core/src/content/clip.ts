@@ -3,7 +3,7 @@ import type { Point } from './path.ts';
 
 import { currentMeter } from '../document/operation.ts';
 
-import { MAX_CLIP_VERTICES, PathBuilder } from './path.ts';
+import { MAX_CLIP_VERTICES, PathBuilder, rectangleOf } from './path.ts';
 
 /** Four corners in page space, as x y pairs, in order around the quadrilateral. */
 export type Quad = readonly [number, number, number, number, number, number, number, number];
@@ -36,6 +36,8 @@ interface ClipPath {
   readonly bounds: Bounds;
   /** The edges a test against the path walks: one for each point of every polygon of two or more points. */
   readonly edges: number;
+  /** Whether the path is one rectangle with sides parallel to the page axes, positive area and coordinates within RECTANGLE_LIMIT, so that a point well inside its bounds is inside it without walking its edges. */
+  readonly rectangle: boolean;
 }
 
 // Bytes charged to the operation's processed-bytes budget for each step of classifying against a clip. A step is one path visited or one edge a point test walks, which costs about as much as inflating four bytes.
@@ -47,6 +49,19 @@ const QUAD_SETUP_STEPS = 16;
 
 const charge = (steps: number): void => {
   currentMeter().charge(STEP_BYTES * steps);
+};
+
+// Coordinates of at most this magnitude have finite differences, so the turns that test a point against a rectangle's sides have exact signs.
+const RECTANGLE_LIMIT = 2 ** 1020;
+
+const isRectangle = (polygons: ReadonlyArray<ReadonlyArray<Point>>): boolean => {
+  const [polygon] = polygons;
+  return (
+    polygons.length === 1 &&
+    polygon !== undefined &&
+    rectangleOf(polygon) !== undefined &&
+    polygon.every(([x, y]) => Math.abs(x) <= RECTANGLE_LIMIT && Math.abs(y) <= RECTANGLE_LIMIT)
+  );
 };
 
 const edgeCount = (polygons: ReadonlyArray<ReadonlyArray<Point>>): number =>
@@ -62,6 +77,16 @@ const boundsOf = (points: Iterable<Point>): Bounds => {
   }
   return { left, bottom, right, top };
 };
+
+const EVERYWHERE: Bounds = { left: -Infinity, bottom: -Infinity, right: Infinity, top: Infinity };
+
+// The intersection of two bounds; NaN in either stays NaN, so that no comparison with the result holds.
+const meet = (a: Bounds, b: Bounds): Bounds => ({
+  left: Math.max(a.left, b.left),
+  bottom: Math.max(a.bottom, b.bottom),
+  right: Math.min(a.right, b.right),
+  top: Math.min(a.top, b.top),
+});
 
 const overlaps = (a: Bounds, b: Bounds): boolean => a.left <= b.right && b.left <= a.right && a.bottom <= b.top && b.bottom <= a.top;
 
@@ -93,6 +118,11 @@ const insidePath = (path: ClipPath, p: Point): boolean => {
   if (p[0] < bounds.left - ON_EDGE || p[0] > bounds.right + ON_EDGE || p[1] < bounds.bottom - ON_EDGE || p[1] > bounds.top + ON_EDGE) {
     charge(1);
     return false;
+  }
+  // A point farther than ON_EDGE inside a rectangle's sides lies between its two vertical sides, exactly one of which the ray from it crosses, so the walk below would find it inside by either rule (8.5.3.3.2 and 8.5.3.3.3). The signs of the turns are exact, since each horizontal side has ends of equal y and coordinates within RECTANGLE_LIMIT have finite differences.
+  if (path.rectangle && p[0] > bounds.left + ON_EDGE && p[0] < bounds.right - ON_EDGE && p[1] > bounds.bottom + ON_EDGE && p[1] < bounds.top - ON_EDGE) {
+    charge(1);
+    return true;
   }
   charge(1 + path.edges);
   let winding = 0;
@@ -179,11 +209,31 @@ export class Clip {
   private readonly path: ClipPath | undefined;
   /** The number of vertices of all the clip's paths. */
   readonly vertices: number;
+  // The number of the clip's paths.
+  private readonly count: number;
+  // The intersection of every path's bounds widened by ON_EDGE: a point outside it is outside some path.
+  private readonly widened: Bounds;
+  // When every path is a rectangle, the intersection of their bounds narrowed by ON_EDGE: a point inside it is inside every path.
+  private readonly narrowed: Bounds | undefined;
 
   private constructor(parent: Clip | undefined, path: ClipPath | undefined, vertices: number) {
     this.parent = parent;
     this.path = path;
     this.vertices = vertices;
+    this.count = (parent?.count ?? 0) + (path === undefined ? 0 : 1);
+    const widened = parent?.widened ?? EVERYWHERE;
+    const narrowed = parent === undefined ? EVERYWHERE : parent.narrowed;
+    if (path === undefined) {
+      this.widened = widened;
+      this.narrowed = narrowed;
+      return;
+    }
+    const { left, bottom, right, top } = path.bounds;
+    this.widened = meet(widened, { left: left - ON_EDGE, bottom: bottom - ON_EDGE, right: right + ON_EDGE, top: top + ON_EDGE });
+    this.narrowed =
+      narrowed === undefined || !path.rectangle
+        ? undefined
+        : meet(narrowed, { left: left + ON_EDGE, bottom: bottom + ON_EDGE, right: right - ON_EDGE, top: top - ON_EDGE });
   }
 
   /** This clip intersected with a path, as W or W* followed by a painting operator make it. */
@@ -194,7 +244,7 @@ export class Clip {
       return new Clip(undefined, undefined, vertices);
     }
     const polygons = path.polygons();
-    return new Clip(this, { polygons, rule, bounds: boundsOf(polygons.flat()), edges: edgeCount(polygons) }, vertices);
+    return new Clip(this, { polygons, rule, bounds: boundsOf(polygons.flat()), edges: edgeCount(polygons), rectangle: isRectangle(polygons) }, vertices);
   }
 
   /** This clip intersected with a path whose shape is not known, such as glyph outlines, which makes every later classification `unknown`. */
@@ -220,6 +270,16 @@ export class Clip {
     }
     if (this.vertices > MAX_CLIP_VERTICES) {
       return 'unknown';
+    }
+    // These bounds answer as the paths' own tests would: a point outside `widened` fails the bounds check of some path, and one inside `narrowed` passes the rectangle check of every path.
+    const { widened, narrowed } = this;
+    if (x < widened.left || x > widened.right || y < widened.bottom || y > widened.top) {
+      charge(1);
+      return 'outside';
+    }
+    if (narrowed !== undefined && x > narrowed.left && x < narrowed.right && y > narrowed.bottom && y < narrowed.top) {
+      charge(1);
+      return 'inside';
     }
     for (const path of this.paths()) {
       if (!insidePath(path, [x, y])) {
@@ -259,7 +319,7 @@ export class Clip {
         result = 'partial';
       }
     }
-    const crossed = result === 'partial' && [...this.paths()].length > 1;
+    const crossed = result === 'partial' && this.count > 1;
     if (crossed && !gridPoints(corners).some(([x, y]) => this.classifyPoint(x, y) === 'inside')) {
       return 'outside';
     }
