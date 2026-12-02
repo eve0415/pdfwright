@@ -208,7 +208,7 @@ Both reads refuse external-file streams with `UnsupportedFeatureError` reason `e
 
 `listFonts`, `listColorants`, `walkPaints`, `extractText` and `matchText` read a loaded document without changing it.
 Damaged content never makes them throw: what cannot be read becomes a warning or a problem, and the page results of `listColorants`, `walkPaints` and `extractText` say `complete: false`.
-They throw `InvalidArgumentError` for a page index that is not a page or a mode, limit or page list outside its type, as `orderGlyphs` does for a layout it does not know, and `ResourceLimitError` past their limits.
+They throw `InvalidArgumentError` for a page index that is not a page or a mode, limit or page list outside its type, as `groupGlyphs` and `orderGlyphs` do for a layout outside `GlyphLayout`, and `ResourceLimitError` past their limits.
 The inspection functions bound content interpretation as follows. A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts each time it is drawn.
 `extractText`, `listFonts`, `listColorants` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page; an absent or `null` option is the default.
 `listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
@@ -376,7 +376,9 @@ Renderers and RIPs do not all draw what the specification hides: Ghostscript 10.
 Its `annotations` option reads the normal appearances of `'printable'` annotations or `'all'` of them after the page content, and none by default.
 Its `cmapProvider` option supplies predefined CMaps: Identity-H and Identity-V are built in, and without a provider a string in another CMap of ISO 32000-1 Table 118 has `reason: 'predefined-cmap-unavailable'`. A caller loads such files, for example from Adobe's `cmap-resources` and `mapping-resources-pdf` repositories, before extracting, since extraction is synchronous.
 
-`orderGlyphs(glyphs, layout)` keeps the `content` order, the order the content stream draws them in, or orders glyphs in `rows` top to bottom and left to right, or in `columns-rtl` right to left and top to bottom.
+`groupGlyphs(glyphs, layout)` returns one group per row in `rows` (top to bottom, with glyphs left to right) or per column in `columns-rtl` (right to left, with glyphs top to bottom).
+`content` returns one group in the order the content stream draws the glyphs in, and empty input returns no groups for any layout.
+Use the groups to insert line breaks or spaces when joining text. `orderGlyphs(glyphs, layout)` returns the same glyphs in a flat array.
 It does not detect the layout: mixed layouts on one page, rotated pages and bidirectional text are not handled, and ruby set beside its base text becomes a row or column of its own, so a caller selects the glyphs to order (by region, font or size) first.
 
 ### Checking the text of a proof

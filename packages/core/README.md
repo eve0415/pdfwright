@@ -6,6 +6,10 @@ Install with `pnpm add @pdfwright/core`.
 
 See the [repository README](https://github.com/eve0415/pdfwright#readme) for usage and API details.
 
+## Text reading order
+
+Pass glyphs from `extractText` to `groupGlyphs(glyphs, layout)` to get one group per row or right-to-left column, or one group in content order. Empty input returns no groups. `orderGlyphs(glyphs, layout)` flattens those groups. See [Text](https://github.com/eve0415/pdfwright#text) for the layout rules.
+
 ## Page boxes
 
 `LoadedPage.boxes()` and `LoadedPage.box(name)` return fresh box objects, rectangle arrays and ancestor references. Changing a returned value does not change another returned box or the document; use `setBox` to edit a page boundary.

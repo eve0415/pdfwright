@@ -8,7 +8,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { extractText } from './extractText.ts';
-import { orderGlyphs } from './orderGlyphs.ts';
+import { groupGlyphs, orderGlyphs } from './orderGlyphs.ts';
 
 // F1 draws code 65 (A) 600 thousandths wide; H is Identity-H with CID 32 500 thousandths wide and every other CID 1000.
 const OBJECTS = [
@@ -65,15 +65,19 @@ const boxed = (index: number, [left, bottom, right, top]: readonly [number, numb
 });
 
 const LAYOUTS: ReadonlyArray<GlyphLayout> = ['content', 'rows', 'columns-rtl'];
+const CONTENT = 'BT /F1 10 Tf 100 100 Td (AB) Tj ET BT /F1 10 Tf 100 200 Td (BA) Tj ET';
+const ROWS = 'BT /F1 10 Tf 100 100 Td (AB) Tj ET BT /F1 10 Tf 200 200 Td (A) Tj -100 0 Td (B) Tj ET';
+const COLUMNS =
+  'BT /H 10 Tf 100 300 Td <0041> Tj 0 -10 Td <0041> Tj ET BT /H 10 Tf 120 300 Td <0041> Tj 0 -10 Td <0041> Tj 5 -10 Td <0020> Tj -5 0 Td <0020> Tj ET';
 
 describe('glyph order', () => {
   it('keeps content order', () => {
-    const shown = glyphs('BT /F1 10 Tf 100 100 Td (AB) Tj ET BT /F1 10 Tf 100 200 Td (BA) Tj ET');
+    const shown = glyphs(CONTENT);
     expect(indexes(orderGlyphs(shown.toReversed(), 'content'))).toStrictEqual([0, 1, 2, 3]);
   });
 
   it('orders rows top to bottom and each row left to right', () => {
-    const shown = glyphs('BT /F1 10 Tf 100 100 Td (AB) Tj ET BT /F1 10 Tf 200 200 Td (A) Tj -100 0 Td (B) Tj ET');
+    const shown = glyphs(ROWS);
     expect(indexes(orderGlyphs(shown, 'rows'))).toStrictEqual([3, 2, 0, 1]);
   });
 
@@ -87,9 +91,7 @@ describe('glyph order', () => {
 
   it('orders columns right to left, each top to bottom, with glyphs that share a top left to right', () => {
     // Two columns of full-width glyphs, the right one ending in a pair of half-width glyphs side by side, drawn right first, as tate-chu-yoko is.
-    const shown = glyphs(
-      'BT /H 10 Tf 100 300 Td <0041> Tj 0 -10 Td <0041> Tj ET BT /H 10 Tf 120 300 Td <0041> Tj 0 -10 Td <0041> Tj 5 -10 Td <0020> Tj -5 0 Td <0020> Tj ET',
-    );
+    const shown = glyphs(COLUMNS);
     expect(indexes(orderGlyphs(shown, 'columns-rtl'))).toStrictEqual([2, 3, 5, 4, 0, 1]);
   });
 
@@ -150,5 +152,36 @@ describe('properties', () => {
         expect([ordered.toSorted((a, b) => a - b), indexes(orderGlyphs(permuted, chosen))]).toStrictEqual([indexes(placed), ordered]);
       }),
     );
+  });
+});
+
+describe('glyph groups', () => {
+  it.each([
+    ['content', CONTENT, [[0, 1, 2, 3]]],
+    [
+      'rows',
+      ROWS,
+      [
+        [3, 2],
+        [0, 1],
+      ],
+    ],
+    [
+      'columns-rtl',
+      COLUMNS,
+      [
+        [2, 3, 5, 4],
+        [0, 1],
+      ],
+    ],
+  ] as const)('returns ordered groups for %s', (layout, content, expected) => {
+    const shown = glyphs(content).toReversed();
+    const grouped = groupGlyphs(shown, layout);
+    expect(grouped.map(indexes)).toStrictEqual(expected);
+    expect(grouped.flat()).toStrictEqual(orderGlyphs(shown, layout));
+  });
+
+  it.each(LAYOUTS)('returns no groups for empty input in %s', layout => {
+    expect(groupGlyphs([], layout)).toStrictEqual([]);
   });
 });

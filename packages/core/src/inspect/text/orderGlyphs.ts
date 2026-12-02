@@ -52,28 +52,32 @@ const LAYOUTS: ReadonlyArray<GlyphLayout> = ['content', 'rows', 'columns-rtl'];
 const byIndex = (a: Placed, b: Placed): number => a.glyph.index - b.glyph.index;
 
 /**
- * Orders glyphs for reading. `content` keeps the order the content stream draws them in.
- * `rows` groups glyphs whose boxes' vertical extents overlap by at least half the smaller extent into rows, orders the rows top to bottom and each row left to right.
- * `columns-rtl` groups by horizontal overlap into columns, orders the columns right to left and each column top to bottom, glyphs that share a top (a tate-chu-yoko pair) left to right.
+ * Groups glyphs in reading order. Empty input returns no groups.
+ * `content` returns one group in the order the content stream draws the glyphs in.
+ * `rows` groups glyphs by vertical overlap of at least half the smaller extent, with rows top to bottom and glyphs within each row left to right.
+ * `columns-rtl` uses the same rule for horizontal overlap, with columns right to left and glyphs within each column top to bottom. Glyphs that share a top, such as a tate-chu-yoko pair, read left to right.
  * A layout outside GlyphLayout throws InvalidArgumentError.
  * The layout is not detected: mixed layouts on one page, rotated pages and bidirectional text are not handled, and ruby set beside its base text becomes a row or column of its own; select the glyphs to order (by region, font or size) first.
  */
-export const orderGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<PageGlyph> => {
+export const groupGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<ReadonlyArray<PageGlyph>> => {
   if (!LAYOUTS.includes(layout)) {
-    throw new InvalidArgumentError(`orderGlyphs: layout ${JSON.stringify(layout)} is not one of ${LAYOUTS.join(', ')}`);
+    throw new InvalidArgumentError(`Glyph layout ${JSON.stringify(layout)} is not one of ${LAYOUTS.join(', ')}`);
+  }
+  if (layout === 'content') {
+    return glyphs.length === 0 ? [] : [glyphs.toSorted((a, b) => a.index - b.index)];
   }
   const items = glyphs.map(glyph => placed(glyph));
-  if (layout === 'content') {
-    return items.toSorted(byIndex).map(item => item.glyph);
-  }
   if (layout === 'rows') {
     const sorted = items.toSorted((a, b) => b.top - a.top || byIndex(a, b));
     const rows = groups(sorted, item => [item.bottom, item.top]);
-    return rows.flatMap(row => row.toSorted((a, b) => a.left - b.left || byIndex(a, b)).map(item => item.glyph));
+    return rows.map(row => row.toSorted((a, b) => a.left - b.left || byIndex(a, b)).map(item => item.glyph));
   }
   const sorted = items.toSorted((a, b) => b.right - a.right || byIndex(a, b));
   const columns = groups(sorted, item => [item.left, item.right]);
-  return columns.flatMap(column =>
+  return columns.map(column =>
     column.toSorted((a, b) => (Math.abs(b.top - a.top) < SAME_TOP ? a.left - b.left : b.top - a.top) || byIndex(a, b)).map(item => item.glyph),
   );
 };
+
+/** Orders glyphs for reading by flattening the groups returned by {@link groupGlyphs} for the given layout. */
+export const orderGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<PageGlyph> => groupGlyphs(glyphs, layout).flat();
