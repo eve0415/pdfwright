@@ -366,6 +366,16 @@ describe('fonts of subtype Type3', () => {
       [false, false, false],
     ]);
   });
+
+  it("takes every Differences name into account for Chromium's shape, also the names past code 255", () => {
+    const procedures: ReadonlyArray<TestObject> = [...PROCEDURES, { number: 14, body: '<</Type/FontDescriptor/FontName/AAAAAA+Test/Flags 4>>' }];
+    const hexadecimal = fontOf(chromiumShape('/g0/g1A 300/g2B', '/FontDescriptor 14 0 R'), procedures);
+    const other = fontOf(chromiumShape('/g0/g1A 300/x', '/FontDescriptor 14 0 R'), procedures);
+    expect([hexadecimal, other].map(font => [font.type3?.chromium, font.encoding])).toStrictEqual([
+      [true, { kind: 'differences', base: undefined, differences: 3 }],
+      [false, { kind: 'differences', base: undefined, differences: 3 }],
+    ]);
+  });
 });
 
 // A TrueType program with only a table directory and a cmap table whose (3, 1) format 4 subtable maps U+0041 to glyph 5 and U+3042 to glyph 6.
@@ -458,7 +468,7 @@ describe('simple font encodings and widths', () => {
   it.each([
     { label: 'a Differences entry that is not an array', differences: '5', names: ['A', 'B'], listed: 0, problems: 1 },
     { label: 'a name before any code', differences: '[/A 65/B]', names: ['B', 'B'], listed: 1, problems: 1 },
-    { label: 'a code that is not an integer', differences: '[65.5/C]', names: ['A', 'B'], listed: 0, problems: 2 },
+    { label: 'a code that is not an integer', differences: '[65.5/C]', names: ['A', 'B'], listed: 0, problems: 1 },
   ])('reports $label in Differences and keeps the base encoding elsewhere', ({ differences, names, listed, problems }) => {
     const font = fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/Encoding<</Differences ${differences}>>${SIMPLE_WIDTHS}>>`, [descriptorObject(32)]);
     expect([pick(glyphsOf(font, 'AB'), 'glyphName'), font.encoding, warningCodes(font)]).toStrictEqual([

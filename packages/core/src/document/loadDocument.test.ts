@@ -20,6 +20,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { currentMeter, withOperation } from './operation.ts';
+import { placePage } from './place/placePage.ts';
 import { rect } from './rect.ts';
 
 const catalog = { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' };
@@ -302,6 +303,22 @@ describe('loading documents', () => {
       ['intact', []],
       ['intact', ['duplicate-key']],
     ]);
+  });
+
+  it('does not report a readable object as dropped when it has a duplicate key', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [catalog, pages, { number: 3, body: '<</A 1/A 2>>' }],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const value = document.get(pdfReference(3, 0));
+    const saved = document.save();
+    const expected = { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('A').bytes, pdfInteger(2)]]) };
+    expect([value, saved.warnings, loadDocument(saved.toBytes()).get(pdfReference(3, 0))]).toStrictEqual([expected, [], expected]);
   });
 
   it('reports a generated file cut to 90 percent and names bytes lost by a full save', () => {
@@ -688,6 +705,39 @@ describe('save modes', () => {
   });
 });
 
+describe('catalog edits while drawing a form', () => {
+  it('reports a catalog replaced by a non-dictionary before installing the form layers', () => {
+    const source = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R]/D<<>>>>>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</Properties<</Layer 5 0 R>>>>/Contents 4 0 R>>' },
+            { number: 4, body: streamBody('', '/OC /Layer BDC 1 2 3 4 re f EMC') },
+            { number: 5, body: '<</Type/OCG/Name(Ink)>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const target = loadDocument(onePage.bytes);
+    const form = placePage(target, source, 0);
+    const pageReference = target.page(0).reference;
+    const before = target.get(pageReference);
+    target.set(pdfReference(1, 0), pdfInteger(17));
+    const draw = (): void => {
+      target.page(0).appendContent(content => {
+        content.form(form, [1, 0, 0, 1, 0, 0]);
+      });
+    };
+    expect(draw).toThrow(ParseError);
+    expect(draw).toThrow(expect.objectContaining({ offset: 0 }));
+    expect([target.get(pdfReference(1, 0)), target.get(pageReference)]).toStrictEqual([pdfInteger(17), before]);
+  });
+});
+
 describe('copies handed out', () => {
   it('returns a fresh catalog on every call and refuses a catalog replaced by a non-dictionary', () => {
     const document = loadDocument(base.bytes);
@@ -822,6 +872,26 @@ describe('object locations', () => {
     trailer: '/Root 1 0 R',
   };
 
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a number', 1],
+    ['a different kind', { ...pdfReference(1, 0), kind: 'integer' }],
+    ['a missing object number', { kind: 'reference', generation: 0 }],
+    ['a missing generation', { kind: 'reference', objectNumber: 1 }],
+    ['a string object number', { kind: 'reference', objectNumber: '1', generation: 0 }],
+    ['object number zero', { kind: 'reference', objectNumber: 0, generation: 0 }],
+    ['an object number past the limit', { kind: 'reference', objectNumber: 2_147_483_648, generation: 0 }],
+    ['a negative generation', { kind: 'reference', objectNumber: 1, generation: -1 }],
+    ['a generation past the limit', { kind: 'reference', objectNumber: 1, generation: 65_536 }],
+  ] as const)('refuses %s as an object location reference', (_label, reference) => {
+    const document = loadDocument(base.bytes);
+    const input = Object.defineProperty({ reference: pdfReference(1, 0) }, 'reference', { value: reference });
+    const locate = () => document.objectLocation(input.reference);
+    expect(locate).toThrow(InvalidArgumentError);
+    expect(locate).toThrow(expect.objectContaining({ code: 'invalid-argument', reason: undefined }));
+  });
+
   it.each(['classic', 'stream'] as const)('reports file offsets, free entries and absent numbers in a %s cross-reference section', xref => {
     const pdf = buildPdf([
       { xref, objects: [catalog, pages, { number: 4, generation: 3, body: '(file)' }], free: [{ number: 3, generation: 2 }], trailer: '/Root 1 0 R' },
@@ -833,11 +903,13 @@ describe('object locations', () => {
       document.objectLocation(pdfReference(3, 2)),
       document.objectLocation(pdfReference(3, 0)),
       document.objectLocation(pdfReference(xref === 'classic' ? 5 : 6, 0)),
+      document.objectLocation(pdfReference(2_147_483_647, 65_535)),
     ]).toStrictEqual([
       { kind: 'file', offset: pdf.offsets.get(1) },
       { kind: 'file', offset: pdf.offsets.get(4) },
       { kind: 'free' },
       { kind: 'free' },
+      { kind: 'absent' },
       { kind: 'absent' },
     ]);
   });

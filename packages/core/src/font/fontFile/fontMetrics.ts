@@ -198,26 +198,27 @@ const preference = (platform: number, encoding: number, language: number): numbe
   return platform === 1 && encoding === 0 ? 3 : -1;
 };
 
+// The string is built one code unit at a time, since a record holds up to 65,535 bytes, too many to pass as arguments at once.
 const decodeName = (bytes: Uint8Array, platform: number): string | undefined => {
-  const units: Array<number> = [];
+  let text = '';
   if (platform === 1) {
     for (let index = 0; index < bytes.length; index++) {
       const byte = bytes[index] ?? 0;
       if (byte >= 0x80) {
         return undefined;
       }
-      units.push(byte);
+      text += String.fromCharCode(byte);
     }
-    return String.fromCharCode(...units);
+    return text;
   }
   // The Windows and Unicode platforms store UTF-16BE.
   if (bytes.length % 2 !== 0) {
     return undefined;
   }
   for (let index = 0; index < bytes.length; index += 2) {
-    units.push((bytes[index] ?? 0) * 256 + (bytes[index + 1] ?? 0));
+    text += String.fromCharCode((bytes[index] ?? 0) * 256 + (bytes[index + 1] ?? 0));
   }
-  return String.fromCharCode(...units);
+  return text;
 };
 
 // OpenType 1.9.1, name: version, count and storageOffset, then 12-byte NameRecords of platformID, encodingID, languageID, nameID, length and string offset from storageOffset; name ID 1 is the font family name and name ID 6 the PostScript name.

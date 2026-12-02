@@ -49,7 +49,7 @@ export interface ComponentPacket {
 export interface MetadataPackets {
   readonly components: ReadonlyArray<ComponentPacket>;
   readonly orphans: ReadonlyArray<PdfReference>;
-  /** The packet headers a byte scan of the source finds, by where each lies. */
+  /** Counts packet headers by location, scanning filtered metadata streams once each in their decoded form. */
   readonly scanned: ScannedPackets;
 }
 

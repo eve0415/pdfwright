@@ -149,6 +149,16 @@ export const pdfDictionary = (entries: PdfDictionaryEntries = new PdfDictionaryE
   entries,
 });
 
+// ISO 32000-1:2008, 7.3.10 and Annex C, Table C.1.
+export const validateReferenceNumbers = (objectNumber: number, generation: number): void => {
+  if (!Number.isSafeInteger(objectNumber) || objectNumber < 1 || objectNumber > 2_147_483_647) {
+    throw new InvalidArgumentError('invalid object number');
+  }
+  if (!Number.isSafeInteger(generation) || generation < 0 || generation > 65_535) {
+    throw new InvalidArgumentError('invalid generation');
+  }
+};
+
 /**
  * Names an indirect object with number 1–2,147,483,647 and generation 0–65,535 under ISO 32000-1:2008, 7.3.10 and Annex C, Table C.1.
  * @param objectNumber Positive in-range integer.
@@ -156,11 +166,6 @@ export const pdfDictionary = (entries: PdfDictionaryEntries = new PdfDictionaryE
  * @throws InvalidArgumentError with no reason for either invalid bound.
  */
 export const pdfReference = (objectNumber: number, generation: number): Extract<PdfObject, { kind: 'reference' }> => {
-  if (!Number.isSafeInteger(objectNumber) || objectNumber < 1 || objectNumber > 2_147_483_647) {
-    throw new InvalidArgumentError('invalid object number');
-  }
-  if (!Number.isSafeInteger(generation) || generation < 0 || generation > 65_535) {
-    throw new InvalidArgumentError('invalid generation');
-  }
+  validateReferenceNumbers(objectNumber, generation);
   return { kind: 'reference', objectNumber, generation };
 };

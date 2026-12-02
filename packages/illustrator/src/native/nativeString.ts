@@ -1,7 +1,7 @@
 import { ValidationError } from '@pdfwright/core';
 
 const encoder = new TextEncoder();
-const utf8 = new TextDecoder('utf-8', { fatal: true });
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 export const isUtf8 = (bytes: Uint8Array): boolean => {
   try {

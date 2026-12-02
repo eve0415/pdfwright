@@ -189,7 +189,7 @@ const LETTER_ESCAPES: ReadonlyMap<string, number> = new Map([
 ]);
 const encoder = new TextEncoder();
 // A name's bytes are UTF-8, and a byte order mark at their start is part of the name.
-const nameDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+const nameDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 
 const appendUtf8 = (bytes: Array<number>, text: string): void => {
   for (const byte of encoder.encode(text)) {

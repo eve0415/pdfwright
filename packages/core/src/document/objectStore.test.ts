@@ -12,7 +12,7 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { PdfDictionaryEntries, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -385,6 +385,113 @@ describe('object store', () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(() => store.resolve(4, 0)).toThrow(expect.objectContaining(error));
     }
+  });
+
+  it('keeps two parsed strings at their combined cache cost and evicts one a byte below it', () => {
+    const objects = [
+      { number: 1, body: '(a)' },
+      { number: 2, body: '(bc)' },
+    ];
+    const read = (parsedObjectCacheBytes: number) => {
+      const { store } = storeOf(objects, { parsedObjectCacheBytes });
+      const first = store.load(1);
+      const second = store.load(2);
+      return { values: [first?.value, second?.value], reused: store.load(1) === first };
+    };
+    // Three and four syntax bytes cost 120 and 160 bytes, plus 128 bytes per parsed object.
+    expect([read(536), read(535)]).toStrictEqual([
+      { values: [literal('a'), literal('bc')], reused: true },
+      { values: [literal('a'), literal('bc')], reused: false },
+    ]);
+  });
+
+  it('promotes a cached object read without stream data before evicting the least recently read object', () => {
+    const { store } = storeOf(
+      [
+        { number: 1, body: '(aa)' },
+        { number: 2, body: '(bb)' },
+        { number: 3, body: '(cc)' },
+      ],
+      { parsedObjectCacheBytes: 576 },
+    );
+    const first = store.load(1);
+    const second = store.load(2);
+    const visited = store.loadWithoutData(1);
+    const third = store.load(3);
+    const retained = store.load(1);
+    const reread = store.load(2);
+    expect([visited === first, retained === first, reread === second, [retained?.value, reread?.value, third?.value]]).toStrictEqual([
+      true,
+      true,
+      false,
+      [literal('aa'), literal('bb'), literal('cc')],
+    ]);
+  });
+
+  it('keeps a joined stream when a replacement dictionary shares its encoded data', () => {
+    const { store } = storeOf([], { parsedObjectCacheBytes: 2048 });
+    const data = streamBytesFromSpans([Uint8Array.of(2, 3), Uint8Array.of(5, 7, 11)], 5);
+    const previous: PdfObject = { kind: 'stream', dictionary: new PdfDictionaryEntries(), data };
+    const replacement: PdfObject = { ...previous, dictionary: new PdfDictionaryEntries() };
+    const result = inOperation(() => {
+      const joined = store.joinStream(data);
+      store.discardStreamJoin(1, previous, replacement);
+      const before = currentMeter().used;
+      const again = store.joinStream(data);
+      return { bytes: again, reused: again === joined, charge: currentMeter().used - before };
+    });
+    expect(result).toStrictEqual({ bytes: Uint8Array.of(2, 3, 5, 7, 11), reused: true, charge: 0 });
+  });
+
+  it('promotes a decoded stream read again before the fifth stream evicts the oldest', () => {
+    const pdf = fiveStreams('none');
+    const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { parsedObjectCacheBytes: 0 });
+    const result = inOperation(() => {
+      const first = store.objectStream(10);
+      const second = store.objectStream(11);
+      store.objectStream(12);
+      store.objectStream(13);
+      store.objectStream(10);
+      store.objectStream(14);
+      const retained = store.objectStream(10);
+      const reread = store.objectStream(11);
+      return { reused: [retained === first, reread === second], streams: [retained, reread], originals: [first, second] };
+    });
+    expect(result.reused).toStrictEqual([true, false]);
+    expect(result.streams).toStrictEqual(result.originals);
+  });
+
+  it('restores an outer watcher after an inner read throws, then removes it when the outer read returns', () => {
+    const { store } = storeOf([
+      { number: 1, body: '(aa)' },
+      { number: 2, body: '(bb)' },
+    ]);
+    store.load(1);
+    const outer: Array<number> = [];
+    const inner: Array<number> = [];
+    let caught: unknown;
+    const values = store.watch(
+      number => outer.push(number),
+      () => {
+        const first = store.load(1)?.value;
+        try {
+          store.watch(
+            number => inner.push(number),
+            () => {
+              store.load(2);
+              throw new ParseError('unreadable object', 17);
+            },
+          );
+        } catch (error: unknown) {
+          caught = error;
+        }
+        return [first, store.load(1)?.value];
+      },
+    );
+    store.load(2);
+    expect(caught).toBeInstanceOf(ParseError);
+    expect(caught).toMatchObject({ offset: 17 });
+    expect([outer, inner, values]).toStrictEqual([[1, 1], [2], [literal('aa'), literal('aa')]]);
   });
 
   it('re-parses an evicted object and keeps the newest object even when it alone exceeds the budget', () => {

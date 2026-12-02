@@ -80,6 +80,64 @@ const name = (text: string): Uint8Array => pdfName(text).bytes;
 const ref = (number: number, generation = 0): PdfReference => pdfReference(number, generation);
 
 describe('object changes', () => {
+  it('recognises assigned object numbers at both ends of the added range, including deleted additions', () => {
+    const objects = editsOf(load());
+    const before = [5, 6, 7].map(number => objects.added(number));
+    const first = objects.add(pdfInteger(17));
+    const second = objects.add(pdfInteger(29));
+    objects.delete(first);
+    expect([before, first, second, [5, 6, 7, 8].map(number => objects.added(number))]).toStrictEqual([
+      [false, false, false],
+      ref(6),
+      ref(7),
+      [false, true, true, false],
+    ]);
+  });
+
+  it('notifies the store watcher when reading replaced, added and deleted objects', () => {
+    const objects = editsOf(load());
+    objects.set(ref(5, 2), pdfInteger(17));
+    const added = objects.add(pdfInteger(29));
+    const seen: Array<number> = [];
+    const values = objects.store.watch(
+      number => seen.push(number),
+      () => {
+        const replaced = objects.get(ref(5, 2));
+        const created = objects.get(added);
+        objects.delete(ref(5, 2));
+        return [replaced, created, objects.get(ref(5, 2))];
+      },
+    );
+    expect([seen, values]).toStrictEqual([
+      [5, 6, 5],
+      [pdfInteger(17), pdfInteger(29), { kind: 'null' }],
+    ]);
+  });
+
+  it('judges a replaced object by its source spelling, while a new object has no source spelling', () => {
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+            { number: 3, body: '(a\rb)' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+    );
+    const objects = editsOf(document);
+    objects.set(ref(3), pdfInteger(17));
+    const added = objects.add(pdfInteger(29));
+    expect(inOperation(() => [objects.spelling(3), objects.spelling(added.objectNumber), objects.spelling(added.objectNumber + 1)])).toStrictEqual([
+      { regular: true, carriageReturn: true },
+      { regular: true, carriageReturn: false },
+      { regular: false, carriageReturn: true },
+    ]);
+  });
+
   it('charges the nonempty chunks of a generated stream as one descriptor', () => {
     const document = load();
     const dictionary = new PdfDictionaryEntries();

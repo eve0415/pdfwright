@@ -71,7 +71,7 @@ const BLOCK_ALLOWANCE_BYTES = 1024 * 1024;
 // No specification defines the private-data blocks. Two key spellings are observed: AIPDFPrivateData<n>, which this package writes and which files with ContainerVersion 9 carry, and AIPrivateData<n>, which files saved by Illustrator 28 to 31 with ContainerVersion 11 and 12 carry.
 const BLOCK_KEY = /^(AIPDFPrivateData|AIPrivateData)(\d+)$/u;
 // ISO 32000-1:2008, 7.3.5: a name is its sequence of bytes, so a block key is matched on every byte written, and a leading UTF-8 byte order mark is kept rather than dropped.
-const blockKeyDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+const blockKeyDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
 
 const resolve = (loaded: LoadedDocument, value: PdfObject | undefined, what: string): PdfObject => {
   if (value === undefined) {

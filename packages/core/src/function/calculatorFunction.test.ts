@@ -311,3 +311,12 @@ describe('properties', () => {
     );
   });
 });
+
+it('limits the calculator operand stack including the initial inputs', () => {
+  const inputs = Array.from({ length: 100 }, (_, index) => index / 100);
+  expect(calculator('{}', 100, 100)(inputs)).toStrictEqual(inputs);
+  const evaluate = calculator('{}', 101, 101);
+  const overflow = () => evaluate([...inputs, 1]);
+  expect(overflow).toThrow(ResourceLimitError);
+  expect(overflow).toThrow(expect.objectContaining({ reason: 'calculator-stack-values' }));
+});

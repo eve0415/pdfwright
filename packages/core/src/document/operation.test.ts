@@ -31,7 +31,15 @@ import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { loadDocument } from './loadDocument.ts';
-import { currentMeter, defaultMaxProcessedBytes, operationBudgets, OperationScopeError, withBudgets, withOperation } from './operation.ts';
+import {
+  currentMeter,
+  defaultMaxImageBytes,
+  defaultMaxProcessedBytes,
+  operationBudgets,
+  OperationScopeError,
+  withBudgets,
+  withOperation,
+} from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
@@ -108,6 +116,10 @@ describe('operation scope', () => {
       return currentMeter().used;
     });
     expect(used).toBe(4);
+  });
+
+  it('defaults image work to 4 GiB until 64 times the source exceeds it', () => {
+    expect([0, 67_108_863, 67_108_864, 67_108_865].map(defaultMaxImageBytes)).toStrictEqual([4_294_967_296, 4_294_967_296, 4_294_967_296, 4_294_967_360]);
   });
 
   it('installs caller-held budgets around one step and restores the running operation after it', () => {
