@@ -402,6 +402,31 @@ describe('clip work', () => {
     expect(() => classify(403)).toThrow(ResourceLimitError);
     expect(() => classify(403)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
+
+  it(
+    'counts no edge for a subpath of one point',
+    inOperationOf(() => {
+      // A rectangle with a second subpath of one point is no longer read as a rectangle, so a point test walks its 4 edges.
+      const path = new PathBuilder(IDENTITY);
+      path.rectangle([0, 0, 100, 100]);
+      path.moveTo(50, 50);
+      expect(measured(() => Clip.NONE.intersect(path, 'nonzero').classifyPoint(30, 30))).toStrictEqual(['inside', 20]);
+    }),
+  );
+
+  it(
+    'finds a point within 1e-6 inside the left side of a clip inside it, whatever shortcuts the clip takes',
+    inOperationOf(() => {
+      const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
+      const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
+      expect([comb.classifyPoint(5e-7, 50), comb.classifyPoint(-5e-7, 50), square.classifyPoint(5e-7, 50), square.classifyPoint(-5e-7, 50)]).toStrictEqual([
+        'inside',
+        'inside',
+        'inside',
+        'inside',
+      ]);
+    }),
+  );
 });
 
 type Polygon = ReadonlyArray<readonly [number, number]>;
