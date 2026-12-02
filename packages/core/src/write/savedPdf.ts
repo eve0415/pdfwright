@@ -4,7 +4,11 @@ import type { SaveWarning } from '../save/saveWarning.ts';
 import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { operationBudgets, withBudgets } from '../document/operation.ts';
 
-/** A saved PDF held as ordered chunks with views of the source file, segmented stream spans, contiguous stream data of 16,384 bytes or more, and new buffers. Views may share memory with the document. Leave each chunk unchanged. */
+/**
+ * A saved PDF held as ordered chunks with views of the source file, segmented stream spans, contiguous stream data of 16,384 bytes or more, and new buffers.
+ * Views can share memory with later saves and with other documents that attach the same prepared image.
+ * Do not change the chunks or transfer their buffers. A later save that reaches a detached buffer throws InvalidArgumentError with reason `detached-input`.
+ */
 export interface BufferedSavedPdf {
   readonly kind: 'buffered';
   readonly chunks: ReadonlyArray<Uint8Array>;
@@ -14,7 +18,7 @@ export interface BufferedSavedPdf {
   readonly warnings: ReadonlyArray<SaveWarning>;
   /** Joins the chunks into one new array, which doubles the memory a large file needs. */
   toBytes: () => Uint8Array<ArrayBuffer>;
-  /** Reads the chunks themselves, not copies. */
+  /** Reads the same chunks, which must remain unchanged with their buffers attached. */
   toStream: () => ReadableStream<Uint8Array>;
 }
 

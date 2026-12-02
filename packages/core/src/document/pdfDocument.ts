@@ -79,7 +79,10 @@ export interface PageOptions {
 export interface PdfDocument {
   addPage: (options: PageOptions) => PdfPage;
   separation: (options: SeparationOptions) => Separation;
-  /** Encodes raw samples once, or shares a prepared source, and returns a handle usable only in this document. */
+  /**
+   * Flate-compresses raw samples and any soft mask at registration, even if the image is never drawn or the document is never saved.
+   * Attaching a prepared source shares its encoding and reuses the document's handle for that source and colour space.
+   */
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;
   group: (options: GroupOptions, render: (content: ContentBuilder) => void) => PdfGroup;
   /**
