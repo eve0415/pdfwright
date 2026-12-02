@@ -85,3 +85,13 @@ export class SpanCursor {
     }
   }
 }
+
+/** Iterates bytes with their offsets in the whole stream. */
+export const spanEntries = function* (data: SegmentedStreamBytes): Generator<[number, number]> {
+  let offset = 0;
+  for (const span of data.spans) {
+    for (const byte of span) {
+      yield [offset++, byte];
+    }
+  }
+};

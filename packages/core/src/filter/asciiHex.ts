@@ -1,5 +1,8 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { spanEntries } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
@@ -17,18 +20,29 @@ const hexValue = (byte: number): number => {
 };
 
 /** Where ASCIIHexDecode data ends: the offset after its EOD marker `>`, or undefined where none comes (ISO 32000-1:2008, 7.4.2). */
-export const asciiHexEnd = (data: Uint8Array): number | undefined => {
-  const marker = data.indexOf(0x3e);
-  return marker >= 0 ? marker + 1 : undefined;
+export const asciiHexEnd = (data: StreamBytes): number | undefined => {
+  if (isUint8Array(data)) {
+    const marker = data.indexOf(0x3e);
+    return marker >= 0 ? marker + 1 : undefined;
+  }
+  let offset = 0;
+  for (const span of data.spans) {
+    const marker = span.indexOf(0x3e);
+    if (marker >= 0) {
+      return offset + marker + 1;
+    }
+    offset += span.length;
+  }
+  return undefined;
 };
 
 /**
  * Decodes ASCIIHexDecode data into `output`, which refuses output past its limit; ParseError for a character that is not a hexadecimal digit.
  * ISO 32000-1:2008, 7.4.2: "All white-space characters ... shall be ignored. A GREATER-THAN SIGN (3Eh) indicates EOD. Any other characters shall cause an error. If the filter encounters the EOD marker after reading an odd number of hexadecimal digits, it shall behave as if a 0 (zero) followed the last digit."
  */
-export const decodeAsciiHex = (data: Uint8Array, output: BoundedOutput): Uint8Array => {
+export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): Uint8Array => {
   let high = -1;
-  for (const [offset, byte] of data.entries()) {
+  for (const [offset, byte] of isUint8Array(data) ? data.entries() : spanEntries(data)) {
     if (byte === 0x3e) {
       break;
     }

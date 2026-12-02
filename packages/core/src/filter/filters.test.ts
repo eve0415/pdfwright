@@ -1,11 +1,15 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
+import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
 import { ascii85End, decodeAscii85 as decodeAscii85Into } from './ascii85.ts';
 import { asciiHexEnd, decodeAsciiHex as decodeAsciiHexInto } from './asciiHex.ts';
@@ -452,5 +456,50 @@ describe('properties', () => {
         expect(comparison(decoded, bytes)).toStrictEqual([bytes.byteLength, -1]);
       }),
     );
+  });
+});
+
+const readSpans = (filter: string, decode: (output: BoundedOutput) => unknown, limit: number, budget = LIMIT) => {
+  const output = new BoundedOutput(limit, filter, processedBytesBudget(budget));
+  return { result: outcome(() => decode(output)), written: output.length };
+};
+
+const expectSpanLimits = (read: (limit: number, budget?: number) => ReturnType<typeof readSpans>, length: number, expected: ReturnType<typeof readSpans>) => {
+  expect(read(length, length)).toStrictEqual(expected);
+  expect(read(length - 1).result).toStrictEqual({ type: ResourceLimitError, reason: 'max-decoded-bytes' });
+  expect(read(length, length - 1).result).toStrictEqual({ type: ResourceLimitError, reason: 'max-processed-bytes' });
+};
+
+describe('segmented AsciiHex', () => {
+  const read = (data: StreamBytes, limit = LIMIT, budget?: number) =>
+    readSpans('ASCIIHexDecode', output => ({ data: decodeAsciiHexInto(data, output), end: asciiHexEnd(data) }), limit, budget);
+
+  it('preserves pairs, whitespace, EOD and an odd final digit at every cut', () => {
+    const data = latin1Bytes('d 5E19>xx');
+    const expected = { result: { value: { data: Uint8Array.of(0xd5, 0xe1, 0x90), end: 7 } }, written: 3 };
+    for (const split of atEveryCut(data)) {
+      expectSpanLimits((limit, budget) => read(split, limit, budget), 3, expected);
+    }
+  });
+
+  it('preserves invalid digit offsets and missing EOD at every cut', () => {
+    for (const text of ['2D cG4>', 'd 5E19']) {
+      const bytes = latin1Bytes(text);
+      for (const split of atEveryCut(bytes)) {
+        expect(read(split)).toStrictEqual(read(bytes));
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated input equivalently across cuts', () => {
+      fc.assert(
+        fc.property(seeded(2048, 255), fc.boolean(), cutPositions, (bytes, upper, cuts) => {
+          const text = hexEncode(bytes);
+          const data = latin1Bytes(`${upper ? text.toUpperCase() : text}>`);
+          expect(read(atCuts(data, cuts))).toStrictEqual(read(data));
+        }),
+      );
+    });
   });
 });
