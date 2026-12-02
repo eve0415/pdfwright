@@ -125,6 +125,9 @@ const form = (number: number, resources: string): TestObject => ({
   body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources ${resources}`, ''),
 });
 
+const shading = (type = '2') =>
+  `/PatternType ${type}/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/N 1>>>>`;
+
 it('reports an over-deep resource as unreadable only when the walk opts in', () => {
   const resourceObject = { number: 9, body: '<</XObject<</Form 10 0 R>>>>' };
   const read = (depth: number, tolerateStreamResolutionDepth: boolean) => {
@@ -139,14 +142,18 @@ it('reports an over-deep resource as unreadable only when the walk opts in', () 
 });
 
 describe('shading pattern resources', () => {
-  const shading = '/PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/N 1>>>>';
-
-  it.each(['direct', 'indirect'])('walks the font and soft-mask group of a %s shading pattern', storage => {
-    const pattern = `<<${shading}/ExtGState 11 0 R>>`;
+  it.each([
+    ['direct', '2'],
+    ['indirect', '2'],
+    ['indirect with an indirect PatternType', '13 0 R'],
+  ])('walks the font and soft-mask group of a shading pattern stored %s', (storage, type) => {
+    // ISO 32000-1:2008, 7.3.10 allows PatternType to be an indirect reference.
+    const pattern = `<<${shading(type)}/ExtGState 11 0 R>>`;
     const document = internals(`/Resources<</Pattern<</P ${storage === 'direct' ? pattern : '10 0 R'}>>>>`, [
       { number: 10, body: pattern },
       { number: 11, body: '<</Font[14 0 R 12]/SMask<</S/Luminosity/G 12 0 R>>>>' },
       form(12, '21 0 R'),
+      { number: 13, body: '2' },
       { number: 14, body: HELVETICA },
       { number: 21, body: '<<>>' },
     ]);
@@ -159,7 +166,7 @@ describe('shading pattern resources', () => {
   it('resolves each indirect object once when several aliases and a soft-mask group lead back to the pattern', () => {
     const aliases = Array.from({ length: 32 }, (_, index) => `/P${String(index)} 10 0 R`).join('');
     const document = internals(`/Resources<</Pattern<<${aliases}>>>>`, [
-      { number: 10, body: `<<${shading}/ExtGState<</SMask<</S/Luminosity/G 12 0 R>>>>>>` },
+      { number: 10, body: `<<${shading()}/ExtGState<</SMask<</S/Luminosity/G 12 0 R>>>>>>` },
       form(12, '21 0 R'),
       { number: 21, body: '<</Pattern<</Back 10 0 R>>>>' },
     ]);
@@ -167,6 +174,22 @@ describe('shading pattern resources', () => {
     const result = walk(document);
     expect(originsOf(result, 21)).toStrictEqual([{ kind: 'soft-mask', group: reference(12) }]);
     expect([10, 12, 21].map(number => reads(deref.mock.calls, number))).toStrictEqual([1, 1, 1]);
+  });
+
+  it('walks one indirect graphics state shared by two shading patterns once', () => {
+    const document = internals('/Resources<</Pattern<</P1 10 0 R/P2 11 0 R>>>>', [
+      { number: 10, body: `<<${shading()}/ExtGState 12 0 R>>` },
+      { number: 11, body: `<<${shading()}/ExtGState 12 0 R>>` },
+      { number: 12, body: `<</Font[${HELVETICA} 12]/SMask<</S/Luminosity/G 13 0 R>>>>` },
+      form(13, '21 0 R'),
+      { number: 21, body: '<<>>' },
+    ]);
+    const result = walk(document);
+    expect([result.keys, originsOf(result, 21), result.unreadable]).toStrictEqual([
+      ['direct:12.0:ExtGState:'],
+      [{ kind: 'soft-mask', group: reference(13) }],
+      [],
+    ]);
   });
 
   it('does not treat a tiling pattern entry as its graphics state', () => {
@@ -276,6 +299,20 @@ describe('resource walks', () => {
         { kind: 'annotation', index: 0, state: 'N', printable: false },
         { kind: 'annotation', index: 1, state: 'N', printable: false },
       ]),
+    ]);
+  });
+
+  it('reports a font named twice once and gives only the Type 3 font an inherited resource origin', () => {
+    const document = internals('/Resources 20 0 R', [
+      { number: 20, body: '<</Font<</Roman 10 0 R/Alias 10 0 R/Glyphs 12 0 R>>>>' },
+      { number: 10, body: HELVETICA },
+      { number: 12, body: `<<${TYPE3}>>` },
+    ]);
+    const result = walk(document);
+    expect([result.keys.toSorted(), unordered(originsOf(result, 20)), result.unreadable]).toStrictEqual([
+      ['10.0', '12.0'],
+      unordered([{ kind: 'page' }, { kind: 'type3', font: reference(12), inheritsPageResources: true }]),
+      [],
     ]);
   });
 
