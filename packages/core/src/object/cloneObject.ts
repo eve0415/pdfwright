@@ -8,6 +8,8 @@ import { DEFAULT_COPY_LIMITS, ValueWalk } from './valueWalk.ts';
 
 type PdfArray = Extract<PdfDirectObject, { kind: 'array' }>;
 type PdfDictionary = Extract<PdfDirectObject, { kind: 'dictionary' }>;
+type Leaf = Exclude<PdfDirectObject, PdfArray | PdfDictionary>;
+type CopyLeaf = (value: Leaf) => PdfDirectObject;
 
 type Open =
   | { readonly source: PdfArray; readonly items: Array<PdfDirectObject>; index: number }
@@ -18,7 +20,7 @@ type Open =
       key: Uint8Array;
     };
 
-const copyScalar = (value: Exclude<PdfDirectObject, PdfArray | PdfDictionary>): PdfDirectObject => {
+const copyScalar = (value: Leaf): PdfDirectObject => {
   if (value.kind === 'name' || value.kind === 'string' || value.kind === 'invalid') {
     return { ...value, bytes: Uint8Array.from(value.bytes) };
   }
@@ -37,9 +39,10 @@ const firstMissing = (items: ReadonlyArray<PdfDirectObject | undefined>): number
   return index;
 };
 
-// The walk of the copy in progress and how deep it is. A copy runs to its end without yielding, and `copyDirectWith` saves and restores both around it, so a copy started inside another, as from a getter on a caller's value, keeps its own.
+// The state of the copy in progress. A copy runs to its end without yielding, and `copyDirectWith` saves and restores its state so a copy started inside another keeps its own.
 let walk = new ValueWalk('the value', DEFAULT_COPY_LIMITS);
 let depth = 0;
+let copyLeaf: CopyLeaf = copyScalar;
 // Copies of the walk's limits, read for every container.
 let deepest = DEFAULT_COPY_LIMITS.recursionDepth;
 let quiet = DEFAULT_COPY_LIMITS.trackAfterValues;
@@ -49,7 +52,7 @@ const copyEntry = ([key, item]: readonly [Uint8Array, PdfDirectObject]): readonl
 // Shaped as the plain recursive copy it replaces, passed straight to map with no closure, so a value that never reaches the walk's thresholds costs no more than that copy did.
 const copyValue = (value: PdfDirectObject): PdfDirectObject => {
   if (value.kind !== 'array' && value.kind !== 'dictionary') {
-    return copyScalar(value);
+    return copyLeaf(value);
   }
   if (depth >= deepest) {
     return copyDeep(value, walk);
@@ -130,28 +133,33 @@ const copyDeep = (value: PdfArray | PdfDictionary, deepWalk: ValueWalk): PdfArra
     } else if (child?.kind === 'array' || child?.kind === 'dictionary') {
       enter(child);
     } else if (child !== undefined) {
-      place(top, copyScalar(child));
+      place(top, copyLeaf(child));
     }
   }
   return value;
 };
 
-/** Copies a dictionary and all of its direct values, refused as cloneDirect refuses. */
-export const cloneDictionary = (entries: PdfDictionaryEntries): PdfDictionaryEntries => {
-  const copy = copyDirectWith({ kind: 'dictionary', entries }, new ValueWalk('the dictionary', DEFAULT_COPY_LIMITS));
+/** Like copyDirectWith, starting at a dictionary's entries. */
+export const copyDictionaryWith = (entries: PdfDictionaryEntries, own: ValueWalk, leaf?: CopyLeaf): PdfDictionaryEntries => {
+  const copy = copyDirectWith({ kind: 'dictionary', entries }, own, leaf);
   return copy.kind === 'dictionary' ? copy.entries : entries;
 };
+
+/** Copies a dictionary and all of its direct values, refused as cloneDirect refuses. */
+export const cloneDictionary = (entries: PdfDictionaryEntries): PdfDictionaryEntries =>
+  copyDictionaryWith(entries, new ValueWalk('the dictionary', DEFAULT_COPY_LIMITS));
 
 /** A copy of a direct object that shares nothing with it. An array or dictionary that contains itself throws InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item InvalidArgumentError `sparse-array`, and shared containers that expand past the README's limits ResourceLimitError `repeated-values`. */
 export const cloneDirect = (value: PdfDirectObject): PdfDirectObject => copyDirectWith(value, new ValueWalk('the value', DEFAULT_COPY_LIMITS));
 
-/** Like cloneDirect, under the given walk and its limits. */
-export const copyDirectWith = (value: PdfDirectObject, own: ValueWalk): PdfDirectObject => {
+/** Like cloneDirect, under the given walk and its limits, with an optional replacement for how leaves are copied. */
+export const copyDirectWith = (value: PdfDirectObject, own: ValueWalk, leaf: CopyLeaf = copyScalar): PdfDirectObject => {
   if (value.kind !== 'array' && value.kind !== 'dictionary') {
-    return copyScalar(value);
+    return leaf(value);
   }
-  const outer = { walk, depth, deepest, quiet };
+  const outer = { walk, depth, copyLeaf, deepest, quiet };
   walk = own;
+  copyLeaf = leaf;
   depth = 0;
   deepest = own.limits.recursionDepth;
   quiet = own.limits.trackAfterValues;
@@ -159,7 +167,7 @@ export const copyDirectWith = (value: PdfDirectObject, own: ValueWalk): PdfDirec
     return copyValue(value);
   } finally {
     // Restores the walk of any copy this one started inside, whether it ends or throws.
-    ({ walk, depth, deepest, quiet } = outer);
+    ({ walk, depth, copyLeaf, deepest, quiet } = outer);
   }
 };
 

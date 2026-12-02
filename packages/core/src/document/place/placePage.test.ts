@@ -1,4 +1,4 @@
-import type { Length, PdfForm, PlacePageOptions } from '../../index.ts';
+import type { Length, ObjectStreamMode, PdfForm, PlacePageOptions } from '../../index.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
@@ -16,7 +16,9 @@ import {
   createDocument,
   inflateZlib,
   loadDocument,
+  pdfArray,
   pdfDictionary,
+  pdfInteger,
   pdfName,
   pdfReference,
   placePage,
@@ -29,6 +31,8 @@ import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { currentMeter, withOperation } from '../operation.ts';
+
+import { placementHostOf } from './placementHost.ts';
 
 const makePdf = (page = '', objects: ReadonlyArray<TestObject> = [], catalog = '', tree = ''): Uint8Array =>
   buildPdf([
@@ -48,6 +52,13 @@ const pageBox = rect(pt(0), pt(0), pt(140), pt(100));
 const identity = [1, 0, 0, 1, 0, 0] as const;
 const contents = '12 17 21 8 re f';
 const source = (): LoadedDocument => loadDocument(makePdf('/Contents 4 0 R', [{ number: 4, body: streamBody('', contents) }]));
+const sourceWithGraphicsState = (): LoadedDocument =>
+  loadDocument(
+    makePdf('/Contents 4 0 R/Resources<</ExtGState<</GS 5 0 R>>>>', [
+      { number: 4, body: streamBody('', `/GS gs ${contents}`) },
+      { number: 5, body: '<</Type/ExtGState>>' },
+    ]),
+  );
 const key = (name: string): Uint8Array => pdfName(name).bytes;
 const get = (document: LoadedDocument, object: PdfDirectObject | undefined): PdfObject | undefined =>
   object?.kind === 'reference' ? document.get(object) : object;
@@ -64,6 +75,57 @@ const drawn = (input: LoadedDocument, options?: PlacePageOptions): LoadedDocumen
   });
   return loadDocument(target.save().chunks);
 };
+
+const nestedArray = (depth: number, leaf: number): PdfDirectObject => {
+  let value: PdfDirectObject = pdfInteger(leaf);
+  for (let level = 0; level < depth; level++) {
+    value = pdfArray([value]);
+  }
+  return value;
+};
+
+const saveNestedResources = (depth: number, objectStreams: ObjectStreamMode) => {
+  const propertyValue = nestedArray(depth, 7);
+  const stateValue = nestedArray(depth, 9);
+  const input = sourceWithGraphicsState();
+  const property = input.page(0).addResource('Properties', pdfDictionary(new PdfDictionaryEntries([[key('DeepProperty'), propertyValue]])));
+  input.set(
+    pdfReference(5, 0),
+    pdfDictionary(
+      new PdfDictionaryEntries([
+        [key('Type'), pdfName('ExtGState')],
+        [key('DeepState'), stateValue],
+      ]),
+    ),
+  );
+  const target = createDocument();
+  const form = placePage(target, input, 0);
+  target.addPage({ mediaBox: pageBox }).draw(content => {
+    content.form(form, [...identity]);
+  });
+  return { saved: target.save({ objectStreams }), property, propertyValue, stateValue };
+};
+
+const writtenArray = (file: string, name: string) => {
+  const entry = `/${name}`;
+  const start = file.indexOf(entry);
+  if (start === -1) {
+    throw new Error(`missing resource entry ${entry}`);
+  }
+  let cursor = start + entry.length;
+  const arrayStart = cursor;
+  while (file[cursor] === '[') {
+    cursor++;
+  }
+  const opened = cursor - arrayStart;
+  const leaf = file[cursor++];
+  const endOfLeaf = cursor;
+  while (file[cursor] === ']') {
+    cursor++;
+  }
+  return [opened, leaf, cursor - endOfLeaf, file[cursor]];
+};
+
 const numbers = (value: PdfDirectObject | undefined): Array<number | Length | undefined> | undefined =>
   value?.kind === 'array' ? value.items.map(item => (item.kind === 'real' || item.kind === 'integer' ? item.value : undefined)) : undefined;
 const formBody = (document: LoadedDocument): string | undefined => {
@@ -143,6 +205,55 @@ describe('placePage', () => {
     const input = loadDocument(makePdf('/CropBox[-5 9 100 88]/BleedBox[3 7 109 90]/TrimBox[10 15 91 76]/ArtBox[11 19 81 69]'));
     const form = placePage(createDocument(), input, 0, { box });
     expect([form.placement.box, form.placement.bbox, numbers(formEntry(drawn(input, { box }), 'BBox'))]).toStrictEqual([box, bbox, bbox]);
+  });
+
+  it.each(['preserve', 'generate'] as const)('saves resource values nested 100,000 levels deep with object streams set to %s', objectStreams => {
+    const depth = 100_000;
+    const { saved } = saveNestedResources(depth, objectStreams);
+    const file = latin1Text(saved.toBytes());
+    expect(file.includes('/Type/ObjStm')).toBe(objectStreams === 'generate');
+    expect([writtenArray(file, 'DeepProperty'), writtenArray(file, 'DeepState')]).toStrictEqual([
+      [depth, '7', depth, '>'],
+      [depth, '9', depth, '>'],
+    ]);
+  });
+
+  it.each(['preserve', 'generate'] as const)('round-trips resource values within the default nesting limit with object streams set to %s', objectStreams => {
+    // The inline property sits inside the form, Resources, Properties and property dictionaries.
+    const { saved, property, propertyValue, stateValue } = saveNestedResources(252, objectStreams);
+    const document = loadDocument(saved.chunks);
+    const resources = dictionaryOf(get(document, formEntry(document, 'Resources')));
+    const properties = dictionaryOf(get(document, resources?.get(key('Properties'))));
+    const states = dictionaryOf(get(document, resources?.get(key('ExtGState'))));
+    expect([
+      dictionaryOf(get(document, properties?.get(property)))?.get(key('DeepProperty')),
+      dictionaryOf(get(document, states?.get(key('GS'))))?.get(key('DeepState')),
+    ]).toStrictEqual([propertyValue, stateValue]);
+  });
+
+  it.each(['cyclic-object', 'sparse-array'] as const)('refuses %s when drawing a placed form', reason => {
+    const target = loadDocument(makePdf());
+    const form = placePage(target, sourceWithGraphicsState(), 0);
+    const state = placementHostOf(target)?.copies.find(copy => copy.kind === 'value' && nameOf(dictionaryOf(copy.value)?.get(key('Type'))) === 'ExtGState');
+    const entries = state?.kind === 'value' ? dictionaryOf(state.value) : undefined;
+    if (entries === undefined) {
+      throw new Error('expected a copied graphics state');
+    }
+    // Document edits already validate caller values, so put the malformed array in the copy that the form rewrites on draw.
+    const malformed = pdfArray([pdfInteger(7)]);
+    if (reason === 'cyclic-object') {
+      malformed.items.push(malformed);
+    } else {
+      malformed.items[2] = pdfInteger(9);
+    }
+    entries.set(key('Deep'), malformed);
+    const draw = () => {
+      target.page(0).appendContent(content => {
+        content.form(form, [...identity]);
+      });
+    };
+    expect(draw).toThrow(InvalidArgumentError);
+    expect(draw).toThrow(expect.objectContaining({ reason }));
   });
 
   it('refuses a disjoint box and a non-quarter-turn rotation', () => {

@@ -17,9 +17,11 @@ import { decodeStreamBytes } from '../../filter/decodeStream.ts';
 import { deflateStreamBytes } from '../../flate/deflateStreamBytes.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { readTextString } from '../../metadata/documentInfo.ts';
-import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { copyDictionaryWith, copyDirectWith } from '../../object/cloneObject.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../../object/streamBytes.ts';
+import { DEFAULT_COPY_LIMITS, ValueWalk } from '../../object/valueWalk.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { formRecordsOf } from '../formRecord.ts';
 import { createInheritedCache, inherited } from '../loadedPage.ts';
@@ -458,20 +460,10 @@ const materialize = (
     }
     return pdfReference(number, 0);
   };
-  const map = (value: PdfDirectObject): PdfDirectObject => {
-    if (value.kind === 'reference') {
-      return reference(value.objectNumber);
-    }
-    if (value.kind === 'array') {
-      return pdfArray(value.items.map(map));
-    }
-    if (value.kind === 'dictionary') {
-      return pdfDictionary(dictionary(value.entries));
-    }
-    return value;
-  };
+  const leaf = (value: PdfDirectObject): PdfDirectObject => (value.kind === 'reference' ? reference(value.objectNumber) : value);
+  const map = (value: PdfDirectObject): PdfDirectObject => copyDirectWith(value, new ValueWalk('a placed value', DEFAULT_COPY_LIMITS), leaf);
   const dictionary = (entries: PdfDictionaryEntries): PdfDictionaryEntries =>
-    parsedDictionaryEntries([...entries.entries()].map(([name, value]) => [name, map(value)] as const));
+    copyDictionaryWith(entries, new ValueWalk('a placed dictionary', DEFAULT_COPY_LIMITS), leaf);
   const root = objects.reserve();
   objects.write(root, streamFromViews(dictionary(entries), chunks));
   for (const group of layers.groups) {
