@@ -59,8 +59,8 @@ export interface LoadOptions {
   /** Largest decoded size of one stream, in bytes; default 16 MiB. */
   maxDecodedBytes?: number;
   /**
-   * Deepest nesting of arrays and dictionaries; default 256. Parsing honours a larger value, keeping the arrays and dictionaries past 256 levels on a stack of its own rather than the call stack, and `maxObjectValues` bounds how deep one object can nest as well.
-   * Some operations still walk a value one call per level, so on a value nested thousands of levels deep they can exhaust the runtime's call stack and throw its RangeError: among them `compareDocuments` on content operands, `save` of an object that `set` changed when both its value in the file and its new value nest that deep, and loading a damaged file that holds such a value and must be reconstructed.
+   * Deepest nesting of arrays and dictionaries; default 256. Reading an object honours a larger value, keeping the arrays and dictionaries past 256 levels on a stack of its own rather than the call stack, and `maxObjectValues` bounds how deep one object can nest as well. `convertToCmyk` still refuses content operands nested more than 256 levels deep.
+   * Some operations still walk a value one call per level, so on a value nested thousands of levels deep they can exhaust the runtime's call stack and throw its RangeError: among them `compareDocuments` on content operands, `save` when an object holding such a value has changed, through `set` or an operation such as `appendContent`, or when a page box nests that deep, and loading a damaged file that holds such a value and must be reconstructed.
    */
   maxNesting?: number;
   /** Most steps of repeated work that `convertToCmyk` may spend on content that forms, patterns, annotation appearances and Type 3 glyphs paint; default 16,777,216. */
