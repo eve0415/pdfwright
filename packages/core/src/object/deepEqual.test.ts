@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { processedBytesBudget } from '../error/workBudget.ts';
+import { WorkBudget, processedBytesBudget } from '../error/workBudget.ts';
 import { mm } from '../length/length.ts';
 
 import { cloneObject } from './cloneObject.ts';
@@ -24,6 +24,14 @@ const stream = (data: string, length: number): PdfObject => ({
   dictionary: new PdfDictionaryEntries([[pdfName('Length').bytes, pdfInteger(length)]]),
   data: new TextEncoder().encode(data),
 });
+
+const nest = (leaf: PdfDirectObject, depth = 257): PdfDirectObject => {
+  let value = leaf;
+  for (let level = 0; level < depth; level++) {
+    value = pdfArray([value]);
+  }
+  return value;
+};
 
 describe('structural equality', () => {
   it.each([
@@ -63,6 +71,92 @@ describe('structural equality', () => {
     expect(compare).toThrow(InvalidArgumentError);
     expect(compare).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
     expect(deepEqual(value, kind === 'array' ? pdfArray([pdfArray([])]) : pdfDictionary(), 'strict')).toBe(false);
+  });
+
+  it('checks array lengths and container kinds below the stack switch', () => {
+    const one = nest(pdfArray([pdfInteger(7)]));
+    const two = nest(pdfArray([pdfInteger(7), pdfInteger(19)]));
+    const dict = nest(pdfDictionary(new PdfDictionaryEntries([[pdfName('K').bytes, pdfInteger(7)]])));
+    expect([both(one, two), both(two, one), both(one, dict)]).toStrictEqual([
+      [false, false],
+      [false, false],
+      [false, false],
+    ]);
+  });
+
+  it('compares and charges deep dictionary entries in left-hand order, including null entries', () => {
+    const left = nest(
+      pdfDictionary(
+        new PdfDictionaryEntries([
+          [pdfName('Long').bytes, pdfName('AA')],
+          [pdfName('Null').bytes, { kind: 'null' }],
+          [pdfName('A').bytes, pdfInteger(19)],
+        ]),
+      ),
+    );
+    const right = (key: string, first: string): PdfDirectObject =>
+      nest(
+        pdfDictionary(
+          new PdfDictionaryEntries([
+            [pdfName('A').bytes, pdfInteger(19)],
+            [pdfName(key).bytes, pdfName(first)],
+          ]),
+        ),
+      );
+    class RecordingBudget extends WorkBudget {
+      readonly charges: Array<number> = [];
+
+      override charge(steps: number): void {
+        this.charges.push(steps);
+        super.charge(steps);
+      }
+    }
+    const prefix = Array.from({ length: 258 }, () => 1);
+    const charge = (other: PdfDirectObject): [boolean, Array<number>] => {
+      const meter = new RecordingBudget(268, 'max-processed-bytes', 'comparison budget exhausted');
+      return [deepEqual(left, other, 'strict', meter), meter.charges];
+    };
+    expect([charge(right('Long', 'AA')), charge(right('Long', 'BB')), charge(right('Gone', 'AA'))]).toStrictEqual([
+      [true, [...prefix, 1, 4, 3, 1, 1]],
+      [false, [...prefix, 1, 4, 3]],
+      [false, [...prefix, 1, 4]],
+    ]);
+    const short = () => deepEqual(left, right('Long', 'AA'), 'strict', processedBytesBudget(267));
+    expect(short).toThrow(ResourceLimitError);
+    expect(short).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('compares a shared container at both parents and refuses a loop between deep containers', () => {
+    const parents = (first: PdfDirectObject, second: PdfDirectObject): PdfDirectObject => nest(pdfArray([pdfArray([first]), pdfArray([second])]));
+    const shared = pdfArray([pdfInteger(7)]);
+    expect([
+      both(parents(shared, shared), parents(shared, shared)),
+      both(parents(shared, shared), parents(pdfArray([pdfInteger(7)]), pdfArray([pdfInteger(19)]))),
+    ]).toStrictEqual([
+      [true, true],
+      [false, false],
+    ]);
+    const loop = pdfArray([]);
+    loop.items.push(pdfDictionary(new PdfDictionaryEntries([[pdfName('K').bytes, loop]])));
+    const cyclic = nest(loop);
+    const compare = () => deepEqual(cyclic, cyclic, 'strict', processedBytesBudget(261));
+    expect(compare).toThrow(InvalidArgumentError);
+    expect(compare).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
+    const short = () => deepEqual(cyclic, cyclic, 'strict', processedBytesBudget(260));
+    expect(short).toThrow(ResourceLimitError);
+    expect(short).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('reaches a deep difference when only one side repeats its array', () => {
+    const loop = pdfArray([]);
+    loop.items.push(loop);
+    const finite = nest(pdfInteger(7), 300);
+    expect([both(loop, finite), both(finite, loop)]).toStrictEqual([
+      [false, false],
+      [false, false],
+    ]);
+    const meter = processedBytesBudget(301);
+    expect([deepEqual(loop, finite, 'strict', meter), meter.used]).toStrictEqual([false, 301]);
   });
 
   it.each([

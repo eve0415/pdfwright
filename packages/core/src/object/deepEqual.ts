@@ -1,7 +1,7 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { Length } from '../length/length.ts';
 import type { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
-import type { PdfObject } from './pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import type { StreamBytes } from './streamBytes.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -72,23 +72,14 @@ const walkedBytes = (left: PdfObject, right: PdfObject): number => {
   return bytes !== undefined && bytes.byteLength === heldBytes(right)?.byteLength ? bytes.byteLength : 0;
 };
 
-type ContainerStorage = Extract<PdfObject, { kind: 'array' }>['items'] | PdfDictionaryEntries;
-type Pair = readonly [PdfObject, PdfObject];
+type ArrayItems = Extract<PdfObject, { kind: 'array' }>['items'];
+type ContainerStorage = ArrayItems | PdfDictionaryEntries;
 
-interface ComparisonFrame {
-  readonly left: ContainerStorage;
-  readonly right: ContainerStorage;
-  readonly children: Generator<Pair, boolean>;
-}
+type ComparisonFrame =
+  | { kind: 'array'; left: ArrayItems; right: ArrayItems; children: ReturnType<ArrayItems['entries']> }
+  | { kind: 'dictionary'; left: PdfDictionaryEntries; right: PdfDictionaryEntries; children: ReturnType<PdfDictionaryEntries['entries']> };
 
-function* arrayPairs(left: Extract<PdfObject, { kind: 'array' }>['items'], right: typeof left): Generator<Pair, boolean> {
-  for (const [index, item] of left.entries()) {
-    if (index in left) {
-      yield [item, right[index] ?? { kind: 'null' }];
-    }
-  }
-  return true;
-}
+const isArrayStorage = (storage: ContainerStorage): storage is ArrayItems => Array.isArray(storage);
 
 class Equality {
   private readonly mode: EqualityMode;
@@ -108,8 +99,8 @@ class Equality {
       return (
         right.kind === 'array' &&
         left.items.length === right.items.length &&
-        (depth === DEFAULT_WALK_LIMITS.recursionDepth
-          ? this.deep(left.items, right.items, arrayPairs(left.items, right.items))
+        (depth >= DEFAULT_WALK_LIMITS.recursionDepth
+          ? this.deep(left.items, right.items)
           : left.items.every((item, index) => this.equal(item, right.items[index] ?? { kind: 'null' }, depth + 1)))
       );
     }
@@ -126,8 +117,8 @@ class Equality {
     if (left.size !== right.size) {
       return false;
     }
-    if (depth === DEFAULT_WALK_LIMITS.recursionDepth) {
-      return this.deep(left, right, this.entryPairs(left, right));
+    if (depth >= DEFAULT_WALK_LIMITS.recursionDepth) {
+      return this.deep(left, right);
     }
     // The walk below passes the left side's null entries without comparing them; it is charged for them up front.
     this.meter?.charge(nullEntriesOf(left));
@@ -141,59 +132,123 @@ class Equality {
     return true;
   }
 
-  private *entryPairs(left: PdfDictionaryEntries, right: PdfDictionaryEntries): Generator<Pair, boolean> {
-    this.meter?.charge(nullEntriesOf(left));
-    for (const [key, value] of left.entries()) {
-      this.meter?.charge(key.length);
-      const other = right.get(key);
-      if (other === undefined) {
-        return false;
-      }
-      yield [value, other];
-    }
-    return true;
-  }
-
-  private deep(left: ContainerStorage, right: ContainerStorage, children: Generator<Pair, boolean>): boolean {
+  private deep(left: ContainerStorage, right: ContainerStorage): boolean {
     const frames: Array<ComparisonFrame> = [];
     // A repeat on only one side can still reach a difference on the other.
-    const active = new Map<ContainerStorage, Set<ContainerStorage>>();
-    const enter = (left: ContainerStorage, right: ContainerStorage, children: Generator<Pair, boolean>): void => {
-      let partners = active.get(left);
-      if (partners === undefined) {
-        partners = new Set();
-        active.set(left, partners);
-      } else if (partners.has(right)) {
-        throw new InvalidArgumentError('the compared values contain themselves', 'cyclic-object');
+    const active = new Map<ContainerStorage, ContainerStorage>();
+    let otherPartners: Map<ContainerStorage, Set<ContainerStorage>> | undefined;
+    const leave = (frame: ComparisonFrame): void => {
+      const others = otherPartners?.get(frame.left);
+      if (others === undefined) {
+        active.delete(frame.left);
+      } else {
+        // Later partners finish before the first partner does.
+        others.delete(frame.right);
+        if (others.size === 0) {
+          otherPartners?.delete(frame.left);
+        }
       }
-      partners.add(right);
-      frames.push({ left, right, children });
+      frames.pop();
     };
-    enter(left, right, children);
-    for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
-      const next = frame.children.next();
-      if (next.done === true) {
-        if (!next.value) {
-          return false;
+    let entering = true;
+    while (entering || frames.length > 0) {
+      if (entering) {
+        if (this.meter === undefined && isArrayStorage(left) && isArrayStorage(right) && left.length === 1 && right.length === 1) {
+          // Brent's cycle check holds one checkpoint per run of single-item arrays.
+          // Metered walks check every pair so they refuse a cycle at the same charge.
+          let leftMark = left;
+          let rightMark = right;
+          let distance = 0;
+          let span = 1;
+          for (;;) {
+            const first: PdfDirectObject | undefined = left[0];
+            const second: PdfDirectObject | undefined = right[0];
+            if (first?.kind !== 'array' || second?.kind !== 'array' || first.items.length !== 1 || second.items.length !== 1) {
+              break;
+            }
+            left = first.items;
+            right = second.items;
+            distance++;
+            if (left === leftMark && right === rightMark) {
+              throw new InvalidArgumentError('the compared values contain themselves', 'cyclic-object');
+            }
+            if (distance === span) {
+              leftMark = left;
+              rightMark = right;
+              span *= 2;
+              distance = 0;
+            }
+          }
         }
-        const partners = active.get(frame.left);
-        partners?.delete(frame.right);
-        if (partners?.size === 0) {
-          active.delete(frame.left);
+        const partner = active.get(left);
+        if (partner === undefined) {
+          active.set(left, right);
+        } else {
+          const others = otherPartners?.get(left);
+          if (partner === right || others?.has(right) === true) {
+            throw new InvalidArgumentError('the compared values contain themselves', 'cyclic-object');
+          }
+          if (others === undefined) {
+            otherPartners ??= new Map();
+            otherPartners.set(left, new Set([right]));
+          } else {
+            others.add(right);
+          }
         }
-        frames.pop();
-        continue;
-      }
-      const [first, second] = next.value;
-      if (first.kind === 'array' || first.kind === 'dictionary') {
-        this.meter?.charge(1 + walkedBytes(first, second));
-        if (first.kind === 'array' && second.kind === 'array' && first.items.length === second.items.length) {
-          enter(first.items, second.items, arrayPairs(first.items, second.items));
-        } else if (first.kind === 'dictionary' && second.kind === 'dictionary' && first.entries.size === second.entries.size) {
-          enter(first.entries, second.entries, this.entryPairs(first.entries, second.entries));
+        if (isArrayStorage(left) && isArrayStorage(right)) {
+          frames.push({ kind: 'array', left, right, children: left.entries() });
+        } else if (!isArrayStorage(left) && !isArrayStorage(right)) {
+          this.meter?.charge(nullEntriesOf(left));
+          frames.push({ kind: 'dictionary', left, right, children: left.entries() });
         } else {
           return false;
         }
+        entering = false;
+      }
+      const frame = frames.at(-1);
+      if (frame === undefined) {
+        break;
+      }
+      let first: PdfObject;
+      let second: PdfObject | undefined;
+      if (frame.kind === 'array') {
+        const next = frame.children.next();
+        if (next.done) {
+          leave(frame);
+          continue;
+        }
+        const [index, item] = next.value;
+        if (!(index in frame.left)) {
+          continue;
+        }
+        first = item;
+        second = frame.right[index] ?? { kind: 'null' };
+      } else {
+        const next = frame.children.next();
+        if (next.done) {
+          leave(frame);
+          continue;
+        }
+        const [key, item] = next.value;
+        this.meter?.charge(key.length);
+        first = item;
+        second = frame.right.get(key);
+      }
+      if (second === undefined) {
+        return false;
+      }
+      if (first.kind === 'array' || first.kind === 'dictionary') {
+        this.meter?.charge(1);
+        if (first.kind === 'array' && second.kind === 'array' && first.items.length === second.items.length) {
+          left = first.items;
+          right = second.items;
+        } else if (first.kind === 'dictionary' && second.kind === 'dictionary' && first.entries.size === second.entries.size) {
+          left = first.entries;
+          right = second.entries;
+        } else {
+          return false;
+        }
+        entering = true;
       } else if (!this.equal(first, second)) {
         return false;
       }
@@ -204,6 +259,7 @@ class Equality {
 
 /**
  * Structural equality of two values without following references; dictionaries compare as key sets, treating null values as absent (7.3.7).
+ * Throws InvalidArgumentError with reason cyclic-object if a repeated pair prevents the comparison from reaching a difference.
  * A `meter` is charged as the comparison goes, 1 per value visited, 1 per null dictionary entry walked past, and the bytes of each dictionary key looked up and each string, name or stream data compared, so that it stops at the budget.
  */
 export const deepEqual = (left: PdfObject, right: PdfObject, mode: EqualityMode, meter?: WorkBudget): boolean => new Equality(mode, meter).equal(left, right);
