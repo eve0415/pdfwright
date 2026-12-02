@@ -4,6 +4,7 @@ import type { Descriptor } from './fontDescriptor.ts';
 import type { FontSubtype } from './fontModel.ts';
 import type { FontSource } from './fontValues.ts';
 
+import { currentMeter } from '../document/operation.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { STANDARD_ENCODING, SYMBOL_ENCODING, ZAPF_DINGBATS_ENCODING, namedEncoding } from './encoding/simpleEncodings.ts';
@@ -64,7 +65,7 @@ interface AppliedDifferences {
   readonly problem: string | undefined;
 }
 
-// Reading the array keeps a count of names and of damaged entries, not the entries themselves.
+// Reading the array charges the operation 1 for each entry and 1 for each byte of the names it gives, and keeps a count of names and of damaged entries, not the entries themselves.
 const applyDifferences = (source: FontSource, value: PdfDictionaryEntries, names: Array<string | undefined>): AppliedDifferences => {
   const differences = source.objects.deref(value.get(DIFFERENCES));
   if (differences === undefined) {
@@ -73,6 +74,8 @@ const applyDifferences = (source: FontSource, value: PdfDictionaryEntries, names
   if (differences.kind !== 'array') {
     return { listed: 0, glyphIndexNames: false, problem: 'the Differences entry is not an array' };
   }
+  const meter = currentMeter();
+  meter.charge(differences.items.length);
   let listed = 0;
   let glyphIndexNames = true;
   let damaged = 0;
@@ -82,6 +85,7 @@ const applyDifferences = (source: FontSource, value: PdfDictionaryEntries, names
     if (resolved?.kind === 'integer') {
       code = resolved.value;
     } else if (resolved?.kind === 'name' && code !== undefined) {
+      meter.charge(resolved.bytes.length);
       const name = latin1(resolved.bytes);
       listed++;
       glyphIndexNames &&= GLYPH_INDEX_NAME.test(name);

@@ -5,6 +5,8 @@ import type { SimpleFontInput, SimpleWidths } from './simpleFont.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { operationBudgets, withBudgets } from '../document/operation.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 
@@ -66,6 +68,8 @@ const symbolicFont = (differences: string, options: LoadOptions = {}): SimpleFon
 
 const namesAt = (named: Readonly<Record<number, string>>): Array<string | undefined> => Array.from({ length: 256 }, (_, code) => named[code]);
 
+const MAX = Number.MAX_SAFE_INTEGER;
+
 describe('Differences', () => {
   it('names the codes 0 to 255 from a Differences run, dropping the names before 0 and past 255 without wrapping, and counts every name', () => {
     // ISO 32000-1:2008, 9.6.6.1: "Subsequent names replace consecutive code indices until the next code appears in the array or the array ends."
@@ -81,4 +85,16 @@ describe('Differences', () => {
     expect([read.names, read.differences, read.problems]).toStrictEqual([namesAt({ 254: 'b', 255: 'a' }), 249_999, [expect.stringMatching(/\b250000\b/u)]]);
   });
 
+  it('charges the operation 1 for each Differences entry and 1 for each byte of its names, and stops at the limit', () => {
+    // 5 entries and the names B, C and .notdef: 5 + 1 + 1 + 7.
+    const input = symbolicFont('[65/B/C 67/.notdef]');
+    const charged = (maxProcessedBytes: number): number => {
+      const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: MAX });
+      withBudgets(budgets, () => simpleGlyphNames(input));
+      return budgets.meter.used;
+    };
+    expect(charged(14)).toBe(14);
+    expect(() => charged(13)).toThrow(ResourceLimitError);
+    expect(() => charged(13)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
 });
