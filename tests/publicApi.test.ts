@@ -92,6 +92,7 @@ describe('public API', () => {
         'formatLength',
         'formatNumber',
         'gray',
+        'groupGlyphs',
         'inch',
         'inflateChunks',
         'inflateRaw',

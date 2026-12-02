@@ -140,7 +140,7 @@ export type {
   PageText,
 } from './inspect/text/extractText.ts';
 export type { ActualTextSpan } from './inspect/text/textUnits.ts';
-export { orderGlyphs } from './inspect/text/orderGlyphs.ts';
+export { groupGlyphs, orderGlyphs } from './inspect/text/orderGlyphs.ts';
 export type { GlyphLayout } from './inspect/text/orderGlyphs.ts';
 export { matchText } from './inspect/text/matchText.ts';
 export { CORE_BOX_TOLERANCE } from './inspect/text/glyphGeometry.ts';
