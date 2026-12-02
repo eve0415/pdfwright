@@ -2728,17 +2728,12 @@ describe('jpeg DNL', () => {
     expect(decodedRows(dcJpeg({ ...picture, dnl: { frameHeight: 0, lines: 17 } }))).toStrictEqual(dcSamples(picture));
   });
 
-  it('rejects a second DNL and a DNL separated from the first scan by a segment', () => {
-    const valid = [0x3f, ...segment(0xdc, [0, 8])];
-    for (const entropy of [
-      [...valid, ...segment(0xdc, [0, 8])],
-      [0x3f, ...segment(0xfe, []), ...segment(0xdc, [0, 8])],
-    ]) {
-      const read = () => decodeJpeg(grayJpeg(entropy));
-      expect(read).toThrow(ParseError);
-      expect(read).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
-    }
-    expect(decodedRows(grayJpeg(valid))).toStrictEqual(filled(8, 8, 128));
+  it('rejects a DNL separated from the first scan by a segment', () => {
+    const dnl = segment(0xdc, [0, 8]);
+    const read = () => decodeJpeg(grayJpeg([0x3f, ...segment(0xfe, []), ...dnl]));
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    expect(decodedRows(grayJpeg([0x3f, ...dnl]))).toStrictEqual(filled(8, 8, 128));
   });
 });
 

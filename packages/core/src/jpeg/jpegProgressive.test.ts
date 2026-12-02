@@ -1177,6 +1177,34 @@ describe('properties', () => {
 });
 
 describe('jpeg DNL scans', () => {
+  it('uses the nonzero SOF height for the first scan step budget before DNL', () => {
+    const picture = seededPicture(64, 8192, [0x11], 7);
+    const scan = { components: [0], start: 0, end: 63, high: 0, low: 0, interval: 8 };
+    const headers = [...QUANTIZATION, DC.segment, AC.segment, dri(scan.interval)];
+    const data = [sos([1], 0, 63, 0, 0), scanData(picture, scan, true)];
+    const withDnl = (frameHeight: number): Uint8Array =>
+      jpeg([...headers, sof(frameHeight, 64, frameComponents(picture), 0xc0), ...data, segment(0xdc, [0x20, 0])]);
+    const knownHeight = jpeg([...headers, sof(8192, 64, frameComponents(picture), 0xc0), ...data]);
+    for (const scale of ['full', 'eighth'] as const) {
+      const read = () => decodeJpeg(withDnl(8), { scale });
+      expect(read).toThrow(ResourceLimitError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
+      expect(decodedRows(withDnl(0), { scale })).toStrictEqual(decodedRows(knownHeight, { scale }));
+    }
+  });
+
+  it('checks decoded bytes at the nonzero SOF height before a shorter DNL', () => {
+    const picture = seededPicture(512, 16, [0x11, 0x11, 0x11], 21);
+    const scans = standardScans(3);
+    for (const encode of [baselineJpeg, (input: Picture, options?: FileOptions) => progressiveJpeg(input, scans, options)]) {
+      const withDnl = (frameHeight: number): Uint8Array => encode(picture, { dnl: { frameHeight, lines: 16 } });
+      const read = () => decodeJpeg(withDnl(65_535));
+      expect(read).toThrow(ResourceLimitError);
+      expect(read).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+      expect(decodedRows(withDnl(0))).toStrictEqual(decodedRows(encode(picture)));
+    }
+  });
+
   it.each([0, 1])('decodes progressive scans and refinements with restart interval %i', interval => {
     const picture = seededPicture(19, 17, [0x22, 0x11, 0x11], 39);
     const scans = standardScans(3).map(scan => ({ ...scan, interval }));
@@ -1214,17 +1242,59 @@ describe('jpeg DNL scans', () => {
     }
   });
 
+  const dc = sos([1], 0, 0, 0, 0);
+  const ac = sos([1], 1, 63, 0, 0);
+  const picture = gray(8, 8, [zigzagBlock({ 0: 9, 2: 3 })]);
+  const dcData = scanData(picture, { components: [0], start: 0, end: 0, high: 0, low: 0 }, false);
+  const acData = scanData(picture, { components: [0], start: 1, end: 63, high: 0, low: 0 }, false);
+  const dnl = segment(0xdc, [0, 8]);
+  const headersAtHeight = (height: number): Array<Array<number>> => [Q_EIGHT, DC.segment, AC.segment, sof(height, picture.width, frameComponents(picture))];
+  const knownHeight = jpeg([...headersAtHeight(picture.height), dc, dcData, ac, acData]);
+
   it('rejects DNL after a later scan', () => {
-    const dc = sos([1], 0, 0, 0, 0);
-    const ac = sos([1], 1, 63, 0, 0);
-    const headers = [Q_EIGHT, DC.segment, AC.segment, sof(8, 8, [[1, 0x11, 0]])];
-    const picture = gray(8, 8, [zigzagBlock({ 0: 9, 2: 3 })]);
-    const dcData = scanData(picture, { components: [0], start: 0, end: 0, high: 0, low: 0 }, false);
-    const acData = scanData(picture, { components: [0], start: 1, end: 63, high: 0, low: 0 }, false);
-    const dnl = segment(0xdc, [0, 8]);
+    const headers = headersAtHeight(picture.height);
     const read = () => decodeJpeg(jpeg([...headers, dc, dcData, ac, acData, dnl]));
     expect(read).toThrow(ParseError);
     expect(read).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
-    expect(decodedRows(jpeg([...headers, dc, dcData, dnl, ac, acData]))).toStrictEqual(decodedRows(jpeg([...headers, dc, dcData, ac, acData])));
+    expect(decodedRows(jpeg([...headers, dc, dcData, dnl, ac, acData]))).toStrictEqual(decodedRows(knownHeight));
+  });
+
+  it('rejects a second DNL before a valid second scan', () => {
+    const firstScan = [...headersAtHeight(0), dc, dcData, dnl];
+    const secondDnlOffset = jpeg(firstScan).length - 2;
+    const read = () => decodeJpeg(jpeg([...firstScan, dnl, ac, acData]));
+    expect(read).toThrow(ParseError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'image-invalid', offset: secondDnlOffset + 2 }));
+    expect(decodedRows(jpeg([...firstScan, ac, acData]))).toStrictEqual(decodedRows(knownHeight));
+  });
+
+  it('uses the resolved height for the segment step budget after DNL', () => {
+    const comment = segment(0xfe, []);
+    const make = (comments: number): Uint8Array =>
+      jpeg([...headersAtHeight(0), dc, dcData, dnl, ...Array.from({ length: comments }, () => comment), ac, acData]);
+    // One block gives 65536 + 16 * 64 segment steps. Seven segments, 64 quantization entries and the DC and AC tables (32 and 271 steps) use 374.
+    const commentsAtLimit = 65_536 + 16 * 64 - 374;
+    expect(decodedRows(make(commentsAtLimit))).toStrictEqual(decodedRows(knownHeight));
+    const read = () => decodeJpeg(make(commentsAtLimit + 1));
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
+  });
+
+  it.each([
+    { limit: 'maxDecodedBytes', marker: 0xc0, spectralEnd: 63, options: { maxDecodedBytes: 64 }, stepsPerCoefficient: 16 },
+    { limit: 'maxCoefficientBytes', marker: 0xc2, spectralEnd: 0, options: { maxCoefficientBytes: 128 }, stepsPerCoefficient: 96 },
+  ])('bounds the provisional step budget by $limit', ({ marker, spectralEnd, options, stepsPerCoefficient }) => {
+    const headers = [Q_EIGHT, DC.segment, AC.segment, sof(0, 8, [[1, 0x11, 0]], marker), sos([1], 0, spectralEnd, 0, 0)];
+    const make = (count: number): Uint8Array => jpeg([...headers, Array.from({ length: count }, () => 0)]);
+    // The byte limit allows one block. Five segments, 64 quantization entries and the DC and AC tables use 372 steps before the entropy data.
+    const bytesAtLimit = 65_536 + stepsPerCoefficient * 64 - 372;
+    const atLimit = make(bytesAtLimit);
+    // At the limit the walk reaches EOI and reports the missing DNL at the end of the scan.
+    const readAtLimit = () => decodeJpeg(atLimit, options);
+    expect(readAtLimit).toThrow(ParseError);
+    expect(readAtLimit).toThrow(expect.objectContaining({ reason: 'image-invalid', offset: atLimit.length - 2 }));
+    const readPastLimit = () => decodeJpeg(make(bytesAtLimit + 1), options);
+    expect(readPastLimit).toThrow(ResourceLimitError);
+    expect(readPastLimit).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
   });
 });
