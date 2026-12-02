@@ -20,7 +20,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
  * - `font-character-codes` — Distinct characters an embedded font shows, at most 65,535, the two-byte codes after CID 0.
  * - `function-cycle` — A PDF function refers to itself, directly or through other functions.
- * - `function-nesting` — Nesting depth of PDF function objects.
+ * - `function-depth` — Nesting depth of PDF function objects.
  * - `function-objects` — Function objects built by one PDF function reader.
  * - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32.
  * - `graphics-state-depth` — Graphics-state saves within one content stream.
@@ -91,7 +91,7 @@ export type ResourceLimitReason =
   | 'cover-comparisons'
   | 'font-character-codes'
   | 'function-cycle'
-  | 'function-nesting'
+  | 'function-depth'
   | 'function-objects'
   | 'glyph-component-depth'
   | 'graphics-state-depth'
