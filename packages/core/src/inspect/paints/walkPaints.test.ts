@@ -1045,9 +1045,9 @@ describe('the work of the inspections that do not walk paints', () => {
         walked(document);
       }),
     ]).toStrictEqual([
-      // A second walk is charged what it was before the walk read objects again: 15,562.
-      [26_934, 3],
-      [26_934 + 15_562, 5],
+      // A second walk is charged what it was before the walk read objects again: 15,750.
+      [27_122, 3],
+      [27_122 + 15_750, 5],
     ]);
   });
 });
@@ -1189,7 +1189,7 @@ describe('options and limits', () => {
   });
 
   it('evaluates the tint transform of a colour once for every glyph of a d1 font that paints in it', () => {
-    // 1,000 glyphs, each a stream of its own, paint in the text's spot colour; evaluating its 40,000-byte program for each would pass maxProcessedBytes.
+    // 1,000 glyphs, each a stream of its own, paint in the text's spot colour; evaluating its 40,000-byte program, three bytes charged for each, for each glyph would pass maxProcessedBytes.
     const program = `{ ${'dup pop '.repeat(4999)}}`;
     const document = loadDocument(
       textPdfBytes({
@@ -1200,7 +1200,7 @@ describe('options and limits', () => {
           { number: 102, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
         ],
       }),
-      { maxProcessedBytes: program.length * 5 },
+      { maxProcessedBytes: program.length * 10 },
     );
     expect(walkPaints(document, 0, none).paints).toBe(1000);
   });

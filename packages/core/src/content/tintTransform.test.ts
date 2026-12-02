@@ -132,7 +132,7 @@ describe('tint transforms', () => {
     expect(results).toStrictEqual(new Set([undefined]));
   });
 
-  it("charges each evaluation of a calculator function the length of its program to the operation's processed bytes", () => {
+  it("charges each evaluation of a calculator function three bytes for each byte of its program to the operation's processed bytes", () => {
     // A Type 4 function has no loops (7.10.5), so one evaluation executes at most its program's operators.
     const charges = inOperation(() => {
       const document = textPdf({ pages: [{ content: '' }], objects: OBJECTS });
@@ -147,8 +147,8 @@ describe('tint transforms', () => {
       }
       return used.slice(1).map((value, index) => value - (used[index] ?? 0));
     });
-    // And one byte for the function evaluated on bounds.
-    expect(charges).toStrictEqual([LONG_PROGRAM.length + 1, LONG_PROGRAM.length + 1]);
+    // 128 for the evaluation, three for each of the program's 39,995 bytes, 16 for each of its input and output, and one for the function evaluated on bounds.
+    expect(charges).toStrictEqual([120_146, 120_146]);
     // Under a budget of 100 programs, which reading the document also spends, 100 evaluations at tints of their own are refused rather than run.
     expect(() => {
       withOperation([], { maxProcessedBytes: LONG_PROGRAM.length * 100, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
@@ -313,7 +313,7 @@ describe('tint transforms', () => {
     ]);
   });
 
-  it('evaluates one path through nested stitching functions on bounds, one function each, counting each against the processed bytes', () => {
+  it('evaluates one path through nested stitching functions on bounds, one function each, counting each against the processed bytes besides the charge of the evaluation', () => {
     // 15 stitching functions, each whose two subfunctions are the next, end in a type 2 function; Encode maps the bound 0.5 and 0.25 to themselves. Inside a subdomain the walk evaluates the 16 functions once; on the bound, which renderers place differently, it stops at the first. Each is measured after the transform is built at the other tint.
     const objects: ReadonlyArray<TestObject> = [
       { number: 100, body: '[/Separation/Spot/DeviceGray 120 0 R]' },
@@ -334,9 +334,10 @@ describe('tint transforms', () => {
         const result = transforms.alternate(space, [tint]);
         return [result === undefined ? 'undefined' : String(result.components[0]), currentMeter().used - before] as const;
       });
+    // Each evaluation charges 462 bytes before it runs: 128 for the evaluation, 16 for each stitching function and one for each of its two subfunctions, and 64 for the output of the type 2 function.
     expect([counted(0.25), counted(0.5)]).toStrictEqual([
-      ['0.75', 16],
-      ['undefined', 1],
+      ['0.75', 462 + 16],
+      ['undefined', 462 + 1],
     ]);
   });
 
@@ -444,6 +445,66 @@ describe('tint transforms', () => {
       expect(miss).toBeGreaterThan(0);
       expect(used.slice(2048, 4096).every(value => value === 0)).toBe(true);
       expect(used.slice(4096)).toStrictEqual([miss, miss]);
+    });
+  });
+
+  describe('charges', () => {
+    // 128 bytes for each evaluation besides its functions', and one for each function evaluated on bounds.
+    it.each([
+      // 3 outputs × 2^2 samples × (16 bits + 2 inputs) × 3, and one function on bounds.
+      [
+        'a sampled function by its outputs, samples, bits and inputs',
+        '[/DeviceN[/A/B]/DeviceRGB 110 0 R]',
+        [[streamBody('/FunctionType 0/Domain[0 1 0 1]/Range[0 1 0 1 0 1]/Size[2 2]/BitsPerSample 16', '\u0000'.repeat(24))]],
+        [0.25, 0.5],
+        128 + 648 + 1,
+      ],
+      // 64 for each of three outputs.
+      [
+        'an exponential function by its outputs',
+        '[/Separation/Spot/DeviceRGB 110 0 R]',
+        [['<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>']],
+        [0.25],
+        128 + 192 + 1,
+      ],
+      // 16 for the stitching function, one for each of its three subfunctions, and 64 for the costliest of them, the type 2 function in the middle, rather than the 41 of the program the tint selects or all three; two functions on bounds.
+      [
+        'a stitching function by its subfunctions and the costliest of them',
+        '[/Separation/Spot/DeviceGray 110 0 R]',
+        [
+          ['<</FunctionType 3/Domain[0 1]/Functions[111 0 R 112 0 R 113 0 R]/Bounds[0.5 0.75]/Encode[0 0.5 0.5 0.75 0.75 1]>>'],
+          [streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ }')],
+          ['<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>'],
+          [streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ }')],
+        ],
+        [0.25],
+        128 + 16 + 3 + 64 + 2,
+      ],
+      // Three for each of 14 bytes, 256 for the roll, which moves up to 100 values, and 16 for each of two inputs and three outputs.
+      [
+        'a calculator function by its bytes, rolls, inputs and outputs',
+        '[/DeviceN[/A/B]/DeviceRGB 110 0 R]',
+        [[streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ 1 1 roll 0 }')]],
+        [0.25, 0.5],
+        128 + 42 + 256 + 80 + 1,
+      ],
+    ])('charges %s', (_name, space, functions, tints, expected) => {
+      const objects: ReadonlyArray<TestObject> = [{ number: 100, body: space }, ...functions.map(([body = ''], index) => ({ number: 110 + index, body }))];
+      // The second evaluation, at other tints, after the first has built the transform.
+      expect(charges(objects, 100, [tints.map(tint => tint / 2), tints])[1]).toBe(expected);
+    });
+
+    it('costs each function of a graph once, however many stitching functions refer to it', () => {
+      // 15 stitching functions, each of eight subfunctions that are all the next, end in a type 2 function: 8^15 paths, and 16 objects. Each level charges 16 and one for each subfunction; the type 2 function 64; 16 functions on bounds.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 120 0 R]' },
+        ...Array.from({ length: 15 }, (_, level) => ({
+          number: 120 + level,
+          body: `<</FunctionType 3/Domain[0 1]/Functions[${Array.from({ length: 8 }, () => `${String(121 + level)} 0 R`).join(' ')}]/Bounds[${Array.from({ length: 7 }, (_, index) => String((index + 1) / 8)).join(' ')}]/Encode[${Array.from({ length: 8 }, (_, index) => `${String(index / 8)} ${String((index + 1) / 8)}`).join(' ')}]>>`,
+        })),
+        { number: 135, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+      ];
+      expect(charges(objects, 100, [[0.3], [0.3001]])[1]).toBe(128 + 15 * (16 + 8) + 64 + 16);
     });
   });
 });

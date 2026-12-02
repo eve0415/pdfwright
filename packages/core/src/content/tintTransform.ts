@@ -26,7 +26,7 @@ interface Evaluation {
   readonly bounded: ReadonlyArray<Bounded> | undefined;
 }
 
-/** A built tint transform, the same on bounds, the bytes each evaluation charges to the operation (the length of every Type 4 program in it and 2^m × n for every sampled function of m inputs and n outputs, the work an evaluation can do beyond its outputs), and its evaluations so far by their tints. */
+/** A built tint transform, the same on bounds, the bytes each evaluation charges to the operation (`evaluationCost`), and its evaluations so far by their tints. */
 interface Built {
   readonly evaluate: PdfFunction;
   readonly bounded: BoundedFunction;
@@ -39,12 +39,79 @@ const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const NEAR = 2 ** -12;
 const SIZE = pdfName('Size').bytes;
 const RANGE = pdfName('Range').bytes;
+const BITS_PER_SAMPLE = pdfName('BitsPerSample').bytes;
+const C0 = pdfName('C0').bytes;
+const FUNCTIONS = pdfName('Functions').bytes;
+const DOMAIN = pdfName('Domain').bytes;
+const ROLL = new TextEncoder().encode('roll');
+// The processed bytes an evaluation charges, measured to give about the same time for each byte whatever the functions' types: for the work of an evaluation besides its functions; for each output of a sampled function, each of the 2^m samples it interpolates and each bit and input of each; for each output of an exponential function; for a stitching function, and for each of its subfunctions, whose Bounds it searches; for each byte of a calculator program, for each roll in it, which moves up to the 100 values a stack holds, and for each of its inputs and outputs, which it clips and copies.
+const EVALUATION_BYTES = 128;
+const SAMPLE_BYTES = 3;
+const EXPONENTIAL_OUTPUT_BYTES = 64;
+const STITCHING_BYTES = 16;
+const SUBFUNCTION_BYTES = 1;
+const PROGRAM_BYTES = 3;
+const ROLL_BYTES = 256;
+const PROGRAM_VALUE_BYTES = 16;
 // The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
 const MAX_EVALUATIONS = 4096;
 const MAX_EVALUATION_NUMBERS = 65_536;
 
 // The tints exactly, -0 apart from 0, since String gives each other number its own shortest round-trip spelling.
 const tintsKey = (tints: ReadonlyArray<number>): string => tints.map(tint => (Object.is(tint, -0) ? '-0' : String(tint))).join(' ');
+
+// How many times `word` occurs in `data`.
+const occurrences = (data: Uint8Array, word: Uint8Array): number => {
+  let count = 0;
+  for (let index = 0; index + word.length <= data.length; index++) {
+    if (word.every((byte, offset) => data[index + offset] === byte)) {
+      count++;
+    }
+  }
+  return count;
+};
+
+/**
+ * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: n × 2^m × (BitsPerSample + m) samples for a sampled function of m inputs and n outputs (ISO 32000-1:2008, 7.10.2), each output of an exponential function (7.10.3), a stitching function and each of its subfunctions plus its costliest subfunction, the one an evaluation evaluates (7.10.4), and each byte, roll, input and output of a calculator program, `streams` giving each stream's decoded data (7.10.5).
+ * Each object is costed once, since a stitching function's subfunctions may share objects.
+ */
+const evaluationCost = (value: PdfObject, resolve: FunctionResolver, streams: WeakMap<PdfObject, Uint8Array>, known: Map<PdfObject, number>): number => {
+  const object = value.kind === 'reference' ? resolve(value) : value;
+  const cached = known.get(object);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const dictionary = object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
+  const entry = (key: Uint8Array): PdfObject | undefined => {
+    const item = dictionary?.get(key);
+    return item?.kind === 'reference' ? resolve(item) : item;
+  };
+  const items = (key: Uint8Array): ReadonlyArray<PdfDirectObject> => {
+    const item = entry(key);
+    return item?.kind === 'array' ? item.items : [];
+  };
+  let cost = 0;
+  const type = numberOf(entry(FUNCTION_TYPE));
+  if (type === 0) {
+    const inputs = items(SIZE).length;
+    cost = SAMPLE_BYTES * (items(RANGE).length / 2) * 2 ** inputs * ((numberOf(entry(BITS_PER_SAMPLE)) ?? 0) + inputs);
+  } else if (type === 2) {
+    cost = EXPONENTIAL_OUTPUT_BYTES * (entry(C0) === undefined ? 1 : items(C0).length);
+  } else if (type === 3) {
+    const functions = items(FUNCTIONS);
+    cost =
+      STITCHING_BYTES +
+      SUBFUNCTION_BYTES * functions.length +
+      functions.reduce((most, item) => Math.max(most, evaluationCost(item, resolve, streams, known)), 0);
+  } else if (type === 4) {
+    const program = streams.get(object);
+    cost =
+      (program === undefined ? 0 : program.length * PROGRAM_BYTES + occurrences(program, ROLL) * ROLL_BYTES) +
+      PROGRAM_VALUE_BYTES * ((items(DOMAIN).length + items(RANGE).length) / 2);
+  }
+  known.set(object, cost);
+  return cost;
+};
 
 /**
  * Whether a component of an alternate colour is the one every renderer computes, within what the walk reports: its bounds lie within the component's range, so that no renderer clamps it, and either every arithmetic gives the same value, or every one gives a value strictly inside the range within NEAR × the range of the others, which differ by rounding only.
@@ -79,9 +146,9 @@ export class TintTransforms {
       return this.built.get(space);
     }
     const { document } = this;
-    let cost = 0;
+    const streams = new WeakMap<PdfObject, Uint8Array>();
     const resolved = new Map<string, PdfObject>();
-    // 7.10.5: a Type 4 function is a stream whose data is a program without loops, so an evaluation executes at most its operators; 7.10.2: a sampled function interpolates between the 2^m samples around its input for each output. A stream that cannot be decoded is a function that cannot be read.
+    // A stream that cannot be decoded is a function that cannot be read.
     const decode = (value: PdfDirectObject): PdfObject => {
       // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
       if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber).regular) {
@@ -95,15 +162,9 @@ export class TintTransforms {
       if (typeof data === 'string') {
         throw new ParseError(`a tint transform cannot be decoded: ${data}`, 0);
       }
-      const type = numberOf(document.objects.deref(object.dictionary.get(FUNCTION_TYPE)));
-      if (type === 4) {
-        cost += data.length;
-      } else if (type === 0) {
-        const inputs = document.objects.deref(object.dictionary.get(SIZE));
-        const range = document.objects.deref(object.dictionary.get(RANGE));
-        cost += 2 ** Math.min(inputs?.kind === 'array' ? inputs.items.length : 0, 8) * (range?.kind === 'array' ? range.items.length / 2 : 0);
-      }
-      return { kind: 'stream', dictionary: object.dictionary, data };
+      const decoded: PdfObject = { kind: 'stream', dictionary: object.dictionary, data };
+      streams.set(decoded, data);
+      return decoded;
     };
     // Each object is read and decoded once, for the function and for its bounds.
     const resolve: FunctionResolver = value => {
@@ -125,7 +186,12 @@ export class TintTransforms {
       built =
         evaluate === undefined || value === undefined
           ? undefined
-          : { evaluate, bounded: createBoundedFunctionReader(resolve)(value), cost, evaluations: new Map() };
+          : {
+              evaluate,
+              bounded: createBoundedFunctionReader(resolve)(value),
+              cost: EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map()),
+              evaluations: new Map(),
+            };
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
