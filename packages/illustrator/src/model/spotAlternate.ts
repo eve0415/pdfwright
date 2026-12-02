@@ -4,13 +4,16 @@ import { formatNumber } from '@pdfwright/core';
 
 import { nativeFractionDigits } from '../native/formatNativeNumber.ts';
 
-const componentDigits = nativeFractionDigits(1);
-
 // Spot components use ten fractional digits throughout their 0 to 1 range.
+const componentDigits = nativeFractionDigits(1);
+const nativeComponent = (component: number): string => formatNumber(component, componentDigits);
+
+export const roundSpotComponent = (component: number): number => Number(nativeComponent(component));
+
 const sameComponents = (left: ReadonlyArray<number>, right: ReadonlyArray<number>): boolean =>
   left.every((component, index) => {
     const other = right[index];
-    return other !== undefined && (component === other || formatNumber(component, componentDigits) === formatNumber(other, componentDigits));
+    return other !== undefined && (component === other || nativeComponent(component) === nativeComponent(other));
   });
 
 export const sameAlternate = (left: SpotColor['alternate'], right: SpotColor['alternate']): boolean =>

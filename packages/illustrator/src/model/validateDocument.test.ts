@@ -445,6 +445,20 @@ describe('illustrator document validation', () => {
       expect(conflicting).toThrow(expect.objectContaining({ reason: 'illustrator-spot-identity' }));
     });
 
+    it.each([
+      { space: 'CMYK', alternate: (value: number) => ({ space: 'cmyk', components: [0.38, 0.57, 0.16, value] }) as const },
+      { space: 'RGB', alternate: (value: number) => ({ space: 'rgb', components: [0.26, 0.74, value], nativeCmyk: [0.38, 0.57, 0.16, 0.4] }) as const },
+    ])('writes identical page bytes for equal native $space definitions in either order', ({ alternate }) => {
+      const ink = (value: number): SpotColor => ({ name: 'Harbor Ink', alternate: alternate(value) });
+      const write = (first: number, second: number): Uint8Array => writeIllustratorPdf(withItems([spotPath(ink(first), 0.375), spotPath(ink(second), 0.625)]));
+      // The lower value shares the ten-digit native value, but rounds down at five digits on its own.
+      const boundary = 0.276135;
+      const below = 0.27613499999998;
+      const expected = write(boundary, boundary);
+      expect(write(boundary, below)).toStrictEqual(expected);
+      expect(write(below, boundary)).toStrictEqual(expected);
+    });
+
     it('accepts RGB spot components at both endpoints with consistent definitions', () => {
       expect(validates(withItems([spotPath(glaze, 0), spotPath({ ...glaze }, 1)]))).not.toThrow();
     });
