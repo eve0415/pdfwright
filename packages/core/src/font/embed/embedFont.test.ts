@@ -6,9 +6,10 @@ import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
+import { fontHostOf } from '../../document/fontRecord.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
@@ -366,6 +367,29 @@ describe('embedFont', () => {
   });
 
   describe('characters', () => {
+    it('encodes distinct characters with one retained CID map and one staging map per call', () => {
+      const document = createDocument();
+      let maps = 0;
+      class CountedMap<K, V> extends Map<K, V> {
+        constructor(entries?: Iterable<readonly [K, V]> | null) {
+          super(entries);
+          maps++;
+        }
+      }
+      vi.stubGlobal('Map', CountedMap);
+      const encoded = (() => {
+        try {
+          const handle = embedFont(document, FONT);
+          const record = fontHostOf(document)?.records.get(handle);
+          return [record?.encode('ABÄ H葛'), record?.encode('B葛\u{E0100}葛A\u{A0}')];
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      })();
+      expect(encoded).toStrictEqual([Uint8Array.of(0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6), Uint8Array.of(0, 2, 0, 7, 0, 6, 0, 1, 0, 8)]);
+      expect(maps).toBe(3);
+    });
+
     it('refuses a character the font does not map before recording any of the string', () => {
       const document = createDocument();
       const handle = embedFont(document, FONT);

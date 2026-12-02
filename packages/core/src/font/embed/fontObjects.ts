@@ -16,7 +16,7 @@ import { toUnicodeCMap } from './toUnicodeCMap.ts';
 /** The units a font has shown, by CID − 1: each unit's text and the glyph that shows it. */
 export interface ShownUnits {
   readonly texts: ReadonlyArray<string>;
-  readonly glyphs: ReadonlyArray<number>;
+  readonly glyphs: Uint16Array;
 }
 
 // ISO 32000-1:2008, 9.8.2, Table 123: FixedPitch is bit 1, Symbolic bit 3 and Italic bit 7. Nonsymbolic needs "the standard names for those glyphs", and a subset program has no post table to name them, so the font is Symbolic; its codes are CIDs of the Adobe-Identity-0 collection in any case.
@@ -72,7 +72,7 @@ export const fontObjects = (
   const scale = 1000 / font.unitsPerEm;
   const scaled = (value: number): PdfDirectObject => pdfReal(value * scale);
   const { defaultWidth, widths } = cidWidths(
-    units.glyphs.map(glyph => font.advanceWidth(glyph) * scale),
+    Array.from(units.glyphs, glyph => font.advanceWidth(glyph) * scale),
     fractionDigits,
   );
   // ISO 32000-1:2008, 9.7.4.2, Table 117: a stream CIDToGIDMap holds the glyph index of CID c in bytes 2c and 2c + 1, high byte first; CID 0 maps to glyph 0.

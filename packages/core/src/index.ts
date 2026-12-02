@@ -177,6 +177,8 @@ export type {
 } from './metadata/xmp/readXmp.ts';
 export type { XmlEncoding, XmlSpan } from './metadata/xmp/xmlTokenizer.ts';
 export type { ContentBuilder, ContentNumber, PathBuilder } from './document/contentBuilder.ts';
+export type { DrawGlyphsOptions } from './document/drawGlyphs.ts';
+export type { GlyphCluster, PositionedGlyph } from './font/embed/glyphRun.ts';
 export type { TextBuilder } from './document/textObject.ts';
 export { cmyk, gray, rgb } from './document/color.ts';
 export type { DeviceColor } from './document/color.ts';

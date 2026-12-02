@@ -18,7 +18,11 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `content-operands` — Pending operands for a content operation.
  * - `content-stream-depth` — The fixed ceiling on nested content streams during interpretation.
  * - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
- * - `font-character-codes` — Distinct characters an embedded font shows, at most 65,535, the two-byte codes after CID 0.
+ * - `font-character-codes` — Distinct glyph and source-text pairs an embedded font shows, at most 65,535, the two-byte codes after CID 0.
+ * - `font-unicode-bytes` — An embedded font retains more than 1 MiB of UTF-16 mapping bytes.
+ * - `glyph-run-glyphs` — A glyph run contains more than 65,535 glyphs.
+ * - `glyph-run-text` — A glyph run contains more than 1 MiB of UTF-16 source bytes.
+ * - `glyph-cluster-text` — A cluster contains more than 256 UTF-16 code units.
  * - `function-cycle` — A PDF function refers to itself, directly or through other functions.
  * - `function-depth` — Nesting depth of PDF function objects.
  * - `function-objects` — Function objects built by one PDF function reader.
@@ -91,6 +95,10 @@ export type ResourceLimitReason =
   | 'content-stream-depth'
   | 'cover-comparisons'
   | 'font-character-codes'
+  | 'font-unicode-bytes'
+  | 'glyph-run-glyphs'
+  | 'glyph-run-text'
+  | 'glyph-cluster-text'
   | 'function-cycle'
   | 'function-depth'
   | 'function-objects'

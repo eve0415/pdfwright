@@ -1,3 +1,4 @@
+import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
 import type { TrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadedDocument } from './loadDocument.ts';
@@ -16,6 +17,10 @@ export interface FontObjects {
 
 /** An embedded font as a document holds it; the code that writes its objects lives with `embedFont`, so a document that embeds no font never loads it. */
 export interface FontRecord {
+  /** Whether recorded glyphs require PDF 1.4 replacement text. */
+  readonly needsActualText: () => boolean;
+  /** Prepares validated glyph clusters without recording their CIDs until commit. */
+  readonly prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   /** The two-byte character codes of a string, recording each new unit of text for the subset; the whole string is checked before anything is recorded. */
   readonly encode: (text: string) => Uint8Array;
   /** The number of distinct units recorded so far, which is also the highest CID. */

@@ -1,15 +1,31 @@
+import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
 import type { ContentNumber, PaintOptions } from './contentBuilder.ts';
+import type { DrawGlyphsOptions } from './drawGlyphs.ts';
 import type { PdfFont } from './fontRecord.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 import { isVariationSelector } from '../font/fontFile/trueTypeInternals.ts';
 
+import { glyphCommands } from './drawGlyphs.ts';
+
 /**
  * Writes the operators of one text object, between the BT and ET that `content.text` writes (ISO 32000-1:2008, 9.4).
- * Text is filled with the current nonstroking colour, in text rendering mode 0, and is not kerned: each glyph advances by its width as `textWidth` measures it, plus the character spacing, scaled by the horizontal scaling.
+ * Text is filled with the current nonstroking colour, in text rendering mode 0, and `show` is not kerned: each glyph advances by its width as `textWidth` measures it, plus the character spacing, scaled by the horizontal scaling.
  */
 export interface TextBuilder {
-  /** Sets the font and size with Tf (9.3.1); a text object needs one before its first `show`, even when an earlier text object set one. */
+  /**
+   * Draws already-shaped clusters of an embedded font in logical source order, including right-to-left runs. The caller supplies original glyph IDs, including 0 for .notdef, and X/Y advances and offsets in font units, with positive Y upward.
+   * Does no shaping, GSUB/GPOS reading, bidirectional reordering, line breaking or fallback; keep reordered glyphs in one cluster.
+   * Selects the font and size with Tf and sets character spacing and rise to 0, horizontal scaling to 100 and rendering mode to 0; options.matrix starts the run independently of earlier text positioning and defaults to identity.
+   * Writes Tm and Tj per glyph (ISO 32000-1:2008, 9.4.2–9.4.4), ending with both the pen and line origin at the sum of advances; offsets do not move the pen, and subsequent show or move starts there.
+   * The matrix and size are rounded to the content's fractionDigits before computing positions, then each position is rounded independently. All glyph measurements, matrix components and emitted positions must be finite with magnitude at most 2,147,483,647, and size must be positive at that precision.
+   * One-glyph clusters use ToUnicode (9.10.3); multi-glyph clusters use one ActualText span (14.9.4), requiring PDF 1.4, with no individual Unicode mappings; extractText exposes the source through its actualText spans once per cluster.
+   * Fixed limits: 65,535 glyphs and 1 MiB of source UTF-16 bytes per call, 256 UTF-16 code units per cluster, and 65,535 distinct glyph-and-text pairs and 1 MiB of retained UTF-16 mapping bytes per embedded font, shared with show. Excess throws ResourceLimitError with reason glyph-run-glyphs, glyph-run-text, glyph-cluster-text, font-character-codes or font-unicode-bytes respectively.
+   * A font handle from another document throws InvalidArgumentError with reason glyph-font. Other argument errors use glyph-id, glyph-position, glyph-cluster or glyph-source-text. Composite and invisible-overprint checks are the same as show.
+   * An empty run changes nothing; failure leaves earlier content, CIDs and text state intact.
+   */
+  drawGlyphs: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>, options: DrawGlyphsOptions) => void;
+  /** Sets the font and size with Tf (9.3.1); a text object needs this or `drawGlyphs` before its first `show`, even when an earlier text object set one. */
   font: (font: PdfFont, size: ContentNumber) => void;
   /** Sets the text matrix and the text line matrix with Tm (9.4.2). */
   matrix: (...matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber]) => void;
@@ -45,6 +61,7 @@ export interface TextObjectContext {
   readonly state: () => TextStateKnowledge;
   readonly registerFont: (font: PdfFont) => string;
   readonly encode: (font: PdfFont, text: string) => Uint8Array;
+  readonly prepareGlyphs: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   /** Throws for a fill that is invisible white, and otherwise returns what records any requirement on inherited state, to call once the paint is written. */
   readonly checkFill: (options: PaintOptions | undefined) => () => void;
 }
@@ -89,6 +106,24 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
       context.state()[key] = 'known';
     };
   const builder: TextBuilder = Object.freeze({
+    drawGlyphs: (selected: PdfFont, clusters: ReadonlyArray<GlyphCluster>, options: DrawGlyphsOptions): void => {
+      live();
+      const run = context.prepareGlyphs(selected, clusters);
+      const commands = glyphCommands(run, options, number);
+      if (run.clusters.length === 0) {
+        return;
+      }
+      const record = context.checkFill(options);
+      const name = context.registerFont(selected);
+      run.commit();
+      record();
+      push(`/${name} ${commands.size} Tf\n0 Tc\n100 Tz\n0 Ts\n0 Tr\n${commands.content}`);
+      font = selected;
+      const state = context.state();
+      for (const [key] of RESETS) {
+        state[key] = 'known';
+      }
+    },
     font: (selected: PdfFont, size: ContentNumber): void => {
       live();
       const name = context.registerFont(selected);
