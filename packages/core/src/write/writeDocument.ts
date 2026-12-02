@@ -11,7 +11,7 @@ import { writeFooter, writeHeader } from '../save/fileFrame.ts';
 import { refuseObjectNumber } from '../save/incrementalSave.ts';
 import { packObjects } from '../save/objectStreamWriter.ts';
 import { idArray, predictedCoveringStream } from '../save/xrefWriter.ts';
-import { STREAM_END, serializeObject, writePdfObject, writeStreamHead } from '../serialize/serializeObject.ts';
+import { STREAM_END, serializeNamed, serializeObject, writePdfObject, writeStreamHead } from '../serialize/serializeObject.ts';
 
 import { fileIdentifier } from './fileIdentifier.ts';
 import { savedPdf } from './savedPdf.ts';
@@ -42,12 +42,13 @@ const startFile = (): PdfEmitter => {
 // Each object is a chunk of its own, and long stream data a view of its own.
 const writeObject = (emitter: PdfEmitter, { objectNumber, generation, value }: IndirectObject, options: WriteOptions): void => {
   emitter.writer.writeAscii(`${String(objectNumber)} ${String(generation)} obj\n`);
+  const subject = `object ${String(objectNumber)} ${String(generation)}`;
   if (value.kind === 'stream') {
-    writeStreamHead(emitter.writer, value, options);
+    writeStreamHead(emitter.writer, value, options, subject);
     emitter.data(value.data);
     emitter.writer.writeAscii(STREAM_END);
   } else {
-    writePdfObject(emitter.writer, value, options);
+    writePdfObject(emitter.writer, value, options, subject);
   }
   emitter.writer.writeAscii('\nendobj\n');
   emitter.flush();
@@ -90,7 +91,11 @@ const writePacked = (
   options: WriteOptions,
   firstNumber: number,
 ): BufferedSavedPdf | undefined => {
-  const packed = packObjects(ordered, { firstNumber, trailer, serialize: candidate => serializeObject(candidate.value, options) });
+  const packed = packObjects(ordered, {
+    firstNumber,
+    trailer,
+    serialize: candidate => serializeNamed(candidate.value, options, `object ${String(candidate.objectNumber)} 0`),
+  });
   const xrefNumber = firstNumber + packed.streams.length;
   refuseObjectNumber(xrefNumber);
 

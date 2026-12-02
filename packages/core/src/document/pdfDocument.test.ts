@@ -1,14 +1,15 @@
-import type { PdfObject } from '../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { PageOptions } from './pdfDocument.ts';
 import type { PdfRect } from './rect.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { formatLength, mm, pt } from '../length/length.ts';
-import { pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { latin1Text } from '../testing/pdfBuilder.ts';
 
@@ -252,6 +253,47 @@ const createdBoxes = (options: PageOptions, fractionDigits: number): CreatedBoxe
   }
   return loadDocument(document.save().toBytes()).page(0).boxes();
 };
+
+const hole = (): PdfDirectObject => {
+  const items = [pdfInteger(1)];
+  items[2] = pdfInteger(3);
+  return pdfArray(items);
+};
+
+const undefinedItem = (): PdfDirectObject => {
+  const items = [pdfInteger(1), pdfInteger(2), pdfInteger(3)];
+  Reflect.set(items, 1, undefined);
+  return pdfArray(items);
+};
+
+const cycle = (): PdfDirectObject => {
+  const value = pdfArray([pdfInteger(7)]);
+  value.items.push(pdfArray([value]));
+  return value;
+};
+
+describe('values the save refuses', () => {
+  const box = rect(pt(0), pt(0), pt(10), pt(10));
+  const withValue = (value: PdfDirectObject) => {
+    const document = createDocument();
+    document.addPage({ mediaBox: box });
+    return { document, reference: document.object(value) };
+  };
+
+  it.each([
+    ['a hole', hole, 'sparse-array'],
+    ['an undefined item', undefinedItem, 'sparse-array'],
+    ['an array that contains itself', cycle, 'cyclic-object'],
+  ] as const)('refuses %s in both layouts and names the object', (_, value, reason) => {
+    for (const objectStreams of ['preserve', 'generate'] as const) {
+      const { document, reference } = withValue(value());
+      const run = () => document.save({ objectStreams }).toBytes();
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason }));
+      expect(run).toThrow(new RegExp(`object ${String(reference.objectNumber)} 0`, 'u'));
+    }
+  });
+});
 
 describe('properties', () => {
   it('writes supplied page boxes at the document precision, or refuses them when a rounded box has no area or leaves the MediaBox', () => {
