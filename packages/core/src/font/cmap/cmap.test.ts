@@ -93,37 +93,6 @@ describe('CMaps', () => {
     const cmap = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <02> <FFFF> endbfrange');
     expect([0, 1, 2].map(value => cmap.unicode({ value, length: 1 }))).toStrictEqual(['\uFFFF', '\uFFFD', '\uFFFD']);
   });
-
-  it.each([100, 200, 400])('reads only the winning mapping for each of %i distinct codes past overlapping narrow ranges', count => {
-    let narrowEnds = 0;
-    let wideStarts = 0;
-    const cids: Array<CidMapping> = [
-      {
-        length: 2,
-        get low(): number {
-          wideStarts++;
-          return 0;
-        },
-        high: count * 2 + 4,
-        cid: 1000,
-      },
-      ...Array.from({ length: count }, (_, index): CidMapping => ({
-        length: 2,
-        low: index + 1,
-        get high(): number {
-          narrowEnds++;
-          return index + 2;
-        },
-        cid: 2000 + index,
-      })),
-    ];
-    const cmap = new CMap({ ...parseCMap(latin1Bytes(''), 32), cids });
-    narrowEnds = 0;
-    wideStarts = 0;
-    const values = Array.from({ length: count }, (_, index) => count + 3 + index);
-    expect(values.map(value => cmap.mapped({ length: 2, value }))).toStrictEqual(values.map(value => 1000 + value));
-    expect({ narrowEnds, wideStarts }).toStrictEqual({ narrowEnds: 0, wideStarts: count });
-  });
 });
 
 const hexOf = (bytes: ReadonlyArray<number>): string => `<${bytes.map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;

@@ -42,12 +42,16 @@ export class MappingTable<T extends CodeRange> {
     }
   }
 
-  find(code: CMapCode): T | undefined {
+  /** If supplied, work counts each range or subtree checked by the lookup. */
+  find(code: CMapCode, work?: { steps: number }): T | undefined {
     const key = keyOf(code.length, code.value);
-    return this.singles.get(key) ?? this.findRange(key, 1, 0, this.leaves);
+    return this.singles.get(key) ?? this.findRange(key, 1, 0, this.leaves, work);
   }
 
-  private findRange(key: number, node: number, start: number, end: number): T | undefined {
+  private findRange(key: number, node: number, start: number, end: number, work: { steps: number } | undefined): T | undefined {
+    if (work !== undefined) {
+      work.steps++;
+    }
     // Skip a subtree if all its ranges start too late or end too early.
     if (key < (this.starts[start] ?? Infinity) || key > (this.ends[node] ?? 0)) {
       return undefined;
@@ -57,6 +61,6 @@ export class MappingTable<T extends CodeRange> {
     }
     // Search higher lower bounds first. Only a subtree straddling the key's starting-bound cutoff can pass both checks and still contain no match.
     const middle = (start + end) / 2;
-    return this.findRange(key, node * 2 + 1, middle, end) ?? this.findRange(key, node * 2, start, middle);
+    return this.findRange(key, node * 2 + 1, middle, end, work) ?? this.findRange(key, node * 2, start, middle, work);
   }
 }
