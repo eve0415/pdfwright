@@ -76,13 +76,20 @@ const where = (comparison: DocumentComparison): ReadonlyArray<unknown> =>
   );
 
 describe('page content comparison', () => {
-  it('compares content bytes across stream boundaries without inserting whitespace', () => {
-    const split = document('[4 0 R 5 0 R]', [
-      { number: 4, body: streamBody('', '1') },
-      { number: 5, body: streamBody('', '0 0 m') },
+  const strokeThenSave = document('[4 0 R 5 0 R]', [
+    { number: 4, body: streamBody('', '0 0 m 1 1 l S') },
+    { number: 5, body: streamBody('', 'q Q') },
+  ]);
+
+  it('distinguishes an operator ending a stream from merged operator bytes', () => {
+    const merged = stream('0 0 m 1 1 l Sq Q');
+    expect(content(compareDocuments(strokeThenSave, merged))).toStrictEqual([
+      { kind: 'page-content', page: 0, operationsA: 5, operationsB: 4, commonPrefix: 2, commonSuffix: 1 },
     ]);
-    const changed = document('4 0 R', [{ number: 4, body: streamBody('', '1 0 0 m') }]);
-    expect(content(compareDocuments(split, changed))).toMatchObject([{ kind: 'page-content', page: 0 }]);
+  });
+
+  it('treats a stream boundary like white space between operators', () => {
+    expect(content(compareDocuments(strokeThenSave, stream('0 0 m 1 1 l S q Q')))).toStrictEqual([]);
   });
 
   it.each([16, 64])('reads the spans of a content stream once when it is referenced %i times', references => {
@@ -103,7 +110,7 @@ describe('page content comparison', () => {
     const spans = Array.from(latin1Bytes(source), byte => new CountedSpan([byte]));
     split.set(pdfReference(4, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data: { byteLength: source.length, spans } });
     reads = 0;
-    expect(content(compareDocuments(split, stream(source.repeat(references))))).toStrictEqual([]);
+    expect(content(compareDocuments(split, stream(Array.from({ length: references }, () => source).join('\n'))))).toStrictEqual([]);
     expect(reads).toBe(source.length);
   });
 

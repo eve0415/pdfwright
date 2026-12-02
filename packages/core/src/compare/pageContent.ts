@@ -19,6 +19,7 @@ import { duplicatesOf, reportDuplicates } from './duplicateKeys.ts';
 import { sameText } from './resolvedText.ts';
 
 const CONTENTS = pdfName('Contents').bytes;
+const STREAM_BREAK = Uint8Array.of(0x0a);
 
 const ignore = (): void => {
   // Decoding for comparison reports nothing; the documents' own warnings were given when they were loaded.
@@ -64,7 +65,7 @@ export const decodeForComparison = (document: DocumentInternals, stream: PdfObje
   }
 };
 
-// ISO 32000-1:2008, 7.7.3.3, Table 30: streams in a Contents array are concatenated in order to form one stream.
+// ISO 32000-1:2008, 7.7.3.3, Table 30 and 7.8.2: Contents streams join in order at lexical token boundaries.
 // The joined content is held under the document's maxDecodedBytes, and a stream the array names more than once is decoded once.
 const joinedContent = (document: DocumentInternals, references: ReadonlyArray<PdfDirectObject>): Decoded => {
   const streams: Array<StreamBytes> = [];
@@ -96,7 +97,10 @@ const joinedContent = (document: DocumentInternals, references: ReadonlyArray<Pd
     streams.push(bytes);
   }
   const parts: Array<Uint8Array> = [];
-  for (const bytes of streams) {
+  for (const [index, bytes] of streams.entries()) {
+    if (index > 0) {
+      parts.push(STREAM_BREAK);
+    }
     // Flatten a repeated stream once so each reference needs one entry, even when its source has many spans.
     const shared = repeated.get(bytes);
     if (shared !== undefined) {
@@ -115,7 +119,7 @@ const joinedContent = (document: DocumentInternals, references: ReadonlyArray<Pd
       }
     }
   }
-  return { ok: true, bytes: streamBytesFromSpans(parts, total) };
+  return { ok: true, bytes: streamBytesFromSpans(parts, total + Math.max(0, streams.length - 1)) };
 };
 
 // Streams with the same stored bytes under the same resolved filters hold the same content, without decoding.
