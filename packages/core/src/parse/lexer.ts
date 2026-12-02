@@ -602,4 +602,4 @@ const EMPTY = new Uint8Array();
 
 /** Creates a lexer over one contiguous or segmented window. */
 export const lexerForView = (bytes: ByteView, base: number, start: number, final: boolean, context: LexContext): Lexer =>
-  bytes instanceof SpanView ? new Lexer({ bytes: EMPTY, base, final }, start, context, bytes) : new Lexer({ bytes, base, final }, start, context);
+  SpanView.is(bytes) ? new Lexer({ bytes: EMPTY, base, final }, start, context, bytes) : new Lexer({ bytes, base, final }, start, context);

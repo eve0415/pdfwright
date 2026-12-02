@@ -483,7 +483,7 @@ const pageDiscoveryContent = (data: StreamBytes, maxNesting: number): StreamByte
     return data;
   }
   const view = byteView(data);
-  const nextB = (start: number): number => (view instanceof SpanView ? view.indexOf(0x42, start, view.length) : view.indexOf(0x42, start));
+  const nextB = (start: number): number => (SpanView.is(view) ? view.indexOf(0x42, start, view.length) : view.indexOf(0x42, start));
   let mayHoldImage = false;
   for (let index = nextB(0); index >= 0 && !mayHoldImage; index = nextB(index + 1)) {
     mayHoldImage = byteAt(view, index + 1) === 0x49;

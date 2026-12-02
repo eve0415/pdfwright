@@ -18,17 +18,22 @@ interface LocatedSpan {
 export class SpanView {
   readonly length: number;
   private readonly spans: ReadonlyArray<Uint8Array>;
-  private readonly starts: ReadonlyArray<number>;
+  readonly #starts: ReadonlyArray<number>;
   private index = 0;
   private start = 0;
   private end = 0;
   private span: Uint8Array = new Uint8Array();
 
+  /** Whether this byte view was constructed over stream spans. */
+  static is(view: ByteView): view is SpanView {
+    return #starts in view;
+  }
+
   constructor(data: SegmentedStreamBytes) {
     this.length = data.byteLength;
     this.spans = data.spans;
     let offset = 0;
-    this.starts = data.spans.map(span => {
+    this.#starts = data.spans.map(span => {
       const start = offset;
       offset += span.length;
       return start;
@@ -38,13 +43,13 @@ export class SpanView {
   private locate(position: number): void {
     const backward = position < this.start;
     let index = this.index + (backward ? -1 : 1);
-    const near = backward ? position >= (this.starts[index] ?? this.length) : position < (this.starts[index + 1] ?? this.length);
+    const near = backward ? position >= (this.#starts[index] ?? this.length) : position < (this.#starts[index + 1] ?? this.length);
     if (!near || this.end === 0) {
       let low = 0;
-      let high = this.starts.length;
+      let high = this.#starts.length;
       while (low + 1 < high) {
         const middle = low + Math.floor((high - low) / 2);
-        if ((this.starts[middle] ?? this.length) > position) {
+        if ((this.#starts[middle] ?? this.length) > position) {
           high = middle;
         } else {
           low = middle;
@@ -58,7 +63,7 @@ export class SpanView {
     }
     this.index = index;
     this.span = span;
-    this.start = this.starts[index] ?? 0;
+    this.start = this.#starts[index] ?? 0;
     this.end = this.start + span.length;
   }
 
@@ -168,11 +173,10 @@ export type ByteView = Uint8Array | SpanView;
 
 export const byteView = (data: StreamBytes): ByteView => (isUint8Array(data) ? data : new SpanView(data));
 
-export const byteAt = (data: ByteView, position: number): number | undefined => (data instanceof SpanView ? data.at(position) : data[position]);
+export const byteAt = (data: ByteView, position: number): number | undefined => (SpanView.is(data) ? data.at(position) : data[position]);
 
 /** Borrows one range of a byte view. */
-export const byteRange = (data: ByteView, start: number, end: number): StreamBytes =>
-  data instanceof SpanView ? data.range(start, end) : data.subarray(start, end);
+export const byteRange = (data: ByteView, start: number, end: number): StreamBytes => (SpanView.is(data) ? data.range(start, end) : data.subarray(start, end));
 
 /** Appends a bounded range from one or several spans. */
 export const writeByteRange = (writer: ByteWriter, bytes: ByteView, start: number, end: number): void => {

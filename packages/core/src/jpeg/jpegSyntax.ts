@@ -363,4 +363,4 @@ class SpanEntropyReader extends EntropyReader {
 
 /** Selects an entropy reader once per scan. */
 export const entropyReader = (data: ByteView, start: number, end: number): EntropyReader =>
-  data instanceof SpanView ? new SpanEntropyReader(data, start, end) : new EntropyReader(data, start, end);
+  SpanView.is(data) ? new SpanEntropyReader(data, start, end) : new EntropyReader(data, start, end);

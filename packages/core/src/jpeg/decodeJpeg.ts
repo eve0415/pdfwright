@@ -512,8 +512,8 @@ const scanEnd = (data: ByteView, start: number, frameHeight: number, steps: Work
   // ITU-T T.81 (1992), B.1.1.2, B.1.1.5 and B.2.1: FF00 is entropy data, RSTm separates intervals and may follow fill bytes, and any other marker ends the scan.
   let restarts = 0;
   let invalidSkippedOffset: number | undefined;
-  const spans = data instanceof SpanView ? data : undefined;
-  const bytes = data instanceof SpanView ? undefined : data;
+  const spans = SpanView.is(data) ? data : undefined;
+  const bytes = SpanView.is(data) ? undefined : data;
   // A restart after every MCU leaves short runs between markers. A byte loop avoids a native search call for every run.
   const dense = restartInterval === 1;
   const search = bytes !== undefined && !dense && stop < bytes.length ? bytes.subarray(0, stop) : bytes;
