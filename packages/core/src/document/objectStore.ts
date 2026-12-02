@@ -20,7 +20,7 @@ import { parseIndirectObject } from '../parse/indirectObject.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer } from '../parse/parseObject.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
-import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
+import { decodeObjectStream, isObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { currentMeter } from './operation.ts';
 
@@ -85,11 +85,68 @@ const PINNED_STREAMS = 4;
 // House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
 const MAX_RESOLUTION_DEPTH = 32;
 
+/**
+ * What a parse or decode depended on, kept with what the store keeps of it, so that reading it from there gives what parsing or decoding it again would give.
+ * `depth` is the nesting the resolution needed, counting a parse or decode it read from the store at the depth that one recorded, so that the limit counts the chain and a read refuses or succeeds whatever is kept.
+ * The only answers that depend on what else is being resolved are those of the checks for a parse or decode in progress. A resolution is cyclic when one of them answered yes anywhere in it, or when it read an object of the file named as a Length that is itself an object stream, whose parse and decode the checks do not tell apart.
+ * A resolution that is not cyclic gives the same answers below any parse or decode the store can be in, since reaching one in progress through it would have answered yes inside it; it records nothing else and is read from the store anywhere.
+ * A cyclic one records the objects its checks found in progress that it did not start itself, which are being resolved and so at most MAX_RESOLUTION_DEPTH, and the objects that could be in progress that its checks and those of the cyclic resolutions it read found not to be, at most MAX_RESOLUTION_DEPTH as well, or undefined past that.
+ * It is read from the store only where each of the former is in progress and none of the latter is; with undefined, only where nothing is being resolved, and a decoded object stream, which keeps the objects its decode read, also where each of the former is in progress and reading those objects again gives the very same ones, on which alone its decode depends. Both lists are counted in what the entry costs the cache, and a list equal to that of a resolution it read is shared, not copied.
+ * So object numbers are compared exactly and never by a part of them, and no choice of numbers makes an entry be resolved again; a document without cycles records no number at all, however many objects reach one another; and what one entry records is at most twice MAX_RESOLUTION_DEPTH numbers whatever the size of the graph behind it, and an object stream decoded again past that limit is decoded only where what it reads has changed.
+ */
+interface Dependence {
+  readonly depth: number;
+  readonly cyclic: boolean;
+  readonly active: ReadonlyArray<number>;
+  readonly idle: ReadonlyArray<number> | undefined;
+}
+
+const NO_NUMBERS: ReadonlyArray<number> = [];
+
+const ACYCLIC: ReadonlyArray<Dependence> = Array.from({ length: MAX_RESOLUTION_DEPTH + 1 }, (_, depth) => ({
+  depth,
+  cyclic: false,
+  active: NO_NUMBERS,
+  idle: NO_NUMBERS,
+}));
+
+// Heap bytes of the lists of a cyclic resolution: the arrays and their headers.
+const dependenceCost = (dependence: Dependence): number => (dependence.cyclic ? 48 + 16 * (dependence.active.length + (dependence.idle?.length ?? 0)) : 0);
+
+// A parse or decode in progress, gathering what it depends on: the nesting below `start` it reached, and the answers of the checks made in it.
+interface Frame {
+  readonly start: number;
+  depth: number;
+  cyclic: boolean;
+  readonly active: Set<number>;
+  // The longest list of a cyclic resolution read inside, which `active` holds whole and is shared when it holds nothing more.
+  activeFrom: ReadonlyArray<number>;
+  idle: Set<number> | undefined;
+  idleFrom: ReadonlyArray<number>;
+}
+
+// A read's result with what it depended on.
+interface Measured<T> {
+  readonly value: T;
+  readonly dependence: Dependence;
+}
+
+/** How many object numbers the entries kept by an ObjectStore record of what their resolution depended on: the entries, the numbers in all, and the most one entry records. */
+export interface RecordedNumbers {
+  readonly entries: number;
+  readonly total: number;
+  readonly most: number;
+}
+
+// A list that holds the same numbers as `shared`, or a new one.
+const listOf = (numbers: ReadonlySet<number>, shared: ReadonlyArray<number>): ReadonlyArray<number> => (numbers.size === shared.length ? shared : [...numbers]);
+
 // A parsed object, including any contiguous copy of its stream data.
 interface CachedObject {
   readonly object: StoredObject;
   cost: number;
   joined?: Uint8Array;
+  readonly dependence: Dependence;
 }
 
 interface CachedJoin {
@@ -97,12 +154,23 @@ interface CachedJoin {
   readonly cost: number;
 }
 
-// A decoded object stream with the span of the stream data it was decoded from.
-interface Decoded {
+// A decoded object stream with the span of the stream data it was decoded from, and what its decode read through `deref`, in order: the decode depends on nothing else.
+interface DecodedSpan {
   readonly stream: DecodedObjectStream;
   readonly dataStart: number;
   readonly dataEnd: number;
+  readonly inputs: ReadonlyArray<PdfObject | undefined>;
 }
+
+// A decoded object stream kept by the store, which keeps its inputs only where its idle list ran past MAX_RESOLUTION_DEPTH.
+interface Decoded extends DecodedSpan {
+  readonly dependence: Dependence;
+}
+
+const NO_INPUTS: ReadonlyArray<PdfObject | undefined> = [];
+
+// Heap bytes of what a decoded object stream records besides the stream: its lists and its inputs, a reference each.
+const recordCost = (decoded: Decoded): number => dependenceCost(decoded.dependence) + 8 * decoded.inputs.length;
 
 interface CachedStream {
   readonly decoded: Decoded;
@@ -153,12 +221,12 @@ export class ObjectStore {
   private spareCost = 0;
   // The PINNED_STREAMS decoded object streams used last, least recently used first, kept outside the cache and its budget so that reading members of up to that many streams in turn decodes each once.
   private readonly pinned = new Map<number, Decoded>();
-  // In-file objects being parsed.
-  private readonly resolving = new Set<number>();
-  // Object streams being decoded, from the end of the stream object's parse until the decode returns; a parse nested in the decode does not clear it.
-  private readonly decoding = new Set<number>();
+  // In-file objects being parsed, and object streams being decoded from the end of the stream object's parse until the decode returns, each with the depth of its innermost parse or decode; one that ends gives back the depth of the one of the same object it was nested in, so an object counts as in progress exactly while a parse or decode of it is.
+  private readonly inProgressDepths = new Map<number, number>();
   // Parses and decodes in progress, each nested in the one before; at most MAX_RESOLUTION_DEPTH.
   private depth = 0;
+  // The innermost read from the store that parses or decodes, gathering what it depends on.
+  private frame: Frame | undefined = undefined;
   private readonly duplicateKeys = new Set<number>();
   // How the source writes each object asked about, and whether each object stream asked about can hold regular members.
   private readonly spellings = new Map<number, Spelling>();
@@ -179,15 +247,40 @@ export class ObjectStore {
     return this.context;
   }
 
+  /** How many object numbers the parsed objects and decoded object streams the store keeps record of what their resolution depended on: the entries, the numbers in all, and the most one entry records. */
+  recordedNumbers(): RecordedNumbers {
+    let entries = 0;
+    let total = 0;
+    let most = 0;
+    const count = ({ active, idle }: Dependence): void => {
+      const numbers = active.length + (idle?.length ?? 0);
+      entries++;
+      total += numbers;
+      most = Math.max(most, numbers);
+    };
+    for (const entry of this.cache.values()) {
+      if ('object' in entry) {
+        count(entry.dependence);
+      }
+    }
+    for (const decoded of this.pinned.values()) {
+      count(decoded.dependence);
+    }
+    for (const { decoded } of this.spare.values()) {
+      count(decoded.dependence);
+    }
+    return { entries, total, most };
+  }
+
   // Adds a parsed object as the most recently used, then trims the cache to its budget without evicting that object.
-  private remember(object: StoredObject): void {
+  private remember(object: StoredObject, dependence: Dependence): void {
     // A parse nested in a parse of the same object adds it twice; the later copy takes the earlier one's place in the order and replaces its cost.
     const earlier = this.cachedObject(object.objectNumber);
     if (earlier !== undefined) {
       this.cached -= earlier.cost;
     }
-    const cost = objectCost(object, this.source);
-    this.cache.set(object.objectNumber, { object, cost });
+    const cost = objectCost(object, this.source) + dependenceCost(dependence);
+    this.cache.set(object.objectNumber, { object, cost, dependence });
     if (object.value.kind === 'stream' && !isUint8Array(object.value.data)) {
       this.streamKeys.set(object.value.data, object.objectNumber);
     }
@@ -281,34 +374,174 @@ export class ObjectStore {
     return BYTES_PER_STREAM + data + BYTES_PER_MEMBER * stream.members.length;
   }
 
-  // Counts one more parse or decode nested in those in progress, refusing it past MAX_RESOLUTION_DEPTH. Every caller decrements the count in a finally block entered right after.
-  private nest(): void {
-    if (this.depth >= MAX_RESOLUTION_DEPTH) {
+  // Refuses a resolution that needs more than MAX_RESOLUTION_DEPTH parses and decodes nested in one another.
+  private checkDepth(depth: number): void {
+    if (depth > MAX_RESOLUTION_DEPTH) {
       throw new ResourceLimitError(
         'stream-resolution-depth',
         `resolving stream Length, Filter or DecodeParms entries nests more than ${String(MAX_RESOLUTION_DEPTH)} object parses and object-stream decodes`,
       );
     }
+  }
+
+  // Starts a parse or decode of `objectNumber` nested in those in progress, refusing it past MAX_RESOLUTION_DEPTH, and returns the depth of the one of the same object it is nested in. Every caller calls `leave` in a finally block entered right after.
+  private enter(objectNumber: number): number | undefined {
+    this.checkDepth(this.depth + 1);
     this.depth++;
+    const { frame } = this;
+    if (frame !== undefined) {
+      frame.depth = Math.max(frame.depth, this.depth - frame.start);
+    }
+    const outer = this.inProgressDepths.get(objectNumber);
+    this.inProgressDepths.set(objectNumber, this.depth);
+    return outer;
+  }
+
+  private leave(objectNumber: number, outer: number | undefined): void {
+    if (outer === undefined) {
+      this.inProgressDepths.delete(objectNumber);
+    } else {
+      this.inProgressDepths.set(objectNumber, outer);
+    }
+    this.depth--;
+  }
+
+  // The depth of the innermost parse or decode of `objectNumber` in progress.
+  private inProgressAt(objectNumber: number): number | undefined {
+    return this.inProgressDepths.get(objectNumber);
+  }
+
+  // Runs a read from the store that parses or decodes, and returns its result with what it depended on, which is added to the read it is nested in whether it returns or throws.
+  private measure<T>(read: () => T): Measured<T> {
+    const outer = this.frame;
+    const frame: Frame = { start: this.depth, depth: 0, cyclic: false, active: new Set(), activeFrom: NO_NUMBERS, idle: new Set(), idleFrom: NO_NUMBERS };
+    this.frame = frame;
+    let dependence: Dependence | undefined;
+    try {
+      const value = read();
+      dependence = this.dependenceOf(frame);
+      return { value, dependence };
+    } finally {
+      this.frame = outer;
+      this.absorb(dependence ?? this.dependenceOf(frame), frame.start);
+    }
+  }
+
+  private dependenceOf(frame: Frame): Dependence {
+    const { depth, idle } = frame;
+    if (!frame.cyclic) {
+      return ACYCLIC[depth] ?? { depth, cyclic: false, active: NO_NUMBERS, idle: NO_NUMBERS };
+    }
+    return { depth, cyclic: true, active: listOf(frame.active, frame.activeFrom), idle: idle === undefined ? undefined : listOf(idle, frame.idleFrom) };
+  }
+
+  // Adds what a parse or decode read at depth `at` depended on to the read in progress: the depth it reached, and for a cyclic one, its objects in progress that are outside the read in progress, which those inside it are in any read of it, and its objects not in progress.
+  private absorb(dependence: Dependence, at: number): void {
+    const { frame } = this;
+    if (frame === undefined) {
+      return;
+    }
+    frame.depth = Math.max(frame.depth, at - frame.start + dependence.depth);
+    if (!dependence.cyclic) {
+      return;
+    }
+    frame.cyclic = true;
+    const { active, idle } = dependence;
+    for (const objectNumber of active) {
+      this.noteActive(frame, objectNumber);
+    }
+    if (active.length > frame.activeFrom.length && active.every(objectNumber => frame.active.has(objectNumber))) {
+      frame.activeFrom = active;
+    }
+    if (idle === undefined) {
+      frame.idle = undefined;
+      return;
+    }
+    for (const objectNumber of idle) {
+      this.noteIdle(frame, objectNumber);
+    }
+    if (idle.length > frame.idleFrom.length) {
+      frame.idleFrom = idle;
+    }
+  }
+
+  private noteActive(frame: Frame, objectNumber: number): void {
+    const at = this.inProgressAt(objectNumber);
+    if (at !== undefined && at <= frame.start) {
+      frame.active.add(objectNumber);
+    }
+  }
+
+  private noteIdle(frame: Frame, objectNumber: number): void {
+    frame.idle?.add(objectNumber);
+    if (frame.idle !== undefined && frame.idle.size > MAX_RESOLUTION_DEPTH) {
+      frame.idle = undefined;
+    }
+  }
+
+  // Whether what a parse or decode kept by the store depended on holds now: each object it found in progress is, and none it found not to be is.
+  private holds(dependence: Dependence): boolean {
+    if (!dependence.cyclic) {
+      return true;
+    }
+    const { active, idle } = dependence;
+    if (idle === undefined && this.depth > 0) {
+      return false;
+    }
+    return (
+      active.every(objectNumber => this.inProgressAt(objectNumber) !== undefined) &&
+      (idle ?? NO_NUMBERS).every(objectNumber => this.inProgressAt(objectNumber) === undefined)
+    );
+  }
+
+  // Whether what a cyclic resolution depended on holds now but for the objects it found not in progress, which it recorded more of than MAX_RESOLUTION_DEPTH.
+  private holdsBeyondIdle(dependence: Dependence): boolean {
+    return dependence.cyclic && dependence.idle === undefined && dependence.active.every(objectNumber => this.inProgressAt(objectNumber) !== undefined);
+  }
+
+  // Whether a parse or decode kept by the store may be read from there; one that may is counted at its depth, refused where parsing or decoding it again would be.
+  private reuse(dependence: Dependence): boolean {
+    if (!this.holds(dependence)) {
+      return false;
+    }
+    this.checkDepth(this.depth + dependence.depth);
+    this.absorb(dependence, this.depth);
+    return true;
   }
 
   // ISO 32000-1:2008, 7.3.10, EXAMPLE 3: a stream's Length may be an indirect object, even one that follows the stream. A Length whose resolution is already in progress cannot be used.
   private resolveLength(objectNumber: number, generation: number): number | undefined {
     const entry = this.index.get(objectNumber);
-    // ISO 32000-1:2008, 7.5.7 forbids storing "An object representing the value of the Length entry in an object stream dictionary" in an object stream; such a Length is read as unresolvable.
-    if (this.inProgress(objectNumber) || (entry.type === COMPRESSED && this.inProgress(entry.location))) {
+    // ISO 32000-1:2008, 7.5.7 forbids storing "An object representing the value of the Length entry in an object stream dictionary" in an object stream; such a Length is read as unresolvable. A compressed object is never parsed or decoded itself.
+    if (entry.type === COMPRESSED ? this.inProgress(entry.location, true) : this.inProgress(objectNumber, false)) {
       return undefined;
     }
     if ((entry.type !== IN_FILE && entry.type !== COMPRESSED) || (entry.type === IN_FILE && entry.generation !== generation)) {
       return undefined;
     }
     const value = this.load(objectNumber)?.value;
+    // An object of the file can be in progress only while its parse or decode reads others, so only a stream; the check above also answers yes for an object stream being decoded, which it would load now as no length, so the answer matters where the Length is one.
+    const { frame } = this;
+    if (frame !== undefined && entry.type === IN_FILE && value?.kind === 'stream') {
+      this.noteIdle(frame, objectNumber);
+      frame.cyclic ||= isObjectStream(value);
+    }
     return value?.kind === 'integer' && value.value >= 0 ? value.value : undefined;
   }
 
-  // Whether object `objectNumber` is being parsed, or decoded as an object stream.
-  private inProgress(objectNumber: number): boolean {
-    return this.resolving.has(objectNumber) || this.decoding.has(objectNumber);
+  // Whether object `objectNumber` is being parsed, or decoded as an object stream; the answer is noted for the read in progress, an answer of no where `idle` says it may be yes in another read.
+  private inProgress(objectNumber: number, idle: boolean): boolean {
+    const found = this.inProgressAt(objectNumber) !== undefined;
+    const { frame } = this;
+    if (frame !== undefined) {
+      if (found) {
+        frame.cyclic = true;
+        this.noteActive(frame, objectNumber);
+      } else if (idle) {
+        this.noteIdle(frame, objectNumber);
+      }
+    }
+    return found;
   }
 
   /**
@@ -318,17 +551,24 @@ export class ObjectStore {
    */
   objectStream(objectNumber: number): DecodedObjectStream {
     const pinned = this.pinned.get(objectNumber);
-    if (pinned !== undefined) {
+    if (pinned !== undefined && this.reuse(pinned.dependence)) {
       this.pinned.delete(objectNumber);
       this.pinned.set(objectNumber, pinned);
       return pinned.stream;
     }
+    // A decode kept whose idle list ran past MAX_RESOLUTION_DEPTH is read again only where its inputs are read again as the same objects.
+    const kept = pinned ?? this.spare.get(objectNumber)?.decoded;
+    const exact = kept !== undefined && this.holds(kept.dependence);
+    const usable = kept !== undefined && (exact || this.holdsBeyondIdle(kept.dependence)) ? kept : undefined;
+    const { value, dependence } = this.measure(() => this.decode(objectNumber, usable, !exact));
+    const decoded: Decoded = { ...value, inputs: dependence.idle === undefined ? value.inputs : NO_INPUTS, dependence };
+    // The earlier decode stays where it was until this one returns, which nested reads may have moved into the spare pool or out of it.
+    this.pinned.delete(objectNumber);
     const spare = this.spare.get(objectNumber);
     if (spare !== undefined) {
       this.spare.delete(objectNumber);
       this.spareCost -= spare.cost;
     }
-    const decoded = this.decode(objectNumber, spare?.decoded);
     // Pinned after decoding, since a decode that resolves a member of another object stream pins that stream first.
     this.pinned.set(objectNumber, decoded);
     for (const [oldestNumber, oldest] of this.pinned) {
@@ -343,7 +583,7 @@ export class ObjectStore {
 
   // Adds a stream that left the pinned ones to the spare pool, then evicts the other spare streams, least recently used first, until the pool is within its budget. A stream costing more than the whole budget is dropped instead, so that it does not empty the pool.
   private keepSpare(objectNumber: number, decoded: Decoded): void {
-    const cost = this.decodedCost(decoded.stream);
+    const cost = this.decodedCost(decoded.stream) + recordCost(decoded);
     if (cost > this.context.parsedObjectCacheBytes) {
       return;
     }
@@ -358,27 +598,34 @@ export class ObjectStore {
     }
   }
 
-  // Decodes object stream `objectNumber`. Given its decoded form from the spare pool, and when the stream object read now spans the same data, it instead reads only the objects a decode reads, in the same order, so that the parsed objects kept, and every error, are those a decode would leave.
-  private decode(objectNumber: number, spare?: Decoded): Decoded {
+  // Decodes object stream `objectNumber`. Given a decoded form kept by the store, and when the stream object read now spans the same data, it instead reads only the objects a decode reads, in the same order, so that the parsed objects kept, and every error, are those a decode would leave; with `sameInputs`, only where each of those reads gives the very object it gave the decode kept.
+  private decode(objectNumber: number, spare?: DecodedSpan, sameInputs = false): DecodedSpan {
     const entry = this.index.get(objectNumber);
     // Table 18, type 2: "The generation number of the object stream shall be implicitly 0."
     if (entry.type !== IN_FILE || entry.generation !== 0) {
       throw new ParseError(`object stream ${String(objectNumber)} has no in-file entry with generation 0`, 0);
     }
-    if (this.inProgress(objectNumber)) {
+    if (this.inProgress(objectNumber, true)) {
       throw new ParseError(`cyclic dependency while decoding object stream ${String(objectNumber)}`, entry.location);
     }
     const object = this.load(objectNumber);
     // Keep resolution active through Filter and DecodeParms dereferencing (ISO 32000-1:2008, 7.3.8.2, Table 5), after load has finished parsing the stream.
-    this.nest();
-    this.decoding.add(objectNumber);
+    const outer = this.enter(objectNumber);
     try {
-      const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
+      const inputs: Array<PdfObject | undefined> = [];
+      const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+        const input = this.deref(value);
+        inputs.push(input);
+        return input;
+      };
       // A parse made while the resolution of the stream's Length was in progress ends elsewhere than one made after it.
       const span = object?.source.kind === 'file' ? object.source.stream : undefined;
       if (spare !== undefined && object?.value.kind === 'stream' && span?.dataStart === spare.dataStart && span.dataEnd === spare.dataEnd) {
         readDecodeInputs(object.value, deref);
-        return spare;
+        if (!sameInputs || (inputs.length === spare.inputs.length && inputs.every((input, index) => input === spare.inputs[index]))) {
+          return { ...spare, inputs };
+        }
+        inputs.length = 0;
       }
       const stream = decodeObjectStream(
         objectNumber,
@@ -386,10 +633,9 @@ export class ObjectStore {
         { ...this.context, deref, joinIdentity: this.joinStream },
         currentMeter(),
       );
-      return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
+      return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1, inputs };
     } finally {
-      this.decoding.delete(objectNumber);
-      this.depth--;
+      this.leave(objectNumber, outer);
     }
   }
 
@@ -439,8 +685,7 @@ export class ObjectStore {
     if (entry.type !== IN_FILE) {
       return undefined;
     }
-    this.nest();
-    this.resolving.add(objectNumber);
+    const outer = this.enter(objectNumber);
     try {
       const meter = currentMeter();
       const context = {
@@ -471,8 +716,7 @@ export class ObjectStore {
       }
       return parsed;
     } finally {
-      this.resolving.delete(objectNumber);
-      this.depth--;
+      this.leave(objectNumber, outer);
     }
   }
 
@@ -483,15 +727,15 @@ export class ObjectStore {
   loadWithoutData(objectNumber: number): StoredObject | undefined {
     this.watcher?.(objectNumber);
     const hit = this.cachedObject(objectNumber);
-    if (hit !== undefined) {
+    if (hit !== undefined && this.reuse(hit.dependence)) {
       this.cache.delete(objectNumber);
       this.cache.set(objectNumber, hit);
       return hit.object;
     }
-    const object = this.parse(objectNumber, 'skip');
+    const { value: object, dependence } = this.measure(() => this.parse(objectNumber, 'skip'));
     // Only a stream lacks anything a later read needs, so any other object is cached as load caches it.
     if (object !== undefined && object.value.kind !== 'stream') {
-      this.remember(object);
+      this.remember(object, dependence);
     }
     return object;
   }
@@ -795,14 +1039,14 @@ export class ObjectStore {
   load(objectNumber: number): StoredObject | undefined {
     this.watcher?.(objectNumber);
     const hit = this.cachedObject(objectNumber);
-    if (hit !== undefined) {
+    if (hit !== undefined && this.reuse(hit.dependence)) {
       this.cache.delete(objectNumber);
       this.cache.set(objectNumber, hit);
       return hit.object;
     }
-    const object = this.parse(objectNumber);
+    const { value: object, dependence } = this.measure(() => this.parse(objectNumber));
     if (object !== undefined) {
-      this.remember(object);
+      this.remember(object, dependence);
     }
     return object;
   }

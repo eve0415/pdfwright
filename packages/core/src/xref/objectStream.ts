@@ -101,16 +101,18 @@ export const spanEnds = (data: Uint8Array, sorted: ReadonlyArray<number>): SpanE
   return { ends, walked };
 };
 
+/** Whether `value` is a stream whose dictionary gives Type ObjStm directly (ISO 32000-1:2008, 7.5.7, Table 16), the one kind of object `decodeObjectStream` reads anything for. */
+export const isObjectStream = (value: PdfObject): boolean => {
+  const type = value.kind === 'stream' ? value.dictionary.get(TYPE) : undefined;
+  return type?.kind === 'name' && latin1(type.bytes) === OBJ_STM;
+};
+
 /** Decodes an object stream and locates its members (ISO 32000-1:2008, 7.5.7, Table 16), charging the decode and the header's parse to `meter`. */
 export const decodeObjectStream = (objectNumber: number, stream: PdfObject, context: ObjectStreamContext, meter: WorkBudget): DecodedObjectStream => {
-  if (stream.kind !== 'stream') {
+  if (stream.kind !== 'stream' || !isObjectStream(stream)) {
     throw new ParseError(`object ${String(objectNumber)} is not an object stream`, 0);
   }
   const { dictionary } = stream;
-  const type = dictionary.get(TYPE);
-  if (type?.kind !== 'name' || latin1(type.bytes) !== OBJ_STM) {
-    throw new ParseError(`object ${String(objectNumber)} is not an object stream`, 0);
-  }
   const count = nonNegative(dictionary.get(N));
   const first = nonNegative(dictionary.get(FIRST));
   if (count === undefined || first === undefined) {
