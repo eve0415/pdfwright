@@ -1,9 +1,8 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
-import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { spanEntries } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 
 const CLEAR = 256;
 const EOD = 257;
@@ -30,40 +29,44 @@ export const decodeLzwWithEnd = (data: StreamBytes, options: { readonly earlyCha
   let buffer = 0;
   let bits = 0;
   let previous: Uint8Array | undefined;
-  for (const [offset, byte] of isUint8Array(data) ? data.entries() : spanEntries(data)) {
-    buffer = buffer * 256 + byte;
-    bits += 8;
-    while (bits >= width) {
-      const divisor = 2 ** (bits - width);
-      const code = Math.floor(buffer / divisor);
-      buffer %= divisor;
-      bits -= width;
-      if (code === EOD) {
-        return { data: output.toUint8Array(), end: offset + 1 };
-      }
-      if (code === CLEAR) {
-        table.length = 258;
-        width = 9;
-        previous = undefined;
-        continue;
-      }
-      let entry = table[code];
-      if (entry === undefined) {
-        // The code being defined by this step: the previous sequence followed by its own first byte.
-        if (code !== table.length || previous === undefined) {
-          throw new ParseError('LZWDecode data holds a code that is not in the table', offset);
+  let base = 0;
+  for (const span of streamSpans(data)) {
+    for (const [offset, byte] of span.entries()) {
+      buffer = buffer * 256 + byte;
+      bits += 8;
+      while (bits >= width) {
+        const divisor = 2 ** (bits - width);
+        const code = Math.floor(buffer / divisor);
+        buffer %= divisor;
+        bits -= width;
+        if (code === EOD) {
+          return { data: output.toUint8Array(), end: base + offset + 1 };
         }
-        entry = Uint8Array.of(...previous, previous[0] ?? 0);
-      }
-      output.pushBytes(entry);
-      if (previous !== undefined && table.length < 4096) {
-        table.push(Uint8Array.of(...previous, entry[0] ?? 0));
-      }
-      previous = entry;
-      if (table.length + early >= 2 ** width && width < 12) {
-        width++;
+        if (code === CLEAR) {
+          table.length = 258;
+          width = 9;
+          previous = undefined;
+          continue;
+        }
+        let entry = table[code];
+        if (entry === undefined) {
+          // The code being defined by this step: the previous sequence followed by its own first byte.
+          if (code !== table.length || previous === undefined) {
+            throw new ParseError('LZWDecode data holds a code that is not in the table', base + offset);
+          }
+          entry = Uint8Array.of(...previous, previous[0] ?? 0);
+        }
+        output.pushBytes(entry);
+        if (previous !== undefined && table.length < 4096) {
+          table.push(Uint8Array.of(...previous, entry[0] ?? 0));
+        }
+        previous = entry;
+        if (table.length + early >= 2 ** width && width < 12) {
+          width++;
+        }
       }
     }
+    base += span.length;
   }
   return { data: output.toUint8Array(), end: undefined };
 };

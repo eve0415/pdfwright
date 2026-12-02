@@ -2,8 +2,8 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
-import { spanEntries } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
 const hexValue = (byte: number): number => {
@@ -42,23 +42,28 @@ export const asciiHexEnd = (data: StreamBytes): number | undefined => {
  */
 export const decodeAsciiHex = (data: StreamBytes, output: BoundedOutput): Uint8Array => {
   let high = -1;
-  for (const [offset, byte] of isUint8Array(data) ? data.entries() : spanEntries(data)) {
-    if (byte === 0x3e) {
-      break;
+  let base = 0;
+  spans: for (const span of streamSpans(data)) {
+    for (let offset = 0; offset < span.length; offset++) {
+      const byte = span[offset] ?? 0;
+      if (byte === 0x3e) {
+        break spans;
+      }
+      if (isWhitespace(byte)) {
+        continue;
+      }
+      const value = hexValue(byte);
+      if (value < 0) {
+        throw new ParseError('ASCIIHexDecode data holds a character that is not a hexadecimal digit', base + offset);
+      }
+      if (high < 0) {
+        high = value;
+      } else {
+        output.push(high * 16 + value);
+        high = -1;
+      }
     }
-    if (isWhitespace(byte)) {
-      continue;
-    }
-    const value = hexValue(byte);
-    if (value < 0) {
-      throw new ParseError('ASCIIHexDecode data holds a character that is not a hexadecimal digit', offset);
-    }
-    if (high < 0) {
-      high = value;
-    } else {
-      output.push(high * 16 + value);
-      high = -1;
-    }
+    base += span.length;
   }
   if (high >= 0) {
     output.push(high * 16);
