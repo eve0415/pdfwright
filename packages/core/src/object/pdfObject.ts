@@ -51,9 +51,9 @@ export const pdfNameFromBytes = (bytes: Uint8Array): Extract<PdfObject, { kind: 
 };
 
 /**
- * Encodes printable ASCII as a PDF name, copying at most 127 bytes under ISO 32000-1:2008, 7.3.5 and Annex C, Table C.1.
- * @param ascii Printable ASCII without the leading slash.
- * @throws InvalidArgumentError with no reason for a nonprintable character or a name over 127 bytes.
+ * Encodes ASCII bytes 0x21 through 0x7E as a PDF name, copying at most 127 bytes under ISO 32000-1:2008, 7.3.5 and Annex C, Table C.1.
+ * @param ascii ASCII characters from ! through ~, excluding spaces, without the leading slash.
+ * @throws InvalidArgumentError with no reason for a character outside 0x21–0x7E or a name over 127 bytes.
  */
 export const pdfName = (ascii: string): Extract<PdfObject, { kind: 'name' }> => {
   const bytes = new Uint8Array(ascii.length);

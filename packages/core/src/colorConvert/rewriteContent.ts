@@ -25,15 +25,25 @@ import { resolveSourceSpace } from './sourceSpace.ts';
 export interface RewriteColorOptions {
   readonly sourceRgbProfile: IccProfile;
   readonly outputProfile: IccProfile;
+  /** 'document' by default: uses the intent in content, initially relativeColorimetric, and an image's Intent when present; standalone colour-space definitions use relativeColorimetric. An explicit ICC intent overrides those choices. */
   readonly intent?: 'document' | RenderingIntent;
+  /** Whether to request black-point compensation; true by default. The colour transform applies it only for intents and profiles that support it. */
   readonly blackPointCompensation?: boolean;
+  /** 'k-only' by default: exact RGB and calibrated-gray black in fill, stroke and annotation colours becomes [0, 0, 0, 1]. 'convert' uses the profile transform instead. */
   readonly pureBlack?: 'k-only' | 'convert';
+  /** 'convert' by default: converts ICCBased and calibrated gray to CMYK. 'keep' preserves those spaces. */
   readonly iccGray?: 'convert' | 'keep';
+  /** 'keep' by default: preserves DeviceGray. 'promote-to-cmyk' writes its gray values as K-only CMYK. */
   readonly deviceGray?: 'keep' | 'promote-to-cmyk';
+  /** How lut8 Lab a and b components are scaled: 'icc' (the default) uses 255, and 'adobe' uses 256. */
   readonly lut8LabEncoding?: 'icc' | 'adobe';
+  /** 'preserve-appearance' by default: adds graphics states when converting a zero component under overprint mode 1 requires a mode change. 'refuse' throws ValidationError with reason 'overprint-mode-change' instead. */
   readonly overprintMode?: 'preserve-appearance' | 'refuse';
+  /** 'keep-icc-tagged' by default: keeps RGB DCT and JPX image data with its colour space or a source-profile tag. 'refuse' rejects it; 'transcode' decodes supported RGB JPEGs and writes Flate CMYK, refusing JPEG 2000. */
   readonly compressedRgbImages?: 'keep-icc-tagged' | 'refuse' | 'transcode';
+  /** 'cmyk' by default: permits conversion of RGB transparency blending spaces. 'refuse' rejects a blend-space change that can change compositing, with ValidationError reason 'blend-space-change'. */
   readonly blendingSpace?: 'cmyk' | 'refuse';
+  /** 'keep' by default: retains calibrated and ICCBased RGB luminosity groups. 'gray' converts those groups to gray; DeviceRGB luminosity groups are converted to gray in either mode. */
   readonly luminosityGroups?: 'keep' | 'gray';
 }
 

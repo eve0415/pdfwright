@@ -18,7 +18,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `overprint-mode-change` — The converted content cannot preserve its overprint behaviour.
  * - `blend-space-change` — The conversion would change the blend space and its compositing behaviour.
  * - `pdf-extensions` — The document uses PDF extensions that prevent PDF/X-4 version lowering.
- * - `colorant-ascii-only` — The colorant policy requires printable ASCII name bytes.
+ * - `colorant-ascii-only` — The colorant policy requires ASCII name bytes from 0x21 through 0x7E, excluding spaces.
  * - `reserved-colorant` — The special colorant All or None is disallowed by the colorant policy.
  * - `invisible-overprint` — The selected overprint settings make a mark invisible.
  * - `raw-content-unchecked` — The raw content cannot be checked for invisible overprint.

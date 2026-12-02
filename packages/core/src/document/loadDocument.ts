@@ -89,11 +89,11 @@ export interface LoadOptions {
   recovery?: 'refuse-ambiguous' | 'latest';
   /** Most readable copies of objects, top-level objects and object-stream members alike, that a reconstruction of a damaged file may find, counting an object written twice as two copies; default 1,000,000 or one per 9 bytes of the file, whichever is larger. Past it, ResourceLimitError with reason `max-recovered-objects`. */
   maxRecoveredObjects?: number;
-  /** Whether newly added colorant names must use printable ASCII bytes. */
+  /** Whether newly added colorant names must use ASCII bytes 0x21 through 0x7E, excluding spaces. */
   colorantPolicy?: { asciiOnly?: boolean };
 }
 
-/** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow and InvalidArgumentError reason `signed-document` or `color-conversion` for forbidden rewrites under ISO 32000-1:2008, 7.5.6–7.5.8, and reason `object-number-limit` for a save that would number an object above 2,147,483,647. */
+/** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow, InvalidArgumentError reason `signed-document` for a protected full rewrite, and `color-conversion` for an incremental save after colour conversion under ISO 32000-1:2008, 7.5.6–7.5.8, and reason `object-number-limit` for a save that would number an object above 2,147,483,647. */
 export interface SaveOptions {
   /** 'auto' (the default) appends an update to an intact file and rewrites any other or any whose edits require it; 'incremental' and 'full' choose one. Any other value throws InvalidArgumentError with reason 'invalid-save-options'. */
   mode?: 'auto' | 'incremental' | 'full';
@@ -103,7 +103,7 @@ export interface SaveOptions {
   invalidateSignatures?: boolean;
   /** 'derive' (the default) keeps the source identifier and derives a new second string; a pair is written as given. */
   fileIdentifier?: 'derive' | [Uint8Array, Uint8Array];
-  /** Fraction digits for new reals; default 5. Changed page boxes are validated as written; zero area or a changed box outside MediaBox raises ValidationError, while unchanged input boxes are preserved. */
+  /** Fraction digits for new reals, an integer from 0 to 10, rounded with ties to even; default 5. Changed page boxes are validated as written; zero area or a changed box outside MediaBox raises ValidationError, while unchanged input boxes are preserved. */
   fractionDigits?: number;
   /** Most entries a full rewrite's classic cross-reference table may hold for object numbers the file does not use; default 100,000. */
   maxTableGapEntries?: number;
@@ -136,13 +136,13 @@ export interface LoadedDocument {
   /**
    * Decodes a stream through its filters in order.
    * Returns the bytes produced across the filters and predictors that ran, optionally limited by maxFilterOutputBytes.
-   * A mismatched generation in the source throws GenerationMismatchError under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    */
   decodeStream: (reference: PdfReference, options?: DecodeStreamOptions) => DecodedStream;
   /**
    * Reads a stream's encoded bytes and filter chain.
-   * A mismatched generation in the source throws GenerationMismatchError under the default policy. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
+   * A mismatched generation in the source throws a ParseError whose name is 'GenerationMismatchError' under the default policy; the subclass is not exported. With generationMismatch set to 'null', it is treated as absent, as is a mismatch on an edited object.
    * A free, absent, deleted or non-stream object throws InvalidArgumentError with reason `not-a-stream`.
    */
   encodedStream: (reference: PdfReference) => EncodedStream;
@@ -602,8 +602,8 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
 };
 
 /**
- * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, without copying segments. A single array in shared or resizable memory is copied; stream data that one segment holds is read as a view of it.
- * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use.
+ * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, borrowing segments even in shared or resizable memory at their current lengths. A single array in shared or resizable memory is copied; stream data is read as a view or ordered spans of the input.
+ * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use. Reading a borrowed buffer that was detached or shrunk below its retained range throws InvalidArgumentError with reason `detached-input`, including when a save reads its chunks.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.
  * Reconstruction skips unreadable objects, object streams and members, reports load warnings, and reads references to absent objects as null; resource limits still throw ResourceLimitError.

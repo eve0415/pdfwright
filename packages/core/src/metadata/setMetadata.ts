@@ -295,7 +295,7 @@ const prepare = (document: DocumentInternals, input: MetadataInput, options: Set
 
 /**
  * Sets the document information dictionary and the document's XMP packet from one input, so that they agree (XMP Part 3 Table 20), and deletes orphaned metadata streams.
- * The packet replaces the catalog's metadata stream in place, splicing the managed properties into it and keeping every other byte; xmpMM:DocumentID is kept, and xmpMM:InstanceID is caller-set or derived when the document is saved from the DocumentID, the metadata date, the previous InstanceID and everything else the save writes.
+ * An editable, unshared catalog packet is updated in place, preserving unrelated properties but removing adjacent white space and emptied descriptions as needed; shared, unreadable or non-UTF-8 packets may be replaced or re-encoded under the selected policy; xmpMM:DocumentID is kept, and xmpMM:InstanceID is caller-set or derived when the document is saved from the DocumentID, the metadata date, the previous InstanceID and everything else the save writes.
  * By default the next save must rewrite the file, so that it holds exactly one document packet; documents whose signatures a rewrite could invalidate are then refused (ValidationError signed-document).
  * Everything is validated before anything changes. The reachability walk parses every object reachable from the trailer, and a rewrite unpacks any object stream holding a changed object, such as a compressed catalog.
  */

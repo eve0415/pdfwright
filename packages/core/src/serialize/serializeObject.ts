@@ -10,7 +10,9 @@ import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { retainStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { isRegular } from '../parse/characterClass.ts';
 
+/** Required precision for serialized PDF reals. */
 export interface SerializeOptions {
+  /** Fractional digits, an integer from 0 to 10, rounded with ties to even; no default. */
   fractionDigits: number;
 }
 

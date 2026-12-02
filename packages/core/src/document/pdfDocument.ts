@@ -41,11 +41,11 @@ import { createContentHooks, createResourceRecord, resourceDictionary } from './
 
 /** Settings for a new PDF: five fractional digits by default, XMP with Info by default, and no ASCII-only colourant policy unless selected; XMP without modificationDate raises ValidationError reason `metadata-date-required` under ISO 32000-1:2008, 14.3–14.4. */
 export interface DocumentOptions {
-  /** Decimal places for newly written reals; defaults to five. */
+  /** Decimal places for newly written reals, an integer from 0 to 10, rounded with ties to even; defaults to five. */
   fractionDigits?: number;
   /** Two file identifier byte strings written to the trailer. */
   fileIdentifier?: [Uint8Array, Uint8Array];
-  /** Whether new colorant names must use printable ASCII bytes. */
+  /** Whether new colorant names must use ASCII bytes 0x21 through 0x7E, excluding spaces. */
   colorantPolicy?: { asciiOnly?: boolean };
   /** Information dictionary values for the new PDF. */
   info?: DocumentInfo;

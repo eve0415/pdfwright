@@ -290,6 +290,7 @@ class Comparison {
 
 /**
  * Compares two loaded documents by what they show and carry, never by object numbers: page count, boxes, content, resources, fonts, page-piece data and the remaining page and document entries.
+ * Page content is read across spans, with a line feed between distinct streams so their division acts as white space. Differing content is lexed with the content reader's limits of 16,384 pending operands and 16,384 values in one operand; exceeding either throws ResourceLimitError.
  * Each difference means the documents differ there; a caller decides which kinds an edit was allowed to produce.
  * Both documents are read under one processed-bytes budget, the smaller of their two maxProcessedBytes.
  */
