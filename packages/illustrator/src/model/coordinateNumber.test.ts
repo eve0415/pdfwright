@@ -22,6 +22,18 @@ const pair: fc.Arbitrary<readonly [bigint, bigint]> = fc
   .map(([numerator, denominator, negative]) => [negative ? -numerator : numerator, denominator] as const);
 
 describe('coordinate numbers', () => {
+  it('rounds once across the boundary between subnormal and normal coordinates', () => {
+    const scale = 10n ** 310n;
+    const denominator = 2n ** 1075n * scale;
+    const numerators = [(2n ** 53n - 3n) * scale + 1n, 2n ** 53n * scale, (2n ** 53n + 2n) * scale];
+    const normal = 2 ** -1022;
+    expect(numerators.map(numerator => coordinateNumber({ numerator, denominator }))).toStrictEqual([
+      normal - Number.MIN_VALUE,
+      normal,
+      normal + Number.MIN_VALUE,
+    ]);
+  });
+
   it('returns a number coordinate unchanged', () => {
     expect(coordinateNumber(-2.5)).toBe(-2.5);
   });

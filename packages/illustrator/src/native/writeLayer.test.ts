@@ -32,6 +32,16 @@ const render = (layer: Layer, index = 0, xmlIdentifier = escapeXmlIdentifier(lay
 };
 
 describe('native layers', () => {
+  it('cycles through all five default layer colours before repeating', () => {
+    const colours = ['79 128 255', '255 79 79', '79 255 79', '79 79 255', '255 79 255', '79 128 255'];
+    expect(colours.map((_, index) => render({ name: 'A', items: [] }, index))).toStrictEqual(
+      colours.map(
+        (colour, index) =>
+          `%AI5_BeginLayer\r1 1 1 1 0 0 1 ${String(index)} ${colour} 0 50 0 Lb\r(A) Ln\r0 AE\r%_/ArtDictionary :\r%_/XMLUID : (A) ; (AI10_ArtUID) ,\r%_;\r%_\r0 A\r0 Xw\rLB\r%AI5_EndLayer--\r`,
+      ),
+    );
+  });
+
   // The identifier differs from the escaped name, as it does for a layer whose escaped name an earlier layer already uses.
   it('writes an empty layer with the XMLUID it is given', () => {
     expect(render({ name: 'Base 30%', items: [] }, 0, 'Base_30_x25__1_')).toBe(
