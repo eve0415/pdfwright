@@ -55,8 +55,8 @@ interface EdgeIndex {
   query: number;
 }
 
-// Bytes charged to the operation's processed-bytes budget for each step of classifying against a clip. A step is one path visited, one edge indexed, or one edge a test walks, which costs about as much as inflating four bytes.
-const STEP_BYTES = 4;
+// Bytes charged to the operation's processed-bytes budget for each step of classifying against a clip. A step is one path visited, one edge or band entry indexed or read, or one edge a test walks, which costs about as much as inflating eight bytes of page content.
+const STEP_BYTES = 8;
 // Steps charged for each edge that classifying a quad against a path walks, which tests the edge against every side of the quad.
 const QUAD_EDGE_STEPS = 4;
 // Steps charged for sampling a quad and setting up its sides against a path whose bounds it overlaps, which costs about as much as walking that many edges.

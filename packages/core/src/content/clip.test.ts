@@ -316,7 +316,7 @@ const TURN_30: Matrix = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6), -Math.sin
 
 describe('clip work', () => {
   it(
-    'charges a point test 4 bytes for each path it visits and each edge it walks',
+    'charges a point test 8 bytes for each path it visits and each edge it walks',
     inOperationOf(() => {
       const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
       // Inside the bounds, the test walks all 12 edges, also for a point within 1e-6 of one; outside the bounds it stops there.
@@ -325,9 +325,9 @@ describe('clip work', () => {
         measured(() => comb.classifyPoint(50, -1e-7)),
         measured(() => comb.classifyPoint(150, 50)),
       ]).toStrictEqual([
-        ['inside', 52],
-        ['inside', 52],
-        ['outside', 4],
+        ['inside', 104],
+        ['inside', 104],
+        ['outside', 8],
       ]);
     }),
   );
@@ -347,11 +347,11 @@ describe('clip work', () => {
         // A rectangle turned 30° is walked edge by edge.
         measured(() => turned.classifyPoint(0, 50)),
       ]).toStrictEqual([
-        ['inside', 4],
-        ['inside', 4],
-        ['inside', 4],
-        ['outside', 4],
-        ['inside', 20],
+        ['inside', 8],
+        ['inside', 8],
+        ['inside', 8],
+        ['outside', 8],
+        ['inside', 40],
       ]);
     }),
   );
@@ -368,10 +368,10 @@ describe('clip work', () => {
         // Next to the innermost rectangle, 49…51, the chain walks that rectangle's 4 edges and answers each of the other 49 from its bounds.
         measured(() => chain.classifyPoint(51 + 5e-7, 50)),
       ]).toStrictEqual([
-        ['inside', 20],
-        ['inside', 20],
-        ['outside', 20],
-        ['inside', 216],
+        ['inside', 40],
+        ['inside', 40],
+        ['outside', 40],
+        ['inside', 432],
       ]);
     }),
   );
@@ -387,9 +387,9 @@ describe('clip work', () => {
         measured(() => comb.classifyQuad(quad([200, 200, 210, 210]))),
         measured(() => square.classifyQuad(quad([40, 40, 60, 60]))),
       ]).toStrictEqual([
-        ['inside', 520],
-        ['outside', 4],
-        ['inside', 152],
+        ['inside', 1040],
+        ['outside', 8],
+        ['inside', 304],
       ]);
     }),
   );
@@ -398,9 +398,9 @@ describe('clip work', () => {
     const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
     const classify = (maxProcessedBytes: number): string =>
       withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => comb.classifyPoint(50, 50));
-    expect(classify(52)).toBe('inside');
-    expect(() => classify(51)).toThrow(ResourceLimitError);
-    expect(() => classify(51)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(classify(104)).toBe('inside');
+    expect(() => classify(103)).toThrow(ResourceLimitError);
+    expect(() => classify(103)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it(
@@ -410,7 +410,7 @@ describe('clip work', () => {
       const path = new PathBuilder(IDENTITY);
       path.rectangle([0, 0, 100, 100]);
       path.moveTo(50, 50);
-      expect(measured(() => Clip.NONE.intersect(path, 'nonzero').classifyPoint(30, 30))).toStrictEqual(['inside', 20]);
+      expect(measured(() => Clip.NONE.intersect(path, 'nonzero').classifyPoint(30, 30))).toStrictEqual(['inside', 40]);
     }),
   );
 
@@ -438,9 +438,9 @@ describe('clip work', () => {
         measured(() => comb.classifyPoint(50, 50)),
         measured(() => comb.classifyPoint(50, -1e-7)),
       ]).toStrictEqual([
-        ['inside', 6780],
-        ['inside', 12],
-        ['inside', 400],
+        ['inside', 13_560],
+        ['inside', 24],
+        ['inside', 800],
       ]);
     }),
   );
@@ -456,9 +456,9 @@ describe('clip work', () => {
         measured(() => comb.classifyQuad([40, 40, 61, 41, 60, 60, 39, 59])),
         measured(() => comb.classifyQuad(quad([40, -5, 60, 5]))),
       ]).toStrictEqual([
-        ['inside', 512],
-        ['inside', 1728],
-        ['partial', 500],
+        ['inside', 1024],
+        ['inside', 3456],
+        ['partial', 1000],
       ]);
     }),
   );
@@ -490,8 +490,8 @@ describe('clip work', () => {
       saw.close();
       const clip = Clip.NONE.intersect(saw, 'nonzero');
       expect([measured(() => clip.classifyPoint(5, 300)), measured(() => clip.classifyPoint(5, 300))]).toStrictEqual([
-        ['inside', 49_688],
-        ['inside', 1604],
+        ['inside', 99_376],
+        ['inside', 3208],
       ]);
     }),
   );
