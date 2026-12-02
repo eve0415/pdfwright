@@ -102,7 +102,7 @@ W and H are the artboard width and height in points. The structure comparison ag
 The reader accepts one `Uint8Array` or an ordered array of PDF input segments. It keeps unfiltered private-data blocks in their original spans while checking the native-data allowance. The bytes from those blocks are copied directly into the one contiguous payload used to find the wrapper and decompress the native data.
 
 ```ts
-readIllustratorPdf(pdf: Uint8Array, options: ReadIllustratorPdfOptions): IllustratorPdfContents
+readIllustratorPdf(pdf: Uint8Array | ReadonlyArray<Uint8Array>, options: ReadIllustratorPdfOptions): IllustratorPdfContents
 
 interface ReadIllustratorPdfOptions {
   readonly zstandard: ZstandardDecompressor;
