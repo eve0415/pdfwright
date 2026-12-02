@@ -2,9 +2,13 @@ import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { byteRange, byteView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
+import { processedBytesBudget } from '../error/workBudget.ts';
+import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
@@ -64,6 +68,18 @@ describe('segmented byte source', () => {
     expect(joined(views)).toBe(text.slice(5, 25));
     expect(views.map(view => view.buffer === bytes.buffer)).toStrictEqual([true, true, true]);
     expect(joined(source.views(0, source.length))).toBe(text);
+  });
+
+  it.each([4, 16, 64])('reading subranges needs no view registrations across %i segments', count => {
+    const data = Uint8Array.from({ length: count * 7 }, (_, offset) => offset % 251);
+    const segments = chunked(data, 7);
+    using registrations = vi.spyOn(WeakMap.prototype, 'set');
+    const source = new ByteSource(segments);
+    const stream = byteView(source.streamBytes(1, data.length - 1, processedBytesBudget(Number.MAX_SAFE_INTEGER)));
+    const ranges = Array.from({ length: stream.length - 1 }, (_, offset) => [...contiguousStreamBytes(byteRange(stream, offset, offset + 2))]);
+    const registered = registrations.mock.calls.filter(([key]) => isUint8Array(key)).length;
+    expect(ranges).toStrictEqual(Array.from({ length: data.length - 3 }, (_, offset) => [...data.subarray(offset + 1, offset + 3)]));
+    expect(registered).toBe(0);
   });
 
   it('counts the segments a range of the source spans as views returns them, empty ranges and the whole source included', () => {

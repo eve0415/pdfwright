@@ -3,7 +3,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LexContext, LexWindow } from './lexer.ts';
 import type { LoadWarning } from './loadWarning.ts';
 
-import { borrowBytes, borrowRange, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
+import { borrowBytes, checkByteLength, fixedBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
@@ -163,7 +163,9 @@ export class ByteSource {
       if (base >= end) {
         break;
       }
-      views.push(borrowRange(segment, Math.max(start - base, 0), Math.min(end - base, segment.length)));
+      const from = Math.max(start - base, 0);
+      const to = Math.min(end - base, segment.length);
+      views.push(from === 0 && to === segment.length ? segment : segment.subarray(from, to));
     }
     return views;
   }
@@ -203,7 +205,7 @@ export class ByteSource {
   streamBytes(start: number, end: number, meter: WorkMeter): StreamBytes {
     const { bytes, base } = this.window(start);
     if (end <= base + bytes.length || start >= end) {
-      return borrowRange(bytes, Math.max(0, start - base), Math.max(0, end - base));
+      return bytes.subarray(Math.max(0, start - base), Math.max(0, end - base));
     }
     meter.charge(streamDescriptorBytes(this.segmentsSpanned(start, end)));
     return streamBytesFromSpans(this.views(start, end), Math.min(end, this.length) - Math.max(start, 0));
