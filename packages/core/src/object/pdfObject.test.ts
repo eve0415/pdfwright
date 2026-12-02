@@ -84,6 +84,13 @@ describe('pdf objects', () => {
     expect(() => pdfReference(0, 0)).toThrow(InvalidArgumentError);
   });
 
+  it.each([0n, -1n])('refuses an exact real with denominator %s as formatting does', denominator => {
+    expect(pdfReal({ numerator: 7n, denominator: 1n })).toStrictEqual({ kind: 'real', value: { numerator: 7n, denominator: 1n } });
+    const run = () => pdfReal({ numerator: 7n, denominator });
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'invalid-rational' }));
+  });
+
   // ISO 32000-1:2008, Annex C, Table C.1: integers within ±2,147,483,647, object numbers up to 2,147,483,647 and generations up to 65,535.
   it.each([
     ['the largest integer', () => pdfInteger(2_147_483_647), { kind: 'integer', value: 2_147_483_647 }],

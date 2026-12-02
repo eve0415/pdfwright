@@ -76,5 +76,5 @@ export const compare = (left: Length, right: Length): -1 | 0 | 1 => {
 /** Tests whether two exact rational lengths are equal. */
 export const equals = (left: Length, right: Length): boolean => compare(left, right) === 0;
 
-/** Formats a length in PDF points, rounded to 0–10 fractional digits with ties to even; invalid precision or a rounded magnitude above 3.403 × 10^38 throws InvalidArgumentError. */
+/** Formats a length in PDF points, rounded to 0–10 fractional digits with ties to even; invalid precision, a nonpositive denominator (reason `invalid-rational`) or a rounded magnitude above 3.403 × 10^38 throws InvalidArgumentError. */
 export const formatLength = (length: Length, fractionDigits: number): string => formatRational(length, fractionDigits);

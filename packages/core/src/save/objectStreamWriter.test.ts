@@ -19,7 +19,7 @@ import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 import { MAX_OBJECT_NUMBER } from '../xref/xrefSection.ts';
 
-import { packObjects } from './objectStreamWriter.ts';
+import { packObjects, parsesWhole } from './objectStreamWriter.ts';
 
 const OPTIONS = { fractionDigits: 6 } as const;
 const NULL = { kind: 'null' } as const;
@@ -65,6 +65,53 @@ const CONTROL = candidate(9, dictionary([['Control', bool(true)]]));
 
 // Objects 1 to count, each a different integer.
 const members = (count: number): Array<PackCandidate> => Array.from({ length: count }, (_, index) => candidate(index + 1, pdfInteger(index)));
+
+// A shared array met first at depth 2 and then again below `wraps` more arrays; MuPDF parses 100 levels.
+const sharedBelow = (wraps: number): PdfDirectObject => {
+  const array = pdfArray([pdfInteger(7)]);
+  let deep: PdfDirectObject = array;
+  for (let level = 0; level < wraps; level++) {
+    deep = pdfArray([deep]);
+  }
+  // The walk takes the last item first, so the shallow occurrence is met before the deep one.
+  return pdfArray([deep, array]);
+};
+
+describe('the whole-stream parse check', () => {
+  it.each([0, 1_000_000])('judges a shared array by its deepest occurrence when identities are checked after %s values', trackAfterValues => {
+    expect([parsesWhole(sharedBelow(98), trackAfterValues), parsesWhole(sharedBelow(99), trackAfterValues)]).toStrictEqual([true, false]);
+  });
+
+  it.each([0, 1_000_000])('walks a shared array again when it is met deeper than before, after %s values', trackAfterValues => {
+    // `s` holds 98 nested arrays: met at depth 2 it ends at 99, met again at depth 4 it ends at 101, one level past what MuPDF parses.
+    let s: PdfDirectObject = pdfInteger(7);
+    for (let level = 0; level < 98; level++) {
+      s = pdfArray([s]);
+    }
+    expect([
+      parsesWhole(pdfArray([pdfArray([s]), s]), trackAfterValues),
+      parsesWhole(pdfArray([pdfArray([pdfArray([s])]), s]), trackAfterValues),
+    ]).toStrictEqual([true, false]);
+  });
+
+  it('reads each shared array a bounded number of times once identities are checked', () => {
+    let reads = 0;
+    let value: PdfDirectObject = pdfInteger(7);
+    for (let level = 0; level < 20; level++) {
+      const items: Array<PdfDirectObject> = [value, value];
+      value = {
+        kind: 'array',
+        get items() {
+          reads++;
+          return items;
+        },
+      };
+    }
+    expect(parsesWhole(value, 100)).toBe(true);
+    // Without the check, 2^21 reads; with it, the first 100 values and a few reads of each of the 20 arrays per depth.
+    expect(reads).toBeLessThan(2000);
+  });
+});
 
 describe('packObjects', () => {
   it('writes members in ascending number after a header that ends with a line feed First counts, whatever the order given', () => {

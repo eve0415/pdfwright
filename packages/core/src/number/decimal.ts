@@ -22,6 +22,9 @@ export const decimalRational = (value: number): Rational => {
 };
 
 export const formatRational = (value: Rational, fractionDigits: number): string => {
+  if (value.denominator <= 0n) {
+    throw new InvalidArgumentError('rational denominator must be positive', 'invalid-rational');
+  }
   if (!Number.isInteger(fractionDigits) || fractionDigits < 0 || fractionDigits > 10) {
     throw new InvalidArgumentError('fractionDigits must be an integer from 0 to 10');
   }

@@ -1,13 +1,17 @@
 import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
+import type { WalkLimits } from './valueWalk.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 
-import { cloneDirect, cloneObject, copyObject } from './cloneObject.ts';
+import { cloneDirect, cloneObject, copyDirectWith, copyObject } from './cloneObject.ts';
 import { deepEqual } from './deepEqual.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference, pdfString } from './pdfObject.ts';
+import { ValueWalk } from './valueWalk.ts';
 
 // Every array, byte array and entry collection reachable from a value; a stream's data is left out, because cloneObject shares it by design.
 const containers = (value: PdfObject): Array<object> => {
@@ -66,7 +70,205 @@ const scribble = (value: PdfObject): void => {
   }
 };
 
+const wrapped = (value: PdfDirectObject, depth: number): PdfDirectObject => {
+  let result = value;
+  for (let level = 0; level < depth; level++) {
+    result = pdfArray([result]);
+  }
+  return result;
+};
+
+const sparseArrays = [
+  [
+    'a hole',
+    (): Array<PdfDirectObject> => {
+      const items = [pdfInteger(1)];
+      items[2] = pdfInteger(3);
+      return items;
+    },
+  ],
+  [
+    'an undefined item',
+    (): Array<PdfDirectObject> => {
+      const items = [pdfInteger(1), pdfInteger(2), pdfInteger(3)];
+      Reflect.set(items, 1, undefined);
+      return items;
+    },
+  ],
+] as const;
+
+const copyWith = (value: PdfDirectObject, limits: WalkLimits): PdfDirectObject => copyDirectWith(value, new ValueWalk('the value', limits));
+
+// A scalar whose value getter starts a copy of its own, as a caller's value may; the copy it starts either completes or throws inside the getter.
+const startsCopy = (inner: PdfDirectObject): PdfDirectObject => ({
+  kind: 'integer',
+  get value() {
+    try {
+      copyWith(inner, { recursionDepth: 3, trackAfterValues: 0, maxRepeatedValues: 1000 });
+    } catch {
+      // The outer copy goes on whatever the inner one did.
+    }
+    return 9;
+  },
+});
+const cyclic = (): PdfDirectObject => {
+  const value = pdfArray([pdfInteger(7)]);
+  value.items.push(pdfArray([value]));
+  return value;
+};
+
 describe('object copies', () => {
+  it.each(['array', 'dictionary'] as const)('copies %s nesting deeper than a call stack holds, sharing nothing', kind => {
+    const depth = 100_000;
+    const key = pdfName('K').bytes;
+    let value: PdfDirectObject = pdfInteger(7);
+    for (let level = 0; level < depth; level++) {
+      value = kind === 'array' ? pdfArray([value, pdfInteger(level % 10)]) : pdfDictionary(new PdfDictionaryEntries([[key, value]]));
+    }
+    const copy = cloneDirect(value);
+    // Walked level by level, since a recursive comparison would itself run out of stack.
+    let left: PdfDirectObject | undefined = value;
+    let right: PdfDirectObject | undefined = copy;
+    let levels = 0;
+    let differing = 0;
+    while (left?.kind === 'array' && right?.kind === 'array') {
+      differing +=
+        right.items === left.items || right.items.length !== 2 || !deepEqual(right.items[1] ?? pdfInteger(0), left.items[1] ?? pdfInteger(0), 'strict') ? 1 : 0;
+      [left, right] = [left.items[0], right.items[0]];
+      levels++;
+    }
+    while (left?.kind === 'dictionary' && right?.kind === 'dictionary') {
+      differing += right.entries === left.entries || right.entries.size !== 1 ? 1 : 0;
+      [left, right] = [left.entries.get(key), right.entries.get(key)];
+      levels++;
+    }
+    expect([levels, differing, right]).toStrictEqual([depth, 0, pdfInteger(7)]);
+  });
+
+  it('copies an array or dictionary each time it occurs, sharing nothing, when it does not contain itself', () => {
+    const pair = pdfArray([pdfInteger(7), pdfInteger(11)]);
+    const entries = new PdfDictionaryEntries([[pdfName('P').bytes, pair]]);
+    const value = pdfArray([pair, pdfArray([pair, pdfDictionary(entries)]), pdfDictionary(entries)]);
+    const copy = cloneDirect(value);
+    expect(copy).toStrictEqual(value);
+    expect(shared(value, copy)).toStrictEqual([]);
+  });
+
+  it.each([
+    [
+      'an array',
+      () => {
+        const value = pdfArray([pdfInteger(7)]);
+        value.items.push(pdfArray([pdfInteger(11), value]));
+        return value;
+      },
+    ],
+    [
+      'a dictionary',
+      () => {
+        const value = pdfDictionary();
+        value.entries.set(pdfName('Kids').bytes, pdfArray([value]));
+        return value;
+      },
+    ],
+    [
+      'a dictionary through another wrapper of its entries',
+      () => {
+        const entries = new PdfDictionaryEntries();
+        entries.set(pdfName('Self').bytes, pdfDictionary(entries));
+        return pdfDictionary(entries);
+      },
+    ],
+  ] as const)('refuses to copy %s that contains itself', (_, build) => {
+    const run = () => cloneDirect(build());
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
+  });
+
+  it('copies a name tree leaf of 100,000 names that reuse one destination array', () => {
+    const destination = pdfArray([pdfReference(3, 0), pdfName('Fit')]);
+    const names = Array.from({ length: 100_000 }, (_, index) => [pdfString(new TextEncoder().encode(String(index))), destination]).flat();
+    const value = pdfDictionary(new PdfDictionaryEntries([[pdfName('Names').bytes, pdfArray(names)]]));
+    const copy = cloneDirect(value);
+    expect(copy).toStrictEqual(value);
+    expect(shared(value, copy)).toStrictEqual([]);
+  });
+
+  it.each(sparseArrays)('refuses to copy an array with %s, at the top, nested, and past the call-stack depth', (_, items) => {
+    for (const depth of [0, 1, 300]) {
+      const run = () => cloneDirect(wrapped(pdfArray(items()), depth));
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'sparse-array' }));
+    }
+  });
+
+  describe('under small walk limits', () => {
+    const one = pdfArray([pdfInteger(7)]);
+    const ints = pdfArray(Array.from({ length: 20 }, () => pdfInteger(5)));
+
+    it('allows as many repeated values as the limit and refuses one more', () => {
+      const limits = { recursionDepth: 3, trackAfterValues: 0, maxRepeatedValues: 6 };
+      expect(copyWith(pdfArray(Array.from({ length: 7 }, () => one)), limits)).toStrictEqual(
+        pdfArray(Array.from({ length: 7 }, () => pdfArray([pdfInteger(7)]))),
+      );
+      const over = () => copyWith(pdfArray(Array.from({ length: 8 }, () => one)), limits);
+      expect(over).toThrow(ResourceLimitError);
+      expect(over).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+    });
+
+    it('counts only the repeats met once more values than the threshold have been met', () => {
+      const limits = { recursionDepth: 3, trackAfterValues: 20, maxRepeatedValues: 6 };
+      const ones = Array.from({ length: 8 }, () => one);
+      const before = pdfArray([...ones, ints]);
+      expect(copyWith(before, limits)).toStrictEqual(before);
+      const over = () => copyWith(pdfArray([ints, ...ones]), limits);
+      expect(over).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+    });
+
+    it('copies the same value on both sides of the recursion depth', () => {
+      for (const depth of [1, 2, 3, 4, 5]) {
+        const value = wrapped(pdfArray([pdfInteger(1), pdfDictionary(new PdfDictionaryEntries([[pdfName('K').bytes, one]]))]), depth);
+        const copy = copyWith(value, { recursionDepth: 3, trackAfterValues: 1_000_000, maxRepeatedValues: 6 });
+        expect([copy, shared(value, copy)]).toStrictEqual([value, []]);
+      }
+    });
+
+    it('refuses a cycle whether identities are first checked on the call stack or on its own stack', () => {
+      const cycle = pdfArray([pdfInteger(7)]);
+      cycle.items.push(pdfArray([cycle]));
+      for (const limits of [
+        { recursionDepth: 1000, trackAfterValues: 0, maxRepeatedValues: 6 },
+        { recursionDepth: 3, trackAfterValues: 1_000_000, maxRepeatedValues: 6 },
+      ]) {
+        const run = () => copyWith(cycle, limits);
+        expect(run).toThrow(InvalidArgumentError);
+        expect(run).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
+      }
+    });
+
+    it.each([
+      ['completes', () => pdfArray([one, one, one])],
+      ['throws', cyclic],
+    ] as const)('keeps its own limits around a copy started inside it that %s', (_, inner) => {
+      const limits = { recursionDepth: 3, trackAfterValues: 0, maxRepeatedValues: 6 };
+      expect(copyWith(pdfArray([startsCopy(inner()), ...Array.from({ length: 7 }, () => one)]), limits)).toStrictEqual(
+        pdfArray([pdfInteger(9), ...Array.from({ length: 7 }, () => pdfArray([pdfInteger(7)]))]),
+      );
+      const over = () => copyWith(pdfArray([startsCopy(inner()), ...Array.from({ length: 8 }, () => one)]), limits);
+      expect(over).toThrow(ResourceLimitError);
+      expect(over).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+    });
+
+    it('refuses to copy 18 levels of shared arrays that would expand to 2^18 values', () => {
+      let value: PdfDirectObject = pdfInteger(7);
+      for (let level = 0; level < 18; level++) {
+        value = pdfArray([value, value]);
+      }
+      const run = () => copyWith(value, { recursionDepth: 256, trackAfterValues: 1000, maxRepeatedValues: 1000 });
+      expect(run).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+    });
+  });
+
   it('copies the rational length of an exact real', () => {
     const original = pdfReal({ numerator: 127n, denominator: 360n });
     const copy = cloneDirect(original);

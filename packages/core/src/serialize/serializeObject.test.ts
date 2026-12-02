@@ -1,17 +1,46 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
+import type { WalkLimits } from '../object/valueWalk.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ByteWriter } from '../bytes/byteWriter.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { formatLength, mm, pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfNameFromBytes, pdfReal, pdfReference, pdfString } from '../object/pdfObject.ts';
+import { ValueWalk } from '../object/valueWalk.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from '../parse/lexer.ts';
 import { parseObject } from '../parse/parseObject.ts';
 
-import { serializeObject } from './serializeObject.ts';
+import { serializeObject, writeDirectWith } from './serializeObject.ts';
 
 const ascii = (bytes: Uint8Array): string => new TextDecoder('latin1').decode(bytes);
+const nested = (value: PdfDirectObject, depth: number): PdfDirectObject => {
+  let result = value;
+  for (let level = 0; level < depth; level++) {
+    result = pdfArray([result]);
+  }
+  return result;
+};
+const sparseArrays = [
+  [
+    'a hole',
+    (): Array<PdfDirectObject> => {
+      const items = [pdfInteger(1)];
+      items[2] = pdfInteger(3);
+      return items;
+    },
+  ],
+  [
+    'an undefined item',
+    (): Array<PdfDirectObject> => {
+      const items = [pdfInteger(1), pdfInteger(2), pdfInteger(3)];
+      Reflect.set(items, 1, undefined);
+      return items;
+    },
+  ],
+] as const;
 const write = (object: Parameters<typeof serializeObject>[0]): string => ascii(serializeObject(object, { fractionDigits: 5 }));
 const xor = (left: number, right: number): number => {
   let result = 0;
@@ -25,7 +54,159 @@ const xor = (left: number, right: number): number => {
   return result;
 };
 
+const writeWith = (value: PdfDirectObject, limits: WalkLimits): string => {
+  const writer = new ByteWriter();
+  writeDirectWith(writer, value, { fractionDigits: 5 }, new ValueWalk('the value', limits));
+  return ascii(writer.toUint8Array());
+};
+
 describe('object serialization', () => {
+  it.each(['array', 'dictionary'] as const)('writes %s nesting deeper than a call stack holds', kind => {
+    const depth = 100_000;
+    let value: PdfDirectObject = pdfInteger(7);
+    for (let level = 0; level < depth; level++) {
+      value = kind === 'array' ? pdfArray([value, pdfInteger(level % 10)]) : pdfDictionary(new PdfDictionaryEntries([[pdfName('K').bytes, value]]));
+    }
+    const levels = Array.from({ length: depth }, (_, level) => level);
+    const expected =
+      kind === 'array'
+        ? `${'['.repeat(depth)}7${levels.map(level => ` ${String(level % 10)}]`).join('')}`
+        : `${'<</K'.repeat(depth - 1)}<</K 7${'>>'.repeat(depth)}`;
+    expect(write(value)).toBe(expected);
+  });
+
+  it('writes an array or dictionary each time it occurs when it does not contain itself', () => {
+    const pair = pdfArray([pdfInteger(7), pdfInteger(11)]);
+    const entries = new PdfDictionaryEntries([[pdfName('P').bytes, pair]]);
+    const value = pdfArray([pair, pdfArray([pair, pdfDictionary(entries)]), pdfDictionary(entries)]);
+    expect(write(value)).toBe('[[7 11] [[7 11] <</P[7 11]>>] <</P[7 11]>>]');
+  });
+
+  it.each([
+    [
+      'an array',
+      () => {
+        const value = pdfArray([pdfInteger(7)]);
+        value.items.push(pdfArray([pdfInteger(11), value]));
+        return value;
+      },
+    ],
+    [
+      'a dictionary',
+      () => {
+        const value = pdfDictionary();
+        value.entries.set(pdfName('Kids').bytes, pdfArray([value]));
+        return value;
+      },
+    ],
+    [
+      'an array through another wrapper of its items',
+      () => {
+        const items: Array<PdfDirectObject> = [pdfInteger(7)];
+        items.push(pdfArray(items));
+        return pdfArray(items);
+      },
+    ],
+    [
+      'a dictionary through another wrapper of its entries',
+      () => {
+        const entries = new PdfDictionaryEntries();
+        entries.set(pdfName('Self').bytes, pdfDictionary(entries));
+        return pdfDictionary(entries);
+      },
+    ],
+  ] as const)('refuses %s that contains itself', (_, build) => {
+    const run = () => write(build());
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
+  });
+
+  it('writes a name tree leaf of 100,000 names that reuse one destination array', () => {
+    const destination = pdfArray([pdfReference(3, 0), pdfName('Fit')]);
+    const labels = Array.from({ length: 100_000 }, (_, index) => `n${String(index).padStart(6, '0')}`);
+    const names = labels.flatMap(label => [pdfString(new TextEncoder().encode(label)), destination]);
+    expect(write(pdfDictionary(new PdfDictionaryEntries([[pdfName('Names').bytes, pdfArray(names)]])))).toBe(
+      `<</Names[${labels.map(label => `(${label}) [3 0 R /Fit]`).join(' ')}]>>`,
+    );
+  });
+
+  it('writes a stitching function whose Functions array reuses one function 7,000 times', () => {
+    const exponential = pdfDictionary(
+      new PdfDictionaryEntries([
+        [pdfName('FunctionType').bytes, pdfInteger(2)],
+        [pdfName('Domain').bytes, pdfArray([pdfInteger(0), pdfInteger(1)])],
+        [pdfName('C0').bytes, pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(0), pdfInteger(0)])],
+        [pdfName('C1').bytes, pdfArray([pdfInteger(0), pdfInteger(1), pdfInteger(0), pdfInteger(0)])],
+        [pdfName('N').bytes, pdfInteger(1)],
+      ]),
+    );
+    const stitching = pdfDictionary(new PdfDictionaryEntries([[pdfName('Functions').bytes, pdfArray(Array.from({ length: 7000 }, () => exponential))]]));
+    expect(write(stitching)).toBe(
+      `<</Functions[${Array.from({ length: 7000 }, () => '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>').join(' ')}]>>`,
+    );
+  });
+
+  it.each(sparseArrays)('refuses an array with %s, at the top, nested, and past the call-stack depth', (_, items) => {
+    for (const depth of [0, 1, 300]) {
+      const run = () => write(nested(pdfArray(items()), depth));
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'sparse-array' }));
+    }
+  });
+
+  describe('under small walk limits', () => {
+    const one = pdfArray([pdfInteger(7)]);
+    const ints = pdfArray(Array.from({ length: 20 }, () => pdfInteger(5)));
+
+    it('allows as many repeated values as the limit and refuses one more', () => {
+      const limits = { recursionDepth: 3, trackAfterValues: 0, maxRepeatedValues: 6 };
+      expect(writeWith(pdfArray(Array.from({ length: 7 }, () => one)), limits)).toBe(`[${Array.from({ length: 7 }, () => '[7]').join(' ')}]`);
+      const over = () => writeWith(pdfArray(Array.from({ length: 8 }, () => one)), limits);
+      expect(over).toThrow(ResourceLimitError);
+      expect(over).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+    });
+
+    it('counts only the repeats met once more values than the threshold have been met', () => {
+      const limits = { recursionDepth: 3, trackAfterValues: 20, maxRepeatedValues: 6 };
+      const ones = Array.from({ length: 8 }, () => one);
+      // Seven repeats before 20 values pass, then seven after.
+      expect(writeWith(pdfArray([...ones, ints]), limits)).toBe(
+        `[${Array.from({ length: 8 }, () => '[7]').join(' ')} [${Array.from({ length: 20 }, () => '5').join(' ')}]]`,
+      );
+      const over = () => writeWith(pdfArray([ints, ...ones]), limits);
+      expect(over).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+    });
+
+    it('writes the same bytes on both sides of the recursion depth', () => {
+      for (const depth of [1, 2, 3, 4, 5]) {
+        const value = nested(pdfArray([pdfInteger(1), pdfDictionary(new PdfDictionaryEntries([[pdfName('K').bytes, one]]))]), depth);
+        expect(writeWith(value, { recursionDepth: 3, trackAfterValues: 1_000_000, maxRepeatedValues: 6 })).toBe(write(value));
+      }
+    });
+
+    it('refuses a cycle whether identities are first checked on the call stack or on its own stack', () => {
+      const cycle = pdfArray([pdfInteger(7)]);
+      cycle.items.push(pdfArray([cycle]));
+      for (const limits of [
+        { recursionDepth: 1000, trackAfterValues: 0, maxRepeatedValues: 6 },
+        { recursionDepth: 3, trackAfterValues: 1_000_000, maxRepeatedValues: 6 },
+      ]) {
+        const run = () => writeWith(cycle, limits);
+        expect(run).toThrow(InvalidArgumentError);
+        expect(run).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
+      }
+    });
+
+    it('refuses 18 levels of shared arrays that would expand to 2^18 values', () => {
+      let value: PdfDirectObject = pdfInteger(7);
+      for (let level = 0; level < 18; level++) {
+        value = pdfArray([value, value]);
+      }
+      const run = () => writeWith(value, { recursionDepth: 256, trackAfterValues: 1000, maxRepeatedValues: 1000 });
+      expect(run).toThrow(expect.objectContaining({ reason: 'repeated-values' }));
+    });
+  });
+
   it('writes primitive objects and arrays', () => {
     expect(write({ kind: 'null' })).toBe('null');
     expect(write({ kind: 'boolean', value: false })).toBe('false');

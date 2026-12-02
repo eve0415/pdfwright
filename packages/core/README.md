@@ -182,6 +182,8 @@ Both decoders check their size limits against the headers before decoding any sa
 
 `createDocument().object(value)`, loaded-document object additions and replacements, and page resource additions take a snapshot of the span list and create a fixed-length view of each span over the same buffer, including shared or resizable buffers. Growing a buffer does not extend a retained span. A stream supplied as a single array in shared or resizable memory is copied. Segmented data without at least two nonempty `Uint8Array` spans or whose lengths do not add up to `byteLength` throws `InvalidArgumentError` with reason `invalid-stream-data`. `serializeObject` checks the same rules and returns contiguous PDF syntax and stream bytes.
 
+An array or dictionary that contains itself, directly or through other values, throws `InvalidArgumentError` with reason `cyclic-object` when it is copied or written, and an array with a hole or an `undefined` item throws `InvalidArgumentError` with reason `sparse-array`. A value shared by several places is copied or written at each of them, whatever the number of places. To stop a few shared containers from expanding into unbounded work, a write of one value that has met more than 4,194,304 items and keys starts recording the arrays and dictionaries it meets; from then on, each one met again counts its items, or its keys including those with null values, and more than 16,777,216 such values throw `ResourceLimitError` with reason `repeated-values`. A copy, which keeps every value it makes, starts recording past 1,000,000 items and keys and allows 65,536 values met again, so an expansion is refused within about 64 MB. Copies and writes keep open arrays and dictionaries more than 256 levels deep on a stack of their own rather than the call stack, so a caller's value may nest to any depth. When the save of a created document refuses an object, the message names its object number.
+
 `LoadedDocument.decodeStream(reference, { maxDecodedBytes, maxFilterOutputBytes, imageFilters })` decodes Flate and LZW with predictors, ASCIIHex, ASCII85, RunLength and Identity Crypt. It follows references to decoder parameters one step and returns `{ data, filterOutputBytes, remainingFilters, warnings }`. The contiguous data belongs to the caller. The first byte filter reads segmented input directly, and each later filter reads the previous filter’s output. An unfiltered stream is checked against the decoded size cap before its bytes are copied into the caller’s array. Warnings from decoding this stream are returned with the result.
 
 The default `imageFilters: 'refuse'` throws `UnsupportedFeatureError` with reason `stream-filter` for DCTDecode, JPXDecode, CCITTFaxDecode or JBIG2Decode. With `'stop'`, the result holds the bytes before the first image filter and the remaining filter chain, including copies of its decode parameters. Both methods refuse an external-file stream with reason `external-stream`.
@@ -481,6 +483,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `recursive-form` — A form XObject paints itself through Do operators.
 - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
 - `reference-depth` — References followed when describing a compared value.
+- `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
 - `sampled-function-entries` — Entries in the sample table of a PDF function.
 - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
 - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
@@ -508,6 +511,9 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `not-a-stream` — A stream read names a different kind of object or an absent object.
 - `invalid-stream-data` — A stream's spans or byte length are invalid.
 - `detached-input` — An input buffer was detached or resized below a retained byte range.
+- `invalid-rational` — A rational value has a denominator that is not positive.
+- `cyclic-object` — An array or dictionary to copy or write contains itself.
+- `sparse-array` — An array to copy or write has a hole or an undefined item.
 - `stream-options` — A decoded stream read has invalid options.
 
 ### `InvalidProfileReason`

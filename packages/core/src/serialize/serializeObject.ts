@@ -8,6 +8,7 @@ import { assertNameBytes } from '../object/nameBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { retainStreamBytes, streamSpans } from '../object/streamBytes.ts';
+import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { isRegular } from '../parse/characterClass.ts';
 
 /** Required precision for serialized PDF reals. */
@@ -97,7 +98,7 @@ const writeInvalid = (writer: ByteWriter, bytes: Uint8Array): void => {
   writer.writeBytes(bytes);
 };
 
-const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options: SerializeOptions): void => {
+const writeScalar = (writer: ByteWriter, object: Exclude<PdfDirectObject, { kind: 'array' | 'dictionary' }>, options: SerializeOptions): void => {
   switch (object.kind) {
     case 'null': {
       writer.writeAscii('null');
@@ -129,33 +130,6 @@ const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options:
       writeString(writer, object.bytes, object.encoding);
       break;
     }
-    case 'array': {
-      writer.writeByte(0x5b);
-      for (let index = 0; index < object.items.length; index++) {
-        if (index > 0) {
-          writer.writeByte(0x20);
-        }
-        const item = object.items[index];
-        if (item !== undefined) {
-          writeDirectObject(writer, item, options);
-        }
-      }
-      writer.writeByte(0x5d);
-      break;
-    }
-    case 'dictionary': {
-      // ISO 32000-1:2008, 7.3.7 defines dictionaries as name-value pairs between double angle brackets.
-      writer.writeAscii('<<');
-      for (const [key, value] of object.entries.entries()) {
-        writeName(writer, key);
-        if (needsSpace(value)) {
-          writer.writeByte(0x20);
-        }
-        writeDirectObject(writer, value, options);
-      }
-      writer.writeAscii('>>');
-      break;
-    }
     case 'reference': {
       writer.writeAscii(`${formatInteger(object.objectNumber)} ${formatInteger(object.generation)} R`);
       break;
@@ -170,11 +144,136 @@ const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options:
   }
 };
 
+type PdfArray = Extract<PdfDirectObject, { kind: 'array' }>;
+type PdfDictionary = Extract<PdfDirectObject, { kind: 'dictionary' }>;
+
+type Open = { readonly container: PdfArray; index: number } | { readonly container: PdfDictionary; readonly entries: Iterator<[Uint8Array, PdfDirectObject]> };
+
+// Below the walk's recursion depth; deeper containers are written on a stack of the walk's own, so nesting of any depth is written.
+const writeValue = (writer: ByteWriter, object: PdfDirectObject, options: SerializeOptions, walk: ValueWalk, depth: number): void => {
+  if (object.kind !== 'array' && object.kind !== 'dictionary') {
+    writeScalar(writer, object, options);
+    return;
+  }
+  if (depth >= walk.limits.recursionDepth) {
+    writeDeep(writer, object, options, walk);
+    return;
+  }
+  if (object.kind === 'array') {
+    const { items } = object;
+    // The walk's count is kept inline, without a call, since most values never reach the point where identities are checked.
+    walk.values += items.length;
+    const tracked = walk.tracking || walk.values > walk.limits.trackAfterValues;
+    if (tracked) {
+      walk.enter(object);
+    }
+    writer.writeByte(0x5b);
+    for (let index = 0; index < items.length; index++) {
+      if (index > 0) {
+        writer.writeByte(0x20);
+      }
+      const item = items[index] ?? walk.sparse(index);
+      if (item.kind === 'array' || item.kind === 'dictionary') {
+        writeValue(writer, item, options, walk, depth + 1);
+      } else {
+        writeScalar(writer, item, options);
+      }
+    }
+    writer.writeByte(0x5d);
+    if (tracked) {
+      walk.leave(object);
+    }
+    return;
+  }
+  walk.values += object.entries.size;
+  const tracked = walk.tracking || walk.values > walk.limits.trackAfterValues;
+  if (tracked) {
+    walk.enter(object);
+  }
+  // ISO 32000-1:2008, 7.3.7 defines dictionaries as name-value pairs between double angle brackets.
+  writer.writeAscii('<<');
+  for (const [key, value] of object.entries.entries()) {
+    writeName(writer, key);
+    if (needsSpace(value)) {
+      writer.writeByte(0x20);
+    }
+    if (value.kind === 'array' || value.kind === 'dictionary') {
+      writeValue(writer, value, options, walk, depth + 1);
+    } else {
+      writeScalar(writer, value, options);
+    }
+  }
+  writer.writeAscii('>>');
+  if (tracked) {
+    walk.leave(object);
+  }
+};
+
+const writeDeep = (writer: ByteWriter, object: PdfArray | PdfDictionary, options: SerializeOptions, walk: ValueWalk): void => {
+  walk.track();
+  const open: Array<Open> = [];
+  let next: PdfDirectObject | undefined = object;
+  for (;;) {
+    if (next?.kind === 'array') {
+      walk.count(next.items.length);
+      walk.enter(next);
+      writer.writeByte(0x5b);
+      open.push({ container: next, index: 0 });
+    } else if (next?.kind === 'dictionary') {
+      walk.count(next.entries.size);
+      walk.enter(next);
+      writer.writeAscii('<<');
+      open.push({ container: next, entries: next.entries.entries() });
+    } else if (next !== undefined) {
+      writeScalar(writer, next, options);
+    }
+    const top = open.at(-1);
+    if (top === undefined) {
+      return;
+    }
+    if ('index' in top) {
+      if (top.index < top.container.items.length) {
+        if (top.index > 0) {
+          writer.writeByte(0x20);
+        }
+        next = top.container.items[top.index] ?? walk.sparse(top.index);
+        top.index++;
+        continue;
+      }
+      writer.writeByte(0x5d);
+    } else {
+      const entry = top.entries.next();
+      if (entry.done !== true) {
+        const [key, value] = entry.value;
+        writeName(writer, key);
+        if (needsSpace(value)) {
+          writer.writeByte(0x20);
+        }
+        next = value;
+        continue;
+      }
+      writer.writeAscii('>>');
+    }
+    open.pop();
+    walk.leave(top.container);
+    next = undefined;
+  }
+};
+
+/** Writes a direct object under the given walk and its limits. */
+export const writeDirectWith = (writer: ByteWriter, object: PdfDirectObject, options: SerializeOptions, walk: ValueWalk): void => {
+  writeValue(writer, object, options, walk, 0);
+};
+
+const writeDirectObject = (writer: ByteWriter, object: PdfDirectObject, options: SerializeOptions, subject: string): void => {
+  writeDirectWith(writer, object, options, new ValueWalk(subject, DEFAULT_WALK_LIMITS));
+};
+
 /** Writes a stream's dictionary, with Length set to the length of its data, and the keyword stream with its end-of-line marker; the data and `STREAM_END` follow. */
-export const writeStreamHead = (writer: ByteWriter, object: Extract<PdfObject, { kind: 'stream' }>, options: SerializeOptions): void => {
+export const writeStreamHead = (writer: ByteWriter, object: Extract<PdfObject, { kind: 'stream' }>, options: SerializeOptions, subject = 'the value'): void => {
   const entries = new PdfDictionaryEntries(object.dictionary.entries());
   entries.set(pdfName('Length').bytes, pdfInteger(object.data.byteLength));
-  writeDirectObject(writer, { kind: 'dictionary', entries }, options);
+  writeDirectObject(writer, { kind: 'dictionary', entries }, options, subject);
   // ISO 32000-1:2008, 7.3.8.1 permits LF after stream and recommends an EOL after data before endstream.
   writer.writeAscii('\nstream\n');
 };
@@ -182,12 +281,13 @@ export const writeStreamHead = (writer: ByteWriter, object: Extract<PdfObject, {
 /** What follows a stream's data: an end-of-line marker and the keyword endstream. */
 export const STREAM_END = '\nendstream';
 
-export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: SerializeOptions): void => {
+/** Writes an object; `subject` names it in the message of an error its value causes, such as `object 12 0`. */
+export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: SerializeOptions, subject = 'the value'): void => {
   if (object.kind !== 'stream') {
-    writeDirectObject(writer, object, options);
+    writeDirectObject(writer, object, options, subject);
     return;
   }
-  writeStreamHead(writer, object, options);
+  writeStreamHead(writer, object, options, subject);
   for (const chunk of streamSpans(object.data)) {
     writer.writeBytes(chunk);
   }
@@ -198,10 +298,14 @@ export const writePdfObject = (writer: ByteWriter, object: PdfObject, options: S
  * Serializes a PDF object into one contiguous array using the selected real-number precision.
  * Integer objects accept any safe integer, including values outside the range for pdfInteger.
  * Other integer values raise InvalidArgumentError. Invalid segmented stream data raises InvalidArgumentError with reason `invalid-stream-data`.
+ * An array or dictionary that contains itself raises InvalidArgumentError `cyclic-object`, an array with a hole or an undefined item raises InvalidArgumentError `sparse-array`, and shared arrays and dictionaries that expand past the limits the README gives raise ResourceLimitError `repeated-values`.
  */
-export const serializeObject = (object: PdfObject, options: SerializeOptions): Uint8Array => {
+export const serializeObject = (object: PdfObject, options: SerializeOptions): Uint8Array => serializeNamed(object, options, 'the value');
+
+/** Like serializeObject, with `subject` naming the object in the message of an error its value causes. */
+export const serializeNamed = (object: PdfObject, options: SerializeOptions, subject: string): Uint8Array => {
   const value = object.kind === 'stream' ? { ...object, data: retainStreamBytes(object.data) } : object;
   const writer = new ByteWriter();
-  writePdfObject(writer, value, options);
+  writePdfObject(writer, value, options, subject);
   return writer.toUint8Array();
 };

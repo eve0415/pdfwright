@@ -66,6 +66,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `reference-depth` — References followed when describing a compared value.
+ * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
  * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
  * - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
@@ -137,6 +138,7 @@ export type ResourceLimitReason =
   | 'recursive-form'
   | 'reference-cycle-steps'
   | 'reference-depth'
+  | 'repeated-values'
   | 'sampled-function-entries'
   | 'stream-resolution-depth'
   | 'type3-glyph-read-steps'

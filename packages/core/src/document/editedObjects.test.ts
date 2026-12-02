@@ -254,6 +254,108 @@ describe('object changes', () => {
   });
 });
 
+const nested = (depth: number): PdfDirectObject => {
+  let value: PdfDirectObject = pdfInteger(7);
+  for (let level = 0; level < depth; level++) {
+    value = pdfArray([value]);
+  }
+  return value;
+};
+
+// The levels of arrays around a value, counted without recursion.
+const levelsOf = (value: PdfObject | undefined): number => {
+  let levels = 0;
+  for (let item = value; item?.kind === 'array'; item = item.items[0]) {
+    levels++;
+  }
+  return levels;
+};
+
+describe('nesting of values an edit gives', () => {
+  it('keeps values from add, set and setTrailerEntry nested deeper than a call stack holds', () => {
+    const document = load();
+    const objects = editsOf(document);
+    const value = nested(100_000);
+    const added = objects.add(value);
+    objects.set(ref(5, 2), value);
+    objects.setTrailerEntry(name('Custom'), value);
+    expect([levelsOf(document.get(added)), levelsOf(document.get(ref(5, 2))), levelsOf(objects.trailerChanges[0]?.value)]).toStrictEqual([
+      100_000, 100_000, 100_000,
+    ]);
+  });
+
+  it('reads back a parsed object nested deeper than 256 levels under a larger maxNesting', () => {
+    const body = `${'['.repeat(300)}7${']'.repeat(300)}`;
+    const document = loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+            { number: 3, body },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { maxNesting: 300 },
+    );
+    const value = document.get(ref(3));
+    expect(value).toStrictEqual(nested(300));
+    expect(() => {
+      document.set(ref(3), value);
+    }).not.toThrow();
+  });
+});
+
+const hole = (): PdfDirectObject => {
+  const items = [pdfInteger(1)];
+  items[2] = pdfInteger(3);
+  return pdfArray([pdfArray(items)]);
+};
+
+const undefinedItem = (): PdfDirectObject => {
+  const items = [pdfInteger(1), pdfInteger(2), pdfInteger(3)];
+  Reflect.set(items, 1, undefined);
+  return pdfArray([pdfArray(items)]);
+};
+
+describe('arrays an edit gives with missing items', () => {
+  const edits: ReadonlyArray<readonly [string, (objects: EditedObjects, value: PdfDirectObject) => void]> = [
+    [
+      'add',
+      (objects, value) => {
+        objects.add(value);
+      },
+    ],
+    [
+      'set',
+      (objects, value) => {
+        objects.set(ref(5, 2), value);
+      },
+    ],
+    [
+      'setTrailerEntry',
+      (objects, value) => {
+        objects.setTrailerEntry(name('Custom'), value);
+      },
+    ],
+  ];
+
+  it.each(edits)('%s refuses an array with a hole or an undefined item and keeps the document as it was', (_, edit) => {
+    const document = load();
+    const before = document.save().toBytes();
+    for (const value of [hole(), undefinedItem()]) {
+      const run = (): void => {
+        edit(editsOf(document), value);
+      };
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'sparse-array' }));
+    }
+    expect(document.save().toBytes()).toStrictEqual(before);
+  });
+});
+
 describe('trailer changes', () => {
   it.each(['Size', 'Prev', 'XRefStm', 'ID'])('refuses to set the trailer %s entry, which the save writes', key => {
     expect(() => {

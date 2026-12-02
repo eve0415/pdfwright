@@ -7,7 +7,7 @@ import type { ManagedValues } from './xmp/writeXmp.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { createMd5 } from '../hash/md5.ts';
 import { PdfDictionaryEntries, pdfName } from '../object/pdfObject.ts';
-import { serializeObject } from '../serialize/serializeObject.ts';
+import { serializeNamed, serializeObject } from '../serialize/serializeObject.ts';
 
 import { refuseEscapeCharacter } from './documentInfo.ts';
 import { deriveInstanceId, resolveDocumentId } from './identifiers.ts';
@@ -76,7 +76,7 @@ const bodyDigest = (objects: ReadonlyArray<IndirectObject>, trailer: PdfDictiona
   const hash = createMd5();
   for (const object of objects.toSorted((left, right) => left.objectNumber - right.objectNumber)) {
     hash.update(ENCODER.encode(`${String(object.objectNumber)} ${String(object.generation)} obj\n`));
-    hash.update(serializeObject(object.value, { fractionDigits }));
+    hash.update(serializeNamed(object.value, { fractionDigits }, `object ${String(object.objectNumber)} ${String(object.generation)}`));
     hash.update(ENCODER.encode('\nendobj\n'));
   }
   return hash.update(serializeObject({ kind: 'dictionary', entries: trailer }, { fractionDigits })).digest();

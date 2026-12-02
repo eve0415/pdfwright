@@ -17,6 +17,9 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `not-a-stream` — A stream read names a different kind of object or an absent object.
  * - `invalid-stream-data` — A stream's spans or byte length are invalid.
  * - `detached-input` — An input buffer was detached or resized below a retained byte range.
+ * - `invalid-rational` — A rational value has a denominator that is not positive.
+ * - `cyclic-object` — An array or dictionary to copy or write contains itself.
+ * - `sparse-array` — An array to copy or write has a hole or an undefined item.
  * - `stream-options` — A decoded stream read has invalid options.
  */
 export type InvalidArgumentReason =
@@ -34,6 +37,9 @@ export type InvalidArgumentReason =
   | 'not-a-stream'
   | 'invalid-stream-data'
   | 'detached-input'
+  | 'invalid-rational'
+  | 'cyclic-object'
+  | 'sparse-array'
   | 'stream-options';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
