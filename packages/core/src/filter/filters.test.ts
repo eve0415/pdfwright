@@ -503,3 +503,38 @@ describe('segmented AsciiHex', () => {
     });
   });
 });
+
+describe('segmented Ascii85', () => {
+  const read = (data: StreamBytes, limit = LIMIT, budget?: number) =>
+    readSpans('ASCII85Decode', output => ({ data: decodeAscii85Into(data, output), end: ascii85End(data) }), limit, budget);
+
+  it('preserves groups, z, a partial group and a split terminator at every cut', () => {
+    const payload = Uint8Array.of(31, 97, 199, 13, 0, 0, 0, 0, 235, 19);
+    const text = ascii85Encode(payload);
+    const data = latin1Bytes(`${text}~>xyz`);
+    const expected = { result: { value: { data: payload, end: text.length + 2 } }, written: payload.length };
+    for (const split of atEveryCut(data)) {
+      expectSpanLimits((limit, budget) => read(split, limit, budget), payload.length, expected);
+    }
+  });
+
+  it('preserves corrupt group offsets and truncated terminators at every cut', () => {
+    for (const text of ['z!z~>', 'zz!~>', 'zuuuuu~>', 'zz~', 'zz~ >']) {
+      const bytes = latin1Bytes(text);
+      for (const split of atEveryCut(bytes)) {
+        expect(read(split)).toStrictEqual(read(bytes));
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated input equivalently across cuts', () => {
+      fc.assert(
+        fc.property(seeded(2048, 255), cutPositions, (bytes, cuts) => {
+          const data = latin1Bytes(`${ascii85Encode(bytes)}~>`);
+          expect(read(atCuts(data, cuts))).toStrictEqual(read(data));
+        }),
+      );
+    });
+  });
+});

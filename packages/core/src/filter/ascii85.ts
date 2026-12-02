@@ -1,5 +1,8 @@
+import type { StreamBytes } from '../object/streamBytes.ts';
 import type { BoundedOutput } from './boundedOutput.ts';
 
+import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { spanEntries } from '../bytes/spanCursor.ts';
 import { ParseError } from '../error/parseError.ts';
 import { isWhitespace } from '../parse/characterClass.ts';
 
@@ -11,19 +14,31 @@ const writeGroup = (output: BoundedOutput, value: number, count: number): void =
 };
 
 /** Where ASCII85Decode data ends: the offset after its EOD marker `~>`, or undefined where no `~` comes or the first is not followed by `>` (ISO 32000-1:2008, 7.4.3). */
-export const ascii85End = (data: Uint8Array): number | undefined => {
-  const tilde = data.indexOf(0x7e);
-  return tilde >= 0 && data[tilde + 1] === 0x3e ? tilde + 2 : undefined;
+export const ascii85End = (data: StreamBytes): number | undefined => {
+  if (isUint8Array(data)) {
+    const tilde = data.indexOf(0x7e);
+    return tilde >= 0 && data[tilde + 1] === 0x3e ? tilde + 2 : undefined;
+  }
+  let offset = 0;
+  for (const [index, span] of data.spans.entries()) {
+    const tilde = span.indexOf(0x7e);
+    if (tilde >= 0) {
+      const next = span[tilde + 1] ?? data.spans[index + 1]?.[0];
+      return next === 0x3e ? offset + tilde + 2 : undefined;
+    }
+    offset += span.length;
+  }
+  return undefined;
 };
 
 /**
  * Decodes ASCII85Decode data into `output`, which refuses output past its limit; ParseError for a character outside the encoding or a group above 2^32 - 1.
  * ISO 32000-1:2008, 7.4.3: characters ! through u carry base-85 digits, z stands for four zero bytes, ~> ends the data and white space is ignored.
  */
-export const decodeAscii85 = (data: Uint8Array, output: BoundedOutput): Uint8Array => {
+export const decodeAscii85 = (data: StreamBytes, output: BoundedOutput): Uint8Array => {
   let value = 0;
   let digits = 0;
-  for (const [offset, byte] of data.entries()) {
+  for (const [offset, byte] of isUint8Array(data) ? data.entries() : spanEntries(data)) {
     if (byte === 0x7e) {
       break;
     }
@@ -54,7 +69,7 @@ export const decodeAscii85 = (data: Uint8Array, output: BoundedOutput): Uint8Arr
     }
   }
   if (digits === 1) {
-    throw new ParseError('the final ASCII85Decode group holds only one character', data.length);
+    throw new ParseError('the final ASCII85Decode group holds only one character', data.byteLength);
   }
   if (digits > 1) {
     // A final group of n + 1 characters stands for n bytes; the encoder padded it with zero bytes, so the decoder pads with u, the highest digit.
@@ -63,7 +78,7 @@ export const decodeAscii85 = (data: Uint8Array, output: BoundedOutput): Uint8Arr
     }
     // The padded group is a group of 5 characters too, so its value cannot exceed 2^32 - 1 either.
     if (value > 0xff_ff_ff_ff) {
-      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', data.length);
+      throw new ParseError('the final ASCII85Decode group exceeds 2^32 - 1', data.byteLength);
     }
     writeGroup(output, value, digits - 1);
   }
