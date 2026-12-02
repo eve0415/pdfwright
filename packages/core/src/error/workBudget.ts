@@ -25,6 +25,7 @@ export class WorkBudget {
     return Math.max(0, this.limit - this.used);
   }
 
+  /** Counts `steps` of work in full, for work already done or about to be done whatever happens, and throws once the total exceeds the limit. */
   charge(steps: number): void {
     this.used += steps;
     if (this.used > this.limit) {
@@ -32,7 +33,7 @@ export class WorkBudget {
     }
   }
 
-  /** Throws the budget's error for work that needs more than the remaining steps, charging one step past the limit. */
+  /** Throws the budget's error for work refused before it starts because it needs more than the remaining steps, charging one step past the limit rather than the work that never happened. */
   refuse(): never {
     this.used = Math.max(this.used, this.limit) + 1;
     throw this.error();
@@ -54,7 +55,7 @@ const room = (budget: WorkBudget): number => Math.max(0, budget.limit - budget.u
 
 /**
  * A budget that lies inside other budgets: every charge also counts against each of them at once, and the remaining steps are the fewest any of them has left.
- * A charge that does not fit counts one step more than that least room against every budget, as `refuse` does for one, and throws the error of the budget with the least room, this one on a tie.
+ * A charge counts its steps in full against every budget, since it stands for work done, and throws the error of the budget with the least room when they do not fit, this one on a tie. A refusal, for work that never starts, counts one step more than that least room against every budget, as `refuse` does for one.
  */
 export class NestedBudget extends WorkBudget {
   private readonly outers: ReadonlyArray<WorkBudget>;
@@ -85,14 +86,18 @@ export class NestedBudget extends WorkBudget {
     return room(this.binding());
   }
 
+  // Counts `steps` against this budget and every budget it lies inside.
+  private count(steps: number): void {
+    this.used += steps;
+    for (const budget of this.outers) {
+      budget.used += steps;
+    }
+  }
+
   override charge(steps: number): void {
     const tightest = this.binding();
     const left = room(tightest);
-    const counted = steps > left ? left + 1 : steps;
-    this.used += counted;
-    for (const budget of this.outers) {
-      budget.used += counted;
-    }
+    this.count(steps);
     if (steps > left) {
       throw tightest.error();
     }
@@ -100,7 +105,7 @@ export class NestedBudget extends WorkBudget {
 
   override refuse(): never {
     const tightest = this.binding();
-    this.charge(room(tightest) + 1);
+    this.count(room(tightest) + 1);
     throw tightest.error();
   }
 }

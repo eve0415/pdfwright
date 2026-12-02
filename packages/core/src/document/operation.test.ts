@@ -808,16 +808,33 @@ describe('budget scopes', () => {
     expect(outcomes).toStrictEqual([[4, 'max-processed-bytes'], 7, [3, 'max-processed-bytes'], 11]);
   });
 
-  it('counts a charge the inner limit refuses only one step past it against the outer', () => {
+  it('counts the whole of a charge past the inner limit against the outer, since it stands for work done, and a refusal one step past', () => {
     const used = withScope([first], budget(100), () => {
-      expect(
-        outcomeOf(() => {
-          withScope([first], budget(4), charging(50));
-        }),
-      ).toBe('max-processed-bytes');
-      return currentMeter().used;
+      const outer = currentMeter();
+      const charged = outcomeOf(() => {
+        withScope([first], budget(4), charging(50));
+      });
+      const afterCharge = outer.used;
+      const refused = outcomeOf(() => {
+        withScope([first], budget(4), () => currentMeter().refuse());
+      });
+      return [charged, afterCharge, refused, outer.used];
     });
-    expect(used).toBe(5);
+    expect(used).toStrictEqual(['max-processed-bytes', 50, 'max-processed-bytes', 55]);
+  });
+
+  it('keeps the outer total equal to the work done when each of several small inner scopes runs out and is caught', () => {
+    const outcomes = withScope([first], budget(30), () => {
+      const outer = currentMeter();
+      const attempts = [0, 1, 2].map(() =>
+        outcomeOf(() => {
+          withScope([first], budget(1), charging(10));
+        }),
+      );
+      const totals = outer.used;
+      return [attempts, totals, outcomeOf(charging(1))];
+    });
+    expect(outcomes).toStrictEqual([['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'], 30, 'max-processed-bytes']);
   });
 
   it('keeps an inner scope within an outer that a call on a document the inner does not list charges meanwhile', () => {

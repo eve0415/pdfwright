@@ -60,12 +60,15 @@ const bytes = buildPdf([
       { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>>>' },
       { number: 4, body: streamBody('/Filter/FlateDecode', latin1Text(mismatched)) },
       { number: 5, body: streamBody('/Filter/FlateDecode', latin1Text(truncated)) },
+      // An array whose parse is charged once it has been read through.
+      { number: 6, body: `[${Array.from({ length: 2000 }, (_, index) => String(index % 97)).join(' ')}]` },
     ],
     trailer: '/Root 1 0 R',
   },
 ]).bytes;
 
 const checksum = pdfReference(4, 0);
+const array = pdfReference(6, 0);
 const trailer = pdfReference(5, 0);
 // The three reads of one job: the first stream, the second, and the first again, which the parsed-object cache would serve without parsing.
 const job = [checksum, trailer, checksum];
@@ -264,6 +267,27 @@ describe('withBudget', () => {
       });
     };
     expect([deepest(checksumCost), deepest(checksumCost - 1)]).toStrictEqual(['done', 'ResourceLimitError max-processed-bytes']);
+  });
+
+  it('charges the outer the whole parse each small inner scope did before refusing it, so retries cannot pass the outer limit', () => {
+    const document = load();
+    const parse = withBudget([document], {}, () => {
+      document.get(array);
+      return currentMeter().used;
+    });
+    const retries = (maxProcessedBytes: number): Array<unknown> => {
+      const fresh = load();
+      return withBudget([fresh], { maxProcessedBytes }, () => {
+        const attempts = [0, 1, 2].map(() =>
+          refusal(() => {
+            withBudget([fresh], { maxProcessedBytes: 1 }, () => fresh.get(array));
+          }),
+        );
+        return [attempts, currentMeter().used, refusal(() => fresh.get(checksum))];
+      });
+    };
+    const refused = 'ResourceLimitError max-processed-bytes';
+    expect(retries(3 * parse)).toStrictEqual([[refused, refused, refused], 3 * parse, refused]);
   });
 
   it('refuses a callback that returns a promise, after charging the work it did before', async () => {
