@@ -240,3 +240,12 @@ describe('icc basic tags', () => {
     });
   });
 });
+
+// ICC.1:2022, 10.22: matrix coefficients require the s15Fixed16ArrayType signature.
+it('rejects a different tag type even when all nine matrix coefficients fit', () => {
+  const bytes = sf32Tag([0, 65_536, -65_536, 32_768, -32_768, 16_384, -16_384, 8192, -8192]);
+  type(bytes, 'XYZ ');
+  const read = () => readSf32(bytes, 0, bytes.length);
+  expect(read).toThrow(InvalidProfileError);
+  expect(read).toThrow(expect.objectContaining({ reason: 'tag-type-mismatch', offset: 0 }));
+});
