@@ -245,6 +245,10 @@ The reader borrows the input and keeps an index of its spans, and stopping early
 
 `loadDocument(input, options)` applies these limits when reading file objects, including objects read on demand, during reconstruction, or again during save or comparison.
 
+`maxNesting` defaults to 256. Reading file objects honours a larger value, subject to `maxObjectValues`. `convertToCmyk` caps operand nesting at 256 when it rewrites content and uses the document's `maxNesting` when it scans a Type 3 `d1` glyph procedure for its shape.
+
+A full save puts trailer values in a cross-reference stream dictionary. The probe counts that dictionary toward its 64-level limit, so a trailer value nested 63 levels can reload directly and a value nested 64 levels requires reconstruction. A successful reconstruction reports `xref-reconstructed`. Reconstruction computes value digests recursively, so reloading a file with values nested thousands of levels deep can exhaust the runtime's call stack and throw a `RangeError`.
+
 | `LoadOptions` option     |                                                       Default | What it counts                                                                                                                                                                                                                                                          |
 | ------------------------ | ------------------------------------------------------------: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `maxObjectValues`        |                                                       100,000 | Values and dictionary keys in one indirect object, object-stream member or trailer. The root, nested containers and repeated keys count. A reference counts once. A stream counts its dictionary.                                                                       |
