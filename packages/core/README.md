@@ -6,6 +6,8 @@ Core sources type-check against both `lib.dom` and `@cloudflare/workers-types`, 
 
 Install with `pnpm add @pdfwright/core`.
 
+Type-checking against this package’s declarations requires TypeScript 5.7 or newer.
+
 See the [repository README](https://github.com/eve0415/pdfwright#readme) for usage and API details.
 
 ## Text reading order
