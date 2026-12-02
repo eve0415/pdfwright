@@ -318,15 +318,15 @@ describe('clip work', () => {
   it(
     'charges a point test 4 bytes for each path it visits and each edge it walks',
     inOperationOf(() => {
-      const comb = Clip.NONE.intersect(manyVertices(100), 'nonzero');
-      // Inside the bounds, the test walks all 100 edges, also for a point within 1e-6 of one; outside the bounds it stops there.
+      const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
+      // Inside the bounds, the test walks all 12 edges, also for a point within 1e-6 of one; outside the bounds it stops there.
       expect([
         measured(() => comb.classifyPoint(50, 50)),
         measured(() => comb.classifyPoint(50, -1e-7)),
         measured(() => comb.classifyPoint(150, 50)),
       ]).toStrictEqual([
-        ['inside', 404],
-        ['inside', 404],
+        ['inside', 52],
+        ['inside', 52],
         ['outside', 4],
       ]);
     }),
@@ -379,15 +379,15 @@ describe('clip work', () => {
   it(
     'charges a quad test for the setup, the five samples and four times the edges of each path whose bounds it meets',
     inOperationOf(() => {
-      const comb = Clip.NONE.intersect(manyVertices(100), 'nonzero');
+      const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
       const square = Clip.NONE.intersect(rectanglePath([0, 0, 100, 100], IDENTITY), 'nonzero');
-      // 1 for the bounds, 16 for the setup, 5 × 101 for the samples and 4 × 100 for the edges make 922 steps; the square's samples take 1 step each and its edges 4 × 4.
+      // 1 for the bounds, 16 for the setup, 5 × 13 for the samples and 4 × 12 for the edges make 130 steps; the square's samples take 1 step each and its edges 4 × 4.
       expect([
         measured(() => comb.classifyQuad(quad([40, 40, 60, 60]))),
         measured(() => comb.classifyQuad(quad([200, 200, 210, 210]))),
         measured(() => square.classifyQuad(quad([40, 40, 60, 60]))),
       ]).toStrictEqual([
-        ['inside', 3688],
+        ['inside', 520],
         ['outside', 4],
         ['inside', 152],
       ]);
@@ -395,12 +395,12 @@ describe('clip work', () => {
   );
 
   it('runs a test that the processed-bytes budget holds exactly and refuses it one byte short', () => {
-    const comb = Clip.NONE.intersect(manyVertices(100), 'nonzero');
+    const comb = Clip.NONE.intersect(manyVertices(12), 'nonzero');
     const classify = (maxProcessedBytes: number): string =>
       withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => comb.classifyPoint(50, 50));
-    expect(classify(404)).toBe('inside');
-    expect(() => classify(403)).toThrow(ResourceLimitError);
-    expect(() => classify(403)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(classify(52)).toBe('inside');
+    expect(() => classify(51)).toThrow(ResourceLimitError);
+    expect(() => classify(51)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it(
@@ -425,6 +425,111 @@ describe('clip work', () => {
         'inside',
         'inside',
       ]);
+    }),
+  );
+
+  it(
+    'indexes a path of 16 edges or more once, then walks only the edges listed in the band of the point',
+    inOperationOf(() => {
+      const comb = Clip.NONE.intersect(manyVertices(100), 'nonzero');
+      // The first test builds the index, 1,692 steps, and walks 2 edges; at y 50 the band holds the left and right sides, and at y 0 also the 97 edges of the bottom side.
+      expect([
+        measured(() => comb.classifyPoint(50, 50)),
+        measured(() => comb.classifyPoint(50, 50)),
+        measured(() => comb.classifyPoint(50, -1e-7)),
+      ]).toStrictEqual([
+        ['inside', 6780],
+        ['inside', 12],
+        ['inside', 400],
+      ]);
+    }),
+  );
+
+  it(
+    'tests an axis-aligned quad against the edges listed where its sides lie, and any other quad against every edge',
+    inOperationOf(() => {
+      const comb = Clip.NONE.intersect(manyVertices(100), 'nonzero');
+      comb.classifyPoint(50, 50);
+      // The skewed quad's edge loop walks all 100 edges, 4 steps each.
+      expect([
+        measured(() => comb.classifyQuad(quad([40, 40, 60, 60]))),
+        measured(() => comb.classifyQuad([40, 40, 61, 41, 60, 60, 39, 59])),
+        measured(() => comb.classifyQuad(quad([40, -5, 60, 5]))),
+      ]).toStrictEqual([
+        ['inside', 512],
+        ['inside', 1728],
+        ['partial', 500],
+      ]);
+    }),
+  );
+
+  it(
+    'finds the boundary in an axis-aligned quad through edges listed only in the rows above its bottom',
+    inOperationOf(() => {
+      // A notch from the top side reaches into the quad, whose samples all lie inside the path: only the notch's two edges show the boundary there.
+      const notched = Clip.NONE.intersect(
+        pathOf([
+          [[0, 0], ...Array.from({ length: 90 }, (_, index) => [((index + 1) * 100) / 90, 0] as const), [100, 100], [51, 100], [50.5, 40], [50, 100], [0, 100]],
+        ]),
+        'nonzero',
+      );
+      expect([notched.classifyPoint(50, 40), notched.classifyQuad(quad([40, 30, 60, 50]))]).toStrictEqual(['inside', 'partial']);
+    }),
+  );
+
+  it(
+    'keeps an index of edges that each span the whole height to a few bands, and charges the edges a test walks there',
+    inOperationOf(() => {
+      // 200 teeth 600 high: their 400 edges and the closing edge fit 8 entries per edge only in 7 bands, each holding all 400 teeth edges.
+      const saw = new PathBuilder(IDENTITY);
+      saw.moveTo(0, 0);
+      for (let tooth = 0; tooth < 200; tooth++) {
+        saw.lineTo(tooth * 10 + 5, 600);
+        saw.lineTo(tooth * 10 + 10, 0);
+      }
+      saw.close();
+      const clip = Clip.NONE.intersect(saw, 'nonzero');
+      expect([measured(() => clip.classifyPoint(5, 300)), measured(() => clip.classifyPoint(5, 300))]).toStrictEqual([
+        ['inside', 49_688],
+        ['inside', 1604],
+      ]);
+    }),
+  );
+
+  it(
+    'answers as the walk does where rounding decides it, far from the origin',
+    inOperationOf(() => {
+      // The first edge's nearest point to (0, 0), computed with t = 1, rounds to y 0, so the walk counts the point as on the boundary.
+      const spike = pathOf([
+        [
+          [0, 2 ** 53 + 2],
+          [0, 0.5],
+          [100, 0.5],
+          [100, -1],
+          [200, -1],
+          [200, 2 ** 53 + 2],
+          ...Array.from({ length: 12 }, (_, index) => [190 - index * 10, 2 ** 53 + 2] as const),
+        ],
+      ]);
+      // Every sample of the quad is inside, but the edge from (57068094, 17872283160953706) lies on the line of the quad's left side about 10^16 away, and rounding makes it cross that side.
+      const wedge = pathOf([
+        [
+          [0, 0],
+          [1e9, 0],
+          [59_433_324, 18_613_013_354_269_476],
+          [57_068_094, 17_872_283_160_953_706],
+          [0, 1.9e16],
+          ...Array.from({ length: 14 }, (_, index) => [0, 1.9e16 - (index + 1) * 1e15] as const),
+        ],
+      ]);
+      const far = [
+        21_025_467, 6_584_644_299_059_433, 23_323_221, 7_304_242_716_385_479, 22_383_696.903, 7_304_242_716_385_479, 20_085_942.903, 6_584_644_299_059_433,
+      ] as const;
+      expect([
+        Clip.NONE.intersect(spike, 'nonzero').classifyPoint(0, 0),
+        Clip.NONE.intersect(spike, 'nonzero').classifyPoint(0, -0.25),
+        Clip.NONE.intersect(wedge, 'nonzero').classifyQuad(far),
+      ]).toStrictEqual(['inside', 'outside', 'partial']);
     }),
   );
 });
@@ -473,6 +578,82 @@ const draw = (path: PathBuilder, [x0, y0, x1, y1, how]: readonly [number, number
     path.lineTo(x, y);
   }
   path.close();
+};
+
+// The walk over every edge, written out apart from the clip, as the oracle for paths the clip indexes.
+type Edge = readonly [readonly [number, number], readonly [number, number]];
+const turnOf = (a: readonly [number, number], b: readonly [number, number], p: readonly [number, number]): number =>
+  (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+const edgesOfPolygons = (polygons: ReadonlyArray<ReadonlyArray<readonly [number, number]>>): Array<Edge> =>
+  polygons.flatMap(polygon => (polygon.length > 1 ? polygon.map((point, index): Edge => [point, polygon[(index + 1) % polygon.length] ?? point]) : []));
+const boundsOfPolygons = (polygons: ReadonlyArray<ReadonlyArray<readonly [number, number]>>): readonly [number, number, number, number] => {
+  const points = polygons.flat();
+  return [
+    Math.min(...points.map(([x]) => x)),
+    Math.min(...points.map(([, y]) => y)),
+    Math.max(...points.map(([x]) => x)),
+    Math.max(...points.map(([, y]) => y)),
+  ];
+};
+const walkPoint = (polygons: ReadonlyArray<ReadonlyArray<readonly [number, number]>>, rule: 'nonzero' | 'even-odd', p: readonly [number, number]): boolean => {
+  const [left, bottom, right, top] = boundsOfPolygons(polygons);
+  if (p[0] < left - 1e-6 || p[0] > right + 1e-6 || p[1] < bottom - 1e-6 || p[1] > top + 1e-6) {
+    return false;
+  }
+  let winding = 0;
+  for (const [a, b] of edgesOfPolygons(polygons)) {
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const length = dx * dx + dy * dy;
+    const t = length === 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length));
+    if (Math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1]) <= 1e-6) {
+      return true;
+    }
+    if (a[1] <= p[1]) {
+      if (b[1] > p[1] && turnOf(a, b, p) > 0) {
+        winding++;
+      }
+    } else if (b[1] <= p[1] && turnOf(a, b, p) < 0) {
+      winding--;
+    }
+  }
+  return rule === 'nonzero' ? winding !== 0 : Math.abs(winding) % 2 === 1;
+};
+// Whether two segments cross at a point inside both, as the clip's edge loop tests it.
+const crossing = ([a, b]: Edge, [c, d]: Edge): boolean => {
+  const [d1, d2, d3, d4] = [turnOf(c, d, a), turnOf(c, d, b), turnOf(a, b, c), turnOf(a, b, d)];
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+};
+// A value moved by `units` units of its last place, about.
+const nudge = (value: number, units: number): number => value + units * Math.abs(value) * Number.EPSILON;
+const cornersOf = (corners: Quad): Array<readonly [number, number]> => [0, 2, 4, 6].map(at => [corners[at] ?? 0, corners[at + 1] ?? 0] as const);
+const walkQuad = (
+  polygons: ReadonlyArray<ReadonlyArray<readonly [number, number]>>,
+  rule: 'nonzero' | 'even-odd',
+  corners: ReadonlyArray<readonly [number, number]>,
+): string => {
+  const [left, bottom, right, top] = boundsOfPolygons(polygons);
+  const [qLeft, qBottom, qRight, qTop] = boundsOfPolygons([corners]);
+  if (!(left <= qRight && qLeft <= right && bottom <= qTop && qBottom <= top)) {
+    return 'outside';
+  }
+  const [[x0, y0] = [0, 0], , [x2, y2] = [0, 0]] = corners;
+  const samples = [...corners, [(x0 + x2) / 2, (y0 + y2) / 2] as const];
+  const inside = samples.filter(sample => walkPoint(polygons, rule, sample)).length;
+  if (inside !== 0 && inside !== samples.length) {
+    return 'partial';
+  }
+  const sides = corners.map((corner, index): Edge => [corner, corners[(index + 1) % corners.length] ?? corner]);
+  const within = (p: readonly [number, number]): boolean => {
+    const signs = corners.map((corner, index) => Math.sign(turnOf(corner, corners[(index + 1) % corners.length] ?? corner, p)));
+    return signs.every(sign => sign > 0) || signs.every(sign => sign < 0);
+  };
+  for (const edge of edgesOfPolygons(polygons)) {
+    const [[ax, ay], [bx, by]] = edge;
+    if (sides.some(side => crossing(side, edge)) || within(edge[0]) || within([(ax + bx) / 2, (ay + by) / 2])) {
+      return 'partial';
+    }
+  }
+  return inside === 0 ? 'outside' : 'inside';
 };
 
 describe('properties', () => {
@@ -590,6 +771,82 @@ describe('properties', () => {
         ),
         // A rectangle from y −1.5e308 to 1.5e308, where the difference between a point high inside it and its lower side overflows.
         { examples: [[3e306, [[0, -50, 1, 50, 'counter-clockwise']], IDENTITY, [[0, 0.5, 0.85, 0, 0]]]] },
+      );
+    }),
+  );
+  it(
+    'answers points and quads against a path it indexes as the walk over every edge does',
+    inOperationOf(() => {
+      // Paths of 16 to 120 edges: stars and jittered circles, two subpaths, or points scattered at random, at scales and offsets where rounding near edges is large.
+      const offset = fc.constantFrom(0, 1e8, 2 ** 40, 1e15, -(2 ** 52));
+      const scale = fc.constantFrom(1, 1e-3, 1e3, 1e6);
+      const shape = fc.oneof(
+        fc.tuple(fc.integer({ min: 16, max: 120 }), fc.integer({ min: 1, max: 400 }), fc.boolean()).map(([count, radius, star]) => [
+          Array.from({ length: count }, (_, index) => {
+            const reach = star && index % 2 === 1 ? radius / 3 : radius;
+            return [reach * Math.cos((2 * Math.PI * index) / count), reach * Math.sin((2 * Math.PI * index) / count)] as const;
+          }),
+        ]),
+        fc.array(fc.tuple(fc.integer({ min: -50, max: 50 }), fc.integer({ min: -50, max: 50 })), { minLength: 16, maxLength: 60 }).map(points => [points]),
+        fc
+          .tuple(fc.integer({ min: 8, max: 60 }), fc.integer({ min: 20, max: 300 }))
+          .map(([count, radius]) => [
+            Array.from(
+              { length: count },
+              (_, index) => [radius * Math.cos((2 * Math.PI * index) / count), radius * Math.sin((2 * Math.PI * index) / count)] as const,
+            ),
+            Array.from(
+              { length: count },
+              (_, index) => [(radius / 2) * Math.cos((-2 * Math.PI * index) / count), (radius / 2) * Math.sin((-2 * Math.PI * index) / count)] as const,
+            ),
+          ]),
+      );
+      // A point at a vertex, moved by a few units in the last place, by about 1e-6, or a fraction of the way to another vertex.
+      const pick = fc.tuple(
+        fc.nat(),
+        fc.nat(),
+        fc.integer({ min: -3, max: 3 }),
+        fc.constantFrom(0, 0, 1e-6, -1e-6, 2e-6, -2e-6),
+        fc.double({ min: -0.2, max: 1.2, noNaN: true }),
+      );
+      fc.assert(
+        fc.property(
+          shape,
+          offset,
+          offset,
+          scale,
+          fc.constantFrom(...RULES),
+          fc.array(pick, { minLength: 4, maxLength: 24 }),
+          (polygons, dx, dy, factor, rule, picks) => {
+            const path = pathOf(polygons.map(polygon => polygon.map(([x, y]) => [dx + x * factor, dy + y * factor] as const)));
+            const placed = path.polygons();
+            const vertices = placed.flat();
+            const clip = Clip.NONE.intersect(path, rule);
+            const points = picks.map(([first, second, units, step, fraction]) => {
+              const [ax, ay] = vertices[first % vertices.length] ?? [0, 0];
+              const [bx, by] = vertices[second % vertices.length] ?? [0, 0];
+              return [nudge(ax + (bx - ax) * fraction + step, units), nudge(ay + (by - ay) * fraction + step, -units)] as const;
+            });
+            const boxes = points.map(([x, y], index) => {
+              const [otherX, otherY] = points[(index + 1) % points.length] ?? [x, y];
+              return [Math.min(x, otherX), Math.min(y, otherY), Math.max(x, otherX), Math.max(y, otherY)] as const;
+            });
+            // Boxes about vertices, a few bands high, which hold a vertex of a concave corner with every sample on one side.
+            const [, low, , high] = boundsOfPolygons(placed);
+            const around = picks.map(([first, , , , fraction]) => {
+              const [x, y] = vertices[first % vertices.length] ?? [0, 0];
+              const half = (high - low) * (0.02 + Math.abs(fraction) / 8);
+              return [x - half, y - half, x + half, y + half] as const;
+            });
+            const quads = [...boxes, ...around].map(([left, bottom, right, top], index): Quad =>
+              index % 3 === 2 ? [left, bottom, right, bottom + (top - bottom) / 8, right, top, left, top] : quad([left, bottom, right, top]),
+            );
+            expect([...points.map(([x, y]) => clip.classifyPoint(x, y)), ...quads.map(corners => clip.classifyQuad(corners))]).toStrictEqual([
+              ...points.map(point => (walkPoint(placed, rule, point) ? 'inside' : 'outside')),
+              ...quads.map(corners => walkQuad(placed, rule, cornersOf(corners))),
+            ]);
+          },
+        ),
       );
     }),
   );

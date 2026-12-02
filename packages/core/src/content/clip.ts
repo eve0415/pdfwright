@@ -1,8 +1,10 @@
+import type { Intervals } from './bands.ts';
 import type { Matrix } from './matrix.ts';
 import type { Point } from './path.ts';
 
 import { currentMeter } from '../document/operation.ts';
 
+import { Bands } from './bands.ts';
 import { MAX_CLIP_VERTICES, PathBuilder, rectangleOf } from './path.ts';
 
 /** Four corners in page space, as x y pairs, in order around the quadrilateral. */
@@ -38,9 +40,22 @@ interface ClipPath {
   readonly edges: number;
   /** Whether the path is one rectangle with sides parallel to the page axes, positive area and coordinates within RECTANGLE_LIMIT, so that a point well inside its bounds is inside it without walking its edges. */
   readonly rectangle: boolean;
+  /** The path's edges listed by band, built at the first test that walks them; null when the path is not indexed. */
+  index: EdgeIndex | null | undefined;
 }
 
-// Bytes charged to the operation's processed-bytes budget for each step of classifying against a clip. A step is one path visited or one edge a point test walks, which costs about as much as inflating four bytes.
+interface EdgeIndex {
+  readonly edges: ReadonlyArray<readonly [Point, Point]>;
+  /** Edges by the horizontal bands their y spans, widened by the margin, meet. */
+  readonly rows: Bands;
+  /** Edges by the vertical bands their x spans, widened by the margin, meet. */
+  readonly columns: Bands;
+  /** For each edge, the last query that listed it, so that a quad test takes each edge once. */
+  readonly seen: Int32Array;
+  query: number;
+}
+
+// Bytes charged to the operation's processed-bytes budget for each step of classifying against a clip. A step is one path visited, one edge indexed, or one edge a test walks, which costs about as much as inflating four bytes.
 const STEP_BYTES = 4;
 // Steps charged for each edge that classifying a quad against a path walks, which tests the edge against every side of the quad.
 const QUAD_EDGE_STEPS = 4;
@@ -66,6 +81,61 @@ const isRectangle = (polygons: ReadonlyArray<ReadonlyArray<Point>>): boolean => 
 
 const edgeCount = (polygons: ReadonlyArray<ReadonlyArray<Point>>): number =>
   polygons.reduce((total, polygon) => total + (polygon.length > 1 ? polygon.length : 0), 0);
+
+// A path of fewer edges is walked whole: its walk costs no more than a lookup in an index.
+const INDEXED_EDGES = 16;
+// The entries an index of a path of E edges may hold on each axis, as a multiple of E: past it the bands are halved, so that edges spanning many bands cannot make the index quadratic in E.
+const ENTRIES_PER_EDGE = 8;
+
+// The edges of a path listed by band, or null when the path has too few edges, a coordinate past RECTANGLE_LIMIT or not finite, or edges that no division into two bands or more separates.
+// The margin around each edge's spans covers how far onSegment's nearest point can land outside them by rounding, about 6 × 2^-53 times the largest coordinate, and how far rounding moves hypot and the differences it takes, with room to spare.
+const buildIndex = (path: ClipPath): EdgeIndex | null => {
+  if (path.edges < INDEXED_EDGES) {
+    return null;
+  }
+  const edges = [...edgesOf(path.polygons)];
+  let largest = 0;
+  for (const [[ax, ay], [bx, by]] of edges) {
+    largest = Math.max(largest, Math.abs(ax), Math.abs(ay), Math.abs(bx), Math.abs(by));
+  }
+  // Math.max gives NaN for a NaN coordinate, which fails this test too.
+  if (!(largest <= RECTANGLE_LIMIT)) {
+    charge(edges.length);
+    return null;
+  }
+  const margin = ON_EDGE * (1 + 2 ** -40) + 2 ** -44 * largest;
+  const spans = (axis: 0 | 1): Intervals => ({
+    lows: Float64Array.from(edges, ([a, b]) => Math.min(a[axis], b[axis]) - margin),
+    highs: Float64Array.from(edges, ([a, b]) => Math.max(a[axis], b[axis]) + margin),
+  });
+  const { bounds } = path;
+  const maxEntries = ENTRIES_PER_EDGE * edges.length;
+  const rows = Bands.build(spans(1), [bounds.bottom - margin, bounds.top + margin], maxEntries);
+  const columns = Bands.build(spans(0), [bounds.left - margin, bounds.right + margin], maxEntries);
+  charge(edges.length + rows.steps + columns.steps);
+  if (rows.bands === undefined || columns.bands === undefined) {
+    return null;
+  }
+  return { edges, rows: rows.bands, columns: columns.bands, seen: new Int32Array(edges.length), query: 0 };
+};
+
+const listedEdges = (index: EdgeIndex, items: Int32Array): Array<readonly [Point, Point]> => {
+  const edges: Array<readonly [Point, Point]> = [];
+  for (const item of items) {
+    const edge = index.edges[item];
+    if (edge !== undefined) {
+      edges.push(edge);
+    }
+  }
+  return edges;
+};
+
+const indexOf = (path: ClipPath): EdgeIndex | null => {
+  if (path.index === undefined) {
+    path.index = buildIndex(path);
+  }
+  return path.index;
+};
 
 const boundsOf = (points: Iterable<Point>): Bounds => {
   let [left, bottom, right, top] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -124,9 +194,13 @@ const insidePath = (path: ClipPath, p: Point): boolean => {
     charge(1);
     return true;
   }
-  charge(1 + path.edges);
+  // An edge whose y span, widened by the margin, leaves out p.y neither crosses the ray from p, which needs p.y within the span, nor passes within ON_EDGE of p, so the walk gives the same answer without it.
+  const index = Number.isFinite(p[0]) && Number.isFinite(p[1]) ? indexOf(path) : null;
+  const listed = index === null ? undefined : listedEdges(index, index.rows.itemsOf(index.rows.band(p[1])));
+  charge(1 + (listed === undefined ? path.edges : listed.length));
+  const walked = listed ?? edgesOf(path.polygons);
   let winding = 0;
-  for (const [a, b] of edgesOf(path.polygons)) {
+  for (const [a, b] of walked) {
     if (onSegment(a, b, p)) {
       return true;
     }
@@ -153,6 +227,51 @@ const strictlyInsideQuad = (corners: ReadonlyArray<Point>, p: Point): boolean =>
   return signs.every(sign => sign > 0) || signs.every(sign => sign < 0);
 };
 
+interface Candidates {
+  readonly edges: ReadonlyArray<readonly [Point, Point]>;
+  /** The bands and band entries read to find them. */
+  readonly scanned: number;
+}
+
+/**
+ * The only edges that can make the loop of classifyAgainst find the boundary in a quad whose sides are horizontal and vertical, or undefined to walk them all: the path is not indexed, the quad is not such a rectangle within RECTANGLE_LIMIT, or finding them would read more band entries than the path has edges.
+ * Each side of such a quad has two ends of equal y or of equal x, so one product of each turn against it is exactly zero and the turn has the sign of the other product, or none when that product underflows. Then crosses needs the edge's y span to hold a horizontal side's y strictly inside it, or its x span a vertical side's x, and strictlyInsideQuad needs the point's y strictly between the quad's, which a vertex or midpoint of an edge has only when the edge's y span meets the quad's. The edges listed in the rows the quad's y range meets and in the columns of its two x values include all of those.
+ */
+const boxCandidates = (path: ClipPath, corners: ReadonlyArray<Point>): Candidates | undefined => {
+  const box = rectangleOf(corners);
+  if (box === undefined || box.some(value => !(Math.abs(value) <= RECTANGLE_LIMIT))) {
+    return undefined;
+  }
+  const index = indexOf(path);
+  if (index === null) {
+    return undefined;
+  }
+  const [left, bottom, right, top] = box;
+  const { rows, columns, seen } = index;
+  const query = ++index.query;
+  const lists = [
+    ...Array.from({ length: rows.band(top) - rows.band(bottom) + 1 }, (_, offset) => rows.itemsOf(rows.band(bottom) + offset)),
+    columns.itemsOf(columns.band(left)),
+    columns.itemsOf(columns.band(right)),
+  ];
+  const scanned = lists.reduce((total, list) => total + list.length, lists.length);
+  if (scanned > path.edges) {
+    charge(lists.length);
+    return undefined;
+  }
+  const edges: Array<readonly [Point, Point]> = [];
+  for (const list of lists) {
+    for (const item of list) {
+      const edge = index.edges[item];
+      if (seen[item] !== query && edge !== undefined) {
+        seen[item] = query;
+        edges.push(edge);
+      }
+    }
+  }
+  return { edges, scanned };
+};
+
 const classifyAgainst = (path: ClipPath, corners: ReadonlyArray<Point>, quadBounds: Bounds): 'inside' | 'outside' | 'partial' => {
   charge(1);
   if (!overlaps(path.bounds, quadBounds)) {
@@ -168,8 +287,9 @@ const classifyAgainst = (path: ClipPath, corners: ReadonlyArray<Point>, quadBoun
   }
   // All samples agree, but the boundary may still pass through the quad: an edge crossing one of its sides, a vertex within it, or an edge between two points of its boundary, whose midpoint is then within it.
   const sides = corners.map((corner, index) => [corner, corners[(index + 1) % corners.length] ?? corner] as const);
-  charge(QUAD_EDGE_STEPS * path.edges);
-  for (const edge of edgesOf(path.polygons)) {
+  const near = boxCandidates(path, corners);
+  charge(near === undefined ? QUAD_EDGE_STEPS * path.edges : near.scanned + QUAD_EDGE_STEPS * near.edges.length);
+  for (const edge of near?.edges ?? edgesOf(path.polygons)) {
     const [[ax, ay], [bx, by]] = edge;
     const midpoint = [(ax + bx) / 2, (ay + by) / 2] as const;
     if (sides.some(side => crosses(side, edge)) || strictlyInsideQuad(corners, edge[0]) || strictlyInsideQuad(corners, midpoint)) {
@@ -244,7 +364,11 @@ export class Clip {
       return new Clip(undefined, undefined, vertices);
     }
     const polygons = path.polygons();
-    return new Clip(this, { polygons, rule, bounds: boundsOf(polygons.flat()), edges: edgeCount(polygons), rectangle: isRectangle(polygons) }, vertices);
+    return new Clip(
+      this,
+      { polygons, rule, bounds: boundsOf(polygons.flat()), edges: edgeCount(polygons), rectangle: isRectangle(polygons), index: undefined },
+      vertices,
+    );
   }
 
   /** This clip intersected with a path whose shape is not known, such as glyph outlines, which makes every later classification `unknown`. */

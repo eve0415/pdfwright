@@ -242,10 +242,10 @@ const shiftedType3 = (number: number, shift: string): ReadonlyArray<TestObject> 
   { number: number + 1, body: streamBody('', '1 0 0 0 1 1 d1 0 0 1 1 re f') },
 ];
 
-// A closed path of 200 vertices around 0…591 × 0…600, its bottom side split into 197 edges, then `end`.
-const comb = (end: string): string =>
-  ['0 0 m', ...Array.from({ length: 197 }, (_, index) => `${String(3 * (index + 1))} 0 l`), '591 600 l 0 600 l h', end].join(' ');
-const FILLS = Array.from({ length: 20 }, (_, index) => `${String(100 + 10 * index)} 300 5 5 re f`).join(' ');
+// A closed path of 100 teeth 100 wide and 600 high from y 0, whose 201 edges each span most of the height, then `end`.
+const teeth = (end: string): string =>
+  ['0 0 m', ...Array.from({ length: 100 }, (_, index) => `${String(100 * index + 50)} 600 l ${String(100 * index + 100)} 0 l`), 'h', end].join(' ');
+const FILLS = Array.from({ length: 20 }, (_, index) => `${String(10 + 4 * index)} 50 3 3 re f`).join(' ');
 
 describe('text extraction', () => {
   it('places each glyph at the origin the text rendering matrix gives, with its advance and advance box', () => {
@@ -566,18 +566,18 @@ describe('text extraction', () => {
     });
 
     it.each([
-      ['ten glyphs', 'BT /F1 10 Tf 100 300 Td (AAAAAAAAAA) Tj ET'],
+      ['ten glyphs', 'BT /F1 10 Tf 15 50 Td (AAAAAAAAAA) Tj ET'],
       ['twenty opaque fills', `0 g ${FILLS}`],
-    ])('charges the clip tests of %s inside a clip of 200 vertices to maxProcessedBytes', (_name, marks) => {
+    ])('charges the clip tests of %s inside a clip whose edges each span the marks to maxProcessedBytes', (_name, marks) => {
       const read = (end: string, maxProcessedBytes?: number): PageText =>
         extractText(
           loadDocument(
-            textPdfBytes({ pages: [{ content: `${comb(end)} ${marks}`, resources: FONT_RESOURCES }], objects: FONTS }),
+            textPdfBytes({ pages: [{ content: `${teeth(end)} ${marks}`, resources: FONT_RESOURCES }], objects: FONTS }),
             maxProcessedBytes === undefined ? {} : { maxProcessedBytes },
           ),
           0,
         );
-      // The same path without W is read within 100,000 bytes; as a clip, the marks' tests inside it walk its 200 edges often enough to pass that.
+      // The same path without W is read within 100,000 bytes; as a clip, every test of the marks inside its first tooth walks its 201 edges, which passes that.
       expect(read('n', 100_000)).toStrictEqual(read('n'));
       expect(read('W n').complete).toBe(true);
       expect(() => read('W n', 100_000)).toThrow(ResourceLimitError);
