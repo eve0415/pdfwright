@@ -2427,6 +2427,19 @@ describe('JPEG stream spans', () => {
     }
   });
 
+  it('matches the contiguous step budget at every cut, including the last byte a search may read', () => {
+    for (const data of [grayJpeg([0x3f]), dcJpeg({ width: 8, height: 8, differences: [1] })]) {
+      const cuts = [...atEveryCut(data)];
+      for (let maxDecodeSteps = 1; maxDecodeSteps <= data.length + 8; maxDecodeSteps++) {
+        const options = { maxDecodeSteps };
+        const expected = jpegResult(data, options);
+        for (const split of cuts) {
+          expect(jpegResult(split, options)).toStrictEqual(expected);
+        }
+      }
+    }
+  });
+
   const limits = [
     ['maxDecodedBytes', gray, 72, 71],
     ['maxRowBytes', gray, 137, 136],
