@@ -10,7 +10,11 @@ interface LocatedSpan {
   readonly start: number;
 }
 
-/** Indexed access to one stream, caching the last span for sequential reads. */
+/**
+ * Indexed access to one stream, caching the last span for sequential reads.
+ * Offsets are absolute. Ranges are half-open and must use integer offsets in [0, length] with start at or before end.
+ * Invalid ranges, invalid positions passed to containing, and copies that do not fit their destination throw RangeError.
+ */
 export class SpanView {
   readonly length: number;
   private readonly spans: ReadonlyArray<Uint8Array>;
@@ -58,9 +62,16 @@ export class SpanView {
     this.end = this.start + span.length;
   }
 
+  private checkRange(start: number, end: number): void {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > this.length) {
+      throw new RangeError('range is outside the stream');
+    }
+  }
+
+  /** Returns the byte at an absolute position, or undefined when there is no byte there. */
   at(position: number): number | undefined {
     if (position < this.start || position >= this.end) {
-      if (position < 0 || position >= this.length) {
+      if (position < 0 || position >= this.length || !Number.isInteger(position)) {
         return undefined;
       }
       this.locate(position);
@@ -70,6 +81,9 @@ export class SpanView {
 
   /** The span containing an in-bounds position and its byte offset in the stream. */
   containing(position: number): LocatedSpan {
+    if (!Number.isInteger(position) || position < 0 || position >= this.length) {
+      throw new RangeError('position is outside the stream');
+    }
     if (position < this.start || position >= this.end) {
       this.locate(position);
     }
@@ -77,6 +91,7 @@ export class SpanView {
   }
 
   indexOf(byte: number, start: number, end: number): number {
+    this.checkRange(start, end);
     for (let position = start; position < end;) {
       if (position < this.start || position >= this.end) {
         this.locate(position);
@@ -102,7 +117,8 @@ export class SpanView {
 
   /** Borrows the bytes in a bounded range, preserving its span boundaries. */
   range(start: number, end: number): StreamBytes {
-    if (end <= start) {
+    this.checkRange(start, end);
+    if (start === end) {
       return new Uint8Array();
     }
     const { bytes, start: base } = this.containing(start);
@@ -122,13 +138,22 @@ export class SpanView {
 
   /** Copies a bounded range to an owned array. */
   slice(start: number, end: number): Uint8Array {
+    this.checkRange(start, end);
     const copy = new Uint8Array(end - start);
-    this.copyTo(copy, 0, start, end);
+    this.copy(copy, 0, start, end);
     return copy;
   }
 
   /** Copies a bounded range into an existing result. */
   copyTo(target: Uint8Array, offset: number, start: number, end: number): void {
+    this.checkRange(start, end);
+    if (!Number.isInteger(offset) || offset < 0 || offset > target.length - (end - start)) {
+      throw new RangeError('range is outside the destination');
+    }
+    this.copy(target, offset, start, end);
+  }
+
+  private copy(target: Uint8Array, offset: number, start: number, end: number): void {
     for (let position = start; position < end;) {
       const { bytes, start: base } = this.containing(position);
       const piece = bytes.subarray(position - base, end - base);
