@@ -5,6 +5,7 @@ import type { ExifOrientation, IccChunks } from './jpegMetadata.ts';
 import type { ProgressiveScan, ProgressiveScanComponent } from './jpegProgressive.ts';
 import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent, SegmentBounds } from './jpegSyntax.ts';
 
+import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { byteAt, byteView, SpanView } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
@@ -820,6 +821,7 @@ const rows = function* (scan: Scan, entry: ScanEntry, limits: RowLimits): Genera
   };
   let decodedMcus = 0;
   for (let mcuRow = 0; mcuRow < mcuRows; mcuRow++) {
+    state.reader.checkInput();
     for (let mcuColumn = 0; mcuColumn < mcuColumns; mcuColumn++) {
       if (scan.restartInterval > 0 && decodedMcus > 0 && decodedMcus % scan.restartInterval === 0) {
         state.reader.restart((decodedMcus / scan.restartInterval - 1) % 8);
@@ -1043,12 +1045,22 @@ const finishImage = (input: {
     progressive: state.progressive,
     scans: scans.length,
   };
+  const rowSource = function* (read: () => Generator<Uint8Array>): Generator<Uint8Array> {
+    if (SpanView.is(data)) {
+      data.checkSpans();
+    }
+    yield* read();
+  };
   // A sequential frame in one scan is decoded one MCU row at a time without storing coefficients.
   if (first.kind === 'sequential' && scans.length === 1) {
     const scan: Scan = { data, start: first.start, end: first.end, frame, components: first.components, restartInterval: first.restartInterval, conversion };
-    return { ...header, coefficientBytes: 0, rows: () => rows(scan, first, image) };
+    return { ...header, coefficientBytes: 0, rows: SpanView.is(data) ? () => rowSource(() => rows(scan, first, image)) : () => rows(scan, first, image) };
   }
-  return { ...header, coefficientBytes: coefficientBytes(frame, coefficientsPerBlock(blockSize)), rows: () => coefficientRows(image) };
+  return {
+    ...header,
+    coefficientBytes: coefficientBytes(frame, coefficientsPerBlock(blockSize)),
+    rows: SpanView.is(data) ? () => rowSource(() => coefficientRows(image)) : () => coefficientRows(image),
+  };
 };
 
 const checkFrameMarker = (marker: number): void => {
@@ -1082,7 +1094,14 @@ const positiveInteger = (value: number | undefined, fallback: number, name: stri
  * Lossless, hierarchical, arithmetic-coded and 12-bit files, frames of 2 or more than 4 components, and files with a DNL segment after a scan, which a frame of height 0 requires, throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => {
-  const data = isUint8Array(input) ? input : byteView(retainStreamBytes(input));
+  let data: ByteView;
+  if (isUint8Array(input)) {
+    // Reading the SOI of a detached contiguous input has always reported a truncated JPEG.
+    byte(input, 0);
+    data = borrowBytes(input);
+  } else {
+    data = byteView(retainStreamBytes(input));
+  }
   if (byte(data, 0) !== 0xff || byte(data, 1) !== 0xd8) {
     return invalid(0, 'missing start of image');
   }
@@ -1125,12 +1144,15 @@ export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}):
     steps: decodeSteps(limits.maxDecodeSteps ?? BASE_DECODE_STEPS, 0),
     segmentSteps: decodeSteps(limits.maxDecodeSteps ?? BASE_DECODE_STEPS, 0),
   };
+  if (SpanView.is(data)) {
+    data.checkCurrentSpan();
+  }
   let position = 2;
   for (;;) {
     const current = markerAt(data, position, state);
     position = current.next;
     if (current.marker === 0xd9) {
-      return finishImage({ state, data, position, limits, scale, colorTransform: options.colorTransform });
+      return finishImage({ state, data, position, limits, scale, colorTransform: requestedTransform });
     }
     if (current.marker >= 0xd0 && current.marker <= 0xd7) {
       return invalid(position, 'restart marker outside scan');

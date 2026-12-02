@@ -148,7 +148,7 @@ export interface LoadedDocument {
   encodedStream: (reference: PdfReference) => EncodedStream;
   /**
    * Replaces an object in use, keeping its number and generation.
-   * It copies the object and snapshots a stream's span list. It borrows the fixed arrays, which must stay unchanged, and copies arrays in shared or resizable memory.
+   * It copies the object and makes fixed-length views of a stream's spans. It copies a single array in shared or resizable memory.
    * Invalid segmented data throws InvalidArgumentError with reason `invalid-stream-data`.
    */
   set: (reference: PdfReference, value: PdfObject) => void;
@@ -602,7 +602,7 @@ const resourcesAbsence = (store: ObjectResolver): ((entry: PageEntry) => boolean
 };
 
 /**
- * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, without copying them unless their memory is shared or resizable; stream data that one segment holds is read as a view of it.
+ * Reads a PDF from its bytes, held as one array or as the segments of an earlier save, without copying segments. A single array in shared or resizable memory is copied; stream data that one segment holds is read as a view of it.
  * The document and its saves keep views of the bytes, which keep each whole buffer reachable, so the bytes must not change or be transferred while either is in use.
  * Objects are normally parsed on demand. Damage of the kinds `LoadWarningCode` names is repaired and reported as a load warning; cross-reference data that does not describe the file is rebuilt by scanning it.
  * A page whose Resources does not parse or is not a dictionary loads, and reading its resources throws ParseError. Content interpretation and inspection report one that does not parse or is neither a dictionary nor a stream on that page, and comparison reports one that does not parse as undecodable, compares no resources on that page, and compares its fonts as if that page had none.

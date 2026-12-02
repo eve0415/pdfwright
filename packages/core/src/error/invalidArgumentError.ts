@@ -16,6 +16,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `duplicate-object-number` — An object number is offered more than once for object-stream generation.
  * - `not-a-stream` — A stream read names a different kind of object or an absent object.
  * - `invalid-stream-data` — A stream's spans or byte length are invalid.
+ * - `detached-input` — An input buffer was detached or resized below a retained byte range.
  * - `stream-options` — A decoded stream read has invalid options.
  */
 export type InvalidArgumentReason =
@@ -32,6 +33,7 @@ export type InvalidArgumentReason =
   | 'duplicate-object-number'
   | 'not-a-stream'
   | 'invalid-stream-data'
+  | 'detached-input'
   | 'stream-options';
 
 /** A caller supplied an argument or save mode this operation does not accept. */

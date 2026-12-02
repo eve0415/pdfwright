@@ -14,7 +14,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { decodeStreamBytes } from '../../filter/decodeStream.ts';
-import { deflateStreamBytes } from '../../flate/deflate.ts';
+import { deflateStreamBytes } from '../../flate/deflateStreamBytes.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { readTextString } from '../../metadata/documentInfo.ts';
 import { PdfDictionaryEntries, parsedDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';

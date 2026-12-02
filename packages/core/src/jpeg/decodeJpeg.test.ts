@@ -10,6 +10,7 @@ import { PdfwrightError } from '../error/pdfwrightError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { md5 } from '../hash/md5.ts';
+import { hostileSpan, spanCuts, spanKinds } from '../testing/hostileSpans.ts';
 import { atCuts, atEveryCut, cutPositions, outcome as jpegOutcome } from '../testing/streamCuts.ts';
 
 import { createInverseDctScratch, decodeJpeg, inverseDct, inverseDctInto } from './decodeJpeg.ts';
@@ -2530,4 +2531,46 @@ it('refuses a stray marker inside an entropy code even when its prefix and code 
   for (const input of [bytes, ...atEveryCut(bytes)]) {
     expect(jpegResult(input)).toStrictEqual({ type: ParseError, reason: 'image-invalid', offset: 149 });
   }
+});
+
+describe('properties', () => {
+  const data = dcJpeg({ width: 9, height: 8, differences: [1, -2] });
+
+  it.each(spanKinds)('reads a %s span at every position in a JPEG', { timeout: 3000 }, kind => {
+    const expected = jpegResult(data);
+    fc.assert(
+      fc.property(spanCuts, cuts => {
+        const layout = atCuts(data, cuts);
+        if (!('spans' in layout)) {
+          throw new Error('expected several spans');
+        }
+        for (const [position, bytes] of layout.spans.entries()) {
+          const span = hostileSpan(bytes, kind);
+          const split = { byteLength: data.length, spans: layout.spans.map((piece, index) => (index === position ? span : piece)) };
+          expect(jpegResult(split)).toStrictEqual(expected);
+        }
+      }),
+    );
+  });
+
+  it('refuses a detached span at every position in a JPEG', { timeout: 3000 }, () => {
+    fc.assert(
+      fc.property(spanCuts, cuts => {
+        const layout = atCuts(data, cuts);
+        if (!('spans' in layout)) {
+          throw new Error('expected several spans');
+        }
+        for (const [position, bytes] of layout.spans.entries()) {
+          const span = hostileSpan(bytes, 'detached');
+          const split = { byteLength: data.length, spans: layout.spans.map((piece, index) => (index === position ? span : piece)) };
+          const image = decodeJpeg(split);
+          span.buffer.transfer();
+          for (const read of [() => decodeJpeg(split), () => image.rows().next()]) {
+            expect(read).toThrow(InvalidArgumentError);
+            expect(read).toThrow(expect.objectContaining({ reason: 'detached-input' }));
+          }
+        }
+      }),
+    );
+  });
 });

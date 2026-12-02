@@ -13,7 +13,7 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
 import { pdfName } from '../object/pdfObject.ts';
-import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { contiguousStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
 import { ascii85End, decodeAscii85 } from './ascii85.ts';
 import { asciiHexEnd, decodeAsciiHex } from './asciiHex.ts';
@@ -364,9 +364,11 @@ const contiguousOutput = (input: StreamBytes, data: StreamBytes, context: Decode
  * The raw data and each filter's output, including output produced before a failure, are charged to the context's meter, whose exhaustion throws ResourceLimitError `max-processed-bytes`.
  */
 export const decodeStreamBytes = (stream: PdfStream, context: DecodeContext): StreamBytes => {
-  context.meter.charge(stream.data.byteLength);
+  const input = readStreamBytes(stream.data);
+  streamSpans(input);
+  context.meter.charge(input.byteLength);
   const deref = context.deref ?? direct;
-  return applyFilters(stream.data, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
+  return applyFilters(input, resolveDecoderValues(resolveFilterChain(stream, deref), deref), context);
 };
 
 /** Decodes a stream for a reader that needs one array. */
@@ -421,9 +423,11 @@ const imageChain = (stream: PdfStream, deref: Deref): ImageChain => {
 
 /** Validates the chain before applying the filters up to the first image filter. */
 export const decodeToImage = (stream: PdfStream, context: DecodeContext): FilteredData => {
-  context.meter.charge(stream.data.byteLength);
+  const input = readStreamBytes(stream.data);
+  streamSpans(input);
+  context.meter.charge(input.byteLength);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
-  return { data: contiguousOutput(stream.data, applyFilters(stream.data, prefix, context), context), remainingFilters };
+  return { data: contiguousOutput(input, applyFilters(input, prefix, context), context), remainingFilters };
 };
 
 /** The filters before the first image filter applied in turn, each with its input, and the filters from the first image filter on. */
@@ -443,11 +447,13 @@ export interface FilterSteps {
  * When no image filter follows the last filter, returns undefined if its output exceeds `finalLimit` and that limit is at most `maxDecodedBytes`.
  */
 export const decodeWithEnds = (stream: PdfStream, context: DecodeContext, finalLimit?: number): FilterSteps | undefined => {
-  context.meter.charge(stream.data.byteLength);
+  const input = readStreamBytes(stream.data);
+  streamSpans(input);
+  context.meter.charge(input.byteLength);
   const { prefix, remainingFilters } = imageChain(stream, context.deref ?? direct);
   const outputContext = context.outputMeter === undefined ? context : { ...context, meter: context.outputMeter };
   const steps: Array<FilterStep> = [];
-  let data = stream.data;
+  let data = input;
   for (const [index, step] of prefix.entries()) {
     const checksSamples = index === prefix.length - 1 && remainingFilters.length === 0 && finalLimit !== undefined && finalLimit <= context.maxDecodedBytes;
     const decode = checksSamples ? { ...outputContext, maxDecodedBytes: finalLimit } : outputContext;

@@ -49,7 +49,7 @@ const streamMeter = {
 
 const WRITER_KEYS = new Set(['Size', 'Prev', 'XRefStm', 'ID']);
 
-// A copy of a value an edit gives, keeping a stream's data unless its memory is shared or resizable.
+// A copy of a value an edit gives, borrowing a stream's spans or copying a single array in shared or resizable memory.
 const keptObject = (value: PdfObject): PdfObject => {
   const copy = cloneObject(value);
   return copy.kind === 'stream' ? { ...copy, data: retainStreamBytes(copy.data, streamMeter) } : copy;

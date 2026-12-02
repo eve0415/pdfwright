@@ -1,7 +1,9 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
+import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
+import { streamSpans } from '../object/streamBytes.ts';
 
 export type EmittedPart = Uint8Array | { readonly length: number; readonly produce: () => Generator<Uint8Array> };
 
@@ -41,6 +43,7 @@ export class PdfEmitter {
 
   /** Emits existing bytes as their own chunk, without copying them. */
   view(bytes: Uint8Array): void {
+    checkByteLength(bytes);
     if (bytes.length === 0) {
       return;
     }
@@ -52,10 +55,10 @@ export class PdfEmitter {
   /** Emits each span directly, or copies a contiguous array shorter than 16,384 bytes into the syntax buffer. */
   data(bytes: StreamBytes): void {
     if (!isUint8Array(bytes)) {
-      for (const span of bytes.spans) {
+      for (const span of streamSpans(bytes)) {
         this.view(span);
       }
-    } else if (bytes.length >= MIN_VIEW_BYTES) {
+    } else if (checkByteLength(bytes).length >= MIN_VIEW_BYTES) {
       this.view(bytes);
     } else {
       this.writer.writeBytes(bytes);

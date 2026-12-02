@@ -401,7 +401,11 @@ describe('segmented edits', () => {
       const saved = document.save({ mode, fileIdentifier: IDENTIFIER });
       const contiguous = expected.save({ mode, fileIdentifier: IDENTIFIER }).toBytes();
       expect(comparison(saved.toBytes(), contiguous)).toStrictEqual([contiguous.byteLength, -1]);
-      expect(spans.map(span => saved.chunks.includes(span))).toStrictEqual([true, true, true]);
+      expect(
+        spans.map(span =>
+          saved.chunks.some(chunk => chunk !== span && chunk.buffer === span.buffer && chunk.byteOffset === span.byteOffset && chunk.length === span.length),
+        ),
+      ).toStrictEqual([true, true, true]);
       const reloaded = loadDocument(saved.chunks);
       const reloadedContiguous = loadDocument(contiguous);
       expect(reloaded.structure).toStrictEqual(reloadedContiguous.structure);
@@ -418,7 +422,11 @@ describe('segmented edits', () => {
     const saved = created.save();
     const expected = contiguous.save().toBytes();
     expect(comparison(saved.toBytes(), expected)).toStrictEqual([expected.byteLength, -1]);
-    expect(spans.map(span => saved.chunks.includes(span))).toStrictEqual([true, true, true]);
+    expect(
+      spans.map(span =>
+        saved.chunks.some(chunk => chunk !== span && chunk.buffer === span.buffer && chunk.byteOffset === span.byteOffset && chunk.length === span.length),
+      ),
+    ).toStrictEqual([true, true, true]);
     expect(serializeObject(value, { fractionDigits: 5 })).toStrictEqual(serializeObject(plain(bytes, 19), { fractionDigits: 5 }));
   });
 

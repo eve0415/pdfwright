@@ -1,14 +1,30 @@
 import { describe, expect, it } from 'vitest';
 
-import { fixedBytes } from './fixedBytes.ts';
+import { borrowBytes, fixedBytes } from './fixedBytes.ts';
 
 const resizable = (length: number): ArrayBuffer => new ArrayBuffer(length, { maxByteLength: length * 2 });
 
 describe('fixed bytes', () => {
-  it('keeps an array whose memory is a fixed-length ArrayBuffer, a view of part of one included', () => {
+  it('keeps plain views in fixed-length memory', () => {
     const whole = Uint8Array.of(1, 2, 3, 4);
     const part = whole.subarray(1, 3);
-    expect([fixedBytes(whole) === whole, fixedBytes(part) === part]).toStrictEqual([true, true]);
+    expect(
+      [whole, part].map(bytes => {
+        const view = fixedBytes(bytes);
+        return [view === bytes, view.buffer === bytes.buffer, view.byteOffset, [...view]];
+      }),
+    ).toStrictEqual([
+      [true, true, 0, [1, 2, 3, 4]],
+      [true, true, 1, [2, 3]],
+    ]);
+  });
+
+  it('borrows the intrinsic range when an input used earlier misreports its length', () => {
+    const bytes = Uint8Array.of(5, 11, 19);
+    fixedBytes(bytes);
+    Object.defineProperty(bytes, 'length', { value: 1 });
+    const view = borrowBytes(bytes);
+    expect([view.buffer, view.byteOffset, [...view]]).toStrictEqual([bytes.buffer, 0, [5, 11, 19]]);
   });
 
   it('copies the current bytes of an array whose memory is resizable, a length-tracking one included, into a fixed-length buffer', () => {

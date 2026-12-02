@@ -1,6 +1,7 @@
 import type { ColorTransform } from '../color/createColorTransform.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
+import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { SpanCursor } from '../bytes/spanCursor.ts';
 
@@ -108,13 +109,16 @@ export const convertImageRow = (input: Uint8Array, parameters: RowParameters): U
 /** Borrows complete rows from their spans and assembles at most one split row at a time. The caller has checked the total byte count. */
 export const imageByteRows = function* (data: StreamBytes, rowBytes: number): Generator<Uint8Array> {
   if (isUint8Array(data)) {
-    for (let start = 0; start < data.length; start += rowBytes) {
+    const length = checkByteLength(data).length;
+    for (let start = 0; start < length; start += rowBytes) {
       yield data.subarray(start, start + rowBytes);
+      checkByteLength(data, length);
     }
     return;
   }
   const cursor = new SpanCursor(data);
   while (cursor.remaining > 0) {
+    cursor.checkCurrentSpan();
     const first = cursor.take(rowBytes);
     if (first.length === rowBytes) {
       yield first;

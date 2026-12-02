@@ -5,7 +5,7 @@ import type { StreamBytes } from '../object/streamBytes.ts';
 import type { Keyword, LexContext, Token } from '../parse/lexer.ts';
 import type { ValueLimit } from '../parse/parseObject.ts';
 
-import { byteRange, byteView } from '../bytes/spanView.ts';
+import { byteRange, byteView, checkCurrentBytes } from '../bytes/spanView.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -313,6 +313,7 @@ class OperationReader<Data extends StreamBytes> {
               imageOperation.imagePosition = { source: bytes, start: extent.start };
             }
             yield imageOperation;
+            checkCurrentBytes(bytes);
             continue;
           }
           // Without ID the parameters stay on the operand stack for the operator that follows them.
@@ -325,6 +326,7 @@ class OperationReader<Data extends StreamBytes> {
             endStream: image.stream,
             end: image.offset + 2,
           };
+          checkCurrentBytes(bytes);
         }
         const start = this.firstStream === stream ? this.firstOffset : token.start;
         if (operator === 'BI') {
@@ -338,10 +340,12 @@ class OperationReader<Data extends StreamBytes> {
           buffer.endStream = stream;
           buffer.end = token.end;
           yield buffer;
+          checkCurrentBytes(bytes);
           this.operands.length = 0;
           this.firstStream = -1;
         } else {
           yield { operator, operands: this.take(), stream, offset: token.start, start, endStream: stream, end: token.end };
+          checkCurrentBytes(bytes);
         }
       }
     } finally {
@@ -504,7 +508,7 @@ const limit = (value: unknown, fallback: number, name: string): number => {
  *
  * One stream can be held by an array of bytes or by a `SegmentedStreamBytes` value; an array of stream values represents distinct streams. Each offset counts bytes from the first span of its stream, and tokens may cross spans.
  * The reader borrows the input and indexes its spans. A name, number or operator crossing a span boundary can use a temporary buffer up to the token cap. Inline images can require tables for finding their ends, at most a quarter of the stream's length. Stopping early reads nothing further.
- * Inline image data in the public result borrows one span when it fits and is copied into one array when it spans several. Keep input bytes intact while the reader is active and while a borrowed view is in use. Shared or resizable input arrays are copied when the function is called. Each other parsed value belongs to its operation.
+ * Inline image data in the public result borrows one span when it fits and is copied into one array when it spans several. Keep input bytes intact while the reader is active and while a borrowed view is in use. A stream supplied as a single array in shared or resizable memory is copied when the function is called. A detached or shortened span throws InvalidArgumentError with reason `detached-input`. Each other parsed value belongs to its operation.
  * No document is read, so nothing counts toward a document's operation limits.
  */
 export const readContentOperations = (

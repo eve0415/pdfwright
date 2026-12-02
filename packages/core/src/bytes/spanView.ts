@@ -3,6 +3,7 @@ import type { ByteWriter } from './byteWriter.ts';
 
 import { streamBytesFromSpans, streamSpans } from '../object/streamBytes.ts';
 
+import { borrowRange, checkByteLength } from './fixedBytes.ts';
 import { isUint8Array } from './isUint8Array.ts';
 
 interface LocatedSpan {
@@ -35,7 +36,7 @@ export class SpanView {
     let offset = 0;
     this.#starts = data.spans.map(span => {
       const start = offset;
-      offset += span.length;
+      offset += checkByteLength(span).length;
       return start;
     });
   }
@@ -62,9 +63,21 @@ export class SpanView {
       return;
     }
     this.index = index;
-    this.span = span;
     this.start = this.#starts[index] ?? 0;
-    this.end = this.start + span.length;
+    this.end = this.#starts[index + 1] ?? this.length;
+    this.span = checkByteLength(span, this.end - this.start);
+  }
+
+  /** Checks every span before a new pass over the stream. */
+  checkSpans(): void {
+    for (const span of this.spans) {
+      checkByteLength(span);
+    }
+  }
+
+  /** Rechecks the span cached across a yield to the caller. */
+  checkCurrentSpan(): void {
+    checkByteLength(this.span, this.end - this.start);
   }
 
   private checkRange(start: number, end: number): void {
@@ -127,14 +140,14 @@ export class SpanView {
       return new Uint8Array();
     }
     const { bytes, start: base } = this.containing(start);
-    const first = bytes.subarray(start - base, end - base);
+    const first = borrowRange(bytes, start - base, end - base);
     if (first.length === end - start) {
       return first;
     }
     const spans = [first];
     for (let position = start + first.length; position < end;) {
       const piece = this.containing(position).bytes;
-      const span = position + piece.length <= end ? piece : piece.subarray(0, end - position);
+      const span = position + piece.length <= end ? piece : borrowRange(piece, 0, end - position);
       spans.push(span);
       position += span.length;
     }
@@ -171,12 +184,22 @@ export class SpanView {
 
 export type ByteView = Uint8Array | SpanView;
 
-export const byteView = (data: StreamBytes): ByteView => (isUint8Array(data) ? data : new SpanView(data));
+export const byteView = (data: StreamBytes): ByteView => (isUint8Array(data) ? checkByteLength(data) : new SpanView(data));
+
+/** Rechecks a byte reader after control has returned from its caller. */
+export const checkCurrentBytes = (data: ByteView): void => {
+  if (SpanView.is(data)) {
+    data.checkCurrentSpan();
+  } else {
+    checkByteLength(data);
+  }
+};
 
 export const byteAt = (data: ByteView, position: number): number | undefined => (SpanView.is(data) ? data.at(position) : data[position]);
 
 /** Borrows one range of a byte view. */
-export const byteRange = (data: ByteView, start: number, end: number): StreamBytes => (SpanView.is(data) ? data.range(start, end) : data.subarray(start, end));
+export const byteRange = (data: ByteView, start: number, end: number): StreamBytes =>
+  SpanView.is(data) ? data.range(start, end) : borrowRange(data, start, end);
 
 /** Appends a bounded range from one or several spans. */
 export const writeByteRange = (writer: ByteWriter, bytes: ByteView, start: number, end: number): void => {

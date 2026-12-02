@@ -1,6 +1,7 @@
 import type { ByteView } from '../bytes/spanView.ts';
 import type { ParseReason } from '../error/parseError.ts';
 
+import { checkByteLength } from '../bytes/fixedBytes.ts';
 import { byteAt as at, SpanView } from '../bytes/spanView.ts';
 import { ParseError } from '../error/parseError.ts';
 
@@ -117,6 +118,10 @@ export class EntropyReader {
   /** The unread bits occupy the low `count` bits, with the next bit at their high end. */
   protected bits = 0;
   protected count = 0;
+
+  checkInput(): void {
+    // The contiguous reader reports truncated entropy data itself.
+  }
 
   constructor(data: Uint8Array, start: number, end: number) {
     this.data = data;
@@ -296,6 +301,10 @@ class SpanEntropyReader extends EntropyReader {
   constructor(data: SpanView, start: number, end: number) {
     super(EMPTY, start, end);
     this.source = data;
+  }
+
+  override checkInput(): void {
+    checkByteLength(this.span);
   }
 
   protected override refill(): boolean {

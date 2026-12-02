@@ -5,7 +5,7 @@ import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { XrefEntry } from '../xref/xrefSection.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
@@ -79,15 +79,6 @@ const storeOf = (objects: ReadonlyArray<TestObject>, options: StoreOptions = {})
 const lastSection = (sections: ReadonlyArray<number>): number => sections.at(-1) ?? 0;
 
 const data = (value: PdfObject): string => (value.kind === 'stream' ? new TextDecoder().decode(contiguousStreamBytes(value.data)) : '');
-
-class SearchGuard extends Uint8Array {
-  override indexOf(searchElement: number, fromIndex?: number): number {
-    if (searchElement === 0x65) {
-      throw new Error('searched past the last endstream');
-    }
-    return super.indexOf(searchElement, fromIndex);
-  }
-}
 
 // An ObjectStore whose reads run inside an operation, as they do when a loaded document makes them.
 class ObjectStore extends ObjectStoreOutsideOperation {
@@ -279,11 +270,11 @@ describe('object store', () => {
       generationMismatch: 'error' as const,
       parsedObjectCacheBytes: 1_048_576,
     };
-    const source = new ByteSource(new SearchGuard(pdf.bytes));
+    const source = new ByteSource(pdf.bytes);
     const store = new ObjectStore(source, ObjectIndex.fromEntries(entries), context);
-    // The guard only works while the source searches the caller's array rather than a copy.
-    expect(source.segments[0]).toBeInstanceOf(SearchGuard);
+    const search = vi.spyOn(Uint8Array.prototype, 'indexOf');
     expect(() => store.parse(2)).toThrow(ParseError);
+    expect(search.mock.calls.filter(([byte]) => byte === 0x65)).toStrictEqual([]);
   });
 
   it('resolves free and absent objects to null and caches parsed objects', () => {
