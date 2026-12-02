@@ -41,25 +41,30 @@ const image = (colorType: number, bitDepth: number, size: Size): TestPng => {
 
 const bytes = (text: string): Uint8Array => Uint8Array.from(asciiBytes(text));
 
-const reason = (run: () => void): ParseReason | UnsupportedFeatureReason | undefined => {
+const decodeFailure = (png: Uint8Array): ParseError | UnsupportedFeatureError => {
   try {
-    run();
+    decodePng(png);
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-      return error.reason;
+      return error;
     }
     throw error;
   }
   throw new Error('PNG was accepted');
 };
 
-const decodeReason = (png: Uint8Array): ParseReason | UnsupportedFeatureReason | undefined =>
-  reason(() => {
-    decodePng(png);
-  });
+const decodeReason = (png: Uint8Array): ParseReason | UnsupportedFeatureReason | undefined => decodeFailure(png).reason;
 
 const streamReason = (source: TestPng, stream: Uint8Array): ParseReason | UnsupportedFeatureReason | undefined =>
   decodeReason(encodeTestPng({ ...source, stream }));
+
+const parseFailure = (png: Uint8Array): readonly [ParseReason | undefined, number] => {
+  const error = decodeFailure(png);
+  if (error instanceof ParseError) {
+    return [error.reason, error.offset];
+  }
+  throw error;
+};
 
 const flipped = (png: Uint8Array, index: number): Uint8Array => {
   const copy = Uint8Array.from(png);
@@ -144,6 +149,11 @@ describe('png chunk CRC-32', () => {
 
   it('is 0 for no bytes', () => {
     expect(crc32(new Uint8Array())).toBe(0);
+  });
+
+  it('computes the CRC of a zero byte', () => {
+    // PNG Third Edition, 5.5: the initial register is all ones, so a zero byte selects the last CRC table entry.
+    expect(crc32(Uint8Array.of(0))).toBe(0xd2_02_ef_8d);
   });
 });
 
@@ -290,6 +300,84 @@ describe('decoding PNG datastreams', () => {
 });
 
 describe('decoding PNG structure', () => {
+  it('accepts a lowercase a in an unknown ancillary chunk type', () => {
+    // PNG Third Edition, 5.3 and 5.4: a chunk type is four ASCII letters, and a lowercase first letter marks an ancillary chunk.
+    const png = encodeTestPng({ ...GRAY_PIXEL, before: [pngChunk('aaAa', [255, 0, 17])] });
+    expect(decodePng(png).samples).toStrictEqual(Uint8Array.of(13));
+  });
+
+  it('distinguishes a truncated chunk at the length limit from an out-of-range length', () => {
+    // PNG Third Edition, 5.3: the 8-byte header holds a length of at most 2^31 − 1 and a four-letter type.
+    const header = concat(SIGNATURE, pngChunk('IHDR', headerData({})));
+    const chunk = (length: number): Uint8Array => concat(header, uint32Bytes(length), asciiBytes('pRIV'));
+    expect([parseFailure(chunk(2 ** 31 - 1)), parseFailure(chunk(2 ** 31))]).toStrictEqual([
+      ['image-truncated', header.length],
+      ['image-invalid', header.length],
+    ]);
+  });
+
+  it('reports a missing first chunk after a complete signature', () => {
+    // PNG Third Edition, 5.2: the eight-byte signature is followed by the first chunk.
+    expect([parseFailure(SIGNATURE.subarray(0, -1)), parseFailure(SIGNATURE)]).toStrictEqual([
+      ['image-truncated', 0],
+      ['image-truncated', SIGNATURE.length],
+    ]);
+  });
+
+  it('reports a CRC mismatch at the start of the CRC field', () => {
+    const png = encodeTestPng(GRAY_PIXEL);
+    // PNG Third Edition, 5.3: the last four bytes of IEND are its CRC.
+    const crcStart = png.length - 4;
+    expect(parseFailure(flipped(png, crcStart + 3))).toStrictEqual(['image-crc-mismatch', crcStart]);
+  });
+
+  it('reports a filter error at the first IDAT even when the zlib datastream is split', () => {
+    const comment = pngChunk('tEXt', asciiBytes('Comment\0text'));
+    const stream = deflateZlib(Uint8Array.of(5, 13));
+    const png = encodeTestPng({ ...GRAY_PIXEL, before: [comment], idatChunks: 2, stream });
+    const firstIdat = SIGNATURE.length + pngChunk('IHDR', headerData({})).length + comment.length;
+    expect(parseFailure(png)).toStrictEqual(['image-invalid', firstIdat]);
+  });
+
+  it('checks the decoded size of an image at the height limit', () => {
+    // PNG Third Edition, 11.2.1: the maximum dimension is 2^31 − 1.
+    const atLimit = withHeader(headerData({ height: 2 ** 31 - 1, bitDepth: 1 }));
+    expect(() => decodePng(atLimit)).toThrow(ResourceLimitError);
+    expect(() => decodePng(atLimit)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(parseFailure(withHeader(headerData({ height: 2 ** 31, bitDepth: 1 })))).toStrictEqual(['image-invalid', SIGNATURE.length]);
+  });
+
+  it('accepts a safe integer maxDecodedBytes and refuses an integer one past it', () => {
+    const png = encodeTestPng(GRAY_PIXEL);
+    const max = Number.MAX_SAFE_INTEGER;
+    expect(decodePng(png, { maxDecodedBytes: max }).samples).toStrictEqual(Uint8Array.of(13));
+    expect(() => decodePng(png, { maxDecodedBytes: max + 1 })).toThrow(InvalidArgumentError);
+    expect(() => decodePng(png, { maxDecodedBytes: max + 1 })).toThrow(expect.objectContaining({ reason: undefined }));
+  });
+
+  it('refuses a PLTE in a greyscale image with alpha', () => {
+    // PNG Third Edition, 11.2.2: PLTE is forbidden in colour type 4.
+    const source = image(4, 8, { width: 1, height: 1 });
+    const png = encodeTestPng({ ...source, before: [pngChunk('PLTE', palette(1))] });
+    expect(parseFailure(png)).toStrictEqual(['image-invalid', SIGNATURE.length + pngChunk('IHDR', headerData({ colorType: 4 })).length]);
+  });
+
+  it.each([
+    ['gAMA', uint32Bytes(45_455)],
+    ['cHRM', [31_270, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6000].flatMap(uint32Bytes)],
+  ] as const)('refuses a second %s chunk', (type, data) => {
+    // PNG Third Edition, 5.6: gAMA and cHRM may each occur at most once.
+    const chunk = pngChunk(type, data);
+    const png = encodeTestPng({ ...GRAY_PIXEL, before: [chunk, chunk] });
+    expect(parseFailure(png)).toStrictEqual(['image-invalid', SIGNATURE.length + pngChunk('IHDR', headerData({})).length + chunk.length]);
+  });
+
+  it('reads a printable Latin-1 iCCP profile name', () => {
+    // PNG Third Edition, 11.3.2.3: the name is in Latin-1 and may include bytes from 0xA1 to 0xFF.
+    const png = encodeTestPng({ ...RGB_PIXEL, before: [profileChunk([0x63, 0x61, 0x66, 0xe9])] });
+    expect(decodePng(png).iccProfile).toStrictEqual({ name: 'café', profile: srgbV4Bytes });
+  });
+
   it.each([
     ['an IHDR of 14 bytes', [...headerData({}), 0]],
     // An empty image has no filtered bytes, so its image data is an empty zlib datastream that a reader accepting the size would decode.

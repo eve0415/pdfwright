@@ -1,9 +1,10 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { SpaceColorants } from './colorSpaceColorants.ts';
+import type { ColorantsBudget, SpaceColorants } from './colorSpaceColorants.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -21,9 +22,9 @@ const REFERENCED: ReadonlyArray<TestObject> = [
 ];
 
 // The colorants of the colour space written as object 100, with the other objects it refers to.
-const colorants = (space: string, objects: ReadonlyArray<TestObject> = []): SpaceColorants => {
+const colorants = (space: string, objects: ReadonlyArray<TestObject> = [], budget?: ColorantsBudget): SpaceColorants => {
   const document = textPdf({ pages: [{}], objects: [{ number: 100, body: space }, ...objects] });
-  return inOperation(() => colorSpaceColorants(document.objects, document.objects.deref(pdfReference(100, 0))));
+  return inOperation(() => colorSpaceColorants(document.objects, document.objects.deref(pdfReference(100, 0)), budget));
 };
 
 const summary = (result: SpaceColorants): Array<string> =>
@@ -44,6 +45,9 @@ const postScript = (program: string): ReadonlyArray<TestObject> => [
 const selfStitching = (domain: string): ReadonlyArray<TestObject> => [
   { number: 101, body: `<</FunctionType 3/Domain${domain}/Functions[101 0 R]/Bounds[]/Encode[0 1]>>` },
 ];
+
+// ISO 32000-1:2008, 7.10.4: each stitching function specifies its subfunctions in Functions, even when it has only one.
+const stitch = (inner: string): string => `<</FunctionType 3/Domain[0 1]/Functions[${inner}]/Bounds[]/Encode[0 1]>>`;
 
 // A Separation space of Gold inside the given number of Pattern spaces.
 const nested = (levels: number): string => '[/Pattern '.repeat(levels) + `[/Separation/Gold/DeviceCMYK ${TINT}]` + ']'.repeat(levels);
@@ -137,6 +141,23 @@ describe('colorants of colour spaces', () => {
     const referenced = definition('[/Separation/Gold/DeviceCMYK 101 0 R]', [{ number: 101, body: TINT }]);
     const other = definition(`[/Separation/Gold/DeviceCMYK ${TINT.replace('0 1 0 0', '0 0 1 0')}]`);
     expect([direct === referenced, direct === other]).toStrictEqual([true, false]);
+  });
+
+  it('compares the component values of a tint transform inside three stitching functions', () => {
+    const [first, same, different] = [TINT, TINT.replace('/N 1', '/N 1.0'), TINT.replace('0 1 0 0', '0 0 1 0')].map(leaf =>
+      definition(`[/Separation/Gold/DeviceCMYK ${stitch(stitch(stitch(leaf)))}]`),
+    );
+    expect([first === same, first === different]).toStrictEqual([true, false]);
+  });
+
+  it('reads the last entry within the Colorants budget and refuses one more', () => {
+    const separation = `[/Separation/Gold/DeviceCMYK ${TINT}]`;
+    const space = `[/DeviceN[/Gold]/DeviceCMYK ${TINT}<</Colorants<</Gold ${separation}>>>>]`;
+    const read = (entries: number): SpaceColorants => colorants(space, [], { entries, views: new WeakMap() });
+    const result = read(65_535);
+    expect([summary(result), result.warnings]).toStrictEqual([['Gold:spot:DeviceCMYK'], []]);
+    expect(() => read(65_536)).toThrow(ResourceLimitError);
+    expect(() => read(65_536)).toThrow(expect.objectContaining({ reason: 'colorants-entries' }));
   });
 
   it.each([

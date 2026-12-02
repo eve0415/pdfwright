@@ -481,6 +481,25 @@ describe('text extraction', () => {
     expect(() => extractText(loadDocument(textPdfBytes({ pages: [{}] })), 1)).toThrow(InvalidArgumentError);
   });
 
+  it('reports the zero-based index of the page it reads', () => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: 'BT /F1 10 Tf (A) Tj ET', resources: FONT_RESOURCES }, { entries: '/CropBox[10 20 300 400]' }],
+        objects: FONTS,
+      }),
+    );
+    expect(extractText(document, 1)).toStrictEqual({
+      page: 1,
+      glyphs: [],
+      fonts: [],
+      actualText: [],
+      cropBox: [10, 20, 300, 400],
+      mediaBox: [0, 0, 600, 800],
+      complete: true,
+      warnings: [],
+    });
+  });
+
   it('reports page boxes that cannot be read as unknown, with a warning, and still reads the glyphs', () => {
     // Table 30: CropBox is a rectangle, which a string is not.
     const text = extract({ content: 'BT /F1 10 Tf 100 200 Td (A) Tj ET', resources: FONT_RESOURCES, entries: '/CropBox (x)' });

@@ -6,6 +6,7 @@ import { expect, it } from 'vitest';
 import { interpretPage } from '../../content/interpreter.ts';
 import { IDENTITY } from '../../content/matrix.ts';
 import { inOperationOf } from '../../testing/inOperation.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdf } from '../../testing/textPdf.ts';
 
 import { glyphGeometry } from './glyphGeometry.ts';
@@ -45,4 +46,48 @@ it.each<{ name: string; textMatrix: Matrix; expected: Quad }>([
     },
   });
   expect(quads.map(quad => quad.map((coordinate, index) => Object.is(coordinate, expected[index])))).toStrictEqual([expected.map(() => true)]);
+});
+
+it('marks an em thinner than half a unit as degenerate', () => {
+  const thin = [0.5, 0.499];
+  const seen: Array<boolean> = [];
+  inOperationOf(interpretPage)(verticalGlyph, 0, {
+    text: ({ font, state, glyphs }) => {
+      for (const { glyph } of glyphs) {
+        for (const width of thin) {
+          seen.push(glyphGeometry(font, glyph, { state, textMatrix: [width, 0, 0, 1, 0, 0] }).degenerate);
+        }
+      }
+    },
+  });
+  expect(seen).toStrictEqual([false, true]);
+});
+
+it('uses a Type 3 ink box up to 16 em tall and falls back for oversized or zero-area boxes', () => {
+  // ISO 32000-1:2008, Table 113: d1 provides glyph-space bounds, which the font matrix maps to text space.
+  const document = textPdf({
+    pages: [{ content: 'BT /T 1 Tf (abc) Tj ET', resources: '/Font<</T 100 0 R>>' }],
+    objects: [
+      {
+        number: 100,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 -250 1000 16001]/FontMatrix[.001 0 0 .001 0 0]/CharProcs<</a 101 0 R/b 102 0 R/c 103 0 R>>/Encoding<</Differences[97/a/b/c]>>/FirstChar 97/LastChar 99/Widths[1000 1000 1000]>>',
+      },
+      { number: 101, body: streamBody('', '1000 0 0 0 500 16000 d1 0 0 500 16000 re f') },
+      { number: 102, body: streamBody('', '1000 0 0 0 500 16001 d1 0 0 500 16001 re f') },
+      { number: 103, body: streamBody('', '1000 0 500 200 500 600 d1 0 w 500 200 m 500 600 l S') },
+    ],
+  });
+  const cores: Array<Quad> = [];
+  inOperationOf(interpretPage)(document, 0, {
+    text: ({ font, state, glyphs }) => {
+      for (const { glyph, textMatrix } of glyphs) {
+        cores.push(glyphGeometry(font, glyph, { state, textMatrix }).core);
+      }
+    },
+  });
+  expect(cores).toStrictEqual([
+    [0, 0, 0.5, 0, 0.5, 16, 0, 16],
+    [1, 0, 2, 0, 2, 0.88, 1, 0.88],
+    [2, -0.12, 3, -0.12, 3, 0.88, 2, 0.88],
+  ]);
 });

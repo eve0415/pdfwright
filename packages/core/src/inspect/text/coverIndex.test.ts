@@ -91,6 +91,33 @@ describe('cover index', () => {
     }).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
   });
 
+  it('keeps fills spanning 64 cells in the grid and charges band queries up to the comparison limit', () => {
+    // 10,000 glyphs in these bounds give one-unit cells. The short fills span 8 × 8 cells and the wide fills span 65 × 1 cells.
+    const grid = new CoverIndex(BOUNDS, 10_000);
+    const band = new CoverIndex(BOUNDS, 10_000);
+    for (let sequence = 0; sequence < 2000; sequence++) {
+      const offset = sequence / 1_000_000;
+      grid.add(fill([10.25 + offset, 10.25, 17.75, 17.75], sequence));
+      band.add(fill([10.25 + offset, 12.25, 74.75, 12.75], sequence));
+    }
+    // The point is outside all the fills, but each band query tests all 2,000 wide fills. The grid queries test none.
+    expect(queries(grid, [90, 12.5], 2001)).toStrictEqual(Array.from({ length: 2001 }, () => false));
+    expect(queries(band, [90, 12.5], 2000)).toStrictEqual(Array.from({ length: 2000 }, () => false));
+    expect(() => band.hides(90, 12.5)).toThrow(ResourceLimitError);
+    expect(() => band.hides(90, 12.5)).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
+  });
+
+  it('counts a fill only where its clip is known to contain the point', () => {
+    const clips = [Clip.NONE, Clip.NONE.intersect(rectanglePath([0, 0, 5, 5], IDENTITY), 'nonzero'), Clip.NONE.intersectUnknown()];
+    expect(
+      clips.map(clip => {
+        const index = new CoverIndex(BOUNDS, 1);
+        index.add(fill([10, 10, 20, 20], 0, clip));
+        return index.hides(15, 15);
+      }),
+    ).toStrictEqual([true, false, false]);
+  });
+
   it('counts a point within 10⁻⁶ of a fill’s edge as covered, and one further out as not', () => {
     // 100 glyphs over 100 by 100 give cells 10 wide, so the fill's edges lie on cell edges and a point just past them lies in the next cell.
     const index = new CoverIndex(BOUNDS, 100);

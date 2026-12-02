@@ -148,6 +148,20 @@ describe('text matching', () => {
     expect([...summary(result), result.fonts, result.glyphs, result.folds]).toStrictEqual(['match', '山田太郎', [], ['105.0'], [0, 1, 2, 3, 4], []]);
   });
 
+  it('reports text-only evidence when there are no glyphs to check', () => {
+    expect(match({ texts: ['A'], content: '' }, '')).toStrictEqual({
+      status: 'match',
+      intended: '',
+      found: '',
+      differences: [],
+      folds: [],
+      duplicates: [],
+      fonts: [],
+      glyphs: [],
+      evidence: 'glyph-text-only',
+    });
+  });
+
   it('compares white space when asked, which a page without space glyphs lacks', () => {
     expect(summaryOf({ texts: ['山', '田', '太', '郎'], content: line(4) }, '山田 太郎', { whitespace: 'exact' })).toStrictEqual([
       'mismatch',
@@ -223,6 +237,19 @@ describe('text matching', () => {
     ]);
     expect(summaryOf({ texts: ['山', '田'], content: line(2) }, '山')).toStrictEqual(['mismatch', '山田', [{ kind: 'extra', found: '田', glyphs: [1] }]]);
     expect(summaryOf({ texts: ['山'], content: line(1) }, '山田')).toStrictEqual(['mismatch', '山', [{ kind: 'missing', intended: '田', intendedIndex: 1 }]]);
+  });
+
+  it('keeps the reason an individual glyph has no Unicode mapping', () => {
+    // ISO 32000-1:2008, 9.10.2: an Adobe-Japan1 CID without ToUnicode can use the collection's UCS2 map when supplied.
+    const compared = ['Identity', 'Japan1'].map(ordering => {
+      const objects = cidFont(['山', null, '田']).map(object => ({ ...object, body: object.body.replace('/Ordering(Identity)', `/Ordering(${ordering})`) }));
+      const document = loadDocument(textPdfBytes({ pages: [{ content: line(3), resources: '/Font<</T 105 0 R>>' }], objects }));
+      return summary(matchText(extractText(document, 0), '山田'));
+    });
+    expect(compared).toStrictEqual([
+      ['mismatch', '山�田', [{ kind: 'unmapped', glyphs: [1], reason: 'no-mapping' }]],
+      ['mismatch', '山�田', [{ kind: 'unmapped', glyphs: [1], reason: 'predefined-cmap-unavailable' }]],
+    ]);
   });
 
   it('reports a glyph whose ToUnicode maps it to no text as unmapped, alone or in a span', () => {
@@ -999,6 +1026,20 @@ describe('text matching', () => {
         },
       ]);
       expect(statusOf({ texts: ['山', '田'], content: shadow }, '山田', { duplicates: 'keep' })).toBe('mismatch');
+    });
+
+    it('collapses narrow runs only below half their advance', () => {
+      // One tenth of a 10-point em gives the run a 1-point advance, so half that is stricter than a quarter of the font size.
+      const first = drawnAt(100, 700, show(1));
+      const compared = [100.375, 100.5, 100.625].map(x => {
+        const result = match({ texts: ['A'], content: `${first} ${drawnAt(x, 700, show(1))}`, widths: '/W[1[100]]' }, 'A');
+        return [result.found, result.glyphs, result.duplicates];
+      });
+      expect(compared).toStrictEqual([
+        ['A', [1], [{ copies: [[0], [1]], kept: 1 }]],
+        ['AA', [0, 1], []],
+        ['AA', [0, 1], []],
+      ]);
     });
 
     it.each([
