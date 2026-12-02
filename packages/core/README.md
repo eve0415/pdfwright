@@ -436,7 +436,7 @@ const font = embedFont(document, parseTrueTypeFont(bytes));
 
 `embedFont(document: PdfDocument | LoadedDocument, font: TrueTypeFont, options?: EmbedFontOptions): PdfFont` embeds a font read by `parseTrueTypeFont` as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7). The handle is opaque and belongs to that document; embedding the same font in the same document again returns the same handle. The font's objects are written once content shows text with it, and a font no content shows is not written.
 
-Each distinct character, or character followed by a variation selector, gets the next CID from 1 in the order content first shows it, and content shows it as a two-byte code that Identity-H maps to the equal CID. Its glyph is the one `textWidth` measures: the format 14 `cmap` variant when the font maps the sequence, else the character's own glyph. Because every CID has its own character, the ToUnicode CMap gives the exact text even where two characters share a glyph, such as U+0020 and U+00A0. A character the font does not map, including an unpaired surrogate, is refused with `MissingGlyphError` before anything of the string is recorded.
+Each distinct pair of original glyph ID and source text gets the next CID from 1 in the order content first shows it, and content shows it as a two-byte code that Identity-H maps to the equal CID. For `show`, its glyph is the one `textWidth` measures: the format 14 `cmap` variant when the font maps the sequence, else the character's own glyph. The ToUnicode CMap retains distinct sources for a shared glyph, such as U+0020 and U+00A0; multi-glyph clusters supplied to `drawGlyphs` use ActualText in content. A character the font does not map, including an unpaired surrogate, is refused with `MissingGlyphError` before anything of the string is recorded.
 
 Six objects are written per font: the Type 0 font, the CIDFont with `CIDSystemInfo` Adobe-Identity-0, `DW` and `W`, the font descriptor, the font program as `FontFile2`, the ToUnicode CMap named Adobe-Identity-UCS, and a `CIDToGIDMap` stream. Metrics are in glyph space, 1000 units to the em: `W` lists every CID whose width differs from `DW`, the most frequent width rounded, at the save's fraction digits. The descriptor's `Flags` are Symbolic, plus FixedPitch and Italic from `post`; `CapHeight` is `OS/2` sCapHeight, else the top of the glyph of H, else the ascent; `StemV`, which TrueType does not store, is estimated from usWeightClass, or 80 without `OS/2`.
 
@@ -525,7 +525,11 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `content-operands` — Pending operands for a content operation.
 - `content-stream-depth` — The fixed ceiling on nested content streams during interpretation.
 - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
-- `font-character-codes` — Distinct characters an embedded font shows, at most 65,535, the two-byte codes after CID 0.
+- `font-character-codes` — Distinct glyph and source-text pairs an embedded font shows, at most 65,535, the two-byte codes after CID 0.
+- `font-unicode-bytes` — An embedded font retains more than 1 MiB of UTF-16 mapping bytes.
+- `glyph-run-glyphs` — A glyph run contains more than 65,535 glyphs.
+- `glyph-run-text` — A glyph run contains more than 1 MiB of UTF-16 source bytes.
+- `glyph-cluster-text` — A cluster contains more than 256 UTF-16 code units.
 - `function-cycle` — A PDF function refers to itself, directly or through other functions.
 - `function-depth` — Nesting depth of PDF function objects.
 - `function-objects` — Function objects built by one PDF function reader.
@@ -606,6 +610,11 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `cyclic-object` — An array or dictionary to copy or write contains itself.
 - `sparse-array` — An array to copy or write has a hole or an undefined item.
 - `stream-options` — A decoded stream read has invalid options.
+- `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
+- `glyph-id` — An original glyph ID is not an integer within the font.
+- `glyph-position` — A glyph position or derived text position is non-finite or out of range.
+- `glyph-source-text` — Cluster source text is not well-formed UTF-16.
+- `glyph-font` — A glyph run uses a font not embedded in this document.
 
 ### `InvalidProfileReason`
 

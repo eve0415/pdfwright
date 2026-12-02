@@ -22,6 +22,11 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `cyclic-object` — An array or dictionary to copy or write contains itself.
  * - `sparse-array` — An array to copy or write has a hole or an undefined item.
  * - `stream-options` — A decoded stream read has invalid options.
+ * - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
+ * - `glyph-id` — An original glyph ID is not an integer within the font.
+ * - `glyph-position` — A glyph position or derived text position is non-finite or out of range.
+ * - `glyph-source-text` — Cluster source text is not well-formed UTF-16.
+ * - `glyph-font` — A glyph run uses a font not embedded in this document.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -42,7 +47,12 @@ export type InvalidArgumentReason =
   | 'invalid-rational'
   | 'cyclic-object'
   | 'sparse-array'
-  | 'stream-options';
+  | 'stream-options'
+  | 'glyph-cluster'
+  | 'glyph-id'
+  | 'glyph-position'
+  | 'glyph-source-text'
+  | 'glyph-font';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {

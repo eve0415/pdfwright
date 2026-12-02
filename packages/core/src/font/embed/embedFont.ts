@@ -3,6 +3,7 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfDocument } from '../../document/pdfDocument.ts';
 import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { GlyphCluster } from './glyphRun.ts';
 
 import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { fontHostOf } from '../../document/fontRecord.ts';
@@ -14,6 +15,7 @@ import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
 import { fontObjects } from './fontObjects.ts';
 import { createGlyphCheck } from './glyphClosure.ts';
+import { validateGlyphRun } from './glyphRun.ts';
 import { textUnits } from './textUnits.ts';
 
 /** Settings for `embedFont`. */
@@ -32,51 +34,104 @@ const RIGHTS = new Set<string>(['from-font', 'granted']);
 
 const codePointLabel = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 
+interface PreparedCodes {
+  readonly codes: Uint8Array;
+  readonly commit: () => void;
+}
+
 const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): FontRecord => {
-  const cids = new Map<string, number>();
+  const cids = new Map<number, Map<string, number>>();
   const texts: Array<string> = [];
   const glyphs: Array<number> = [];
-  // Each glyph's composite description is checked when text first shows it, so a malformed glyph refuses that text before anything is recorded and never reaches a later build.
+  let unicodeBytes = 0;
   const check = createGlyphCheck(internals, font.glyphCount);
+  // Stage pairs in first-use order; validation and content formatting may still refuse the call.
+  const prepare = (units: ReadonlyArray<{ readonly text: string; readonly glyph: number }>): PreparedCodes => {
+    const fresh = new Map<number, Map<string, number>>();
+    const additions: Array<{ readonly text: string; readonly glyph: number }> = [];
+    let bytes = unicodeBytes;
+    const codes = new Uint8Array(2 * units.length);
+    for (const [index, unit] of units.entries()) {
+      let cid = cids.get(unit.glyph)?.get(unit.text) ?? fresh.get(unit.glyph)?.get(unit.text);
+      if (cid === undefined) {
+        cid = texts.length + additions.length + 1;
+        if (cid > MAX_CHARACTER_CODES) {
+          throw new ResourceLimitError('font-character-codes', 'the font exceeds 65,535 character codes');
+        }
+        bytes += 2 * unit.text.length;
+        if (bytes > 1_048_576) {
+          throw new ResourceLimitError('font-unicode-bytes', 'the font exceeds 1 MiB of UTF-16 mapping bytes');
+        }
+        let mappings = fresh.get(unit.glyph);
+        if (mappings === undefined) {
+          mappings = new Map();
+          fresh.set(unit.glyph, mappings);
+        }
+        mappings.set(unit.text, cid);
+        additions.push(unit);
+      }
+      codes[2 * index] = cid >> 8;
+      codes[2 * index + 1] = cid & 0xff;
+    }
+    check(fresh.keys());
+    return {
+      codes,
+      commit: (): void => {
+        for (const unit of additions) {
+          texts.push(unit.text);
+          glyphs.push(unit.glyph);
+          let mappings = cids.get(unit.glyph);
+          if (mappings === undefined) {
+            mappings = new Map();
+            cids.set(unit.glyph, mappings);
+          }
+          mappings.set(unit.text, texts.length);
+        }
+        unicodeBytes = bytes;
+      },
+    };
+  };
   return {
+    prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => {
+      validateGlyphRun(clusters, font.glyphCount);
+      const units = clusters.flatMap(cluster => cluster.glyphs.map(glyph => ({ glyph: glyph.glyphId, text: cluster.glyphs.length === 1 ? cluster.text : '' })));
+      const prepared = prepare(units);
+      let offset = 0;
+      return {
+        unitsPerEm: font.unitsPerEm,
+        clusters: clusters.map(cluster => {
+          const codes = prepared.codes.subarray(offset, offset + 2 * cluster.glyphs.length);
+          offset += codes.length;
+          return { ...cluster, codes };
+        }),
+        commit: prepared.commit,
+      };
+    },
     encode: (text: string): Uint8Array => {
       const units = textUnits(text, font);
-      const fresh = new Map<string, number>();
       for (const unit of units) {
         if (unit.glyph === 0) {
           throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(unit.codePoint)} at index ${String(unit.index)}`, unit.codePoint, unit.index);
         }
-        if (!cids.has(unit.text)) {
-          fresh.set(unit.text, unit.glyph);
-        }
       }
-      if (texts.length + fresh.size > MAX_CHARACTER_CODES) {
-        throw new ResourceLimitError(
-          'font-character-codes',
-          `the text would give the font ${String(texts.length + fresh.size)} distinct characters, more than the ${String(MAX_CHARACTER_CODES)} two-byte codes hold`,
-        );
-      }
-      check(fresh.values());
-      const codes = new Uint8Array(2 * units.length);
-      for (const [index, unit] of units.entries()) {
-        let cid = cids.get(unit.text);
-        if (cid === undefined) {
-          texts.push(unit.text);
-          glyphs.push(unit.glyph);
-          cid = texts.length;
-          cids.set(unit.text, cid);
-        }
-        codes[2 * index] = cid >> 8;
-        codes[2 * index + 1] = cid & 0xff;
-      }
-      return codes;
+      const prepared = prepare(units);
+      prepared.commit();
+      return prepared.codes;
     },
     unitCount: () => texts.length,
     restore: (unitCount: number): void => {
-      for (const text of texts.splice(unitCount)) {
-        cids.delete(text);
+      for (let index = unitCount; index < texts.length; index++) {
+        const text = texts[index] ?? '';
+        const glyph = glyphs[index] ?? 0;
+        const mappings = cids.get(glyph);
+        mappings?.delete(text);
+        if (mappings?.size === 0) {
+          cids.delete(glyph);
+        }
+        unicodeBytes -= 2 * text.length;
       }
-      glyphs.splice(unitCount);
+      texts.length = unitCount;
+      glyphs.length = unitCount;
     },
     build: (numbers, taken, fractionDigits) => fontObjects(font, internals, { texts, glyphs }, numbers, taken, fractionDigits),
   };
@@ -84,7 +139,7 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
 
 /**
  * Embeds a TrueType font in a document as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
- * The font's objects are written once content shows text with it, and its program holds only the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs; a font whose fsType forbids subsetting is embedded whole. Each distinct character, or character and the variation selector after it, gets the next CID from 1, so the ToUnicode CMap gives every one its own text.
+ * The font's objects are written once content shows text with it, and its program holds only the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs; a font whose fsType forbids subsetting is embedded whole. Each distinct pair of original glyph ID and source text gets the next CID from 1, so the ToUnicode CMap retains distinct sources for a shared glyph; multi-glyph clusters use ActualText in content.
  * Embedding the same font in the same document again returns the same handle. In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2) with a catalog Version of 1.4 and the warning `version-raised`.
  * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
  * Throws InvalidArgumentError for a document or font this library did not create or read, and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes.
