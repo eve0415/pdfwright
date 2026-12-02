@@ -301,8 +301,17 @@ const samples = (quad: Quad): Array<readonly [number, number]> => {
  * Rectangles are tested together, so adjacent fills that hide a glyph between them count, and the part of the box a clip hides needs no cover.
  */
 const coveredBy = (covers: CoverIndex, { quad, clip }: { quad: Quad; clip: Clip }): boolean => {
-  const shown = samples(quad).filter(([x, y]) => clip.classifyPoint(x, y) !== 'outside');
-  return shown.length > 0 && shown.every(([x, y]) => covers.hides(x, y));
+  // The points are classified one at a time, so that the first one shown and not hidden ends the test: the fills are asked about the same points in the same order as when every point is classified first.
+  let shown = 0;
+  for (const [x, y] of samples(quad)) {
+    if (clip.classifyPoint(x, y) !== 'outside') {
+      shown++;
+      if (!covers.hides(x, y)) {
+        return false;
+      }
+    }
+  }
+  return shown > 0;
 };
 
 // How much of a quad the clip or the fills added to the index hide, at the same grid of points as covers are tested: a point outside the clip or under a fill is hidden.
