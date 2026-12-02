@@ -20,7 +20,7 @@ import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { readClassicSection as readClassicSectionRaw } from '../xref/classicSection.ts';
 import { readXrefStream as readXrefStreamRaw } from '../xref/xrefStream.ts';
 
-import { byteWidth, fieldWidths, indexRuns, predictedCoveringStream, streamData, writeCoveringTable, writeTable } from './xrefWriter.ts';
+import { byteWidth, fieldWidths, idArray, indexRuns, predictedCoveringStream, streamData, writeCoveringTable, writeTable } from './xrefWriter.ts';
 
 const readClassicSection = inOperationOf(readClassicSectionRaw);
 const readXrefStream = inOperationOf(readXrefStreamRaw);
@@ -83,6 +83,12 @@ const entryLists = (types: fc.Arbitrary<0 | 1 | 2>, maxField: number): fc.Arbitr
     );
 
 describe('cross-reference writing', () => {
+  it('preserves both file identifiers in trailer order', () => {
+    // ISO 32000-1:2008, 14.4: the first identifier is permanent and the second identifies the latest update.
+    const identifiers = idArray([Uint8Array.of(0, 15, 255), Uint8Array.of(16, 128)]);
+    expect(latin1Text(serializeObject(identifiers, { fractionDigits: 0 }))).toBe('[<000FFF> <1080>]');
+  });
+
   it('finds field widths for more entries than a spread argument list holds', () => {
     const entries = Array.from({ length: 200_000 }, (_, objectNumber) => ({ objectNumber, type: 1, field: objectNumber * 300, generation: 0 }) as const);
     expect(fieldWidths(entries)).toStrictEqual([4, 1]);
