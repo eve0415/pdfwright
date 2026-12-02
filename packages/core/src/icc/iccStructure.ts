@@ -19,7 +19,7 @@ export interface Xyz {
 }
 
 /** The declared ICC size, version, class, colour spaces, intent, illuminant, and profile ID under ICC.1:2022, 7.2; invalid fields raise InvalidProfileError during parsing. */
-export interface IccHeader {
+export interface IccHeader<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   readonly size: number;
   readonly version: { readonly major: number; readonly minor: number; readonly bugfix: number };
   readonly profileClass: ProfileClass;
@@ -27,7 +27,7 @@ export interface IccHeader {
   readonly pcs: DataColorSpace;
   readonly renderingIntent: RenderingIntent;
   readonly illuminant: Xyz;
-  readonly profileId: Uint8Array<ArrayBuffer>;
+  readonly profileId: Uint8Array<Buffer>;
 }
 
 export interface IccTagRecord {
@@ -43,7 +43,7 @@ export interface IccWarning {
 }
 
 export interface IccStructure<Buffer extends ArrayBufferLike> {
-  readonly header: IccHeader;
+  readonly header: IccHeader<ArrayBuffer>;
   readonly tags: ReadonlyArray<IccTagRecord>;
   readonly identity: Uint8Array<ArrayBuffer>;
   readonly bytes: Uint8Array<Buffer>;
@@ -101,7 +101,7 @@ const space = (text: string, offset: number): DataColorSpace => {
 
 const fixed = (view: DataView, offset: number): number => view.getInt32(offset) / 65_536;
 
-const readHeader = (bytes: Uint8Array, view: DataView): IccHeader => {
+const readHeader = (bytes: Uint8Array, view: DataView): IccHeader<ArrayBuffer> => {
   // ICC.1:2022, 7.2.1 Table 17 fixes all header field positions and the 128-byte header length.
   const size = view.getUint32(0);
   if (size < 132 || size > bytes.length) {

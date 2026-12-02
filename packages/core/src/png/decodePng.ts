@@ -31,13 +31,13 @@ export interface PngChromaticities {
 }
 
 /** An `iCCP` chunk's profile name and inflated profile (PNG Third Edition, 11.3.2.3); the profile is returned as bytes and not parsed. */
-export interface PngIccProfile<Backing extends ArrayBufferLike = ArrayBuffer> {
+export interface PngIccProfile<Backing extends ArrayBufferLike = ArrayBufferLike> {
   readonly name: string;
   readonly profile: Uint8Array<Backing>;
 }
 
 /** A decoded PNG: its header, its samples, and the colour chunks it carries, passed through as data. */
-export interface DecodedPng<Backing extends ArrayBufferLike = ArrayBuffer> {
+export interface DecodedPng<Backing extends ArrayBufferLike = ArrayBufferLike> {
   readonly width: number;
   readonly height: number;
   readonly colorType: PngColorType;
@@ -342,7 +342,7 @@ const readTransparency = (chunk: Chunk, header: Header, palette: Uint8Array | un
   return fail(offset, 'tRNS appears in an image with an alpha channel');
 };
 
-const readIcc = (chunk: Chunk, maxBytes: number): PngIccProfile => {
+const readIcc = (chunk: Chunk, maxBytes: number): PngIccProfile<ArrayBuffer> => {
   // PNG Third Edition, 11.3.2.3: a 1-79 byte Latin-1 profile name, a null separator, compression method 0, and a zlib datastream.
   const { data, offset } = chunk;
   const separator = data.indexOf(0);
@@ -376,7 +376,7 @@ const readIntent = (chunk: Chunk): PngRenderingIntent => {
 interface Ancillary {
   palette: Uint8Array<ArrayBuffer> | undefined;
   transparency: Transparency | undefined;
-  iccProfile: PngIccProfile | undefined;
+  iccProfile: PngIccProfile<ArrayBuffer> | undefined;
   srgbIntent: PngRenderingIntent | undefined;
   gamma: number | undefined;
   chromaticities: PngChromaticities | undefined;
@@ -551,7 +551,7 @@ const decodeSamples = (input: {
  * Decodes a PNG datastream (PNG Third Edition, W3C, which ISO/IEC 15948 standardises): every colour type and bit depth, PLTE and tRNS, Adam7 interlacing, CRC and Adler-32 verification, and the iCCP, sRGB, gAMA and cHRM chunks.
  * Malformed files throw ParseError with an `image-*` reason; an unknown critical chunk throws UnsupportedFeatureError with reason `png-critical-chunk`; an image past `maxDecodedBytes` throws ResourceLimitError; unknown ancillary chunks and bytes after IEND are ignored.
  */
-export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): DecodedPng => {
+export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): DecodedPng<ArrayBuffer> => {
   const maxBytes = maxBytesOption(options);
   if (data.length < SIGNATURE.length) {
     fail(0, 'signature is truncated', 'image-truncated');
@@ -589,13 +589,13 @@ export const decodePng = (data: Uint8Array, options: DecodePngOptions = {}): Dec
 const SCALE_TO_8 = [0, 255, 85, 0, 17, 0, 0, 0, 1] as const;
 const scaleTo8 = (value: number, depth: PngBitDepth): number => (depth === 16 ? Math.floor(value / 256) : value * SCALE_TO_8[depth]);
 
-const writeIndexed = (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint8Array): void => {
+const writeIndexed = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
   const index = png.samples[pixel] ?? 0;
   output.set(png.palette?.subarray(index * 3, index * 3 + 3) ?? [], pixel * 4);
   output[pixel * 4 + 3] = png.paletteAlpha?.[index] ?? 255;
 };
 
-const writeGray = (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint8Array): void => {
+const writeGray = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
   const source = pixel * png.channels;
   const gray = png.samples[source] ?? 0;
   output.fill(scaleTo8(gray, png.bitDepth), pixel * 4, pixel * 4 + 3);
@@ -606,7 +606,7 @@ const writeGray = (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint
   }
 };
 
-const writeTruecolor = (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint8Array): void => {
+const writeTruecolor = (png: DecodedPng, pixel: number, output: Uint8Array): void => {
   const source = pixel * png.channels;
   const [red = 0, green = 0, blue = 0, alpha = 0] = png.samples.subarray(source, source + png.channels);
   output[pixel * 4] = scaleTo8(red, png.bitDepth);
@@ -626,13 +626,13 @@ const PIXEL_WRITERS = {
   'gray-alpha': writeGray,
   rgb: writeTruecolor,
   rgba: writeTruecolor,
-} as const satisfies Record<PngColorType, (png: DecodedPng<ArrayBufferLike>, pixel: number, output: Uint8Array) => void>;
+} as const satisfies Record<PngColorType, (png: DecodedPng, pixel: number, output: Uint8Array) => void>;
 
 /**
  * Converts a decoded PNG to 8-bit RGBA with straight (unassociated) alpha, four bytes per pixel in image order.
  * 16-bit samples are reduced to their high byte (`v >> 8`), which can differ by one from the rounding PNG Third Edition, 13.12 describes; 1-, 2- and 4-bit samples are scaled exactly. Palette entries and tRNS supply colour and alpha, a colour key is matched at the stored sample depth, and no gamma or colour-space conversion is applied.
  */
-export const pngToRgba8 = (png: DecodedPng<ArrayBufferLike>): Uint8Array<ArrayBuffer> => {
+export const pngToRgba8 = (png: DecodedPng): Uint8Array<ArrayBuffer> => {
   const pixels = png.width * png.height;
   const output = new Uint8Array(pixels * 4);
   const write = PIXEL_WRITERS[png.colorType];

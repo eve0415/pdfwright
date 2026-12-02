@@ -7,12 +7,14 @@ import { formatInteger } from '../number/formatNumber.ts';
 import { assertNameBytes } from './nameBytes.ts';
 import { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
 
-interface PdfName<Buffer extends ArrayBufferLike = ArrayBufferLike> {
+/** A PDF name holding the bytes after the leading slash and after decoding any name escapes. */
+export interface PdfName<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   kind: 'name';
   bytes: Uint8Array<Buffer>;
 }
 
-interface PdfString<Buffer extends ArrayBufferLike = ArrayBufferLike> {
+/** A PDF string holding the decoded bytes and its literal or hexadecimal representation. */
+export interface PdfString<Buffer extends ArrayBufferLike = ArrayBufferLike> {
   kind: 'string';
   bytes: Uint8Array<Buffer>;
   encoding: 'literal' | 'hex';

@@ -1,4 +1,5 @@
 import type { CreatedSaveOptions, EncodedStream, ObjectStreamMode, PdfObject, SaveOptions, SegmentedStreamBytes, StreamBytes } from '@pdfwright/core';
+import type { DecodedPng, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
 import type { SpotColor } from '@pdfwright/illustrator';
 
 import {
@@ -462,12 +463,20 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   expectTypeOf<Table['clut']['values']>().toEqualTypeOf<Bytes | Uint16Array<ArrayBuffer>>();
   expectTypeOf<Extract<Table['input'][number], { kind: 'table' }>['values']>().toEqualTypeOf<Bytes | Uint16Array<ArrayBuffer>>();
   expectTypeOf<Profile['header']['profileId']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<DecodedPng['palette']>().toEqualTypeOf<Uint8Array | undefined>();
+  expectTypeOf<PngIccProfile['profile']>().toEqualTypeOf<Uint8Array>();
+  type Destination = Parameters<Core['createColorTransform']>[1];
+  expectTypeOf<Destination['identity']>().toEqualTypeOf<Uint8Array>();
+  expectTypeOf<Destination['header']['profileId']>().toEqualTypeOf<Uint8Array>();
+  expectTypeOf<ReturnType<Parameters<Core['embedFont']>[1]['table']>>().toEqualTypeOf<Uint8Array | undefined>();
   expectTypeOf<ReturnType<Core['srgbProfileBytes']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Core['srgbColorSource']>['profile']['bytes']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Core['pdfName']>['bytes']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Core['pdfNameFromBytes']>['bytes']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Core['pdfString']>['bytes']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Core['pdfLiteralString']>['bytes']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Core['pdfName']>>().toEqualTypeOf<PdfName<ArrayBuffer>>();
+  expectTypeOf<ReturnType<Core['pdfString']>>().toEqualTypeOf<PdfString<ArrayBuffer>>();
   expectTypeOf<ReturnType<Core['serializeObject']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Core['PdfDictionaryEntries']['prototype']['entries']>>().toEqualTypeOf<
     IterableIterator<[Bytes, Exclude<PdfObject, { kind: 'stream' }>]>

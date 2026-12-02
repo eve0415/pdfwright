@@ -16,7 +16,7 @@ import { readIccText } from './iccText.ts';
 
 /** Parsed ICC header, optional colour tags, profile bytes, identity, and warnings; `parseIccProfile` accepts at most 24 MiB by default and reports malformed tags with InvalidProfileError under ICC.1:2022, 7.2–7.3. */
 export interface IccProfile<Buffer extends ArrayBufferLike = ArrayBufferLike> {
-  readonly header: IccHeader;
+  readonly header: IccHeader<Buffer | ArrayBuffer>;
   readonly description: string | undefined;
   readonly copyright: string | undefined;
   readonly mediaWhitePoint: Xyz | undefined;
@@ -29,7 +29,7 @@ export interface IccProfile<Buffer extends ArrayBufferLike = ArrayBufferLike> {
     | undefined;
   readonly deviceToPcs: Readonly<Partial<Record<0 | 1 | 2, LutTag<Buffer>>>>;
   readonly pcsToDevice: Readonly<Partial<Record<0 | 1 | 2, LutTag<Buffer>>>>;
-  readonly identity: Uint8Array<ArrayBuffer>;
+  readonly identity: Uint8Array<Buffer | ArrayBuffer>;
   readonly bytes: Uint8Array<Buffer>;
   readonly warnings: ReadonlyArray<IccWarning>;
 }
