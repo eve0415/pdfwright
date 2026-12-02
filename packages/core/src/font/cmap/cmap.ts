@@ -109,7 +109,7 @@ export class CMap {
     this.cids = new MappingTable(parsed.cids);
     this.notdefs = new MappingTable(parsed.notdefs);
     this.unicodes = new MappingTable(parsed.unicode);
-    this.shortest = Math.min(...local.map(range => range.low.length), parent?.shortest ?? 4);
+    this.shortest = local.reduce((shortest, range) => Math.min(shortest, range.low.length), parent?.shortest ?? 4);
   }
 
   private match(range: CodespaceRange, bytes: Uint8Array, offset: number, budget: CodespaceBudget): number {
