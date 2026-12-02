@@ -3,6 +3,7 @@ import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { mm } from '../length/length.ts';
@@ -25,6 +26,45 @@ const stream = (data: string, length: number): PdfObject => ({
 });
 
 describe('structural equality', () => {
+  it.each([
+    { kind: 'array', wrap: (value: PdfDirectObject) => pdfArray([value]), charge: 1 },
+    { kind: 'dictionary', wrap: (value: PdfDirectObject) => pdfDictionary(new PdfDictionaryEntries([[pdfName('K').bytes, value]])), charge: 2 },
+  ])('compares 100,000 nested $kind values', ({ wrap, charge }) => {
+    const depth = 100_000;
+    let first: PdfDirectObject = pdfInteger(7);
+    let same: PdfDirectObject = pdfInteger(7);
+    let different: PdfDirectObject = pdfInteger(19);
+    for (let level = 0; level < depth; level++) {
+      first = wrap(first);
+      same = wrap(same);
+      different = wrap(different);
+    }
+    const cost = depth * charge + 1;
+    const equal = processedBytesBudget(cost);
+    const unequal = processedBytesBudget(cost);
+    expect([deepEqual(first, same, 'strict', equal), equal.used, deepEqual(first, different, 'strict', unequal), unequal.used]).toStrictEqual([
+      true,
+      cost,
+      false,
+      cost,
+    ]);
+    const exhausted = () => deepEqual(first, same, 'strict', processedBytesBudget(cost - 1));
+    expect(exhausted).toThrow(ResourceLimitError);
+    expect(exhausted).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it.each(['array', 'dictionary'])('refuses a cyclic %s comparison that cannot reach a difference', kind => {
+    const array = pdfArray([]);
+    array.items.push(pdfArray(array.items));
+    const dictionary = pdfDictionary();
+    dictionary.entries.set(pdfName('K').bytes, pdfDictionary(dictionary.entries));
+    const value = kind === 'array' ? array : dictionary;
+    const compare = () => deepEqual(value, value, 'strict');
+    expect(compare).toThrow(InvalidArgumentError);
+    expect(compare).toThrow(expect.objectContaining({ reason: 'cyclic-object' }));
+    expect(deepEqual(value, kind === 'array' ? pdfArray([pdfArray([])]) : pdfDictionary(), 'strict')).toBe(false);
+  });
+
   it.each([
     { kind: 'stream', left: stream('aBCde', 5), right: stream('aBCdf', 5), steps: 13 },
     { kind: 'invalid token', left: invalid('--7'), right: invalid('--8'), steps: 4 },
