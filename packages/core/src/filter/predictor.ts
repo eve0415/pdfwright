@@ -69,7 +69,23 @@ const undoPng = (data: Uint8Array, parameters: PredictorParameters, meter: WorkM
     }
     const start = row * rowBytes;
     const width = Math.min(rowBytes, data.length - input - 1);
-    undoPngRow(data, input + 1, output, start, previous, width, bytesPerPixel, tag);
+    for (let index = 0; index < width; index++) {
+      // "All colour components of samples outside the image (which are necessary for predictions near the boundaries) shall be 0."
+      const left = index >= bytesPerPixel ? (output[start + index - bytesPerPixel] ?? 0) : 0;
+      const above = previous >= 0 ? (output[previous + index] ?? 0) : 0;
+      const upperLeft = previous >= 0 && index >= bytesPerPixel ? (output[previous + index - bytesPerPixel] ?? 0) : 0;
+      let prediction = 0;
+      if (tag === 1) {
+        prediction = left;
+      } else if (tag === 2) {
+        prediction = above;
+      } else if (tag === 3) {
+        prediction = Math.floor((left + above) / 2);
+      } else if (tag === 4) {
+        prediction = paeth(left, above, upperLeft);
+      }
+      output[start + index] = ((data[input + 1 + index] ?? 0) + prediction) % 256;
+    }
     previous = start;
   }
   return output;
