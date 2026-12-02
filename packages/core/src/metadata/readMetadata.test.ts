@@ -130,6 +130,25 @@ describe('reading document metadata', () => {
     ]);
   });
 
+  it('collects metadata on an indirect font dictionary as a component packet', () => {
+    // ISO 32000-1:2008, 14.3.2 allows metadata for individual components, including a font.
+    const metadata = read(
+      '/Metadata 4 0 R/Extra 5 0 R',
+      [
+        { number: 4, body: streamBody('/Type/Metadata/Subtype/XML', PRODUCER) },
+        { number: 5, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Metadata 9 0 R>>' },
+        ...COMPONENTS,
+        { number: 9, body: streamBody('/Type/Metadata/Subtype/XML', packet('')) },
+      ],
+      '',
+    );
+    expect(walkedPackets(metadata).components).toStrictEqual([
+      { owner: pdfReference(3, 0), reference: pdfReference(8, 0) },
+      { owner: pdfReference(5, 0), reference: pdfReference(9, 0) },
+      { owner: pdfReference(6, 0), reference: pdfReference(7, 0) },
+    ]);
+  });
+
   // ISO 32000-1:2008, 7.9.2.2 has text strings in PDFDocEncoding or UTF-16BE only, so before PDF 2.0 an Info Producer stored as the bytes 239, 187, 191 and P reads ï»¿P, which differs from the packet's P; the catalog Version counts where it is later than the header (7.5.2), written directly or as an indirect object.
   it.each([
     ['a PDF 1.7 file', '1.7', '', 'ï»¿P', 'differ'],

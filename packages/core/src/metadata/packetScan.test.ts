@@ -144,6 +144,17 @@ describe('locating packets in file bytes', () => {
       insideOtherStreams: 0,
     });
   });
+
+  it('counts a header immediately after endobj outside the object', () => {
+    const body = `${streamBody('/Type/Metadata/Subtype/XML', PACKET)}\nendobj${PACKET}`;
+    expect(scanOne([{ number: 3, body }], roles(3, [], []))).toStrictEqual({
+      document: 1,
+      components: 0,
+      orphans: 0,
+      superseded: 1,
+      insideOtherStreams: 0,
+    });
+  });
 });
 
 describe('the processed-bytes budget of the packet scan', () => {
