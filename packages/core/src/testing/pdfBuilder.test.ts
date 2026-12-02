@@ -196,6 +196,15 @@ const freeNumberReads = (count: number): number => {
 };
 
 describe('free list checks', () => {
+  it('writes free generation 65535 and refuses 65536', () => {
+    // ISO 32000-1:2008, 7.5.4: a free entry with generation 65535 cannot be reused.
+    const section = { xref: 'classic', objects: [], free: [{ number: 1, generation: 65_535 }] } as const;
+    expect(buildPdf([section]).text).toBe('%PDF-1.7\n%âãÏÓ\nxref\n0 2\n0000000001 65535 f \n0000000000 65535 f \ntrailer\n<</Size 2>>\nstartxref\n15\n%%EOF\n');
+    const overLimit = () => buildPdf([{ ...section, free: [{ number: 1, generation: 65_536 }] }]);
+    expect(overLimit).toThrow(BuildPdfError);
+    expect(overLimit).toThrow(expect.objectContaining({ buildReason: 'free-entry' }));
+  });
+
   it('reads each free entry a fixed number of times, so checking a list is linear in its length', () => {
     const [one = 0, two = 0, three = 0] = [256, 512, 768].map(freeNumberReads);
     expect(three - two).toBe(two - one);
