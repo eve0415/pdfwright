@@ -84,6 +84,12 @@ const nameRecord = (name: Uint8Array, platform: number, encoding: number, langua
 };
 
 describe('synthetic TrueType programs', () => {
+  it('writes the lowest signed 16-bit OS/2 descender and refuses one below it', () => {
+    const font = syntheticTrueType({ name: 'T', glyphs: [{ advance: 500 }], characters: [], os2: { typoDescender: -32_768 } });
+    expect(tableData(tables(font), 'OS/2').slice(70, 72)).toStrictEqual(Uint8Array.of(0x80, 0));
+    expect(() => syntheticTrueType({ name: 'T', glyphs: [{ advance: 500 }], characters: [], os2: { typoDescender: -32_769 } })).toThrow(RangeError);
+  });
+
   it('writes every table the embedded-font readers expect, each with its checksum', () => {
     const found = tables(FONT);
     expect([...found.keys()]).toStrictEqual(['OS/2', 'cmap', 'glyf', 'head', 'hhea', 'hmtx', 'loca', 'maxp', 'name', 'post', 'vhea', 'vmtx']);

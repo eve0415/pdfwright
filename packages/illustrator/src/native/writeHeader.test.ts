@@ -48,6 +48,14 @@ const titleLine = (title: string): Uint8Array => {
 };
 
 describe('native header comments', () => {
+  it('counts every nonzero process component, including coverage below one half', () => {
+    const model: IllustratorDocument = {
+      ...document,
+      layers: [{ name: 'Ink', items: [{ ...rectangle, fill: { paint: { kind: 'process', cmyk: [0, 1e-10, 0.25, 0.5] } } }] }],
+    };
+    expect(documentColors(model)).toStrictEqual({ spots: [], process: ['Magenta', 'Yellow', 'Black'] });
+  });
+
   it('writes the observed artboard formulas and ends metadata at EndComments CR', () => {
     const writer = createNativeWriter();
     const metaDataLength = writeHeader(writer, document);

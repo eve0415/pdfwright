@@ -38,6 +38,26 @@ describe('object stream PDF writer', () => {
   const save = (firstNumber: number) =>
     writeDocument(sampleObjects(), sampleTrailer(), { fractionDigits: 5, fileIdentifier: identifiers, objectStreams: 'generate' }, firstNumber);
 
+  it('checks the generated cross-reference number before reading top-level stream data', () => {
+    const buffer = new ArrayBuffer(1);
+    const data = new Uint8Array(buffer);
+    buffer.transfer();
+    const objects = [
+      { objectNumber: 1, generation: 0, value: { kind: 'stream' as const, dictionary: new PdfDictionaryEntries(), data } },
+      { objectNumber: 2, generation: 0, value: pdfInteger(17) },
+    ];
+    // The packed integer needs one generated stream, so these first numbers put the cross-reference stream at 2,147,483,647 and one past it.
+    // Detached data stops the accepted case before a table with billions of rows could be written.
+    for (const [firstNumber, reason] of [
+      [2_147_483_646, 'detached-input'],
+      [2_147_483_647, 'object-number-limit'],
+    ] as const) {
+      const write = () => writeDocument(objects, new PdfDictionaryEntries(), { fractionDigits: 5, objectStreams: 'generate' }, firstNumber);
+      expect(write).toThrow(InvalidArgumentError);
+      expect(write).toThrow(expect.objectContaining({ reason }));
+    }
+  });
+
   it('writes object streams when the highest number is exactly a third of the file length', () => {
     const saved = save(160);
     const loaded = reload(saved);
