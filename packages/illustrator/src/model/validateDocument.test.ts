@@ -57,6 +57,8 @@ const withUntypedItems = (items: ReadonlyArray<unknown>): IllustratorDocument =>
 const fillPath = (fill: Fill): PathItem => ({ kind: 'path', geometry: { subpaths: [square] }, fill });
 const spotPath = (color: SpotColor, tint?: number): PathItem =>
   fillPath({ paint: tint === undefined ? { kind: 'spot', spot: color } : { kind: 'spot', spot: color, tint } });
+const withMiterLimit = (miterLimit: number): IllustratorDocument =>
+  withItems([{ ...path, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width: 2, miterLimit } }]);
 // A path whose one segment runs from the start back to the origin, so the start is the only coordinate that can be wrong.
 const withStart = (x: unknown, y: unknown, artboard: Artboard = board): IllustratorDocument =>
   corrupt({ ...document, artboards: [artboard] }, 'layers', [
@@ -592,6 +594,16 @@ describe('illustrator document validation', () => {
   });
 
   describe('paint and stroke', () => {
+    it('accepts a miter limit of one and rejects smaller or non-finite limits', () => {
+      // ISO 32000-1:2008, 8.4.3.5: the miter limit is at least 1.
+      expect(validates(withMiterLimit(1))).not.toThrow();
+      for (const miterLimit of [1 - Number.EPSILON, Number.NaN, Infinity]) {
+        const validate = validates(withMiterLimit(miterLimit));
+        expect(validate).toThrow(ValidationError);
+        expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+      }
+    });
+
     const stroked = (width: number): PathItem => ({ ...path, stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 1] }, width } });
     it.each([
       { case: 'an unknown paint kind', candidate: withUntypedItems([{ ...path, fill: { paint: { kind: 'rgb' } } }]), outcome: 'unsupported' },

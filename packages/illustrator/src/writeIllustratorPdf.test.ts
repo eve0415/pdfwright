@@ -290,6 +290,18 @@ describe('title', () => {
 });
 
 describe('document information and page precision', () => {
+  it('keeps the requested page precision when document information is supplied', () => {
+    const empty: IllustratorDocument = { ...model, artboards: [{ width: 10.125, height: 20.625 }], layers: [] };
+    const boxes = loadDocument(writeIllustratorPdf(empty, { info: { title: 'Small sheet' }, fractionDigits: 1 }))
+      .page(0)
+      .boxes();
+    expect([boxes.MediaBox.rect, boxes.TrimBox.rect, boxes.ArtBox.rect]).toStrictEqual([
+      [0, 0, 10.1, 20.6],
+      [0, 0, 10.1, 20.6],
+      [0, 0, 10.1, 20.6],
+    ]);
+  });
+
   it('writes no Info dictionary and no XMP packet unless asked', () => {
     const pdf = latin1(writeIllustratorPdf(model));
     expect(pdf).not.toContain('/Info');

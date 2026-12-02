@@ -3,6 +3,7 @@ import type { PdfDirectObject, PdfObject } from './pdfObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { mm } from '../length/length.ts';
 
@@ -24,6 +25,18 @@ const stream = (data: string, length: number): PdfObject => ({
 });
 
 describe('structural equality', () => {
+  it.each([
+    { kind: 'stream', left: stream('aBCde', 5), right: stream('aBCdf', 5), steps: 13 },
+    { kind: 'invalid token', left: invalid('--7'), right: invalid('--8'), steps: 4 },
+  ])('charges all bytes when comparing $kind values', ({ left, right, steps }) => {
+    const meter = processedBytesBudget(steps);
+    // A stream also visits its Length entry: one value and six key bytes, besides the stream and its five data bytes.
+    expect([deepEqual(left, right, 'strict', meter), meter.used, meter.remaining]).toStrictEqual([false, steps, 0]);
+    const compare = () => deepEqual(left, right, 'strict', processedBytesBudget(steps - 1));
+    expect(compare).toThrow(ResourceLimitError);
+    expect(compare).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
   it('compares integers and reals by kind in strict mode and by value in lenient mode', () => {
     expect(both(pdfInteger(1), pdfReal(1))).toStrictEqual([false, true]);
     expect(both(pdfReal(1), pdfInteger(1))).toStrictEqual([false, true]);
