@@ -3,7 +3,7 @@ import type { PdfObject } from './pdfObject.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
-import { DEFAULT_WALK_LIMITS } from './valueWalk.ts';
+import { DEFAULT_WALK_LIMITS, singleItemArrayRun } from './valueWalk.ts';
 
 // 32-bit FNV-1a.
 const OFFSET_BASIS = 0x81_1c_9d_c5;
@@ -48,24 +48,28 @@ const mixBytes = (hash: number, bytes: Uint8Array): number => {
 type Container = Extract<PdfObject, { kind: 'array' | 'dictionary' | 'stream' }>;
 type ContainerStorage = Extract<Container, { kind: 'array' }>['items'] | PdfDictionaryEntries;
 
-function* digestParts(value: Container): Generator<PdfObject, number, number> {
-  const hash = mixByte(OFFSET_BASIS, TAG[value.kind]);
-  if (value.kind === 'array') {
-    let result = mixNumber(hash, value.items.length);
-    for (const item of value.items) {
-      result = mixWord(result, yield item);
-    }
-    return result;
+type DigestFrame =
+  | { kind: 'array'; storage: Extract<Container, { kind: 'array' }>['items']; items: ArrayIterator<PdfObject>; hash: number; unaryParents: number }
+  | {
+      kind: 'entries';
+      storage: PdfDictionaryEntries;
+      entries: ReturnType<PdfDictionaryEntries['entries']>;
+      value: Container;
+      keyHash: number;
+      sum: number;
+      unaryParents: number;
+    };
+
+const SINGLE_ITEM_ARRAY_HASH = mixNumber(mixByte(OFFSET_BASIS, TAG.array), 1);
+const CYCLE_MESSAGE = 'the digested value contains itself';
+
+const wrapArrayDigests = (hash: number, count: number): number => {
+  let result = hash;
+  for (let level = 0; level < count; level++) {
+    result = mixWord(SINGLE_ITEM_ARRAY_HASH, result);
   }
-  const entries = value.kind === 'dictionary' ? value.entries : value.dictionary;
-  let sum = 0;
-  for (const [key, item] of entries.entries()) {
-    const keyHash = mixBytes(OFFSET_BASIS, key);
-    sum = (sum + mixWord(keyHash, yield item)) >>> 0;
-  }
-  const result = mixWord(mixNumber(hash, entries.size), sum);
-  return value.kind === 'dictionary' ? result : mixNumber(result, value.data.byteLength);
-}
+  return result;
+};
 
 class Digest {
   of(value: PdfObject, depth = 0): number {
@@ -88,7 +92,7 @@ class Digest {
       case 'reference':
         return mixNumber(mixNumber(hash, value.objectNumber), value.generation);
       case 'array': {
-        if (depth === DEFAULT_WALK_LIMITS.recursionDepth) {
+        if (depth >= DEFAULT_WALK_LIMITS.recursionDepth) {
           return this.deep(value);
         }
         let result = mixNumber(hash, value.items.length);
@@ -98,10 +102,10 @@ class Digest {
         return result;
       }
       case 'dictionary':
-        return depth === DEFAULT_WALK_LIMITS.recursionDepth ? this.deep(value) : this.entries(hash, value.entries, depth);
+        return depth >= DEFAULT_WALK_LIMITS.recursionDepth ? this.deep(value) : this.entries(hash, value.entries, depth);
       case 'stream':
         // The data counts by its length only, so that a digest never walks stream data; copies of a stream are in the file, where their data can be compared.
-        return depth === DEFAULT_WALK_LIMITS.recursionDepth ? this.deep(value) : mixNumber(this.entries(hash, value.dictionary, depth), value.data.byteLength);
+        return depth >= DEFAULT_WALK_LIMITS.recursionDepth ? this.deep(value) : mixNumber(this.entries(hash, value.dictionary, depth), value.data.byteLength);
     }
   }
 
@@ -114,37 +118,86 @@ class Digest {
     return mixWord(mixNumber(hash, entries.size), sum);
   }
 
-  private deep(value: Container): number {
+  private deep(root: Container): number {
     const active = new Set<ContainerStorage>();
-    const frames: Array<{ storage: ContainerStorage; parts: Generator<PdfObject, number, number> }> = [];
-    const enter = (container: Container): void => {
-      const storage = container.kind === 'array' ? container.items : container.kind === 'dictionary' ? container.entries : container.dictionary;
-      if (active.has(storage)) {
-        throw new InvalidArgumentError('the digested value contains itself', 'cyclic-object');
+    const frames: Array<DigestFrame> = [];
+    let value: PdfObject = root;
+    for (;;) {
+      let unaryParents = 0;
+      let result: number;
+      if (value.kind === 'array' && value.items.length === 1) {
+        [value, unaryParents] = singleItemArrayRun(value, CYCLE_MESSAGE);
       }
-      active.add(storage);
-      frames.push({ storage, parts: digestParts(container) });
-    };
-    enter(value);
-    let result = 0;
-    for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
-      const part = frame.parts.next(result);
-      if (part.done === true) {
-        result = part.value;
+      if (value.kind === 'array' || value.kind === 'dictionary' || value.kind === 'stream') {
+        const storage = value.kind === 'array' ? value.items : value.kind === 'dictionary' ? value.entries : value.dictionary;
+        const inside = active.size;
+        active.add(storage);
+        if (active.size === inside) {
+          throw new InvalidArgumentError(CYCLE_MESSAGE, 'cyclic-object');
+        }
+        if (value.kind === 'array') {
+          const items = value.items.values();
+          const first = items.next();
+          const hash = mixNumber(mixByte(OFFSET_BASIS, TAG.array), value.items.length);
+          if (first.done !== true) {
+            frames.push({ kind: 'array', storage: value.items, items, hash, unaryParents });
+            value = first.value;
+            continue;
+          }
+          result = hash;
+        } else {
+          const dictionary: PdfDictionaryEntries = value.kind === 'dictionary' ? value.entries : value.dictionary;
+          const entries = dictionary.entries();
+          const first = entries.next();
+          if (first.done !== true) {
+            const [key, item] = first.value;
+            frames.push({ kind: 'entries', storage: dictionary, entries, value, keyHash: mixBytes(OFFSET_BASIS, key), sum: 0, unaryParents });
+            value = item;
+            continue;
+          }
+          const hash = mixWord(mixNumber(mixByte(OFFSET_BASIS, TAG[value.kind]), dictionary.size), 0);
+          result = value.kind === 'stream' ? mixNumber(hash, value.data.byteLength) : hash;
+        }
+        active.delete(storage);
+      } else {
+        result = this.of(value);
+      }
+      result = wrapArrayDigests(result, unaryParents);
+      for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
+        if (frame.kind === 'array') {
+          frame.hash = mixWord(frame.hash, result);
+          const next = frame.items.next();
+          if (next.done !== true) {
+            value = next.value;
+            break;
+          }
+          result = frame.hash;
+        } else {
+          frame.sum = (frame.sum + mixWord(frame.keyHash, result)) >>> 0;
+          const next = frame.entries.next();
+          if (next.done !== true) {
+            const [key, item] = next.value;
+            frame.keyHash = mixBytes(OFFSET_BASIS, key);
+            value = item;
+            break;
+          }
+          const hash = mixWord(mixNumber(mixByte(OFFSET_BASIS, TAG[frame.value.kind]), frame.storage.size), frame.sum);
+          result = frame.value.kind === 'stream' ? mixNumber(hash, frame.value.data.byteLength) : hash;
+        }
         active.delete(frame.storage);
         frames.pop();
-      } else if (part.value.kind === 'array' || part.value.kind === 'dictionary' || part.value.kind === 'stream') {
-        enter(part.value);
-      } else {
-        result = this.of(part.value);
+        result = wrapArrayDigests(result, frame.unaryParents);
+      }
+      if (frames.length === 0) {
+        return result;
       }
     }
-    return result;
   }
 }
 
 /**
  * A 32-bit FNV-1a digest of a value, such that values `deepEqual` finds equal in `strict` mode have equal digests: dictionaries digest as their sets of entries other than null ones, a real as its double with -0 folded into 0, an invalid token without its reason, and a stream as its dictionary and the length of its data.
+ * Throws InvalidArgumentError with reason cyclic-object if a container contains itself.
  * Values with equal digests can differ, so equal digests never prove equality.
  * A digest walks each value once and at most the bytes of each key, name, invalid token and string, which a parse of the value already charged at 128 per value plus each byte it lexed, so it charges nothing itself.
  */
