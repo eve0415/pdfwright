@@ -29,6 +29,10 @@ import { buildHuffmanTable, byte, entropyReader, invalid, segment, word, ZIGZAG 
 
 /** A JPEG whose headers have been read; its samples are decoded when `rows` is iterated. */
 export interface DecodedJpeg {
+  /** Encoded byte length through the first EOI marker, excluding any trailing bytes. */
+  readonly byteLength: number;
+  /** Whether DNL supplied or replaced the SOF height (ITU-T T.81 (1992), B.2.5). */
+  readonly hasDnl: boolean;
   /** Width in pixels at the requested scale. */
   readonly width: number;
   /** Height in pixels at the requested scale. */
@@ -163,6 +167,7 @@ interface ParserState {
   readonly dc: Array<HuffmanDefinition | undefined>;
   readonly ac: Array<HuffmanDefinition | undefined>;
   frame: JpegFrame | undefined;
+  hasDnl: boolean;
   /** Whether the frame header is SOF2. */
   progressive: boolean;
   /** Each frame component's quantization table, taken when its first scan starts. */
@@ -1012,6 +1017,7 @@ const defineNumberOfLines = (input: {
   const resolved = { ...frame, height: word(data, bounds.start) };
   checkFrameBytes(resolved, limits);
   state.frame = resolved;
+  state.hasDnl = true;
   if (limits.maxDecodeSteps === undefined) {
     state.steps = decodeSteps(defaultDecodeSteps(resolved, state.progressive), state.steps.used);
     state.segmentSteps = decodeSteps(defaultDecodeSteps(resolved, false), state.segmentSteps.used);
@@ -1120,6 +1126,8 @@ const finishImage = (input: {
     maxCoefficientBytes: limits.maxCoefficientBytes,
   };
   const header = {
+    byteLength: position,
+    hasDnl: state.hasDnl,
     ...outputDimensions(frame, blockSize),
     frameWidth: frame.width,
     frameHeight: frame.height,
@@ -1217,6 +1225,7 @@ export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}):
     dc: [],
     ac: [],
     frame: undefined,
+    hasDnl: false,
     progressive: false,
     latched: [],
     latchedChanges: [],

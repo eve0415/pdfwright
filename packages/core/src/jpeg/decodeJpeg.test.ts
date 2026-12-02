@@ -2667,6 +2667,8 @@ describe('jpeg DNL', () => {
         const options = { scale, colorTransform: 0 } as const;
         const expected = decodeJpeg(dcJpeg(picture), options);
         const actual = decodeJpeg(bytes, options);
+        expect([actual.hasDnl, expected.hasDnl, actual.byteLength]).toStrictEqual([true, false, bytes.length]);
+        expect(decodeJpeg(Uint8Array.from([...bytes, 7, 9]), options).byteLength).toBe(bytes.length);
         expect([actual.width, actual.height, actual.frameWidth, actual.frameHeight, actual.coefficientBytes]).toStrictEqual([
           expected.width,
           expected.height,
