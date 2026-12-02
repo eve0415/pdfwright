@@ -508,3 +508,98 @@ describe('encoded stream ownership', () => {
     expect(document.decodeStream(image).data).toStrictEqual(unzlibSync(contiguousStreamBytes(generated.data)));
   });
 });
+
+const splitFile = (entries: string, bytes: Uint8Array) => {
+  const file = fixture(streamBody(entries, latin1Text(bytes)));
+  const cut = file.text.indexOf('\nstream\n') + '\nstream\n'.length + 3;
+  return { bytes: file.bytes, spans: [file.bytes.subarray(0, cut), file.bytes.subarray(cut)] };
+};
+
+describe('split stream reads', () => {
+  it('decodes split Flate data without charging or caching a join', () => {
+    const payload = latin1Bytes('Odd samples, 19 217 83. '.repeat(12));
+    const encoded = deflateZlib(payload);
+    const { bytes, spans } = splitFile('/Filter/FlateDecode', encoded);
+    const contiguous = loadDocument(bytes);
+    const segmented = loadDocument(spans);
+    const decode = (document: typeof contiguous) =>
+      withDocumentOperation(document, () => {
+        const value = document.decodeStream(reference);
+        return { value, charged: currentMeter().used };
+      });
+
+    const one = decode(contiguous);
+    const split = decode(segmented);
+    expect(one.value).toStrictEqual({ data: payload, filterOutputBytes: payload.length, remainingFilters: [], warnings: [] });
+    expect(split).toStrictEqual({ value: one.value, charged: one.charged + 128 + 2 * 256 });
+    const store = internalsOf(segmented)?.objects.store;
+    if (store === undefined) {
+      throw new Error('expected document object store');
+    }
+    const stored = segmented.encodedStream(reference).data;
+    expect(isUint8Array(stored)).toBe(false);
+    withDocumentOperation(segmented, () => {
+      const meter = currentMeter();
+      const start = meter.used;
+      expect(store.joinStream(stored)).toStrictEqual(encoded);
+      expect(meter.used - start).toBe(encoded.length);
+    });
+  });
+
+  it('returns fresh identity data even when the content reader has cached a join', () => {
+    const bytes = Uint8Array.of(43, 9, 201, 48, 71, 103);
+    const document = loadDocument(splitFile('/Filter/Crypt', bytes).spans);
+    const internals = internalsOf(document);
+    const page = internals?.pages[0];
+    if (internals === undefined || page === undefined) {
+      throw new Error('expected a page');
+    }
+    const stored = document.encodedStream(reference).data;
+    expect(isUint8Array(stored)).toBe(false);
+    const joined = withDocumentOperation(document, () => {
+      const content = pageContent(internals, page);
+      const joined = content.streams[0];
+      if (joined === undefined) {
+        throw new Error('expected a content stream');
+      }
+      const before = currentMeter().used;
+      expect(internals.objects.store.joinStream(stored)).toBe(joined);
+      expect(currentMeter().used).toBe(before);
+      return joined;
+    });
+    const first = document.decodeStream(reference, { imageFilters: 'stop', maxDecodedBytes: bytes.length, maxFilterOutputBytes: 0 });
+    expect(first).toStrictEqual({ data: bytes, filterOutputBytes: 0, remainingFilters: [], warnings: [] });
+    expect(first.data.buffer).not.toBe(joined.buffer);
+    first.data.fill(0);
+    const second = document.decodeStream(reference);
+    expect([second.data, joined]).toStrictEqual([bytes, bytes]);
+    expect(second.data.buffer).not.toBe(joined.buffer);
+    expect(second.data.buffer).not.toBe(first.data.buffer);
+    const over = () => document.decodeStream(reference, { maxDecodedBytes: bytes.length - 1 });
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('counts predictor rows and their tags against the filter budget on segmented input', () => {
+    const bytes = deflateZlib(Uint8Array.of(...predictorRows, 2));
+    const file = splitFile('/Filter/FlateDecode' + predictor, bytes);
+    const contiguous = loadDocument(file.bytes);
+    const document = loadDocument(file.spans);
+    const maxFilterOutputBytes = predictorRows.length + 1 + predicted.length;
+    const read = (input: typeof document) =>
+      withDocumentOperation(input, () => {
+        const value = input.decodeStream(reference, { maxFilterOutputBytes, maxDecodedBytes: predicted.length });
+        return { value, work: currentMeter().used };
+      });
+    const expected = {
+      data: predicted,
+      filterOutputBytes: maxFilterOutputBytes,
+      remainingFilters: [],
+      warnings: [],
+    };
+    expect(read(document)).toStrictEqual({ value: expected, work: read(contiguous).work + 128 + 2 * 256 });
+    const over = () => document.decodeStream(reference, { maxFilterOutputBytes: maxFilterOutputBytes - 1, maxDecodedBytes: predicted.length });
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-filter-output-bytes' }));
+  });
+});

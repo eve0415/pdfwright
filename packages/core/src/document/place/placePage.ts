@@ -307,7 +307,7 @@ const formContents = (page: PageCopy): FormContents => {
       decoded = decodeStream(stream, {
         maxDecodedBytes,
         meter: currentMeter(),
-        join: page.source.objects.store.joinStream,
+        joinIdentity: page.source.objects.store.joinStream,
         deref: value => deref(page, value),
         warn: () => {
           // Recovered decoder warnings leave the content usable.

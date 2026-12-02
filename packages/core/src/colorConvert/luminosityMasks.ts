@@ -282,7 +282,7 @@ const preblendedSoftMask = (scan: MaskScan, image: PdfStream, size: { width: num
       }
     }
   }
-  const data = decodedData(scan.internals, softMask);
+  const data = decodedData(scan.internals, softMask, 'image');
   if (typeof data === 'string' || data.length !== Math.ceil((size.width * bits) / 8) * size.height) {
     throw new ValidationError('luminosity image soft-mask sample count is invalid', 'color-space');
   }
@@ -314,7 +314,7 @@ const grayImage = (scan: MaskScan, image: PdfStream, rgbToGray: (values: Readonl
   if (!Number.isSafeInteger(heldRowBytes * height) || heldRowBytes * height > scan.internals.maxDecodedBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'luminosity image exceeds maxDecodedBytes');
   }
-  const data = decodedData(scan.internals, image);
+  const data = decodedData(scan.internals, image, 'image');
   if (typeof data === 'string') {
     throw new ValidationError(`luminosity image cannot be decoded: ${data}`, 'color-space');
   }
@@ -467,7 +467,7 @@ const planGrayForm = (
   }
   const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
   const resources = own?.kind === 'dictionary' ? own.entries : walk.resources;
-  const bytes = decodedData(scan.internals, form);
+  const bytes = decodedData(scan.internals, form, 'content');
   if (typeof bytes === 'string') {
     throw new ValidationError(`luminosity form cannot be read: ${bytes}`, 'color-operator');
   }
@@ -612,7 +612,7 @@ const planAlphaMask = (
   if (scan.options.blendingSpace === 'refuse') {
     throw new ValidationError('RGB alpha mask group would change blending space', 'blend-space-change');
   }
-  const bytes = decodedData(scan.internals, form);
+  const bytes = decodedData(scan.internals, form, 'content');
   if (typeof bytes === 'string') {
     throw new ValidationError(`alpha mask content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -662,7 +662,7 @@ const planRgbLuminosityMask = (
   const colorValue = scan.internals.objects.deref(color);
   const explicit = nameOf(colorValue);
   const cie = explicit !== 'DeviceRGB' && explicit !== 'RGB';
-  const bytes = decodedData(scan.internals, form);
+  const bytes = decodedData(scan.internals, form, 'content');
   if (typeof bytes === 'string') {
     throw new ValidationError(`luminosity mask content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -810,7 +810,7 @@ const scanForms = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
     scan.seenForms.add(value.objectNumber);
     const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
     const formResources = own?.kind === 'dictionary' ? own.entries : resources;
-    const bytes = decodedData(scan.internals, form);
+    const bytes = decodedData(scan.internals, form, 'content');
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'color-operator');
     }
@@ -830,7 +830,7 @@ const scanCarrier = (scan: MaskScan, reference: PdfReference, fallback: PdfDicti
   }
   const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
   const resources = own?.kind === 'dictionary' ? own.entries : fallback;
-  const bytes = decodedData(scan.internals, stream);
+  const bytes = decodedData(scan.internals, stream, 'content');
   if (typeof bytes === 'string') {
     throw new ValidationError(`carrier content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -882,7 +882,7 @@ const scanGlyphs = (scan: MaskScan, resources: PdfDictionaryEntries): void => {
       if (stream?.kind !== 'stream') {
         continue;
       }
-      const bytes = decodedData(scan.internals, stream);
+      const bytes = decodedData(scan.internals, stream, 'content');
       if (typeof bytes === 'string') {
         throw new ValidationError(`glyph content cannot be read: ${bytes}`, 'color-operator');
       }

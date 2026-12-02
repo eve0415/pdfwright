@@ -143,7 +143,6 @@ export const readDecodedStream = (objects: EditedObjects, reference: PdfReferenc
   const context: DecodeContext = {
     maxDecodedBytes,
     copyIdentity: !produced,
-    join: produced ? undefined : objects.store.joinStream,
     meter,
     outputMeter,
     deref: value => objects.deref(value),

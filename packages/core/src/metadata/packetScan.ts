@@ -76,7 +76,6 @@ const decodedCount = (document: DocumentInternals, objectNumber: number): number
       decodeStream(value, {
         maxDecodedBytes: document.maxDecodedBytes,
         meter: currentMeter(),
-        join: document.objects.store.joinStream,
         warn: ignore,
         deref: item => document.objects.deref(item),
       }),

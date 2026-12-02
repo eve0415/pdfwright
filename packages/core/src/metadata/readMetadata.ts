@@ -153,7 +153,6 @@ export class MetadataReader {
       return parseXmp(
         decodeStream(value, {
           maxDecodedBytes: this.document.maxDecodedBytes,
-          join: this.document.objects.store.joinStream,
           meter: currentMeter(),
           warn: ignore,
           deref: item => this.document.objects.deref(item),

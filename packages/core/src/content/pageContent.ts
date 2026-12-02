@@ -38,7 +38,7 @@ export const pageContent = (document: DocumentInternals, page: PageEntry): PageC
       if (stream === undefined || stream.kind === 'null') {
         continue;
       }
-      const data = stream.kind === 'stream' ? decodedData(document, stream) : `${label(index)} is not a stream`;
+      const data = stream.kind === 'stream' ? decodedData(document, stream, 'content') : `${label(index)} is not a stream`;
       if (typeof data === 'string') {
         problems.push(`${label(index)} cannot be read: ${data}`);
         continue;

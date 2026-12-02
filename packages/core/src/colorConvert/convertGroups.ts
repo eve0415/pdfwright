@@ -174,7 +174,7 @@ const scanForms = (scan: Scan, resources: PdfDictionaryEntries): void => {
     scan.seenForms.add(value.objectNumber);
     const own = scan.internals.objects.deref(form.dictionary.get(RESOURCES));
     const formResources = own?.kind === 'dictionary' ? own.entries : resources;
-    const bytes = decodedData(scan.internals, form);
+    const bytes = decodedData(scan.internals, form, 'content');
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be read: ${bytes}`, 'color-operator');
     }
@@ -193,7 +193,7 @@ const scanCarrier = (scan: Scan, reference: PdfReference, fallback: PdfDictionar
   }
   const own = scan.internals.objects.deref(stream.dictionary.get(RESOURCES));
   const resources = own?.kind === 'dictionary' ? own.entries : fallback;
-  const bytes = decodedData(scan.internals, stream);
+  const bytes = decodedData(scan.internals, stream, 'content');
   if (typeof bytes === 'string') {
     throw new ValidationError(`carrier content cannot be read: ${bytes}`, 'color-operator');
   }
@@ -245,7 +245,7 @@ const scanGlyphs = (scan: Scan, resources: PdfDictionaryEntries): void => {
       if (stream?.kind !== 'stream') {
         continue;
       }
-      const bytes = decodedData(scan.internals, stream);
+      const bytes = decodedData(scan.internals, stream, 'content');
       if (typeof bytes === 'string') {
         throw new ValidationError(`glyph content cannot be read: ${bytes}`, 'color-operator');
       }

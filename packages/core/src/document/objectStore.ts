@@ -353,7 +353,7 @@ export class ObjectStore {
         readDecodeInputs(object.value, deref);
         return spare;
       }
-      const stream = decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref, join: this.joinStream }, currentMeter());
+      const stream = decodeObjectStream(objectNumber, object?.value ?? { kind: 'null' }, { ...this.context, deref }, currentMeter());
       return { stream, dataStart: span?.dataStart ?? -1, dataEnd: span?.dataEnd ?? -1 };
     } finally {
       this.decoding.delete(objectNumber);

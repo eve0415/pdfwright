@@ -233,7 +233,7 @@ class FormWriter {
     if (known !== undefined) {
       return known;
     }
-    const bytes = decodedData(this.internals, stream);
+    const bytes = decodedData(this.internals, stream, 'content');
     if (typeof bytes === 'string') {
       throw new ValidationError(`form content cannot be converted: ${bytes}`, 'color-operator');
     }

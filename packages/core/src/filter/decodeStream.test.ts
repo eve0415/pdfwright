@@ -1,17 +1,19 @@
-import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { encodeAscii85 } from '../colorConvert/inlineAscii85.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { processedBytesBudget } from '../error/workBudget.ts';
+import { WorkBudget, processedBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { latin1Bytes } from '../testing/pdfBuilder.ts';
+import { atCuts, atEveryCut, cutPositions, outcome } from '../testing/streamCuts.ts';
 
 import { decodeStream, decodeToImage, decodeWithEnds } from './decodeStream.ts';
 
@@ -19,7 +21,7 @@ const unlimited = (): WorkBudget => processedBytesBudget(Number.MAX_SAFE_INTEGER
 
 type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
-const stream = (data: StreamBytes, entries: Array<[string, PdfDirectObject]>): PdfStream => ({
+const stream = <T extends StreamBytes>(data: T, entries: Array<[string, PdfDirectObject]>): PdfStream & { readonly data: T } => ({
   kind: 'stream',
   dictionary: new PdfDictionaryEntries(entries.map(([key, value]) => [pdfName(key).bytes, value])),
   data,
@@ -617,12 +619,12 @@ describe('decoded byte limits', () => {
     expect(tooSmall).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
-  it('checks the size of a segmented Identity Crypt input before joining it for the next filter', () => {
+  it('checks the size of a segmented Identity Crypt input before the next filter', () => {
     const spans = ['12', '3', '4>'].map(latin1Bytes);
     const input = stream({ byteLength: 5, spans }, [['Filter', pdfArray([pdfName('Crypt'), pdfName('ASCIIHexDecode')])]]);
-    const meter = processedBytesBudget(12);
+    const meter = processedBytesBudget(7);
     expect(decodeStream(input, { maxDecodedBytes: 5, meter, warn: ignore })).toStrictEqual(Uint8Array.of(0x12, 0x34));
-    expect(meter.used).toBe(12);
+    expect(meter.used).toBe(7);
     const over = (): Uint8Array => decodeStream(input, { maxDecodedBytes: 4, meter: processedBytesBudget(5), warn: ignore });
     expect(over).toThrow(ResourceLimitError);
     expect(over).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
@@ -694,7 +696,7 @@ describe('processed bytes', () => {
 });
 
 // What decoding with ends gives: for each filter its input length, end and output length, and the filters left.
-const ends = (input: PdfStream, finalLimit?: number): ReadonlyArray<unknown> | undefined => {
+const ends = (input: PdfStream & { readonly data: Uint8Array }, finalLimit?: number): ReadonlyArray<unknown> | undefined => {
   const found = decodeWithEnds(input, { maxDecodedBytes: 1_000_000, meter: unlimited(), warn: ignore }, finalLimit);
   return found === undefined
     ? undefined
@@ -704,8 +706,7 @@ const ends = (input: PdfStream, finalLimit?: number): ReadonlyArray<unknown> | u
 describe('decoding with the end of each filter', () => {
   // A zlib stream of eight bytes, written as hexadecimal digits with white space after its >.
   const zlib = deflateZlib(latin1Bytes('ABCDEFGH'));
-  const chained = (): PdfStream =>
-    stream(latin1Bytes(`${new TextDecoder().decode(hexText(zlib))}>\n `), [['Filter', pdfArray([pdfName('AHx'), pdfName('Fl')])]]);
+  const chained = () => stream(latin1Bytes(`${new TextDecoder().decode(hexText(zlib))}>\n `), [['Filter', pdfArray([pdfName('AHx'), pdfName('Fl')])]]);
 
   it('gives each filter its input, the end of its data and its output, up to the first image filter', () => {
     const image = stream(latin1Bytes(`${new TextDecoder().decode(hexText(Uint8Array.of(0xff, 0xd8)))}>`), [
@@ -726,5 +727,176 @@ describe('decoding with the end of each filter', () => {
   it('bounds the output of the last filter by the limit given, and refuses a byte more', () => {
     expect(ends(chained(), 8)).toStrictEqual(ends(chained()));
     expect(ends(chained(), 7)).toBeUndefined();
+  });
+});
+
+const toAsciiHex = (data: Uint8Array): Uint8Array => Uint8Array.of(...hexText(data), 0x3e);
+const toRunLength = (data: Uint8Array): Uint8Array => {
+  const encoded: Array<number> = [];
+  for (let offset = 0; offset < data.length; offset += 128) {
+    const run = data.subarray(offset, offset + 128);
+    encoded.push(run.length - 1, ...run);
+  }
+  return Uint8Array.of(...encoded, 128);
+};
+// ISO 32000-1:2008, 7.4.4.2. Clear before a literal reaches the first code width change.
+const toLzw = (data: Uint8Array): Uint8Array => {
+  const codes: Array<readonly [number, number]> = [];
+  for (const [index, byte] of data.entries()) {
+    if (index % 128 === 0) {
+      codes.push([256, 9]);
+    }
+    codes.push([byte, 9]);
+  }
+  return packCodes([...codes, [257, 9]]);
+};
+
+const readFilterChain = (data: StreamBytes, entries: Array<[string, PdfDirectObject]>, budget = 1_000_000, limit = 100_000, output = 1_000_000) => {
+  const meter = processedBytesBudget(budget);
+  const outputMeter = new WorkBudget(output, 'max-filter-output-bytes', 'filter output budget exhausted');
+  const warnings: Array<LoadWarning> = [];
+  const result = outcome(() =>
+    decodeStream(stream(data, entries), {
+      maxDecodedBytes: limit,
+      meter,
+      outputMeter,
+      deref,
+      copyIdentity: true,
+      warn: warning => {
+        warnings.push(warning);
+      },
+    }),
+  );
+  return { result, warnings, rawWork: meter.used, outputWork: outputMeter.used };
+};
+
+describe('segmented filter chains', () => {
+  const firstFilters = [
+    ['FlateDecode', deflateZlib],
+    ['LZWDecode', toLzw],
+    ['ASCII85Decode', encodeAscii85],
+    ['ASCIIHexDecode', toAsciiHex],
+    ['RunLengthDecode', toRunLength],
+    ['Crypt', (data: Uint8Array): Uint8Array => data],
+  ] as const;
+  const lzwParams = dictionary([
+    ['EarlyChange', pdfInteger(0)],
+    ['Predictor', pdfReference(16, 0)],
+    ['Colors', pdfInteger(1)],
+    ['BitsPerComponent', pdfInteger(8)],
+    ['Columns', pdfInteger(4)],
+  ]);
+  const tiffParams = dictionary([
+    ['Predictor', pdfInteger(2)],
+    ['Colors', pdfInteger(1)],
+    ['BitsPerComponent', pdfInteger(4)],
+    ['Columns', pdfInteger(3)],
+  ]);
+
+  it.each(firstFilters)('decodes %s first with positional, default and indirect parameters at every cut', (first, encode) => {
+    const baseParams = first === 'Crypt' ? dictionary([['Name', pdfReference(12, 0)]]) : NULL;
+    const inner = [
+      { name: 'ASCIIHexDecode', data: latin1Bytes('B1437>'), params: NULL, decoded: Uint8Array.of(177, 67, 112) },
+      { name: 'LZWDecode', data: toLzw(upRows), params: lzwParams, decoded: upDecoded },
+      { name: 'FlateDecode', data: deflateZlib(upRows), params: pdfReference(10, 0), decoded: upDecoded },
+      { name: 'FlateDecode', data: deflateZlib(Uint8Array.of(0x32, 0x4f, 0x1e, 0x1a)), params: tiffParams, decoded: Uint8Array.of(0x35, 0x9f, 0x1f, 0x0a) },
+    ];
+    for (const { name, data, params, decoded } of inner) {
+      const bytes = encode(data);
+      const entries: Array<[string, PdfDirectObject]> = [
+        ['Filter', pdfArray([pdfName(first), pdfName(name)])],
+        ['DecodeParms', pdfArray([baseParams, params])],
+      ];
+      const expected = readFilterChain(bytes, entries);
+      expect(expected.result).toStrictEqual({ value: decoded });
+      for (const split of atEveryCut(bytes)) {
+        expect(readFilterChain(split, entries)).toStrictEqual(expected);
+      }
+    }
+  });
+
+  it.each(firstFilters.slice(0, 5))('charges raw input, output and partial output from %s at the limit and one past', (name, encode) => {
+    const decoded = Uint8Array.of(7, 211, 67, 71, 19);
+    const bytes = encode(decoded);
+    const entries: Array<[string, PdfDirectObject]> = [['Filter', pdfName(name)]];
+    const expected = readFilterChain(bytes, entries, bytes.length, decoded.length, decoded.length);
+    expect(expected).toStrictEqual({ result: { value: decoded }, warnings: [], rawWork: bytes.length, outputWork: decoded.length });
+    for (const split of atEveryCut(bytes)) {
+      expect(readFilterChain(split, entries, bytes.length, decoded.length, decoded.length)).toStrictEqual(expected);
+      expect(readFilterChain(split, entries, bytes.length - 1).result).toStrictEqual({ type: ResourceLimitError, reason: 'max-processed-bytes' });
+      expect(readFilterChain(split, entries, bytes.length, decoded.length - 1)).toStrictEqual(
+        readFilterChain(bytes, entries, bytes.length, decoded.length - 1),
+      );
+      expect(readFilterChain(split, entries, bytes.length, decoded.length, decoded.length - 1)).toStrictEqual(
+        readFilterChain(bytes, entries, bytes.length, decoded.length, decoded.length - 1),
+      );
+    }
+  });
+
+  it.each([
+    ['FlateDecode', deflateZlib],
+    ['LZWDecode', toLzw],
+  ] as const)('limits %s with PNG row tags and a tag-only final row at every cut', (name, encode) => {
+    const rows = Uint8Array.of(...upRows, 2);
+    const bytes = encode(rows);
+    const entries: Array<[string, PdfDirectObject]> = [
+      ['Filter', pdfName(name)],
+      ['DecodeParms', pngColumns4],
+    ];
+    const produced = rows.length + upDecoded.length;
+    const expected = readFilterChain(bytes, entries, bytes.length, upDecoded.length, produced);
+    expect(expected).toStrictEqual({ result: { value: upDecoded }, warnings: [], rawWork: bytes.length, outputWork: produced });
+    for (const split of atEveryCut(bytes)) {
+      expect(readFilterChain(split, entries, bytes.length, upDecoded.length, produced)).toStrictEqual(expected);
+      for (const [decoded, output] of [
+        [upDecoded.length - 1, produced],
+        [upDecoded.length, produced - 1],
+      ] as const) {
+        expect(readFilterChain(split, entries, bytes.length, decoded, output)).toStrictEqual(readFilterChain(bytes, entries, bytes.length, decoded, output));
+      }
+    }
+  });
+
+  it('preserves typed errors, warnings and work after damaged data at every cut', () => {
+    const encoded = deflateZlib(upRows, { level: 0 });
+    const entries: Array<[string, PdfDirectObject]> = [
+      ['Filter', pdfName('FlateDecode')],
+      ['DecodeParms', pngColumns4],
+    ];
+    for (const data of [
+      encoded.subarray(0, encoded.length - 2),
+      encoded.subarray(0, 9),
+      Uint8Array.of(...encoded.subarray(0, encoded.length - 1), 99, 77),
+      deflateZlib(Uint8Array.of(2, 19, 41, 53, 67, 7, 29)),
+    ]) {
+      for (const split of atEveryCut(data)) {
+        expect(readFilterChain(split, entries)).toStrictEqual(readFilterChain(data, entries));
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated chains with and without prediction equivalently across cuts', () => {
+      fc.assert(
+        fc.property(
+          fc.uint8Array({ minLength: 512, maxLength: 1536 }),
+          cutPositions,
+          fc.constantFrom(...firstFilters),
+          fc.boolean(),
+          (bytes, cuts, [first, encode], withPredictor) => {
+            const rows = bytes.slice();
+            for (let row = 0; row < rows.length; row += 5) {
+              rows[row] = (rows[row] ?? 0) % 5;
+            }
+            const input = encode(deflateZlib(withPredictor ? rows : bytes));
+            const entries: Array<[string, PdfDirectObject]> = [
+              ['Filter', pdfArray([pdfName(first), pdfName('FlateDecode')])],
+              ['DecodeParms', pdfArray([NULL, withPredictor ? pngColumns4 : NULL])],
+            ];
+            expect(readFilterChain(atCuts(input, cuts), entries)).toStrictEqual(readFilterChain(input, entries));
+          },
+        ),
+      );
+    });
   });
 });

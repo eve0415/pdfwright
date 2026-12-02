@@ -459,7 +459,7 @@ const decoded = (
   try {
     return decodeStream(stream, {
       maxDecodedBytes: internals.maxDecodedBytes,
-      join: internals.objects.store.joinStream,
+      joinIdentity: internals.objects.store.joinStream,
       meter: currentMeter(),
       warn: (): void => {
         // Flate trailer warnings leave the decoded data usable; reading the data reports what it lacks.
