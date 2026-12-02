@@ -29,7 +29,7 @@ describe('mapping tables', () => {
   it.each([128, 1024, 8192])('bounds each lookup in %i sorted disjoint ranges', count => {
     const ranges = Array.from({ length: count }, (_, index) => range(String(index), 3 * index + 1, 3 * index + 2, 2));
     const table = new MappingTable(ranges);
-    const maxSteps = 4 * Math.ceil(Math.log2(count)) + 1;
+    const maxSteps = Math.ceil(Math.log2(count + 1));
     for (let index = 0; index < count; index += count / 16) {
       const hit = { steps: 0 };
       const miss = { steps: 0 };
