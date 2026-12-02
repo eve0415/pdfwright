@@ -7,9 +7,11 @@ import type { LexContext, Lexer, Token } from '../parse/lexer.ts';
 import { byteRange, byteView } from '../bytes/spanView.ts';
 import { CONTENT_VALUE_LIMIT, MAX_CONTENT_OPERANDS } from '../content/contentOperations.ts';
 import { InlineImageEnds, inlineImageExtent } from '../content/inlineImageData.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { streamSpans } from '../object/streamBytes.ts';
+import { DEFAULT_WALK_LIMITS } from '../object/valueWalk.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, lexerForView } from '../parse/lexer.ts';
 import { chargeLexer, parseObject } from '../parse/parseObject.ts';
 
@@ -32,7 +34,7 @@ const hex = (bytes: StreamBytes): string => {
 };
 
 // Operands compare by value: numbers by value whether integer or real, names and strings by their decoded bytes, dictionaries regardless of key order.
-const canonical = (value: PdfDirectObject): string => {
+export const canonical = (value: PdfDirectObject, depth = 0): string => {
   switch (value.kind) {
     case 'integer':
     case 'real': {
@@ -48,10 +50,13 @@ const canonical = (value: PdfDirectObject): string => {
       return `?${hex(value.bytes)}`;
     }
     case 'array': {
-      return `[${value.items.map(item => canonical(item)).join(' ')}]`;
+      return depth === DEFAULT_WALK_LIMITS.recursionDepth ? canonicalDeep(value) : `[${value.items.map(item => canonical(item, depth + 1)).join(' ')}]`;
     }
     case 'dictionary': {
-      const entries = [...value.entries.entries()].map(([key, item]) => `/${hex(key)} ${canonical(item)}`);
+      if (depth === DEFAULT_WALK_LIMITS.recursionDepth) {
+        return canonicalDeep(value);
+      }
+      const entries = [...value.entries.entries()].map(([key, item]) => `/${hex(key)} ${canonical(item, depth + 1)}`);
       return `<<${entries.toSorted().join(' ')}>>`;
     }
     case 'boolean': {
@@ -67,6 +72,66 @@ const canonical = (value: PdfDirectObject): string => {
       return 'null';
     }
   }
+};
+
+type Container = Extract<PdfDirectObject, { kind: 'array' | 'dictionary' }>;
+type ContainerStorage = Extract<Container, { kind: 'array' }>['items'] | Extract<Container, { kind: 'dictionary' }>['entries'];
+
+function* canonicalParts(container: Container): Generator<string | PdfDirectObject> {
+  if (container.kind === 'array') {
+    yield '[';
+    for (const [index, item] of container.items.entries()) {
+      if (index > 0) {
+        yield ' ';
+      }
+      // The shallow array walk leaves holes empty when it joins the items.
+      if (index in container.items) {
+        yield item;
+      }
+    }
+    yield ']';
+  } else {
+    yield '<<';
+    // Each key is unique, so the key and its following space determine the entry's position.
+    const entries = Array.from(container.entries.entries(), ([key, item]) => [`/${hex(key)} `, item] as const);
+    entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    let separator = '';
+    for (const [key, item] of entries) {
+      yield separator + key;
+      yield item;
+      separator = ' ';
+    }
+    yield '>>';
+  }
+}
+
+const canonicalDeep = (value: Container): string => {
+  const active = new Set<ContainerStorage>();
+  const frames: Array<{ storage: ContainerStorage; parts: Generator<string | PdfDirectObject> }> = [];
+  const fragments: Array<string> = [];
+  const enter = (container: Container): void => {
+    const storage = container.kind === 'array' ? container.items : container.entries;
+    if (active.has(storage)) {
+      throw new InvalidArgumentError('a content operand contains itself', 'cyclic-object');
+    }
+    active.add(storage);
+    frames.push({ storage, parts: canonicalParts(container) });
+  };
+  enter(value);
+  for (let frame = frames.at(-1); frame !== undefined; frame = frames.at(-1)) {
+    const part = frame.parts.next();
+    if (part.done === true) {
+      active.delete(frame.storage);
+      frames.pop();
+    } else if (typeof part.value === 'string') {
+      fragments.push(part.value);
+    } else if (part.value.kind === 'array' || part.value.kind === 'dictionary') {
+      enter(part.value);
+    } else {
+      fragments.push(canonical(part.value));
+    }
+  }
+  return fragments.join('');
 };
 
 const operatorText = (lexer: Lexer, token: Token): string => {
