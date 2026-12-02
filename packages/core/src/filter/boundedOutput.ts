@@ -1,3 +1,4 @@
+import type { SpanCursor } from '../bytes/spanCursor.ts';
 import type { WorkMeter } from '../error/workBudget.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
@@ -45,6 +46,19 @@ export class BoundedOutput {
       this.refuse(bytes.length);
     }
     this.writer.writeBytes(bytes);
+  }
+
+  /** Writes a complete literal run, checking its whole size before consuming any of it. */
+  pushSpans(cursor: SpanCursor, count: number): void {
+    if (this.writer.length + count > this.cap) {
+      this.refuse(count);
+    }
+    let remaining = count;
+    while (remaining > 0) {
+      const bytes = cursor.take(remaining);
+      this.writer.writeBytes(bytes);
+      remaining -= bytes.length;
+    }
   }
 
   toUint8Array(): Uint8Array {

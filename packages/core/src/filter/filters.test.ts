@@ -538,3 +538,43 @@ describe('segmented Ascii85', () => {
     });
   });
 });
+
+describe('segmented RunLength', () => {
+  const read = (data: StreamBytes, limit = LIMIT, budget?: number) =>
+    readSpans('RunLengthDecode', output => ({ data: decodeRunLengthInto(data, output), end: runLengthEnd(data) }), limit, budget);
+
+  it('preserves literal and repeated runs and EOD at every cut', () => {
+    const data = Uint8Array.of(2, 43, 128, 7, 254, 219, 128, 71);
+    const payload = Uint8Array.of(43, 128, 7, 219, 219, 219);
+    const expected = { result: { value: { data: payload, end: 7 } }, written: payload.length };
+    for (const split of atEveryCut(data)) {
+      expectSpanLimits((limit, budget) => read(split, limit, budget), payload.length, expected);
+      expect(read(split, 2)).toStrictEqual({ result: { type: ResourceLimitError, reason: 'max-decoded-bytes' }, written: 0 });
+      expect(read(split, 2, 1)).toStrictEqual(read(data, 2, 1));
+    }
+  });
+
+  it('preserves truncated run errors at every cut', () => {
+    for (const bytes of [Uint8Array.of(0, 23, 1, 29), Uint8Array.of(0, 23, 255)]) {
+      for (const split of atEveryCut(bytes)) {
+        expect(read(split)).toStrictEqual(read(bytes));
+        expect(read(split, 1)).toStrictEqual(read(bytes, 1));
+      }
+    }
+  });
+
+  describe('properties', () => {
+    it('decodes generated runs equivalently across cuts', () => {
+      const run = fc.oneof(
+        fc.uint8Array({ minLength: 1, maxLength: 128 }).map(bytes => [bytes.length - 1, ...bytes]),
+        fc.tuple(fc.integer({ min: 129, max: 255 }), fc.integer({ min: 0, max: 255 })),
+      );
+      fc.assert(
+        fc.property(fc.array(run, { minLength: 16, maxLength: 64 }), cutPositions, (runs, cuts) => {
+          const data = Uint8Array.of(...runs.flat(), 128);
+          expect(read(atCuts(data, cuts))).toStrictEqual(read(data));
+        }),
+      );
+    });
+  });
+});
