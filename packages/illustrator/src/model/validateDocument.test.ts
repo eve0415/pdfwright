@@ -95,6 +95,17 @@ const nested = (levels: number): Item => {
 };
 
 describe('illustrator document validation', () => {
+  it('counts clipping groups toward the 128-level nesting limit', () => {
+    let item: Item = path;
+    for (let depth = 0; depth < 128; depth++) {
+      item = { kind: 'clipGroup', clip: path.geometry, items: [item] };
+    }
+    expect(validates(withItems([item]))).not.toThrow();
+    const validate = validates(withItems([{ kind: 'clipGroup', clip: path.geometry, items: [item] }]));
+    expect(validate).toThrow(ValidationError);
+    expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+  });
+
   it('accepts a CMYK artboard with a spot path and an alpha raster', () => {
     expect(validates(document)).not.toThrow();
   });
@@ -594,6 +605,19 @@ describe('illustrator document validation', () => {
   });
 
   describe('paint and stroke', () => {
+    // ISO 32000-1:2008, 8.4.3.3 defines butt, round and projecting square caps.
+    it('accepts each line cap and refuses an unknown cap name', () => {
+      for (const cap of ['butt', 'round', 'projecting'] as const) {
+        const stroke = { paint: { kind: 'process' as const, cmyk: [0, 0, 0, 1] as const }, width: 2, cap };
+        expect(validates(withItems([{ ...path, stroke }]))).not.toThrow();
+      }
+      const stroke = { paint: { kind: 'process' as const, cmyk: [0, 0, 0, 1] as const }, width: 2 };
+      Object.defineProperty(stroke, 'cap', { value: 'square', enumerable: true });
+      const validate = validates(withItems([{ ...path, stroke }]));
+      expect(validate).toThrow(ValidationError);
+      expect(validate).toThrow(expect.objectContaining({ reason: 'illustrator-model' }));
+    });
+
     it('accepts a miter limit of one and rejects smaller or non-finite limits', () => {
       // ISO 32000-1:2008, 8.4.3.5: the miter limit is at least 1.
       expect(validates(withMiterLimit(1))).not.toThrow();

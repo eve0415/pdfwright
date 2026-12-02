@@ -6,6 +6,10 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { DEFAULT_FRACTION_DIGITS, formatInteger, formatNumber } from './formatNumber.ts';
 
 describe('number formatting', () => {
+  it('preserves the integers either side of zero while normalizing negative zero', () => {
+    expect([-1, -0, 0, 1].map(formatInteger)).toStrictEqual(['-1', '0', '0', '1']);
+  });
+
   it.each([
     [1.2345678901, 0, '1'],
     [1.2345678901, 1, '1.2'],

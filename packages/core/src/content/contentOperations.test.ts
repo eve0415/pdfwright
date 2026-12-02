@@ -473,6 +473,18 @@ const publicRead = (content: string | ReadonlyArray<string>, options?: ReadConte
 
 const operators = (result: Outcome): Array<string> => result.read.map(({ operator }) => operator);
 
+// The levels of arrays in each operation's first operand, each holding only the next and the innermost empty, counted without recursion; -1 for any other shape.
+const levels = (result: Outcome): Array<[string, number]> =>
+  result.read.map(({ operator, operands }) => {
+    let count = 0;
+    let operand: ContentOperand | undefined = operands[0];
+    while (operand?.kind === 'array' && operand.items.length === 1) {
+      count++;
+      operand = operand.items[0];
+    }
+    return [operator, operand === undefined ? 0 : operand.kind === 'array' && operand.items.length === 0 ? count + 1 : -1];
+  });
+
 // One operation per operator in the text, each without operands.
 const bare = (text: string): Array<ContentOperation> => {
   const read: Array<ContentOperation> = [];
@@ -622,6 +634,26 @@ describe('readContentOperations', () => {
       expect([operators(publicRead(dictionaries(3), { maxNesting: 3 })), publicRead(dictionaries(4), { maxNesting: 3 })]).toStrictEqual([
         ['BDC'],
         { read: [], thrown: 'ResourceLimitError max-nesting' },
+      ]);
+    });
+
+    it('reads arrays nested to the operand value limit under a raised maxNesting, in one stream or continued into the next', () => {
+      expect([
+        levels(publicRead(nested(16_384), { maxNesting: 16_384 })),
+        levels(publicRead([`q ${'['.repeat(9000)}`, `${'['.repeat(7384)}${']'.repeat(16_384)} TJ`], { maxNesting: 16_384 })),
+      ]).toStrictEqual([
+        [['TJ', 16_384]],
+        [
+          ['q', 0],
+          ['TJ', 16_384],
+        ],
+      ]);
+    });
+
+    it('refuses an operand one level past a raised maxNesting, and one value past the operand value limit', () => {
+      expect([publicRead(nested(16_384), { maxNesting: 16_383 }), publicRead(nested(16_385), { maxNesting: 100_000 })]).toStrictEqual([
+        { read: [], thrown: 'ResourceLimitError max-nesting' },
+        { read: [], thrown: 'ResourceLimitError object-values' },
       ]);
     });
 
