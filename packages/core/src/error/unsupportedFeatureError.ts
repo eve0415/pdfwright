@@ -24,7 +24,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `jpeg-color-transform` — An Adobe APP14 transform flag is above 2, or is 2 on an image with fewer than four components.
  * - `jpeg-components` — The JPEG frame has a component count other than 1, 3 or 4 (B.2.2).
  * - `jpeg-lossless` — The JPEG uses a lossless process.
- * - `jpeg-process` — The JPEG uses another unsupported process or specifies its line count in a DNL segment (B.2.5).
+ * - `jpeg-process` — The JPEG uses another unsupported process.
  * - `jpx-color-space` — A JPEG 2000 image has no classifiable RGB colour space.
  * - `luminosity-compressed-rgb-image` — An RGB image in a luminosity mask uses unsupported compression.
  * - `native-appearance` — The Illustrator native art has an unsupported appearance.

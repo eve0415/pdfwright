@@ -32,12 +32,12 @@ export class BitWriter {
     this.bytes.writeBytes(data);
   }
 
-  finish(): Uint8Array {
+  finish(): Uint8Array<ArrayBuffer> {
     this.alignByte();
     return this.bytes.toUint8Array();
   }
 
-  drain(): Uint8Array {
+  drain(): Uint8Array<ArrayBuffer> {
     return this.bytes.drain();
   }
 }

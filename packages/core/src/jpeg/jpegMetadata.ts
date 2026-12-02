@@ -60,7 +60,7 @@ export const readIccChunk = (data: ByteView, bounds: Bounds, chunks: IccChunks):
 };
 
 /** Concatenates the ICC chunks in sequence order, or returns undefined when the file has none; a profile longer than `maxBytes` throws ResourceLimitError before it is allocated. */
-export const assembleIccProfile = (chunks: IccChunks, offset: number, maxBytes: number): Uint8Array | undefined => {
+export const assembleIccProfile = (chunks: IccChunks, offset: number, maxBytes: number): Uint8Array<ArrayBuffer> | undefined => {
   if (chunks.count === 0) {
     return undefined;
   }

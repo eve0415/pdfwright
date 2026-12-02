@@ -1,4 +1,5 @@
 import type { SaveWarning } from '../save/saveWarning.ts';
+import type { SavedPdf } from './savedPdf.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -155,4 +156,24 @@ describe('processed bytes of streamed reads', () => {
     expect(() => currentMeter()).toThrow(OperationScopeError);
     await reader.cancel();
   });
+});
+
+it('passes joined PDF bytes to an ArrayBuffer-backed byte consumer', () => {
+  const expected = Uint8Array.of(1, 2, 3);
+  const acceptBytes: (bytes: Uint8Array<ArrayBuffer>) => void = bytes => {
+    expect(bytes).toStrictEqual(expected);
+  };
+  const chunks = [Uint8Array.of(1, 2), Uint8Array.of(3)];
+  const saves: ReadonlyArray<SavedPdf> = [
+    savedPdf(chunks),
+    streamedPdf(
+      function* () {
+        yield* chunks;
+      },
+      { mode: 'full', warnings: [], maxProcessedBytes: 3, maxImageBytes: 3 },
+    ),
+  ];
+  for (const saved of saves) {
+    acceptBytes(saved.toBytes());
+  }
 });

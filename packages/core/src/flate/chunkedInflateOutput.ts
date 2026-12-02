@@ -6,7 +6,7 @@ export class ChunkedInflateOutput {
   private chunk = new Uint8Array(65_536);
   private used = 0;
   private total = 0;
-  private readonly ready: Array<Uint8Array> = [];
+  private readonly ready: Array<Uint8Array<ArrayBuffer>> = [];
   private readonly limit: number;
 
   constructor(limit: number) {
@@ -58,11 +58,11 @@ export class ChunkedInflateOutput {
     }
   }
 
-  take(): Uint8Array | undefined {
+  take(): Uint8Array<ArrayBuffer> | undefined {
     return this.ready.shift();
   }
 
-  finish(): Uint8Array {
+  finish(): Uint8Array<ArrayBuffer> {
     return this.chunk.slice(0, this.used);
   }
 }

@@ -156,7 +156,7 @@ const sharedWithOtherPages = (context: ResourceContext, page: PageEntry, { refer
     return sameReference(entries?.get(category), reference);
   });
 
-const freeName = (taken: PdfDictionaryEntries, prefix: string): Uint8Array => {
+const freeName = (taken: PdfDictionaryEntries, prefix: string): Uint8Array<ArrayBuffer> => {
   for (let ordinal = 1; ; ordinal++) {
     const name = pdfName(`${prefix}${String(ordinal)}`).bytes;
     if (!taken.has(name)) {
@@ -262,7 +262,7 @@ export const addPageResource = (
   context: ResourceContext,
   page: PageEntry,
   request: { category: ResourceCategory; value: PdfObject; prefix?: string },
-): Uint8Array => {
+): Uint8Array<ArrayBuffer> => {
   const name = freeName(takenNames(context, page, request.category), request.prefix ?? DEFAULT_PREFIXES[request.category]);
   // ISO 32000-1:2008, 7.3.8.1: "All streams shall be indirect objects".
   const value = request.value.kind === 'stream' ? context.objects.add(request.value) : request.value;

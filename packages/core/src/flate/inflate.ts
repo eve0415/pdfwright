@@ -36,12 +36,12 @@ export interface ChunkedInflateOptions extends InflateOptions {
 }
 
 interface DecodedRaw {
-  data: Uint8Array;
+  data: Uint8Array<ArrayBuffer>;
   bytesConsumed: number;
 }
 
 interface InflatedZlib {
-  data: Uint8Array;
+  data: Uint8Array<ArrayBuffer>;
   warnings: Array<FlateWarning>;
 }
 
@@ -110,7 +110,7 @@ export class InflateOutput {
     this.bytes.copyBack(distance, length);
   }
 
-  toUint8Array(): Uint8Array {
+  toUint8Array(): Uint8Array<ArrayBuffer> {
     return this.bytes.toUint8Array();
   }
 }
@@ -275,7 +275,7 @@ const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRa
 };
 
 /** Decodes a raw DEFLATE stream under the output limit. */
-export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array =>
+export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array<ArrayBuffer> =>
   decodeRaw(data, new InflateOutput(maxOutputBytes(options), undefined)).data;
 
 // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
@@ -291,7 +291,7 @@ const checkZlibHeader = (length: number, cmf: number, flg: number): void => {
   }
 };
 
-const zlibResult = (data: Uint8Array, trailerOffset: number, length: number, expected: number): InflatedZlibWithEnd => {
+const zlibResult = (data: Uint8Array<ArrayBuffer>, trailerOffset: number, length: number, expected: number): InflatedZlibWithEnd => {
   const warnings: Array<FlateWarning> = [];
   // RFC 1950, 2.2 ends the stream with a four-byte ADLER32 field; without all four bytes there is no checksum to compare.
   if (length - trailerOffset < 4) {
@@ -357,7 +357,7 @@ const decodeCompressedChunks = function* (
   reader: BitReader | SpanBitReader,
   output: ChunkedInflateOutput,
   trees: readonly [Huffman, Huffman],
-): Generator<Uint8Array> {
+): Generator<Uint8Array<ArrayBuffer>> {
   // RFC 1951, 3.2.5 maps symbols 257-285 to lengths and distance symbols 0-29 to backward distances.
   for (;;) {
     const symbol = trees[0].read(reader);
@@ -406,7 +406,7 @@ const checkChunkTrailer = (data: StreamBytes, reader: BitReader | SpanBitReader,
   }
 };
 
-const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Array<FlateWarning>): Generator<Uint8Array> {
+const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Array<FlateWarning>): Generator<Uint8Array<ArrayBuffer>> {
   const input = isUint8Array(data) ? data : zlibSpans(data);
   let reader: BitReader | SpanBitReader;
   if (!isUint8Array(input)) {
@@ -469,7 +469,7 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
   checkChunkTrailer(data, reader, checksum, warnings);
 };
 
-const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, options?: ChunkedInflateOptions): Generator<Uint8Array> {
+const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, options?: ChunkedInflateOptions): Generator<Uint8Array<ArrayBuffer>> {
   const warnings: Array<FlateWarning> = [];
   const scan = decodeChunks(data, limit, warnings);
   let complete = false;
@@ -483,11 +483,11 @@ const scanThenDecodeChunks = function* (data: StreamBytes, limit: number, option
 };
 
 /** Inflates a zlib stream with a 32 KiB history window and at most one 64 KiB output chunk; maxOutputBytes is validated when called, before iteration starts. The input is copied by default; with copyInput: false it is borrowed until iteration ends. */
-export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions): Generator<Uint8Array> => {
+export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions): Generator<Uint8Array<ArrayBuffer>> => {
   const limit = maxOutputBytes(options);
   return scanThenDecodeChunks(options?.copyInput === false ? borrowBytes(data) : Uint8Array.from(data), limit, options);
 };
 
 /** Inflates borrowed encoded stream data under the chunked output limit. */
-export const inflateStreamChunks = (data: StreamBytes, options?: Omit<ChunkedInflateOptions, 'copyInput'>): Generator<Uint8Array> =>
+export const inflateStreamChunks = (data: StreamBytes, options?: Omit<ChunkedInflateOptions, 'copyInput'>): Generator<Uint8Array<ArrayBuffer>> =>
   scanThenDecodeChunks(data, maxOutputBytes(options), options);

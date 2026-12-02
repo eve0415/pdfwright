@@ -51,7 +51,7 @@ const nativeOptions = (options: WriteIllustratorPdfOptions): WriteNativeOptions 
 };
 
 /** Writes one visible PDF page and a matching Illustrator-native layer copy in its page-piece data. */
-export const writeIllustratorPdf = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): Uint8Array => {
+export const writeIllustratorPdf = (model: IllustratorDocument, options: WriteIllustratorPdfOptions = {}): Uint8Array<ArrayBuffer> => {
   const { compression } = options;
   const supplied: unknown = compression;
   if (
