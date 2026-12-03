@@ -25,6 +25,9 @@ import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { currentMeter } from './operation.ts';
 
+/** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
+export type Aside = <R>(read: () => R) => R;
+
 export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
   /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the four object streams used last are kept decoded outside both. */
@@ -394,8 +397,8 @@ export class ObjectStore {
     }
   }
 
-  private parseCompressed(objectNumber: number, streamNumber: number, index: number): StoredObject {
-    const stream = this.objectStream(streamNumber);
+  private parseCompressed(objectNumber: number, streamNumber: number, index: number, aside: Aside | undefined): StoredObject {
+    const stream = aside === undefined ? this.objectStream(streamNumber) : aside(() => this.objectStream(streamNumber));
     let clean = true;
     const value = parseMember(
       stream,
@@ -426,11 +429,14 @@ export class ObjectStore {
     return this.duplicateKeys.has(objectNumber);
   }
 
-  /** Parses an object from its span, bypassing the cache; undefined for free and absent object numbers. With `data` 'skip', a stream's data is left empty. */
-  parse(objectNumber: number, data: 'read' | 'skip' = 'read'): StoredObject | undefined {
+  /**
+   * Parses an object from its span, bypassing the cache; undefined for free and absent object numbers. With `data` 'skip', a stream's data is left empty.
+   * `aside` runs the reads of other objects the parse needs: resolving an indirect Length, and decoding the object stream that holds the object.
+   */
+  parse(objectNumber: number, data: 'read' | 'skip' = 'read', aside?: Aside): StoredObject | undefined {
     const entry = this.index.get(objectNumber);
     if (entry.type === COMPRESSED) {
-      return this.parseCompressed(objectNumber, entry.location, entry.generation);
+      return this.parseCompressed(objectNumber, entry.location, entry.generation, aside);
     }
     if (entry.type !== IN_FILE) {
       return undefined;
@@ -454,7 +460,8 @@ export class ObjectStore {
             ...lexContext,
             maxNesting: this.context.maxNesting,
             maxObjectValues: this.context.maxObjectValues,
-            resolveLength: (number, generation) => this.resolveLength(number, generation),
+            resolveLength: (number, generation) =>
+              aside === undefined ? this.resolveLength(number, generation) : aside(() => this.resolveLength(number, generation)),
             endstreams: this.endstreams,
             source: this.source,
             data,
@@ -475,8 +482,9 @@ export class ObjectStore {
   /**
    * The parsed object from the cache when present, and otherwise parsed without a stream's data, a stream then not cached: its data is then empty, and its source says where the data is, without allocating views of that data.
    * A stream whose Length does not hold is read as load reads it, its end found from the index of the source's endstream keywords, with the same span.
+   * `aside` runs the reads of other objects a parse needs, as for `parse`; a cached object needs none.
    */
-  loadWithoutData(objectNumber: number): StoredObject | undefined {
+  loadWithoutData(objectNumber: number, aside?: Aside): StoredObject | undefined {
     this.watcher?.(objectNumber);
     const hit = this.cachedObject(objectNumber);
     if (hit !== undefined) {
@@ -484,7 +492,7 @@ export class ObjectStore {
       this.cache.set(objectNumber, hit);
       return hit.object;
     }
-    const object = this.parse(objectNumber, 'skip');
+    const object = this.parse(objectNumber, 'skip', aside);
     // Only a stream lacks anything a later read needs, so any other object is cached as load caches it.
     if (object !== undefined && object.value.kind !== 'stream') {
       this.remember(object);

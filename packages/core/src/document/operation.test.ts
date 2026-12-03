@@ -14,6 +14,7 @@ import { pdfDate } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { structureBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
@@ -39,6 +40,7 @@ import {
   operationBudgets,
   OperationScopeError,
   withBudgets,
+  withinBudget,
   withOperation,
   withScope,
 } from './operation.ts';
@@ -122,6 +124,54 @@ describe('operation scope', () => {
 
   it('defaults image work to 4 GiB until 64 times the source exceeds it', () => {
     expect([0, 67_108_863, 67_108_864, 67_108_865].map(defaultMaxImageBytes)).toStrictEqual([4_294_967_296, 4_294_967_296, 4_294_967_296, 4_294_967_360]);
+  });
+
+  it('counts every charge inside a budget against both it and the operation, and restores the operation meter after it', () => {
+    const counted = structureBytesBudget(10);
+    const used = withOperation([first], budget(100), () => {
+      currentMeter().charge(3);
+      withinBudget(counted, () => {
+        currentMeter().charge(4);
+        withOperation([first], budget(1000), () => {
+          currentMeter().charge(6);
+        });
+      });
+      currentMeter().charge(20);
+      return currentMeter().used;
+    });
+    expect([counted.used, used]).toStrictEqual([10, 33]);
+  });
+
+  it('throws the inner budget reason one step past its limit while the operation has room', () => {
+    const counted = structureBytesBudget(10);
+    const charge = (steps: number) => () => {
+      withOperation([first], budget(100), () => {
+        withinBudget(counted, () => {
+          currentMeter().charge(steps);
+        });
+      });
+    };
+    expect(charge(10)).not.toThrow();
+    expect(charge(1)).toThrow(ResourceLimitError);
+    expect(charge(1)).toThrow(expect.objectContaining({ reason: 'max-structure-bytes' }));
+  });
+
+  it('throws the operation reason when the operation has no more room than the inner budget', () => {
+    expect(() => {
+      withOperation([first], budget(10), () => {
+        withinBudget(structureBytesBudget(10), () => {
+          currentMeter().charge(11);
+        });
+      });
+    }).toThrow(exhausted);
+    expect(() => {
+      withOperation([first], budget(10), () => {
+        currentMeter().charge(5);
+        withinBudget(structureBytesBudget(8), () => {
+          currentMeter().charge(6);
+        });
+      });
+    }).toThrow(exhausted);
   });
 
   it('installs caller-held budgets around one step and restores the running operation after it', () => {

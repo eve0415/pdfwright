@@ -41,12 +41,15 @@ let active: Operation | undefined;
 // The processed-bytes caps running now, each on the documents it names, innermost last.
 const caps: Array<{ readonly owners: ReadonlyArray<object>; readonly meter: WorkBudget }> = [];
 
+// A meter with no limit of its own whose every charge also counts against `meter` and each of `others`; on a tie `meter` throws, as it comes first.
+const jointMeter = (meter: WorkBudget, others: ReadonlyArray<WorkBudget>): WorkBudget => processedBytesBudget(Number.POSITIVE_INFINITY, [meter, ...others]);
+
 // `meter`, made to count every charge also against each running cap on any of `owners` that it does not count against already.
 const capped = (owners: ReadonlyArray<object>, meter: WorkBudget): WorkBudget => {
   const reached = caps.flatMap(cap =>
     cap.owners.some(owner => owners.includes(owner)) && cap.meter !== meter && !meter.enclosing.includes(cap.meter) ? [cap.meter] : [],
   );
-  return reached.length === 0 ? meter : processedBytesBudget(Number.POSITIVE_INFINITY, [meter, ...reached]);
+  return reached.length === 0 ? meter : jointMeter(meter, reached);
 };
 
 const GIBIBYTE = 1024 * 1024 * 1024;
@@ -73,6 +76,15 @@ const running = (): Operation => {
 
 /** The meter of the running operation; throws OperationScopeError outside one, so a path without a scope fails rather than going uncharged. */
 export const currentMeter = (): WorkBudget => running().budgets.meter;
+
+/**
+ * Runs `run` with every charge to the running operation's meter counted against `budget` as well, so that the work `run` does stops at whichever runs out first.
+ * The joint meter has no limit of its own, and on a tie the operation's meter throws, so `budget` refuses only work the operation's meter has room for.
+ */
+export const withinBudget = <T>(budget: WorkBudget, run: () => T): T => {
+  const { owners, budgets, kind } = running();
+  return installed({ owners, budgets: { ...budgets, meter: jointMeter(budgets.meter, [budget]) }, kind }, run);
+};
 
 /** The running operation's meter, when a helper can also be called independently of a document. */
 export const optionalCurrentMeter = (): WorkBudget | undefined => active?.budgets.meter;

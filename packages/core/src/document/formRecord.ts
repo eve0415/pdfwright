@@ -18,28 +18,31 @@ export interface PlacementReport {
   readonly userUnit: number;
   /** The form's transparency group, if any; added means the page had no group. colorSpace is the PDF name of the blending space or the first name of its array definition. */
   readonly group: { readonly isolated: boolean; readonly knockout: boolean; readonly colorSpace: string | undefined; readonly added: boolean } | undefined;
-  /** Where the effective resources come from; shared denotes an indirect resources dictionary used by more than one page. */
-  readonly resources: 'own' | 'inherited' | 'shared';
+  /** Where the effective resources come from; shared denotes an indirect resources dictionary used by more than one page. Absent when `report.resources` is false. */
+  readonly resources?: 'own' | 'inherited' | 'shared';
   /** New copied objects, their estimated heap bytes including direct roots, and objects reused from earlier placements. */
   readonly copied: { readonly objects: number; readonly bytes: number; readonly reused: number };
+  /** The bytes this call processed reading source objects it does not copy, as `maxStructureBytes` counts them. */
+  readonly structureBytes: number;
   /** Colorant names declared by copied Separation and DeviceN colour spaces, sorted by name bytes with #xx escapes decoded. Each name is an array of its own. */
   readonly colorants: ReadonlyArray<Uint8Array<ArrayBuffer>>;
   /** Whether a copied graphics state enables stroking or nonstroking overprint. */
   readonly overprint: boolean;
-  /** The source's output intent names, which stay with that document. */
-  readonly outputIntents: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
+  /** The source's output intent names, which stay with that document. Absent when `report.outputIntents` is false. */
+  readonly outputIntents?: ReadonlyArray<{ readonly subtype: string; readonly outputConditionIdentifier: string }>;
   /** The optional content reached by the form. */
   readonly optionalContent: {
     /** Names of group copies first prepared for this target by this call. They are saved only if a form using them is drawn. */
     readonly addedGroups: ReadonlyArray<string>;
     /** Reached groups that are off under the source's default configuration, counting reused groups and excluding usage overrides. */
     readonly hidden: number;
-    /** Number of source alternate configurations that stay with the source. */
-    readonly alternateConfigurations: number;
+    /** Number of source alternate configurations that stay with the source. Absent when `report.alternateConfigurations` is false. */
+    readonly alternateConfigurations?: number;
   };
   /** Printable annotations and entries left behind, the source document's structure tree presence, and objects that use the caller's resources. */
   readonly leftBehind: {
-    readonly printableAnnotations: number;
+    /** Absent when `report.printableAnnotations` is false. */
+    readonly printableAnnotations?: number;
     /** Whether the source catalog has a StructTreeRoot entry. */
     readonly sourceHasStructureTree: boolean;
     readonly severedReferences: number;
