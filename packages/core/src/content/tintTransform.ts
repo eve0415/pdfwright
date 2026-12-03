@@ -228,8 +228,8 @@ export class TintTransforms {
   // Built transforms by the indirect function or, for a direct function, the indirect space they come from, which stays the same object however often the document parses it again, and by space object for a direct space with a direct function. An entry under a reference always reflects what that reference resolves to at the current object revision: a function is built through the resolver, which reads its current body, a caller passes a space's reference only for a space it read at the current revision, and an edit drops every entry.
   private keyed = new Map<string, Slot>();
   private direct = new WeakMap<PdfObject, Slot>();
-  // What each object read is counted as holding, walked once for each parsed object, a stream known by its dictionary since each build decodes it into a new object, and the values walked in all.
-  private counted = new WeakMap<object, Counted>();
+  // What each object read is counted as holding, walked once for each parsed object, a stream known by its dictionary since each build decodes it into a new object, and the values walked in all. An edit keeps it: an edit stores new objects and changes none in place, so a count kept for an object stays true.
+  private readonly counted = new WeakMap<object, Counted>();
   private walked = 0;
   // The slots of built transforms, least recently used first, the bytes they are counted as holding, and the slot used last among them.
   private held = new Set<Slot>();
@@ -290,7 +290,6 @@ export class TintTransforms {
       this.revision = this.document.objects.objectRevision;
       this.keyed = new Map();
       this.direct = new WeakMap();
-      this.counted = new WeakMap();
       this.held = new Set();
       this.heldBytes = 0;
       this.newest = undefined;
