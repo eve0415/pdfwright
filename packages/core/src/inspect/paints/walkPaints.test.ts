@@ -14,7 +14,7 @@ import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { pt } from '../../length/length.ts';
 import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
-import { buildPdf, latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { listColorants } from '../colorants/listColorants.ts';
 import { listFonts } from '../fonts/listFonts.ts';
@@ -1148,6 +1148,37 @@ const spotSpaces = (separation: string, gray: string): string => `/ColorSpace<</
 const twoFills = (): ReturnType<typeof loadDocument> => loadDocument(textPdfBytes({ pages: [{ content: `${FILL} ${FILL}` }] }));
 const none = (): undefined => undefined;
 
+// The grey of each paint a walk of page 0 gives, with `after` called after each paint with the number of paints so far.
+const greysOf = (document: LoadedDocument, after: (paints: number) => void = () => undefined): ReadonlyArray<ReadonlyArray<number> | undefined> => {
+  const greys: Array<ReadonlyArray<number> | undefined> = [];
+  walkPaints(document, 0, paint => {
+    greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+    after(greys.length);
+    return undefined;
+  });
+  return greys;
+};
+
+// A copy of the bytes of a page drawing form 110, which fills in grey 0.25, with `change` writing the form's data for grey 0.75 over it in place.
+const changing = (content: string, data: string, resources = '') => {
+  const before = latin1Bytes(hex(`0.25 g ${data}`));
+  const bytes = textPdfBytes({
+    pages: [{ content, resources: '/XObject<</Fm1 110 0 R>>' }],
+    objects: [
+      { number: 110, body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 50 50]${resources}/Filter/ASCIIHexDecode`, latin1Text(before)) },
+      { number: 111, body: '<</Unread true>>' },
+    ],
+  });
+  const at = latin1Text(bytes).indexOf(latin1Text(before));
+  const change = (): void => {
+    bytes.set(latin1Bytes(hex(`0.75 g ${data}`)), at);
+  };
+  const restore = (): void => {
+    bytes.set(before, at);
+  };
+  return { bytes, change, restore };
+};
+
 describe('options and limits', () => {
   it('refuses a page that is not a page, a callback that is not a function and options outside their types', () => {
     const loaded = twoFills();
@@ -1411,6 +1442,47 @@ describe('options and limits', () => {
       return undefined;
     });
     expect(greys).toStrictEqual([[0.25], [0.25], [0.75], [0.75]]);
+  });
+
+  const FIVE_DRAWS = '/Fm1 Do /Fm1 Do /Fm1 Do /Fm1 Do /Fm1 Do';
+
+  it('reads the input as it was for draws of a form decoded again in the walk when the caller changes it during the walk, and the change in the next walk', () => {
+    const { bytes, change } = changing(FIVE_DRAWS, FILL);
+    const document = loadDocument(bytes);
+    const during = greysOf(document, paints => {
+      if (paints === 2) {
+        change();
+      }
+    });
+    expect([during, greysOf(document)]).toStrictEqual([Array.from({ length: 5 }, () => [0.25]), Array.from({ length: 5 }, () => [0.75])]);
+  });
+
+  it('decodes a form twice again after an edit during the walk before it reads the content it keeps', () => {
+    // The callback sets object 111, which the walk does not read, after paint 2, changes the input after paint 3 and restores it after paint 4: draw 4 decodes the change and keeps it for draw 5.
+    const { bytes, change, restore } = changing(FIVE_DRAWS, FILL);
+    const document = loadDocument(bytes);
+    const greys = greysOf(document, paints => {
+      if (paints === 2) {
+        document.set(pdfReference(111, 0), document.get(pdfReference(111, 0)));
+      } else if (paints === 3) {
+        change();
+      } else if (paints === 4) {
+        restore();
+      }
+    });
+    expect(greys).toStrictEqual([[0.25], [0.25], [0.25], [0.75], [0.75]]);
+  });
+
+  it('keeps no content from the decode of a form for a draw of itself, which is refused', () => {
+    // Form 110 draws itself after its fill, and the input changes at the page's own fill between the first and second draws: the decode for the refused draw inside the first is not what the second reads.
+    const { bytes, change } = changing(`/Fm1 Do ${FILL} /Fm1 Do /Fm1 Do`, `${FILL} /Fm1 Do`, '/Resources<</XObject<</Fm1 110 0 R>>>>');
+    const document = loadDocument(bytes);
+    const greys = greysOf(document, paints => {
+      if (paints === 2) {
+        change();
+      }
+    });
+    expect(greys).toStrictEqual([[0.25], [0], [0.75], [0.75]]);
   });
 
   it('runs inside the document operation, sharing its budget with no other call', () => {
