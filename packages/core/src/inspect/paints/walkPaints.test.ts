@@ -1946,34 +1946,62 @@ describe('forms walked once for each state', () => {
     expect(greys).toStrictEqual([[0.25], [0.75], [0.75]]);
   });
 
-  it('walks at every draw a form whose run reads a stream set with an array, which the caller can change during the walk without an edit', () => {
-    const document = loadDocument(
-      textPdfBytes({
-        pages: [{ content: '/F Do /F Do /F Do', resources: '/XObject<</F 110 0 R>>' }],
-        objects: [formWith(110, '/XObject<</G 111 0 R>>', '/G Do'), form(111, FILL)],
-      }),
-    );
-    const placed = document.get(pdfReference(111, 0));
-    if (placed.kind !== 'stream') {
-      throw new Error('object 111 is not a stream');
-    }
-    const data = latin1Bytes(`0.25 g ${FILL}`);
-    document.set(pdfReference(111, 0), { kind: 'stream', dictionary: placed.dictionary, data });
-    const greys: Array<ReadonlyArray<number> | undefined> = [];
-    walkPaints(
-      document,
-      0,
-      paint => {
-        greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
-        if (greys.length === 1) {
-          data.set(latin1Bytes(`0.75 g ${FILL}`));
+  // Form 110 reaches object 111 as the case names; object 111 is set with an array the callback changes at the first paint, from a grey of 0.25 to one of 0.75.
+  it.each([
+    ['draws a form', [formWith(110, '/XObject<</G 111 0 R>>', '/G Do'), form(111, '')], `0.25 g ${FILL}`, `0.75 g ${FILL}`],
+    [
+      'paints a tiling pattern whose cell is',
+      [
+        formWith(110, '/Pattern<</P 111 0 R>>', `/Pattern cs /P scn ${FILL}`),
+        { number: 111, body: streamBody('/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '') },
+      ],
+      `0.25 g ${FILL}`,
+      `0.75 g ${FILL}`,
+    ],
+    [
+      'shows a Type 3 glyph whose procedure is',
+      [formWith(110, '/Font<</T3 100 0 R>>', 'BT /T3 10 Tf (a) Tj ET'), TYPE3('/a 111 0 R'), { number: 111, body: streamBody('', '') }],
+      `0 0 d0 0.25 g ${FILL}`,
+      `0 0 d0 0.75 g ${FILL}`,
+    ],
+    [
+      'paints in an Indexed space whose lookup is',
+      [formWith(110, '/ColorSpace<</I[/Indexed/DeviceGray 0 111 0 R]>>', `/I cs 0 sc ${FILL}`), form(111, '')],
+      '\u0040',
+      '\u00BF',
+    ],
+  ] as const)(
+    'walks at every draw a form whose run %s a stream set with an array, which the caller can change during the walk without an edit',
+    (_name, objects, before, after) => {
+      const greys = (forms: Forms): ReadonlyArray<ReadonlyArray<number> | undefined> => {
+        const document = loadDocument(textPdfBytes({ pages: [{ content: '/F Do /F Do /F Do', resources: '/XObject<</F 110 0 R>>' }], objects }));
+        const placed = document.get(pdfReference(111, 0));
+        if (placed.kind !== 'stream') {
+          throw new Error('object 111 is not a stream');
         }
-        return undefined;
-      },
-      { forms: 'once-per-state' },
-    );
-    expect(greys).toStrictEqual([[0.25], [0.75], [0.75]]);
-  });
+        const data = latin1Bytes(before);
+        document.set(pdfReference(111, 0), { kind: 'stream', dictionary: placed.dictionary, data });
+        const seen: Array<ReadonlyArray<number> | undefined> = [];
+        walkPaints(
+          document,
+          0,
+          paint => {
+            if (paint.mark === 'colour') {
+              seen.push(paint.colour.components.map(component => Math.round(component * 4) / 4));
+            }
+            if (seen.length === 1) {
+              data.set(latin1Bytes(after));
+            }
+            return undefined;
+          },
+          { forms },
+        );
+        return seen;
+      };
+      expect(greys('once-per-state')).toStrictEqual(greys('every-draw'));
+      expect(greys('every-draw')).toStrictEqual([[0.25], [0.75], [0.75]]);
+    },
+  );
 
   it('reports Type 3 text of a missing glyph that an earlier form left waiting where a skipped draw would have ended the wait', () => {
     // Form 111 shows a glyph without a procedure at alpha 0.5, which waits for a paint of its procedure; the second draw of form 110 ends the wait, and form 113, drawn deeper through 112, shows another.

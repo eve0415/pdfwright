@@ -1360,6 +1360,7 @@ class Interpreter {
     }
     if (this.memo !== undefined) {
       this.shallowest = Math.min(this.shallowest ?? Infinity, scope.context.sources.length);
+      this.countEditedLookups(colorSpaces);
     }
     stopAt(
       this.handlers.paint?.({
@@ -2725,6 +2726,21 @@ class Interpreter {
     }
     if (this.document.objects.objectRevision === revision && this.colouredGlyphPaints === glyphPaints && this.editedReads === editedReads) {
       this.memo?.store(key, { ...counter, shallowest });
+    }
+  }
+
+  // 8.6.6.3: a consumer reads an Indexed space's lookup for each paint in it, so a lookup stream an edit set or added, whose data the caller may change without an edit, is a read of it at each such paint.
+  private countEditedLookups(colorSpaces: ReadonlyArray<ColorSpaceUse>): void {
+    const { changes } = this.document.objects;
+    if (changes.size === 0) {
+      return;
+    }
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : this.quietly(value));
+    for (const { space } of colorSpaces) {
+      const lookup = space?.kind === 'array' ? space.items[3] : undefined;
+      if (lookup?.kind === 'reference' && changes.has(lookup.objectNumber) && colorSpaceFamily(read, space) === 'Indexed') {
+        this.editedReads++;
+      }
     }
   }
 
