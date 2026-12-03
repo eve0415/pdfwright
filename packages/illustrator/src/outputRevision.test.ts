@@ -7,9 +7,9 @@ import { assert, expect, it } from 'vitest';
 const expected = {
   revision: 1,
   hashes: {
-    layered: 'c7966463b4c03537891a28401081cd7f89827f18d291a11cd7f9d903e8bec4c2',
-    layeredRawBlocks: 'c632c7fb59852560e67b55fa730d7a0f4212cdc28700f917e07dd0e8b2de9305',
-    layeredExternalFrame: '1a7fdbbd8fabf139f9ec2aea3c60a3aa39af3f162c94648bc247058e09af122c',
+    layered: '1aee018ef3b171c7d336cdfb3b8802aba9f3d8db24545b8a296ff385d4b381f9',
+    layeredRawBlocks: '4eab45ab8c6f3b956ce7ac7851a76c5adda73014e2b4ed63eb52233fcaafe7a0',
+    layeredExternalFrame: 'db907551e21a78a26df904f6b94b0fec0832eba430d274144e125a42984ee1fc',
   },
 };
 
@@ -27,7 +27,7 @@ const geometry: PathGeometry = {
     },
   ],
 };
-const varnish: SpotColor = { name: 'Varnish #1', alternate: { space: 'cmyk', components: [0.12345678901234, 0, 0.27, 0.01] } };
+const varnish: SpotColor = { name: 'Varnish #1', alternate: { space: 'cmyk', components: [0.123454999996, 0, 0.27, 0.01] } };
 const artwork: IllustratorDocument = {
   artboards: [{ name: 'Front', width: 40, height: 35 }],
   bleed: 2,
@@ -62,6 +62,7 @@ const artwork: IllustratorDocument = {
     {
       name: 'Varnish',
       items: [
+        { kind: 'clipGroup', clip: geometry, items: [] },
         {
           kind: 'path',
           geometry,

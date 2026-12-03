@@ -38,7 +38,7 @@ const expected = {
   hashes: {
     classic: 'b7a482bc6ac6fddbffcc353ae531fe3857f38d4750ae32781419716bbbcb10eb',
     packed: '0a326d70a7c38c3367725e045bf65a9c81c3c7860f7ce3a2e429ab7f388e67e4',
-    placed: 'e78b428355db9e0406d2df7a850cd76505edafd3992d46c1b01da6359a3701ca',
+    placed: '577c26cec64c3ef9b45018f07e9b5d2b8ac316159ad5e12ad38d3507100339ff',
     edited: '0b9c12d2290b8f78b70544def93611c3167676637263cb54dc4557d16a747830',
     editedPacked: 'bddef7e843316bb5c0053bae8e95155c8d47576b420667392f680c85c47d01fb',
     preservedObjectStreams: '4b966cf0379b775035abe8800c901b59303086e05c72848ed24f0c0401d3e039',
@@ -193,7 +193,7 @@ const placedPage = () => {
       '/ExtGState<</T 5 0 R>>/ColorSpace<</FT[/Separation/Spot/DeviceCMYK 6 0 R]>>/Properties<</A 7 0 R/B 8 0 R>>',
       '/T gs /FT cs 0.37 scn /OC /A BDC 3 4 16 9 re f EMC /OC /B BDC 4 5 12 8 re f EMC',
       [
-        { number: 5, body: `<</Type/ExtGState/ca 0.65/DeepState${deepState}/Note(a\\(b\\)\\\\c\\r\\351)>>` },
+        { number: 5, body: `<</Type/ExtGState/ca 0.65/DeepState${deepState}/Note(a\\(b\\)\\\\c\\r\\351)/X<</FT/Zz>>>>` },
         { number: 6, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>' },
         { number: 7, body: '<</Type/OCG/Name(A)/Usage<</Print<</PrintState/ON>>/View<</ViewState/ON>>>>>>' },
         { number: 8, body: '<</Type/OCG/Name(B)/Usage<</Print<</PrintState/OFF>>/View<</ViewState/ON>>>>>>' },
