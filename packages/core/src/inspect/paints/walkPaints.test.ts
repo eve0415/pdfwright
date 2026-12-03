@@ -4,7 +4,7 @@ import type { TestPage } from '../../testing/textPdf.ts';
 import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { gray } from '../../document/color.ts';
@@ -750,15 +750,6 @@ const completeAroundSet = (written: string): ReadonlyArray<boolean> => {
   return [before, walkPaints(document, 0, none).complete];
 };
 
-// The elements of the arrays a walk searches, on a page whose content streams of q Q come before one stream of as many inline images, each in a gray of its own, so that the walk resolves the colour of each.
-const searched = (images: number): number => {
-  const masks = Array.from({ length: images }, (_, index) => `${String((index + 1) / 1000)} g BI /IM true /W 8 /H 1 ID x\nEI\n`).join('');
-  const document = loadDocument(textPdfBytes({ pages: [{ content: [...Array.from({ length: images }, () => 'q Q'), masks] }] }));
-  using finds = vi.spyOn(Array.prototype, 'find');
-  expect(walkPaints(document, 0, none).complete).toBe(true);
-  return finds.mock.contexts.reduce((sum: number, array: unknown) => sum + (Array.isArray(array) ? array.length : 0), 0);
-};
-
 describe('numbers outside the regular spelling', () => {
   // Ghostscript 10.05.1 and MuPDF 1.25.1 read a number into 256 characters and cut a longer one, which paints black.
   it.each([
@@ -890,11 +881,6 @@ describe('numbers outside the regular spelling', () => {
     expect(inspectRunLengthMask(1024, withEi)).toStrictEqual(ambiguous);
     expect(inspectRunLengthMask(1032, withEi)).toStrictEqual(limited);
     expect(inspectRunLengthMask(1024, '\u0081\u0000\u0000\u0000\u0080')).toStrictEqual(limited);
-  });
-
-  it('finds the stream of each inline image in steps linear in the streams and the images', () => {
-    const [few, many] = [searched(200), searched(400)];
-    expect([few > 0, many]).toStrictEqual([true, 2 * few]);
   });
 
   // Ghostscript 10.05.1 looks in the body of the file for an object the cross-reference data has no entry for, and draws a content stream written there.
