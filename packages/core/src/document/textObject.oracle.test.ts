@@ -11,6 +11,7 @@ import { embedFont } from '../font/embed/embedFont.ts';
 import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -97,6 +98,39 @@ describe('content.text against Ghostscript, MuPDF, Poppler and pdftotext', () =>
 
 const rasterWidth = 210;
 const rasterHeight = 130;
+
+it('extracts the base, mark and following letter on one line', async () => {
+  const face = parseTrueTypeFont(
+    syntheticTrueType({
+      name: 'Accent-Text',
+      glyphs: [
+        { advance: 500 },
+        { advance: 720, box: [100, -100, 580, 620] },
+        { advance: 1000, box: [110, 400, 310, 500] },
+        { advance: 490, box: [10, 0, 420, 430] },
+      ],
+      characters: [
+        [0x51, 1],
+        [0x3_01, 2],
+        [0x61, 3],
+      ],
+    }),
+  );
+  const input = 'Q\u0301a';
+  const document = createDocument();
+  const font = embedFont(document, face);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+    content.text(text => {
+      text.font(font, 20);
+      text.matrix(1, 0, 0, 1, 20, 40);
+      text.show(input);
+    });
+  });
+  const lines = await withFile(document.save().toBytes(), async file =>
+    Promise.all([runText('mutool', ['draw', '-q', '-F', 'txt', file]), runText('pdftotext', [file, '-'])]),
+  );
+  expect(lines.map(text => text.trim())).toStrictEqual([input, input]);
+});
 
 const accentRaster = async (input: string): Promise<Uint8Array> => {
   const document = createDocument();

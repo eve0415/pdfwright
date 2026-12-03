@@ -8,11 +8,12 @@ import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
 import { markPlacer } from './markPlacement.ts';
 
-/** A contiguous run of CIDs under one ActualText span, with its attached marks first. */
+/** A contiguous run of CIDs under one ActualText span, with the base followed by its attached marks. */
 export interface TextSpan {
   readonly start: number;
   readonly end: number;
   readonly text: string;
+  readonly baseWidth: number;
   readonly marks: ReadonlyArray<MarkPlacement>;
 }
 
@@ -67,6 +68,7 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
     const start = units.length;
     const marks: Array<MarkPlacement> = [];
     const baseWidth = font.advanceWidth(base.glyph) * scale;
+    units.push({ glyph: base.glyph, text: '' });
     let placeMark: ReturnType<typeof markPlacer> | undefined;
     for (const glyph of glyphs) {
       if (glyph.mark) {
@@ -80,12 +82,12 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
         units.push({ glyph: glyph.glyph, text: '', positioned: true });
       }
     }
-    for (const glyph of glyphs) {
+    for (const glyph of glyphs.slice(1)) {
       if (!glyph.mark) {
         units.push({ glyph: glyph.glyph, text: '' });
       }
     }
-    spans.push({ start, end: units.length, text: source, marks });
+    spans.push({ start, end: units.length, text: source, baseWidth, marks });
   }
   return { units, spans };
 };

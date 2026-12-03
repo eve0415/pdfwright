@@ -108,23 +108,25 @@ const showCommands = (run: PreparedText, spacing: string, rise: string, size: nu
   for (const span of run.spans) {
     showCodes(next, span.start);
     commands.push(actualTextStart(span.text));
+    showCodes(span.start, span.start + 1);
     if (span.marks.length > 0) {
       if (spacing !== '0') {
         commands.push('0 Tc\n');
       }
       let currentRise = rise;
       // ISO 32000-1:2008, 9.4.3–9.4.4: TJ moves the pen in thousandths of an em and Ts shifts the ink without moving the pen or line matrix.
-      // Paint the marks before the base so neither the base's advance nor its character spacing has to be undone.
+      // Each mark starts after the base's width and character spacing and returns the pen to that same position.
+      const advance = Number(number(span.baseWidth)) + (size === 0 ? 0 : (1000 * Number(spacing)) / size);
       for (const [index, mark] of span.marks.entries()) {
         const raised = mark.y === 0 ? rise : number(Number(rise) + (mark.y / 1000) * size);
         if (raised !== currentRise) {
           commands.push(`${raised} Ts\n`);
           currentRise = raised;
         }
-        const x = number(mark.x);
-        const correction = number(add(pt(Number(x)), pt(Number(number(mark.width)))));
-        const start = 2 * (span.start + index);
-        commands.push(`[${number(-Number(x))} <${hexBytes(run.codes.subarray(start, start + 2))}> ${correction}] TJ\n`);
+        const back = number(advance - mark.x);
+        const correction = number(add(pt(-Number(back)), pt(Number(number(mark.width)))));
+        const start = 2 * (span.start + index + 1);
+        commands.push(`[${back} <${hexBytes(run.codes.subarray(start, start + 2))}> ${correction}] TJ\n`);
       }
       if (currentRise !== rise) {
         commands.push(`${rise} Ts\n`);
@@ -133,7 +135,7 @@ const showCommands = (run: PreparedText, spacing: string, rise: string, size: nu
         commands.push(`${spacing} Tc\n`);
       }
     }
-    showCodes(span.start + span.marks.length, span.end);
+    showCodes(span.start + span.marks.length + 1, span.end);
     commands.push('EMC\n');
     next = span.end;
   }

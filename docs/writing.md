@@ -10,6 +10,8 @@ This page covers saving a document made with `createDocument`. The [README](../R
 
 The original text is recorded in ToUnicode for a single glyph or ActualText for a cluster drawn with multiple glyphs. A combining cluster can contain up to 256 UTF-16 code units. Longer clusters throw `ResourceLimitError` with reason `glyph-cluster-text`.
 
+The base is painted before its attached marks inside the ActualText span. Extraction in paint order can insert a line break between a raised mark and the following letter.
+
 These APIs apply no kerning or ligatures and do not read GSUB, GPOS or GDEF. Use [`drawGlyphs`](../packages/core/README.md#drawing-text) to draw fully shaped glyphs with explicit advances and offsets.
 
 ## Object streams

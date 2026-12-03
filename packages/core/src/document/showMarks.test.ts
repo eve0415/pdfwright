@@ -113,7 +113,7 @@ describe('combining marks in show', () => {
   it('uses a composed base with residual marks and preserves composition exclusions, singleton mappings and explicit variants', () => {
     const input = 'S\u0301\u3099क\u093c神\u0301S\u0341S\ufe0f\u0301ḋ\u0323';
     const page = show(input);
-    expect(page.glyphs.map(glyph => glyph.gid)).toStrictEqual([3, 2, 4, 1, 3, 6, 3, 1, 3, 8, 3, 2]);
+    expect(page.glyphs.map(glyph => glyph.gid)).toStrictEqual([2, 3, 1, 4, 6, 3, 1, 3, 8, 3, 2, 3]);
     expect(sources(page)).toBe(input);
   });
 
@@ -169,8 +169,8 @@ describe('combining marks in show', () => {
       },
     );
     expect(page.glyphs.map(glyph => [glyph.gid, glyph.origin])).toStrictEqual([
-      [3, [expect.closeTo(50.35, 8), expect.closeTo(21.3, 8)]],
       [1, [56, 20]],
+      [3, [expect.closeTo(50.35, 8), expect.closeTo(21.3, 8)]],
       [5, [56, expect.closeTo(28.2, 8)]],
       [5, [56, expect.closeTo(34.1, 8)]],
       [5, [68, 23]],
