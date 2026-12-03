@@ -408,13 +408,147 @@ describe('clip work', () => {
   });
 
   it(
-    'counts no edge for a subpath of one point',
+    'answers a point inside a rectangle with a second subpath of one point without walking edges',
     inOperationOf(() => {
-      // A rectangle with a second subpath of one point is no longer read as a rectangle, so a point test walks its 4 edges.
       const path = new PathBuilder(IDENTITY);
       path.rectangle([0, 0, 100, 100]);
       path.moveTo(50, 50);
-      expect(measured(() => Clip.NONE.intersect(path, 'nonzero').classifyPoint(30, 30))).toStrictEqual(['inside', 40]);
+      expect(measured(() => Clip.NONE.intersect(path, 'nonzero').classifyPoint(30, 30))).toStrictEqual(['inside', 8]);
+    }),
+  );
+
+  it(
+    'reads no vertex of a subpath of one point in a point or quad test',
+    inOperationOf(() => {
+      const plain = Clip.NONE.intersect(triangle(), 'nonzero');
+      // 1000 subpaths of one point, left open, closed, or followed by another, each counting the reads of its point.
+      const scattered = triangle();
+      for (let index = 0; index < 1000; index++) {
+        scattered.moveTo(index % 97, index % 89);
+        if (index % 3 === 0) {
+          scattered.close();
+        }
+      }
+      let reads = 0;
+      for (const polygon of scattered.polygons()) {
+        const [point] = polygon;
+        if (polygon.length === 1 && point !== undefined) {
+          Object.defineProperty(polygon, '0', {
+            get: () => {
+              reads++;
+              return point;
+            },
+          });
+        }
+      }
+      const clip = Clip.NONE.intersect(scattered, 'nonzero');
+      reads = 0;
+      const [scatteredAnswers, plainAnswers] = [clip, plain].map(tested => [
+        measured(() => tested.classifyPoint(50, 20)),
+        measured(() => tested.classifyPoint(10, 90)),
+        measured(() => tested.classifyQuad(quad([40, 10, 60, 30]))),
+        measured(() => tested.classifyQuad(quad([-10, 10, 10, 30]))),
+      ]);
+      expect([scatteredAnswers, reads]).toStrictEqual([plainAnswers, 0]);
+    }),
+  );
+
+  it(
+    'classifies every point and quad outside a clip made only of subpaths of one point, charging one step for each',
+    inOperationOf(() => {
+      const points = new PathBuilder(IDENTITY);
+      points.moveTo(10, 10);
+      points.close();
+      points.moveTo(50, 50);
+      points.moveTo(90, 30);
+      points.close();
+      const answers = RULES.map(rule => Clip.NONE.intersect(points, rule)).map(clip => [
+        measured(() => clip.classifyPoint(10, 10)),
+        measured(() => clip.classifyPoint(50, 50)),
+        measured(() => clip.classifyPoint(90, 30)),
+        measured(() => clip.classifyPoint(50, 30)),
+        measured(() => clip.classifyPoint(200, 200)),
+        measured(() => clip.classifyQuad(quad([0, 0, 100, 100]))),
+        measured(() => clip.classifyQuad(quad([40, 40, 60, 60]))),
+        measured(() => clip.classifyQuad(quad([200, 200, 210, 210]))),
+      ]);
+      const expected = [
+        ['outside', 8],
+        ['outside', 8],
+        ['outside', 8],
+        ['outside', 8],
+        ['outside', 8],
+        ['outside', 8],
+        ['outside', 8],
+        ['outside', 8],
+      ];
+      expect(answers).toStrictEqual([expected, expected]);
+    }),
+  );
+
+  it(
+    'keeps a subpath of two points, whose boundary alone is inside, and charges its two edges',
+    inOperationOf(() => {
+      const line = pathOf([
+        [
+          [10, 10],
+          [90, 50],
+        ],
+      ]);
+      const dot = pathOf([
+        [
+          [30, 30],
+          [30, 30],
+        ],
+      ]);
+      const tests = (rule: 'nonzero' | 'even-odd'): ReadonlyArray<unknown> => {
+        const [clip, spot] = [Clip.NONE.intersect(line, rule), Clip.NONE.intersect(dot, rule)];
+        return [
+          measured(() => clip.classifyPoint(50, 30)),
+          measured(() => clip.classifyPoint(10, 10)),
+          measured(() => clip.classifyPoint(50, 30 + 5e-7)),
+          measured(() => clip.classifyPoint(50, 30 + 2e-6)),
+          measured(() => clip.classifyPoint(50, 31)),
+          measured(() => clip.classifyQuad(quad([40, 20, 60, 40]))),
+          measured(() => clip.classifyQuad(quad([40, 40, 60, 60]))),
+          measured(() => spot.classifyPoint(30, 30 + 5e-7)),
+          measured(() => spot.classifyPoint(30, 30 + 2e-6)),
+        ];
+      };
+      const expected = [
+        ['inside', 24],
+        ['inside', 24],
+        ['inside', 24],
+        ['outside', 24],
+        ['outside', 24],
+        ['partial', 256],
+        ['outside', 288],
+        ['inside', 24],
+        ['outside', 8],
+      ];
+      expect(RULES.map(rule => tests(rule))).toStrictEqual([expected, expected]);
+    }),
+  );
+
+  it(
+    'classifies quads against the other subpaths when a subpath of one point has a coordinate that is not finite',
+    inOperationOf(() => {
+      const path = pathOf([
+        [
+          [0, 0],
+          [100, 0],
+          [50, 100],
+        ],
+        [[Number.NaN, 5]],
+      ]);
+      const clip = Clip.NONE.intersect(path, 'nonzero');
+      expect([
+        clip.classifyPoint(50, 20),
+        clip.classifyPoint(500, 20),
+        clip.classifyQuad(quad([40, 10, 60, 30])),
+        clip.classifyQuad(quad([-10, 10, 10, 30])),
+        clip.classifyQuad(quad([200, 10, 210, 30])),
+      ]).toStrictEqual(['inside', 'outside', 'inside', 'partial', 'outside']);
     }),
   );
 
@@ -634,16 +768,30 @@ describe('clip index margin', () => {
 
 type Polygon = ReadonlyArray<readonly [number, number]>;
 
+// Adds a polygon to a path as a subpath, left open.
+const trace = (path: PathBuilder, [[x, y] = [0, 0], ...rest]: Polygon): void => {
+  path.moveTo(x, y);
+  for (const [nextX, nextY] of rest) {
+    path.lineTo(nextX, nextY);
+  }
+};
+
 const pathOf = (polygons: ReadonlyArray<Polygon>): PathBuilder => {
   const path = new PathBuilder(IDENTITY);
-  for (const [[x, y] = [0, 0], ...rest] of polygons) {
-    path.moveTo(x, y);
-    for (const [nextX, nextY] of rest) {
-      path.lineTo(nextX, nextY);
-    }
+  for (const polygon of polygons) {
+    trace(path, polygon);
   }
   return path;
 };
+
+const triangle = (): PathBuilder =>
+  pathOf([
+    [
+      [0, 0],
+      [100, 0],
+      [50, 100],
+    ],
+  ]);
 
 const small = fc.integer({ min: -20, max: 20 });
 const polygons = fc.array(fc.array(fc.tuple(small, small), { minLength: 1, maxLength: 8 }), { minLength: 1, maxLength: 4 });
@@ -791,6 +939,46 @@ describe('properties', () => {
             quadInside ? 'inside' : quadOutside ? 'outside' : 'partial',
           ]);
         }),
+      );
+    }),
+  );
+
+  it(
+    'answers and charges points and quads the same with and without subpaths of one point',
+    inOperationOf(() => {
+      // Subpaths of one point, each inserted before a subpath of the shape, or after the last, and left open or closed.
+      const stray = fc.array(fc.tuple(fc.nat(), small, small, fc.boolean()), { maxLength: 6 });
+      fc.assert(
+        fc.property(
+          polygons,
+          stray,
+          fc.constantFrom(...RULES),
+          fc.array(fc.tuple(small, small, small, small), { minLength: 1, maxLength: 6 }),
+          (shape, extra, rule, picks) => {
+            const plain = new PathBuilder(IDENTITY);
+            const scattered = new PathBuilder(IDENTITY);
+            for (const [index, polygon] of [...shape, undefined].entries()) {
+              for (const [before, x, y, closed] of extra) {
+                if (before % (shape.length + 1) === index) {
+                  scattered.moveTo(x, y);
+                  if (closed) {
+                    scattered.close();
+                  }
+                }
+              }
+              if (polygon !== undefined) {
+                trace(plain, polygon);
+                trace(scattered, polygon);
+              }
+            }
+            const answers = (clip: Clip): ReadonlyArray<unknown> =>
+              picks.flatMap(([x, y, width, height]) => [
+                measured(() => clip.classifyPoint(x / 2, y / 2)),
+                measured(() => clip.classifyQuad(quad([x + 0.3137, y + 0.3137, x + 0.3137 + Math.abs(width) + 1, y + 0.3137 + Math.abs(height) + 1]))),
+              ]);
+            expect(answers(Clip.NONE.intersect(scattered, rule))).toStrictEqual(answers(Clip.NONE.intersect(plain, rule)));
+          },
+        ),
       );
     }),
   );
