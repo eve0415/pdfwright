@@ -291,6 +291,24 @@ describe('LoadOptions.beforeRead', () => {
     });
   });
 
+  it.each([0, 1, 2, 3, 4, 5])('refuses load at its read %i without reconstructing the file', refused => {
+    const cause = new Error('refused');
+    const reads: Array<SourceRead> = [];
+    const error = refusal(() =>
+      loadDocument(valid.bytes, {
+        beforeRead: read => {
+          reads.push(read);
+          if (reads.length > refused) {
+            throw cause;
+          }
+        },
+      }),
+    );
+    expect(error).toBeInstanceOf(ResourceLimitError);
+    expect(error).toStrictEqual(expect.objectContaining({ reason: 'read-refused', cause }));
+    expect(reads).toStrictEqual([inFile(1), inFile(2), inFile(3), member(30, 11, 0), inFile(11), decode(11)].slice(0, refused + 1));
+  });
+
   it('reports none of the scan that reconstructs a damaged file, and the catalog first', () => {
     const damaged = latin1Bytes(valid.text.replace(/startxref\n\d+/u, 'startxref\n1'));
     const reads: Array<SourceRead> = [];
