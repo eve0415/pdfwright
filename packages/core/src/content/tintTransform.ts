@@ -111,15 +111,18 @@ const KEPT_BUILT_BYTES = 4096;
 const KEPT_FUNCTION_BYTES = 3072;
 const KEPT_PROGRAM_BYTES = 23;
 const KEPT_VALUE_BYTES = 160;
+const KEPT_DICTIONARY_BYTES = 352;
+const KEPT_STRING_BYTES = 256;
+const KEPT_KEY_BYTES = 64;
 
-// What a transform is counted as holding for an object it read: KEPT_VALUE_BYTES for each value in it, the entries of its arrays and dictionaries and the dictionary of a stream included, and one for each byte of its strings, names and keys; an indirect object it names counts where it is read, and a stream's data where it is decoded.
+// What a transform is counted as holding for an object it read: KEPT_DICTIONARY_BYTES for each dictionary in it, a stream's included, KEPT_STRING_BYTES for each string, KEPT_VALUE_BYTES for each other value, the entries of its arrays included, KEPT_KEY_BYTES for each key of a dictionary, and one for each byte of its strings, names and keys; an indirect object it names counts where it is read, and a stream's data where it is decoded.
 const countedObject = (object: PdfObject): Counted => {
   let bytes = 0;
   let values = 0;
   const pending: Array<PdfObject> = [object];
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
     values++;
-    bytes += KEPT_VALUE_BYTES;
+    bytes += item.kind === 'dictionary' || item.kind === 'stream' ? KEPT_DICTIONARY_BYTES : item.kind === 'string' ? KEPT_STRING_BYTES : KEPT_VALUE_BYTES;
     if (item.kind === 'string' || item.kind === 'name') {
       bytes += item.bytes.byteLength;
     } else if (item.kind === 'array') {
@@ -128,7 +131,7 @@ const countedObject = (object: PdfObject): Counted => {
       }
     } else if (item.kind === 'dictionary' || item.kind === 'stream') {
       for (const [name, value] of (item.kind === 'stream' ? item.dictionary : item.entries).entries()) {
-        bytes += name.byteLength;
+        bytes += KEPT_KEY_BYTES + name.byteLength;
         pending.push(value);
       }
     }
@@ -216,7 +219,7 @@ export const agrees = (value: number, bounds: Bounded | undefined, minimum: numb
 /**
  * Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes.
  * Each tint transform is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time. An indirect space, or a space whose tint transform is indirect, is known by its object number and generation, so that parsing it again finds what was kept; an edit of the document's objects drops everything kept.
- * The built transforms kept are counted as holding at most `maxKeptBytes` in all, by default four times the document's `maxDecodedBytes` (64 MiB at the default limits), besides the one used last: 4,096 bytes for each, 3,072 for each function object it reads, 160 for each value of the objects it reads and one for each byte of their strings, names and keys, the decoded data of each stream it reads and 23 more for each byte of a calculator program. Past the bound the least recently used are dropped with their evaluations, and a transform dropped is built, charged and evaluated again on its next use, giving the same colours, and also charges one byte for each value of the objects it reads, which the document's cache may give it without a charge. A transform that cannot be built holds nothing and is kept whatever the bound.
+ * The built transforms kept are counted as holding at most `maxKeptBytes` in all, by default four times the document's `maxDecodedBytes` (64 MiB at the default limits), besides the one used last: 4,096 bytes for each, 3,072 for each function object it reads, 352 for each dictionary, 256 for each string and 160 for each other value of the objects it reads, 64 for each key and one for each byte of their strings, names and keys, the decoded data of each stream it reads and 23 more for each byte of a calculator program. Past the bound the least recently used are dropped with their evaluations, and a transform dropped is built, charged and evaluated again on its next use, giving the same colours, and also charges one byte for each value of the objects it reads, which the document's cache may give it without a charge. A transform that cannot be built holds nothing and is kept whatever the bound.
  */
 export class TintTransforms {
   private readonly document: DocumentInternals;
