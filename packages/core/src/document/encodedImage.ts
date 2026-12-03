@@ -104,6 +104,15 @@ const imageLimit = (value: number | undefined, fallback: number): number => {
   return limit;
 };
 
+// The JPEG decoder's limits are checked here for every input, so that an invalid one is refused with this function's reason even when no JPEG is validated.
+const checkJpegLimits = (limits: PrepareImageLimits): void => {
+  for (const limit of [limits.maxRowBytes, limits.maxCoefficientBytes, limits.maxScans, limits.maxDecodeSteps]) {
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
+      throw new InvalidArgumentError('JPEG validation limits must be positive safe integers', 'invalid-image-options');
+    }
+  }
+};
+
 const lengthMismatch = (): InvalidArgumentError => new InvalidArgumentError('decoded image length does not match its row layout', 'image-data-length');
 
 const flateEncoding = (data: Uint8Array, input: ImageInput, layout: ImageLayout, context: ImageDecodeContext): ImageEncoding => {
@@ -222,6 +231,7 @@ const prepareEncodedImage = (options: ImagePreparation, limits: PrepareImageLimi
   if (limits.validateJpeg !== undefined && typeof limits.validateJpeg !== 'boolean') {
     throw new InvalidArgumentError('validateJpeg must be boolean', 'invalid-image-options');
   }
+  checkJpegLimits(limits);
   const context: ImageDecodeContext = {
     maxDecodedBytes: imageLimit(limits.maxDecodedBytes, 16 * 1024 * 1024),
     meter: processedBytesBudget(imageLimit(limits.maxProcessedBytes, defaultMaxProcessedBytes(0))),

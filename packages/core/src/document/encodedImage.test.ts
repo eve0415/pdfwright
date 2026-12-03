@@ -254,6 +254,24 @@ describe('encoded image ownership and limits', () => {
     }
   });
 
+  it.each(['maxRowBytes', 'maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)(
+    'rejects %s below 1 or fractional for Flate and JPEG input, and accepts 1 where no JPEG is validated',
+    limit => {
+      for (const value of [0, 1.5]) {
+        const limits: PrepareImageLimits = {};
+        Object.assign(limits, { [limit]: value });
+        for (const run of [
+          () => prepareFlateImage(flate, limits),
+          () => prepareJpegImage({ width: 8, height: 8, components: 3, bitsPerComponent: 8, data: imageJpeg(3) }, limits),
+        ]) {
+          expect(run).toThrow(InvalidArgumentError);
+          expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-options' }));
+        }
+      }
+      expect(save(attach(flate)).toBytes()).toStrictEqual(save({ source: prepareFlateImage(flate, { [limit]: 1 }), colorSpace: 'DeviceGray' }).toBytes());
+    },
+  );
+
   it('counts the mask and main image against one validation budget', () => {
     const options: PrepareFlateImageOptions = { ...flate, softMask: { width: 2, height: 2, data: flate.data, filter: 'FlateDecode' } };
     const cost = 2 * (flate.data.length + samples.length);

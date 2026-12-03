@@ -123,7 +123,7 @@ With validation disabled, damaged entropy data can produce a PDF that readers ca
 `maxProcessedBytes` defaults to 1 GiB across image and mask and counts encoded bytes once before copying, inflated bytes including PNG row tags, predictor output bytes and rows produced by JPEG validation.
 Both must be non-negative safe integers; exceeding them throws `ResourceLimitError` with reason `max-decoded-bytes` or `max-processed-bytes`.
 JPEG validation also accepts `maxRowBytes` (4 MiB), `maxCoefficientBytes` (32 MiB), `maxScans` (500) and `maxDecodeSteps` (16 steps per coefficient plus 65,536 for sequential frames, 96 per coefficient for progressive frames), as documented under image decoding limits below.
-These JPEG limits must be positive safe integers and keep their existing `ResourceLimitError` reasons.
+These JPEG limits must be positive safe integers, checked for Flate input too, and an invalid one throws `InvalidArgumentError` with reason `invalid-image-options`; exceeding one keeps its existing `ResourceLimitError` reason.
 `maxCoefficientBytes` applies to the buffer the validation decode actually allocates; header-only reading allocates no coefficient buffer and does not enforce that limit.
 For an A4 300 dpi progressive CMYK JPEG without subsampling, both `maxDecodedBytes: 64 * 1024 * 1024` and `maxCoefficientBytes: 128 * 1024 * 1024` allow validation.
 Raw sample compression and attachment of an already validated source do not spend the validation budget.
