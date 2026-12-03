@@ -7,6 +7,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { ObjectIndex } from '../xref/objectIndex.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStream.ts';
+import type { CallbackResult } from './deferredResult.ts';
 import type { SourceRead } from './loadDocument.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
@@ -25,6 +26,7 @@ import { chargeLexer } from '../parse/parseObject.ts';
 import { ABSENT, COMPRESSED, IN_FILE } from '../xref/objectIndex.ts';
 import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
+import { absorbRejection, deferred } from './deferredResult.ts';
 import { currentMeter } from './operation.ts';
 
 /** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
@@ -35,7 +37,7 @@ export interface StoreContext extends ObjectStreamContext {
   /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the four object streams used last are kept decoded outside both. */
   readonly parsedObjectCacheBytes: number;
   /** Called before each parse of an object of the source and each decode of an object stream; a throw refuses the read. */
-  readonly beforeRead?: ((read: SourceRead) => void) | undefined;
+  readonly beforeRead?: ((read: SourceRead) => CallbackResult) | undefined;
 }
 
 /** Where a compressed object's value is: its span in the decoded object stream. */
@@ -174,7 +176,7 @@ export class ObjectStore {
   private readonly dangling = new Set<string>();
   // Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own.
   private readonly endstreams: EndstreamIndex;
-  private readonly beforeRead: ((read: SourceRead) => void) | undefined;
+  private readonly beforeRead: ((read: SourceRead) => CallbackResult) | undefined;
   // Whether beforeRead is running, during which no object of the store may be read.
   private observing = false;
 
@@ -213,16 +215,25 @@ export class ObjectStore {
     }
   }
 
-  // Runs beforeRead with no read of the store allowed, turning its throw into the refusal of the read, an exhaustion that every tolerant reader lets through.
-  private announce(beforeRead: (read: SourceRead) => void, read: SourceRead): void {
+  // Runs beforeRead with no read of the store allowed, turning its throw into the refusal of the read, an exhaustion that every tolerant reader lets through. A result whose work runs later, such as an async callback's promise, could refuse nothing, so it is refused instead.
+  private announce(beforeRead: (read: SourceRead) => CallbackResult, read: SourceRead): void {
+    let later: 'thenable' | 'iterator' | undefined = undefined;
     this.observing = true;
     try {
-      beforeRead(read);
+      const result = beforeRead(read);
+      later = deferred(result);
+      absorbRejection(result);
     } catch (error: unknown) {
       const what = read.kind === 'object' ? `the parse of object ${String(read.objectNumber)}` : `the decode of object stream ${String(read.objectNumber)}`;
       throw new ResourceLimitError('read-refused', `beforeRead refused ${what}`, undefined, { cause: error });
     } finally {
       this.observing = false;
+    }
+    if (later !== undefined) {
+      throw new InvalidArgumentError(
+        `beforeRead returned ${later === 'thenable' ? 'a promise or other thenable' : 'an iterator'}, whose work runs after the read it was asked about; the callback must refuse a read by throwing before it returns`,
+        'read-observer-callback',
+      );
     }
   }
 

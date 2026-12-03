@@ -72,6 +72,10 @@ const member = (objectNumber: number, stream: number, index: number): SourceRead
 });
 const decode = (objectNumber: number): SourceRead => ({ kind: 'object-stream', objectNumber, offset: offset(objectNumber) });
 
+const generator = function* (): Generator<number> {
+  yield 1;
+};
+
 // A document whose hook records the reads made once `recording` is set, after loading.
 const recorded = (bytes: Uint8Array, observe: (read: SourceRead) => void = () => undefined) => {
   const reads: Array<SourceRead> = [];
@@ -324,5 +328,56 @@ describe('LoadOptions.beforeRead', () => {
   it.each([['read'], [null], [{}]])('refuses %o as the callback', beforeRead => {
     // @ts-expect-error a value that is not a function
     expect(() => loadDocument(valid.bytes, { beforeRead })).toThrow(InvalidArgumentError);
+    // @ts-expect-error a value that is not a function
+    expect(() => loadDocument(valid.bytes, { beforeRead })).toThrow(expect.objectContaining({ reason: 'read-observer-callback' }));
+  });
+
+  describe('a callback whose work runs after it returns', () => {
+    // A thenable that is not a native promise, built without a literal then property.
+    const thenable = new Proxy(
+      {},
+      {
+        has: (_, property) => property === 'then',
+        get: (_, property) => (property === 'then' ? (): void => undefined : undefined),
+      },
+    );
+    const later = {
+      'an async function that rejects': async () => {
+        await Promise.resolve();
+        throw new Error('refused too late');
+      },
+      'an async function that resolves': async () => {
+        await Promise.resolve();
+      },
+      'a function returning a thenable': () => thenable,
+      'a generator function': generator,
+    } satisfies Record<string, () => object>;
+
+    it.each(Object.entries(later))('refuses %s at the first read of the load', (_, beforeRead) => {
+      const reads: Array<SourceRead> = [];
+      const error = refusal(() =>
+        loadDocument(valid.bytes, {
+          beforeRead: read => {
+            reads.push(read);
+            return beforeRead();
+          },
+        }),
+      );
+      expect(error).toBeInstanceOf(InvalidArgumentError);
+      expect(error).toStrictEqual(expect.objectContaining({ reason: 'read-observer-callback' }));
+      expect(reads).toStrictEqual([inFile(1)]);
+    });
+
+    it.each([undefined, null, 0, 'text', {}, [], () => undefined] as const)('accepts a callback that returns %o', value => {
+      const reads: Array<SourceRead> = [];
+      const document = loadDocument(valid.bytes, {
+        beforeRead: read => {
+          reads.push(read);
+          return value;
+        },
+      });
+      expect(decodedText(document)).toBe('hello');
+      expect(reads).toHaveLength(11);
+    });
   });
 });

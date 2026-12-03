@@ -451,7 +451,7 @@ A member read reports the member, then the object stream's own object when it is
 
 Throwing refuses the read before any of it is parsed or decoded: the call throws `ResourceLimitError` with reason `read-refused` and the thrown value as its `cause`. Every reader that tolerates damage lets a refusal through, as it lets an exhausted budget through, so an inspection such as `walkPaints` or `extractText` throws it instead of reporting an incomplete page, and `convertToCmyk` throws it instead of reporting an unreadable resource. The callback bounds the number and kind of reads, not their size, which `maxProcessedBytes` bounds.
 
-The callback must not read or change the document it observes. A read of its objects from inside the callback, whether a cache would serve it or not, and including one made by `compareDocuments` or a streamed save, throws `InvalidArgumentError` with reason `read-observer-reentry`; that error leaving the callback refuses the read as any other throw does. `objectLocation`, which reads only the index, may be called. An edit made from the callback is not refused, and it can leave the read in progress inconsistent. A `beforeRead` that is not a function throws `InvalidArgumentError` from `loadDocument`. Without a callback, a parse or decode checks for one and allocates nothing for it.
+The callback must not read or change the document it observes. A read of its objects from inside the callback, whether a cache would serve it or not, and including one made by `compareDocuments` or a streamed save, throws `InvalidArgumentError` with reason `read-observer-reentry`; that error leaving the callback refuses the read as any other throw does. `objectLocation`, which reads only the index, may be called. An edit made from the callback is not refused, and it can leave the read in progress inconsistent. The callback is synchronous, and refuses a read by throwing before it returns. An async callback, or one that returns another thenable or an iterator, would refuse nothing, since its work runs after the read it was asked about. Its result therefore throws `InvalidArgumentError` with reason `read-observer-callback` at the first read, and a `beforeRead` that is not a function throws it from `loadDocument`. Without a callback, a parse or decode checks for one and allocates nothing for it.
 
 ## Work per operation
 
@@ -857,6 +857,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
 - `budget-options` — `createBudget` was given options that are not a plain object or that name a limit that is not a non-negative safe integer.
 - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
+- `read-observer-callback` — A loaded document's `beforeRead` is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
 - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
 
 ### `InvalidProfileReason`
