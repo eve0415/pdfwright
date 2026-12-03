@@ -282,6 +282,32 @@ describe('a processed-bytes cap on a call made inside another call on the docume
       'done',
     ]);
   });
+
+  it("bounds a larger cap on the inner call by what the outer call's cap has left, at the limit and one byte under it", () => {
+    const { charged } = inWalk();
+    // How the inner extraction, capped at ten times its cost, and the walk end with the walk capped at `walkCap`, or uncapped, and what the walk had charged when the extraction started.
+    const nested = (walkCap?: number) => {
+      const document = load();
+      let inner = 'not run';
+      let before = 0;
+      let first = true;
+      const visit = (): undefined => {
+        if (first) {
+          first = false;
+          before = currentMeter().used;
+          inner = outcomeOf(() => extractText(document, 0, { maxProcessedBytes: 10 * charged }));
+        }
+        return undefined;
+      };
+      const walk = outcomeOf(() => walkPaints(document, 0, visit, walkCap === undefined ? {} : { maxProcessedBytes: walkCap }));
+      return { inner, walk, before };
+    };
+    const { before } = nested();
+    expect([nested(before + charged), nested(before + charged - 1)]).toStrictEqual([
+      { inner: 'done', walk: 'max-processed-bytes', before },
+      { inner: 'max-processed-bytes', walk: 'max-processed-bytes', before },
+    ]);
+  });
 });
 
 describe('a processed-bytes cap and image work', () => {
