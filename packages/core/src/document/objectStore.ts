@@ -380,7 +380,7 @@ export class ObjectStore {
    * Warnings from decoding a stream are reported when it is decoded, so a stream read again from the four or from the spare pool reports none of them again.
    */
   objectStream(objectNumber: number): DecodedObjectStream {
-    this.enter();
+    // Reached only through parse and memberSyntax, which refuse a read made from inside beforeRead.
     const pinned = this.pinned.get(objectNumber);
     if (pinned !== undefined) {
       this.pinned.delete(objectNumber);

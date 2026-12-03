@@ -1,4 +1,4 @@
-import type { LoadedDocument, SourceRead } from '@pdfwright/core';
+import type { LoadOptions, LoadedDocument, SourceRead } from '@pdfwright/core';
 
 import {
   InvalidArgumentError,
@@ -60,6 +60,26 @@ const twin = (broken: boolean) =>
     },
   ]);
 
+const SPACES = [0, 1, 2, 3, 4, 5];
+
+// A page painting with six colour spaces, each the one member of its own object stream, 50 to 55: more object streams than the four a document keeps decoded.
+const sixStreams = buildPdf([
+  {
+    xref: 'stream',
+    trailer: '/Root 1 0 R',
+    objects: [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+      {
+        number: 3,
+        body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</ColorSpace<<${SPACES.map(index => `/C${String(index)} ${String(60 + index)} 0 R`).join('')}>>>>/Contents 4 0 R>>`,
+      },
+      { number: 4, body: streamBody('', SPACES.map(index => `/C${String(index)} cs 0.1 0.2 0.3 sc ${String(index)} 0 1 1 re f`).join('\n')) },
+    ],
+    objectStreams: SPACES.map(index => ({ number: 50 + index, members: [{ number: 60 + index, body: '[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]' }] })),
+  },
+]);
+
 const valid = twin(false);
 const broken = twin(true);
 
@@ -77,10 +97,11 @@ const generator = function* (): Generator<number> {
 };
 
 // A document whose hook records the reads made once `recording` is set, after loading.
-const recorded = (bytes: Uint8Array, observe: (read: SourceRead) => void = () => undefined) => {
+const recorded = (bytes: Uint8Array, observe: (read: SourceRead) => void = () => undefined, options: LoadOptions = {}) => {
   const reads: Array<SourceRead> = [];
   const state = { recording: false };
   const document = loadDocument(bytes, {
+    ...options,
     beforeRead: read => {
       if (state.recording) {
         reads.push(read);
@@ -213,6 +234,31 @@ describe('LoadOptions.beforeRead', () => {
       expect(reads.at(-1)).toStrictEqual(decode(10));
     });
 
+    it('walkPaints reports and lets the callback refuse the decode of an object stream that its check of how objects are written makes again', () => {
+      const decodes = (refused: number | undefined) => {
+        const reported: Array<number> = [];
+        const { document } = recorded(
+          sixStreams.bytes,
+          read => {
+            if (read.kind === 'object-stream') {
+              reported.push(read.objectNumber);
+              if (reported.length === refused) {
+                throw cause;
+              }
+            }
+          },
+          { parsedObjectCacheBytes: 0 },
+        );
+        return { reported, error: refusal(() => walkPaints(document, 0, () => undefined)) };
+      };
+      // The walk decodes the six object streams that hold the page's colour spaces; with no cache to keep them, the check of how they are written decodes the two that left the four kept decoded again.
+      expect(decodes(undefined)).toStrictEqual({ reported: [50, 51, 52, 53, 54, 55, 50, 51], error: undefined });
+      const { reported, error } = decodes(7);
+      expect(error).toBeInstanceOf(ResourceLimitError);
+      expect(error).toStrictEqual(expect.objectContaining({ reason: 'read-refused', cause }));
+      expect(reported).toStrictEqual([50, 51, 52, 53, 54, 55, 50]);
+    });
+
     it('walkPaints throws a refusal of the read that checks how an object stream is written, which would otherwise mark the page incomplete', () => {
       const state = { parses: 0 };
       const { document, reads } = recorded(valid.bytes, read => {
@@ -280,6 +326,28 @@ describe('LoadOptions.beforeRead', () => {
         'read-observer-reentry',
         { kind: 'object-stream', stream: 10, index: 0 },
       ]);
+    });
+
+    it.each([
+      ['an absent object', pdfReference(99, 0), 'error'],
+      ['another generation, read as null', pdfReference(4, 1), 'null'],
+    ] as const)('refuses a read of a reference to %s, which reads no object', (_, reference, generationMismatch) => {
+      const outcomes: Array<unknown> = [];
+      let document: LoadedDocument | undefined;
+      const { document: observed } = recorded(
+        valid.bytes,
+        () => {
+          const target = document;
+          document = undefined;
+          outcomes.push(target === undefined ? undefined : refusal(() => target.get(reference)));
+        },
+        { generationMismatch },
+      );
+      // Outside the callback the reference reads as null.
+      expect(observed.get(reference)).toStrictEqual({ kind: 'null' });
+      document = observed;
+      observed.get(pdfReference(4, 0));
+      expect(outcomes.map(outcome => (outcome instanceof InvalidArgumentError ? outcome.reason : outcome))).toStrictEqual(['read-observer-reentry']);
     });
 
     it('refuses the read the callback observes when the refusal leaves the callback', () => {
