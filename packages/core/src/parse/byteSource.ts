@@ -118,8 +118,8 @@ export class ByteSource {
     return found;
   }
 
-  /** The last occurrence of a byte pattern that starts at `from` or later, including one crossing segment boundaries; -1 when there is none. No byte before `from` is read. */
-  lastIndexOf(pattern: ReadonlyArray<number>, from = 0): number {
+  /** Last occurrence of a byte pattern, including one crossing segment boundaries. */
+  lastIndexOf(pattern: ReadonlyArray<number>): number {
     if (pattern.length === 0) {
       return this.length;
     }
@@ -127,13 +127,8 @@ export class ByteSource {
     for (let index = this.segments.length - 1; index >= 0; index--) {
       const segment = this.segment(index);
       base -= segment.length;
-      if (base + segment.length <= from) {
-        break;
-      }
-      const low = Math.max(from - base, 0);
-      const candidates = low > 0 ? segment.subarray(low) : segment;
-      for (let local = candidates.lastIndexOf(pattern[0] ?? 0); local >= 0; local = local === 0 ? -1 : candidates.lastIndexOf(pattern[0] ?? 0, local - 1)) {
-        const candidate = base + low + local;
+      for (let local = segment.lastIndexOf(pattern[0] ?? 0); local >= 0; local = local === 0 ? -1 : segment.lastIndexOf(pattern[0] ?? 0, local - 1)) {
+        const candidate = base + local;
         if (pattern.every((byte, offset) => this.byteAt(candidate + offset) === byte)) {
           return candidate;
         }

@@ -66,6 +66,10 @@ const chargedBy = (text: string): number =>
 const indirectLength = (data: string): string =>
   `%PDF-1.7\n5 0 obj\n<</Length 4 0 R>>\nstream\n${data}\nendstream\nendobj\n4 0 obj\n${String(data.length).padStart(6, '0')}\nendobj\n`;
 
+// Object stream 10, whose Length is object 11, so that a reconstruction searches for its end, with `spaces` spaces after its endstream; a reconstruction parses it twice, once to find it and once to read its members.
+const searchedObjectStream = (spaces: number): string =>
+  `%PDF-1.7\n10 0 obj\n<</Type/ObjStm/N 2/First 10/Length 11 0 R>>\nstream\n20 0 21 4 (a) (b)\nendstream${' '.repeat(spaces)}\nendobj\n11 0 obj\n17\nendobj\n`;
+
 // Two top-level copies of object 1, a string of 1000 a's and then `later`.
 const copies = (later: string): string => `%PDF-1.4\n1 0 obj (${'a'.repeat(1000)}) endobj\n1 0 obj (${later}) endobj\n`;
 
@@ -313,6 +317,10 @@ describe('cross-reference reconstruction', () => {
     const short = indirectLength('q 1 Q');
     const long = indirectLength(`q ${'1 '.repeat(50_000)}Q`);
     expect([reconstruct(long).reconstruction.objects, chargedBy(long) - chargedBy(short)]).toStrictEqual([2, 0]);
+  });
+
+  it('charges the white space after a searched endstream on each parse of the object, as the lexer did', () => {
+    expect(chargedBy(searchedObjectStream(5000)) - chargedBy(searchedObjectStream(0))).toBe(2 * 5000);
   });
 
   it('charges the bytes it compares between two copies up to the first byte that differs', () => {

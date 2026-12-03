@@ -146,11 +146,8 @@ describe('segmented byte source', () => {
     expect([3, 4, 13, 14].map(from => source.indexOf(keyword, from))).toStrictEqual([3, 13, 13, -1]);
   });
 
-  it('finds the last pattern that starts from an offset without reading before it, and ends white space at a bound', () => {
+  it('ends white space at a bound', () => {
     const source = new ByteSource(chunked(encode('endstream   x endstream'), 4));
-    const keyword = [...encode('endstream')];
-    expect([0, 14, 15].map(from => source.lastIndexOf(keyword, from))).toStrictEqual([14, 14, -1]);
-    expect([source.lastIndexOf(keyword.slice(0, 3), 15), source.lastIndexOf(keyword.slice(0, 3), 13)]).toStrictEqual([-1, 14]);
     expect([10, 12, 13].map(to => source.blankEnd(9, false, to))).toStrictEqual([10, 12, 12]);
   });
 
@@ -239,7 +236,6 @@ describe('properties', () => {
           indexes: source.indexesOf([...wanted]),
           last: source.lastIndexOf([...wanted]),
           first: source.indexOf([...wanted], start, end),
-          lastFrom: source.lastIndexOf([...wanted], start),
         }).toStrictEqual({
           bytes: [undefined, ...data, undefined],
           views: start < end ? slice : [],
@@ -247,7 +243,6 @@ describe('properties', () => {
           indexes,
           last: wanted.length === 0 ? data.length : (indexes.at(-1) ?? -1),
           first: indexes.find(index => index >= start && index < end) ?? -1,
-          lastFrom: wanted.length === 0 ? data.length : (indexes.findLast(index => index >= start) ?? -1),
         });
       }),
     );

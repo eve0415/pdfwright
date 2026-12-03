@@ -39,7 +39,7 @@ const follow = (blocks: Int32Array, start: number): number => {
 /**
  * The endstream keywords and the runs of white space of one source, for every stream of a document whose Length does not hold.
  * A search for the keyword that ends a stream reads the source from the block that holds the stream's data forward, block by block, to the keyword that decides it; a read of white space reads it to its end. Each block is read at most once for keywords and once for white space, whatever the order of the searches, and a block read stays read when a later block is refused, so that the work over all streams stays linear in the length of the source and a search costs about the bytes from its data to its keyword.
- * The first search also reads backward from the end of the source to the last keyword, no further than its meter allows, so that a stream that starts after it fails without a forward read.
+ * The first search also reads backward from the end of the source to the last keyword, once and without a charge, as readers did before the index, so that a stream that starts after it fails without a forward read and no search reads past it.
  * Each read is charged to the meter of the search that makes it, the bytes it reads that no earlier read had; a source whose streams all have Lengths that hold is never read or charged.
  * It keeps 1 byte for every 128 bytes of the source once a search or a long run of white space needs it, and about 12 bytes for each keyword in a block read, so for a file of nothing but keywords about 1.3 bytes for each byte of the file, for the life of the document.
  */
@@ -80,7 +80,7 @@ export class EndstreamIndex {
    */
   search(dataStart: number, meter: WorkMeter): number | undefined {
     const charged = this.meterOf(meter);
-    const last = this.lastKeyword(charged);
+    const last = this.lastKeyword();
     // A stream that starts after the last keyword fails without a forward read.
     if (dataStart > last) {
       return undefined;
@@ -129,30 +129,21 @@ export class EndstreamIndex {
   }
 
   /**
-   * The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read; each offset is read once.
-   * These bytes are reported read in either mode, since a parse that reads what follows endstream through the lexer charges them too.
+   * The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), and the bytes to charge for it; each offset is read once.
+   * Charged, only the first read from an offset reports its bytes. Uncharged, every read reports them, as a parse that reads what follows endstream through the lexer charges them each time.
    */
   commentEnd(offset: number): BlankReach {
     const known = this.commentEnds.get(offset);
     if (known !== undefined) {
-      return { end: known, read: 0 };
+      return { end: known, read: this.reads === 'charged' ? 0 : known - offset };
     }
     const end = this.source.blankEnd(offset, true);
     this.commentEnds.set(offset, end);
     return { end, read: end - offset };
   }
 
-  // Reads backward from the end for the last keyword, no further than the meter allows.
-  private lastKeyword(meter: WorkMeter): number {
-    if (this.last === undefined) {
-      const from = Math.max(this.source.length - meter.remaining, 0);
-      const last = this.source.lastIndexOf(ENDSTREAM, from);
-      if (last === -1 && from > 0) {
-        meter.refuse();
-      }
-      this.last = last;
-      meter.charge(this.source.length - Math.max(last, 0));
-    }
+  private lastKeyword(): number {
+    this.last ??= this.source.lastIndexOf(ENDSTREAM);
     return this.last;
   }
 
