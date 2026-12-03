@@ -1388,10 +1388,10 @@ describe('a cap inside a call on two documents', () => {
     expect(outcomes).toStrictEqual([[['max-processed-bytes', 'max-processed-bytes'], 'max-processed-bytes'], ['other'], 16]);
   });
 
-  it('runs a budget entry on the other document once the cap has run out, as it runs a call there', () => {
+  it('runs a budget entry on the other document once the cap has run out, as it runs a call there, and refuses one on the capped document before it starts', () => {
     const capped: Owner = { name: 'capped' };
     const other: Owner = { name: 'other' };
-    // The capped document's read charges 10 or 11 against the cap of 10; then an entry and a call on the other document each charge 5.
+    // The capped document's read charges 10 or 11 against the cap of 10; then an entry and a call on the other document each charge 5, and an entry on the capped document charges nothing.
     const afterCharging = (steps: number): Array<unknown> =>
       withOperation([capped, other], budget(1000), () =>
         capThen([capped], 10, () =>
@@ -1403,12 +1403,15 @@ describe('a cap inside a call on two documents', () => {
             outcomeOf(() => {
               withOperation([other], budget(1000), charging(5));
             }),
+            outcomeOf(() => {
+              withScope([capped], operationBudgets(budget(1000)), charging(0));
+            }),
           ]),
         ),
       );
     expect([afterCharging(10), afterCharging(11)]).toStrictEqual([
-      [['done', 'done', 'done'], 'done'],
-      [['max-processed-bytes', 'done', 'done'], 'max-processed-bytes'],
+      [['done', 'done', 'done', 'done'], 'done'],
+      [['max-processed-bytes', 'done', 'done', 'max-processed-bytes'], 'max-processed-bytes'],
     ]);
   });
 
