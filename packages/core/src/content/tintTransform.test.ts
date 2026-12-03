@@ -2,6 +2,7 @@ import type { Bounded } from '../function/boundedFunction.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
@@ -104,6 +105,53 @@ const firstCharge = (objects: ReadonlyArray<TestObject>, budget: number): number
 
 // 20 DeviceN tints: the first given and 0.5 for the others.
 const twentyTints = (first: number): ReadonlyArray<number> => [first, ...Array.from({ length: 19 }, () => 0.5)];
+
+// Spaces 100, 101 and 102: Separations whose sampled transforms of 64, 128 and 192 one-byte samples run from 0x10, 0x20 and 0x30 to 0xC0, 0xB0 and 0xA0. Space 103 is direct, with a direct stitching transform over the function of space 100, which gives no colour but builds and holds that function's 64 samples. Space 104 is direct too, with a direct type 2 transform from 0.2 to 0.6.
+const SAMPLED_SIZES = [64, 128, 192];
+const SAMPLED: ReadonlyArray<TestObject> = [
+  ...SAMPLED_SIZES.flatMap((size, index) => [
+    { number: 100 + index, body: `[/Separation/S${String(index)}/DeviceGray ${String(110 + index)} 0 R]` },
+    {
+      number: 110 + index,
+      body: streamBody(
+        `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8`,
+        String.fromCharCode(16 * (index + 1)) + '\u0080'.repeat(size - 2) + String.fromCharCode(0xc0 - 16 * index),
+      ),
+    },
+  ]),
+  {
+    number: 120,
+    body: '<</D[/Separation/D/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[110 0 R]/Bounds[]/Encode[0 1]>>]/E[/Separation/E/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0.2]/C1[0.6]/N 1>>]>>',
+  },
+];
+
+// What a built transform is counted as holding besides its streams' data: 4,096 bytes, and 3,072 for each function object.
+const BUILT = 4096;
+const FUNCTION = 3072;
+
+// For each draw of a space at a tint, under a bound of `maxKeptBytes` on the bytes kept: the bytes it charges, the bytes the transforms kept are counted as holding after it, and its alternate colour. Spaces 103 and 104 are read from object 120 without a reference, as direct spaces.
+const keptDraws = (
+  maxKeptBytes: number | undefined,
+  draws: ReadonlyArray<readonly [number, number]>,
+  objects: ReadonlyArray<TestObject> = SAMPLED,
+): ReadonlyArray<readonly [number, number, ReadonlyArray<number> | undefined]> =>
+  inOperation(() => {
+    const document = textPdf({ pages: [{ content: '' }], objects });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const transforms = new TintTransforms(document, read, maxKeptBytes);
+    const direct = read(pdfReference(120, 0));
+    const space = (number: number): PdfObject | undefined =>
+      number >= 103
+        ? direct?.kind === 'dictionary'
+          ? direct.entries.get(pdfName(number === 103 ? 'D' : 'E').bytes)
+          : undefined
+        : read(pdfReference(number, 0));
+    return draws.map(([number, tint]) => {
+      const before = currentMeter().used;
+      const colour = transforms.alternate(space(number), [tint]);
+      return [currentMeter().used - before, transforms.keptBytes, colour?.components] as const;
+    });
+  });
 
 describe('tint transforms', () => {
   it('evaluates the tint transform of a Separation or DeviceN space in its alternate space', () => {
@@ -678,6 +726,165 @@ describe('tint transforms', () => {
       ];
       // 320,410 for reading the objects, 66 for the functions walked and 128 for the entries of the two Functions arrays, read once each, and the evaluation: 192, 16 and 320 for each of the two levels, 96 for the type 2 function, and three functions on bounds, and five for the lookup.
       expect(firstCharge(objects, 400_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3 + 5);
+    });
+  });
+  describe('built transforms kept', () => {
+    // Spaces 100, 101 and 102 drawn at tint 1 in the order A, B, A, C, A, B.
+    const ORDER: ReadonlyArray<readonly [number, number]> = [
+      [100, 1],
+      [101, 1],
+      [100, 1],
+      [102, 1],
+      [100, 1],
+      [101, 1],
+    ];
+    // The last samples of A, B and C, in the order drawn.
+    const COLOURS = [[0xc0 / 255], [0xb0 / 255], [0xc0 / 255], [0xa0 / 255], [0xc0 / 255], [0xb0 / 255]];
+    // A build of A or B again, its objects parsed already: its 64 or 128 samples decoded and its one function walked, then 192 and 64 + 3 × 2 × (8 + 1) for the evaluation, one byte for the function on bounds and five for the lookup.
+    const REBUILT_A = 64 + 1 + 192 + 118 + 1 + 5;
+    const REBUILT_B = 128 + 1 + 192 + 118 + 1 + 5;
+    // What the transforms of A, B and C are counted as holding: one function object each and its samples.
+    const [A = 0, B = 0, C = 0] = SAMPLED_SIZES.map(size => BUILT + FUNCTION + size);
+
+    it('keeps built transforms while the bytes they are counted as holding are within the bound, and drops the least recently used past it', () => {
+      const unbounded = keptDraws(undefined, ORDER);
+      const [a = 0, b = 0, , c = 0] = unbounded.map(([charge]) => charge);
+      expect(unbounded).toStrictEqual([
+        [a, A, COLOURS[0]],
+        [b, A + B, COLOURS[1]],
+        [1, A + B, COLOURS[2]],
+        [c, A + B + C, COLOURS[3]],
+        [1, A + B + C, COLOURS[4]],
+        [1, A + B + C, COLOURS[5]],
+      ]);
+      // A and C at the bound: C drops B, used before A, and B drops C.
+      expect(keptDraws(A + C, ORDER)).toStrictEqual([
+        [a, A, COLOURS[0]],
+        [b, A + B, COLOURS[1]],
+        [1, A + B, COLOURS[2]],
+        [c, A + C, COLOURS[3]],
+        [1, A + C, COLOURS[4]],
+        [REBUILT_B, A + B, COLOURS[5]],
+      ]);
+      // One byte less: C drops B and then A, and A, built again, drops C.
+      expect(keptDraws(A + C - 1, ORDER)).toStrictEqual([
+        [a, A, COLOURS[0]],
+        [b, A + B, COLOURS[1]],
+        [1, A + B, COLOURS[2]],
+        [c, C, COLOURS[3]],
+        [REBUILT_A, A, COLOURS[4]],
+        [REBUILT_B, A + B, COLOURS[5]],
+      ]);
+    });
+
+    it('counts each transform as 4,096 bytes, 3,072 for each function object, the data of its streams and 23 more for each byte of a calculator program', () => {
+      // An indirect type 2 transform, a calculator transform of a program of 20 bytes, and a direct stitching transform over the type 2 one and a direct type 2 function.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/E/DeviceGray 110 0 R]' },
+        { number: 101, body: '[/Separation/P/DeviceGray 111 0 R]' },
+        {
+          number: 102,
+          body: '[/Separation/S/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[110 0 R <</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/Bounds[0.5]/Encode[0 1 0 1]>>]',
+        },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+        { number: 111, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 exch sub 0 add }') },
+      ];
+      const draws: ReadonlyArray<readonly [number, number]> = [
+        [100, 0.25],
+        [101, 0.25],
+        [102, 0.25],
+      ];
+      const E = BUILT + FUNCTION;
+      const P = BUILT + FUNCTION + 20 + 23 * 20;
+      const S = BUILT + 3 * FUNCTION;
+      const kept = (maxKeptBytes: number | undefined): ReadonlyArray<number> => keptDraws(maxKeptBytes, draws, objects).map(([, bytes]) => bytes);
+      expect([kept(undefined), kept(E + P + S), kept(E + P + S - 1), kept(P + S - 1)]).toStrictEqual([
+        [E, E + P, E + P + S],
+        [E, E + P, E + P + S],
+        [E, E + P, P + S],
+        [E, E + P, S],
+      ]);
+    });
+
+    it('keeps the transform used last whatever its size, building a dropped one again on its next use', () => {
+      const draws: ReadonlyArray<readonly [number, number]> = [
+        [100, 1],
+        [100, 1],
+        [101, 1],
+        [100, 1],
+        [100, 1],
+      ];
+      const [a = 0, , b = 0] = keptDraws(undefined, draws).map(([charge]) => charge);
+      const expected = [
+        [a, A, COLOURS[0]],
+        [1, A, COLOURS[0]],
+        [b, B, COLOURS[1]],
+        [REBUILT_A, A, COLOURS[0]],
+        [1, A, COLOURS[0]],
+      ];
+      expect([keptDraws(0, draws), keptDraws(A - 1, draws)]).toStrictEqual([expected, expected]);
+    });
+
+    it('bounds the transforms of direct spaces too', () => {
+      // The direct space at a tint inside its one subdomain, which gives no colour, then B, and the direct space twice.
+      const draws: ReadonlyArray<readonly [number, number]> = [
+        [103, 0.5],
+        [101, 1],
+        [103, 0.5],
+        [103, 0.5],
+      ];
+      const [d = 0, b = 0] = keptDraws(undefined, draws).map(([charge]) => charge);
+      // The build again: the 64 samples decoded, the stitching function, its Functions entry and the sampled function walked; the evaluation: 192, 16 and 5 for the stitching function and 118 for the sampled one, two functions on bounds and five for the lookup.
+      const rebuilt = 64 + 3 + 192 + 16 + 5 + 118 + 2 + 5;
+      // Two function objects and the 64 samples.
+      const D = BUILT + 2 * FUNCTION + 64;
+      expect([keptDraws(undefined, draws), keptDraws(0, draws)]).toStrictEqual([
+        [
+          [d, D, undefined],
+          [b, D + B, COLOURS[1]],
+          [1, D + B, undefined],
+          [1, D + B, undefined],
+        ],
+        [
+          [d, D, undefined],
+          [b, B, COLOURS[1]],
+          [rebuilt, D, undefined],
+          [1, D, undefined],
+        ],
+      ]);
+    });
+
+    it('frees the evaluations of a transform it drops for the others to keep', () => {
+      // 4,096 evaluations of A, then B at 0.25, 0.5 and 0.25: under a bound that holds A or B but not both, B drops A and its evaluations, and keeps its own.
+      const draws: ReadonlyArray<readonly [number, number]> = [
+        ...Array.from({ length: 4096 }, (_, index) => [100, index / 8192] as const),
+        [101, 0.25],
+        [101, 0.5],
+        [101, 0.25],
+      ];
+      const charged = (maxKeptBytes: number | undefined): ReadonlyArray<number> =>
+        keptDraws(maxKeptBytes, draws)
+          .slice(4097)
+          .map(([charge]) => charge);
+      const [miss = 0] = charged(undefined);
+      expect(miss).toBeGreaterThan(5);
+      expect([charged(undefined), charged(A + B - 1)]).toStrictEqual([
+        [miss, miss],
+        [miss, 5],
+      ]);
+    });
+
+    describe('properties', () => {
+      it('gives the colours of an unbounded instance under any bound', () => {
+        const draws = fc.array(fc.tuple(fc.constantFrom(100, 101, 102, 103, 104), fc.constantFrom(0, 0.5, 1)), { maxLength: 24 });
+        fc.assert(
+          fc.property(draws, fc.constantFrom(0, 7300, 14_600, 22_000), (sequence, maxKeptBytes) => {
+            const colours = (bound: number | undefined): ReadonlyArray<ReadonlyArray<number> | undefined> =>
+              keptDraws(bound, sequence).map(([, , colour]) => colour);
+            expect(colours(maxKeptBytes)).toStrictEqual(colours(undefined));
+          }),
+        );
+      });
     });
   });
 });
