@@ -1590,6 +1590,37 @@ const paintsUntilRefused = (document: LoadedDocument, options: WalkPaintsOptions
   return seen;
 };
 
+// A page that draws form 100 once in each of `states` - 1 states, each set by `state`, and then twice in the state `last` sets; `prefix` comes first.
+const boundedBytes = (states: number, state: (index: number) => string, prefix = '', last = state(states)): Uint8Array => {
+  const draws = Array.from({ length: states - 1 }, (_, index) => `${state(index + 1)} /F Do`).join(' ');
+  return onceBytes({ content: `${prefix} ${draws} ${last} /F Do /F Do`, resources: '/XObject<</F 100 0 R>>' }, [form(100, FILL)]);
+};
+
+// The result of walking a page, and the processed bytes the walk charged.
+const walkAndCharge = (bytes: Uint8Array, forms: Forms): readonly [PaintWalk, number] => {
+  const document = loadDocument(bytes);
+  return withBudget([document], {}, () => {
+    const result = walkPaints(document, 0, none, { forms });
+    return [result, currentMeter().used] as const;
+  });
+};
+
+// A page whose last state is kept, walked with each form walked once for each state, and a page whose last state is past a bound, walked so and with every draw walked.
+const boundWalks = (atBound: Uint8Array, pastBound: Uint8Array) => ({
+  kept: walkAndCharge(atBound, 'once-per-state'),
+  past: walkAndCharge(pastBound, 'once-per-state'),
+  every: walkAndCharge(pastBound, 'every-draw'),
+});
+
+const greyState = (index: number): string => `${grey(index)} g`;
+
+// Text state numbers of 21 characters and a colour of four components of 8 to 17 characters, which make a state's key and colour description long.
+const LONG_NUMBER = '-0.000001234567890123';
+const LONG_TEXT_STATE = `${LONG_NUMBER} Tc ${LONG_NUMBER} Tw ${LONG_NUMBER} Tz ${LONG_NUMBER} TL 9999999999999 Ts`;
+const cmykState = (index: number): string => `0.${String(index).padStart(6, '0')} 0.123456789012345 0.223456789012345 0.323456789012345 k`;
+
+const drawingPage = (draws: number): TestPage => ({ content: '/F Do '.repeat(draws), resources: '/XObject<</F 100 0 R>>' });
+
 describe('forms walked once for each state', () => {
   const PLACED = form(100, `0 0 1 rg ${FILL}`);
 
@@ -1604,7 +1635,15 @@ describe('forms walked once for each state', () => {
       const walked = (forms: Forms, value: number): PaintWalk =>
         walkPaints(loadDocument(bytes), 0, none, limit === 'maxOperations' ? { forms, maxOperations: value } : { forms, maxContentBytes: value });
       const exact = allowed(content);
-      expect(walked('once-per-state', exact)).toStrictEqual({ page: 0, complete: true, stopped: false, operations: 10_003, paints: 1, warnings: [] });
+      expect(walked('once-per-state', exact)).toStrictEqual({
+        page: 0,
+        complete: true,
+        stopped: false,
+        operations: 10_003,
+        paints: 1,
+        warnings: [],
+        formReuse: { skipped: 9999, pastBounds: 0 },
+      });
       const reason = limit === 'maxOperations' ? 'max-operations' : 'max-content-bytes';
       expect(() => walked('once-per-state', exact - 1)).toThrow(expect.objectContaining({ reason }));
       expect(() => walked('every-draw', exact)).toThrow(expect.objectContaining({ reason }));
@@ -1793,6 +1832,58 @@ describe('forms walked once for each state', () => {
     expect(result.paints).toBe(1 + 4097 + 1);
   });
 
+  it('reports the draws of a form drawn five times in one state as one walked and four skipped, and no such count when every draw is walked', () => {
+    const bytes = onceBytes({ content: '/F Do '.repeat(5), resources: '/XObject<</F 100 0 R>>' }, [PLACED]);
+    const walked = (forms: Forms): PaintWalk => walkPaints(loadDocument(bytes), 0, none, { forms });
+    expect([walked('every-draw'), walked('once-per-state')]).toStrictEqual([
+      { page: 0, complete: true, stopped: false, operations: 5 + 5 * 3, paints: 5, warnings: [] },
+      { page: 0, complete: true, stopped: false, operations: 5 + 3, paints: 1, warnings: [], formReuse: { skipped: 4, pastBounds: 0 } },
+    ]);
+    expect(Object.keys(walked('every-draw'))).toStrictEqual(['page', 'complete', 'stopped', 'operations', 'paints', 'warnings']);
+  });
+
+  it('counts no draw past the bound on a page that keeps exactly 4,096 states, and each draw in a state past it, walked and charged as every draw is', () => {
+    const {
+      kept: [kept],
+      past,
+      every: [every, everyCharge],
+    } = boundWalks(boundedBytes(4096, greyState), boundedBytes(4097, greyState));
+    expect([kept.formReuse, kept.paints, every.paints, past]).toStrictEqual([
+      { skipped: 1, pastBounds: 0 },
+      4096,
+      4098,
+      [{ ...every, formReuse: { skipped: 0, pastBounds: 2 } }, everyCharge],
+    ]);
+  });
+
+  it('counts no draw past the bound on a page whose states fill exactly 1,048,576 characters, and each draw in a state one character past it, walked and charged as every draw is', () => {
+    // Each state costs about 262 characters of key and colour description, so the characters run out at the 4,008th state, before the 4,096 states do. The last state's shorter rise and character spacing make its description and key exactly the characters left; a rise one digit longer passes them by one.
+    const {
+      kept: [kept],
+      past,
+      every: [every, everyCharge],
+    } = boundWalks(
+      boundedBytes(4008, cmykState, LONG_TEXT_STATE, `9999 Ts 9 Tc ${cmykState(4008)}`),
+      boundedBytes(4008, cmykState, LONG_TEXT_STATE, `99999 Ts 9 Tc ${cmykState(4008)}`),
+    );
+    expect([kept.formReuse, kept.paints, every.paints, past]).toStrictEqual([
+      { skipped: 1, pastBounds: 0 },
+      4008,
+      4009,
+      [{ ...every, formReuse: { skipped: 0, pastBounds: 2 } }, everyCharge],
+    ]);
+  });
+
+  it('counts the draws of each walk alone, on pages of one document walked in turn', () => {
+    const document = loadDocument(textPdfBytes({ pages: [drawingPage(3), drawingPage(5)], objects: [...GROUPS, PLACED], catalog: CATALOG }));
+    expect([0, 1, 1, 0].map(index => walkPaints(document, index, none, { forms: 'once-per-state' }).formReuse)).toStrictEqual([
+      { skipped: 2, pastBounds: 0 },
+      { skipped: 4, pastBounds: 0 },
+      { skipped: 4, pastBounds: 0 },
+      { skipped: 2, pastBounds: 0 },
+    ]);
+  });
+
   it('skips the forms inside a skipped draw, and walks an inner form once for each state the outer form gives it', () => {
     const page = { content: '1 0 0 rg /O Do /O Do 0 0 1 rg /O Do', resources: '/XObject<</O 101 0 R>>' };
     const objects = [form(100, FILL), formWith(101, '/XObject<</I 100 0 R>>', '/I Do 0 1 0 rg /I Do')];
@@ -1812,6 +1903,7 @@ describe('forms walked once for each state', () => {
       operations: 1 + 24 * 2 + 2,
       paints: 1,
       warnings: [],
+      formReuse: { skipped: 24, pastBounds: 0 },
     });
     expect(() => walkPaints(loadDocument(bytes), 0, none, { maxOperations: 1000 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
   });
@@ -2040,6 +2132,8 @@ describe('forms walked once for each state', () => {
       'fill DeviceGray 0 alpha 1',
       'text-fill unknown colour-unresolved alpha 1',
     ]);
+    // The second draw of form 110 is walked again in a state already kept, which counts as neither skipped nor past the bounds.
+    expect(once(page, objects).walk.formReuse).toStrictEqual({ skipped: 0, pastBounds: 0 });
   });
 
   // Form 105 shows glyph b, which has no procedure, so its text paint waits for the next paint at its depth or shallower: the first paint of the second draw of form 100, which then selects colour space 101. With `edit`, the callback replaces space 101, SpotA, with space 103, SpotB, at that text paint.

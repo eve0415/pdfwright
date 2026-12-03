@@ -65,11 +65,23 @@ export interface WalkPaintsOptions {
   readonly cmapProvider?: CMapProvider;
   /**
    * `every-draw`, the default, walks a form XObject's paints each time Do draws it. `once-per-state` walks them once for each distinct state that can change them and skips a later draw of the form in an equal state, so a page that places one form many times costs its distinct content: the limits count a skipped draw's Do operation and nothing of the form, neither its decode nor its content.
-   * A skipped draw reports no paints and no warnings: its transforms, sources and marked content are not reported, and `paints` and `operations` count only what was walked. The set of paints, compared without `sequence`, `transform`, `sources` and `markedContent`, the warning codes, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not.
+   * A skipped draw reports no paints and no warnings: its transforms, sources and marked content are not reported, and `paints` and `operations` count only what was walked. `visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there. The set of paints, compared without `sequence`, `transform`, `sources` and `markedContent`, the warning codes, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not.
    * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of streams whose description passes 1,024 characters or the bound below are compared by identity, as the font and the resource dictionaries are.
    * A form without an indirect reference, one an edit set or added, one whose run reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure or an Indexed lookup, and one whose run shows Type 3 text whose glyph paints in the colour of the text or has no procedure to run are walked at every draw. While Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower, a draw whose first walk made one is walked again rather than skipped. A walk in which `visit` throws a ParseError or UnsupportedFeatureError, or a font fails to load, is not kept. Up to 4,096 states and 1,048,576 characters (UTF-16 code units) of keys and of the descriptions they share are kept for a page; past them, further draws are walked as in `every-draw`, and the states kept still skip.
+   * A draw that is walked, in a new state or for any reason above, may read the form's content decoded earlier on the page rather than decoding it again, but it charges `maxProcessedBytes` what that decode charged, as in `every-draw`. `PaintWalk.formReuse` counts the draws skipped and the draws walked because the bounds were reached.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
+}
+
+/** How a walk with `forms: 'once-per-state'` treated the draws of forms on its page. */
+export interface FormReuse {
+  /** The draws skipped because the form was walked before in an equal state. */
+  readonly skipped: number;
+  /**
+   * The draws walked in a state that would have been kept but that the page could not keep, because it had reached its bound of 4,096 states or of 1,048,576 characters (see `WalkPaintsOptions.forms`). Every draw in such a state counts, the first among them, and each is walked and charged as in `every-draw`.
+   * The bounds are one reason among several that a draw is walked rather than skipped, and the others count in neither field: a state not walked before; a form without an indirect reference or one an edit set or added; a walk not kept because the document was edited during it, because it read a stream an edit set or added, because it showed Type 3 text whose glyph paints in the colour of the text or has no procedure, or because `visit` threw a ParseError or UnsupportedFeatureError or a font failed to load in it; a draw walked again while Type 3 text waits; and a state that differs only in a value compared by identity.
+   */
+  readonly pastBounds: number;
 }
 
 /** The result of walking a page's paints. */
@@ -84,6 +96,8 @@ export interface PaintWalk {
   /** The paints the callback received. */
   readonly paints: number;
   readonly warnings: ReadonlyArray<InspectWarning>;
+  /** With `forms: 'once-per-state'`, how the walk treated the draws of forms, counted for this call alone; absent with `every-draw`. */
+  readonly formReuse?: FormReuse;
 }
 
 /** The painting operation a paint is: a path's fill or stroke, a glyph's fill or stroke, an image, an image mask, a shading, or an annotation whose appearance is missing. */
@@ -896,7 +910,7 @@ export const walkPaints = (
         walker.ambiguous('the cross-reference data of the file was reconstructed, which renderers do each their own way');
       }
     }
-    return {
+    const walked: PaintWalk = {
       page: pageIndex,
       complete: result.complete && walker.complete,
       stopped: walker.stopped,
@@ -904,4 +918,5 @@ export const walkPaints = (
       paints: walker.count,
       warnings: [...result.warnings, ...walker.warnings],
     };
+    return result.formReuse === undefined ? walked : { ...walked, formReuse: result.formReuse };
   });
