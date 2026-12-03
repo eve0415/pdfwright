@@ -218,14 +218,14 @@ export const agrees = (value: number, bounds: Bounded | undefined, minimum: numb
 
 /**
  * Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes.
- * Each tint transform is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time. An indirect space, or a space whose tint transform is indirect, is known by its object number and generation, so that parsing it again finds what was kept; an edit of the document's objects drops everything kept.
+ * Each tint transform is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time. A tint transform that is indirect is known by its object number and generation, so that spaces naming it share what was kept, and a direct one in an indirect space by the space's, so that parsing either again finds what was kept; an edit of the document's objects drops everything kept.
  * The built transforms kept are counted as holding at most `maxKeptBytes` in all, by default four times the document's `maxDecodedBytes` (64 MiB at the default limits), besides the one used last: 4,096 bytes for each, 3,072 for each function object it reads, 352 for each dictionary, 256 for each string and 160 for each other value of the objects it reads, 64 for each key and one for each byte of their strings, names and keys, the decoded data of each stream it reads and 23 more for each byte of a calculator program. Past the bound the least recently used are dropped with their evaluations, and a transform dropped is built, charged and evaluated again on its next use, giving the same colours, and also charges one byte for each value of the objects it reads, which the document's cache may give it without a charge. A transform that cannot be built holds nothing and is kept whatever the bound.
  */
 export class TintTransforms {
   private readonly document: DocumentInternals;
   private readonly read: ObjectReader;
   private readonly maxKeptBytes: number;
-  // Built transforms by the indirect space or function they come from, which stays the same object however often the document parses it again, and by space object for a direct space with a direct function. An entry under a reference always reflects what that reference resolves to at the current object revision: a function is built through the resolver, which reads its current body, a caller passes a space's reference only for a space it read at the current revision, and an edit drops every entry.
+  // Built transforms by the indirect function or, for a direct function, the indirect space they come from, which stays the same object however often the document parses it again, and by space object for a direct space with a direct function. An entry under a reference always reflects what that reference resolves to at the current object revision: a function is built through the resolver, which reads its current body, a caller passes a space's reference only for a space it read at the current revision, and an edit drops every entry.
   private keyed = new Map<string, Slot>();
   private direct = new WeakMap<PdfObject, Slot>();
   // What each object read is counted as holding, walked once for each parsed object, a stream known by its dictionary since each build decodes it into a new object, and the values walked in all.
@@ -298,11 +298,12 @@ export class TintTransforms {
       this.numbers = 0;
     }
     const value = space.items[3];
+    // A transform depends only on its function, so spaces that name one indirect function share its transform; a direct function is known by its indirect space.
     const key =
-      reference !== undefined
-        ? `space ${String(reference.objectNumber)} ${String(reference.generation)}`
-        : value?.kind === 'reference'
-          ? `function ${String(value.objectNumber)} ${String(value.generation)}`
+      value?.kind === 'reference'
+        ? `function ${String(value.objectNumber)} ${String(value.generation)}`
+        : reference !== undefined
+          ? `space ${String(reference.objectNumber)} ${String(reference.generation)}`
           : undefined;
     const slot = key === undefined ? this.direct.get(space) : this.keyed.get(key);
     if (slot !== undefined && slot.built !== 'dropped') {

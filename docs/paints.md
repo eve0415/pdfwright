@@ -194,7 +194,7 @@ A transform of many inputs therefore counts much more for each distinct set of t
 A walk evaluates each tint transform once for each set of tints and keeps up to 4,096 of these evaluations, holding up to 65,536 numbers in all, so a colour that operators set again counts only its lookup: one byte for each tint, and four more for each when the tints differ from the last ones looked up in that transform.
 An evaluation past those limits is not kept and counts each time.
 
-An indirect colour space, or a space whose tint transform is indirect, is known by its object number, so a space parsed again because `parsedObjectCacheBytes` did not keep it finds what was kept.
+A tint transform that is indirect is known by its object number, so spaces that name the same function share its build, its evaluations and their charge; a direct tint transform in an indirect colour space is known by the space's object number. Either way a space parsed again because `parsedObjectCacheBytes` did not keep it finds what was kept.
 An edit of the document from the `visit` callback drops everything kept.
 
 ### Kept transforms
@@ -208,7 +208,7 @@ A transform that cannot be built holds nothing and stays kept.
 No transform counts less than 8,531 bytes, the count of a type 2 function with only FunctionType, Domain and N, so with a `maxDecodedBytes` below 2,133 bytes the bound keeps only the transform used last, and spaces drawn in turn build their transforms again at every draw.
 
 When a build takes the count past the bound, the transforms used least recently are dropped, with their evaluations, until the count is within the bound again or only the transform just built is left; the evaluations dropped leave room for other transforms to keep theirs.
-A transform is built again only when its space is drawn after it was dropped, and the colours it gives are the same.
+A transform is built again only when a space that uses it is drawn after it was dropped, and the colours it gives are the same.
 A build again charges what any build charges: the decode of each stream it reads, which for a sampled table is at least its decoded size, the parse of each object it reads that `parsedObjectCacheBytes` did not keep, one byte for each function and `Functions` entry, and each evaluation it makes again.
 Since an object the cache kept is not parsed or charged again, a build again also charges one byte for each value of the objects it reads, which its functions read again; the first build of a transform does not, and each object is walked to count what it holds only the first time a transform reads it.
 A page whose tables all fit within the bound builds each transform once.

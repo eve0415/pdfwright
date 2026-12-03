@@ -160,6 +160,33 @@ const rounds = (maxKeptBytes: number | undefined, alternate: string): ReadonlyAr
     });
   });
 
+// Indirect Separation spaces 1000 onwards, each drawn with its reference in turn for 20 rounds, naming object 130, a Flate sampled function of `size` 8-bit samples from 0x33 to 0xCC: the bytes each draw charges and those kept after it.
+const sharedTableTurns = (spaces: number, size: number): ReadonlyArray<readonly [number, number]> => {
+  const samples = new Uint8Array(size).fill(0x80);
+  samples.set([0x33], 0);
+  samples.set([0xcc], size - 1);
+  const objects: ReadonlyArray<TestObject> = [
+    ...Array.from({ length: spaces }, (_, index) => ({ number: 1000 + index, body: `[/Separation/S${String(index)}/DeviceGray 130 0 R]` })),
+    {
+      number: 130,
+      body: streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8/Filter/FlateDecode`, latin1Text(deflateZlib(samples))),
+    },
+  ];
+  return inOperation(() => {
+    const document = textPdf({ pages: [{ content: '' }], objects });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const transforms = new TintTransforms(document, read);
+    return Array.from({ length: 20 * spaces }, (_, index) => {
+      const reference = pdfReference(1000 + (index % spaces), 0);
+      const space = read(reference);
+      const before = currentMeter().used;
+      const colour = transforms.alternate(space, [1], reference);
+      expect(colour?.components).toStrictEqual([0xcc / 0xff]);
+      return [currentMeter().used - before, transforms.keptBytes] as const;
+    });
+  });
+};
+
 // For each draw of a space at a tint, under a bound of `maxKeptBytes` on the bytes kept: the bytes it charges, the bytes the transforms kept are counted as holding after it, and its alternate colour. Spaces 103 and 104 are read from object 120 without a reference, as direct spaces.
 // `colorants` tints, each the tint given, are drawn in each space, of a document loaded with the `maxDecodedBytes` given or the default.
 const keptDraws = (
@@ -1024,6 +1051,53 @@ describe('tint transforms', () => {
         return [first, transforms.alternate(space, [0.5])?.components, transforms.alternate(space, [0.5])?.components];
       });
       expect(colours).toStrictEqual([[0.1], [0.4], [0.4]]);
+    });
+
+    describe('spaces that name one indirect function', () => {
+      it.each([
+        [70, 1_048_576],
+        [200, 330_000],
+      ])('builds and keeps one transform for %i spaces over %i samples drawn in turn', (spaces, size) => {
+        const draws = sharedTableTurns(spaces, size);
+        const [first, kept] = draws[0] ?? [0, 0];
+        // The first draw decodes the table; every later draw, of any space, compares its tint with the last one asked for.
+        expect(first).toBeGreaterThan(size);
+        expect(draws).toStrictEqual([[first, kept], ...Array.from({ length: 20 * spaces - 1 }, () => [1, kept])]);
+        // The function object: its stream dictionary, the 12 values of FunctionType, Domain, Range, Size, BitsPerSample, Filter and Length, their seven keys of 52 bytes and the 11 of FlateDecode, and its samples.
+        expect(kept).toBe(BUILT + FUNCTION + DICTIONARY + 12 * VALUE + 7 * KEY + 52 + 11 + size);
+      });
+
+      it('gives each space the colour of its own alternate space', () => {
+        // Object 130 gives 0.5, 0.25 and 0.75 at tint 1, which DeviceRGB and a Lab space ranging over 100 in a and b take, a Lab space ranging over 0.5 does not, and DeviceGray, of one component, does not either.
+        const objects: ReadonlyArray<TestObject> = [
+          { number: 100, body: '[/Separation/A/DeviceRGB 130 0 R]' },
+          { number: 101, body: '[/Separation/B[/Lab<</WhitePoint[0.9505 1 1.089]/Range[-100 100 -100 100]>>]130 0 R]' },
+          { number: 102, body: '[/Separation/C[/Lab<</WhitePoint[0.9505 1 1.089]/Range[-0.5 0.5 -0.5 0.5]>>]130 0 R]' },
+          { number: 103, body: '[/Separation/D/DeviceGray 130 0 R]' },
+          { number: 130, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[0.5 0.25 0.75]/N 1>>' },
+        ];
+        const results = inOperation(() => {
+          const document = textPdf({ pages: [{ content: '' }], objects });
+          const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+          const transforms = new TintTransforms(document, read);
+          return [100, 101, 102, 103, 100].map(number => {
+            const reference = pdfReference(number, 0);
+            const space = read(reference);
+            const before = currentMeter().used;
+            const colour = transforms.alternate(space, [1], reference);
+            const alternate = colour?.space?.kind === 'name' ? latin1Text(colour.space.bytes) : colour?.space?.kind;
+            return [alternate, colour?.components, currentMeter().used - before] as const;
+          });
+        });
+        const first = results[0]?.[2] ?? 0;
+        expect(results).toStrictEqual([
+          ['DeviceRGB', [0.5, 0.25, 0.75], first],
+          ['array', [0.5, 0.25, 0.75], 1],
+          [undefined, undefined, 1],
+          [undefined, undefined, 1],
+          ['DeviceRGB', [0.5, 0.25, 0.75], 1],
+        ]);
+      });
     });
 
     it('keeps the transform used last whatever its size, building a dropped one again on its next use', () => {
