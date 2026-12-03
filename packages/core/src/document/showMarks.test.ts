@@ -71,6 +71,8 @@ const FONT = parseTrueTypeFont(
       [0x30_4c, 8],
       [0x20_0b, 10],
       [0x20_0d, 10],
+      [0x20, 10],
+      [0xa0, 10],
     ],
     variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0x53, 8]] }],
   }),
@@ -201,6 +203,20 @@ describe('combining marks in show', () => {
       const glyphs = show(input).glyphs.toSorted((left, right) => (left.gid ?? 0) - (right.gid ?? 0));
       expect(glyphs.map(glyph => [glyph.gid, ...glyph.origin.map(position => Number(position.toFixed(8)))])).toStrictEqual(expected);
     }
+  });
+
+  it.each(['\u0020', '\u00a0'])('stacks marks above and below the first mark on a blank base %j', space => {
+    const input = space + '\u0301\u0301\u0323\u0319a';
+    const page = show(input);
+    expect(page.glyphs.map(glyph => [glyph.gid, ...glyph.origin.map(position => Number(position.toFixed(8)))])).toStrictEqual([
+      [3, 19, 40],
+      [3, 19, 43.25],
+      [4, 27.6, 42.75],
+      [9, 19.2, 29.1],
+      [10, 20, 40],
+      [5, 26.4, 40],
+    ]);
+    expect(sources(page)).toBe(input);
   });
 
   it('retains the text matrix, line matrix, spacing, scaling and rise around fallback placement', () => {

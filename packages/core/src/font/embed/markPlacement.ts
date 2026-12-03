@@ -27,10 +27,13 @@ export const markPlacer = (base: GlyphBox, baseWidth: number): PlaceMark => {
     if (markBox !== undefined) {
       // Unicode Standard Annex #44, 5.7.4: 220 is Below and 230 is Above.
       const kind = markClass(codePoint);
-      if (bottom !== undefined && kind === 220) {
+      if (bottom === undefined || top === undefined) {
+        bottom = markBox[1];
+        top = markBox[3];
+      } else if (kind === 220) {
         y = bottom - GAP_EM - markBox[3];
         bottom = y + markBox[1];
-      } else if (top !== undefined && kind === 230) {
+      } else if (kind === 230) {
         y = top + GAP_EM - markBox[1];
         top = y + markBox[3];
       }

@@ -34,7 +34,7 @@ export interface TextBuilder {
   /** Moves to the start of the next line, offset from the start of the current one, with Td (9.4.2). */
   move: (tx: ContentNumber, ty: ContentNumber) => void;
   /**
-   * Shows text with the same advances and canonical composition as `textWidth`. Uncomposed nonspacing and enclosing marks are centred on the base's ink with zero advance and no character spacing. Above and Below marks stack with a gap of 1/16 em when the glyphs have bounds.
+   * Shows text with the same advances and canonical composition as `textWidth`. Uncomposed nonspacing and enclosing marks are centred on the base's ink with zero advance and no character spacing. Above and Below marks stack with a gap of 1/16 em when the glyphs have bounds. When the base has no bounds, the first mark with bounds anchors the stack.
    * NFC is confined to clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0. It preserves singleton mappings and explicit variation sequences. A variation selector with nothing before it is dropped.
    * Uses two-byte codes in strings of at most 32,767 bytes (Annex C, Table C.1) with Tj and TJ (9.4.3). Uses ActualText for clusters with positioned marks or multiple glyphs after composition, and ToUnicode for other glyphs.
    * A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text. Unmapped characters, including default-ignorable characters and unpaired surrogates, throw MissingGlyphError before `show` writes text or records glyphs.
