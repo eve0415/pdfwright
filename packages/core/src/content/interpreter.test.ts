@@ -23,7 +23,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { FontCache } from '../font/loadFont.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
-import { buildPdf, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
 import { interpretPage as interpretPageRaw } from './interpreter.ts';
@@ -90,6 +90,9 @@ const textRun = (content: string, objects: ReadonlyArray<TestObject> = [], resou
   run({ content, resources: `${FONT_RESOURCES}${resources}` }, objects);
 
 const round = (value: number): number => Math.round(value * 1e6) / 1e6;
+
+// Text as ASCIIHexDecode data, without its end marker.
+const hex = (text: string): string => [...latin1Bytes(text)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 // A path of `count` rectangles 5 wide and 10 apart, none touching another.
 const rectangles = (count: number): string => Array.from({ length: count }, (_, index) => `${String(index * 10)} 0 5 5 re`).join(' ');
@@ -1075,6 +1078,110 @@ describe('forms', () => {
     expect(interpretPage(internalsWith(formChain(64), 200), 0).warnings).toStrictEqual([]);
     expect(() => interpretPage(internalsWith(formChain(65), 200), 0)).toThrow(ResourceLimitError);
     expect(() => interpretPage(internalsWith(formChain(65), 200), 0)).toThrow(expect.objectContaining({ reason: 'content-stream-depth' }));
+  });
+
+  describe('decoding a form drawn again', () => {
+    // Each decode of the form charges its 33 bytes of ASCIIHexDecode data and its 16 decoded bytes.
+    const HEX_FORM = streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter/ASCIIHexDecode', `${hex('0 g 0 0 1 1 re f')}>`);
+    const DECODE = 33 + 16;
+
+    // The bytes charged to interpret a page that draws form 110 `draws` times, with its content padded by a comment to one length whatever the count.
+    const charged = (draws: number, maxProcessedBytes = Number.MAX_SAFE_INTEGER): { readonly result: InterpretResult; readonly used: number } => {
+      const content = `${'/Fm1 Do\n'.repeat(draws)}%`.padEnd(8200, 'x');
+      const document = textPdf({ pages: [{ content, resources: '/XObject<</Fm1 110 0 R>>' }], objects: [{ number: 110, body: HEX_FORM }] });
+      return withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+        const result = interpretPageRaw(document, 0);
+        return { result, used: currentMeter().used };
+      });
+    };
+
+    it('charges each draw of a form what decoding its data charges, also when it reads the content it keeps', () => {
+      const [one, two, three, thousand] = [charged(1).used, charged(2).used, charged(3).used, charged(1000).used];
+      expect([two - one, three - two, thousand - three]).toStrictEqual([DECODE, DECODE, 997 * DECODE]);
+    });
+
+    it('charges a draw of kept content nothing for the filter object its decode read, nor for the form the cache dropped to read it', () => {
+      // Form 110 names its filter through object 111, and the document keeps no parsed objects but the one read last, so each decode reads object 111 again and the next draw parses object 110 again. From the fourth draw on, a draw reads the kept content, so object 110 stays the one read last.
+      const content = '/Fm1 Do\n'.repeat(1000);
+      const used = (draws: number): number => {
+        const bytes = textPdfBytes({
+          pages: [{ content: content.slice(0, draws * 8).padEnd(8000, ' '), resources: '/XObject<</Fm1 110 0 R>>' }],
+          objects: [
+            { number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 111 0 R', `${hex('0 g 0 0 1 1 re f')}>`) },
+            { number: 111, body: '/ASCIIHexDecode' },
+          ],
+        });
+        const document = internalsOf(loadDocument(bytes, { parsedObjectCacheBytes: 0 }));
+        if (document === undefined) {
+          throw new Error('the document has no internals');
+        }
+        return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+          interpretPageRaw(document, 0);
+          return currentMeter().used;
+        });
+      };
+      expect(used(1000) - used(3)).toBe(997 * DECODE);
+    });
+
+    it('draws a form 1,000 times within the processed bytes of drawing it once and decoding its data 999 times more', () => {
+      const budget = charged(1).used + 999 * DECODE;
+      const { result } = charged(1000);
+      expect([result.operations, charged(1000, budget).result]).toStrictEqual([4000, result]);
+      expect(() => charged(1000, budget - 1)).toThrow(ResourceLimitError);
+      expect(() => charged(1000, budget - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+
+    it("throws the budget's error when the processed bytes run out in the decode that keeps a form's content", () => {
+      // The second draw decodes the form and keeps its content: from what the first draw leaves to one byte under what the second charges, the budget runs out in that decode, in its data or in its output.
+      const first = charged(1).used;
+      expect(charged(2, first + DECODE).result).toStrictEqual(charged(2).result);
+      for (let budget = first; budget < first + DECODE; budget += 1) {
+        expect(() => charged(2, budget)).toThrow(ResourceLimitError);
+        expect(() => charged(2, budget)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+      }
+    });
+
+    it('draws each of two forms in its own content however they alternate', () => {
+      const { paints } = run({ content: '/A Do /B Do /A Do /B Do /A Do /B Do', resources: '/XObject<</A 110 0 R/B 111 0 R>>' }, [
+        form(110, '/BBox[0 0 50 50]/Filter/ASCIIHexDecode', `${hex('0.25 g 0 0 1 1 re f')}>`),
+        form(111, '/BBox[0 0 50 50]/Filter/ASCIIHexDecode', `${hex('0.75 g 0 0 1 1 re f')}>`),
+      ]);
+      expect(paints.map(paint => paint.colorSpaces[0]?.components)).toStrictEqual([[0.25], [0.75], [0.25], [0.75], [0.25], [0.75]]);
+    });
+
+    it('reports a form that cannot be decoded each time it is drawn', () => {
+      const { result } = run({ content: '/Fm1 Do /Fm1 Do /Fm1 Do', resources: '/XObject<</Fm1 110 0 R>>' }, [
+        form(110, '/BBox[0 0 50 50]/Filter/FlateDecode', 'not deflate'),
+      ]);
+      expect([result.complete, result.warnings.map(warning => warning.code)]).toStrictEqual([
+        false,
+        ['content-unreadable', 'content-unreadable', 'content-unreadable'],
+      ]);
+    });
+
+    // With a handler for missing appearances, an appearance is decoded before it is drawn, to tell whether it can be.
+    it.each([
+      ['without', {}],
+      ['with', { missingAppearance: () => undefined }],
+    ] as const)(
+      'charges each annotation that draws a shared appearance what decoding its data charges, %s a handler for missing appearances',
+      (_name, handlers) => {
+        // Every page has three annotations, of which the first `drawn` draw the appearance; the others, of the same length, have no normal appearance.
+        const usedFor = (drawn: number): number => {
+          const annotations = [120, 121, 122].map((number, index) => annotation(number, index < drawn ? '/F 4/AP<</N 130 0 R>>' : '/F 4/AP<</X 130 0 R>>'));
+          const document = textPdf({
+            pages: [{ content: '', entries: '/Annots[120 0 R 121 0 R 122 0 R]' }],
+            objects: [...annotations, { number: 130, body: HEX_FORM }],
+          });
+          return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+            interpretPageRaw(document, 0, { annotations: 'all', ...handlers });
+            return currentMeter().used;
+          });
+        };
+        const [one, two, three] = [usedFor(1), usedFor(2), usedFor(3)];
+        expect([two - one, three - two]).toStrictEqual([DECODE, DECODE]);
+      },
+    );
   });
 });
 

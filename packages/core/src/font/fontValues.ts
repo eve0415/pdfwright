@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
+import type { WorkMeter } from '../error/workBudget.ts';
 import type { DecodeContext } from '../filter/decodeStream.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
@@ -66,12 +67,13 @@ const decode = <Data extends StreamBytes>(
   source: FontSource,
   stream: PdfStream,
   decoder: (value: PdfStream, context: DecodeContext) => Data,
+  meter: WorkMeter = currentMeter(),
 ): Data | string => {
   try {
     return decoder(stream, {
       maxDecodedBytes: source.maxDecodedBytes,
       joinIdentity: source.objects.store.joinStream,
-      meter: currentMeter(),
+      meter,
       warn: (): void => {
         // Flate trailer warnings leave the decoded data usable; the reader of the data reports what it lacks.
       },
@@ -88,5 +90,6 @@ const decode = <Data extends StreamBytes>(
 /** A stream's decoded data, or the reason it cannot be decoded; decoded data past `maxDecodedBytes` throws ResourceLimitError. */
 export const decodedData = (source: FontSource, stream: PdfStream): Uint8Array | string => decode(source, stream, decodeStream);
 
-/** Decoded bytes for readers that can read an unfiltered stream directly from its spans. */
-export const decodedBytes = (source: FontSource, stream: PdfStream): StreamBytes | string => decode(source, stream, decodeStreamBytes);
+/** Decoded bytes for readers that can read an unfiltered stream directly from its spans; `meter`, the operation's by default, is charged the raw data and each filter's output, and the objects Filter and DecodeParms name are read under the operation's. */
+export const decodedBytes = (source: FontSource, stream: PdfStream, meter?: WorkMeter): StreamBytes | string =>
+  decode(source, stream, decodeStreamBytes, meter);
