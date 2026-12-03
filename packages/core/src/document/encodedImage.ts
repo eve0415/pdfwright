@@ -149,7 +149,8 @@ const flateEncoding = (data: Uint8Array, input: ImageInput, layout: ImageLayout,
   const output = new InflateOutput(predictedLength, context.meter);
   let inflated: ReturnType<typeof inflateZlibInto>;
   try {
-    inflated = inflateZlibInto(data, output);
+    // The stream is copied into the PDF unchanged, so it is held to the Huffman trees zlib's inflate accepts, which many PDF readers use.
+    inflated = inflateZlibInto(data, output, 'zlib');
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
       throw lengthMismatch();
@@ -231,6 +232,10 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
       // Sequential scans check every entropy code at eighth scale; progressive AC codes require full scale.
       if (jpeg.progressive) {
         jpeg = decodeJpeg(data, { ...options, scale: 'full' });
+      }
+      // The headers give the rows' size at the validation scale, so output past the budget left is refused before any scan is decoded or coefficient buffer allocated.
+      if (jpeg.width * jpeg.height * jpeg.components > context.meter.remaining) {
+        context.meter.refuse();
       }
       for (const row of jpeg.rows()) {
         context.meter.charge(row.length);
