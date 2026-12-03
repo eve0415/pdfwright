@@ -1123,13 +1123,14 @@ describe('the objects given to the callback', () => {
 });
 
 // The paints a walk gives, the number of distinct colour objects among them, which is the number of times the walk resolved a colour, its warning codes, its processed bytes and the warnings the document gathered.
-const resolved = (bytes: Uint8Array, options: LoadOptions = {}) => {
+const resolved = (bytes: Uint8Array, options: LoadOptions = {}, visit: (paint: PagePaint, document: LoadedDocument) => void = () => undefined) => {
   const document = loadDocument(bytes, options);
   const paints: Array<PagePaint> = [];
   const budget = createBudget([document]);
   const result = budget.run(() =>
     walkPaints(document, 0, paint => {
       paints.push(paint);
+      visit(paint, document);
       return undefined;
     }),
   );
@@ -1231,6 +1232,35 @@ describe('colours selected again', () => {
       });
     },
   );
+
+  it('resolves a colour again after a callback repairs its tint transform', () => {
+    const page = {
+      content: `/S cs 0.5 scn ${FILL} 0.5 scn ${FILL} 0.5 scn ${FILL} /S cs 0.5 scn ${FILL} 0.5 scn ${FILL}`,
+      resources: '/ColorSpace<</S[/Separation/X/DeviceGray 101 0 R]>>',
+    };
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 101, body: '<</FunctionType 7/Domain[0 1]>>' },
+      { number: 102, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+    ];
+    const walked = resolved(textPdfBytes({ pages: [page], objects }), {}, (paint, document) => {
+      if (paint.sequence === 1) {
+        document.set(pdfReference(101, 0), document.get(pdfReference(102, 0)));
+      }
+    });
+    expect(walked).toStrictEqual({
+      paints: [
+        'fill unknown colour-unresolved [Separation(X) 0.5]',
+        'fill unknown colour-unresolved [Separation(X) 0.5]',
+        'fill Separation(X) 0.5 -> DeviceGray 0.5',
+        'fill Separation(X) 0.5 -> DeviceGray 0.5',
+        'fill Separation(X) 0.5 -> DeviceGray 0.5',
+      ],
+      resolutions: 5,
+      warnings: [],
+      spent: 5007,
+      documentWarnings: 0,
+    });
+  });
 
   it.each([
     [4096, 4096],

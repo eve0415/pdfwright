@@ -351,6 +351,8 @@ class PaintWalker {
   // Resolutions by the space, a family name by its spelling, then the resource chain, then the live reference and the components; see `resolveByValue`.
   private readonly kept = new Map<PdfObject | string | undefined, Map<ResourceChain, Map<string, Outcome>>>();
   private keptCount = 0;
+  // The object revision the kept resolutions were made at; an edit can change what a kept resolution read without a counted read, such as a tint transform's function, so an edit drops them.
+  private keptRevision = 0;
   // The indirect objects the walk has read, each of which the parsed-object cache may have dropped and a later read parses again.
   private indirectReads = 0;
   private readonly blended = new WeakMap<Outcome, Outcome>();
@@ -582,6 +584,11 @@ class PaintWalker {
         ? `${String(use.reference.objectNumber)} ${String(use.reference.generation)}`
         : '';
     const key = `${live}/${use.components.join(' ')}`;
+    if (this.keptRevision !== this.objects.objectRevision) {
+      this.keptRevision = this.objects.objectRevision;
+      this.kept.clear();
+      this.keptCount = 0;
+    }
     let byChain = this.kept.get(space);
     let byKey = byChain?.get(chain);
     const known = byKey?.get(key);
