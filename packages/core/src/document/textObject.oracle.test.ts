@@ -97,6 +97,8 @@ describe('content.text against Ghostscript, MuPDF, Poppler and pdftotext', () =>
 
 const rasterWidth = 210;
 const rasterHeight = 130;
+const accentSize = 96;
+const accentX = 20;
 
 it('extracts exact text for each mark mode at the start of a line and within a word', async () => {
   const fonts = [
@@ -140,13 +142,13 @@ it('extracts exact text for each mark mode at the start of a line and within a w
   );
 });
 
-const accentRaster = async (input: string): Promise<Uint8Array> => {
+const accentRaster = async (input: string, face = FONT): Promise<Uint8Array> => {
   const document = createDocument();
-  const font = embedFont(document, FONT, { embeddingRights: 'granted' });
+  const font = embedFont(document, face, { embeddingRights: 'granted' });
   document.addPage({ mediaBox: rect(pt(0), pt(0), pt(rasterWidth), pt(rasterHeight)) }).draw(content => {
     content.text(text => {
-      text.font(font, 96);
-      text.matrix(1, 0, 0, 1, 20, 30);
+      text.font(font, accentSize);
+      text.matrix(1, 0, 0, 1, accentX, 30);
       text.show(input);
     });
   });
@@ -185,10 +187,19 @@ it.each(['\u3099', '\u309a'])('draws the ink of %j at the upper right of the kan
   const left = Math.min(...columns);
   const rightThird = left + (2 / 3) * (Math.max(...columns) - left);
   const centreY = (Math.min(...rows) + Math.max(...rows)) / 2;
-  const cellEnd = 20 + FONT.textWidth('ア', 96);
+  const cellEnd = accentX + FONT.textWidth('ア', accentSize);
   const addedInk = Array.from(accented.entries()).filter(([index, value]) => value < 200 && base[index] === 255);
   expect(addedInk.length).toBeGreaterThan(0);
   expect(addedInk.every(([index]) => index % rasterWidth >= rightThird && index % rasterWidth < cellEnd && Math.floor(index / rasterWidth) < centreY)).toBe(
     true,
   );
+});
+
+it('keeps the ink of a voicing mark out of the following IPAPGothic kana cell', async () => {
+  const face = parseTrueTypeFont(new Uint8Array(await readFile('/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf')));
+  const [plain, accented] = await Promise.all([accentRaster('アア', face), accentRaster('ア\u3099ア', face)]);
+  const cellEnd = Math.ceil(accentX + face.textWidth('ア', accentSize));
+  const following = (_: number, index: number): boolean => index % rasterWidth >= cellEnd;
+  expect(accented.some((value, index) => value < 200 && plain[index] === 255 && index % rasterWidth < cellEnd)).toBe(true);
+  expect(accented.filter(following)).toStrictEqual(plain.filter(following));
 });
