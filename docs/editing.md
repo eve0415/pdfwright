@@ -2,40 +2,187 @@
 
 The [README](../README.md#editing-an-existing-file) shows an edit that adds a plate and compares the result with its input.
 
-`loadDocument` reads a file without copying it and parses objects when they are used; encrypted files throw `EncryptedDocumentError`.
-A page whose `Resources` cannot be parsed or is not a dictionary still loads, and `page(index).resources()` throws `ParseError`; `appendContent` still adds content that needs no resources to it and leaves its `Resources` as it is, while `addResource` and drawn content that uses a resource throw `ParseError` before anything changes; `listFonts`, `listColorants` and `extractText` report one that cannot be parsed or is neither a dictionary nor a stream on that page, and `compareDocuments` reports one that cannot be parsed as an `undecodable` difference, compares no resources on that page, and compares its fonts as if that page had none.
-Its `maxPageTreeDepth` load option limits page tree levels from the root through a page to 256 by default and throws `ResourceLimitError` when exceeded.
+## Loading
+
+`loadDocument` reads a file without copying it and parses objects when they are used. Encrypted files throw `EncryptedDocumentError`.
+
+### Unreadable Resources
+
+A page whose `Resources` cannot be parsed or is not a dictionary still loads, and `page(index).resources()` throws `ParseError`. The other operations treat such a page as follows:
+
+- `appendContent` still adds content that needs no resources to it and leaves its `Resources` as it is.
+- `addResource` and drawn content that uses a resource throw `ParseError` before anything changes.
+- `listFonts`, `listColorants` and `extractText` report one that cannot be parsed or is neither a dictionary nor a stream on that page.
+- `compareDocuments` reports one that cannot be parsed as an `undecodable` difference, compares no resources on that page, and compares its fonts as if that page had none.
+
+### Page tree depth
+
+The `maxPageTreeDepth` load option limits page tree levels from the root through a page to 256 by default and throws `ResourceLimitError` when exceeded.
+
+### Resource limit errors
 
 A `ResourceLimitError` has a typed `reason` that identifies the limit or recursion guard, such as `function-depth` when PDF functions nest too deeply. See the [list of resource limit reasons](../packages/core/README.md#resource-limit-errors).
 
-Edits change only the objects they touch: this example sets a trim box and adds a Varnish plate to the first page.
-`save({ fractionDigits })` validates changed page boxes using the coordinates it will write and throws `ValidationError` if a changed box has zero area or extends outside MediaBox; unchanged input boxes are preserved without validation.
+## Saving
+
+Edits change only the objects they touch: [the README example](../README.md#editing-an-existing-file) sets a trim box and adds a Varnish plate to the first page.
+
+### Save modes
+
+`save()` appends the changes to an intact file as an incremental update. It rewrites the whole file when its structure had to be repaired or an edit such as colour conversion requires it. The `mode` option (`'auto'`, `'incremental'` or `'full'`) chooses one, and `'incremental'` throws `InvalidArgumentError` for an edit that requires a rewrite. Either way it returns views of the input plus the new bytes, so the input is never copied.
+
+### Object number limit
+
+A save in any mode that would number an object above 2,147,483,647, the largest object number pdfwright reads back, throws `InvalidArgumentError` `object-number-limit`.
+
+### Page box validation
+
+`save({ fractionDigits })` validates changed page boxes using the coordinates it will write. It throws `ValidationError` if a changed box has zero area or extends outside MediaBox. Unchanged input boxes are preserved without validation.
+
+### Deleting objects
+
 The low-level `delete(reference)` throws `InvalidArgumentError` when the reference names no object in use, or names an object stream that holds objects in use. Other references to the object are not checked and read as null, so `save()` may then throw or write a file that fails to load.
-`save()` appends the changes to an intact file as an incremental update, and rewrites the whole file when its structure had to be repaired or an edit such as colour conversion requires it; its `mode` option (`'auto'`, `'incremental'` or `'full'`) chooses one, and `'incremental'` throws `InvalidArgumentError` for an edit that requires a rewrite. A save in any mode that would number an object above 2,147,483,647, the largest object number pdfwright reads back, throws `InvalidArgumentError` `object-number-limit`. Either way it returns views of the input plus the new bytes, so the input is never copied.
-Stream data of 16,384 bytes or more that a save writes for an object is a view as well, whether it is a new stream's data or the input's; the cross-reference and object streams a save builds are written into its own buffers. A save loaded again reads stream data that one chunk holds as a view of it. Stream data split across input segments is read as ordered spans that borrow those segments, and a full rewrite emits each span as a view, whatever its size. `get(reference)` copies each span; `decodeStream(reference)` returns an owned contiguous array. `loadDocument`, a loaded document's `set` and `object`, a loaded page's `addResource`, and a created document's `object` borrow byte arrays, using fixed-length views over the original buffers for segmented input and stream data. This includes shared and resizable buffers supplied as segments; a single array in shared or resizable memory is copied instead. Growing a borrowed buffer does not extend its retained range. Changing a kept array afterwards changes what the document reads from then on and what later saves write; in a save already returned it changes the input bytes the save carried over, segmented stream spans of any size and contiguous stream data of 16,384 bytes or more, while shorter contiguous stream data was copied and stays as saved. Within one call, data the call has already read, such as decoded form content, fonts and tint transforms, may be reused, and `walkPaints` with `forms: 'once-per-state'` skips a form drawn again in a state it has walked, so a change to a kept array made during the call may not be seen until the next call. Edits made through the document after a save, such as `set`, `replaceStreamData`, `delete` and `appendContent`, replace arrays rather than write into them, so they never change a save already returned. The views run the other way too: a chunk, whether read from `chunks` or from `toStream()`, can be the input's bytes or the document's own stream data, such as what `replaceStreamData` or a colour conversion wrote, so changing a chunk changes the document and its later saves. When `encodedStream(reference).data` is an array or spans borrowed from the input or an edit, changing those bytes changes later decodes and what later saves write. Keep borrowed buffers attached and preserve their byte ranges while the document or a save uses them. A read that reaches a detached buffer or one shrunk below its retained range throws `InvalidArgumentError` with reason `detached-input`, including `toBytes()` and `toStream()` when they read a borrowed save chunk. A view keeps its whole buffer reachable, so a PDF given as a subarray of a larger buffer keeps all of that buffer in memory while the document or a save holding one of its chunks is in use. A copy that outlives later changes comes from `toBytes()`.
+
+## Buffer ownership
+
+A save returns views of the input plus the new bytes, and the document borrows the byte arrays it is given. The sections below say what is borrowed, what is copied, and what changing a borrowed array changes.
+
+### What is borrowed and what is copied
+
+| Data                                                                                                                                           | Borrowed or copied                               | Notes                                                                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------- |
+| Stream data of 16,384 bytes or more that a save writes for an object                                                                           | View                                             | Whether it is a new stream's data or the input's                                 |
+| Shorter contiguous stream data in a save                                                                                                       | Copied                                           |                                                                                  |
+| Cross-reference and object streams a save builds                                                                                               | Written into the save's own buffers              |                                                                                  |
+| Stream data that one chunk holds, in a save loaded again                                                                                       | Read as a view of it                             |                                                                                  |
+| Stream data split across input segments                                                                                                        | Read as ordered spans that borrow those segments | A full rewrite emits each span as a view, whatever its size                      |
+| `get(reference)`                                                                                                                               | Copies each span                                 |                                                                                  |
+| `decodeStream(reference)`                                                                                                                      | Returns an owned contiguous array                |                                                                                  |
+| Byte arrays passed to `loadDocument`, a loaded document's `set` and `object`, a loaded page's `addResource`, and a created document's `object` | Borrowed                                         | Fixed-length views over the original buffers for segmented input and stream data |
+| Shared and resizable buffers supplied as segments                                                                                              | Borrowed                                         |                                                                                  |
+| A single array in shared or resizable memory                                                                                                   | Copied                                           |                                                                                  |
+
+Growing a borrowed buffer does not extend its retained range.
+
+### Changing a kept array
+
+Changing a kept array afterwards changes what the document reads from then on and what later saves write. In a save already returned it changes the input bytes the save carried over, segmented stream spans of any size and contiguous stream data of 16,384 bytes or more. Shorter contiguous stream data was copied and stays as saved.
+
+Within one call, data the call has already read, such as decoded form content, fonts and tint transforms, may be reused. `walkPaints` with `forms: 'once-per-state'` skips a form drawn again in a state it has walked. So a change to a kept array made during the call may not be seen until the next call.
+
+### Edits after a save
+
+Edits made through the document after a save, such as `set`, `replaceStreamData`, `delete` and `appendContent`, replace arrays rather than write into them, so they never change a save already returned.
+
+### Views that run the other way
+
+A chunk, whether read from `chunks` or from `toStream()`, can be the input's bytes or the document's own stream data, such as what `replaceStreamData` or a colour conversion wrote. Changing a chunk therefore changes the document and its later saves. When `encodedStream(reference).data` is an array or spans borrowed from the input or an edit, changing those bytes changes later decodes and what later saves write.
+
+### Detached buffers
+
+Keep borrowed buffers attached and preserve their byte ranges while the document or a save uses them. A read that reaches a detached buffer or one shrunk below its retained range throws `InvalidArgumentError` with reason `detached-input`, including `toBytes()` and `toStream()` when they read a borrowed save chunk.
+
+### Memory held by a view
+
+A view keeps its whole buffer reachable, so a PDF given as a subarray of a larger buffer keeps all of that buffer in memory while the document or a save holding one of its chunks is in use. A copy that outlives later changes comes from `toBytes()`.
+
+### Prepared images
+
 Every save that writes a prepared image uses the same encoded bytes, including saves from other documents that attach the source.
-Keep borrowed save chunks and image stream spans unchanged and do not transfer their buffers.
-Transferring a shared image buffer makes subsequent saves that write it throw `InvalidArgumentError` with reason `detached-input`.
-A loaded save defaults to `objectStreams: 'preserve'`. Use `save({ objectStreams: 'generate' })` to force a full rewrite that packs eligible objects into new object streams, including eligible members of any object stream the rewrite had to unpack. Both modes copy untouched object streams. An explicit `mode: 'incremental'` with `'generate'` throws `InvalidArgumentError` with reason `object-streams-incremental`. Automatic object-stream generation from a signed source requires `invalidateSignatures: true`, otherwise the save throws `InvalidArgumentError` with reason `signed-document`. Explicit `mode: 'full'` can rewrite a signed source without that acknowledgement unless an earlier edit required an incremental save to preserve signatures.
+
+Keep borrowed save chunks and image stream spans unchanged and do not transfer their buffers. Transferring a shared image buffer makes subsequent saves that write it throw `InvalidArgumentError` with reason `detached-input`.
+
+## Object streams
+
+A loaded save defaults to `objectStreams: 'preserve'`. Use `save({ objectStreams: 'generate' })` to force a full rewrite that packs eligible objects into new object streams, including eligible members of any object stream the rewrite had to unpack. Both modes copy untouched object streams. Three combinations are refused or need an acknowledgement:
+
+- An explicit `mode: 'incremental'` with `'generate'` throws `InvalidArgumentError` with reason `object-streams-incremental`.
+- Automatic object-stream generation from a signed source requires `invalidateSignatures: true`, otherwise the save throws `InvalidArgumentError` with reason `signed-document`.
+- Explicit `mode: 'full'` can rewrite a signed source without that acknowledgement unless an earlier edit required an incremental save to preserve signatures.
+
 The packed layout writes a cross-reference stream and raises a header below PDF 1.5 to 1.5. If its highest object number would exceed one third of the final byte length, rounded down, the full rewrite writes exactly the `'preserve'` bytes and reports `object-streams-skipped` in the save result's `warnings`.
+
+## Cross-reference data and versions
+
 A full rewrite gives every object number from 0 to the highest an entry. With `'preserve'`, it writes a cross-reference stream when the source is PDF 1.5 or later or used one, and a classic table otherwise. A full rewrite compresses its cross-reference stream with Flate and PNG Up prediction. The save options `maxTableGapEntries` (default 100,000) and `maxGeneratedXrefEntries` (default 10,000,000) limit the entries a table or a stream may hold for unused object numbers, and `save()` throws `ResourceLimitError` past them.
-A rewrite that writes a cross-reference stream raises a header below 1.5 to 1.5, and new content that uses transparency sets the catalog `Version` to 1.4 when the file declares less; `save()` reports either as a `version-raised` warning. Placing optional content requires PDF 1.5, or PDF 1.6 when it writes visibility expressions or locked groups.
-`compareDocuments` reports what differs between two documents by page count, page box, content, resources, fonts, page and document attributes and page-piece data, never by object number. Page comparison reads spans directly and treats the division between content streams as white space, inserting a line feed that also ends comments. When differing content needs lexing, the content reader's limits apply: 16,384 pending operands and 16,384 values in one operand, with `ResourceLimitError` past either limit.
-Its `include` option selects those areas; a page's `Resources` that cannot be parsed is reported only when `include` names `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it.
-The input stays in memory for as long as the document and its saves are in use, so a runtime needs room for the input plus the working memory described below.
-`scripts/printMemory.node.test.ts` builds a ten-page A4 file of 80–90 MB, each page holding a 5000 × 5000 CMYK image, two stroked rectangles and a Separation colour space, loads it, adds a plate and a TrimBox, saves it in full and reads the save through `toStream()`, and asserts that `process.memoryUsage().heapUsed + process.memoryUsage().external` stays at or below 120,000,000 bytes throughout; `external` is summed because Node counts `arrayBuffers` in it.
-A generated 81.7 MB file with ten A4 300 dpi RGB pages (2480 × 3508 pixels), vector strokes and a Separation plate is converted with `convertToCmyk` and `pdfx`, then consumed through the saved PDF's `toStream()`. A fresh process samples `heapUsed + external` during conversion and streaming, with two forced collections at live-memory samples; the ten-page peak measured 110.3 MB against a 120 MB ceiling, and a smaller file runs the same conversion in workerd. The unconstrained allocation peak was 197.3 MB before collection, so the 120 MB check measures live memory rather than an enforced workerd isolate limit.
+
+A rewrite that writes a cross-reference stream raises a header below 1.5 to 1.5. New content that uses transparency sets the catalog `Version` to 1.4 when the file declares less. `save()` reports either as a `version-raised` warning. Placing optional content requires PDF 1.5, or PDF 1.6 when it writes visibility expressions or locked groups.
+
+## Comparing documents
+
+`compareDocuments` reports what differs between two documents by page count, page box, content, resources, fonts, page and document attributes and page-piece data, never by object number. Its `include` option selects those areas. A page's `Resources` that cannot be parsed is reported only when `include` names `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it.
+
+Page comparison reads spans directly and treats the division between content streams as white space, inserting a line feed that also ends comments. When differing content needs lexing, the content reader's limits apply: 16,384 pending operands and 16,384 values in one operand, with `ResourceLimitError` past either limit.
+
+## Memory
+
+The input stays in memory for as long as the document and its saves are in use, so a runtime needs room for the input plus the working memory described below. Two measurements follow.
+
+### Saving a large file
+
+`scripts/printMemory.node.test.ts` builds a ten-page A4 file of 80–90 MB, each page holding a 5000 × 5000 CMYK image, two stroked rectangles and a Separation colour space. It loads the file, adds a plate and a TrimBox, saves it in full and reads the save through `toStream()`. It asserts that `process.memoryUsage().heapUsed + process.memoryUsage().external` stays at or below 120,000,000 bytes throughout.
+
+`external` is summed because Node counts `arrayBuffers` in it.
+
+### Colour conversion
+
+A generated 81.7 MB file with ten A4 300 dpi RGB pages (2480 × 3508 pixels), vector strokes and a Separation plate is converted with `convertToCmyk` and `pdfx`, then consumed through the saved PDF's `toStream()`. A fresh process samples `heapUsed + external` during conversion and streaming, with two forced collections at live-memory samples.
+
+The ten-page peak measured 110.3 MB against a 120 MB ceiling, and a smaller file runs the same conversion in workerd. The unconstrained allocation peak was 197.3 MB before collection, so the 120 MB check measures live memory rather than an enforced workerd isolate limit.
 
 ## Reading streams
 
-`document.encodedStream(reference)` returns `{ dictionary, data, filters }` for a stream in a loaded document, including edits. The dictionary is a copy of the entries as written, including edits, so `Length` may differ from `data.byteLength`. The filter list pairs full filter names with copies of their parameter dictionaries. The stored bytes use `StreamBytes`: a `Uint8Array` for contiguous data or `{ byteLength, spans }` for segmented data. The array or spans can share memory with the input or an edit, so treat them like a save's chunks and leave their bytes and buffers intact. `contiguousStreamBytes(data)` returns a contiguous array unchanged or joins segmented spans into a new array. A converted image generates new bytes on each read.
+### Encoded read
 
-`document.decodeStream(reference, options)` returns `{ data, filterOutputBytes, remainingFilters, warnings }`. `filterOutputBytes` counts the bytes produced by the filters and predictors that ran. It applies Flate and LZW with their predictors, ASCIIHex, ASCII85, RunLength and Identity Crypt in filter order. Decoder warnings, such as a repaired Flate checksum, belong to the result. The caller owns `data` and can change it, including when the stream has no filters or the read stops before the first filter.
+`document.encodedStream(reference)` returns `{ dictionary, data, filters }` for a stream in a loaded document, including edits. The dictionary is a copy of the entries as written, including edits, so `Length` may differ from `data.byteLength`.
+
+The filter list pairs full filter names with copies of their parameter dictionaries. The stored bytes use `StreamBytes`: a `Uint8Array` for contiguous data or `{ byteLength, spans }` for segmented data. The array or spans can share memory with the input or an edit, so treat them like a save's chunks and leave their bytes and buffers intact.
+
+`contiguousStreamBytes(data)` returns a contiguous array unchanged or joins segmented spans into a new array. A converted image generates new bytes on each read.
+
+### Decoded read
+
+`document.decodeStream(reference, options)` returns `{ data, filterOutputBytes, remainingFilters, warnings }`. `filterOutputBytes` counts the bytes produced by the filters and predictors that ran. It applies Flate and LZW with their predictors, ASCIIHex, ASCII85, RunLength and Identity Crypt in filter order.
+
+Decoder warnings, such as a repaired Flate checksum, belong to the result. The caller owns `data` and can change it, including when the stream has no filters or the read stops before the first filter.
+
+### Image filters and `'stop'` mode
 
 DCTDecode, JPXDecode, CCITTFaxDecode and JBIG2Decode throw `UnsupportedFeatureError` with reason `stream-filter` by default. Pass `{ imageFilters: 'stop' }` to get the bytes before the first image filter, followed in `remainingFilters` by that filter and the rest of the chain with their parameter dictionaries. For example, after stripping ASCII85 from a DCT stream, pass the returned bytes to `decodeJpeg`.
 
-In `'stop'` mode the whole chain is checked before any filter is applied. The same checks apply to the filters before and after the image filter. A malformed filter entry, malformed byte-decoder parameter or Crypt outside the first position throws `ParseError` with reason `stream-filter`. An unknown filter or unsupported predictor throws `UnsupportedFeatureError` with reason `stream-filter`. A first-position Crypt that needs decryption throws `UnsupportedFeatureError` with reason `crypt-filter`.
+In `'stop'` mode the whole chain is checked before any filter is applied. The same checks apply to the filters before and after the image filter.
 
-Both reads refuse external-file streams with `UnsupportedFeatureError` reason `external-stream` and require a stream reference, throwing `InvalidArgumentError` with reason `not-a-stream` for a free, absent, deleted or non-stream object. A mismatched reference into the source file throws a `ParseError` whose `name` is `'GenerationMismatchError'` by default; the subclass is not exported. With `generationMismatch: 'null'`, it reads as absent. A mismatched reference to an edited object also reads as absent. Malformed filter names and parameter dictionary entries throw `ParseError` with reason `stream-filter`. The encoded read lists filter names and parameters without interpreting the parameters. The decoded read follows references to the values its decoders use.
+### Errors
 
-`decodeStream` defaults to the document's `maxDecodedBytes` (16 MiB by default). An explicit limit can be higher or lower. The limit applies to every filter's output and to the returned bytes, with `ResourceLimitError` reason `max-decoded-bytes` past it. PNG predictors count the sample bytes after stripping row tags. Flate or LZW output before prediction is separately capped at the sample limit plus the possible row tags. Both stages count against `maxProcessedBytes`. A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work. Each method is one [document operation](../packages/core/README.md#work-per-operation), and [`withBudget`](../packages/core/README.md#one-budget-across-several-calls) runs several under one budget. The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.
+Both reads refuse external-file streams and require a stream reference.
+
+| Condition                                               | Error                     | Reason            |
+| ------------------------------------------------------- | ------------------------- | ----------------- |
+| An external-file stream                                 | `UnsupportedFeatureError` | `external-stream` |
+| A free, absent, deleted or non-stream object            | `InvalidArgumentError`    | `not-a-stream`    |
+| Malformed filter names and parameter dictionary entries | `ParseError`              | `stream-filter`   |
+
+In `'stop'` mode the chain checks raise these errors:
+
+| Condition                                                                                      | Error                     | Reason          |
+| ---------------------------------------------------------------------------------------------- | ------------------------- | --------------- |
+| A malformed filter entry, malformed byte-decoder parameter or Crypt outside the first position | `ParseError`              | `stream-filter` |
+| An unknown filter or unsupported predictor                                                     | `UnsupportedFeatureError` | `stream-filter` |
+| A first-position Crypt that needs decryption                                                   | `UnsupportedFeatureError` | `crypt-filter`  |
+
+A mismatched reference into the source file throws a `ParseError` whose `name` is `'GenerationMismatchError'` by default, and the subclass is not exported. With `generationMismatch: 'null'`, it reads as absent. A mismatched reference to an edited object also reads as absent.
+
+The two reads treat filter parameters differently.
+
+- The encoded read lists filter names and parameters without interpreting the parameters.
+- The decoded read follows references to the values its decoders use.
+
+### Limits
+
+`decodeStream` defaults to the document's `maxDecodedBytes` (16 MiB by default). An explicit limit can be higher or lower. The limit applies to every filter's output and to the returned bytes, with `ResourceLimitError` reason `max-decoded-bytes` past it.
+
+PNG predictors count the sample bytes after stripping row tags. Flate or LZW output before prediction is separately capped at the sample limit plus the possible row tags. Both stages count against `maxProcessedBytes`.
+
+A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work.
+
+Each method is one [document operation](../packages/core/README.md#work-per-operation), and [`withBudget`](../packages/core/README.md#one-budget-across-several-calls) runs several under one budget. The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.
