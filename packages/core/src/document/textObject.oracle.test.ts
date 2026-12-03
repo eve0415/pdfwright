@@ -11,7 +11,6 @@ import { embedFont } from '../font/embed/embedFont.ts';
 import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
-import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -99,37 +98,41 @@ describe('content.text against Ghostscript, MuPDF, Poppler and pdftotext', () =>
 const rasterWidth = 210;
 const rasterHeight = 130;
 
-it('extracts the base, mark and following letter on one line', async () => {
-  const face = parseTrueTypeFont(
-    syntheticTrueType({
-      name: 'Accent-Text',
-      glyphs: [
-        { advance: 500 },
-        { advance: 720, box: [100, -100, 580, 620] },
-        { advance: 1000, box: [110, 400, 310, 500] },
-        { advance: 490, box: [10, 0, 420, 430] },
-      ],
-      characters: [
-        [0x51, 1],
-        [0x3_01, 2],
-        [0x61, 3],
-      ],
+it('extracts the base, positioned mark and following letters on one line across fonts', async () => {
+  const fonts = [
+    ['DejaVu Sans', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'],
+    ['Liberation Sans', '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf'],
+    ['FreeSerif', '/usr/share/fonts/truetype/freefont/FreeSerif.ttf'],
+    ['IPAGothic', '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf'],
+  ] as const;
+  const extracted = await Promise.all(
+    fonts.map(async ([name, file]) => {
+      const face = parseTrueTypeFont(new Uint8Array(await readFile(file)));
+      expect([name, face.hasGlyph(0x51), face.hasGlyph(0x3_01), face.hasGlyph(0x61)]).toStrictEqual([name, true, true, true]);
+      const document = createDocument();
+      const font = embedFont(document, face, { embeddingRights: 'granted' });
+      document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+        content.text(text => {
+          text.font(font, 24);
+          text.matrix(1, 0, 0, 1, 20, 40);
+          text.show('Q\u0301a');
+          text.show('a');
+        });
+      });
+      return withFile(document.save().toBytes(), async pdf => [
+        name,
+        await runText('mutool', ['draw', '-q', '-F', 'txt', pdf]),
+        await runText('pdftotext', [pdf, '-']),
+        await runText('pdftotext', ['-raw', pdf, '-']),
+      ]);
     }),
   );
-  const input = 'Q\u0301a';
-  const document = createDocument();
-  const font = embedFont(document, face);
-  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
-    content.text(text => {
-      text.font(font, 20);
-      text.matrix(1, 0, 0, 1, 20, 40);
-      text.show(input);
-    });
-  });
-  const lines = await withFile(document.save().toBytes(), async file =>
-    Promise.all([runText('mutool', ['draw', '-q', '-F', 'txt', file]), runText('pdftotext', [file, '-'])]),
-  );
-  expect(lines.map(text => text.trim())).toStrictEqual([input, input]);
+  expect(extracted).toStrictEqual([
+    ['DejaVu Sans', 'Q\u0301aa\n\n\f\n', 'Q\u0301aa\n\n\f', 'Q\u0301aa\n\f'],
+    ['Liberation Sans', 'Q\u0301aa\n\n\f\n', 'Q\u0301aa\n\n\f', 'Q\u0301aa\n\f'],
+    ['FreeSerif', 'Q\u0301aa\n\n\f\n', 'Q\u0301aa\n\n\f', 'Q\u0301aa\n\f'],
+    ['IPAGothic', 'Q\u0301aa\n\n\f\n', 'Q\u0301aa\n\n\f', 'Q\u0301aa\n\f'],
+  ]);
 });
 
 const accentRaster = async (input: string): Promise<Uint8Array> => {

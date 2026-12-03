@@ -13,7 +13,6 @@ export interface TextSpan {
   readonly start: number;
   readonly end: number;
   readonly text: string;
-  readonly baseWidth: number;
   readonly marks: ReadonlyArray<MarkPlacement>;
 }
 
@@ -91,7 +90,7 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
         units.push({ glyph: glyph.glyph, text: '' });
       }
     }
-    spans.push({ start, end: units.length, text: source, baseWidth, marks });
+    spans.push({ start, end: units.length, text: source, marks });
   }
   return { units, spans };
 };

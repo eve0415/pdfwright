@@ -43,4 +43,4 @@ See [writing images](../packages/core/README.md#writing-images) for component la
 
 ## Extracting positioned text
 
-`show` paints a base before its attached marks inside the ActualText span. Extraction in paint order can insert a line break between a raised mark and the following letter. See [combining marks](../packages/core/README.md#combining-marks) for how the cluster is positioned.
+`show` paints attached marks before their base inside the ActualText span. With DejaVu Sans, Liberation Sans, FreeSerif and IPAGothic, MuPDF plain-text output and Poppler's default and raw text modes all extract `Q́aa` on one line. With a fallback acute glyph whose nominal advance is a full em, MuPDF plain-text output can insert a line break between the base and the acute, yielding `Q` on the first line and `́aa` on the second. Poppler returns one line in both modes for that case. See [combining marks](../packages/core/README.md#combining-marks) for how the cluster is positioned.
