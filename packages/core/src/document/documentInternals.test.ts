@@ -183,6 +183,31 @@ describe('a processed-bytes cap on a paint walk', () => {
     expect(capped(hop)).toStrictEqual([true, 'done', 'max-processed-bytes', 'max-processed-bytes']);
   });
 
+  it("pools a read from a call on another document with the walk under any cap, though without one the read has the document's limit of its own", () => {
+    const blank = createDocument();
+    blank.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
+    const other = loadDocument(blank.save().toBytes());
+    const hop = walkReading(document => {
+      other.page(0).appendContent(() => {
+        document.decodeStream(unread);
+      });
+    });
+    // The walk and the read together, as a scope on the document counts them.
+    const pooled = costOf(document => {
+      hop(document);
+    });
+    const outcomes = [
+      [pooled - 1, undefined],
+      [pooled - 1, Number.MAX_SAFE_INTEGER],
+      [pooled, Number.MAX_SAFE_INTEGER],
+    ].map(([limit, cap]) =>
+      outcomeOf(() => {
+        hop(load(limit), cap);
+      }),
+    );
+    expect(outcomes).toStrictEqual(['done', 'max-processed-bytes', 'done']);
+  });
+
   it("counts a read of the document's streamed save from the callback against the walk's cap", () => {
     // A flat RGB image, whose conversion a streamed save generates again on every read.
     const side = 64;
