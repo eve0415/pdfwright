@@ -105,7 +105,7 @@ const KEYED_TINT_BYTES = 4;
 // The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
 const MAX_EVALUATIONS = 4096;
 const MAX_EVALUATION_NUMBERS = 65_536;
-// The bytes the built transforms one instance keeps are counted as holding in all, the one used last apart, as a multiple of the document's `maxDecodedBytes`, so that the transforms of about four of the largest tables a stream may decode stay kept together; and what each is counted as holding, measured to cover its heap: for the transform, for each function object it reads, for each byte of a calculator program besides its data, which is held read into words twice, for the function and on bounds, and for each value of the objects it reads (`countedObject`); the decoded data of each stream it reads counts once.
+// The bytes the built transforms one instance keeps are counted as holding in all, the one used last apart, as a multiple of the document's `maxDecodedBytes`, so that the transforms of about four of the largest tables a stream may decode stay kept together; and what each is counted as holding, measured to cover its heap, apart from arrays nested hundreds of levels deep, which hold up to about 1.3 times their count: for the transform, for each function object it reads, for each byte of a calculator program besides its data, which is held read into words twice, for the function and on bounds, and for each value of the objects it reads (`countedObject`); the decoded data of each stream it reads counts once.
 const KEPT_DECODED_LIMITS = 4;
 const KEPT_BUILT_BYTES = 4096;
 const KEPT_FUNCTION_BYTES = 3072;
