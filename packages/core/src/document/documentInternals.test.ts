@@ -476,3 +476,50 @@ describe('a processed-bytes cap across the pages of one call', () => {
     });
   }
 });
+
+describe('a processed-bytes cap and clip tests', () => {
+  // A page that shows text after `end` on a path of four Bézier curves approximating a circle of radius 300, which flattening turns into many edges: `W n` clips to the path and `n` discards it.
+  const k = 0.5523 * 300;
+  const circle = [
+    '306 96 m',
+    `${String(306 + k)} 96 606 ${String(396 - k)} 606 396 c`,
+    `606 ${String(396 + k)} ${String(306 + k)} 696 306 696 c`,
+    `${String(306 - k)} 696 6 ${String(396 + k)} 6 396 c`,
+    `6 ${String(396 - k)} ${String(306 - k)} 96 306 96 c h`,
+  ].join(' ');
+  const clipped = (end: string): LoadedDocument =>
+    loadDocument(
+      buildPdf([
+        {
+          xref: 'classic',
+          objects: [
+            { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>' },
+            { number: 4, body: streamBody('', `${circle} ${end} BT /F1 10 Tf 250 396 Td (Budget clip) Tj ET`) },
+            { number: 5, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+          ],
+          trailer: '/Root 1 0 R',
+        },
+      ]).bytes,
+      { parsedObjectCacheBytes: 0 },
+    );
+  const costIn = (end: string): number => {
+    const document = clipped(end);
+    return withBudget([document], {}, () => {
+      extractText(document, 0);
+      return currentMeter().used;
+    });
+  };
+
+  it('counts the clip tests of extractText against its cap, at the limit and one byte under it', () => {
+    const cost = costIn('W n');
+    // The clip tests cost more than the rest of the call, which reads the same path unclipped, so a cap that left them out would let the call pass one byte under its cost.
+    expect([
+      2 * costIn('n') < cost,
+      outcomeOf(() => extractText(clipped('W n'), 0, { maxProcessedBytes: cost })),
+      outcomeOf(() => extractText(clipped('W n'), 0, { maxProcessedBytes: cost - 1 })),
+    ]).toStrictEqual([true, 'done', 'max-processed-bytes']);
+    expect(extractText(clipped('W n'), 0, { maxProcessedBytes: cost })).toStrictEqual(extractText(clipped('W n'), 0));
+  });
+});
