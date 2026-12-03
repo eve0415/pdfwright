@@ -14,6 +14,7 @@ import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { withBudget } from '../../document/withBudget.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pt } from '../../length/length.ts';
 import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
@@ -2142,6 +2143,29 @@ describe('forms walked once for each state', () => {
       [refused, every],
       [refused, skipped],
     ]);
+  });
+
+  it('stores nothing of a first walk whose callback throws an error the walk reads as unreadable content, and walks the next draw', () => {
+    // The callback throws a ParseError at the first paint, which ends the first draw of form 100 with content-unreadable; the second draw paints both fills.
+    const bytes = onceBytes({ content: '/F Do /F Do', resources: '/XObject<</F 100 0 R>>' }, [form(100, `${FILL} 1 0 0 rg ${FILL}`)]);
+    const paints = (forms: Forms): ReadonlyArray<string> => {
+      const seen: Array<string> = [];
+      const result = walkPaints(
+        loadDocument(bytes),
+        0,
+        paint => {
+          seen.push(describePaint(paint));
+          if (seen.length === 1) {
+            throw new ParseError('the callback failed', 0);
+          }
+          return undefined;
+        },
+        { forms },
+      );
+      return [...seen, ...result.warnings.map(warning => warning.code)];
+    };
+    const expected = ['fill DeviceGray 0', 'fill DeviceGray 0', 'fill DeviceRGB 1 0 0', 'content-unreadable'];
+    expect([paints('every-draw'), paints('once-per-state')]).toStrictEqual([expected, expected]);
   });
 
   it('refuses a forms mode outside its type', () => {
