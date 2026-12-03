@@ -589,6 +589,9 @@ describe('JPEG pass-through validation', () => {
       blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(2)] }),
       blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(1), jfifSegment(2)] }),
       blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(1)], between: [jfifSegment(2)] }),
+      // A later segment of version 1 leaves the earlier one refused.
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(2), jfifSegment(1)] }),
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(2)], between: [jfifSegment(1)] }),
     ]) {
       refusal(data, 3, 'image-jpeg-jfif-version');
     }

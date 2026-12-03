@@ -1310,6 +1310,12 @@ describe('jpeg frames coded in several scans', () => {
       expect(decodeJpeg(bytes).unexpectedJfifMajorVersion).toBe(7);
     });
 
+    it('keeps the first major version other than 1 when a segment of version 1 follows it, before the frame and between scans', () => {
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 2), app0('JFIF\0', 1)], [])).unexpectedJfifMajorVersion).toBe(2);
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 2)], [app0('JFIF\0', 1)])).unexpectedJfifMajorVersion).toBe(2);
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 1)], [app0('JFIF\0', 7), app0('JFIF\0', 1)])).unexpectedJfifMajorVersion).toBe(7);
+    });
+
     it('reports undefined when every segment with its fixed fields has major version 1 or none is a JFIF segment', () => {
       const unrelated = [app0('JFIF\0', 3, 13), app0('JFIFX', 4), app0('JFXX\0', 5)];
       expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 1), ...unrelated, app0('JFIF\0', 1)], [app0('JFIF\0', 1)])).unexpectedJfifMajorVersion).toBeUndefined();
@@ -2556,6 +2562,20 @@ describe('JPEG stream spans', () => {
       for (const split of [...atEveryCut(data), singles]) {
         expect(jpegResult(split, { scale })).toStrictEqual(expected);
       }
+    }
+  });
+
+  it('reads the DNL marker code at the last step a scan may take after fill bytes, at every cut', () => {
+    // ITU-T T.81 (1992), B.1.1.2 and B.2.5: three fill bytes before the DNL segment of a frame of height 0, restarted after every MCU. At 119 steps the scan's search stops on the DNL marker code, which is read as a marker rather than as data, and the file needs one step more than that.
+    const image: DcImage = { width: 8, height: 8, differences: [5], interval: 1, dnl: { frameHeight: 0, lines: 8 } };
+    const plain = dcJpeg(image);
+    const at = plain.findLastIndex((value, index) => value === 0xff && plain[index + 1] === 0xdc);
+    const data = Uint8Array.from([...plain.subarray(0, at), 0xff, 0xff, 0xff, ...plain.subarray(at)]);
+    const singles = { byteLength: data.length, spans: Array.from(data, (_, index) => data.subarray(index, index + 1)) };
+    const expected = grayDcRows(image);
+    for (const split of [data, ...atEveryCut(data), singles]) {
+      expect([...decodeJpeg(split, { maxDecodeSteps: 120 }).rows()]).toStrictEqual(expected);
+      expect(jpegResult(split, { maxDecodeSteps: 119 })).toStrictEqual({ type: ResourceLimitError, reason: 'max-decode-steps' });
     }
   });
 
