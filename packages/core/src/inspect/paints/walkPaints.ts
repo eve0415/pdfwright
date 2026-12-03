@@ -573,9 +573,11 @@ class PaintWalker {
   }
 
   // The outcome of a use, kept by its value for the walk, so that a colour operator that selects a colour again in the same space and resources resolves nothing again.
-  // Only a resolution that read no indirect object and charged nothing is kept, so that it gives what resolving again would: a read of an indirect object can parse it again, charging and warning, once the parsed-object cache has dropped it, and a tint lookup charges each time. A use in a Pattern space with a pattern, or of more than MAX_KEYED_COMPONENTS components, is not kept, nor any past the first MAX_KEPT_RESOLUTIONS.
+  // Only a resolution that read no indirect object and charged nothing is kept, so that it gives what resolving again would: a read of an indirect object can parse it again, charging and warning, once the parsed-object cache has dropped it, and a tint lookup charges each time. A use in a Pattern space with a pattern, in an Indexed space whose lookup is a stream, or of more than MAX_KEYED_COMPONENTS components, is not kept, nor any past the first MAX_KEPT_RESOLUTIONS.
   private resolveByValue(use: ColorSpaceUse, chain: ResourceChain): Outcome | typeof CELLS {
-    if (use.pattern !== undefined || use.components.length > MAX_KEYED_COMPONENTS) {
+    // An Indexed lookup held in a stream can be an array that an edit set and the caller changes during the walk without another edit, which the palette reads at each selection without a counted read (see `WalkPaintsOptions.forms`).
+    const streamLookup = use.space?.kind === 'array' && use.space.items[3]?.kind === 'reference' && colorSpaceFamily(this.read, use.space) === 'Indexed';
+    if (use.pattern !== undefined || use.components.length > MAX_KEYED_COMPONENTS || streamLookup) {
       return this.resolveUse(use, chain);
     }
     // A family name is the same space however often the content spells it. The reference a space was read from is one `colourIn` hands the tint transforms while no edit has changed it.

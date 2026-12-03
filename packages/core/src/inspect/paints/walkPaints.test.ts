@@ -1228,6 +1228,41 @@ describe('colours selected again', () => {
     expect(resolved(textPdfBytes({ pages: [page] })).paints).toStrictEqual(['fill unknown shading', 'fill none empty-pattern']);
   });
 
+  // Object 111 is an Indexed lookup set with an array of one entry, a grey of 0.25, which the callback changes to a grey of 0.75 after the second paint without an edit.
+  it.each([
+    ['a form drawn four times', '/F Do /F Do /F Do /F Do', '/XObject<</F 110 0 R>>'],
+    ['a page', `/I cs 0 sc ${FILL} 0 sc ${FILL} 0 sc ${FILL} 0 sc ${FILL}`, '/ColorSpace<</I[/Indexed/DeviceGray 0 111 0 R]>>'],
+  ])('reads an Indexed lookup stream again at each selection in %s', (_name, content, resources) => {
+    const greys = (forms: Forms): ReadonlyArray<ReadonlyArray<number> | undefined> => {
+      const objects = [formWith(110, '/ColorSpace<</I[/Indexed/DeviceGray 0 111 0 R]>>', `/I cs 0 sc ${FILL}`), form(111, '')];
+      const document = loadDocument(textPdfBytes({ pages: [{ content, resources }], objects }));
+      const placed = document.get(pdfReference(111, 0));
+      if (placed.kind !== 'stream') {
+        throw new Error('object 111 is not a stream');
+      }
+      const data = latin1Bytes('\u0040');
+      document.set(pdfReference(111, 0), { kind: 'stream', dictionary: placed.dictionary, data });
+      const seen: Array<ReadonlyArray<number> | undefined> = [];
+      walkPaints(
+        document,
+        0,
+        paint => {
+          seen.push(paint.mark === 'colour' ? paint.colour.components.map(component => Math.round(component * 4) / 4) : undefined);
+          if (seen.length === 2) {
+            data.set(latin1Bytes('\u00BF'));
+          }
+          return undefined;
+        },
+        { forms },
+      );
+      return seen;
+    };
+    expect([greys('every-draw'), greys('once-per-state')]).toStrictEqual([
+      [[0.25], [0.25], [0.75], [0.75]],
+      [[0.25], [0.25], [0.75], [0.75]],
+    ]);
+  });
+
   it('resolves a colour again after a callback repairs its tint transform', () => {
     const page = {
       content: `/S cs 0.5 scn ${FILL} 0.5 scn ${FILL} 0.5 scn ${FILL} /S cs 0.5 scn ${FILL} 0.5 scn ${FILL}`,
