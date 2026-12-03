@@ -115,6 +115,19 @@ export class InflateOutput {
   }
 }
 
+/** Which dynamic Huffman trees a decode refuses: `oversubscribed` refuses only trees with more codes than their lengths allow and decodes an incomplete tree until it reads an unassigned code; `zlib` also refuses every incomplete tree that zlib's inflate refuses. */
+export type TreeCheck = 'oversubscribed' | 'zlib';
+
+type TreeKind = 'code-length' | 'literal/length' | 'distance';
+
+// zlib's inftrees.c refuses an incomplete code other than a single one-bit code, which RFC 1951, 3.2.7 gives for a block that uses one distance code, and accepts a code with no codes at all, which RFC 1951, 3.2.7 gives for a distance code in a block of literals only. For the code-length code it also refuses a single one-bit code and reads an empty one as all-zero lengths, but such a code gives every literal/length code length one value, or opens with a repeat of nothing, so the block is refused here too: its literal/length code is then oversubscribed, incomplete or without the end-of-block code.
+const checkTree = (tree: Huffman, check: TreeCheck, kind: TreeKind, offset: number): Huffman => {
+  if (check === 'zlib' && tree.shape === 'incomplete') {
+    throw new ParseError(`incomplete ${kind} Huffman tree`, offset);
+  }
+  return tree;
+};
+
 const FIXED: [Huffman, Huffman] = [new Huffman(FIXED_LITERAL_LENGTHS, 0), new Huffman(FIXED_DISTANCE_LENGTHS, 0)];
 
 const repeatCount = (symbol: number, reader: BitReader | SpanBitReader): number => {
@@ -127,7 +140,7 @@ const repeatCount = (symbol: number, reader: BitReader | SpanBitReader): number 
   return reader.readBits(7) + 11;
 };
 
-const dynamicTrees = (reader: BitReader | SpanBitReader): [Huffman, Huffman] => {
+const dynamicTrees = (reader: BitReader | SpanBitReader, check: TreeCheck): [Huffman, Huffman] => {
   // RFC 1951, 3.2.7 encodes the code-length alphabet in a fixed permutation, then run-length encodes the two trees.
   const literalCount = reader.readBits(5) + 257;
   const distanceCount = reader.readBits(5) + 1;
@@ -144,7 +157,8 @@ const dynamicTrees = (reader: BitReader | SpanBitReader): [Huffman, Huffman] => 
   for (let index = 0; index < codeCount; index++) {
     codeLengths[CODE_LENGTH_ORDER[index] ?? 0] = reader.readBits(3);
   }
-  const codeTree = new Huffman(codeLengths, Math.ceil(reader.bitPosition / 8));
+  const codeTreeOffset = Math.ceil(reader.bitPosition / 8);
+  const codeTree = checkTree(new Huffman(codeLengths, codeTreeOffset), check, 'code-length', codeTreeOffset);
   const lengths: Array<number> = [];
   const total = literalCount + distanceCount;
   while (lengths.length < total) {
@@ -168,9 +182,10 @@ const dynamicTrees = (reader: BitReader | SpanBitReader): [Huffman, Huffman] => 
   if (lengths[256] === 0) {
     throw new ParseError('missing end-of-block code', Math.ceil(reader.bitPosition / 8));
   }
+  const offset = Math.ceil(reader.bitPosition / 8);
   return [
-    new Huffman(lengths.slice(0, literalCount), Math.ceil(reader.bitPosition / 8)),
-    new Huffman(lengths.slice(literalCount), Math.ceil(reader.bitPosition / 8)),
+    checkTree(new Huffman(lengths.slice(0, literalCount), offset), check, 'literal/length', offset),
+    checkTree(new Huffman(lengths.slice(literalCount), offset), check, 'distance', offset),
   ];
 };
 
@@ -225,7 +240,7 @@ const copyStoredSpans = (reader: SpanBitReader, output: InflateOutput | ChunkedI
   }
 };
 
-const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
+const decodeRaw = (data: Uint8Array, output: InflateOutput, check: TreeCheck): DecodedRaw => {
   const reader = new BitReader(data);
   let last = 0;
   while (last === 0) {
@@ -241,7 +256,7 @@ const decodeRaw = (data: Uint8Array, output: InflateOutput): DecodedRaw => {
       }
       copyStored(reader, output, length);
     } else if (blockType === 1 || blockType === 2) {
-      const trees = blockType === 1 ? FIXED : dynamicTrees(reader);
+      const trees = blockType === 1 ? FIXED : dynamicTrees(reader, check);
       decodeCompressed(reader, output, trees);
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8));
@@ -265,7 +280,7 @@ const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRa
       }
       copyStoredSpans(reader, output, length);
     } else if (blockType === 1 || blockType === 2) {
-      const trees = blockType === 1 ? FIXED : dynamicTrees(reader);
+      const trees = blockType === 1 ? FIXED : dynamicTrees(reader, 'oversubscribed');
       decodeCompressed(reader, output, trees);
     } else {
       throw new ParseError('reserved deflate block type', Math.ceil(reader.bitPosition / 8));
@@ -276,7 +291,7 @@ const decodeRawSpans = (reader: SpanBitReader, output: InflateOutput): DecodedRa
 
 /** Decodes a raw DEFLATE stream under the output limit. */
 export const inflateRaw = (data: Uint8Array, options?: InflateOptions): Uint8Array<ArrayBuffer> =>
-  decodeRaw(data, new InflateOutput(maxOutputBytes(options), undefined)).data;
+  decodeRaw(data, new InflateOutput(maxOutputBytes(options), undefined), 'oversubscribed').data;
 
 // RFC 1950, 2.2 requires CM=8, CINFO≤7, a header divisible by 31, and a preset dictionary marker when FDICT is set.
 const checkZlibHeader = (length: number, cmf: number, flg: number): void => {
@@ -335,9 +350,9 @@ const inflateZlibSpans = (data: SegmentedStreamBytes, output: InflateOutput): In
 };
 
 /** Decodes a zlib stream into `output`, whose length after a failure is what was inflated before it, and tells where the stream ends. */
-export const inflateZlibInto = (data: Uint8Array, output: InflateOutput): InflatedZlibWithEnd => {
+export const inflateZlibInto = (data: Uint8Array, output: InflateOutput, check: TreeCheck = 'oversubscribed'): InflatedZlibWithEnd => {
   checkZlibHeader(data.length, data[0] ?? 0, data[1] ?? 0);
-  const decoded = decodeRaw(data.subarray(2), output);
+  const decoded = decodeRaw(data.subarray(2), output, check);
   const offset = decoded.bytesConsumed + 2;
   const checksum = bigEndianWord(data[offset] ?? 0, data[offset + 1] ?? 0, data[offset + 2] ?? 0, data[offset + 3] ?? 0);
   return zlibResult(decoded.data, offset, data.length, checksum);
@@ -449,7 +464,7 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
         chunk = output.take();
       }
     } else if (blockType === 1 || blockType === 2) {
-      const trees = blockType === 1 ? FIXED : dynamicTrees(reader);
+      const trees = blockType === 1 ? FIXED : dynamicTrees(reader, 'oversubscribed');
       for (const chunk of decodeCompressedChunks(reader, output, trees)) {
         checksum = updateAdler32(checksum, chunk);
         yield chunk;

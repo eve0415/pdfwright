@@ -349,7 +349,7 @@ const quantizationTables = (
   }
 };
 
-// ITU-T T.81 (1992), B.2.4.2 and Figure B.7 define the 16 code-length counts and their values; each table is checked here and built when a scan selects it.
+// ITU-T T.81 (1992), B.2.4.2 and Figure B.7 define the 16 code-length counts and their values; each table is checked here, whether or not a scan selects it, and built when a scan does.
 const huffmanTables = (
   data: ByteView,
   bounds: SegmentBounds,
@@ -379,7 +379,8 @@ const huffmanTables = (
     }
     position += 16;
     chargeSegments(tables, 16 + symbolCount);
-    if (position + symbolCount > end || symbolCount === 0) {
+    // ITU-T T.81 (1992), B.2.4.2 and Table B.5 make each value Vi,j one byte and set no limit on how many a table lists, so a table of more than 256 values must repeat one. libjpeg, whose tables hold 256 values, refuses such a table wherever it is defined, and qpdf, MuPDF and djpeg fail on it, so it is refused here.
+    if (position + symbolCount > end || symbolCount === 0 || symbolCount > 256) {
       return invalid(position, 'Huffman values are invalid');
     }
     let largestValue = 0;
