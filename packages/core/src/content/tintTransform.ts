@@ -39,10 +39,9 @@ interface Built {
   last: { readonly tints: ReadonlyArray<number>; readonly evaluation: Evaluation | undefined } | undefined;
 }
 
-/** Where an instance keeps what building a space's transform gave, under the key it was built for, until the bound on kept bytes drops it. */
+/** Where an instance keeps what building a space's transform gave, under the key it was built for, until the bound on kept bytes drops it and leaves `dropped` in its place. */
 interface Slot {
-  built: Built | undefined;
-  dropped: boolean;
+  built: Built | undefined | 'dropped';
   readonly key: string | undefined;
 }
 
@@ -247,13 +246,12 @@ export class TintTransforms {
       }
       const { built } = slot;
       this.held.delete(slot);
-      if (built !== undefined) {
+      if (typeof built === 'object') {
         this.heldBytes -= built.bytes;
         this.evaluations -= built.evaluations.size;
         this.numbers -= built.numbers;
       }
-      slot.built = undefined;
-      slot.dropped = true;
+      slot.built = 'dropped';
       if (slot.key !== undefined) {
         this.keyed.delete(slot.key);
       }
@@ -280,7 +278,7 @@ export class TintTransforms {
           ? `function ${String(value.objectNumber)} ${String(value.generation)}`
           : undefined;
     const slot = key === undefined ? this.direct.get(space) : this.keyed.get(key);
-    if (slot !== undefined && !slot.dropped) {
+    if (slot !== undefined && slot.built !== 'dropped') {
       if (slot !== this.newest && this.held.delete(slot)) {
         this.held.add(slot);
         this.newest = slot;
@@ -345,7 +343,7 @@ export class TintTransforms {
         throw error;
       }
     }
-    const kept: Slot = { built, dropped: false, key };
+    const kept: Slot = { built, key };
     if (key === undefined) {
       this.direct.set(space, kept);
     } else {
