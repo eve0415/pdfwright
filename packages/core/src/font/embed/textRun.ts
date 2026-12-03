@@ -6,7 +6,7 @@ import type { MarkPlacement } from './markPlacement.ts';
 import { hasMarkCodePoints, mapCluster, sourceClusters, textUnits } from '../fontFile/textUnits.ts';
 import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
-import { placeMark } from './markPlacement.ts';
+import { markPlacer } from './markPlacement.ts';
 
 /** A contiguous run of CIDs under one ActualText span, with its attached marks first. */
 export interface TextSpan {
@@ -67,6 +67,7 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
     const start = units.length;
     const marks: Array<MarkPlacement> = [];
     const baseWidth = font.advanceWidth(base.glyph) * scale;
+    let placeMark: ReturnType<typeof markPlacer> | undefined;
     for (const glyph of glyphs) {
       if (glyph.mark) {
         const loca = internals.tables.get('loca');
@@ -74,7 +75,8 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
         if (bounds === undefined && loca !== undefined && glyf !== undefined) {
           bounds = glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
         }
-        marks.push(placeMark(bounds?.(base.glyph), bounds?.(glyph.glyph), baseWidth, font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
+        placeMark ??= markPlacer(bounds?.(base.glyph), baseWidth);
+        marks.push(placeMark(bounds?.(glyph.glyph), font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
         units.push({ glyph: glyph.glyph, text: '', positioned: true });
       }
     }

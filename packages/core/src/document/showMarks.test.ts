@@ -30,6 +30,7 @@ const FONT = parseTrueTypeFont(
       { advance: 850, box: [40, 0, 700, 770] },
       { advance: 1000, box: [40, 0, 900, 810] },
       { advance: 910, box: [0, 0, 800, 840] },
+      { advance: 600, box: [100, 600, 300, 700] },
     ],
     characters: [
       [0x53, 1],
@@ -38,6 +39,8 @@ const FONT = parseTrueTypeFont(
       [0x3_01, 3],
       [0x3_23, 4],
       [0x3_07, 3],
+      [0x3_08, 9],
+      [0x3_19, 9],
       [0x1e_0b, 1],
       [0x1e_0d, 2],
       [0x61, 5],
@@ -114,6 +117,41 @@ describe('combining marks in show', () => {
     expect(sources(page)).toBe(input);
   });
 
+  it('stacks marks on each side of the base in source order', () => {
+    for (const [input, expected] of [
+      [
+        'Q\u0308\u0301a',
+        [
+          [1, 20, 40],
+          [3, 22.6, 48.9],
+          [5, 34.4, 40],
+          [9, 22.8, 41.65],
+        ],
+      ],
+      [
+        'Q\u0323\u0319a',
+        [
+          [1, 20, 40],
+          [4, 31.2, 32.75],
+          [5, 34.4, 40],
+          [9, 22.8, 19.1],
+        ],
+      ],
+      [
+        'Q\u0301\u0323a',
+        [
+          [1, 20, 40],
+          [3, 22.6, 45.65],
+          [4, 31.2, 32.75],
+          [5, 34.4, 40],
+        ],
+      ],
+    ] as const) {
+      const glyphs = show(input).glyphs.toSorted((left, right) => (left.gid ?? 0) - (right.gid ?? 0));
+      expect(glyphs.map(glyph => [glyph.gid, ...glyph.origin])).toStrictEqual(expected.map(([gid, x, y]) => [gid, expect.closeTo(x, 8), expect.closeTo(y, 8)]));
+    }
+  });
+
   it('retains the text matrix, line matrix, spacing, scaling and rise around fallback placement', () => {
     const page = show(
       'Q\u0301a',
@@ -141,9 +179,9 @@ describe('combining marks in show', () => {
   });
 
   it('reports a missing mark at its original UTF-16 offset', () => {
-    const input = 'S\u{E0100}\u0308';
+    const input = 'S\u{E0100}\u0302';
     expect(() => show(input)).toThrow(MissingGlyphError);
-    expect(() => show(input)).toThrow(expect.objectContaining({ reason: 'glyph-missing', codePoint: 0x3_08, index: 3 }));
+    expect(() => show(input)).toThrow(expect.objectContaining({ reason: 'glyph-missing', codePoint: 0x3_02, index: 3 }));
     expect(FONT.textWidth(input, 20)).toBeCloseTo(14.4, 9);
   });
 
