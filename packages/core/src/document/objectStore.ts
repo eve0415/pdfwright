@@ -25,6 +25,9 @@ import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { currentMeter } from './operation.ts';
 
+/** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
+export type Aside = <R>(read: () => R) => R;
+
 export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
   /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the four object streams used last are kept decoded outside both. */

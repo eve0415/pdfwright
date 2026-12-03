@@ -3,6 +3,7 @@ import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfO
 import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
 import type { BoxName, EffectiveBox, EffectiveBoxes, ObjectResolver, PlacementBoxes } from '../loadedPage.ts';
+import type { Aside } from '../objectStore.ts';
 import type { PageEntry } from '../pageTree.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
 import type { CopiedObject, PlacementHost, SourceCopy } from './placementHost.ts';
@@ -197,40 +198,14 @@ const isStructure = (edited: ObjectReader, entries: PdfDictionaryEntries, struct
   return fieldType.kind === 'name' && fieldType.bytes.length <= 3 && FIELD_TYPES.has(latin1(fieldType.bytes));
 };
 
-/** The reader the copy looks through references with, and the bytes it has counted so far. */
-interface StructureReads {
-  readonly reader: ObjectReader;
-  readonly counted: () => number;
-}
-
 /**
- * A reader that counts the bytes processed resolving an object that is document structure against `uncopied`: the copy reads such an object only to look through a reference to it, as for a Type or Subtype, and copies a null in its place.
- * Without `uncopied` it reads through `edited` and counts nothing.
+ * The reader the copy looks through references with, as for a Type, Subtype or font name, which runs every read in `aside`.
+ * A read made to look through a reference is counted whatever becomes of the object: the walk may leave it behind, never reach it, or copy it, and a cache too small to keep it makes each look a parse.
  */
-const structureReads = (edited: EditedObjects, structure: NumberSet, uncopied: WorkBudget | undefined): StructureReads => {
-  if (uncopied === undefined) {
-    return { reader: edited, counted: () => 0 };
-  }
-  const meter = currentMeter();
-  let counted = 0;
-  return {
-    reader: {
-      generationOf: objectNumber => edited.generationOf(objectNumber),
-      resolve: (objectNumber, generation) => {
-        if (!structure.has(objectNumber)) {
-          return edited.resolve(objectNumber, generation);
-        }
-        const before = meter.used;
-        const value = edited.resolve(objectNumber, generation);
-        const cost = meter.used - before;
-        counted += cost;
-        uncopied.charge(cost);
-        return value;
-      },
-    },
-    counted: () => counted,
-  };
-};
+const lookingThrough = (edited: EditedObjects, aside: Aside): ObjectReader => ({
+  generationOf: objectNumber => edited.generationOf(objectNumber),
+  resolve: (objectNumber, generation) => aside(() => edited.resolve(objectNumber, generation)),
+});
 
 /** A set of object numbers as the walk reads it. */
 interface NumberSet {
@@ -481,9 +456,9 @@ interface WalkContext {
   readonly copyData: boolean;
   readonly maxObjects: number;
   readonly maxBytes: number;
-  // The budget that the bytes processed reading objects found to be document structure, which are not copied, count against, when the caller keeps one.
+  // The budget that the bytes processed reading objects the copy does not copy count against, when the caller keeps one.
   readonly uncopied: WorkBudget | undefined;
-  readonly reads: StructureReads;
+  readonly reader: ObjectReader;
 }
 
 // The bytes a root copies: a direct value is copied whole on every call, as an object read from the file would be; a reference copies nothing itself.
@@ -529,15 +504,14 @@ const resourceOwner = (edited: ObjectReader, value: PdfObject): PdfDictionaryEnt
  * It counts objects to copy anew and their bytes as it goes, and throws at the first object past either cap, before resolving any more.
  */
 const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk => {
-  const { edited, structure, earlier, views, copyData, maxObjects, maxBytes, uncopied, reads } = context;
-  const { reader } = reads;
+  const { edited, structure, earlier, views, copyData, maxObjects, maxBytes, uncopied, reader } = context;
   const meter = currentMeter();
-  // Whether a dictionary is document structure, counting the bytes processed since `before` against `uncopied` when it is, since such a dictionary is read but not copied; what `reads` counted itself meanwhile is not counted twice.
+  // Whether a dictionary is document structure, counting the bytes processed since `before` against `uncopied` when it is, since such a dictionary is read but not copied; what reads through `reader` counted against `uncopied` since it held `counted` is not counted twice.
   const severs = (entries: PdfDictionaryEntries, before: number, counted: number): boolean => {
     if (!isStructure(reader, entries, structure)) {
       return false;
     }
-    uncopied?.charge(meter.used - before - (reads.counted() - counted));
+    uncopied?.charge(meter.used - before - (uncopied.used - counted));
     return true;
   };
   const closure: Closure = {
@@ -649,7 +623,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
     }
     const change = edited.changes.get(objectNumber);
     const before = meter.used;
-    const counted = reads.counted();
+    const counted = uncopied?.used ?? 0;
     let value: PdfObject;
     let bytes: number;
     let span: { readonly start: number; readonly end: number } | undefined;
@@ -740,7 +714,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
   for (let value = values.pop(), owner = owners.pop() ?? -1; value !== undefined; value = values.pop(), owner = owners.pop() ?? -1) {
     const role = roles.pop() ?? 'value';
     const before = meter.used;
-    const counted = reads.counted();
+    const counted = uncopied?.used ?? 0;
     meter.charge(VALUE_WEIGHT);
     if (value.kind !== 'reference') {
       // A direct dictionary that is document structure is copied as null, as a reference to it would be.
@@ -958,7 +932,7 @@ export const readPlacementBoxes =
 /**
  * Prepares a caller's placement from the staged copies before committing them to the target.
  * `readBoxes` reads the page's boxes, before any object is copied, so a caller reads only the boxes it uses and a malformed box it does not read cannot fail the call.
- * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each object of document structure the copy reads to look through a reference to it, and a listing of the target's fonts when the target is the source.
+ * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, and a listing of the target's fonts when the target is the source.
  */
 export const preparePageCopy = <Boxes, T>(
   target: PdfDocument | LoadedDocument,
@@ -1017,7 +991,7 @@ export const preparePageCopy = <Boxes, T>(
         roots.push({ value, role: 'value' });
       }
     }
-    const reads = structureReads(edited, structure, uncopied);
+    const reader = uncopied === undefined ? edited : lookingThrough(edited, outside);
     const walk = walkClosure(
       {
         edited,
@@ -1031,7 +1005,7 @@ export const preparePageCopy = <Boxes, T>(
         maxObjects,
         maxBytes,
         uncopied,
-        reads,
+        reader,
       },
       roots,
     );
@@ -1060,7 +1034,7 @@ export const preparePageCopy = <Boxes, T>(
       ids.push(isAnew ? next++ : (closure.prior[index]?.id ?? NO_COPY));
     }
 
-    const tags = subsetTags({ target, reader: reads.reader, outside, closure, direct: walk.fonts, existing, taken: takenTags(fontHost.existingTags) });
+    const tags = subsetTags({ target, reader, outside, closure, direct: walk.fonts, existing, taken: takenTags(fontHost.existingTags) });
 
     const copiedReference = (reference: PdfReference, role: CopyRole): number | undefined => {
       const index = current(edited, reference) ? closure.indices[role].get(reference.objectNumber) : undefined;
@@ -1085,7 +1059,7 @@ export const preparePageCopy = <Boxes, T>(
       if (!isAnew || value === undefined || role === undefined) {
         continue;
       }
-      copies.push(copyObject({ copier, value, role, data: closure.data[index], source: edited, reader: reads.reader, tag: tags.names.get(index) }));
+      copies.push(copyObject({ copier, value, role, data: closure.data[index], source: edited, reader, tag: tags.names.get(index) }));
     }
     const result: Omit<CopiedPage, 'boxes'> = {
       resources: resources === undefined ? undefined : copier.value(resources, 'resources'),

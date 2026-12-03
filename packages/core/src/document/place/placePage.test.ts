@@ -1,4 +1,4 @@
-import type { Length, ObjectStreamMode, PdfForm, PlacePageOptions } from '../../index.ts';
+import type { Length, LoadOptions, ObjectStreamMode, PdfForm, PlacePageOptions } from '../../index.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
@@ -32,7 +32,7 @@ import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
-import { currentMeter, withOperation } from '../operation.ts';
+import { currentMeter, withOperation, withScope } from '../operation.ts';
 
 import { placementHostOf } from './placementHost.ts';
 
@@ -988,5 +988,89 @@ describe('placePage reads outside the copy', () => {
       expect(call).toThrow(InvalidArgumentError);
     }
     expect(placeFresh(bytes, { maxStructureBytes: 1 << 30, report: {} }).placement.resources).toBe('own');
+  });
+});
+
+const unlimited = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
+interface Probe {
+  readonly outcome: string;
+  readonly structureBytes: number;
+  readonly charge: number;
+}
+// A placement from a freshly loaded source inside a budget scope: whether it placed, what it counted against maxStructureBytes, and what it charged the scope, placed or refused.
+const probe = (bytes: Uint8Array, options: PlacePageOptions = {}, load: LoadOptions = {}, sameDocument = false): Probe => {
+  const document = loadDocument(bytes, load);
+  return withScope([document], unlimited, () => {
+    const meter = currentMeter();
+    let structureBytes = -1;
+    const outcome = refusal(() => {
+      const form = placePage(sameDocument ? document : createDocument(), document, 0, options);
+      ({ structureBytes } = form.placement);
+      return form;
+    });
+    return { outcome, structureBytes, charge: meter.used };
+  });
+};
+// What a source costs the scope beyond its twin with less data in objects the copy does not copy, and how much of that the call counted.
+const growth = (small: Uint8Array, large: Uint8Array, load: LoadOptions = {}, sameDocument = false) => {
+  const [before, after] = [probe(small, {}, load, sameDocument), probe(large, {}, load, sameDocument)];
+  return { outcomes: [before.outcome, after.outcome], charged: after.charge - before.charge, counted: after.structureBytes - before.structureBytes };
+};
+// Caps that admit the small twin's copy and its structure reads with `slack` bytes to spare.
+const capsOf = (bytes: Uint8Array, slack: number, load: LoadOptions = {}): PlacePageOptions => {
+  const { copied, structureBytes } = placePage(createDocument(), loadDocument(bytes, load), 0).placement;
+  return { maxCopiedObjects: copied.objects, maxCopiedBytes: copied.bytes, maxStructureBytes: structureBytes + slack };
+};
+const pad = (values: number): string => `[${'7 '.repeat(values)}]`;
+// Three copied dictionaries whose Type names an annotation the copy leaves behind; each annotation holds `values` integers.
+const typedByAnnotations = (values: number): Uint8Array =>
+  makePdf('/Contents 4 0 R/Resources<</Properties<</P 5 0 R>>>>', [
+    { number: 4, body: streamBody('', contents) },
+    { number: 5, body: '[<</Type 10 0 R>><</Type 11 0 R>><</Type 12 0 R>>]' },
+    ...[10, 11, 12].map(number => ({ number, body: `<</Type/Annot/Subtype/Text/Rect[0 0 1 1]/Pad${pad(values)}>>` })),
+  ]);
+// A dictionary the walk leaves behind as an annotation, whose Type it reads through a reference to an object of `values` integers first.
+const severedAfterLookThrough = (values: number): Uint8Array =>
+  makePdf('/Contents 4 0 R/Resources<</Properties<</P 5 0 R>>>>', [
+    { number: 4, body: streamBody('', contents) },
+    { number: 5, body: '<</Type 9 0 R/Rect[0 0 1 1]/Subtype/Text>>' },
+    { number: 9, body: pad(values) },
+  ]);
+// A form XObject whose Subtype is a reference to an object the catalog lists, which the copy reads to tell the stream's kind and never copies; the Matrix the walk copies after that read takes the place of the object in a cache that keeps one.
+const subtypeThroughStructure = (values: number): Uint8Array =>
+  makePdf(
+    '/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>',
+    [
+      { number: 4, body: streamBody('', contents) },
+      { number: 5, body: streamBody('/Type/XObject/Subtype 9 0 R/BBox[0 0 1 1]/Matrix 8 0 R', '') },
+      { number: 8, body: '[1 0 0 1 0 0]' },
+      { number: 9, body: pad(values) },
+    ],
+    '/Extra 9 0 R',
+  );
+
+describe('placePage counts every read of an object it does not copy', () => {
+  it('counts each read through a reference whose object the copy leaves behind, and refuses within the first past the cap', () => {
+    const [small, large] = [typedByAnnotations(1), typedByAnnotations(5000)];
+    const { outcomes, charged, counted } = growth(small, large);
+    expect([outcomes, counted, charged > 3 * 5000]).toStrictEqual([['placed', 'placed'], charged, true]);
+    const caps = capsOf(small, 4096);
+    const [fits, refused] = [probe(small, caps), probe(large, caps)];
+    expect([fits.outcome, refused.outcome]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
+    // One annotation costs a third of the growth; the call stops before it has read the first in full.
+    expect(refused.charge - fits.charge).toBeLessThan(charged / 3);
+  });
+
+  it('counts a read through a reference once when the walk then leaves the dictionary behind', () => {
+    const { outcomes, charged, counted } = growth(severedAfterLookThrough(1), severedAfterLookThrough(20_000));
+    expect([outcomes, counted, charged > 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
+  });
+
+  it.each([
+    ['the default cache', {}],
+    ['no cache', { parsedObjectCacheBytes: 0 }],
+  ])('counts every read of a Subtype held in document structure with %s', (_, load: LoadOptions) => {
+    const { outcomes, charged, counted } = growth(subtypeThroughStructure(1), subtypeThroughStructure(20_000), load);
+    expect([outcomes, counted, charged > 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
   });
 });
