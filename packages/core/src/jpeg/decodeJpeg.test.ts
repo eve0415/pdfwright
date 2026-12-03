@@ -623,6 +623,24 @@ describe('jpeg four components', () => {
   });
 });
 
+// ITU-T T.81 (1992), B.2.4.2 and Table B.5: each value is one byte. A JPEG with a Huffman table at AC destination 1, which its scan does not select, of 255 nine-bit codes and count − 255 ten-bit codes; these leave most of the code space free, so only the value count separates 256 from 257.
+const unusedAcTable = (count: number): Uint8Array =>
+  jpeg(
+    [
+      Q_ONE,
+      DC_ZERO,
+      AC_EOB,
+      dht(
+        0x11,
+        [0, 0, 0, 0, 0, 0, 0, 0, 255, count - 255],
+        Array.from({ length: count }, (_, index) => index % 256),
+      ),
+      GRAY_FRAME,
+      GRAY_SCAN,
+    ],
+    [0x3f],
+  );
+
 describe('jpeg header segments', () => {
   it.each([
     // ITU-T T.81 (1992), B.2.4.1: Pq is 0 or 1, Tq is 0 to 3, and quantization values are nonzero.
@@ -676,6 +694,11 @@ describe('jpeg header segments', () => {
     expect(decodedRows(jpeg([Q_ONE, dht(0x00, [1, 1], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
     // The scan selects DC table 0, so the table at destination 1 is never used.
     expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [2], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
+  });
+
+  it('refuses a Huffman table of 257 values that no scan selects, and decodes past one of 256', () => {
+    expect(decodedRows(unusedAcTable(256))).toStrictEqual(filled(8, 8, 128));
+    expect(failure(() => decodeJpeg(unusedAcTable(257)))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
   });
 
   it('refuses a selected DC table that lists a category above 11 even when the scan never codes it', () => {
