@@ -1570,6 +1570,25 @@ type Forms = NonNullable<WalkPaintsOptions['forms']>;
 const SPOT = (name: string): string => `[/Separation/${name}/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]`;
 const HELVETICA: TestObject = { number: 102, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' };
 
+// The paints a walk gives, followed by the reason of the ResourceLimitError that ends it, if one does.
+const paintsUntilRefused = (document: LoadedDocument, options: WalkPaintsOptions): ReadonlyArray<string> => {
+  const seen: Array<string> = [];
+  try {
+    walkPaints(
+      document,
+      0,
+      paint => {
+        seen.push(describePaint(paint));
+        return undefined;
+      },
+      options,
+    );
+  } catch (error: unknown) {
+    seen.push(error instanceof ResourceLimitError ? error.reason : String(error));
+  }
+  return seen;
+};
+
 describe('forms walked once for each state', () => {
   const PLACED = form(100, `0 0 1 rg ${FILL}`);
 
@@ -2085,6 +2104,43 @@ describe('forms walked once for each state', () => {
       'text-fill unknown colour-unresolved alpha 0.5',
       'fill DeviceGray 0 alpha 1',
       'text-fill unknown colour-unresolved alpha 1',
+    ]);
+  });
+
+  it('stores nothing of a first walk refused in the middle of a form, and gives the paints every draw gives when the page is walked after the refusal or around it', () => {
+    // Form 100 fills twice, so that maxOperations 3 refuses its first walk at its rg operator, between its two paints.
+    const bytes = onceBytes({ content: '/F Do /F Do 0 0 1 rg /F Do', resources: '/XObject<</F 100 0 R>>' }, [form(100, `${FILL} 1 0 0 rg ${FILL}`)]);
+    // The page walked again in the document after the refused walk, and walked by a call whose callback starts the refused walk at its first paint.
+    const after = (forms: Forms): ReadonlyArray<ReadonlyArray<string>> => {
+      const document = loadDocument(bytes);
+      return [paintsUntilRefused(document, { forms, maxOperations: 3 }), paintsUntilRefused(document, { forms })];
+    };
+    const around = (forms: Forms): ReadonlyArray<ReadonlyArray<string>> => {
+      const document = loadDocument(bytes);
+      const inner: Array<ReadonlyArray<string>> = [];
+      const seen: Array<string> = [];
+      walkPaints(
+        document,
+        0,
+        paint => {
+          seen.push(describePaint(paint));
+          if (seen.length === 1) {
+            inner.push(paintsUntilRefused(document, { forms, maxOperations: 3 }));
+          }
+          return undefined;
+        },
+        { forms },
+      );
+      return [...inner, seen];
+    };
+    const refused = ['fill DeviceGray 0', 'max-operations'];
+    const every = ['fill DeviceGray 0', 'fill DeviceRGB 1 0 0', 'fill DeviceGray 0', 'fill DeviceRGB 1 0 0', 'fill DeviceRGB 0 0 1', 'fill DeviceRGB 1 0 0'];
+    const skipped = ['fill DeviceGray 0', 'fill DeviceRGB 1 0 0', 'fill DeviceRGB 0 0 1', 'fill DeviceRGB 1 0 0'];
+    expect([after('every-draw'), after('once-per-state'), around('every-draw'), around('once-per-state')]).toStrictEqual([
+      [refused, every],
+      [refused, skipped],
+      [refused, every],
+      [refused, skipped],
     ]);
   });
 
