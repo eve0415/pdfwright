@@ -337,6 +337,9 @@ Generation mismatches return `absent` under either `generationMismatch` policy. 
 
 `LoadedDocument.read(reference)` borrows a `ReadonlyPdfObject` from the loaded document or its edits. The value stays valid while the document is in use. Leave the value, its contents and its byte arrays unchanged, and keep their buffers attached. Reading the same reference again reuses the parsed object while it is cached. After eviction the next read parses it again. Free, absent and deleted references read as null, and generation mismatches follow the same policy as `get`.
 
+Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
+The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
+
 For streams, `read` returns the dictionary and stored bytes without interpreting `/F`, `/Filter` or `/DecodeParms`. It can return streams that `encodedStream` refuses because of those entries. Parsing still resolves an indirect `/Length`, which can require decoding an object stream. A converted image generates fresh stream bytes on each read.
 
 `decodeStream(reference).data` is a `Uint8Array<ArrayBuffer>` owned by the caller. `encodedStream(reference).data` can share the document’s backing buffers. `contiguousStreamBytes` preserves the backing type of a contiguous input and allocates an `ArrayBuffer` when joining spans.

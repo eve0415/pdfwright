@@ -137,7 +137,10 @@ The ten-page peak measured 110.3 MB against a 120 MB ceiling, and a smaller file
 
 `document.read(reference)` returns a `ReadonlyPdfObject` from the loaded document or its edits. Free, absent and deleted references return a PDF null object, and generation mismatches follow the same policy as `get`.
 
-The borrowed value stays valid while the document is in use. Keep the value and its contents unchanged, including dictionary keys and byte arrays, and keep their buffers attached. A repeat read reuses the same parsed object while it is cached. After eviction another read parses it again. Use `get(reference)` for a mutable copy.
+The borrowed value stays valid while the document is in use. Keep the value and its contents unchanged, including dictionary keys and byte arrays, and keep their buffers attached. A repeat read reuses the same parsed object while it is cached. After eviction another read parses it again.
+
+Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
+The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
 
 A borrowed stream holds its bytes as stored, including ordered spans when the data crosses input segments. A converted image generates fresh bytes on each read. The read leaves `/F`, `/Filter` and `/DecodeParms` as written and returns streams even when those entries make `encodedStream` reject them. Parsing still resolves an indirect `/Length`, which can require decoding an object stream.
 
