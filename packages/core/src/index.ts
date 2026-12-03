@@ -72,7 +72,17 @@ export {
 } from './object/pdfObject.ts';
 export { contiguousStreamBytes } from './object/streamBytes.ts';
 export type { SegmentedStreamBytes, StreamBytes } from './object/streamBytes.ts';
-export type { InvalidObjectReason, PdfDirectObject, PdfName, PdfObject, PdfReference, PdfString } from './object/pdfObject.ts';
+export type {
+  InvalidObjectReason,
+  PdfDirectObject,
+  PdfName,
+  PdfObject,
+  PdfReference,
+  PdfString,
+  ReadonlyPdfDictionary,
+  ReadonlyPdfDirectObject,
+  ReadonlyPdfObject,
+} from './object/pdfObject.ts';
 export { serializeObject } from './serialize/serializeObject.ts';
 export { createDocument } from './document/pdfDocument.ts';
 export { placePage } from './document/place/placePage.ts';
@@ -120,6 +130,7 @@ export type { ColorantUse, DeclaredOnlyReason, ListColorantsOptions, PageColoran
 export type { AlternateSummary, ColorantKind } from './inspect/colorants/colorSpaceColorants.ts';
 export { walkPaints } from './inspect/paints/walkPaints.ts';
 export type {
+  FormReuse,
   NoMarkReason,
   PagePaint,
   PaintColorSpace,

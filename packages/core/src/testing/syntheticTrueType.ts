@@ -1,5 +1,4 @@
 // Writes minimal TrueType programs whose glyphs are rectangles of known metrics, so that tests can embed fonts without third-party font data.
-// The tables and their fields follow the OpenType specification's chapters on each table, and the checksums and the head checkSumAdjustment follow its description of table checksums.
 
 /**
  * One glyph: its advance width, its rectangle in font units (none for an empty glyph), and its vertical advance and top side bearing.
@@ -76,7 +75,7 @@ export interface SyntheticOs2 {
 }
 
 // A field of `width` bytes holds an integer that fits it as either a signed or an unsigned value; anything else would wrap silently.
-const bytesOf = (value: number, width: number): Array<number> => {
+export const bytesOf = (value: number, width: number): Array<number> => {
   if (!Number.isInteger(value) || value < -(256 ** width / 2) || value >= 256 ** width) {
     throw new RangeError(`${String(value)} does not fit a ${String(width)}-byte field`);
   }
@@ -84,8 +83,8 @@ const bytesOf = (value: number, width: number): Array<number> => {
   return Array.from({ length: width }, (_, index) => Math.floor(unsigned / 256 ** (width - 1 - index)) % 256);
 };
 
-const u16 = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(value => bytesOf(value, 2));
-const i16 = (...values: ReadonlyArray<number>): Array<number> =>
+export const u16 = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(value => bytesOf(value, 2));
+export const i16 = (...values: ReadonlyArray<number>): Array<number> =>
   values.flatMap(value => {
     if (value > 32_767) {
       throw new RangeError(`${String(value)} does not fit an int16 field`);
@@ -93,9 +92,9 @@ const i16 = (...values: ReadonlyArray<number>): Array<number> =>
     return bytesOf(value, 2);
   });
 const u24 = (value: number): Array<number> => bytesOf(value, 3);
-const u32 = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(value => bytesOf(value, 4));
+export const u32 = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(value => bytesOf(value, 4));
 // Table tags and Macintosh-platform names are written one byte per character, so only printable ASCII is accepted.
-const tag = (text: string): Array<number> =>
+export const tag = (text: string): Array<number> =>
   Array.from(text, character => {
     const codePoint = character.codePointAt(0) ?? 0;
     if (codePoint < 0x20 || codePoint > 0x7e) {
@@ -106,7 +105,7 @@ const tag = (text: string): Array<number> =>
 
 const padded = (data: ReadonlyArray<number>): Array<number> => [...data, ...Array.from({ length: (4 - (data.length % 4)) % 4 }, () => 0)];
 
-// A table checksum is the sum of the table as big-endian uint32 values, padded with zeros to a multiple of four bytes, modulo 2^32.
+// OpenType font file, Calculating Checksums: a table checksum is the sum of the table as big-endian uint32 values, padded with zeros to a multiple of four bytes, modulo 2^32.
 const checksum = (data: ReadonlyArray<number>): number => {
   const words = padded(data);
   let sum = 0;
@@ -273,7 +272,7 @@ const cmapTable = (options: SyntheticFontOptions): Array<number> => {
   return [...u16(0, subtables.length), ...records, ...bodies];
 };
 
-// Name records for the Macintosh (1, 0, English) and Windows (3, 1, en-US) platforms: family, subfamily, unique identifier, full name and PostScript name.
+// OpenType name: records for the Macintosh (1, 0, English) and Windows (3, 1, en-US) platforms: family, subfamily, unique identifier, full name and PostScript name.
 const nameTable = (name: string, family: string): Array<number> => {
   const values: ReadonlyArray<readonly [number, string]> = [
     [1, family],
@@ -358,7 +357,7 @@ const checkOptions = (options: SyntheticFontOptions): void => {
   }
 };
 
-// OS/2 version 4 by default: average width, weight 400, width class 5, fsType 0 (installable embedding), sub- and superscript metrics, strikeout, family class, PANOSE, Unicode ranges, vendor, fsSelection REGULAR, character range, typographic and Windows metrics, code page ranges (from version 1), x-height, cap height, default and break characters, usMaxContext (from version 2), and the optical point sizes (version 5).
+// OpenType OS/2 version 4 by default: average width, weight 400, width class 5, fsType 0 (installable embedding), sub- and superscript metrics, strikeout, family class, PANOSE, Unicode ranges, vendor, fsSelection REGULAR, character range, typographic and Windows metrics, code page ranges (from version 1), x-height, cap height, default and break characters, usMaxContext (from version 2), and the optical point sizes (version 5).
 const os2Table = (
   options: SyntheticFontOptions,
   maxAdvance: number,
@@ -384,55 +383,57 @@ const os2Table = (
   return table.slice(0, os2.length ?? table.length);
 };
 
-/** A TrueType program with the tables head, hhea, maxp, loca, glyf, hmtx, cmap, post (version 3.0), name, OS/2, vhea and vmtx, less any the options omit. */
-export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => {
+/** The union of the declared glyph boxes, with an all-zero box when every glyph is empty. */
+export const syntheticFontBox = (glyphs: ReadonlyArray<SyntheticGlyph>): readonly [number, number, number, number] => {
+  return [extent(glyphs, 0, Math.min), extent(glyphs, 1, Math.min), extent(glyphs, 2, Math.max), extent(glyphs, 3, Math.max)];
+};
+
+type SyntheticTable = readonly [string, Array<number>];
+
+const verticalExtent = (glyph: SyntheticGlyph): number => (glyph.vertical?.topSideBearing ?? 0) + (glyph.box?.[3] ?? 0) - (glyph.box?.[1] ?? 0);
+
+/** The common OpenType tables of a synthetic font, with optional vertical metrics. */
+export const syntheticFontTables = (options: SyntheticFontOptions, flavor: 'truetype' | 'cff', vertical = true): ReadonlyArray<SyntheticTable> => {
   checkOptions(options);
   const { glyphs } = options;
   const unitsPerEm = options.unitsPerEm ?? 1000;
   const ascender = options.ascender ?? 800;
   const descender = options.descender ?? -200;
-  const [xMin, yMin, xMax, yMax] = [extent(glyphs, 0, Math.min), extent(glyphs, 1, Math.min), extent(glyphs, 2, Math.max), extent(glyphs, 3, Math.max)];
+  const [xMin, yMin, xMax, yMax] = syntheticFontBox(glyphs);
   const maxAdvance = Math.max(...glyphs.map(glyph => glyph.advance));
-  const limits = compositeLimits(glyphs);
   const shortLoca = options.shortLoca === true;
-  const outlines = glyphs.map(glyph => outlineOf(glyph, shortLoca));
-  const offsets = [0];
-  for (const outline of outlines) {
-    offsets.push((offsets.at(-1) ?? 0) + outline.length);
-  }
+  const cff = flavor === 'cff';
   const codePoints = options.characters.map(([codePoint]) => codePoint);
   const firstChar = Math.min(0xff_ff, ...codePoints);
   const lastChar = Math.min(0xff_ff, Math.max(0, ...codePoints));
   const verticalAdvance = (glyph: SyntheticGlyph): number => glyph.vertical?.advance ?? unitsPerEm;
   const longMetrics = options.longMetrics ?? glyphs.length;
   const italicAngle = Math.round((options.post?.italicAngle ?? 0) * 65_536);
-  const all: ReadonlyArray<readonly [string, Array<number>]> = [
-    // head: version, fontRevision, checkSumAdjustment (set below), magicNumber, flags, unitsPerEm, created, modified, bounding box, macStyle, lowestRecPPEM, fontDirectionHint, indexToLocFormat (1 for long offsets, 0 for short), glyphDataFormat.
+  const outlines = cff ? glyphs.filter(glyph => glyph.box !== undefined) : [];
+  const minRightBearing = outlines.length === 0 ? 0 : Math.min(...outlines.map(({ advance, box }) => advance - (box?.[2] ?? 0)));
+  const minTopBearing = outlines.length === 0 ? 0 : Math.min(...outlines.map(glyph => glyph.vertical?.topSideBearing ?? 0));
+  const minBottomBearing = outlines.length === 0 ? 0 : Math.min(...outlines.map(glyph => verticalAdvance(glyph) - verticalExtent(glyph)));
+  const yMaxExtent = outlines.length === 0 ? 0 : Math.max(...outlines.map(verticalExtent));
+  const horizontal: ReadonlyArray<SyntheticTable> = [
+    // OpenType head: version, fontRevision, checkSumAdjustment (set below), magicNumber, flags, unitsPerEm, created, modified, bounding box, macStyle, lowestRecPPEM, fontDirectionHint, indexToLocFormat (1 for long offsets, 0 for short offsets or CFF), glyphDataFormat.
     [
       'head',
       [
         ...u32(0x00_01_00_00, 0x00_01_00_00, 0, 0x5f_0f_3c_f5),
-        ...u16(3, unitsPerEm),
+        ...u16(cff ? 1 : 3, unitsPerEm),
         ...u32(0, 0, 0, 0),
-        ...u16(xMin, yMin, xMax, yMax, 0, 8, 2, shortLoca ? 0 : 1, 0),
+        ...u16(xMin, yMin, xMax, yMax, 0, 8, 2, cff || shortLoca ? 0 : 1, 0),
       ],
     ],
-    // hhea: version, ascender, descender, lineGap, advanceWidthMax, minLeftSideBearing, minRightSideBearing, xMaxExtent, caret slope and offset, four reserved fields, metricDataFormat, numberOfHMetrics.
-    ['hhea', [...u32(0x00_01_00_00), ...u16(ascender, descender, options.lineGap ?? 0, maxAdvance, xMin, 0, xMax, 1, 0, 0, 0, 0, 0, 0, 0, longMetrics)]],
-    // maxp version 1.0: numGlyphs, maxPoints and maxContours of the four-point rectangles, maxCompositePoints and maxCompositeContours, maxZones 2, no twilight points, storage, definitions or stack, maxSizeOfInstructions, maxComponentElements and maxComponentDepth.
+    // OpenType hhea: version, ascender, descender, lineGap, advanceWidthMax, minLeftSideBearing, minRightSideBearing, xMaxExtent, caret slope and offset, four reserved fields, metricDataFormat, numberOfHMetrics.
     [
-      'maxp',
-      [
-        ...u32(0x00_01_00_00),
-        ...u16(glyphs.length, 4, 1, limits.points, limits.contours, 2, 0, 0, 0, 0, 0, limits.instructions, limits.components, limits.depth),
-      ],
+      'hhea',
+      [...u32(0x00_01_00_00), ...u16(ascender, descender, options.lineGap ?? 0, maxAdvance, xMin, minRightBearing, xMax, 1, 0, 0, 0, 0, 0, 0, 0, longMetrics)],
     ],
-    ['loca', shortLoca ? u16(...offsets.map(offset => offset / 2)) : u32(...offsets)],
-    ['glyf', outlines.flat()],
-    // hmtx: a longHorMetric (advance and left side bearing) for each of the first numberOfHMetrics glyphs, then a left side bearing for each glyph after them.
+    // OpenType hmtx: a longHorMetric (advance and left side bearing) for each of the first numberOfHMetrics glyphs, then a left side bearing for each glyph after them.
     ['hmtx', glyphs.flatMap((glyph, index) => (index < longMetrics ? u16(glyph.advance, glyph.box?.[0] ?? 0) : u16(glyph.box?.[0] ?? 0)))],
     ['cmap', cmapTable(options)],
-    // post version 3.0: italicAngle as a 16.16 fixed-point number, underline position and thickness, isFixedPitch, and no glyph names.
+    // OpenType post version 3.0: italicAngle as a 16.16 fixed-point number, underline position and thickness, isFixedPitch, and no glyph names.
     [
       'post',
       [
@@ -443,38 +444,49 @@ export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => 
     ],
     ['name', nameTable(options.name, options.familyName ?? options.name)],
     ['OS/2', os2Table(options, maxAdvance, firstChar, lastChar, ascender, descender)],
-    // vhea version 1.1: vertTypoAscender, vertTypoDescender, vertTypoLineGap, advanceHeightMax, minTopSideBearing, minBottomSideBearing, yMaxExtent, caret slope and offset, four reserved fields, metricDataFormat, numOfLongVerMetrics.
-    [
-      'vhea',
-      [
-        ...u32(0x00_01_10_00),
-        ...u16(
-          unitsPerEm / 2,
-          -unitsPerEm / 2,
-          0,
-          Math.max(...glyphs.map(glyph => verticalAdvance(glyph))),
-          0,
-          0,
-          yMax - yMin,
-          0,
-          1,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          glyphs.length,
-        ),
-      ],
-    ],
-    ['vmtx', glyphs.flatMap(glyph => u16(verticalAdvance(glyph), glyph.vertical?.topSideBearing ?? 0))],
-    ...(options.extraTables ?? []).map(([name, data]): readonly [string, Array<number>] => [name, [...data]]),
   ];
-  const tables = all.filter(([name]) => options.omit?.includes(name) !== true);
+  const verticalTables: ReadonlyArray<SyntheticTable> = vertical
+    ? [
+        // OpenType vhea version 1.1: vertTypoAscender, vertTypoDescender, vertTypoLineGap, advanceHeightMax, minTopSideBearing, minBottomSideBearing, yMaxExtent, caret slope and offset, four reserved fields, metricDataFormat, numOfLongVerMetrics.
+        [
+          'vhea',
+          [
+            ...u32(0x00_01_10_00),
+            ...u16(
+              cff ? Math.floor(unitsPerEm / 2) : unitsPerEm / 2,
+              cff ? -Math.floor(unitsPerEm / 2) : -unitsPerEm / 2,
+              0,
+              Math.max(...glyphs.map(glyph => verticalAdvance(glyph))),
+              minTopBearing,
+              minBottomBearing,
+              cff ? yMaxExtent : yMax - yMin,
+              0,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              glyphs.length,
+            ),
+          ],
+        ],
+        ['vmtx', glyphs.flatMap(glyph => u16(verticalAdvance(glyph), glyph.vertical?.topSideBearing ?? 0))],
+      ]
+    : [];
+  return [...horizontal, ...verticalTables];
+};
+
+/** An OpenType table directory and checksummed, four-byte-aligned tables, with the sfnt version for the outline format. */
+export const syntheticSfnt = (tables: ReadonlyArray<SyntheticTable>, flavor: 'truetype' | 'cff'): Uint8Array => {
+  // OpenType font file, Table Directory.
   const sorted = tables.toSorted(([left], [right]) => (left < right ? -1 : 1));
   const power = 2 ** Math.floor(Math.log2(sorted.length));
-  const header = [...u32(0x00_01_00_00), ...u16(sorted.length, 16 * power, Math.log2(power), 16 * sorted.length - 16 * power)];
+  const header = [
+    ...(flavor === 'cff' ? tag('OTTO') : u32(0x00_01_00_00)),
+    ...u16(sorted.length, 16 * power, Math.log2(power), 16 * sorted.length - 16 * power),
+  ];
   let offset = header.length + 16 * sorted.length;
   const directory: Array<number> = [];
   const bodies: Array<number> = [];
@@ -496,4 +508,35 @@ export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => 
   const adjustment = (0xb1_b0_af_ba - checksum(font) + 4_294_967_296) % 4_294_967_296;
   font.splice(headOffset + 8, 4, ...u32(adjustment));
   return Uint8Array.from(font);
+};
+
+/** A TrueType program with the tables head, hhea, maxp, loca, glyf, hmtx, cmap, post (version 3.0), name, OS/2, vhea and vmtx, less any the options omit. */
+export const syntheticTrueType = (options: SyntheticFontOptions): Uint8Array => {
+  const common = syntheticFontTables(options, 'truetype');
+  const { glyphs } = options;
+  const limits = compositeLimits(glyphs);
+  const shortLoca = options.shortLoca === true;
+  const outlines = glyphs.map(glyph => outlineOf(glyph, shortLoca));
+  const offsets = [0];
+  for (const outline of outlines) {
+    offsets.push((offsets.at(-1) ?? 0) + outline.length);
+  }
+  const all: ReadonlyArray<SyntheticTable> = [
+    ...common,
+    // OpenType maxp version 1.0: numGlyphs, maxPoints and maxContours of the four-point rectangles, maxCompositePoints and maxCompositeContours, maxZones 2, no twilight points, storage, definitions or stack, maxSizeOfInstructions, maxComponentElements and maxComponentDepth.
+    [
+      'maxp',
+      [
+        ...u32(0x00_01_00_00),
+        ...u16(glyphs.length, 4, 1, limits.points, limits.contours, 2, 0, 0, 0, 0, 0, limits.instructions, limits.components, limits.depth),
+      ],
+    ],
+    ['loca', shortLoca ? u16(...offsets.map(offset => offset / 2)) : u32(...offsets)],
+    ['glyf', outlines.flat()],
+    ...(options.extraTables ?? []).map(([name, data]): SyntheticTable => [name, [...data]]),
+  ];
+  return syntheticSfnt(
+    all.filter(([name]) => options.omit?.includes(name) !== true),
+    'truetype',
+  );
 };

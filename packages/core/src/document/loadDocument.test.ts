@@ -1109,10 +1109,16 @@ describe('object locations', () => {
     ['a missing object number', { kind: 'reference', generation: 0 }],
     ['a missing generation', { kind: 'reference', objectNumber: 1 }],
     ['a string object number', { kind: 'reference', objectNumber: '1', generation: 0 }],
-    ['object number zero', { kind: 'reference', objectNumber: 0, generation: 0 }],
-    ['an object number past the limit', { kind: 'reference', objectNumber: 2_147_483_648, generation: 0 }],
-    ['a negative generation', { kind: 'reference', objectNumber: 1, generation: -1 }],
-    ['a generation past the limit', { kind: 'reference', objectNumber: 1, generation: 65_536 }],
+    ['a string generation', { kind: 'reference', objectNumber: 1, generation: '0' }],
+    ['a fractional object number', { kind: 'reference', objectNumber: 1.5, generation: 0 }],
+    ['a fractional generation', { kind: 'reference', objectNumber: 1, generation: 0.5 }],
+    ['a NaN object number', { kind: 'reference', objectNumber: Number.NaN, generation: 0 }],
+    ['an infinite object number', { kind: 'reference', objectNumber: Number.POSITIVE_INFINITY, generation: 0 }],
+    ['an infinite generation', { kind: 'reference', objectNumber: 1, generation: Number.NEGATIVE_INFINITY }],
+    ['an object number past the safe integers', { kind: 'reference', objectNumber: Number.MAX_SAFE_INTEGER + 1, generation: 0 }],
+    ['an object number below the safe integers', { kind: 'reference', objectNumber: Number.MIN_SAFE_INTEGER - 1, generation: 0 }],
+    ['a generation past the safe integers', { kind: 'reference', objectNumber: 1, generation: Number.MAX_SAFE_INTEGER + 1 }],
+    ['a generation below the safe integers', { kind: 'reference', objectNumber: 1, generation: Number.MIN_SAFE_INTEGER - 1 }],
   ] as const)('refuses %s as an object location reference', (_label, reference) => {
     const document = loadDocument(base.bytes);
     const input = Object.defineProperty({ reference: pdfReference(1, 0) }, 'reference', { value: reference });
@@ -1157,7 +1163,7 @@ describe('object locations', () => {
     ]);
   });
 
-  it.each(['error', 'null'] as const)('returns absent for mismatched in-use generations under the %s policy', generationMismatch => {
+  it.each(['error', 'null'] as const)('reports the generation in use for mismatched in-use generations under the %s policy', generationMismatch => {
     const pdf = buildPdf([section]);
     const document = loadDocument(pdf.bytes, { generationMismatch });
     expect([
@@ -1167,15 +1173,196 @@ describe('object locations', () => {
       document.objectLocation(pdfReference(6, 4)),
       document.objectLocation(pdfReference(3, 0)),
       document.objectLocation(pdfReference(3, 1)),
+      document.objectLocation({ kind: 'reference', objectNumber: 3, generation: -1 }),
+    ]).toStrictEqual([
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'file', offset: pdf.offsets.get(6) },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'object-stream', stream: 8, index: 1 },
+      { kind: 'other-generation', generation: 0 },
+      { kind: 'other-generation', generation: 0 },
+    ]);
+    expect(document.warnings).toStrictEqual([]);
+  });
+
+  it.each(['classic', 'stream'] as const)('answers references outside the bounds of a written reference as a %s cross-reference section reads them', xref => {
+    const pdf = buildPdf([
+      { xref, objects: [catalog, pages, { number: 4, generation: 3, body: '(file)' }], free: [{ number: 5, generation: 2 }], trailer: '/Root 1 0 R' },
+    ]);
+    const document = loadDocument(pdf.bytes);
+    const at = (objectNumber: number, generation: number) => document.objectLocation({ kind: 'reference', objectNumber, generation });
+    expect([
+      // Object number 0 heads the free list in either kind of section.
+      at(0, 0),
+      at(0, 65_535),
+      at(1, 0),
+      // The limits of the object number: below the written minimum, at and past the written maximum, and the safe integers.
+      at(-1, 0),
+      at(2_147_483_647, 0),
+      at(2_147_483_648, 0),
+      at(Number.MAX_SAFE_INTEGER, 0),
+      at(Number.MIN_SAFE_INTEGER, 0),
+      // The limits of the generation of an object in use: below the written minimum, at and past the written maximum, and the safe integers.
+      at(4, -1),
+      at(4, 0),
+      at(4, 65_535),
+      at(4, 65_536),
+      at(4, Number.MAX_SAFE_INTEGER),
+      at(4, Number.MIN_SAFE_INTEGER),
+      // The same limits on a free entry, which answers for every generation.
+      at(5, -1),
+      at(5, 65_536),
+      // A number nothing indexes answers for every generation.
+      at(20, 65_536),
+      at(20, -1),
+    ]).toStrictEqual([
+      { kind: 'free' },
+      { kind: 'free' },
+      { kind: 'file', offset: pdf.offsets.get(1) },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'free' },
+      { kind: 'free' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+    ]);
+  });
+
+  it('answers a reference the parser reads as the resolver reads it', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [
+          catalog,
+          pages,
+          { number: 4, body: '(file)' },
+          { number: 9, body: '[0 0 R 2147483648 0 R -1 0 R 4 70000 R 4 -2 R 4 0 R 3 0 R 3 1 R 7 0 R 5 0 R 6 0 R 12 0 R]' },
+        ],
+        objectStreams: [
+          {
+            number: 8,
+            members: [
+              { number: 3, body: '(member)' },
+              { number: 6, body: '/Other' },
+            ],
+            encoding: 'flate',
+          },
+        ],
+        free: [{ number: 7, generation: 2 }],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const document = loadDocument(pdf.bytes);
+    const held = document.get(pdfReference(9, 0));
+    if (held.kind !== 'array') {
+      throw new Error('the fixture holds an array');
+    }
+    const references = held.items.filter(item => item.kind === 'reference');
+    expect(references.map(({ objectNumber, generation }) => [objectNumber, generation])).toStrictEqual([
+      [0, 0],
+      [2_147_483_648, 0],
+      [-1, 0],
+      [4, 70_000],
+      [4, -2],
+      [4, 0],
+      [3, 0],
+      [3, 1],
+      [7, 0],
+      [5, 0],
+      [6, 0],
+      [12, 0],
+    ]);
+    const outcome = (generationMismatch: 'error' | 'null') => {
+      const reading = loadDocument(pdf.bytes, { generationMismatch });
+      return references.map(reference => {
+        const location = reading.objectLocation(reference);
+        try {
+          return [location.kind, reading.get(reference).kind];
+        } catch (error) {
+          return [location.kind, error instanceof GenerationMismatchError ? 'GenerationMismatchError' : 'unexpected'];
+        }
+      });
+    };
+    expect(outcome('error')).toStrictEqual([
+      ['free', 'null'],
+      ['absent', 'null'],
+      ['absent', 'null'],
+      ['other-generation', 'GenerationMismatchError'],
+      ['other-generation', 'GenerationMismatchError'],
+      ['file', 'string'],
+      ['object-stream', 'string'],
+      ['other-generation', 'GenerationMismatchError'],
+      ['free', 'null'],
+      ['absent', 'null'],
+      ['object-stream', 'name'],
+      ['absent', 'null'],
+    ]);
+    expect(outcome('null')).toStrictEqual([
+      ['free', 'null'],
+      ['absent', 'null'],
+      ['absent', 'null'],
+      ['other-generation', 'null'],
+      ['other-generation', 'null'],
+      ['file', 'string'],
+      ['object-stream', 'string'],
+      ['other-generation', 'null'],
+      ['free', 'null'],
+      ['absent', 'null'],
+      ['object-stream', 'name'],
+      ['absent', 'null'],
+    ]);
+  });
+
+  it('answers references outside the bounds of a written reference in a reconstructed index', () => {
+    const pdf = buildPdf([section]);
+    const document = loadDocument(pdf.bytes.subarray(0, pdf.sections[0]));
+    expect(document.structure.status).toBe('reconstructed');
+    const at = (objectNumber: number, generation: number) => document.objectLocation({ kind: 'reference', objectNumber, generation });
+    expect([
+      at(0, 0),
+      at(0, 65_535),
+      at(-1, 0),
+      at(2_147_483_647, 0),
+      at(2_147_483_648, 0),
+      at(Number.MAX_SAFE_INTEGER, 0),
+      at(Number.MIN_SAFE_INTEGER, 0),
+      at(6, -1),
+      at(6, 3),
+      at(6, 65_535),
+      at(6, 65_536),
+      at(6, Number.MAX_SAFE_INTEGER),
+      at(3, 0),
+      at(3, -1),
+      at(3, 1),
+      at(3, 65_536),
     ]).toStrictEqual([
       { kind: 'absent' },
       { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'other-generation', generation: 3 },
       { kind: 'file', offset: pdf.offsets.get(6) },
-      { kind: 'absent' },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
       { kind: 'object-stream', stream: 8, index: 1 },
-      { kind: 'absent' },
+      { kind: 'other-generation', generation: 0 },
+      { kind: 'other-generation', generation: 0 },
+      { kind: 'other-generation', generation: 0 },
     ]);
-    expect(document.warnings).toStrictEqual([]);
   });
 
   it('reads no objects and spends no budget inside or outside an operation', () => {
@@ -1260,7 +1447,12 @@ describe('object locations', () => {
   it('reports absent holes and exact locations in a sparse cross-reference index', () => {
     const pdf = buildPdf([{ xref: 'stream', objects: [catalog, pages, { number: 50_000_000, body: '42' }], trailer: '/Root 1 0 R' }]);
     const document = loadDocument(pdf.bytes);
-    expect([3, 49_999_999, 50_000_000, 50_000_001, 50_000_002].map(number => document.objectLocation(pdfReference(number, 0)))).toStrictEqual([
+    expect(
+      [-1, 3, 49_999_999, 50_000_000, 50_000_001, 50_000_002].map(number =>
+        document.objectLocation({ kind: 'reference', objectNumber: number, generation: 0 }),
+      ),
+    ).toStrictEqual([
+      { kind: 'absent' },
       { kind: 'absent' },
       { kind: 'absent' },
       { kind: 'file', offset: pdf.offsets.get(50_000_000) },

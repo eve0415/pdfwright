@@ -1,5 +1,5 @@
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import type { PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { PdfObject, PdfReference, ReadonlyPdfObject } from '../object/pdfObject.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
@@ -28,7 +28,7 @@ import { signatureProtection } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfInteger, pdfName, validateReferenceNumbers } from '../object/pdfObject.ts';
+import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -133,6 +133,8 @@ const readSaveMode = (options: unknown): NonNullable<SaveOptions['mode']> => {
 export type ObjectLocation =
   | { readonly kind: 'file'; readonly offset: number }
   | { readonly kind: 'object-stream'; readonly stream: number; readonly index: number }
+  /** The object number is in use with the generation `generation`, which differs from the reference's; reading the reference throws a ParseError under the default `generationMismatch` policy and reads as null under 'null'. Object-stream members have generation 0. */
+  | { readonly kind: 'other-generation'; readonly generation: number }
   | { readonly kind: 'free' }
   | { readonly kind: 'absent' };
 
@@ -148,12 +150,23 @@ export interface LoadedDocument {
   /** Returns a fresh copy of the object, including each span of stream data. Free and absent objects read as null. */
   get: (reference: PdfReference) => PdfObject;
   /**
+   * Borrows an object from the loaded document or its edits, with stream data as stored and without interpreting `/F`, `/Filter` or `/DecodeParms`.
+   * The borrowed value stays valid while the document is in use. Leave the value and all its contents, including byte arrays, unchanged and keep their buffers attached.
+   * Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
+   * The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
+   * Reading the same reference again is a cache hit while the object is still cached. After eviction the next read parses the object again. A converted image generates fresh stream bytes on each read.
+   * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
+   * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it.
+   */
+  read: (reference: PdfReference) => ReadonlyPdfObject;
+  /**
    * Queries the loaded cross-reference index, including any recovery, without reading objects, decoding streams or spending an operation's budget; works inside or outside an operation.
    * A file offset counts bytes from the start of the input; an object-stream location gives the containing stream's object number and the member's zero-based index.
-   * A mismatched in-use generation returns `absent`, regardless of generationMismatch; object-stream members have generation 0, and a free entry returns `free` regardless of generation.
+   * Any reference a parse can produce is accepted, whatever its numbers: object 0, numbers past 2,147,483,647, negative numbers and any generation are looked up like the rest and the answer matches what `get` of the reference does.
+   * An in-use object number asked with another generation returns `other-generation` with the generation in use, regardless of generationMismatch; object-stream members have generation 0, and a free entry returns `free` regardless of generation.
    * Edited and deleted objects keep their source locations; newly added objects return `absent`, even after saving, until the saved bytes are loaded again.
    * Locations describe the index, not whether an object is readable or already cached; querying leaves warnings and caches unchanged.
-   * A value that is not a PDF reference throws InvalidArgumentError.
+   * A value that is not a PDF reference, or whose object number or generation is not a safe integer, throws InvalidArgumentError.
    */
   objectLocation: (reference: PdfReference) => ObjectLocation;
   /**
@@ -253,7 +266,7 @@ interface LoadedParts {
 const VERSION = pdfName('Version').bytes;
 
 class LoadedPdf implements LoadedDocument {
-  private readonly read: DocumentStructure;
+  private readonly sourceStructure: DocumentStructure;
   private readonly log: ReadonlyArray<LoadWarning>;
   private readonly objects: EditedObjects;
   private readonly pages: ReadonlyArray<PageEntry>;
@@ -278,7 +291,7 @@ class LoadedPdf implements LoadedDocument {
     this.base = parts.read.base;
     this.maxDecodedBytes = parts.maxDecodedBytes;
     this.limits = parts.limits;
-    this.read = parts.read.structure;
+    this.sourceStructure = parts.read.structure;
     this.objects = new EditedObjects(parts.read.store);
     this.log = parts.warnings;
     this.pages = parts.pages;
@@ -287,7 +300,7 @@ class LoadedPdf implements LoadedDocument {
     registerInternals(this, {
       objects: this.objects,
       pages: this.pages,
-      structure: this.read,
+      structure: this.sourceStructure,
       base: this.base,
       maxDecodedBytes: parts.maxDecodedBytes,
       ...parts.limits,
@@ -309,11 +322,11 @@ class LoadedPdf implements LoadedDocument {
   }
 
   get structure(): DocumentStructure {
-    const { read } = this;
+    const { sourceStructure } = this;
     return {
-      ...read,
-      sections: read.sections.map(section => ({ ...section })),
-      trailer: parsedDictionaryEntries([...read.trailer.entries()].map(([key, value]) => [key, cloneDirect(value)] as const)),
+      ...sourceStructure,
+      sections: sourceStructure.sections.map(section => ({ ...section })),
+      trailer: parsedDictionaryEntries([...sourceStructure.trailer.entries()].map(([key, value]) => [key, cloneDirect(value)] as const)),
     };
   }
 
@@ -445,6 +458,13 @@ class LoadedPdf implements LoadedDocument {
     return this.operation(() => this.objects.get(reference));
   }
 
+  read({ objectNumber, generation }: PdfReference): ReadonlyPdfObject {
+    return this.operation(() => {
+      const value = this.objects.resolve(objectNumber, generation);
+      return value.kind === 'stream' ? this.objects.materializeStream(objectNumber, value) : value;
+    });
+  }
+
   objectLocation(reference: unknown): ObjectLocation {
     if (typeof reference !== 'object' || reference === null || !('kind' in reference) || reference.kind !== 'reference') {
       throw new InvalidArgumentError('object location requires a reference');
@@ -456,18 +476,20 @@ class LoadedPdf implements LoadedDocument {
     if (typeof objectNumber !== 'number' || typeof generation !== 'number') {
       throw new InvalidArgumentError('the object number and generation must be numbers');
     }
-    validateReferenceNumbers(objectNumber, generation);
+    if (!Number.isSafeInteger(objectNumber) || !Number.isSafeInteger(generation)) {
+      throw new InvalidArgumentError('the object number and generation must be safe integers');
+    }
     const entry = this.objects.store.index.get(objectNumber);
     if (entry.type === FREE) {
       return { kind: 'free' };
     }
     // ISO 32000-1:2008, 7.5.8.3, Table 18: type 1 stores the file offset and generation; type 2 stores the containing stream number and member index.
-    if (entry.type === IN_FILE && entry.generation === generation) {
-      return { kind: 'file', offset: entry.location };
+    if (entry.type === IN_FILE) {
+      return entry.generation === generation ? { kind: 'file', offset: entry.location } : { kind: 'other-generation', generation: entry.generation };
     }
     // ISO 32000-1:2008, 7.5.7: compressed objects have generation 0.
-    if (entry.type === COMPRESSED && generation === 0) {
-      return { kind: 'object-stream', stream: entry.location, index: entry.generation };
+    if (entry.type === COMPRESSED) {
+      return generation === 0 ? { kind: 'object-stream', stream: entry.location, index: entry.generation } : { kind: 'other-generation', generation: 0 };
     }
     return { kind: 'absent' };
   }
@@ -522,7 +544,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   private readonly updateCatalog = (update: FormCatalogEdit): void => {
-    const root = this.objects.trailer(this.read.trailer).get(ROOT);
+    const root = this.objects.trailer(this.sourceStructure.trailer).get(ROOT);
     const catalog = root?.kind === 'reference' ? this.objects.resolve(root.objectNumber, root.generation) : undefined;
     if (root?.kind !== 'reference' || catalog?.kind !== 'dictionary') {
       throw new ParseError('the document catalog is not a dictionary', 0);
@@ -543,7 +565,7 @@ class LoadedPdf implements LoadedDocument {
     // ISO 32000-1:2008, 14.9.4: replacement text requires PDF 1.4.
     const needsActualText = [...this.placed.fontNumbers.keys()].some(font => font.needsActualText());
     const needed = this.features.optionalContentVersion || (needsTransparency || needsActualText ? 14 : this.placed.fontNumbers.size > 0 ? 13 : 0);
-    const root = this.read.trailer.get(ROOT);
+    const root = this.sourceStructure.trailer.get(ROOT);
     if (needed === 0 || root?.kind !== 'reference') {
       return;
     }
@@ -552,7 +574,10 @@ class LoadedPdf implements LoadedDocument {
       return;
     }
     const declared = catalog.entries.get(VERSION);
-    const effective = Math.max(versionNumber(this.read.headerVersion), declared?.kind === 'name' ? versionNumber(new TextDecoder().decode(declared.bytes)) : 0);
+    const effective = Math.max(
+      versionNumber(this.sourceStructure.headerVersion),
+      declared?.kind === 'name' ? versionNumber(new TextDecoder().decode(declared.bytes)) : 0,
+    );
     if (effective >= needed) {
       return;
     }
@@ -590,10 +615,13 @@ class LoadedPdf implements LoadedDocument {
       );
     }
     if (mode === 'auto') {
-      mode = !generate && this.read.status === 'intact' && rewriteReason === undefined ? 'incremental' : 'full';
+      mode = !generate && this.sourceStructure.status === 'intact' && rewriteReason === undefined ? 'incremental' : 'full';
     }
     if (mode === 'full' && options.invalidateSignatures !== true) {
-      if (this.objects.needsIncrementalSave || (autoGenerate && signatureProtection({ objects: this.objects, structure: this.read }) !== undefined)) {
+      if (
+        this.objects.needsIncrementalSave ||
+        (autoGenerate && signatureProtection({ objects: this.objects, structure: this.sourceStructure }) !== undefined)
+      ) {
         throw new InvalidArgumentError('a full rewrite would invalidate signatures; set invalidateSignatures to true to allow it', 'signed-document');
       }
     }
@@ -601,7 +629,7 @@ class LoadedPdf implements LoadedDocument {
     refuseObjectNumber(this.objects.size + this.objects.producedStreams.size - 1);
     const changes = new Map(this.objects.changes);
     const warnings: Array<SaveWarning> = recoverySaveWarnings(this.log);
-    const lowerVersion = this.pdfx4Version && versionNumber(this.read.headerVersion) > 16;
+    const lowerVersion = this.pdfx4Version && versionNumber(this.sourceStructure.headerVersion) > 16;
     if (lowerVersion || this.pdfx4CatalogLowered) {
       warnings.push({ code: 'version-lowered', detail: 'the PDF version was lowered to 1.6 for PDF/X-4 output' });
     }
@@ -616,7 +644,7 @@ class LoadedPdf implements LoadedDocument {
       trailerChanges: this.objects.trailerChanges,
       size: this.objects.size + produced.size,
       produced,
-      structure: lowerVersion ? { ...this.read, headerVersion: '1.6' } : this.read,
+      structure: lowerVersion ? { ...this.sourceStructure, headerVersion: '1.6' } : this.sourceStructure,
       base: this.base,
       fractionDigits,
       maxTableGapEntries: count(options.maxTableGapEntries, 100_000, 'maxTableGapEntries'),
@@ -630,7 +658,7 @@ class LoadedPdf implements LoadedDocument {
   }
 
   catalog(): PdfDictionaryEntries {
-    const root = this.read.trailer.get(ROOT);
+    const root = this.sourceStructure.trailer.get(ROOT);
     const catalog = root?.kind === 'reference' ? this.get(root) : undefined;
     if (catalog?.kind !== 'dictionary') {
       throw new ParseError('the document catalog is not a dictionary', 0);

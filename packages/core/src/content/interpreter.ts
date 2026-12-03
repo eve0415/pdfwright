@@ -450,6 +450,8 @@ export interface InterpretResult {
   readonly operations: number;
   /** Whether a handler stopped the interpretation: the rest of the content and the annotations were not interpreted, and nothing was reported of what the stop left open. */
   readonly stopped: boolean;
+  /** Present only when forms run once for each state: the draws skipped, and the draws run in a state the memo could not store because it had reached its bound of entries or of characters. */
+  readonly formReuse?: { readonly skipped: number; readonly pastBounds: number };
 }
 
 // Thrown when a handler stops the interpretation, through every stream being interpreted, to interpretPage; private, so no caller can throw or catch it.
@@ -927,6 +929,9 @@ class Interpreter {
   private editedReads = 0;
   private failedCallouts = 0;
   private shallowest: number | undefined = undefined;
+  // The draws skipped, and those run whose state the memo could not store because it was full.
+  private skippedDraws = 0;
+  private drawsPastBounds = 0;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
@@ -952,7 +957,8 @@ class Interpreter {
   }
 
   result(stopped: boolean): InterpretResult {
-    return { complete: this.complete, warnings: this.warnings, operations: this.operations, stopped };
+    const result = { complete: this.complete, warnings: this.warnings, operations: this.operations, stopped };
+    return this.memo === undefined ? result : { ...result, formReuse: { skipped: this.skippedDraws, pastBounds: this.drawsPastBounds } };
   }
 
   warn(code: InspectWarningCode, detail: string, incomplete: boolean): void {
@@ -2706,7 +2712,7 @@ class Interpreter {
     return key;
   }
 
-  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it and how shallow its events were, unless the handler says one of them would end a wait, since a consumer can pair an earlier event with the next one at its depth or shallower and its response can call out to code that edits the document; otherwise draws, and stores the run unless the document was edited during it, it read a stream an edit set or added, whose data the caller may change without an edit, an error read as unreadable content came from the paint handler or a font load, either of which may succeed at the next draw, or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
+  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it and how shallow its events were, unless the handler says one of them would end a wait, since a consumer can pair an earlier event with the next one at its depth or shallower and its response can call out to code that edits the document; otherwise draws, and stores the run unless the document was edited during it, it read a stream an edit set or added, whose data the caller may change without an edit, an error read as unreadable content came from the paint handler or a font load, either of which may succeed at the next draw, or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it. It counts each draw it skips, and each run it would store that the memo is too full to hold.
   private memoised(key: string, revision: number, draw: () => void): void {
     const known = this.memo?.get(key);
     const outer = this.shallowest;
@@ -2719,6 +2725,7 @@ class Interpreter {
       if (known.shallowest !== undefined) {
         this.shallowest = Math.min(outer ?? Infinity, known.shallowest);
       }
+      this.skippedDraws++;
       return;
     }
     const counter: PaintCount = { paints: 0, visible: 0, seen: 0 };
@@ -2740,7 +2747,9 @@ class Interpreter {
       this.editedReads === editedReads &&
       this.failedCallouts === failedCallouts
     ) {
-      this.memo?.store(key, { ...counter, shallowest });
+      if (this.memo?.store(key, { ...counter, shallowest }) === 'full') {
+        this.drawsPastBounds++;
+      }
     }
   }
 
