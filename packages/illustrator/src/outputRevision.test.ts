@@ -4,14 +4,7 @@ import { pdfDate } from '@pdfwright/core';
 import { OUTPUT_REVISION, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { assert, expect, it } from 'vitest';
 
-const expected = {
-  revision: 1,
-  hashes: {
-    layered: '1aee018ef3b171c7d336cdfb3b8802aba9f3d8db24545b8a296ff385d4b381f9',
-    layeredRawBlocks: '4eab45ab8c6f3b956ce7ac7851a76c5adda73014e2b4ed63eb52233fcaafe7a0',
-    layeredExternalFrame: 'db907551e21a78a26df904f6b94b0fec0832eba430d274144e125a42984ee1fc',
-  },
-};
+import expected from './outputRevisionHashes.json';
 
 const revisionMessage = 'Raise OUTPUT_REVISION and record the new hashes when a change to written bytes is intended.';
 

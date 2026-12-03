@@ -1,5 +1,9 @@
 /**
- * For the kinds of documents pinned by this package's revision test, identical input and options produce identical bytes in every supported runtime while this revision stays the same.
+ * For the documents this package's revision test pins, identical input and options produce identical bytes in every supported runtime while this revision stays the same.
+ *
+ * The pinned artwork contains clipping, isolated groups, layer opacity and locking, spot and process paths, and CMYK and spot rasters.
+ * `layered` uses built-in Zstandard compression, `layeredRawBlocks` uses raw blocks with an artboard top-left origin, and `layeredExternalFrame` normalizes a supplied single-segment Zstandard frame.
+ *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */
 export const OUTPUT_REVISION: number = 1;
