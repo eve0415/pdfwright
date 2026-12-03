@@ -1173,12 +1173,14 @@ describe('object locations', () => {
       document.objectLocation(pdfReference(6, 4)),
       document.objectLocation(pdfReference(3, 0)),
       document.objectLocation(pdfReference(3, 1)),
+      document.objectLocation({ kind: 'reference', objectNumber: 3, generation: -1 }),
     ]).toStrictEqual([
       { kind: 'other-generation', generation: 3 },
       { kind: 'other-generation', generation: 3 },
       { kind: 'file', offset: pdf.offsets.get(6) },
       { kind: 'other-generation', generation: 3 },
       { kind: 'object-stream', stream: 8, index: 1 },
+      { kind: 'other-generation', generation: 0 },
       { kind: 'other-generation', generation: 0 },
     ]);
     expect(document.warnings).toStrictEqual([]);
