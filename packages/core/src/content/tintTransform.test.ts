@@ -889,6 +889,67 @@ describe('tint transforms', () => {
       expect(keptDraws(3 * T, draws, objects).map(([, bytes]) => bytes)).toStrictEqual([T, 2 * T, ...Array.from({ length: 10 }, () => 3 * T)]);
     });
 
+    it('drops the transform used least recently, however often the others were used in turn', () => {
+      // A, B, A, B, then C under a bound that holds B and C but not A, B and C: C drops A, used before B.
+      const kept = keptDraws(B + C, [
+        [100, 1],
+        [101, 1],
+        [100, 1],
+        [101, 1],
+        [102, 1],
+      ]).map(([, bytes]) => bytes);
+      expect(kept).toStrictEqual([A, A + B, A + B, A + B, B + C]);
+    });
+
+    it('frees the numbers the evaluations of a transform it drops hold for the others to keep', () => {
+      // 2,048 evaluations of 20 tints and four outputs with their bounds hold the 65,536 numbers kept at most; under a bound of 0, the next transform built drops them, and keeps its own evaluations.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: `[/DeviceN[${Array.from({ length: 20 }, (_, index) => `/C${String(index)}`).join('')}]/DeviceCMYK 110 0 R]` },
+        { number: 110, body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(20)}]/Range[0 1 0 1 0 1 0 1]`, `{ ${'pop '.repeat(16)}}`) },
+        { number: 101, body: '[/Separation/Spot/DeviceGray 111 0 R]' },
+        { number: 111, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+      ];
+      const charged = (maxKeptBytes: number | undefined): ReadonlyArray<number> =>
+        inOperation(() => {
+          const document = textPdf({ pages: [{ content: '' }], objects });
+          const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+          const transforms = new TintTransforms(document, read, maxKeptBytes);
+          for (let index = 0; index < 2048; index++) {
+            transforms.alternate(read(pdfReference(100, 0)), twentyTints(index / 4096));
+          }
+          return [[0.25], [0.5], [0.25]].map(tints => {
+            const before = currentMeter().used;
+            transforms.alternate(read(pdfReference(101, 0)), tints);
+            return currentMeter().used - before;
+          });
+        });
+      const [miss = 0] = charged(undefined).slice(1);
+      expect(miss).toBeGreaterThan(5);
+      // Unbounded, the 65,536 numbers stay and the repeat is evaluated again; under a bound of 0, it compares and spells its tint.
+      expect([charged(undefined).slice(1), charged(0).slice(1)]).toStrictEqual([
+        [miss, miss],
+        [miss, 5],
+      ]);
+    });
+
+    it('counts only the transforms built after an edit drops those kept', () => {
+      // Under a bound of 0, B drops A; an edit of object 130 drops B; C is then all that is kept, and the bound drops nothing more.
+      const objects: ReadonlyArray<TestObject> = [...SAMPLED, { number: 130, body: 'null' }];
+      const kept = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read, 0);
+        const draw = (number: number): number => {
+          transforms.alternate(read(pdfReference(number, 0)), [1]);
+          return transforms.keptBytes;
+        };
+        const before = [draw(100), draw(101)];
+        document.objects.set(pdfReference(130, 0), { kind: 'integer', value: 1 });
+        return [...before, draw(102), draw(100)];
+      });
+      expect(kept).toStrictEqual([A, B, C, A]);
+    });
+
     it('keeps the transform used last whatever its size, building a dropped one again on its next use', () => {
       const draws: ReadonlyArray<readonly [number, number]> = [
         [100, 1],
