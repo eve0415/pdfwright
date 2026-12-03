@@ -670,6 +670,20 @@ describe('clip work', () => {
   );
 
   it(
+    'halves the bands of an index whose edges would take one entry more than 8 for each edge',
+    inOperationOf(() => {
+      // 17 edges whose spans take 137 entries in 17 bands, one more than 8 for each edge, so the index keeps 9 bands holding 77 entries.
+      // The build is 17 steps for the edges, 17 for each of the two counts of bands tried, 2 × 77 for the entries and 9 for the bands, and each test adds 1 and the 12 edges listed in the band at y 50.
+      const ys = [0, 25, 25, 50, 50, 0, 75, 75, 0, 100, 25, 50, 75, 25, 25, 0, 100];
+      const clip = Clip.NONE.intersect(pathOf([ys.map((y, index) => [index * 10, y] as const)]), 'nonzero');
+      expect([measured(() => clip.classifyPoint(5, 50)), measured(() => clip.classifyPoint(5, 50))]).toStrictEqual([
+        ['outside', 1816],
+        ['outside', 104],
+      ]);
+    }),
+  );
+
+  it(
     'reads the bands a quad spans for a path of 16 edges, and walks every edge once they hold more entries than the path has edges',
     inOperationOf(() => {
       const comb = Clip.NONE.intersect(manyVertices(16), 'nonzero');
