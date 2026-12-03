@@ -67,6 +67,21 @@ describe('glyphClustersFromShaping', () => {
     expect(glyphClustersFromShaping('a\u200db', [], font, 'ltr', { range: { start: 1, end: 2 } })).toStrictEqual([]);
   });
 
+  it.each([
+    { boundary: 'first', text: '\u{10000}' },
+    { boundary: 'last', text: '\u{10ffff}' },
+  ])('refuses a cluster at the $boundary low surrogate', ({ text }) => {
+    const run = () => glyphClustersFromShaping(text, [shaped(0), shaped(1)], font, 'ltr');
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'glyph-cluster-boundary' }));
+  });
+
+  it('accepts a rebased offset at the position limit', () => {
+    expect(glyphClustersFromShaping('A', [shaped(0, glyph(1, 2_147_483_647))], font, 'rtl')).toStrictEqual([
+      { text: 'A', glyphs: [glyph(1, -2_147_483_647, 0, -2_147_483_647)] },
+    ]);
+  });
+
   it('ends a truncated run at the end of its range', () => {
     expect(glyphClustersFromShaping('ab אבג', [shaped(0), shaped(1), shaped(2)], font, 'ltr', { range: { start: 0, end: 3 } })).toStrictEqual([
       { text: 'a', glyphs: [glyph(0)] },
