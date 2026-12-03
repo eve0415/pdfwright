@@ -331,6 +331,28 @@ describe('a processed-bytes cap and image work', () => {
     ).toStrictEqual(['done', 'done']);
   });
 
+  for (const [name, call] of Object.entries(calls)) {
+    it(`refuses a capped ${name} before it starts in a scope whose processed bytes ran out, and runs it in one whose image bytes ran out`, () => {
+      const exhausted = (limits: { readonly maxProcessedBytes?: number; readonly maxImageBytes?: number }) => {
+        const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
+        return withBudget([document], limits, () => {
+          const first = outcomeOf(() => {
+            convertToCmyk(document, options);
+          });
+          const before = currentMeter().used;
+          const capped = outcomeOf(() => call(document, { maxProcessedBytes: Number.MAX_SAFE_INTEGER }));
+          return { first, capped, charged: currentMeter().used - before };
+        });
+      };
+      const { charged } = exhausted({ maxImageBytes: declared - 1 });
+      expect([charged > 0, exhausted({ maxProcessedBytes: 1 }), exhausted({ maxImageBytes: declared - 1 })]).toStrictEqual([
+        true,
+        { first: 'max-processed-bytes', capped: 'max-processed-bytes', charged: 0 },
+        { first: 'max-image-bytes', capped: 'done', charged },
+      ]);
+    });
+  }
+
   it('refuses a save from a callback again after the image size it declares was refused in the same call, with or without a cap', () => {
     const outcomes = [{}, { maxProcessedBytes: Number.MAX_SAFE_INTEGER }].map(cap => {
       const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
