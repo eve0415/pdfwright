@@ -1185,6 +1185,61 @@ describe('forms', () => {
   });
 });
 
+describe('forms run once for each state', () => {
+  const bytes = (content: string, objects: ReadonlyArray<TestObject>, resources: string): DocumentInternals =>
+    textPdf({ pages: [{ content, resources }], objects: [...FONTS, ...objects] });
+
+  it.each([
+    ['select', { select: () => undefined }],
+    ['text', { text: () => undefined }],
+    ['cover', { cover: () => undefined }],
+    ['fontKey', { fontKey: () => undefined }],
+    ['glyph', { glyph: () => undefined }],
+  ] satisfies ReadonlyArray<[string, InterpretOptions]>)('refuses once-per-state with a %s handler, whose events a skipped draw would drop', (_name, handlers) => {
+    const document = bytes('', [], '');
+    expect(() => interpretPage(document, 0, { ...handlers, forms: 'once-per-state' })).toThrow(InvalidArgumentError);
+    expect(interpretPage(document, 0, { ...handlers, forms: 'every-draw' }).complete).toBe(true);
+  });
+
+  it('refuses a forms mode outside its type', () => {
+    expect(() => interpretPage(bytes('', [], ''), 0, Object.fromEntries([['forms', 'twice']]))).toThrow(InvalidArgumentError);
+  });
+
+  it.each(['every-draw', 'once-per-state'] as const)(
+    'counts the paints of a skipped draw for the tiling cell and the glyph procedure it is in, as running it does (%s)',
+    forms => {
+      // The cell of pattern 110 and the d0 procedure of glyph a each draw form 111 twice, and the page paints the pattern and shows the glyph twice each.
+      const document = bytes(
+        `/Pattern cs /P scn 0 0 10 10 re f 0 0 10 10 re f BT /T3 10 Tf (aa) Tj ET`,
+        [
+          { number: 110, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</XObject<</F 111 0 R>>>>', '/F Do /F Do') },
+          form(111, '/BBox[0 0 5 5]/Resources<<>>', '0 0 1 rg 0 0 5 5 re f'),
+          {
+            number: 112,
+            body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 113 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</XObject<</F 111 0 R>>>>>>',
+          },
+          { number: 113, body: streamBody('', '1000 0 d0 /F Do /F Do') },
+        ],
+        '/Pattern<</P 110 0 R>>/Font<</T3 112 0 R>>',
+      );
+      const drawn: Array<readonly [number, number]> = [];
+      let paints = 0;
+      interpretPage(document, 0, {
+        forms,
+        paint: () => {
+          paints++;
+          return undefined;
+        },
+        drawn: event => {
+          drawn.push([event.paints, event.visiblePaints]);
+          return undefined;
+        },
+      });
+      expect([drawn, paints]).toStrictEqual([[[2, 2], [2, 2], [2, 2], [2, 2]], forms === 'every-draw' ? 2 + 8 + 2 : 2 + 2 + 2]);
+    },
+  );
+});
+
 describe('patterns', () => {
   const PATTERNS = '/ColorSpace<</RGBPattern[/Pattern/DeviceRGB]>>/Pattern<</Coloured 110 0 R/Uncoloured 111 0 R/Shaded 112 0 R>>';
   const OBJECTS: ReadonlyArray<TestObject> = [

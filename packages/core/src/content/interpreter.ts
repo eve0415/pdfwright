@@ -32,6 +32,7 @@ import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { FormMemo } from './formMemo.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
@@ -384,9 +385,16 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';
+  /**
+   * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form.
+   * A form without a reference, one an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
+   */
+  readonly forms?: 'every-draw' | 'once-per-state';
 }
 
 const ANNOTATION_MODES: ReadonlyArray<NonNullable<InterpretOptions['annotations']>> = ['printable', 'none', 'all'];
+
+const FORM_MODES: ReadonlyArray<NonNullable<InterpretOptions['forms']>> = ['every-draw', 'once-per-state'];
 
 /** The limits of the content interpreter, each a non-negative safe integer. */
 export type InterpreterLimits = Required<Pick<InterpretOptions, 'maxContentBytes' | 'maxOperations'>>;
@@ -910,6 +918,10 @@ class Interpreter {
   private decodedOnce = new Set<string>();
   private keptContent = new Map<string, KeptContent>();
   private keptRevision: number;
+  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; and the Type 3 glyph text paints made in a colour, which tell a run that made one.
+  private readonly memo: FormMemo | undefined;
+  private activeStreams = 0;
+  private colouredGlyphPaints = 0;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
@@ -917,6 +929,7 @@ class Interpreter {
     this.fonts = fonts;
     this.keptRevision = document.objects.objectRevision;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
+    this.memo = options.forms === 'once-per-state' ? new FormMemo() : undefined;
     const limits = interpreterLimits('interpretPage', options);
     this.maxOperations = limits.maxOperations;
     this.maxContentBytes = limits.maxContentBytes;
@@ -1624,12 +1637,14 @@ class Interpreter {
       owner = referenceKey(resources);
     }
     const current = own ?? this.page.resources;
+    const sources = [...parent.context.sources, source];
+    this.memo?.extend(parent.context.sources, sources);
     return {
       resources: current,
       resourceChain: this.chained(parent.resourceChain, current),
       inherited: own ?? (source.kind === 'tiling-pattern' ? undefined : parent.inherited),
       owner,
-      context: { sources: [...parent.context.sources, source], colour },
+      context: { sources, colour },
       label: () => `${source.kind} ${key}`,
       initial: state,
       pageText: parent.pageText && source.kind !== 'type3-glyph',
@@ -1676,8 +1691,12 @@ class Interpreter {
       this.markedContent = [];
     }
     this.markedFloor = this.markedContent.length;
+    const activeStreams = this.activeStreams;
     if (key !== undefined) {
       this.active.add(key);
+      if (this.memo !== undefined) {
+        this.activeStreams = this.memo.active(activeStreams, key);
+      }
     }
     this.depth++;
     try {
@@ -1710,6 +1729,7 @@ class Interpreter {
       if (key !== undefined) {
         this.active.delete(key);
       }
+      this.activeStreams = activeStreams;
       this.depth--;
     }
   }
@@ -2124,7 +2144,11 @@ class Interpreter {
     const described = data === undefined ? undefined : this.described(data);
     // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
     const paint = this.sequence;
-    this.paintWith('text', described === 'd1' || data === undefined ? this.state.fill : undefined, undefined, step, hidden);
+    const coloured = described === 'd1' || data === undefined;
+    if (coloured) {
+      this.colouredGlyphPaints++;
+    }
+    this.paintWith('text', coloured ? this.state.fill : undefined, undefined, step, hidden);
     if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
     }
@@ -2581,6 +2605,7 @@ class Interpreter {
 
   private xObject(step: Step, name: Uint8Array): void {
     const { scope, where } = step;
+    const revision = this.document.objects.objectRevision;
     const value = this.resource(step, XOBJECT, name);
     const object = this.deref(value);
     if (object?.kind !== 'stream') {
@@ -2611,7 +2636,14 @@ class Interpreter {
         hidden,
         skippable: scope.skippable || own !== false,
       };
-      this.drawForm(where, { value, stream: object, parentScope: scope, drawing });
+      const key = this.memo === undefined || reference === undefined ? undefined : this.formKey(step, reference, hidden, revision);
+      if (key === undefined) {
+        this.drawForm(where, { value, stream: object, parentScope: scope, drawing });
+      } else {
+        this.memoised(key, revision, () => {
+          this.drawForm(where, { value, stream: object, parentScope: scope, drawing });
+        });
+      }
       return;
     }
     // 8.9.5, Table 89, ImageMask: "unmasked areas shall be painted using the current nonstroking colour".
@@ -2625,6 +2657,51 @@ class Interpreter {
       this.paintWith('image-mask', this.state.fill, undefined, step, hidden);
     } else {
       this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden);
+    }
+  }
+
+  // The key of a draw of a form that can be skipped, or undefined for a form an edit set or added, whose data its caller may change without an edit. Its parts other than colours and sources are a few numbers each, and colours and sources are described once for each object, so a key costs a bounded amount whatever the content.
+  private formKey({ scope }: Step, reference: PdfReference, hidden: Hiding, revision: number): string | undefined {
+    if (this.memo === undefined || this.document.objects.changes.has(reference.objectNumber)) {
+      return undefined;
+    }
+    const key = this.memo.key({
+      reference: referenceKey(reference),
+      revision,
+      depth: this.depth,
+      active: this.activeStreams,
+      sources: scope.context.sources,
+      colour: scope.context.colour,
+      resourceChain: scope.resourceChain,
+      inherited: scope.inherited,
+      hidden,
+      markedContent: this.markedContent,
+      state: this.state,
+    });
+    return key;
+  }
+
+  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it; otherwise draws, and stores the run unless the document was edited during it or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
+  private memoised(key: string, revision: number, draw: () => void): void {
+    const known = this.memo?.get(key);
+    if (known !== undefined) {
+      for (const counter of this.counters) {
+        counter.paints += known.paints;
+        counter.visible += known.visible;
+        counter.seen += known.seen;
+      }
+      return;
+    }
+    const counter: PaintCount = { paints: 0, visible: 0, seen: 0 };
+    const glyphPaints = this.colouredGlyphPaints;
+    this.counters.push(counter);
+    try {
+      draw();
+    } finally {
+      this.counters.pop();
+    }
+    if (this.document.objects.objectRevision === revision && this.colouredGlyphPaints === glyphPaints) {
+      this.memo?.store(key, counter);
     }
   }
 
@@ -2786,6 +2863,14 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   }
   if (options.maxGlyphs !== undefined && (!Number.isSafeInteger(options.maxGlyphs) || options.maxGlyphs < 0)) {
     throw new InvalidArgumentError('maxGlyphs must be a non-negative safe integer');
+  }
+  const forms = options.forms ?? 'every-draw';
+  if (!FORM_MODES.includes(forms)) {
+    throw new InvalidArgumentError(`forms ${JSON.stringify(forms)} is not one of ${FORM_MODES.join(', ')}`);
+  }
+  // A skipped draw makes none of these events, and the key leaves out what they report beyond paints, such as whether a selection is skippable.
+  if (forms === 'once-per-state' && [options.select, options.text, options.cover, options.fontKey, options.glyph].some(handler => handler !== undefined)) {
+    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey or glyph handler');
   }
   const interpreter = new Interpreter(document, options, options.fonts ?? new FontCache(document, undefined));
   const { resources, owner } = pageResources(interpreter, page, { document, cache: options.inheritance ?? createInheritedCache() });

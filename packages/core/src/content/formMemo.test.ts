@@ -1,0 +1,167 @@
+import type { FormDraw } from './formMemo.ts';
+import type { ColorSpaceUse, GraphicsState, PatternUse } from './interpreter.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
+
+import { Clip, rectanglePath } from './clip.ts';
+import { FORM_MEMO_LIMITS, FormMemo } from './formMemo.ts';
+import { IDENTITY } from './matrix.ts';
+
+const gray = (value: number): ColorSpaceUse => ({ space: pdfName('DeviceGray'), resourceName: undefined, components: [value], pattern: undefined });
+
+const STATE: GraphicsState = {
+  ctm: IDENTITY,
+  clip: Clip.NONE,
+  fill: gray(0),
+  stroke: gray(0),
+  font: undefined,
+  fontSize: 0,
+  characterSpacing: 0,
+  wordSpacing: 0,
+  horizontalScaling: 1,
+  leading: 0,
+  renderMode: 0,
+  rise: 0,
+  fillAlpha: 1,
+  strokeAlpha: 1,
+  blendMode: 'Normal',
+  softMask: undefined,
+  transfer: undefined,
+  group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
+};
+
+const SOURCES = [{ kind: 'page' }] as const;
+const CHAIN = [new PdfDictionaryEntries()];
+
+const draw = (changes: Partial<FormDraw> = {}): FormDraw => ({
+  reference: '10.0',
+  revision: 0,
+  depth: 0,
+  active: 0,
+  sources: SOURCES,
+  colour: 'used',
+  resourceChain: CHAIN,
+  inherited: CHAIN[0],
+  hidden: false,
+  markedContent: [],
+  state: STATE,
+  ...changes,
+});
+
+const PATTERN: PatternUse = { name: pdfName('P').bytes, reference: undefined, value: undefined, parentState: STATE, parentColour: 'used' };
+const SEQUENCE = { id: 0, tag: pdfName('X').bytes, properties: undefined, optionalContent: undefined, hiddenFrom: undefined, agreedFrom: undefined, textObject: undefined };
+
+describe('the key of a draw', () => {
+  it('is the same for draws that differ only in the transformation matrix and the clip, and in no paint a later draw reports', () => {
+    const memo = new FormMemo();
+    const moved: GraphicsState = { ...STATE, ctm: [2, 0, 0, 2, 5, 5], clip: Clip.NONE.intersect(rectanglePath([0, 0, 1, 1], IDENTITY), 'nonzero') };
+    expect(memo.key(draw({ state: moved }))).toBe(memo.key(draw()));
+  });
+
+  // Each change leaves every other input as in `draw()`.
+  it.each<[string, Partial<FormDraw>]>([
+    ['the form', { reference: '11.0' }],
+    ['the generation', { reference: '10.1' }],
+    ['the revision', { revision: 1 }],
+    ['the depth', { depth: 1 }],
+    ['the streams being drawn', { active: 1 }],
+    ['the sources', { sources: [{ kind: 'annotation', index: 0, printable: true }] }],
+    ['whether colour operators take effect', { colour: 'd1-glyph' }],
+    ['the resource chain', { resourceChain: [new PdfDictionaryEntries()] }],
+    ['the inherited resources', { inherited: undefined }],
+    ['hiding by optional content', { hidden: true }],
+    ['hiding that renderers differ on', { hidden: 'contested' }],
+    ['the open marked content', { markedContent: [SEQUENCE] }],
+    ['a hidden open sequence', { markedContent: [{ ...SEQUENCE, hiddenFrom: 0 }] }],
+    ['an agreed hidden open sequence', { markedContent: [{ ...SEQUENCE, agreedFrom: 0 }] }],
+    ['the fill colour', { state: { ...STATE, fill: gray(0.5) } }],
+    ['the stroke colour', { state: { ...STATE, stroke: gray(0.5) } }],
+    ['the font size', { state: { ...STATE, fontSize: 1 } }],
+    ['the character spacing', { state: { ...STATE, characterSpacing: 1 } }],
+    ['the word spacing', { state: { ...STATE, wordSpacing: 1 } }],
+    ['the horizontal scaling', { state: { ...STATE, horizontalScaling: 2 } }],
+    ['the leading', { state: { ...STATE, leading: 1 } }],
+    ['the render mode', { state: { ...STATE, renderMode: 1 } }],
+    ['the rise', { state: { ...STATE, rise: 1 } }],
+    ['the fill alpha', { state: { ...STATE, fillAlpha: 0.5 } }],
+    ['the stroke alpha', { state: { ...STATE, strokeAlpha: 0.5 } }],
+    ['the blend mode', { state: { ...STATE, blendMode: 'Multiply' } }],
+    ['the soft mask', { state: { ...STATE, softMask: { dictionary: new PdfDictionaryEntries(), subtype: 'Alpha', group: undefined, ctm: IDENTITY } } }],
+    ['the transfer function', { state: { ...STATE, transfer: pdfName('Inverse') } }],
+    ['the group alpha', { state: { ...STATE, group: { ...STATE.group, alpha: 0.5 } } }],
+    ['the group blend mode', { state: { ...STATE, group: { ...STATE.group, blendMode: 'Screen' } } }],
+    ['the soft mask of a group', { state: { ...STATE, group: { ...STATE.group, softMasked: true } } }],
+    ['the transfer function of a cell', { state: { ...STATE, group: { ...STATE.group, transfer: pdfName('Inverse') } } }],
+    ['a negative zero', { state: { ...STATE, fillAlpha: -0 } }],
+  ])('differs where %s differs', (_name, changes) => {
+    const memo = new FormMemo();
+    expect(memo.key(draw(changes))).not.toBe(memo.key(draw()));
+  });
+});
+
+describe('colours', () => {
+  it('numbers equal uses alike and others apart: the space by name or identity, the resource name, the components, the pattern and the indirect object', () => {
+    const memo = new FormMemo();
+    const space = [pdfName('Separation'), pdfName('Spot')] as const;
+    const separation: ColorSpaceUse = { space: { kind: 'array', items: [...space] }, resourceName: pdfName('S').bytes, components: [1], pattern: undefined };
+    const uses: ReadonlyArray<ColorSpaceUse> = [
+      gray(0.5),
+      { ...gray(0.5), resourceName: pdfName('G').bytes },
+      { ...gray(0.5), pattern: PATTERN },
+      { ...gray(0.5), reference: pdfReference(20, 0), revision: 0 },
+      { ...gray(0.5), reference: pdfReference(20, 0), revision: 1 },
+      separation,
+      { ...separation, space: { kind: 'array', items: [...space] } },
+    ];
+    expect([memo.colour(gray(0.5)), new Set(uses.map(use => memo.colour(use))).size, memo.colour({ ...separation })]).toStrictEqual([
+      memo.colour(uses[0] ?? gray(0)),
+      uses.length,
+      memo.colour(separation),
+    ]);
+  });
+
+  it('numbers a colour of 33 components by identity, and one of 32 by value', () => {
+    const memo = new FormMemo();
+    const of = (count: number): ColorSpaceUse => ({ ...gray(0), components: Array.from({ length: count }, () => 0.5) });
+    expect([memo.colour(of(32)) === memo.colour(of(32)), memo.colour(of(33)) === memo.colour(of(33))]).toStrictEqual([true, false]);
+  });
+});
+
+describe('sources', () => {
+  it('numbers a nested stream from the stream drawing it, alike for equal sources and apart for others', () => {
+    const memo = new FormMemo();
+    const parent = [{ kind: 'page' }] as const;
+    const glyph = (glyphName: string) => [...parent, { kind: 'type3-glyph', reference: pdfReference(30, 0), font: '5.0', glyphName, described: 'd0' }] as const;
+    const [first, second, other] = [glyph('a'), glyph('a'), glyph('b')];
+    for (const child of [first, second, other]) {
+      memo.extend(parent, child);
+    }
+    expect([memo.sources(first) === memo.sources(second), memo.sources(first) === memo.sources(other)]).toStrictEqual([true, false]);
+  });
+});
+
+describe('bounds', () => {
+  it('stores up to its entries and refuses one more, keeping what it stored', () => {
+    const memo = new FormMemo({ entries: 2, characters: FORM_MEMO_LIMITS.characters });
+    const run = { paints: 1, visible: 1, seen: 1 };
+    expect([memo.store('a', run), memo.store('b', run), memo.store('c', run), memo.get('a'), memo.get('c'), memo.size]).toStrictEqual([true, true, false, run, undefined, 2]);
+  });
+
+  it('stores keys up to its characters and refuses a key one character past them', () => {
+    const run = { paints: 0, visible: 0, seen: 0 };
+    const memo = new FormMemo({ entries: 10, characters: 10 });
+    expect([memo.store('abcde', run), memo.store('fghij', run), memo.store('k', run)]).toStrictEqual([true, true, false]);
+  });
+
+  it('numbers equal colours apart once descriptions would pass its characters, so that a later draw misses rather than matches wrongly', () => {
+    const memo = new FormMemo({ entries: 10, characters: 0 });
+    expect([memo.colour(gray(0.5)) === memo.colour(gray(0.5)), memo.store('k', { paints: 0, visible: 0, seen: 0 })]).toStrictEqual([false, false]);
+  });
+
+  it('is 4,096 entries and 1 MiB of characters', () => {
+    expect(FORM_MEMO_LIMITS).toStrictEqual({ entries: 4096, characters: 1_048_576 });
+  });
+});
