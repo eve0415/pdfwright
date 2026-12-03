@@ -1029,6 +1029,34 @@ const typedByAnnotations = (values: number): Uint8Array =>
     { number: 5, body: '[<</Type 10 0 R>><</Type 11 0 R>><</Type 12 0 R>>]' },
     ...[10, 11, 12].map(number => ({ number, body: `<</Type/Annot/Subtype/Text/Rect[0 0 1 1]/Pad${pad(values)}>>` })),
   ]);
+// An image whose Length is held in an object of its own, written after `values` spaces, which the copy reads and copies nothing of.
+const indirectLength = (values: number): Uint8Array =>
+  makePdf('/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>', [
+    { number: 4, body: streamBody('', contents) },
+    { number: 5, body: '<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Length 6 0 R>>\nstream\nx\nendstream' },
+    { number: 6, body: `${' '.repeat(values)}1` },
+  ]);
+// A graphics state packed in an object stream beside `members` objects the page never reaches.
+const packedGraphicsState = (members: number): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</ExtGState<</G 5 0 R>>>>>>' },
+        { number: 4, body: streamBody('', contents) },
+      ],
+      objectStreams: [
+        {
+          number: 6,
+          encoding: 'flate',
+          members: [{ number: 5, body: '<</CA 0.5>>' }, ...Array.from({ length: members }, (_, index) => ({ number: 100 + index, body: '[1 2 3]' }))],
+        },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
 // A dictionary the walk leaves behind as an annotation, whose Type it reads through a reference to an object of `values` integers first.
 const severedAfterLookThrough = (values: number): Uint8Array =>
   makePdf('/Contents 4 0 R/Resources<</Properties<</P 5 0 R>>>>', [
@@ -1059,6 +1087,22 @@ describe('placePage counts every read of an object it does not copy', () => {
     expect([fits.outcome, refused.outcome]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
     // One annotation costs a third of the growth; the call stops before it has read the first in full.
     expect(refused.charge - fits.charge).toBeLessThan(charged / 3);
+  });
+
+  it('counts an indirect Length of a copied stream', () => {
+    const [small, large] = [indirectLength(1), indirectLength(20_000)];
+    const { outcomes, charged, counted } = growth(small, large);
+    expect([outcomes, counted, charged >= 19_999]).toStrictEqual([['placed', 'placed'], charged, true]);
+    const caps = capsOf(small, 4096);
+    expect([probe(small, caps).outcome, probe(large, caps).outcome]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
+  });
+
+  it('counts decoding the object stream that holds a copied object', () => {
+    const [small, large] = [packedGraphicsState(1), packedGraphicsState(5000)];
+    const { outcomes, charged, counted } = growth(small, large);
+    expect([outcomes, counted, charged > 5000 * 7]).toStrictEqual([['placed', 'placed'], charged, true]);
+    const caps = capsOf(small, 4096);
+    expect([probe(small, caps).outcome, probe(large, caps).outcome]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
   });
 
   it('counts a read through a reference once when the walk then leaves the dictionary behind', () => {

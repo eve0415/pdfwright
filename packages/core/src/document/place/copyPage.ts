@@ -456,8 +456,9 @@ interface WalkContext {
   readonly copyData: boolean;
   readonly maxObjects: number;
   readonly maxBytes: number;
-  // The budget that the bytes processed reading objects the copy does not copy count against, when the caller keeps one.
+  // The budget that the bytes processed reading objects the copy does not copy count against, when the caller keeps one, and what runs such reads made while parsing an object to copy: its indirect Length, and the object stream that holds it.
   readonly uncopied: WorkBudget | undefined;
+  readonly aside: Aside | undefined;
   readonly reader: ObjectReader;
 }
 
@@ -504,9 +505,9 @@ const resourceOwner = (edited: ObjectReader, value: PdfObject): PdfDictionaryEnt
  * It counts objects to copy anew and their bytes as it goes, and throws at the first object past either cap, before resolving any more.
  */
 const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk => {
-  const { edited, structure, earlier, views, copyData, maxObjects, maxBytes, uncopied, reader } = context;
+  const { edited, structure, earlier, views, copyData, maxObjects, maxBytes, uncopied, aside, reader } = context;
   const meter = currentMeter();
-  // Whether a dictionary is document structure, counting the bytes processed since `before` against `uncopied` when it is, since such a dictionary is read but not copied; what reads through `reader` counted against `uncopied` since it held `counted` is not counted twice.
+  // Whether a dictionary is document structure, counting the bytes processed since `before` against `uncopied` when it is, since such a dictionary is read but not copied; what reads in `aside` counted against `uncopied` since it held `counted` is not counted twice.
   const severs = (entries: PdfDictionaryEntries, before: number, counted: number): boolean => {
     if (!isStructure(reader, entries, structure)) {
       return false;
@@ -628,7 +629,7 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
     let bytes: number;
     let span: { readonly start: number; readonly end: number } | undefined;
     if (change === undefined) {
-      const stored = edited.store.loadWithoutData(objectNumber);
+      const stored = edited.store.loadWithoutData(objectNumber, aside);
       if (stored === undefined) {
         return NO_COPY;
       }
@@ -932,7 +933,7 @@ export const readPlacementBoxes =
 /**
  * Prepares a caller's placement from the staged copies before committing them to the target.
  * `readBoxes` reads the page's boxes, before any object is copied, so a caller reads only the boxes it uses and a malformed box it does not read cannot fail the call.
- * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, and a listing of the target's fonts when the target is the source.
+ * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source.
  */
 export const preparePageCopy = <Boxes, T>(
   target: PdfDocument | LoadedDocument,
@@ -1005,6 +1006,7 @@ export const preparePageCopy = <Boxes, T>(
         maxObjects,
         maxBytes,
         uncopied,
+        aside: uncopied === undefined ? undefined : outside,
         reader,
       },
       roots,
