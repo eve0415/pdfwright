@@ -1086,39 +1086,49 @@ describe('forms', () => {
     const DECODE = 33 + 16;
 
     // The bytes charged to interpret a page that draws form 110 `draws` times, with its content padded by a comment to one length whatever the count.
-    const charged = (
-      draws: number,
-      maxProcessedBytes = Number.MAX_SAFE_INTEGER,
-      body = HEX_FORM,
-    ): { readonly result: InterpretResult; readonly used: number } => {
+    const charged = (draws: number, maxProcessedBytes = Number.MAX_SAFE_INTEGER): { readonly result: InterpretResult; readonly used: number } => {
       const content = `${'/Fm1 Do\n'.repeat(draws)}%`.padEnd(8200, 'x');
-      const document = textPdf({ pages: [{ content, resources: '/XObject<</Fm1 110 0 R>>' }], objects: [{ number: 110, body }] });
+      const document = textPdf({ pages: [{ content, resources: '/XObject<</Fm1 110 0 R>>' }], objects: [{ number: 110, body: HEX_FORM }] });
       return withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
         const result = interpretPageRaw(document, 0);
         return { result, used: currentMeter().used };
       });
     };
 
-    it('charges the decode of a form for its first two draws and not again', () => {
+    it('charges each draw of a form what decoding its data charges, also when it reads the content it keeps', () => {
       const [one, two, three, thousand] = [charged(1).used, charged(2).used, charged(3).used, charged(1000).used];
-      expect([two - one, three - two, thousand - three]).toStrictEqual([DECODE, 0, 0]);
+      expect([two - one, three - two, thousand - three]).toStrictEqual([DECODE, DECODE, 997 * DECODE]);
     });
 
-    it('draws a form 1,000 times within the processed bytes of drawing it once and one decode more', () => {
-      const budget = charged(1).used + DECODE;
+    it('charges a draw of kept content nothing for the filter object its decode read', () => {
+      // Form 110 names its filter through object 111, and the document keeps no parsed objects but the one read last, so each decode reads object 111 again. From the fourth draw on, a draw reads the kept content and object 110 is the one read last.
+      const content = '/Fm1 Do\n'.repeat(1000);
+      const used = (draws: number): number => {
+        const bytes = textPdfBytes({
+          pages: [{ content: content.slice(0, draws * 8).padEnd(8000, ' '), resources: '/XObject<</Fm1 110 0 R>>' }],
+          objects: [
+            { number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 111 0 R', `${hex('0 g 0 0 1 1 re f')}>`) },
+            { number: 111, body: '/ASCIIHexDecode' },
+          ],
+        });
+        const document = internalsOf(loadDocument(bytes, { parsedObjectCacheBytes: 0 }));
+        if (document === undefined) {
+          throw new Error('the document has no internals');
+        }
+        return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+          interpretPageRaw(document, 0);
+          return currentMeter().used;
+        });
+      };
+      expect(used(1000) - used(3)).toBe(997 * DECODE);
+    });
+
+    it('draws a form 1,000 times within the processed bytes of drawing it once and decoding its data 999 times more', () => {
+      const budget = charged(1).used + 999 * DECODE;
       const { result } = charged(1000);
       expect([result.operations, charged(1000, budget).result]).toStrictEqual([4000, result]);
       expect(() => charged(1000, budget - 1)).toThrow(ResourceLimitError);
       expect(() => charged(1000, budget - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    });
-
-    it('keeps no content from the decode of a form for a draw of itself, which is refused', () => {
-      // Form 110 draws itself: each draw from the page decodes it again for the refused draw inside, until a draw from the page keeps it.
-      const body = form(110, '/BBox[0 0 50 50]/Resources<</XObject<</Fm1 110 0 R>>>>/Filter/ASCIIHexDecode', `${hex('0 g 0 0 1 1 re f /Fm1 Do')}>`).body;
-      const used = (draws: number): number => charged(draws, Number.MAX_SAFE_INTEGER, body).used;
-      // 49 bytes of hex data with its end marker and 24 decoded bytes a decode.
-      const [one, two, three] = [used(1), used(2), used(3)];
-      expect([two - one, three - two]).toStrictEqual([49 + 24, 0]);
     });
 
     it('draws each of two forms in its own content however they alternate', () => {
@@ -1143,22 +1153,25 @@ describe('forms', () => {
     it.each([
       ['without', {}],
       ['with', { missingAppearance: () => undefined }],
-    ] as const)('charges the decode of an appearance that annotations share for the first two, %s a handler for missing appearances', (_name, handlers) => {
-      // Every page has three annotations, of which the first `drawn` draw the appearance; the others, of the same length, have no normal appearance.
-      const usedFor = (drawn: number): number => {
-        const annotations = [120, 121, 122].map((number, index) => annotation(number, index < drawn ? '/F 4/AP<</N 130 0 R>>' : '/F 4/AP<</X 130 0 R>>'));
-        const document = textPdf({
-          pages: [{ content: '', entries: '/Annots[120 0 R 121 0 R 122 0 R]' }],
-          objects: [...annotations, { number: 130, body: HEX_FORM }],
-        });
-        return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
-          interpretPageRaw(document, 0, { annotations: 'all', ...handlers });
-          return currentMeter().used;
-        });
-      };
-      const [one, two, three] = [usedFor(1), usedFor(2), usedFor(3)];
-      expect([two - one, three - two]).toStrictEqual([DECODE, 0]);
-    });
+    ] as const)(
+      'charges each annotation that draws a shared appearance what decoding its data charges, %s a handler for missing appearances',
+      (_name, handlers) => {
+        // Every page has three annotations, of which the first `drawn` draw the appearance; the others, of the same length, have no normal appearance.
+        const usedFor = (drawn: number): number => {
+          const annotations = [120, 121, 122].map((number, index) => annotation(number, index < drawn ? '/F 4/AP<</N 130 0 R>>' : '/F 4/AP<</X 130 0 R>>'));
+          const document = textPdf({
+            pages: [{ content: '', entries: '/Annots[120 0 R 121 0 R 122 0 R]' }],
+            objects: [...annotations, { number: 130, body: HEX_FORM }],
+          });
+          return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+            interpretPageRaw(document, 0, { annotations: 'all', ...handlers });
+            return currentMeter().used;
+          });
+        };
+        const [one, two, three] = [usedFor(1), usedFor(2), usedFor(3)];
+        expect([two - one, three - two]).toStrictEqual([DECODE, DECODE]);
+      },
+    );
   });
 });
 
