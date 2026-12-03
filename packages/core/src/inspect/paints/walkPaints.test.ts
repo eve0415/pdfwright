@@ -1263,6 +1263,11 @@ describe('colours selected again', () => {
     ]);
   });
 
+  it('resolves the same components again in another family', () => {
+    const page = { content: `/DeviceGray cs 0.5 0.5 0.5 sc ${FILL} 0.5 0.5 0.5 rg ${FILL}` };
+    expect(resolved(textPdfBytes({ pages: [page] })).paints).toStrictEqual(['fill unknown colour-unresolved', 'fill DeviceRGB 0.5 0.5 0.5']);
+  });
+
   it('resolves a colour again after a callback repairs its tint transform', () => {
     const page = {
       content: `/S cs 0.5 scn ${FILL} 0.5 scn ${FILL} 0.5 scn ${FILL} /S cs 0.5 scn ${FILL} 0.5 scn ${FILL}`,
