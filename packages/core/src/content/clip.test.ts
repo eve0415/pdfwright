@@ -841,15 +841,16 @@ describe('properties', () => {
           fc.array(point, { minLength: 1, maxLength: 12 }),
           (factor, shapes, ctm, picks) => {
             const rectangles = shapes.map(([x0, y0, x1, y1, how]) => [x0 * factor, y0 * factor, x1 * factor, y1 * factor, how] as const);
-            // The rectangle alone, and the same rectangle with a second subpath of one point at its first corner, which adds no edge and leaves its bounds as they are but is walked edge by edge, under the even-odd rule, by which a rectangle is filled the same.
+            // The rectangle alone, and the same rectangle drawn three times, which is no longer read as a rectangle and so is walked edge by edge, under the even-odd rule, by which three copies of a rectangle drawn the same way fill what one does.
             let [plain, walked] = [Clip.NONE, Clip.NONE];
             for (const box of rectangles) {
               const alone = new PathBuilder(ctm);
               draw(alone, box);
-              const decoy = new PathBuilder(ctm);
-              draw(decoy, box);
-              decoy.moveTo(box[0], box[1]);
-              [plain, walked] = [plain.intersect(alone, 'nonzero'), walked.intersect(decoy, 'even-odd')];
+              const thrice = new PathBuilder(ctm);
+              draw(thrice, box);
+              draw(thrice, box);
+              draw(thrice, box);
+              [plain, walked] = [plain.intersect(alone, 'nonzero'), walked.intersect(thrice, 'even-odd')];
             }
             const points = picks.map(([which, u, v, stepX, stepY]) => {
               const [x0, y0, x1, y1] = rectangles[which % rectangles.length] ?? [0, 0, 0, 0];
