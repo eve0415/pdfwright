@@ -30,7 +30,7 @@ import {
 } from '../../index.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
-import { buildPdf, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { currentMeter, withOperation, withScope } from '../operation.ts';
 
@@ -1111,7 +1111,69 @@ const fontListingSource = (values: number): Uint8Array =>
     { number: 11, body: '<</Type/Page/Parent 2 0 R/Resources<</Font<</F 20 0 R>>>>>>' },
     { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont/Other/Pad${pad(values)}>>` },
   ]);
-
+// A classic file of the page and `objects` with `filler` written between the cross-reference offset of each object `padded` names and its header, the offset naming the filler's first byte.
+const fillerBeforeHeaders = (page: string, objects: ReadonlyArray<TestObject>, padded: ReadonlyArray<number>, filler: string): Uint8Array => {
+  const pdf = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R${page}>>` },
+        ...objects,
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+  const starts = padded.map(number => pdf.offsets.get(number) ?? 0).toSorted((left, right) => left - right);
+  const moved = (offset: number): number => offset + filler.length * starts.filter(start => start < offset).length;
+  const table = pdf.sections[0] ?? 0;
+  let text = '';
+  let from = 0;
+  for (const start of starts) {
+    text += pdf.text.slice(from, start) + filler;
+    from = start;
+  }
+  text += pdf.text.slice(from, table);
+  text += pdf.text
+    .slice(table)
+    .replaceAll(/^(\d{10}) (\d{5}) n/gmu, (_, offset: string, generation: string) => `${String(moved(Number(offset))).padStart(10, '0')} ${generation} n`)
+    .replace(/startxref\n\d+/u, `startxref\n${String(moved(table))}`);
+  return latin1Bytes(text);
+};
+// Three graphics states the copy copies, each written after `filler`.
+const fillerBeforeStates = (filler: string): Uint8Array =>
+  fillerBeforeHeaders(
+    '/Contents 4 0 R/Resources<</ExtGState<</G0 5 0 R/G1 6 0 R/G2 7 0 R>>>>',
+    [{ number: 4, body: streamBody('', contents) }, ...[5, 6, 7].map(number => ({ number, body: '<</CA 0.5>>' }))],
+    [5, 6, 7],
+    filler,
+  );
+// A form XObject the copy copies, written after `filler`.
+const fillerBeforeForm = (filler: string): Uint8Array =>
+  fillerBeforeHeaders(
+    '/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>',
+    [
+      { number: 4, body: streamBody('', contents) },
+      { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', '0 0 1 1 re f') },
+    ],
+    [5],
+    filler,
+  );
+// An object written after `filler` that the copy reaches as a resource category map and as a property list, with a font reached between the two, whose parse takes its place in a cache that keeps one object.
+const fillerBeforeTwoRoles = (filler: string): Uint8Array =>
+  fillerBeforeHeaders(
+    '/Contents 4 0 R/Resources<</ExtGState 7 0 R/Font<</F 8 0 R>>/Properties<</P 7 0 R>>>>',
+    [
+      { number: 4, body: streamBody('', contents) },
+      { number: 7, body: '<</G<</CA 0.5>>>>' },
+      { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ],
+    [7],
+    filler,
+  );
+const spaceFiller = ' '.repeat(10_000);
+const commentFiller = `%${'c'.repeat(9998)}\n`;
 describe('placePage counts every read of an object it does not copy', () => {
   it('counts each read through a reference whose object the copy leaves behind, and refuses within the first past the cap', () => {
     const [small, large] = [typedByAnnotations(1), typedByAnnotations(5000)];
@@ -1159,6 +1221,36 @@ describe('placePage counts every read of an object it does not copy', () => {
     expect([outcomes, counted, charged > 3 * 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
     const caps = capsOf(small, 4096);
     expect([probe(small, caps).outcome, probe(large, caps).outcome]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
+  });
+
+  it.each([
+    ['three copied dictionaries', fillerBeforeStates, 3],
+    ['a copied stream', fillerBeforeForm, 1],
+  ] as const)('counts white space and comments between the cross-reference offset and the header of %s', (_, make, objects) => {
+    const bare = make('');
+    const filler = objects * 10_000;
+    for (const padded of [make(spaceFiller), make(commentFiller)]) {
+      const { outcomes, charged, counted } = growth(bare, padded);
+      expect([outcomes, charged, counted]).toStrictEqual([['placed', 'placed'], filler, filler]);
+    }
+    expect([probe(make(spaceFiller), capsOf(bare, filler)).outcome, probe(make(spaceFiller), capsOf(bare, filler - 1)).outcome]).toStrictEqual([
+      'placed',
+      'ResourceLimitError max-structure-bytes',
+    ]);
+  });
+
+  it.each([
+    ['the default cache', {}, 1],
+    ['no cache', { parsedObjectCacheBytes: 0 }, 2],
+  ] as const)('counts the filler before an object reached under two roles once for each parse, with %s', (_, load, parses) => {
+    const [bare, padded] = [fillerBeforeTwoRoles(''), fillerBeforeTwoRoles(spaceFiller)];
+    const filler = parses * 10_000;
+    const { outcomes, charged, counted } = growth(bare, padded, load);
+    expect([outcomes, charged, counted]).toStrictEqual([['placed', 'placed'], filler, filler]);
+    expect([probe(padded, capsOf(bare, filler, load), load).outcome, probe(padded, capsOf(bare, filler - 1, load), load).outcome]).toStrictEqual([
+      'placed',
+      'ResourceLimitError max-structure-bytes',
+    ]);
   });
 
   it("counts listing the document's fonts when the target is the source", () => {
