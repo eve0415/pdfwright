@@ -183,7 +183,7 @@ These functions read a loaded document without changing it. Damaged content neve
 
 - `listFonts` lists every font the pages reach, with its embedding, subset tag and encoding.
 - `listColorants` lists each page's colorants as painted, selected or only declared.
-- `walkPaints` calls back with each painting operation of a page and the colour it deposits.
+- `walkPaints` calls back with each painting operation of a page and what it marks.
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
 - `matchText` compares the text a page shows with an intended text.
 
