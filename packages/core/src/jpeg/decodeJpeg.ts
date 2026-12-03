@@ -60,8 +60,8 @@ export interface DecodedJpeg {
   readonly colorSpace: 'gray' | 'rgb' | 'cmyk';
   /** The transform flag of an Adobe APP14 segment, or undefined when the file has none. */
   readonly adobeColorTransform: number | undefined;
-  /** The major version byte of each JFIF APP0 segment (JFIF 1.02) that holds all 14 bytes of fixed fields, in file order and including segments between scans; JFIF 1.02 is major version 1. */
-  readonly jfifMajorVersions: ReadonlyArray<number>;
+  /** The major version byte of the first JFIF APP0 segment (JFIF 1.02) that holds all 14 bytes of fixed fields and has a major version other than 1, counting segments between scans, or undefined when there is none; JFIF 1.02 is major version 1. */
+  readonly unexpectedJfifMajorVersion: number | undefined;
   /**
    * True when the image has four components and an Adobe APP14 segment, the files in which Adobe applications store CMYK inverted, a sample of 0 meaning full ink and 255 none. The segment carries no polarity of its own, so this is the convention's hint rather than a fact the file proves. False for grey and three-component images, and for four components without the segment.
    * The samples are never inverted: under transform 0 they are as stored, and from YCCK, C, M and Y are 255 minus the YCbCr-to-RGB result while K is as stored. libjpeg does not invert them either, and documents the convention as Photoshop's. A PDF processor renders DCTDecode DeviceCMYK samples as decoded and inverts them only through the image's Decode array, so a caller that keeps such an image as DCT and trusts the hint gives it `Decode [1 0 1 0 1 0 1 0]`.
@@ -182,7 +182,7 @@ interface ParserState {
   approximation: Int8Array;
   restartInterval: number;
   adobeColorTransform: number | undefined;
-  readonly jfifMajorVersions: Array<number>;
+  unexpectedJfifMajorVersion: number | undefined;
   readonly iccChunks: IccChunks;
   orientation: ExifOrientation | undefined;
   exifRead: boolean;
@@ -595,19 +595,46 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
       break;
     }
     let markerPosition = position + 1;
-    while (
-      markerPosition < stop &&
-      (bytes !== undefined ? bytes[markerPosition] : markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition)) === 0xff
-    ) {
+    let marker = bytes !== undefined ? bytes[markerPosition] : markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition);
+    if (marker === 0xff && markerPosition < stop) {
       markerPosition++;
+      if (bytes !== undefined) {
+        while (markerPosition < stop && bytes[markerPosition] === 0xff) {
+          markerPosition++;
+        }
+        marker = bytes[markerPosition];
+      } else {
+        // Keep the offset local to the span, as the search above does: V8's Maglev miscompiled a loop that advanced an absolute position and indexed the span by its difference from the span start.
+        while (markerPosition < stop) {
+          if (denseSpan !== undefined && markerPosition < spanEnd) {
+            let offset = markerPosition - spanStart;
+            const length = Math.min(spanEnd, stop) - spanStart;
+            while (offset < length && denseSpan[offset] === 0xff) {
+              offset++;
+            }
+            markerPosition = spanStart + offset;
+            if (offset < length) {
+              marker = denseSpan[offset];
+              break;
+            }
+          } else {
+            marker = spans?.at(markerPosition);
+            if (marker !== 0xff) {
+              break;
+            }
+            markerPosition++;
+          }
+        }
+        if (markerPosition === stop) {
+          marker = markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition);
+        }
+      }
     }
     // Fill bytes that run to the stop are more than the steps left; a marker code at the stop is read, since it is not entropy-coded data.
     if (markerPosition === stop && stop < data.length && byteAt(data, markerPosition) === 0xff) {
       break;
     }
-    const marker =
-      (bytes !== undefined ? bytes[markerPosition] : markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition)) ??
-      byte(data, markerPosition);
+    marker ??= byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
       if (maxSkippedRestarts !== undefined && invalidSkippedOffset === undefined) {
         // ITU-T T.81 (1992), B.2.1: restart markers are numbered modulo eight beginning with RST0.
@@ -968,7 +995,10 @@ const parseHeaderSegment = (input: { readonly state: ParserState; readonly data:
   // JFIF 1.02: an APP0 segment whose identifier is "JFIF\0" gives the version's major and minor bytes after it, within 14 bytes of fixed fields; libjpeg reads the version from every such segment, between scans too.
   const jfif = [74, 70, 73, 70, 0];
   if (marker === 0xe0 && bounds.end - bounds.start >= 14 && jfif.every((value, index) => byteAt(data, bounds.start + index) === value)) {
-    state.jfifMajorVersions.push(byte(data, bounds.start + 5));
+    const major = byte(data, bounds.start + 5);
+    if (major !== 1) {
+      state.unexpectedJfifMajorVersion ??= major;
+    }
   }
   if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
     if (state.frame !== undefined) {
@@ -1162,7 +1192,7 @@ const finishImage = (input: {
     scale,
     ...color,
     adobeColorTransform,
-    jfifMajorVersions: state.jfifMajorVersions,
+    unexpectedJfifMajorVersion: state.unexpectedJfifMajorVersion,
     invertedCmyk: count === 4 && adobeColorTransform !== undefined,
     iccProfile: state.iccProfile,
     orientation: state.orientation,
@@ -1260,7 +1290,7 @@ export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}):
     approximation: new Int8Array(0),
     restartInterval: 0,
     adobeColorTransform: undefined,
-    jfifMajorVersions: [],
+    unexpectedJfifMajorVersion: undefined,
     iccChunks: { count: 0, chunks: new Map() },
     orientation: undefined,
     exifRead: false,

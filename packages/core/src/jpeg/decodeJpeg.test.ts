@@ -310,6 +310,27 @@ const COLOUR: DcImage = { width: 8, height: 8, sampling: [0x11, 0x11, 0x11], dif
 const samplingJpeg = (components: ReadonlyArray<ReadonlyArray<number>>): Uint8Array =>
   jpeg([Q_ONE, DC_ZERO, AC_EOB, sof({ height: 8, width: 8, components }), sos(components.map(([id = 0]) => [id, 0x00]))], [0x3f]);
 
+// Three components in two scans, with `before` ahead of the tables and `between` after the first scan.
+const jfifJpeg = (before: ReadonlyArray<ReadonlyArray<number>>, between: ReadonlyArray<ReadonlyArray<number>>): Uint8Array =>
+  jpeg(
+    [
+      ...before,
+      Q_ONE,
+      DC_ZERO,
+      AC_EOB,
+      sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+      sos([[1, 0x00]]),
+      entropyBytes('00'),
+      ...between,
+      sos([
+        [2, 0x00],
+        [3, 0x00],
+      ]),
+      entropyBytes('0000'),
+    ],
+    [],
+  );
+
 const ROBUSTNESS_BASE: DcImage = { width: 32, height: 16, sampling: [0x22, 0x11, 0x11], differences: [3, -2, 5, 1, 7, -9, -4, 2, 0, 6, -1, 3], interval: 1 };
 
 // Decodes every row, and names a refusal by the library's own errors; any other error is rethrown and fails the test.
@@ -1254,30 +1275,24 @@ describe('jpeg frames coded in several scans', () => {
     expect(storedRows(bytes)).toStrictEqual(Array.from({ length: 8 }, () => Uint8Array.from(Array.from({ length: 8 }, () => [129, 131, 131]).flat())));
   });
 
-  it('lists the major version of every JFIF segment with its fixed fields, including one between scans', () => {
-    const bytes = jpeg(
-      [
-        app0('JFIF\0', 1),
-        app0('JFIF\0', 3, 13),
-        app0('JFIFX', 4),
-        app0('JFIF\0', 0),
-        Q_ONE,
-        DC_ZERO,
-        AC_EOB,
-        sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
-        sos([[1, 0x00]]),
-        entropyBytes('00'),
-        app0('JFIF\0', 7),
-        sos([
-          [2, 0x00],
-          [3, 0x00],
-        ]),
-        entropyBytes('0000'),
-      ],
-      [],
-    );
-    expect(decodeJpeg(bytes).jfifMajorVersions).toStrictEqual([1, 0, 7]);
-    expect(decodeJpeg(dcJpeg(COLOUR)).jfifMajorVersions).toStrictEqual([]);
+  describe('JFIF major version', () => {
+    it('reports the first major version other than 1, whichever segments follow it', () => {
+      const bytes = jfifJpeg([app0('JFIF\0', 1), app0('JFIF\0', 3, 13), app0('JFIFX', 4), app0('JFIF\0', 0)], [app0('JFIF\0', 7)]);
+      expect(decodeJpeg(bytes).unexpectedJfifMajorVersion).toBe(0);
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 2), app0('JFIF\0', 0)], [])).unexpectedJfifMajorVersion).toBe(2);
+    });
+
+    it('reports a major version other than 1 in a segment between scans', () => {
+      const bytes = jfifJpeg([app0('JFIF\0', 1), app0('JFIF\0', 1)], [app0('JFIF\0', 7), app0('JFIF\0', 9)]);
+      expect(decodeJpeg(bytes).unexpectedJfifMajorVersion).toBe(7);
+    });
+
+    it('reports undefined when every segment with its fixed fields has major version 1 or none is a JFIF segment', () => {
+      const unrelated = [app0('JFIF\0', 3, 13), app0('JFIFX', 4), app0('JFXX\0', 5)];
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 1), ...unrelated, app0('JFIF\0', 1)], [app0('JFIF\0', 1)])).unexpectedJfifMajorVersion).toBeUndefined();
+      expect(decodeJpeg(jfifJpeg(unrelated, [])).unexpectedJfifMajorVersion).toBeUndefined();
+      expect(decodeJpeg(dcJpeg(COLOUR)).unexpectedJfifMajorVersion).toBeUndefined();
+    });
   });
 
   it('dequantizes each component with the table installed when its scan starts', () => {
@@ -2408,6 +2423,20 @@ const jpegResult = (data: StreamBytes, options?: DecodeJpegOptions) =>
     return { headers, rows: [...rows()] };
   });
 
+// ITU-T T.81 (1992), B.1.1.2: any marker may be preceded by fill bytes; `fills[index]` 0xFF bytes go before the index-th RSTm or EOI marker.
+const withFillBytes = (data: Uint8Array, fills: ReadonlyArray<number>): Uint8Array => {
+  const filled: Array<number> = [];
+  let marker = 0;
+  for (const [index, value] of data.entries()) {
+    const code = data[index + 1] ?? 0;
+    if (value === 0xff && ((code >= 0xd0 && code <= 0xd7) || code === 0xd9)) {
+      filled.push(...Array.from({ length: fills[marker++] ?? 0 }, () => 0xff));
+    }
+    filled.push(value);
+  }
+  return Uint8Array.from(filled);
+};
+
 describe('JPEG stream spans', () => {
   it('preserves eighth-scale progressive samples across every cut with a restart after each MCU', () => {
     const image = detailedImage(17, 33, [0x22, 0x11, 0x11]);
@@ -2415,6 +2444,21 @@ describe('JPEG stream spans', () => {
     const expected = eighthRows(image);
     for (const split of atEveryCut(data)) {
       expect([...decodeJpeg(split, EIGHTH).rows()]).toStrictEqual(expected);
+    }
+  });
+
+  it.each([1, 2])('skips runs of fill bytes before restart markers and EOI across every cut with a restart interval of %i', interval => {
+    const image: DcImage = { width: 48, height: 8, differences: [5, -3, 9, 2, -7, 4], interval };
+    const data = withFillBytes(dcJpeg(image), [3, 1, 4, 0, 5, 2]);
+    expect(data.length).toBeGreaterThan(dcJpeg(image).length + 5);
+    const expected = grayDcRows(image);
+    expect(decodedRows(data)).toStrictEqual(expected);
+    const singles = { byteLength: data.length, spans: Array.from(data, (_, index) => data.subarray(index, index + 1)) };
+    const eighth = jpegResult(data, EIGHTH);
+    expect(eighth).toHaveProperty('value');
+    for (const split of [...atEveryCut(data), singles]) {
+      expect([...decodeJpeg(split).rows()]).toStrictEqual(expected);
+      expect(jpegResult(split, EIGHTH)).toStrictEqual(eighth);
     }
   });
 
