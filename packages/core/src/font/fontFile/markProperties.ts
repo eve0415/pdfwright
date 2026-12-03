@@ -34,7 +34,7 @@ const rangeValue = (ranges: ReadonlyArray<number>, codePoint: number): number =>
   return 0;
 };
 
-/** Returns 0 for other characters, 1 for spacing marks, 2 for centred marks, and 220 or 230 for Below or Above. */
+/** Returns 0 for other characters, 1 for spacing marks, 2 for centred marks, 8 for Kana Voicing, 220 for Below and 230 for Above. */
 export const markClass = (codePoint: number): number => rangeValue(marks, codePoint);
 
 /** Whether the code point has Unicode's Default_Ignorable_Code_Point property. */

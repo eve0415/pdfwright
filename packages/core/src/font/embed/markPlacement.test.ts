@@ -22,3 +22,8 @@ it('places the first and last code points of a Below range below the base', () =
     { x: 125, y: 0, width: 600 },
   ]);
 });
+
+it.each([0x30_99, 0x30_9a])('keeps the nominal offset of a kana voicing mark %i', codePoint => {
+  const upperRightBox = [0.5, 0.5, 0.625, 0.75] as const;
+  expect(markPlacer(BASE_BOX, 750)(upperRightBox, 600, codePoint)).toStrictEqual({ x: 0, y: 0, width: 600 });
+});

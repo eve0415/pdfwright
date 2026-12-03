@@ -51,7 +51,8 @@ for (const line of unicode.split(/\r?\n/u)) {
     throw new Error(`unexpected mark range: ${line}`);
   }
   const point = Number.parseInt(code, 16);
-  const kind = category === 'Mc' ? 1 : combiningClass === '220' || combiningClass === '230' ? Number(combiningClass) : 2;
+  const ccc = Number(combiningClass);
+  const kind = category === 'Mc' ? 1 : ccc === 8 || ccc === 220 || ccc === 230 ? ccc : 2;
   const previous = ranges.at(-1);
   if (previous !== undefined && previous[1] + 1 === point && previous[2] === kind) {
     previous[1] = point;
@@ -110,7 +111,7 @@ const output = [
   '// © 2026 Unicode®, Inc.',
   '// Distributed under the Unicode License v3 in THIRD-PARTY-NOTICES.md.',
   '',
-  '/** Inclusive hexadecimal mark ranges and their placement kind: spacing (1), centred (2), Below (DC) or Above (E6). */',
+  '/** Inclusive hexadecimal mark ranges by placement: spacing (1), centred (2), Kana Voicing (8), Below (DC) or Above (E6). */',
   `export const MARK_RANGES = \`${ranges.map(hexLine).join('\n')}\`;`,
   '',
   '/** Inclusive hexadecimal ranges of Default_Ignorable_Code_Point. */',

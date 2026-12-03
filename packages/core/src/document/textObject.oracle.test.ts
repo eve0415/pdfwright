@@ -176,3 +176,19 @@ it('draws acute ink within the base’s horizontal extent and keeps the followin
     );
   }
 });
+
+it.each(['\u3099', '\u309a'])('draws the ink of %j at the upper right of the kana', async mark => {
+  const [base, accented] = await Promise.all([accentRaster('ア'), accentRaster('ア' + mark)]);
+  const baseInk = Array.from(base.entries()).filter(([, value]) => value < 200);
+  const columns = baseInk.map(([index]) => index % rasterWidth);
+  const rows = baseInk.map(([index]) => Math.floor(index / rasterWidth));
+  const left = Math.min(...columns);
+  const rightThird = left + (2 / 3) * (Math.max(...columns) - left);
+  const centreY = (Math.min(...rows) + Math.max(...rows)) / 2;
+  const cellEnd = 20 + FONT.textWidth('ア', 96);
+  const addedInk = Array.from(accented.entries()).filter(([index, value]) => value < 200 && base[index] === 255);
+  expect(addedInk.length).toBeGreaterThan(0);
+  expect(addedInk.every(([index]) => index % rasterWidth >= rightThird && index % rasterWidth < cellEnd && Math.floor(index / rasterWidth) < centreY)).toBe(
+    true,
+  );
+});

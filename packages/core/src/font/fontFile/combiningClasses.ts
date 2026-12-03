@@ -5,7 +5,7 @@
 // © 2026 Unicode®, Inc.
 // Distributed under the Unicode License v3 in THIRD-PARTY-NOTICES.md.
 
-/** Inclusive hexadecimal mark ranges and their placement kind: spacing (1), centred (2), Below (DC) or Above (E6). */
+/** Inclusive hexadecimal mark ranges by placement: spacing (1), centred (2), Kana Voicing (8), Below (DC) or Above (E6). */
 export const MARK_RANGES = `300;314;E6
 315;315;2
 316;319;DC
@@ -417,7 +417,7 @@ FC6;FC6;DC
 2DE0;2DFF;E6
 302A;302D;2
 302E;302F;1
-3099;309A;2
+3099;309A;8
 A66F;A66F;E6
 A670;A672;2
 A674;A67D;E6
