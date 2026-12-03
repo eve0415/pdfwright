@@ -764,6 +764,23 @@ describe('clip index margin', () => {
       expect(clip.classifyPoint(100.00000000000001, 2_608_695_615.217391)).toBe('inside');
     }),
   );
+
+  it(
+    'lists an edge in the band of a point within 1e-6 of its end at ordinary coordinates, and finds a point 1.4e-6 from it outside',
+    inOperationOf(() => {
+      // A spike whose tip is at y 49.9999999, and a sawtooth of 19 edges at x 500 from y 0 to 100: 22 edges, indexed in 6 bands, so a band boundary falls at y 50, between the tip and the points.
+      const path = pathOf([
+        [
+          [40, 0],
+          [50, 49.9999999],
+          [60, 0],
+        ],
+        Array.from({ length: 19 }, (_, index) => [500 + index * 10, index % 2 === 0 ? 0 : 100] as const),
+      ]);
+      const clip = Clip.NONE.intersect(path, 'nonzero');
+      expect([clip.classifyPoint(50, 50.0000003), clip.classifyPoint(50, 50.0000013)]).toStrictEqual(['inside', 'outside']);
+    }),
+  );
 });
 
 type Polygon = ReadonlyArray<readonly [number, number]>;
