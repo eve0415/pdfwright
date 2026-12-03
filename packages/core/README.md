@@ -126,6 +126,7 @@ JPEG validation also accepts `maxRowBytes` (4 MiB), `maxCoefficientBytes` (32 Mi
 These JPEG limits must be positive safe integers, checked for Flate input too, and an invalid one throws `InvalidArgumentError` with reason `invalid-image-options`; exceeding one keeps its existing `ResourceLimitError` reason.
 `maxCoefficientBytes` applies to the buffer the validation decode actually allocates; header-only reading allocates no coefficient buffer and does not enforce that limit.
 For an A4 300 dpi progressive CMYK JPEG without subsampling, both `maxDecodedBytes: 64 * 1024 * 1024` and `maxCoefficientBytes: 128 * 1024 * 1024` allow validation.
+That validation holds the whole coefficient buffer: a 2,480 by 3,508 progressive CMYK JPEG needs about 70 MB of coefficients and about 100 MB in all, so in a runtime with less memory the choice is a lower `maxCoefficientBytes`, which refuses such a file, or `validateJpeg: false` for a trusted one.
 Raw sample compression and attachment of an already validated source do not spend the validation budget.
 
 Encoded length mismatches throw `InvalidArgumentError` with reason `image-data-length`, predictor layout mismatches use `image-predictor-layout`, and JPEG frame mismatches use `image-jpeg-layout`.
