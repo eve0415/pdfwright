@@ -1166,6 +1166,51 @@ describe('placePage counts every read of an object it does not copy', () => {
     expect([outcomes, counted, charged > 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
   });
 
+  it('counts a placement inside a capped walkPaints callback once against that cap', () => {
+    const bytes = makePdf('/Contents 4 0 R/Resources<</ExtGState<</G 5 0 R>>>>', [
+      { number: 4, body: streamBody('', contents) },
+      { number: 5, body: '<</CA 0.5>>' },
+    ]);
+    // The source places a page from the walk's first paint, and the walk stops there.
+    const walkAndPlace = (cap?: number, options: PlacePageOptions = {}): Probe => {
+      const document = loadDocument(bytes);
+      return withScope([document], unlimited, () => {
+        const meter = currentMeter();
+        let structureBytes = -1;
+        const outcome = refusal(() => {
+          let form: PdfForm | undefined;
+          walkPaints(
+            document,
+            0,
+            () => {
+              form = placePage(createDocument(), document, 0, options);
+              return 'stop';
+            },
+            cap === undefined ? {} : { maxProcessedBytes: cap },
+          );
+          if (form === undefined) {
+            throw new Error('the walk found no paint');
+          }
+          ({ structureBytes } = form.placement);
+          return form;
+        });
+        return { outcome, structureBytes, charge: meter.used };
+      });
+    };
+    const { charge, structureBytes } = walkAndPlace();
+    expect([
+      walkAndPlace(charge),
+      walkAndPlace(charge - 1).outcome,
+      walkAndPlace(charge, { maxStructureBytes: structureBytes }).outcome,
+      walkAndPlace(charge, { maxStructureBytes: structureBytes - 1 }).outcome,
+    ]).toStrictEqual([
+      { outcome: 'placed', structureBytes, charge },
+      'ResourceLimitError max-processed-bytes',
+      'placed',
+      'ResourceLimitError max-structure-bytes',
+    ]);
+  });
+
   it("defaults maxStructureBytes to the source's maxProcessedBytes", () => {
     const bytes = sourceWithIntents(500, '20 0 R');
     const { structureBytes } = probe(bytes);
