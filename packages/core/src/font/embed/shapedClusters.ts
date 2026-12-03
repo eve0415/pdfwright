@@ -4,7 +4,6 @@ import type { GlyphCluster, PositionedGlyph } from './glyphRun.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { MAX_CLUSTER_CODE_UNITS } from '../fontFile/textUnits.ts';
-import { MAX_UNITS_PER_EM, MIN_UNITS_PER_EM } from '../trueType/glyphBounds.ts';
 
 import { MAX_GLYPH_NUMBER, MAX_RUN_GLYPHS, MAX_RUN_TEXT_BYTES, validatePositionedGlyph } from './glyphRun.ts';
 
@@ -88,22 +87,17 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
   if (direction !== 'ltr' && direction !== 'rtl' && direction !== 'ttb' && direction !== 'btt') {
     throw new InvalidArgumentError('invalid direction for a positioned run', 'glyph-direction');
   }
-  // OpenType 1.9.1, head and maxp: unitsPerEm is 16 to 16,384 and numGlyphs is an unsigned 16-bit count including glyph 0.
+  // OpenType 1.9.1, maxp: numGlyphs is an unsigned 16-bit count including glyph 0.
   if (
     typeof font !== 'object' ||
     font === null ||
-    !('unitsPerEm' in font) ||
-    typeof font.unitsPerEm !== 'number' ||
-    !Number.isInteger(font.unitsPerEm) ||
-    font.unitsPerEm < MIN_UNITS_PER_EM ||
-    font.unitsPerEm > MAX_UNITS_PER_EM ||
     !('glyphCount' in font) ||
     typeof font.glyphCount !== 'number' ||
     !Number.isInteger(font.glyphCount) ||
     font.glyphCount < 1 ||
     font.glyphCount > 65_535
   ) {
-    throw new InvalidArgumentError('invalid font units per em or glyph count', 'glyph-font');
+    throw new InvalidArgumentError('invalid font glyph count', 'glyph-font');
   }
   if (!array(glyphs)) {
     throw new InvalidArgumentError('positioned glyphs must be an array', 'glyph-cluster');
@@ -166,13 +160,13 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
  * Groups an already-positioned run into source-ordered clusters for `drawGlyphs`, preserving glyph order within each cluster.
  * Cluster offsets index the supplied text and start at a code point within `options.range`, which defaults to the whole string.
  * Offsets increase for `ltr` and `ttb` or decrease for `rtl` and `btt`, with equal offsets allowed and a cluster at the start of the range for nonempty run text.
- * Positions stay in the supplied font's units. For a backward run, put the drawing matrix at the input run's final pen, where the returned advances begin.
+ * Supply positions in the font's units. For a backward run, put the drawing matrix at the input run's final pen, where the returned advances begin.
  * Each run accepts at most 65,535 glyphs and 1 MiB of UTF-16 source text, with at most 256 UTF-16 code units per cluster.
  */
 export const glyphClustersFromShaping: (
   text: string,
   glyphs: ReadonlyArray<ShapedGlyph>,
-  font: Pick<TrueTypeFont, 'unitsPerEm' | 'glyphCount'>,
+  font: Pick<TrueTypeFont, 'glyphCount'>,
   direction: ShapingDirection,
   options?: ShapingOptions,
 ) => Array<GlyphCluster> = clustersFromRun;

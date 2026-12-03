@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { clustersFromRun } from './shapedClusters.ts';
 
-const font = { unitsPerEm: 2048, glyphCount: 8 };
+const font = { glyphCount: 8 };
 const glyph = (glyphId: number, xAdvance = 0, yAdvance = 0, xOffset = 0, yOffset = 0): PositionedGlyph => ({
   glyphId,
   xAdvance,
@@ -176,29 +176,16 @@ describe('glyphClustersFromShaping', () => {
     expect(run).toThrow(expect.objectContaining({ reason }));
   });
 
-  it.each([
-    { ...font, unitsPerEm: 15 },
-    { ...font, unitsPerEm: 16_385 },
-    { ...font, unitsPerEm: 2048.5 },
-    { ...font, unitsPerEm: Number.NaN },
-    { ...font, glyphCount: 0 },
-    { ...font, glyphCount: 65_536 },
-    { ...font, glyphCount: 8.5 },
-    { ...font, glyphCount: Infinity },
-  ])('refuses invalid font metrics %j', metrics => {
+  it.each([{ glyphCount: 0 }, { glyphCount: 65_536 }, { glyphCount: 8.5 }, { glyphCount: Infinity }])('refuses invalid font glyph counts %j', metrics => {
     const run = () => glyphClustersFromShaping('A', [shaped(0)], metrics, 'ltr');
     expect(run).toThrow(InvalidArgumentError);
     expect(run).toThrow(expect.objectContaining({ reason: 'glyph-font' }));
   });
 
-  it('accepts the font metric boundaries and the largest glyph ID and position', () => {
+  it('needs only a glyph count and accepts its boundaries and the largest glyph ID and position', () => {
     const position = glyph(65_534, -2_147_483_647, 2_147_483_647);
-    for (const unitsPerEm of [16, 16_384]) {
-      expect(glyphClustersFromShaping('A', [shaped(0, position)], { unitsPerEm, glyphCount: 65_535 }, 'ltr')).toStrictEqual([
-        { text: 'A', glyphs: [position] },
-      ]);
-    }
-    expect(glyphClustersFromShaping('A', [shaped(0)], { unitsPerEm: 16, glyphCount: 1 }, 'ltr')).toStrictEqual([{ text: 'A', glyphs: [glyph(0)] }]);
+    expect(glyphClustersFromShaping('A', [shaped(0, position)], { glyphCount: 65_535 }, 'ltr')).toStrictEqual([{ text: 'A', glyphs: [position] }]);
+    expect(glyphClustersFromShaping('A', [shaped(0)], { glyphCount: 1 }, 'ltr')).toStrictEqual([{ text: 'A', glyphs: [glyph(0)] }]);
   });
 
   it('accepts 65,535 glyphs and refuses one more', () => {
