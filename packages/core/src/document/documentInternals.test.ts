@@ -430,6 +430,22 @@ describe('a processed-bytes cap and work on another document', () => {
   });
 });
 
+// A walk with this cap, or with none, whose first paint's callback runs a walk with the largest cap, whose first paint's callback reads the document through another document's `appendContent` when `reading`.
+const nestedWalks = (document: LoadedDocument, outerCap: number | undefined, reading: boolean): void => {
+  const other = blankDocument();
+  const read = firstPaint(() => {
+    if (reading) {
+      other.page(0).appendContent(() => {
+        document.decodeStream(unread);
+      });
+    }
+  });
+  const inner = firstPaint(() => {
+    walkPaints(document, 0, read, { maxProcessedBytes: Number.MAX_SAFE_INTEGER });
+  });
+  walkPaints(document, 0, inner, outerCap === undefined ? {} : { maxProcessedBytes: outerCap });
+};
+
 describe('a processed-bytes cap on a call made inside another call on the document', () => {
   it('caps the inner call at the limit and one byte under it, charging the outer call what it spent, while the outer call goes on', () => {
     const { charged } = inWalk();
@@ -464,6 +480,25 @@ describe('a processed-bytes cap on a call made inside another call on the docume
       { inner: 'done', walk: 'max-processed-bytes', before },
       { inner: 'max-processed-bytes', walk: 'max-processed-bytes', before },
     ]);
+  });
+
+  it('counts a read of the document from a call on another document, made inside two nested capped walks, against the outer cap, at the limit and one byte under it', () => {
+    const total = costOf(document => {
+      nestedWalks(document, undefined, true);
+    });
+    // The read starts an operation of its own on the document, so only the caps it reaches count it; the walks alone stay under one byte less than the total.
+    const walksAlone = costOf(document => {
+      nestedWalks(document, undefined, false);
+    });
+    expect([
+      walksAlone < total - 1,
+      outcomeOf(() => {
+        nestedWalks(load(), total, true);
+      }),
+      outcomeOf(() => {
+        nestedWalks(load(), total - 1, true);
+      }),
+    ]).toStrictEqual([true, 'done', 'max-processed-bytes']);
   });
 });
 
