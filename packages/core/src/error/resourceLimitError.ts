@@ -68,6 +68,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
  * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
+ * - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `reference-depth` — References followed when describing a compared value.
@@ -145,6 +146,7 @@ export type ResourceLimitReason =
   | 'native-group-depth'
   | 'object-values'
   | 'optional-content-entries'
+  | 'read-refused'
   | 'recursive-form'
   | 'reference-cycle-steps'
   | 'reference-depth'
@@ -164,8 +166,8 @@ export class ResourceLimitError extends PdfwrightError {
   /** The byte offset where the limit was exceeded, when the reader has one. */
   declare readonly offset?: number;
 
-  constructor(reason: ResourceLimitReason, message: string, offset?: number) {
-    super(message, 'resource-limit');
+  constructor(reason: ResourceLimitReason, message: string, offset?: number, options?: ErrorOptions) {
+    super(message, 'resource-limit', options);
     this.name = 'ResourceLimitError';
     this.reason = reason;
     if (offset !== undefined) {

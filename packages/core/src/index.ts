@@ -89,7 +89,7 @@ export { placePage } from './document/place/placePage.ts';
 export type { PlacePageOptions } from './document/place/placePage.ts';
 export type { PdfForm, PlacementReport } from './document/formRecord.ts';
 export { loadDocument } from './document/loadDocument.ts';
-export type { LoadOptions, LoadedDocument, ObjectLocation, SaveOptions } from './document/loadDocument.ts';
+export type { LoadOptions, LoadedDocument, ObjectLocation, SaveOptions, SourceRead } from './document/loadDocument.ts';
 export { createBudget } from './document/budget.ts';
 export type { Budget, BudgetOptions, BudgetResult, BudgetUse } from './document/budget.ts';
 export type { DecodedStream, DecodeStreamOptions, EncodedStream } from './document/loadedStreams.ts';
