@@ -1,0 +1,198 @@
+import type { WorkMeter } from '../error/workBudget.ts';
+import type { ByteSource } from './byteSource.ts';
+
+import { processedBytesBudget } from '../error/workBudget.ts';
+
+const ENDSTREAM = [0x65, 0x6e, 0x64, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d];
+const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
+
+/** The index reads the source in blocks of this many bytes, each at most once for keywords and once for white space. */
+export const BLOCK_BYTES = 1024;
+const BLOCK = BLOCK_BYTES;
+
+// White space read directly, without the blocks, before a read of white space turns to them; ordinary files rarely have more before endstream.
+const PLAIN = 64;
+
+/** Where a read of white space ends, and how many bytes of the source it read that no earlier read of the index had. */
+export interface BlankReach {
+  readonly end: number;
+  readonly read: number;
+}
+
+/** Whether the index charges the meter of a search for what it reads, or reads without a charge, as a reconstruction does. */
+export type IndexReads = 'charged' | 'uncharged';
+
+// Follows the next-block links of `blocks` from `start` to the first block that is not a link (a positive entry), shortening the links it passed to point there.
+export const follow = (blocks: Int32Array, start: number): number => {
+  let block = start;
+  while (block < blocks.length && (blocks[block] ?? 0) > 0) {
+    block = blocks[block] ?? blocks.length;
+  }
+  for (let passed = start; passed < blocks.length && (blocks[passed] ?? 0) > 0 && passed !== block;) {
+    const next = blocks[passed] ?? blocks.length;
+    blocks[passed] = block;
+    passed = next;
+  }
+  return block;
+};
+
+/**
+ * The endstream keywords and the runs of white space of one source, for every stream of a document whose Length does not hold.
+ * A search for the keyword that ends a stream reads the source forward in blocks, from the block that holds the stream's data to the block that holds the keyword that decides it, with the white space after each keyword in the blocks it reads. A read of white space reads the run to its end in blocks, and reads again directly only the part of a block at each end of the run. Each block is read at most once for keywords and once for white space whatever the order of the searches, so that the work over all streams is linear in the length of the source and a search costs about the bytes from its data to its keyword.
+ * The first search also reads backward from the end of the source to the last keyword, once and without a charge, so that a stream that starts after it fails without a forward read and no forward read passes it.
+ * A charged index charges each read to the meter of the search that makes it, the blocks and the white space it reads that no earlier read had; the part of a block re-read at the ends of a run is not charged. A block is charged before it is read, and a block whose reading is refused is not kept and is read and charged again by the next search that needs it, while the blocks read before it stay read; so a search retried under the same budget reads on as long as that budget leaves at least a block, 1,024 bytes, for it. A stream whose Length holds is charged what a parse charges without the index.
+ * It keeps 1 byte for every 128 bytes of the source once a search or a long run of white space needs it, about 11 bytes for each keyword in a block read, about 200 for each such block that holds a keyword, and 30 to 55 bytes for each offset whose white space and comments it has read after a keyword that ends a stream, one for each such keyword or three when endobj does not follow it, for the life of the document; that is about 1.2 bytes for each byte of a source of nothing but keywords, and about 3.4 for a source of nothing but minimal streams with neither a Length nor endobj.
+ */
+export class EndstreamIndex {
+  readonly source: ByteSource;
+  private readonly reads: IndexReads;
+  // The offset of the last keyword in the source, -1 when there is none, once read.
+  private last: number | undefined;
+  // For each block, once read for keywords: 0 when not read, -1 when it holds keywords, which `keywords` lists, and otherwise a later block to look at next.
+  private keywordBlocks: Int32Array | undefined;
+  // The keywords of each block that holds some, in order, each as twice its offset plus 1 when endobj follows it after white space.
+  private readonly keywords = new Map<number, Array<number>>();
+  // For each block, once read for white space: 0 when not read, -1 when a byte of it is not white space, and otherwise a later block to look at next.
+  private blankBlocks: Int32Array | undefined;
+  // Where white space and comments end from each offset read so far.
+  private readonly commentEnds = new Map<number, number>();
+
+  constructor(source: ByteSource, reads: IndexReads = 'charged') {
+    this.source = source;
+    this.reads = reads;
+  }
+
+  private get blocks(): number {
+    return Math.ceil(this.source.length / BLOCK);
+  }
+
+  private meterOf(meter: WorkMeter): WorkMeter {
+    return this.reads === 'charged' ? meter : processedBytesBudget(Number.POSITIVE_INFINITY);
+  }
+
+  private reach(end: number, read: number): BlankReach {
+    return { end, read: this.reads === 'charged' ? read : 0 };
+  }
+
+  /**
+   * Finds the endstream keyword that ends stream data starting at the absolute offset `dataStart`, for a stream whose Length does not hold; undefined when no endstream follows.
+   * Data can contain the bytes "endstream", so of the first two occurrences from `dataStart` on, the one followed by endobj after white space is preferred, else the first, as readers recover such a stream.
+   */
+  search(dataStart: number, meter: WorkMeter): number | undefined {
+    const charged = this.meterOf(meter);
+    const last = this.lastKeyword();
+    // A stream that starts after the last keyword fails without a forward read.
+    if (dataStart > last) {
+      return undefined;
+    }
+    const first = this.keywordFrom(dataStart, charged);
+    if (first === undefined) {
+      return undefined;
+    }
+    const offset = Math.floor(first / 2);
+    if (first % 2 === 1 || offset >= last) {
+      return offset;
+    }
+    const second = this.keywordFrom(offset + 1, charged);
+    return second !== undefined && second % 2 === 1 ? Math.floor(second / 2) : offset;
+  }
+
+  /** The first byte from `offset` on that is not white space, or the length of the source (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read; a run of white space is read once however many reads start in it. */
+  blankEnd(offset: number): BlankReach {
+    const { source } = this;
+    const plain = source.blankEnd(offset, false, offset + PLAIN);
+    if (plain < offset + PLAIN || plain >= source.length) {
+      return this.reach(plain, 0);
+    }
+    const blocks = (this.blankBlocks ??= new Int32Array(this.blocks));
+    let read = 0;
+    let block = Math.floor(plain / BLOCK);
+    read += this.readBlank(blocks, block);
+    if (blocks[block] === -1) {
+      const end = source.blankEnd(plain, false, (block + 1) * BLOCK);
+      if (end < Math.min((block + 1) * BLOCK, source.length)) {
+        return this.reach(end, read);
+      }
+    }
+    block++;
+    for (;;) {
+      block = follow(blocks, block);
+      if (block >= blocks.length) {
+        return this.reach(source.length, read);
+      }
+      if (blocks[block] === 0) {
+        read += this.readBlank(blocks, block);
+        continue;
+      }
+      return this.reach(source.blankEnd(block * BLOCK, false, (block + 1) * BLOCK), read);
+    }
+  }
+
+  /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read; each offset is read once. */
+  commentEnd(offset: number): BlankReach {
+    const known = this.commentEnds.get(offset);
+    if (known !== undefined) {
+      return { end: known, read: 0 };
+    }
+    const end = this.source.blankEnd(offset, true);
+    this.commentEnds.set(offset, end);
+    return this.reach(end, end - offset);
+  }
+
+  private lastKeyword(): number {
+    this.last ??= this.source.lastIndexOf(ENDSTREAM);
+    return this.last;
+  }
+
+  // The first keyword at or after `from`, as `keywords` holds it, reading the blocks from the one that holds `from` as far as it needs.
+  private keywordFrom(from: number, meter: WorkMeter): number | undefined {
+    const blocks = (this.keywordBlocks ??= new Int32Array(this.blocks));
+    for (let block = Math.floor(from / BLOCK); ;) {
+      block = follow(blocks, block);
+      if (block >= blocks.length) {
+        return undefined;
+      }
+      if (blocks[block] === 0) {
+        this.readKeywords(blocks, block, meter);
+        continue;
+      }
+      const found = this.keywords.get(block)?.find(entry => entry >= 2 * from);
+      if (found !== undefined) {
+        return found;
+      }
+      block++;
+    }
+  }
+
+  // Reads one block for the keywords that start in it, and the white space after each; the block is charged before it is read, and nothing of it is kept when the white space after one of its keywords cannot be charged, though that white space stays read.
+  private readKeywords(blocks: Int32Array, block: number, meter: WorkMeter): void {
+    const start = block * BLOCK;
+    const end = Math.min(start + BLOCK, this.source.length);
+    meter.charge(end - start);
+    const entries: Array<number> = [];
+    for (let position = this.source.indexOf(ENDSTREAM, start, end); position !== -1; position = this.source.indexOf(ENDSTREAM, position + 1, end)) {
+      const after = this.blankEnd(position + ENDSTREAM.length);
+      meter.charge(after.read);
+      const endobj = ENDOBJ.every((byte, offset) => this.source.byteAt(after.end + offset) === byte);
+      entries.push(2 * position + (endobj ? 1 : 0));
+    }
+    if (entries.length > 0) {
+      this.keywords.set(block, entries);
+      blocks[block] = -1;
+    } else {
+      blocks[block] = block + 1;
+    }
+  }
+
+  // Reads one block for white space unless it was read, and returns the bytes read: up to its first byte that is not white space, or all of it.
+  private readBlank(blocks: Int32Array, block: number): number {
+    if (blocks[block] !== 0) {
+      return 0;
+    }
+    const start = block * BLOCK;
+    const end = Math.min(start + BLOCK, this.source.length);
+    const blank = this.source.blankEnd(start, false, end);
+    blocks[block] = blank < end ? -1 : block + 1;
+    return blank < end ? blank + 1 - start : end - start;
+  }
+}

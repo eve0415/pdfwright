@@ -10,6 +10,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { segmentReads } from '../testing/segmentReads.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
@@ -139,6 +140,35 @@ describe('segmented byte source', () => {
     expect([source.indexesOf([...encode('aa')]), source.indexesOf([...encode('bcda')]), source.indexesOf([])]).toStrictEqual([[0, 1], [3], []]);
   });
 
+  it('finds the first pattern that starts from an offset and before a bound, completing it past the bound and across segments', () => {
+    const source = new ByteSource(chunked(encode('ab endstream endstream'), 4));
+    const keyword = [...encode('endstream')];
+    expect([3, 4].map(to => source.indexOf(keyword, 0, to))).toStrictEqual([-1, 3]);
+    expect([3, 4, 13, 14].map(from => source.indexOf(keyword, from))).toStrictEqual([3, 13, 13, -1]);
+  });
+
+  it('ends white space at a bound', () => {
+    const source = new ByteSource(chunked(encode('endstream   x endstream'), 4));
+    expect([10, 12, 13].map(to => source.blankEnd(9, false, to))).toStrictEqual([10, 12, 12]);
+  });
+
+  it('reads white space up to a bound without looking at a segment that starts at or past it', () => {
+    // 64 segments of four spaces, each in a buffer of its own; bounds at the start of the third segment and one byte into it.
+    const segments = Array.from({ length: 64 }, () => encode('    '));
+    const source = new ByteSource(segments);
+    const visited = (to: number): readonly [number, number] => {
+      let end = -1;
+      const reads = segmentReads(segments, () => {
+        end = source.blankEnd(1, false, to);
+      });
+      return [end, reads.filter(count => count > 0).length];
+    };
+    expect([visited(8), visited(9)]).toStrictEqual([
+      [8, 2],
+      [9, 3],
+    ]);
+  });
+
   it('clamps offsets outside the source', () => {
     const source = new ByteSource(chunked(bytes, 10));
     const copy = source.copy(-5, 10);
@@ -223,12 +253,14 @@ describe('properties', () => {
           copy: [...source.copy(start, end).bytes],
           indexes: source.indexesOf([...wanted]),
           last: source.lastIndexOf([...wanted]),
+          first: source.indexOf([...wanted], start, end),
         }).toStrictEqual({
           bytes: [undefined, ...data, undefined],
           views: start < end ? slice : [],
           copy: slice,
           indexes,
           last: wanted.length === 0 ? data.length : (indexes.at(-1) ?? -1),
+          first: indexes.find(index => index >= start && index < end) ?? -1,
         });
       }),
     );
@@ -255,7 +287,12 @@ describe('properties', () => {
         while (data[whitespaceEnd] === 0x00 || data[whitespaceEnd] === 0x20 || data[whitespaceEnd] === 0x0a || data[whitespaceEnd] === 0x0d) {
           whitespaceEnd++;
         }
-        expect([source.blankEnd(start, true), source.blankEnd(start, false)]).toStrictEqual([lexer.position, whitespaceEnd]);
+        const bound = start + (from % 5);
+        expect([source.blankEnd(start, true), source.blankEnd(start, false), source.blankEnd(start, false, bound)]).toStrictEqual([
+          lexer.position,
+          whitespaceEnd,
+          Math.min(whitespaceEnd, bound),
+        ]);
       }),
     );
   });

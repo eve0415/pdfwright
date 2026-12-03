@@ -12,11 +12,15 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pt } from '../length/length.ts';
+import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { Lexer } from '../parse/lexer.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { searchedBytes } from '../testing/searchedBytes.ts';
+import { seededBytes } from '../testing/seededBytes.ts';
+import { segmentReads } from '../testing/segmentReads.ts';
 
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -541,6 +545,175 @@ describe('loading documents', () => {
     const first = buildPdf([{ xref: 'classic', objects: [linearization, catalog, pages], trailer: '/Root 1 0 R' }]);
     const later = buildPdf([{ xref: 'classic', objects: [catalog, linearization, pages], trailer: '/Root 1 0 R' }]);
     expect([loadDocument(first.bytes).structure.linearized, loadDocument(later.bytes).structure.linearized]).toStrictEqual([true, false]);
+  });
+});
+
+// `sections` cross-reference streams, each after a string of 20,000 letters e, with Length 0 and every endstream keyword but the last overwritten at the same length, so that the data of each runs to the end of the file; with `stream`, the first section also holds stream 9, whose data runs there too.
+const chain = (sections: number, stream = false): Uint8Array => {
+  const pdf = buildPdf(
+    Array.from({ length: sections }, (_, index) => ({
+      xref: 'stream' as const,
+      objects: [
+        ...(index === 0 ? [catalog, pages, ...(stream ? [{ number: 9, body: '<</Length 0>>\nstream\nq Q\n' }] : [])] : []),
+        { number: 10 + index, body: `(${'e'.repeat(20_000)})` },
+      ],
+      trailer: '/Root 1 0 R',
+    })),
+  );
+  const last = pdf.text.lastIndexOf('endstream');
+  const text = pdf.text
+    .replaceAll(/\/Length \d+>>/gu, length => `/Length 0${' '.repeat(length.length - '/Length 0>>'.length)}>>`)
+    .replaceAll('endstream', (keyword, offset: number) => (offset === last ? keyword : 'xndstream'));
+  return latin1Bytes(text);
+};
+
+describe('cross-reference streams whose Length does not hold', () => {
+  it('reads the chain with each byte searched for endstream at most once, however many sections it has', () => {
+    const bytes = chain(4);
+    let document: LoadedDocument | undefined;
+    const searched = searchedBytes(0x65, () => {
+      document = loadDocument(bytes);
+    });
+    expect([document?.structure.sections.length, document?.warnings.filter(warning => warning.code === 'stream-length-recovered').length]).toStrictEqual([
+      4, 4,
+    ]);
+    expect(searched).toBeLessThanOrEqual(bytes.length);
+  });
+
+  it('shares what the load searched with the reads that follow it, so that each byte is searched at most once across them', () => {
+    const bytes = chain(4, true);
+    let stream: PdfObject | undefined;
+    const searched = searchedBytes(0x65, () => {
+      stream = loadDocument(bytes).get(pdfReference(9, 0));
+    });
+    expect([stream?.kind, searched <= bytes.length]).toStrictEqual(['stream', true]);
+  });
+});
+
+// A stream whose data starts at its endstream and whose Length, written with ten digits, is `length`.
+const blankRunStream = (number: number, length: number): string =>
+  `${String(number)} 0 obj\n<</Length ${String(length).padStart(10, '0')}>>\nstream\nendstream\nendobj\n`;
+
+const streamText = (value: PdfObject): string => (value.kind === 'stream' ? latin1Text(contiguousStreamBytes(value.data)) : '');
+
+// `streams` streams whose Lengths point into one run of `run` spaces that a letter ends, so that no endstream follows the run, while each stream's own endstream starts its data; with `damaged`, startxref points nowhere, so that loading reconstructs.
+const blankRun = (streams: number, run: number, damaged = false): Uint8Array => {
+  let text = '%PDF-1.7\n';
+  const offsets = new Map<number, number>();
+  for (const [number, body] of [
+    [1, catalog.body],
+    [2, pages.body],
+  ] as const) {
+    offsets.set(number, text.length);
+    text += `${String(number)} 0 obj\n${body}\nendobj\n`;
+  }
+  let runStart = text.length;
+  for (let number = 3; number < streams + 3; number++) {
+    runStart += blankRunStream(number, 0).length;
+  }
+  for (let number = 3; number < streams + 3; number++) {
+    offsets.set(number, text.length);
+    const dataStart = text.length + blankRunStream(number, 0).indexOf('stream\n') + 'stream\n'.length;
+    text += blankRunStream(number, runStart + number - dataStart);
+  }
+  text += `${' '.repeat(run)}x\n`;
+  const xref = text.length;
+  const rows = Array.from({ length: streams + 3 }, (_, number) =>
+    number === 0 ? '0000000000 65535 f\r\n' : `${String(offsets.get(number) ?? 0).padStart(10, '0')} 00000 n\r\n`,
+  );
+  text += `xref\n0 ${String(streams + 3)}\n${rows.join('')}trailer\n<</Size ${String(streams + 3)}/Root 1 0 R>>\nstartxref\n${String(damaged ? 5 : xref)}\n%%EOF\n`;
+  return latin1Bytes(text);
+};
+
+describe('streams whose wrong Lengths point into one run of white space', () => {
+  // 600 streams into 2 MiB of spaces: reading the run once per stream would charge more than the default budget of 1 GiB.
+  it.each([false, true])('reads the file at the default limits, reconstructing it: %s', damaged => {
+    const bytes = blankRun(600, 2 * 1024 * 1024, damaged);
+    const document = loadDocument(bytes);
+    readMetadata(document);
+    const saved = loadDocument(document.save({ mode: 'full' }).toBytes());
+    expect([document.structure.status, streamText(saved.get(pdfReference(3, 0))), streamText(document.get(pdfReference(602, 0)))]).toStrictEqual([
+      damaged ? 'reconstructed' : 'intact',
+      '',
+      '',
+    ]);
+  });
+
+  it('charges each byte of the run once, so that every read stays within a budget of a few times the file', () => {
+    const bytes = blankRun(200, 256 * 1024);
+    const document = loadDocument(bytes, { maxProcessedBytes: 4 * bytes.length });
+    expect(() => readMetadata(document)).not.toThrow();
+    expect(() => document.save({ mode: 'full' }).toBytes()).not.toThrow();
+  });
+});
+
+// `bytes` cut into segments of 64 bytes, each in a buffer of its own.
+const segmentsOf = (bytes: Uint8Array): Array<Uint8Array> =>
+  Array.from({ length: Math.ceil(bytes.length / 64) }, (_, index) => bytes.slice(index * 64, (index + 1) * 64));
+
+// How many times loading `bytes` in segments of 64 bytes and getting objects 3 to `last` look at a segment.
+const segmentWork = (bytes: Uint8Array, last: number): number => {
+  const segments = segmentsOf(bytes);
+  const reads = segmentReads(segments, () => {
+    const document = loadDocument(segments);
+    for (let number = 3; number <= last; number++) {
+      document.get(pdfReference(number, 0));
+    }
+  });
+  return reads.reduce((sum, count) => sum + count, 0);
+};
+
+// `streams` streams whose Lengths hold, each with 100 spaces between its data and its endstream.
+const paddedStreams = (streams: number): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        catalog,
+        pages,
+        ...Array.from({ length: streams }, (_, index) => ({ number: 3 + index, body: `<</Length 2>>\nstream\nab${' '.repeat(100)}endstream` })),
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+// Work linear in the input looks at segments about twice as often for twice the input, a little more as object numbers and offsets gain digits; looking at every later segment on each read of white space looks about four times as often.
+describe('segmented input with long white space before endstream', () => {
+  it('reads a run of white space where a wrong Length points with work linear in the run', () => {
+    const single = segmentWork(blankRun(1, 64 * 1024), 3);
+    const double = segmentWork(blankRun(1, 128 * 1024), 3);
+    expect(single).toBeGreaterThanOrEqual(1024);
+    expect(double).toBeLessThan(2.5 * single);
+  });
+
+  it('reads streams whose Lengths hold with work linear in their number', () => {
+    const single = segmentWork(paddedStreams(200), 202);
+    const double = segmentWork(paddedStreams(400), 402);
+    expect(single).toBeGreaterThanOrEqual(paddedStreams(200).length / 64);
+    expect(double).toBeLessThan(2.5 * single);
+  });
+});
+
+// Streams 4 and 6, with Length 0, at the start and the end of the file, and between them stream 5, whose Length holds, of `size` seeded random bytes.
+const farApart = (size: number): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        catalog,
+        pages,
+        { number: 4, body: '<</Length 0>>\nstream\nx\nendstream' },
+        { number: 5, body: streamBody('', latin1Text(seededBytes(size, 5))) },
+        { number: 6, body: '<</Length 0>>\nstream\ny\nendstream' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+describe('streams whose Lengths do not hold, under a budget smaller than the file', () => {
+  it('reads each at about the cost of its own data, whatever was searched before', () => {
+    const document = loadDocument(farApart(1024 * 1024), { maxProcessedBytes: 256 * 1024 });
+    expect([streamText(document.get(pdfReference(4, 0))), streamText(document.get(pdfReference(6, 0)))]).toStrictEqual(['x', 'y']);
   });
 });
 

@@ -15,11 +15,13 @@ import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { PdfDictionaryEntries, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes, streamBytesFromSpans, streamDescriptorBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
+import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { originalValue } from '../save/originalValue.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
+import { searchedBytes } from '../testing/searchedBytes.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
@@ -92,6 +94,17 @@ class ObjectStore extends ObjectStoreOutsideOperation {
 
   override spelling(...args: Parameters<ObjectStoreOutsideOperation['spelling']>): ReturnType<ObjectStoreOutsideOperation['spelling']> {
     return inOperation(() => super.spelling(...args));
+  }
+}
+
+// Records the length of every window copied out of the segments.
+class CopyCountingSource extends ByteSource {
+  readonly copied: Array<number> = [];
+
+  override copy(start: number, end: number): ReturnType<ByteSource['copy']> {
+    const window = super.copy(start, end);
+    this.copied.push(window.bytes.length);
+    return window;
   }
 }
 
@@ -190,6 +203,41 @@ const ignore = (): void => {
   // The stream error is the only result under test.
 };
 
+// Streams 10 onwards with Length 0 and no endstream of their own, so that the data of each runs to the one endstream of the file, which ends object 9 after `filler` bytes of the letter e, where a search for endstream stops to compare.
+const farEndstream = (streams: number, filler: number): TestPdf =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        ...Array.from({ length: streams }, (_, index) => ({ number: 10 + index, body: `<</Length 0>>\nstream\nq ${String(index)} Q\n` })),
+        { number: 9, body: `<</Length 0>>\nstream\n${'e'.repeat(filler)}\nendstream` },
+      ],
+    },
+  ]);
+
+// The data of each stream of such a file, read in one operation, and the bytes the operation is charged.
+interface StreamsRead {
+  readonly data: ReadonlyArray<string>;
+  readonly charged: number;
+}
+
+// The streams are read in the order `order` gives, as indexes from 0, and their data listed in that order.
+const readStreams = (
+  pdf: TestPdf,
+  streams: number,
+  source = new ByteSource(pdf.bytes),
+  order = Array.from({ length: streams }, (_, index) => index),
+): StreamsRead => {
+  const { store } = storeFrom(pdf.bytes, lastSection(pdf.sections), { source });
+  const read: Array<string> = [];
+  const charged = used(() => {
+    for (const index of order) {
+      read.push(data(ObjectStoreOutsideOperation.prototype.resolve.call(store, 10 + index, 0)));
+    }
+  });
+  return { data: read, charged };
+};
+
 describe('object store', () => {
   it('releases the resolution depth of a load without data that fails, as load does', () => {
     const { store } = storeOf([
@@ -275,6 +323,44 @@ describe('object store', () => {
     const search = vi.spyOn(Uint8Array.prototype, 'indexOf');
     expect(() => store.parse(2)).toThrow(ParseError);
     expect(search.mock.calls.filter(([byte]) => byte === 0x65)).toStrictEqual([]);
+  });
+
+  describe('streams whose Length does not hold', () => {
+    it('charges each byte the search for endstream reads, once however many streams search', () => {
+      // The fillers differ by 20 whole blocks of the index, so the one endstream moves by exactly that many blocks.
+      const growth = [1, 8].map(
+        streams =>
+          readStreams(farEndstream(streams, 30 * BLOCK_BYTES), streams).charged - readStreams(farEndstream(streams, 10 * BLOCK_BYTES), streams).charged,
+      );
+      expect(growth).toStrictEqual([20 * BLOCK_BYTES, 20 * BLOCK_BYTES]);
+    });
+
+    it('reads each byte at most once searching for endstream, in any order of the streams', () => {
+      const pdf = farEndstream(8, 20_000);
+      const orders = [
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        [7, 6, 5, 4, 3, 2, 1, 0],
+        [6, 0, 4, 2, 7, 1, 5, 3],
+      ];
+      const reads = orders.map(order => {
+        let streams: StreamsRead | undefined;
+        const searched = searchedBytes(0x65, () => {
+          streams = readStreams(pdf, 8, new ByteSource(pdf.bytes), order);
+        });
+        return { searched, data: Array.from({ length: 8 }, (_, index) => streams?.data[order.indexOf(index)]) };
+      });
+      expect(reads.map(({ searched }) => searched <= pdf.bytes.length)).toStrictEqual([true, true, true]);
+      expect(reads.map(({ data: read }) => read)).toStrictEqual(orders.map(() => readStreams(pdf, 8).data));
+    });
+
+    it('reads such streams from a source held in segments as from one buffer, without copying their data into a window', () => {
+      const pdf = farEndstream(8, 20_000);
+      const source = new CopyCountingSource(
+        Array.from({ length: Math.ceil(pdf.bytes.length / 256) }, (_, index) => pdf.bytes.subarray(index * 256, index * 256 + 256)),
+      );
+      expect(readStreams(pdf, 8, source).data).toStrictEqual(readStreams(pdf, 8).data);
+      expect(Math.max(0, ...source.copied)).toBeLessThan(20_000);
+    });
   });
 
   it('resolves free and absent objects to null and caches parsed objects', () => {
