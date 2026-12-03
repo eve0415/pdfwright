@@ -149,6 +149,7 @@ describe('colours', () => {
     const [short, shortAgain, long, longAgain] = [32, 32, 33, 33].map(count => memo.colour(components(count)));
     expect([short === shortAgain, long === longAgain]).toStrictEqual([true, false]);
   });
+
 });
 
 describe('sources', () => {
@@ -162,6 +163,7 @@ describe('sources', () => {
     }
     expect([memo.sources(first) === memo.sources(second), memo.sources(first) === memo.sources(other)]).toStrictEqual([true, false]);
   });
+
 });
 
 describe('bounds', () => {
@@ -188,6 +190,23 @@ describe('bounds', () => {
     const memo = new FormMemo({ entries: 10, characters: 0 });
     const [first, second] = [gray(0.5), gray(0.5)].map(use => memo.colour(use));
     expect([first === second, memo.store('k', { paints: 0, visible: 0, seen: 0, shallowest: undefined })]).toStrictEqual([false, false]);
+  });
+
+  // A glyph of font `5.0` whose procedure is object 30, named with `length` characters, so that its font key and name come to `length` + 3 characters; past 1,024, neither numbering builds a description of it.
+  it.each([
+    [1021, 1044],
+    [1022, 0],
+  ])('builds descriptions of the streams a glyph named with %i characters is in of %i characters, at the bound and one past it', (length, characters) => {
+    const memo = new FormMemo();
+    const page = [{ kind: 'page' }] as const;
+    const glyph = () =>
+      [...page, { kind: 'type3-glyph', reference: pdfReference(30, 0), font: '5.0', glyphName: 'a'.repeat(length), described: 'd0' }] as const;
+    memo.sources(page);
+    const before = memo.described;
+    memo.extend(page, glyph());
+    const extended = memo.described - before;
+    memo.sources(glyph());
+    expect([extended, memo.described - before - extended]).toStrictEqual([characters, characters]);
   });
 
   it('is 4,096 entries and 1 MiB of characters', () => {

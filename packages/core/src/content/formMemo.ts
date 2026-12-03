@@ -55,7 +55,8 @@ const reference = (value: PdfReference | undefined): string => (value === undefi
 
 const flag = (value: boolean): string => (value ? '1' : '0');
 
-const describeSource = (source: ContentSource): string => {
+// A source as text, or undefined for a glyph whose font key and name together pass MAX_DESCRIPTION characters, which is not described, so that describing a source costs a bounded amount.
+const describeSource = (source: ContentSource): string | undefined => {
   switch (source.kind) {
     case 'page': {
       return 'p';
@@ -67,6 +68,9 @@ const describeSource = (source: ContentSource): string => {
       return `t${reference(source.reference)},${flag(source.coloured)}`;
     }
     case 'type3-glyph': {
+      if (source.font.length + source.glyphName.length > MAX_DESCRIPTION) {
+        return undefined;
+      }
       return `g${reference(source.reference)},${text(source.font)},${text(source.glyphName)},${source.described ?? 'u'}`;
     }
     case 'annotation': {
@@ -115,6 +119,7 @@ const STATE_FIELDS: ReadonlyArray<(state: GraphicsState, memo: FormMemo) => stri
 export class FormMemo {
   private readonly limits: FormMemoLimits;
   private characters = 0;
+  private built = 0;
   private next = 1;
   private readonly runs = new Map<string, FormRun>();
   private readonly interned = new Map<string, number>();
@@ -128,6 +133,11 @@ export class FormMemo {
   /** The number of entries stored. */
   get size(): number {
     return this.runs.size;
+  }
+
+  /** The characters of the descriptions it has built, kept or not: the work of describing what keys compare by value. */
+  get described(): number {
+    return this.built;
   }
 
   /** A number for an object, the same for the same object and never given to another value; 0 for undefined. */
@@ -145,6 +155,7 @@ export class FormMemo {
 
   // The number of a description, the same for equal descriptions while they fit the bounds; past them, `otherwise`.
   private intern(description: string, otherwise: () => number): number {
+    this.built += description.length;
     const known = this.interned.get(description);
     if (known !== undefined) {
       return known;
@@ -188,7 +199,15 @@ export class FormMemo {
     if (known !== undefined) {
       return known;
     }
-    const id = this.intern(`s${sources.map(source => describeSource(source)).join('/')}`, () => this.identity(sources));
+    const described: Array<string> = [];
+    for (const source of sources) {
+      const description = describeSource(source);
+      if (description === undefined) {
+        break;
+      }
+      described.push(description);
+    }
+    const id = described.length < sources.length ? this.identity(sources) : this.intern(`s${described.join('/')}`, () => this.identity(sources));
     this.values.set(sources, id);
     return id;
   }
@@ -199,9 +218,10 @@ export class FormMemo {
     if (last === undefined || this.values.has(child)) {
       return;
     }
+    const description = describeSource(last);
     this.values.set(
       child,
-      this.intern(`e${String(this.sources(parent))}/${describeSource(last)}`, () => this.identity(child)),
+      description === undefined ? this.identity(child) : this.intern(`e${String(this.sources(parent))}/${description}`, () => this.identity(child)),
     );
   }
 
