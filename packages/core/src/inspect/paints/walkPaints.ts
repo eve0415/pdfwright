@@ -29,6 +29,8 @@ import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
 
+import { KeptResolutions } from './keptResolutions.ts';
+
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const MAX_GLYPHS = 1_000_000;
@@ -349,8 +351,7 @@ class PaintWalker {
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], PaintCommon['transform']>();
   private readonly resolutions = new WeakMap<ColorSpaceUse, Map<ResourceChain, Outcome | typeof CELLS>>();
   // Resolutions by the space, a family name by its spelling, then the resource chain, then the live reference and the components; see `resolveByValue`.
-  private readonly kept = new Map<PdfObject | string | undefined, Map<ResourceChain, Map<string, Outcome>>>();
-  private keptCount = 0;
+  private readonly kept = new KeptResolutions<PdfObject, ResourceChain, Outcome>(MAX_KEPT_RESOLUTIONS);
   // The object revision the kept resolutions were made at; an edit can change what a kept resolution read without a counted read, such as a tint transform's function, so an edit drops them.
   private keptRevision = 0;
   // The indirect objects the walk has read, each of which the parsed-object cache may have dropped and a later read parses again.
@@ -587,11 +588,8 @@ class PaintWalker {
     if (this.keptRevision !== this.objects.objectRevision) {
       this.keptRevision = this.objects.objectRevision;
       this.kept.clear();
-      this.keptCount = 0;
     }
-    let byChain = this.kept.get(space);
-    let byKey = byChain?.get(chain);
-    const known = byKey?.get(key);
+    const known = this.kept.get(space, chain, key);
     if (known !== undefined) {
       return known;
     }
@@ -599,19 +597,9 @@ class PaintWalker {
     const used = meter.used;
     const reads = this.indirectReads;
     const resolution = this.resolveUse(use, chain);
-    if (resolution === CELLS || meter.used !== used || this.indirectReads !== reads || this.keptCount >= MAX_KEPT_RESOLUTIONS) {
-      return resolution;
+    if (resolution !== CELLS && meter.used === used && this.indirectReads === reads) {
+      this.kept.set(space, chain, key, resolution);
     }
-    if (byChain === undefined) {
-      byChain = new Map();
-      this.kept.set(space, byChain);
-    }
-    if (byKey === undefined) {
-      byKey = new Map();
-      byChain.set(chain, byKey);
-    }
-    byKey.set(key, resolution);
-    this.keptCount++;
     return resolution;
   }
 
