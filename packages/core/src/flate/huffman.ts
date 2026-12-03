@@ -4,10 +4,14 @@ import { ParseError } from '../error/parseError.ts';
 
 import { HUFFMAN_SYMBOL_BITS, reverseBits } from './tables.ts';
 
+/** Whether a code fills its code space (RFC 1951, 3.2.2): `complete`, `one-bit` for a single code of one bit with the other one-bit code unused, `empty` for no codes, or `incomplete` for any other code that leaves codes unused. */
+export type HuffmanShape = 'complete' | 'one-bit' | 'empty' | 'incomplete';
+
 export class Huffman {
   private readonly table: Uint16Array;
   private readonly maxBits: number;
   readonly empty: boolean;
+  readonly shape: HuffmanShape;
 
   constructor(codeLengths: ReadonlyArray<number>, offset: number) {
     // RFC 1951, 3.2.2 assigns canonical codes by length and symbol order.
@@ -31,6 +35,7 @@ export class Huffman {
     }
     this.maxBits = maxBits;
     this.empty = maxBits === 0;
+    this.shape = space === 0 ? 'complete' : this.empty ? 'empty' : maxBits === 1 && counts[1] === 1 ? 'one-bit' : 'incomplete';
     this.table = new Uint16Array(1 << maxBits);
     const nextCodes = new Uint16Array(16);
     let code = 0;
