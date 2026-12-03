@@ -282,6 +282,128 @@ const inWalk = (maxProcessedBytes?: number) => {
   return { inner, walk, charged };
 };
 
+// A paint callback that runs `work` once, from the first paint.
+const firstPaint = (work: () => void) => {
+  let first = true;
+  return (): undefined => {
+    if (first) {
+      first = false;
+      work();
+    }
+    return undefined;
+  };
+};
+
+// A loaded document of one blank page, whose `appendContent` callback can read another document.
+const blankDocument = (): LoadedDocument => {
+  const blank = createDocument();
+  blank.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
+  return loadDocument(blank.save().toBytes());
+};
+
+const stop = (): undefined => {
+  throw new RangeError('stop');
+};
+
+// Refuses a capped extraction on the document and throws from a capped walk's callback, catching both.
+const endEarly = (document: LoadedDocument): ReadonlyArray<string> => [
+  outcomeOf(() => extractText(document, 0, { maxProcessedBytes: 1 })),
+  outcomeOf(() => walkPaints(document, 0, stop, { maxProcessedBytes: Number.MAX_SAFE_INTEGER })),
+];
+
+// The same walk without a cap; the extraction refused at its first charge did no work, so it has no counterpart. A walk that reaches its first paint changes what the next calls on the document parse, cap or no cap, so later calls are compared with a document that ran it.
+const uncappedHistory = (document: LoadedDocument): void => {
+  outcomeOf(() => walkPaints(document, 0, stop));
+};
+
+// The bytes `run` charges after the uncapped history, measured inside a scope it does not reach.
+const costAfterHistory = (run: (document: LoadedDocument) => void): number => {
+  const document = load();
+  uncappedHistory(document);
+  return withBudget([document], {}, () => {
+    run(document);
+    return currentMeter().used;
+  });
+};
+
+// A walk with this cap, or with none, that reads the document through another document's `appendContent` from its first paint's callback.
+const hop = (document: LoadedDocument, maxProcessedBytes?: number): void => {
+  const other = blankDocument();
+  const visit = firstPaint(() => {
+    other.page(0).appendContent(() => {
+      document.decodeStream(unread);
+    });
+  });
+  walkPaints(document, 0, visit, maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
+};
+
+// The bytes the walk of `hop` charges itself after the uncapped history: what a scope counts for the walk and the read, less the read, which outside a scope runs under budgets of its own.
+const hopWalkCost = (): number => {
+  const document = load();
+  uncappedHistory(document);
+  const other = blankDocument();
+  return withBudget([document], {}, () => {
+    let read = 0;
+    const visit = firstPaint(() => {
+      const before = currentMeter().used;
+      other.page(0).appendContent(() => {
+        document.decodeStream(unread);
+      });
+      read = currentMeter().used - before;
+    });
+    walkPaints(document, 0, visit);
+    return currentMeter().used - read;
+  });
+};
+
+const extract = (document: LoadedDocument, maxProcessedBytes?: number): void => {
+  extractText(document, 0, maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
+};
+
+describe('a document after a capped call on it ended early', () => {
+  const endedEarly = ['max-processed-bytes', String(new RangeError('stop'))];
+  // Each later call, with the document limit it needs without a cap.
+  const later = [
+    ['extractText', extract, () => costAfterHistory(extract)],
+    ['a walk that reads the document from a call on another document', hop, hopWalkCost],
+  ] as const;
+
+  for (const [name, call, limitOf] of later) {
+    // How the early ends went, and how `call` ends after them on a document of this limit with this cap, or with none.
+    const after = (documentLimit: number | undefined, maxProcessedBytes?: number): ReadonlyArray<string> => {
+      const document = load(documentLimit);
+      return [
+        ...endEarly(document),
+        outcomeOf(() => {
+          call(document, maxProcessedBytes);
+        }),
+      ];
+    };
+
+    it(`runs ${name} afterwards, uncapped and capped, at the limit and one byte under it, charging what it charges after the same calls without a cap`, () => {
+      const limit = limitOf();
+      const cost = costAfterHistory(document => {
+        call(document);
+      });
+      const charged = (() => {
+        const document = load();
+        endEarly(document);
+        return withBudget([document], {}, () => {
+          call(document);
+          return currentMeter().used;
+        });
+      })();
+      expect([after(limit), after(limit - 1), after(undefined, cost), after(undefined, cost - 1), charged]).toStrictEqual([
+        [...endedEarly, 'done'],
+        [...endedEarly, 'max-processed-bytes'],
+        [...endedEarly, 'done'],
+        [...endedEarly, 'max-processed-bytes'],
+        cost,
+      ]);
+    });
+  }
+});
+
 describe('a processed-bytes cap on a call made inside another call on the document', () => {
   it('caps the inner call at the limit and one byte under it, charging the outer call what it spent, while the outer call goes on', () => {
     const { charged } = inWalk();
