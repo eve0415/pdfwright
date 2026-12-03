@@ -33,10 +33,11 @@ interface Bounds {
 }
 
 interface ClipPath {
+  /** The path's subpaths of two or more points. */
   readonly polygons: ReadonlyArray<ReadonlyArray<Point>>;
   readonly rule: FillRule;
   readonly bounds: Bounds;
-  /** The edges a test against the path walks: one for each point of every polygon of two or more points. */
+  /** The edges a test against the path walks: one for each point of every polygon. */
   readonly edges: number;
   /** Whether the path is one rectangle with sides parallel to the page axes, positive area and coordinates within RECTANGLE_LIMIT, so that a point well inside its bounds is inside it without walking its edges. */
   readonly rectangle: boolean;
@@ -77,8 +78,7 @@ const isRectangle = (polygons: ReadonlyArray<ReadonlyArray<Point>>): boolean => 
   );
 };
 
-const edgeCount = (polygons: ReadonlyArray<ReadonlyArray<Point>>): number =>
-  polygons.reduce((total, polygon) => total + (polygon.length > 1 ? polygon.length : 0), 0);
+const edgeCount = (polygons: ReadonlyArray<ReadonlyArray<Point>>): number => polygons.reduce((total, polygon) => total + polygon.length, 0);
 
 // A path of fewer edges is walked whole: its walk costs no more than a lookup in an index.
 const INDEXED_EDGES = 16;
@@ -168,7 +168,7 @@ const edgesOf = function* (polygons: ReadonlyArray<ReadonlyArray<Point>>): Gener
   for (const polygon of polygons) {
     for (const [index, point] of polygon.entries()) {
       const next = polygon[(index + 1) % polygon.length];
-      if (next !== undefined && polygon.length > 1) {
+      if (next !== undefined) {
         yield [point, next];
       }
     }
@@ -354,7 +354,8 @@ export class Clip {
     if (vertices > MAX_CLIP_VERTICES) {
       return new Clip(undefined, undefined, vertices);
     }
-    const polygons = path.polygons();
+    // A subpath of one point has no edge and encloses no area in page space, so no test walks it or reads its bounds: an m that another m follows leaves "no vestige" (ISO 32000-1:2008, 8.5.2.1, Table 59), a trailing m "shall produce no output", and m h paints only "the single device pixel lying under that point", which is "device-dependent" (8.5.3.3.1), as is the clip it makes (8.5.4). A subpath of two points stays: its boundary is inside, as a filled region meets every pixel its boundary passes through "even if the interior of the filling region is empty" (10.6.4, NOTE 1).
+    const polygons = path.polygons().filter(polygon => polygon.length > 1);
     return new Clip(
       this,
       { polygons, rule, bounds: boundsOf(polygons.flat()), edges: edgeCount(polygons), rectangle: isRectangle(polygons), index: undefined },
