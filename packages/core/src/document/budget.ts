@@ -138,9 +138,12 @@ export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: 
       if (typeof callback !== 'function') {
         throw new InvalidArgumentError('budget.run: run must be a function', 'budget-callback');
       }
-      const result = withScope(listed, held, run);
-      refuseDeferred(result);
-      return result;
+      // The result is checked inside the entry, so that work a getter on it does is charged like the rest.
+      return withScope(listed, held, () => {
+        const result = run();
+        refuseDeferred(result);
+        return result;
+      });
     },
   };
 };

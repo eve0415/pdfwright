@@ -202,6 +202,19 @@ const inCallback = (maxProcessedBytes: number): string => {
   });
 };
 
+// One entry that returns a value whose next is a getter that reads the document and gives no method, so that the result is returned as it is: how it ended, and what the budget spent.
+const checked = (maxProcessedBytes: number): Array<unknown> => {
+  const document = load();
+  const budget = createBudget([document], { maxProcessedBytes });
+  const result = {
+    get next(): undefined {
+      document.decodeStream(checksum);
+      return undefined;
+    },
+  };
+  return [refusal(() => budget.run(() => result)), budget.processedBytes.spent];
+};
+
 describe('createBudget', () => {
   it('measures two streams of different costs', () => {
     expect([costs[0] === costs[2], checksumCost === trailerCost, Math.max(...costs) < total]).toStrictEqual([true, false, true]);
@@ -466,6 +479,10 @@ describe('createBudget', () => {
     ).toBe('ResourceLimitError max-processed-bytes');
     await Promise.resolve();
     expect(decoded).toBe(1);
+  });
+
+  it('charges the entry for work a property of the returned value does while the result is checked', () => {
+    expect([checked(checksumCost), checked(checksumCost - 1)[0]]).toStrictEqual([['done', checksumCost], 'ResourceLimitError max-processed-bytes']);
   });
 
   it('refuses a thenable that is not a native promise without calling its then', async () => {
