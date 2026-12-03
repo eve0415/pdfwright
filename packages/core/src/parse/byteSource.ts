@@ -195,8 +195,11 @@ export class ByteSource {
     const end = Math.min(to, this.length);
     let comment = false;
     for (let index = this.segmentIndex(Math.max(offset, 0)); index < this.segments.length; index++) {
-      const segment = this.segment(index);
       const base = this.starts[index] ?? 0;
+      if (base >= end) {
+        break;
+      }
+      const segment = this.segment(index);
       const stop = Math.min(segment.length, end - base);
       for (let local = Math.max(offset - base, 0); local < stop; local++) {
         const byte = segment[local] ?? 0;

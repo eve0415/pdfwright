@@ -20,6 +20,7 @@ import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { searchedBytes } from '../testing/searchedBytes.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
+import { segmentReads } from '../testing/segmentReads.ts';
 
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -643,6 +644,53 @@ describe('streams whose wrong Lengths point into one run of white space', () => 
     const document = loadDocument(bytes, { maxProcessedBytes: 4 * bytes.length });
     expect(() => readMetadata(document)).not.toThrow();
     expect(() => document.save({ mode: 'full' }).toBytes()).not.toThrow();
+  });
+});
+
+// `bytes` cut into segments of 64 bytes, each in a buffer of its own.
+const segmentsOf = (bytes: Uint8Array): Array<Uint8Array> =>
+  Array.from({ length: Math.ceil(bytes.length / 64) }, (_, index) => bytes.slice(index * 64, (index + 1) * 64));
+
+// How many times loading `bytes` in segments of 64 bytes and getting objects 3 to `last` look at a segment.
+const segmentWork = (bytes: Uint8Array, last: number): number => {
+  const segments = segmentsOf(bytes);
+  const reads = segmentReads(segments, () => {
+    const document = loadDocument(segments);
+    for (let number = 3; number <= last; number++) {
+      document.get(pdfReference(number, 0));
+    }
+  });
+  return reads.reduce((sum, count) => sum + count, 0);
+};
+
+// `streams` streams whose Lengths hold, each with 100 spaces between its data and its endstream.
+const paddedStreams = (streams: number): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        catalog,
+        pages,
+        ...Array.from({ length: streams }, (_, index) => ({ number: 3 + index, body: `<</Length 2>>\nstream\nab${' '.repeat(100)}endstream` })),
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+// Work linear in the input looks at segments about twice as often for twice the input, a little more as object numbers and offsets gain digits; looking at every later segment on each read of white space looks about four times as often.
+describe('segmented input with long white space before endstream', () => {
+  it('reads a run of white space where a wrong Length points with work linear in the run', () => {
+    const single = segmentWork(blankRun(1, 64 * 1024), 3);
+    const double = segmentWork(blankRun(1, 128 * 1024), 3);
+    expect(single).toBeGreaterThanOrEqual(1024);
+    expect(double).toBeLessThan(2.5 * single);
+  });
+
+  it('reads streams whose Lengths hold with work linear in their number', () => {
+    const single = segmentWork(paddedStreams(200), 202);
+    const double = segmentWork(paddedStreams(400), 402);
+    expect(single).toBeGreaterThanOrEqual(paddedStreams(200).length / 64);
+    expect(double).toBeLessThan(2.5 * single);
   });
 });
 

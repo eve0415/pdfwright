@@ -10,6 +10,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
+import { segmentReads } from '../testing/segmentReads.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES, Lexer } from './lexer.ts';
@@ -149,6 +150,23 @@ describe('segmented byte source', () => {
   it('ends white space at a bound', () => {
     const source = new ByteSource(chunked(encode('endstream   x endstream'), 4));
     expect([10, 12, 13].map(to => source.blankEnd(9, false, to))).toStrictEqual([10, 12, 12]);
+  });
+
+  it('reads white space up to a bound without looking at a segment that starts at or past it', () => {
+    // 64 segments of four spaces, each in a buffer of its own; bounds at the start of the third segment and one byte into it.
+    const segments = Array.from({ length: 64 }, () => encode('    '));
+    const source = new ByteSource(segments);
+    const visited = (to: number): readonly [number, number] => {
+      let end = -1;
+      const reads = segmentReads(segments, () => {
+        end = source.blankEnd(1, false, to);
+      });
+      return [end, reads.filter(count => count > 0).length];
+    };
+    expect([visited(8), visited(9)]).toStrictEqual([
+      [8, 2],
+      [9, 3],
+    ]);
   });
 
   it('clamps offsets outside the source', () => {
