@@ -11,7 +11,7 @@ import type {
 } from '../../content/interpreter.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { CMapProvider } from '../../font/cmap/cmapProvider.ts';
-import type { PdfObject } from '../../object/pdfObject.ts';
+import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { IrregularToken } from '../../parse/lexer.ts';
 import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
@@ -432,7 +432,14 @@ class PaintWalker {
   }
 
   // A colour in a space that is not Indexed or Pattern: a device space replaced by its Default space, components clamped to the space's ranges, and a spot space's alternate colour; `alternate` is set for the alternate space itself, which 8.6.6.4 says "may be any device or CIE-based colour space but may not be another special colour space".
-  private colourIn(given: PdfObject | undefined, components: ReadonlyArray<number>, chain: ResourceChain, alternateSpace = false): Outcome {
+  // `reference` is the indirect object `given` was read from, when it was one.
+  private colourIn(
+    given: PdfObject | undefined,
+    components: ReadonlyArray<number>,
+    chain: ResourceChain,
+    alternateSpace = false,
+    reference?: PdfReference,
+  ): Outcome {
     // 8.6.5.6: the Default space of "the current resource dictionary", which renderers read from other streams drawing the content too.
     const space = this.defaults.device(given, chain.at(-1));
     // Ghostscript 10.05.1 reads the first of a repeated Default key, the others the last.
@@ -458,7 +465,7 @@ class PaintWalker {
     if (alternateSpace) {
       return UNRESOLVED;
     }
-    const evaluated = this.tints.alternate(space, clamped);
+    const evaluated = this.tints.alternate(space, clamped, space === given ? reference : undefined);
     let alternate: PaintColour | undefined;
     if (evaluated !== undefined) {
       // 8.6.5.6 replaces the alternate space by a Default space "only if the alternate colour space is actually selected", as it is where the alternate is painted.
@@ -514,10 +521,12 @@ class PaintWalker {
       const [index] = use.components;
       const looked = index === undefined || use.components.length !== 1 ? undefined : this.palettes.lookup(use.space, index);
       if (looked !== undefined && use.space?.kind === 'array') {
-        resolution = this.colourIn(this.read(use.space.items[1]), looked, chain);
+        const base = use.space.items[1];
+        resolution = this.colourIn(this.read(base), looked, chain, false, base?.kind === 'reference' ? base : undefined);
       }
     } else {
-      resolution = this.colourIn(use.space, use.components, chain);
+      // A space read before an edit of the document may no longer be what its reference resolves to, so it is not known by the reference.
+      resolution = this.colourIn(use.space, use.components, chain, false, use.revision === this.objects.objectRevision ? use.reference : undefined);
     }
     if (byResources === undefined) {
       byResources = new Map();

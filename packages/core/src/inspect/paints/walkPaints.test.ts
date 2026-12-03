@@ -1045,9 +1045,9 @@ describe('the work of the inspections that do not walk paints', () => {
         walked(document);
       }),
     ]).toStrictEqual([
-      // A second walk is charged what it was before the walk read objects again: 15,562.
-      [26_934, 3],
-      [26_934 + 15_562, 5],
+      // A second walk is charged what it was before the walk read objects again: 15,828.
+      [27_200, 3],
+      [27_200 + 15_828, 5],
     ]);
   });
 });
@@ -1189,7 +1189,7 @@ describe('options and limits', () => {
   });
 
   it('evaluates the tint transform of a colour once for every glyph of a d1 font that paints in it', () => {
-    // 1,000 glyphs, each a stream of its own, paint in the text's spot colour; evaluating its 40,000-byte program for each would pass maxProcessedBytes.
+    // 1,000 glyphs, each a stream of its own, paint in the text's spot colour; evaluating its 40,000-byte program, three bytes charged for each, for each glyph would pass maxProcessedBytes.
     const program = `{ ${'dup pop '.repeat(4999)}}`;
     const document = loadDocument(
       textPdfBytes({
@@ -1200,7 +1200,7 @@ describe('options and limits', () => {
           { number: 102, body: streamBody('', `1000 0 0 0 750 750 d1 ${FILL}`) },
         ],
       }),
-      { maxProcessedBytes: program.length * 5 },
+      { maxProcessedBytes: program.length * 10 },
     );
     expect(walkPaints(document, 0, none).paints).toBe(1000);
   });
@@ -1228,6 +1228,131 @@ describe('options and limits', () => {
     expect(() => walkPaints(loaded(spotSpaces('S', 'T')), 0, none)).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
     );
+  });
+
+  it('evaluates a tint transform once for each tint however often a colour operator sets it', () => {
+    // Ten tints, each set by sc 100 times before a fill: ten evaluations of a program of about 40,000 bytes fit a budget of 40 programs, and 1,000 would not.
+    const program = `{ ${'dup pop '.repeat(4999)}}`;
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          { content: `/S cs ${Array.from({ length: 1000 }, (_, index) => `0.${String(index % 10)} sc ${FILL}`).join(' ')}`, resources: spotSpaces('S', 'T') },
+        ],
+        objects: [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) }],
+      }),
+      { maxProcessedBytes: program.length * 40 },
+    );
+    expect(walkPaints(document, 0, none).paints).toBe(1000);
+  });
+
+  it.each([
+    ['its tint transform', '100 0 R'],
+    ['a direct tint transform that refers to it', '<</FunctionType 3/Domain[0 1]/Functions[100 0 R]/Bounds[]/Encode[0 1]>>'],
+  ])('evaluates an indirect space once for 1,000 selections of it that each parse it again, with %s', (_name, transform) => {
+    // With no cache of parsed objects, each cs reads the space again as a new object; one evaluation of a program of about 40,000 bytes fits a budget of ten programs, and 1,000 would not.
+    const program = `{ ${'dup pop '.repeat(4999)}}`;
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: Array.from({ length: 1000 }, () => `/S cs 0.5 sc ${FILL}`).join(' '), resources: '/ColorSpace<</S 101 0 R>>' }],
+        objects: [
+          { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) },
+          { number: 101, body: `[/Separation/Spot/DeviceGray ${transform}]` },
+        ],
+      }),
+      { parsedObjectCacheBytes: 0, maxProcessedBytes: program.length * 10 },
+    );
+    expect(walkPaints(document, 0, none).paints).toBe(1000);
+  });
+
+  // Space 101 gives the tint through function 100 or a direct function, and is edited after the first paint to give 1 minus the tint; a paint under a selection made before the edit uses the space as it read it then, and a selection after the edit reads the edited space.
+  it.each([
+    [0, 'an indirect', '100 0 R', '102 0 R', `/S cs 0.25 sc ${FILL} 0.5 sc ${FILL} /S cs 0.25 sc ${FILL}`, [[0.25], [0.5], [0.75]]],
+    [undefined, 'an indirect', '100 0 R', '102 0 R', `/S cs 0.25 sc ${FILL} 0.5 sc ${FILL} /S cs 0.25 sc ${FILL}`, [[0.25], [0.5], [0.75]]],
+    [
+      0,
+      'a direct',
+      '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>',
+      '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>',
+      `/S cs 0.25 sc ${FILL} 0.5 sc ${FILL} /S cs 0.25 sc ${FILL}`,
+      [[0.25], [0.5], [0.75]],
+    ],
+    [
+      undefined,
+      'a direct',
+      '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>',
+      '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>',
+      `/S cs 0.25 sc ${FILL} 0.5 sc ${FILL} /S cs 0.25 sc ${FILL}`,
+      [[0.25], [0.5], [0.75]],
+    ],
+    [0, 'an indirect', '100 0 R', '102 0 R', `/S cs /S CS 0.25 sc ${FILL} /S cs 0.25 sc ${FILL} 0.25 SC 0 0 10 10 re S`, [[0.25], [0.75], [0.25]]],
+    [undefined, 'an indirect', '100 0 R', '102 0 R', `/S cs /S CS 0.25 sc ${FILL} /S cs 0.25 sc ${FILL} 0.25 SC 0 0 10 10 re S`, [[0.25], [0.75], [0.25]]],
+    [
+      0,
+      'a direct',
+      '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>',
+      '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>',
+      `/S cs /S CS 0.25 sc ${FILL} /S cs 0.25 sc ${FILL} 0.25 SC 0 0 10 10 re S`,
+      [[0.25], [0.75], [0.25]],
+    ],
+    [
+      undefined,
+      'a direct',
+      '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>',
+      '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>',
+      `/S cs /S CS 0.25 sc ${FILL} /S cs 0.25 sc ${FILL} 0.25 SC 0 0 10 10 re S`,
+      [[0.25], [0.75], [0.25]],
+    ],
+  ])(
+    'with a cache of %s bytes, gives each paint the space edited during the walk as its selection read it, with %s tint transform (%#)',
+    (cache, _kind, before, after, content, expected) => {
+      const document = loadDocument(
+        textPdfBytes({
+          pages: [{ content, resources: '/ColorSpace<</S 101 0 R>>' }],
+          objects: [
+            { number: 100, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+            { number: 102, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+            { number: 101, body: `[/Separation/Spot/DeviceGray ${before}]` },
+            { number: 103, body: `[/Separation/Spot/DeviceGray ${after}]` },
+          ],
+        }),
+        cache === undefined ? {} : { parsedObjectCacheBytes: cache },
+      );
+      const alternates: Array<ReadonlyArray<number> | undefined> = [];
+      walkPaints(document, 0, paint => {
+        alternates.push(paint.mark === 'colour' ? paint.colour.alternate?.components : undefined);
+        if (alternates.length === 1) {
+          document.set(pdfReference(101, 0), document.get(pdfReference(103, 0)));
+        }
+        return undefined;
+      });
+      expect(alternates).toStrictEqual(expected);
+    },
+  );
+
+  it.each([
+    ['its tint transform', 100, '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>'],
+    ['the space', 101, '[/Separation/Spot/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
+  ])('gives a colour set again after an edit of %s during the walk from the edited object', (_name, number, body) => {
+    // The transform gives the tint and the edited one 1 minus the tint, so 0.25 tells them apart; the second cs reads the space again.
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `/S cs 0.25 sc ${FILL} /S cs 0.25 sc ${FILL}`, resources: '/ColorSpace<</S 101 0 R>>' }],
+        objects: [
+          { number: 100, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+          { number: 101, body: '[/Separation/Spot/DeviceGray 100 0 R]' },
+          { number: 102, body },
+        ],
+      }),
+    );
+    const alternates: Array<ReadonlyArray<number> | undefined> = [];
+    walkPaints(document, 0, paint => {
+      alternates.push(paint.mark === 'colour' ? paint.colour.alternate?.components : undefined);
+      if (alternates.length === 1) {
+        document.set(pdfReference(number, 0), document.get(pdfReference(102, 0)));
+      }
+      return undefined;
+    });
+    expect(alternates).toStrictEqual([[0.25], [0.75]]);
   });
 
   it('runs inside the document operation, sharing its budget with no other call', () => {
