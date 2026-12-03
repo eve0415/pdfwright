@@ -197,6 +197,18 @@ An evaluation past those limits is not kept and counts each time.
 An indirect colour space, or a space whose tint transform is indirect, is known by its object number, so a space parsed again because `parsedObjectCacheBytes` did not keep it finds what was kept.
 An edit of the document from the `visit` callback drops everything kept.
 
+### Kept transforms
+
+A walk keeps each tint transform it builds, with its evaluations, so that a space drawn again neither reads nor decodes its function again.
+The transforms kept are counted as holding at most 16 MiB in all, whatever `parsedObjectCacheBytes` is, besides the one used last, which is kept whatever its size.
+Each counts 4,096 bytes, 3,072 for each function object it reads, the decoded data of each stream it reads, and 23 more for each byte of a calculator program, which it holds read into words twice; these figures are measured to cover what a transform holds in memory.
+A stream without filters counts its data although that data is a view of the file, so dropping its transform frees nothing of it.
+A transform that cannot be built holds nothing and stays kept.
+
+Past 16 MiB the transforms used least recently are dropped, and their evaluations with them, which leaves room for other transforms to keep theirs.
+A transform dropped is built again on its next use, which counts its build again, the reads and decodes of its objects and one byte for each function and `Functions` entry, and each evaluation it makes again; the colours it gives are the same.
+So a page that draws in rotation more spaces than 16 MiB holds counts each build at each turn, and with a small `maxProcessedBytes` it can see `max-processed-bytes` where a page of fewer spaces would not.
+
 ## What the example reads as white
 
 [The README example](../README.md#paints) accepts a page only when the walk reads every paint, those of printable annotations included, as leaving no mark or depositing white, and reads the whole page as regular content.
