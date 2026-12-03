@@ -227,7 +227,7 @@ describe('bounds', () => {
     expect([extended, memo.described - before - extended]).toStrictEqual([characters, characters]);
   });
 
-  it('is 4,096 entries and 1 MiB of characters', () => {
+  it('is 4,096 entries and 1,048,576 characters', () => {
     expect(FORM_MEMO_LIMITS).toStrictEqual({ entries: 4096, characters: 1_048_576 });
   });
 });

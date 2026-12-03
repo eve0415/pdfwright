@@ -10,7 +10,7 @@ export interface FormMemoLimits {
   readonly characters: number;
 }
 
-/** The bounds of the memo of one page interpretation: 4,096 entries and 1 MiB of characters. */
+/** The bounds of the memo of one page interpretation: 4,096 entries and 1,048,576 characters (UTF-16 code units). */
 export const FORM_MEMO_LIMITS: FormMemoLimits = Object.freeze({ entries: 4096, characters: 1_048_576 });
 
 // A description longer than this is not kept, and what it describes is known by identity instead, which misses where the value is equal.
