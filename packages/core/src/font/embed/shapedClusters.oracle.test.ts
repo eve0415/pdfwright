@@ -9,7 +9,8 @@ import { runChecked, runText } from '../../../../../scripts/readerOracle.ts';
 
 const face = parseTrueTypeFont(new Uint8Array(await readFile('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')));
 
-// Glyph records use the font’s default scale. The reference placements use the original glyph origins.
+// HarfBuzz 10.2.0 produced these glyph records with hb_shape and DejaVu Sans at its default scale of 2048 units per em.
+// Each reference origin is the original run pen position plus the glyph offset.
 const samples = [
   {
     source: 'AVfi',
