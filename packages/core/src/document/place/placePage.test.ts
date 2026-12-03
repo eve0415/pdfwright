@@ -991,6 +991,8 @@ describe('placePage reads outside the copy', () => {
       expect(call).toThrow(InvalidArgumentError);
     }
     expect(placeFresh(bytes, { maxStructureBytes: 1 << 30, report: {} }).placement.resources).toBe('own');
+    const bare = { __proto__: null, resources: false };
+    expect('resources' in placeFresh(bytes, { report: bare }).placement).toBe(false);
   });
 });
 
@@ -1025,6 +1027,20 @@ const capsOf = (bytes: Uint8Array, slack: number, load: LoadOptions = {}): Place
   return { maxCopiedObjects: copied.objects, maxCopiedBytes: copied.bytes, maxStructureBytes: structureBytes + slack };
 };
 const pad = (values: number): string => `[${'7 '.repeat(values)}]`;
+const twoPageSource = (pageResources: string, objects: ReadonlyArray<TestObject>, catalog = ''): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalog}>>` },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 11 0 R]/Count 2/MediaBox[0 0 140 100]>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources${pageResources}>>` },
+        { number: 4, body: streamBody('', contents) },
+        ...objects,
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
 // Three copied dictionaries whose Type names an annotation the copy leaves behind; each annotation holds `values` integers.
 const typedByAnnotations = (values: number): Uint8Array =>
   makePdf('/Contents 4 0 R/Resources<</Properties<</P 5 0 R>>>>', [
@@ -1079,6 +1095,13 @@ const subtypeThroughStructure = (values: number): Uint8Array =>
     ],
     '/Extra 9 0 R',
   );
+// A page with a subset font, whose tag a placement into the same document checks against every font of the document, and a second page whose font holds `values` integers.
+const fontListingSource = (values: number): Uint8Array =>
+  twoPageSource('<</Font<</F 7 0 R>>>>', [
+    { number: 7, body: '<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Body>>' },
+    { number: 11, body: '<</Type/Page/Parent 2 0 R/Resources<</Font<</F 20 0 R>>>>>>' },
+    { number: 20, body: `<</Type/Font/Subtype/Type1/BaseFont/Other/Pad${pad(values)}>>` },
+  ]);
 
 describe('placePage counts every read of an object it does not copy', () => {
   it('counts each read through a reference whose object the copy leaves behind, and refuses within the first past the cap', () => {
@@ -1119,5 +1142,20 @@ describe('placePage counts every read of an object it does not copy', () => {
   ])('counts every read of a Subtype held in document structure with %s', (_, load: LoadOptions) => {
     const { outcomes, charged, counted } = growth(subtypeThroughStructure(1), subtypeThroughStructure(20_000), load);
     expect([outcomes, counted, charged > 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
+  });
+
+  it("counts listing the document's fonts when the target is the source", () => {
+    const { outcomes, charged, counted } = growth(fontListingSource(1), fontListingSource(20_000), {}, true);
+    expect([outcomes, counted, charged > 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
+  });
+
+  it("defaults maxStructureBytes to the source's maxProcessedBytes", () => {
+    const bytes = sourceWithIntents(500, '20 0 R');
+    const { structureBytes } = probe(bytes);
+    // The scope lends the call more than the source's own limit, so only maxStructureBytes can refuse.
+    expect([
+      probe(bytes, {}, { maxProcessedBytes: structureBytes }).outcome,
+      probe(bytes, {}, { maxProcessedBytes: structureBytes - 1 }).outcome,
+    ]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
   });
 });
