@@ -32,13 +32,16 @@ export { PdfDictionaryEntries } from './pdfDictionaryEntries.ts';
  */
 export type InvalidObjectReason = 'malformed-number' | 'integer-out-of-range' | 'real-out-of-range' | 'unknown-keyword';
 
+/** The operand precision of a real whose value is shared with an already written content operator. */
+export const lockedRealPrecision: unique symbol = Symbol('locked real precision');
+
 // ISO 32000-1:2008, 7.3.8.1: "All streams shall be indirect objects", so array items and dictionary values are direct objects only.
 /** A PDF value that can appear directly in an array or dictionary; stream values require indirect objects under ISO 32000-1:2008, 7.3.8.1. */
 export type PdfDirectObject =
   | { kind: 'null' }
   | { kind: 'boolean'; value: boolean }
   | { kind: 'integer'; value: number }
-  | { kind: 'real'; value: number | Length }
+  | { kind: 'real'; value: number | Length; [lockedRealPrecision]?: number }
   | PdfName
   | PdfString
   | { kind: 'array'; items: Array<PdfDirectObject> }

@@ -246,12 +246,15 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
         },
       };
     },
-    encodeText: (font, text) => {
-      const codes = fontRecord(records, font).encode(text);
-      if (codes.length > 0) {
-        records.fontCommits.uses++;
-      }
-      return codes;
+    prepareText: (font, text, placeMarks) => {
+      const run = fontRecord(records, font).prepareText(text, placeMarks);
+      return {
+        ...run,
+        commit: () => {
+          run.commit();
+          records.fontCommits.uses++;
+        },
+      };
     },
   };
 };

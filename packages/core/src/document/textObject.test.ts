@@ -9,6 +9,7 @@ import { MissingGlyphError, ValidationError } from '../error/validationError.ts'
 import { inflateZlib } from '../flate/inflate.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
 import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { md5 } from '../hash/md5.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { matchText } from '../inspect/text/matchText.ts';
 import { pt } from '../length/length.ts';
@@ -17,7 +18,7 @@ import { buildPdf } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { cmyk, gray } from './color.ts';
-import { pageContent } from './inspectSaved.ts';
+import { entry, pageContent, pageResource, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -50,6 +51,8 @@ const FONT = parseTrueTypeFont(
     variations: [{ selector: 0xe_01_00, defaults: [0x84_5b], glyphs: [] }],
   }),
 );
+
+const digest = (bytes: Uint8Array): string => [...md5(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 const PAGE = { mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) };
 
@@ -91,6 +94,100 @@ const refusedText = (content: ContentBuilder): void => {
 };
 
 describe('content.text', () => {
+  it('preserves the PDF bytes and per-glyph Unicode of text with only spacing marks', () => {
+    const face = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'Spacing-Mark',
+        glyphs: [{ advance: 500 }, { advance: 720 }, { advance: 290 }, { advance: 490 }],
+        characters: [
+          [0x9_15, 1],
+          [0x9_3f, 2],
+          [0x61, 3],
+        ],
+      }),
+    );
+    const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+    const font = embedFont(document, face);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 20);
+        text.show('किa');
+      });
+    });
+    const bytes = document.save().toBytes();
+    expect(digest(bytes)).toBe('fe5494d5f49549549383a92181726c0e');
+    const page = extractText(loadDocument(bytes), 0);
+    expect(page.actualText).toStrictEqual([]);
+    expect(page.glyphs.map(glyph => [glyph.gid, glyph.toUnicode])).toStrictEqual([
+      [1, 'क'],
+      [2, 'ि'],
+      [3, 'a'],
+    ]);
+  });
+
+  it('keeps a spacing mark separate even when the font covers the composed glyph', () => {
+    const face = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'Spacing-NFC',
+        glyphs: [{ advance: 500 }, { advance: 600 }, { advance: 250 }, { advance: 920 }, { advance: 490 }],
+        characters: [
+          [0xb_92, 1],
+          [0xb_d7, 2],
+          [0xb_94, 3],
+          [0x61, 4],
+        ],
+      }),
+    );
+    const input = '\u0b92\u0bd7a';
+    const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+    const font = embedFont(document, face);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 20);
+        text.show(input);
+      });
+    });
+    const bytes = document.save().toBytes();
+    expect(digest(bytes)).toBe('c18834886eeb15de5b3ec2a70075c655');
+    const page = extractText(loadDocument(bytes), 0);
+    expect(page.actualText).toStrictEqual([]);
+    expect(page.glyphs.map(glyph => [glyph.gid, glyph.toUnicode])).toStrictEqual([
+      [1, '\u0b92'],
+      [2, '\u0bd7'],
+      [4, 'a'],
+    ]);
+    expect(face.textWidth(input, 1000)).toBe(1340);
+  });
+
+  it('writes the same content and font program for text without combining marks', () => {
+    const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+    const font = embedFont(document, FONT);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 11.5);
+        text.matrix(1, 0.2, 0, 1, 10, 80);
+        text.characterSpacing(1.25);
+        text.horizontalScaling(85);
+        for (const line of ['AB A', 'A\u{A0}B\u{20BB7}', '\u{845B}\u{E0100}A\u{AD}B\u{200B}']) {
+          text.show(line);
+          text.move(0, -12);
+        }
+      });
+    });
+    const saved = loadDocument(document.save().toBytes());
+    const page = saved.get(saved.page(0).reference);
+    const type0 = pageResource(saved, 0, 'Font', 'F1');
+    const descendants = entry(saved, type0, 'DescendantFonts');
+    if (descendants.kind !== 'array') {
+      throw new Error('the embedded font has no CIDFont');
+    }
+    const descriptor = entry(saved, resolved(saved, descendants.items[0]), 'FontDescriptor');
+    expect([digest(streamBytes(entry(saved, page, 'Contents'))), digest(streamBytes(entry(saved, descriptor, 'FontFile2')))]).toStrictEqual([
+      'b92d911965ed7e99ee8e5b4e078b008d',
+      'ebc86e410caad218d035508098275b3c',
+    ]);
+  });
+
   it('writes BT, Tf, Tm, Tj with two-byte codes, Td, Tc, Tz, Ts and ET, one operator to a line', () => {
     const content = drawn((page, font) => {
       page.text(text => {

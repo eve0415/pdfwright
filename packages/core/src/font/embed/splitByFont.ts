@@ -1,101 +1,107 @@
 import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
-import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { TextOptions } from '../fontFile/textOptions.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { isVariationSelector, trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
+import { shouldPlaceMarks } from '../fontFile/textOptions.ts';
+import { baseGlyph, fontCoverageClusters, hasMarkCodePoints, mapCluster } from '../fontFile/textUnits.ts';
+import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
-import { baseGlyph, sequenceGlyph } from './textUnits.ts';
-
-/** A run of text and the index in the fonts given of the font that shows it, or undefined when no font maps its characters. */
+/** A run of text and the index in the fonts given of the font that shows it, or undefined when no font maps it. */
 export interface FontRun {
   readonly font: number | undefined;
   readonly text: string;
 }
 
-interface Candidate {
-  readonly font: TrueTypeFont;
-  readonly internals: TrueTypeInternals;
+interface Coverage {
+  readonly first: number;
+  readonly exact: boolean;
 }
 
-// Whether a font draws a unit with the glyph show gives it: for a character and the selector after it, the glyph its format 14 subtable gives the sequence.
-const drawsAll = (candidate: Candidate, codePoint: number, selector: number | undefined): boolean =>
-  (selector === undefined ? baseGlyph(candidate.font, codePoint) : (sequenceGlyph(candidate.font, candidate.internals, codePoint, selector) ?? 0)) !== 0;
-
-// Whether a font draws the character of a unit alone, as show does for a sequence the font does not list.
-const drawsBase = (candidate: Candidate, codePoint: number): boolean => baseGlyph(candidate.font, codePoint) !== 0;
-
 /**
- * Splits text into runs by the font that shows each character, segmenting it as `textWidth` measures and `show` draws it: a character with the variation selector after it is one unit.
- * A unit stays in the font of the unit before it when that font maps all of it, the variation sequence included; otherwise it takes the first font that does, or, when no font maps the sequence, the font before it or the first font that maps the character alone, which `show` then draws with the character's own glyph.
- * A unit no font maps, an unpaired surrogate included, is in a run whose font is undefined. A variation selector with nothing before it stays in the run it falls in, so the runs' texts join back to the text; `show` drops it.
- * Each distinct unit is looked up in every font once, so the work is the text's length plus its distinct units times the fonts.
- * Throws InvalidArgumentError for a font `parseTrueTypeFont` did not return.
+ * Splits text into runs by font. With marks: 'place' (the default), one font must cover each base with its attached nonspacing or enclosing marks, using the same composition and variation sequences as `show`.
+ * With marks: 'leave', all clusters select fonts per glyph, keeping variation sequences together. A composable pair split across fonts stays decomposed. Clusters with only spacing marks select fonts per glyph in either mode.
+ * A cluster stays in the preceding font if that font covers it, or takes the first font that does. A font that covers every explicit variation sequence takes precedence over one that falls back to a base glyph.
+ * If no font covers a cluster, its run has an undefined font. Unattached variation selectors stay in the surrounding run so the run texts join back to the input.
+ * Each distinct cluster scans the fonts up to the first exact match once. Each occurrence can also check its preceding font, so the work is bounded by the text length plus the total length of the distinct clusters times the number of fonts.
+ * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. Use `drawGlyphs` for fully shaped text.
+ * Throws InvalidArgumentError for a font `parseTrueTypeFont` did not return, or with reason text-marks for an invalid marks value. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text.
  */
-export const splitByFont = (text: string, fonts: ReadonlyArray<TrueTypeFont>): ReadonlyArray<FontRun> => {
-  const candidates = fonts.map((font): Candidate => {
+export const splitByFont = (text: string, fonts: ReadonlyArray<TrueTypeFont>, options?: TextOptions): ReadonlyArray<FontRun> => {
+  const placeMarks = shouldPlaceMarks(options?.marks);
+  const candidates = fonts.map(font => {
     const internals = trueTypeInternalsOf(font);
     if (internals === undefined) {
       throw new InvalidArgumentError('splitByFont accepts only fonts parseTrueTypeFont read');
     }
     return { font, internals };
   });
-  const characters = Array.from(text);
   const runs: Array<{ font: number | undefined; text: string }> = [];
-  let current: number | undefined;
-  const first = new Map<string, { readonly all: number; readonly base: number }>();
-  // Variation selectors read before the first unit, which join its run.
-  let leading = '';
-  for (let index = 0; index < characters.length; index++) {
-    const character = characters[index] ?? '';
-    const codePoint = character.codePointAt(0) ?? 0;
-    const last = runs.at(-1);
-    // A selector right after a character is read with it below, so one met here has nothing before it.
-    if (isVariationSelector(codePoint)) {
-      if (last === undefined) {
-        leading += character;
-      } else {
-        last.text += character;
+  const append = (source: string, last: { font: number | undefined; text: string } | undefined, font: number | undefined): void => {
+    if (last !== undefined && last.font === font) {
+      last.text += source;
+    } else {
+      runs.push({ font, text: source });
+    }
+  };
+  if (!hasMarkCodePoints(text)) {
+    const cache = new Map<string, number>();
+    for (const character of text) {
+      const codePoint = character.codePointAt(0) ?? 0;
+      let first = cache.get(character);
+      if (first === undefined) {
+        first = candidates.findIndex(candidate => baseGlyph(candidate.font, codePoint) !== 0);
+        cache.set(character, first);
       }
+      const last = runs.at(-1);
+      const current = last?.font;
+      const stay = first !== -1 && current !== undefined && current > first ? candidates[current] : undefined;
+      const font = stay !== undefined && baseGlyph(stay.font, codePoint) !== 0 ? current : first === -1 ? undefined : first;
+      append(character, last, font);
+    }
+    return runs.map(run => Object.freeze(run));
+  }
+  const cache = new Map<string, Coverage>();
+  let leading = '';
+  for (const cluster of fontCoverageClusters(text, !placeMarks)) {
+    if (cluster.units.length === 0) {
+      leading = cluster.text;
       continue;
     }
-    const next = characters[index + 1] ?? '';
-    const selector = isVariationSelector(next.codePointAt(0) ?? 0) ? next.codePointAt(0) : undefined;
-    // The first font that draws the unit, and the first that draws its character alone, depend on the unit only, so each distinct unit scans the fonts once.
-    const key = selector === undefined ? character : character + next;
-    let firsts = first.get(key);
-    if (firsts === undefined) {
-      firsts = {
-        all: candidates.findIndex(candidate => drawsAll(candidate, codePoint, selector)),
-        base: candidates.findIndex(candidate => drawsBase(candidate, codePoint)),
-      };
-      first.set(key, firsts);
+    const key = cluster.units.map(unit => unit.text).join('');
+    let coverage = cache.get(key);
+    if (coverage === undefined) {
+      let firstExact = -1;
+      let firstFallback = -1;
+      for (const [index, candidate] of candidates.entries()) {
+        const { glyphs, exact } = mapCluster(cluster.units, candidate.font, candidate.internals);
+        if (glyphs.every(glyph => glyph.glyph !== 0)) {
+          if (exact) {
+            firstExact = index;
+            break;
+          }
+          if (firstFallback === -1) {
+            firstFallback = index;
+          }
+        }
+      }
+      coverage = firstExact === -1 ? { first: firstFallback, exact: false } : { first: firstExact, exact: true };
+      cache.set(key, coverage);
     }
-    const stay = current === undefined ? undefined : candidates[current];
-    let font: number | undefined;
-    if (stay !== undefined && drawsAll(stay, codePoint, selector)) {
-      font = current;
-    } else if (firsts.all !== -1) {
-      font = firsts.all;
-    } else if (stay !== undefined && drawsBase(stay, codePoint)) {
-      font = current;
-    } else {
-      font = firsts.base === -1 ? undefined : firsts.base;
+    const last = runs.at(-1);
+    const current = last?.font;
+    const stay = coverage.first !== -1 && current !== undefined && current > coverage.first ? candidates[current] : undefined;
+    let font = coverage.first === -1 ? undefined : coverage.first;
+    if (stay !== undefined) {
+      const { glyphs, exact } = mapCluster(cluster.units, stay.font, stay.internals);
+      if (exact === coverage.exact && glyphs.every(glyph => glyph.glyph !== 0)) {
+        font = current;
+      }
     }
-    const unit = selector === undefined ? character : character + next;
-    if (selector !== undefined) {
-      index++;
-    }
-    if (last === undefined) {
-      runs.push({ font, text: leading + unit });
-    } else if (last.font === font) {
-      last.text += unit;
-    } else {
-      runs.push({ font, text: unit });
-    }
-    current = font;
+    append(leading + cluster.text, last, font);
+    leading = '';
   }
-  if (runs.length === 0 && leading.length > 0) {
+  if (leading !== '') {
     runs.push({ font: undefined, text: leading });
   }
-  return runs.map(run => Object.freeze({ font: run.font, text: run.text }));
+  return runs.map(run => Object.freeze(run));
 };

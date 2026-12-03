@@ -1,5 +1,6 @@
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { HheaTable, Os2Table } from './fontMetrics.ts';
+import type { TextOptions } from './textOptions.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -8,6 +9,8 @@ import { readCmapTable } from '../trueType/cmapTable.ts';
 
 import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
 import { readFontTables } from './fontTables.ts';
+import { shouldPlaceMarks } from './textOptions.ts';
+import { baseGlyph, hasMarkCodePoints, mapCluster, sourceClusters } from './textUnits.ts';
 import { isVariationSelector, registerTrueTypeInternals } from './trueTypeInternals.ts';
 
 /** Limits and input handling for `parseTrueTypeFont`. */
@@ -93,12 +96,14 @@ export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   readonly advanceWidth: (glyphId: number) => number;
   /**
    * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, divided by unitsPerEm and then multiplied by fontSize, so a width that a double can hold is finite at any size.
-   * The string is read by code point, not by UTF-16 code unit, and each code point is mapped through the Unicode `cmap` subtable alone: there is no shaping, kerning, ligature or normalization, so pass NFC text, because a combining sequence is measured as its separate characters.
-   * A code point the font does not map, including an unpaired surrogate, adds the advance of glyph 0 (.notdef).
+   * Measures a base and its following marks as `show` draws them. Uses NFC composition for clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0 when the composed glyphs exist. It preserves singleton mappings and explicit variation sequences.
+   * Attached nonspacing and enclosing marks left after composition have zero advance with marks: 'place' (the default), or their nominal advance with marks: 'leave'.
+   * An unmapped character that advances, including an unpaired surrogate, uses glyph 0 (.notdef).
+   * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. For text shaped separately and drawn with `drawGlyphs`, measure the supplied advances.
    * A variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF, or a Mongolian free variation selector U+180B to U+180D or U+180F) adds nothing; when the font's format 14 subtable maps it and the code point before it to a glyph of their own, that glyph's advance replaces the advance of the code point before it.
-   * Throws InvalidArgumentError when fontSize is not a finite number of 0 or more.
+   * Throws InvalidArgumentError when fontSize is not a finite number of 0 or more, or with reason text-marks for an invalid marks value. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text.
    */
-  readonly textWidth: (text: string, fontSize: number) => number;
+  readonly textWidth: (text: string, fontSize: number, options?: TextOptions) => number;
 }
 
 const DEFAULT_MAX_FONT_BYTES = 64 * 1024 * 1024;
@@ -167,7 +172,7 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
 
 /**
  * Reads a TrueType font file, a raw sfnt or a W3C WOFF File Format 1.0 file, and returns a handle for measuring text with it.
- * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth does that work once per code point.
+ * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
  * Malformed files throw ParseError with a `font-*` reason; CFF outlines, collections, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a font past `maxFontBytes` or `maxFontTables`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
 export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOptions = {}): TrueTypeFont<ArrayBuffer> => {
@@ -200,6 +205,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
     const glyph = cmap.glyph(codePoint) ?? 0;
     return glyph < glyphCount ? glyph : 0;
   };
+  const internals = { tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics };
   const font: TrueTypeFont<ArrayBuffer> = Object.freeze({
     format,
     unitsPerEm: headValues.unitsPerEm,
@@ -231,11 +237,22 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
       }
       return advance(glyph);
     },
-    textWidth: (text: string, fontSize: number): number => {
+    textWidth: (text: string, fontSize: number, options?: TextOptions): number => {
+      const placeMarks = shouldPlaceMarks(options?.marks);
       if (!Number.isFinite(fontSize) || fontSize < 0) {
         throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
       }
       let units = 0;
+      if (hasMarkCodePoints(text)) {
+        for (const cluster of sourceClusters(text)) {
+          for (const glyph of mapCluster(cluster.units, font, internals).glyphs) {
+            if (!placeMarks || !glyph.mark) {
+              units += advance(glyph.glyph);
+            }
+          }
+        }
+        return (units / headValues.unitsPerEm) * fontSize;
+      }
       // The code point before a variation selector and its advance; a base of -1 means there is none.
       let base = -1;
       let baseAdvance = 0;
@@ -250,7 +267,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
           base = -1;
           continue;
         }
-        baseAdvance = advance(glyphId(codePoint));
+        baseAdvance = advance(baseGlyph(font, codePoint));
         units += baseAdvance;
         base = codePoint;
       }
@@ -258,6 +275,6 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
       return (units / headValues.unitsPerEm) * fontSize;
     },
   });
-  registerTrueTypeInternals(font, { tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics });
+  registerTrueTypeInternals(font, internals);
   return font;
 };

@@ -381,7 +381,11 @@ describe('embedFont', () => {
         try {
           const handle = embedFont(document, FONT);
           const record = fontHostOf(document)?.records.get(handle);
-          return [record?.encode('ABÄ H葛'), record?.encode('B葛\u{E0100}葛A\u{A0}')];
+          return ['ABÄ H葛', 'B葛\u{E0100}葛A\u{A0}'].map(text => {
+            const prepared = record?.prepareText(text, true);
+            prepared?.commit();
+            return prepared?.codes;
+          });
         } finally {
           vi.unstubAllGlobals();
         }

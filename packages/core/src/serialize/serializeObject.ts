@@ -6,7 +6,7 @@ import { formatLength } from '../length/length.ts';
 import { MAX_INTEGER, formatInteger, formatNumber } from '../number/formatNumber.ts';
 import { assertNameBytes } from '../object/nameBytes.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfInteger, pdfName } from '../object/pdfObject.ts';
+import { lockedRealPrecision, pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { retainStreamBytes, streamSpans } from '../object/streamBytes.ts';
 import { DEFAULT_WALK_LIMITS, ValueWalk } from '../object/valueWalk.ts';
 import { isRegular } from '../parse/characterClass.ts';
@@ -117,7 +117,8 @@ const writeScalar = (writer: ByteWriter, object: Exclude<PdfDirectObject, { kind
       break;
     }
     case 'real': {
-      const token = typeof object.value === 'number' ? formatNumber(object.value, options.fractionDigits) : formatLength(object.value, options.fractionDigits);
+      const precision = object[lockedRealPrecision] ?? options.fractionDigits;
+      const token = typeof object.value === 'number' ? formatNumber(object.value, precision) : formatLength(object.value, precision);
       // ISO 32000-1:2008, 7.3.3 permits integers wherever reals are expected; whole values beyond the supported integer range need a decimal point.
       writer.writeAscii(!token.includes('.') && Math.abs(Number(token)) > MAX_INTEGER ? `${token}.0` : token);
       break;

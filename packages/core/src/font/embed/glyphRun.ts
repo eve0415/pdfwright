@@ -1,5 +1,6 @@
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { MAX_CLUSTER_CODE_UNITS } from '../fontFile/textUnits.ts';
 
 /** One already-shaped glyph, using its original TrueType glyph ID and font units, with positive Y upward; advances and offsets must be finite with magnitude at most 2,147,483,647. */
 export interface PositionedGlyph {
@@ -37,7 +38,6 @@ export interface EncodedGlyphRun {
 
 export const MAX_RUN_GLYPHS = 65_535;
 export const MAX_RUN_TEXT_BYTES = 1_048_576;
-export const MAX_CLUSTER_CODE_UNITS = 256;
 export const MAX_GLYPH_NUMBER = 2_147_483_647;
 
 const array = (value: unknown): value is ReadonlyArray<unknown> => Array.isArray(value);
