@@ -525,7 +525,8 @@ class PaintWalker {
         resolution = this.colourIn(this.read(base), looked, chain, false, base?.kind === 'reference' ? base : undefined);
       }
     } else {
-      resolution = this.colourIn(use.space, use.components, chain, false, use.reference);
+      // A space read before an edit of the document may no longer be what its reference resolves to, so it is not known by the reference.
+      resolution = this.colourIn(use.space, use.components, chain, false, use.revision === this.objects.objectRevision ? use.reference : undefined);
     }
     if (byResources === undefined) {
       byResources = new Map();

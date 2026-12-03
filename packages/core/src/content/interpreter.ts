@@ -139,6 +139,8 @@ export interface ColorSpaceUse {
   readonly pattern: PatternUse | undefined;
   /** The indirect object the ColorSpace resource refers to, when it is one, which stays the same however often the space is parsed again. */
   readonly reference?: PdfReference;
+  /** The document's object revision when `space` was read from `reference`; after an edit, `space` may no longer be what `reference` resolves to. */
+  readonly revision?: number;
 }
 
 /** A soft mask set by a graphics state parameter dictionary's SMask entry (ISO 32000-1:2008, 11.6.5.2, Table 144). */
@@ -2142,7 +2144,7 @@ class Interpreter {
     const value = this.resource(step, COLOR_SPACE, name);
     const space = value === undefined ? undefined : this.deref(value);
     const use: ColorSpaceUse = { space, resourceName: name, components: this.initialComponents(space), pattern: undefined };
-    return value?.kind === 'reference' ? { ...use, reference: value } : use;
+    return value?.kind === 'reference' ? { ...use, reference: value, revision: this.document.objects.objectRevision } : use;
   }
 
   // 8.6.8, Table 74: "In a Lab or ICCBased colour space, the initial colour shall have all components equal to 0.0 unless that falls outside the intervals specified by the space's Range entry, in which case the nearest valid value shall be substituted"; "In a Separation or DeviceN colour space, the initial tint value shall be 1.0 for all colorants". A space that cannot be read has none.

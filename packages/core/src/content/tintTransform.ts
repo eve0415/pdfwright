@@ -168,7 +168,7 @@ export const agrees = (value: number, bounds: Bounded | undefined, minimum: numb
 export class TintTransforms {
   private readonly document: DocumentInternals;
   private readonly read: ObjectReader;
-  // Built transforms by the indirect space or function they come from, which stays the same object however often the document parses it again, and by space object for a direct space with a direct function.
+  // Built transforms by the indirect space or function they come from, which stays the same object however often the document parses it again, and by space object for a direct space with a direct function. An entry under a reference always reflects what that reference resolves to at the current object revision: a function is built through the resolver, which reads its current body, a caller passes a space's reference only for a space it read at the current revision, and an edit drops every entry.
   private keyed = new Map<string, Built | undefined>();
   private built = new WeakMap<PdfObject, Built | undefined>();
   private evaluations = 0;
@@ -263,6 +263,7 @@ export class TintTransforms {
   /**
    * The colour that `tints` in a Separation or DeviceN space give in its alternate space (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5): the tint transform "shall be called with a tint value and shall return the corresponding colour component values", one value for each colorant.
    * Undefined for another space, a number of tints the space does not take, a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take, a transform outside the regular class of `createBoundedFunctionReader` or a tint it does not admit, a transform with an indirect object that is not regularly written, and a component that `agrees` does not accept. A transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
+   * `reference`, when given, is the indirect object `space` was read from at the document's current object revision.
    */
   alternate(space: PdfObject | undefined, tints: ReadonlyArray<number>, reference?: PdfReference): AlternateColour | undefined {
     const family = colorSpaceFamily(this.read, space);
