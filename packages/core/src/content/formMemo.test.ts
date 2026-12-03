@@ -75,8 +75,6 @@ describe('the key of a draw', () => {
     ['hiding by optional content', { hidden: true }],
     ['hiding that renderers differ on', { hidden: 'contested' }],
     ['the open marked content', { markedContent: [SEQUENCE] }],
-    ['a hidden open sequence', { markedContent: [{ ...SEQUENCE, hiddenFrom: 0 }] }],
-    ['an agreed hidden open sequence', { markedContent: [{ ...SEQUENCE, agreedFrom: 0 }] }],
     ['the fill colour', { state: { ...STATE, fill: gray(0.5) } }],
     ['the stroke colour', { state: { ...STATE, stroke: gray(0.5) } }],
     ['the font size', { state: { ...STATE, fontSize: 1 } }],
@@ -95,10 +93,19 @@ describe('the key of a draw', () => {
     ['the group blend mode', { state: { ...STATE, group: { ...STATE.group, blendMode: 'Screen' } } }],
     ['the soft mask of a group', { state: { ...STATE, group: { ...STATE.group, softMasked: true } } }],
     ['the transfer function of a cell', { state: { ...STATE, group: { ...STATE.group, transfer: pdfName('Inverse') } } }],
-    ['a negative zero', { state: { ...STATE, fillAlpha: -0 } }],
   ])('differs where %s differs', (_name, changes) => {
     const memo = new FormMemo();
     expect(memo.key(draw(changes))).not.toBe(memo.key(draw()));
+  });
+
+  // Each pair differs in one input and nothing else.
+  it.each<[string, Partial<FormDraw>, Partial<FormDraw>]>([
+    ['whether the innermost open sequence is hidden', { markedContent: [SEQUENCE] }, { markedContent: [{ ...SEQUENCE, hiddenFrom: 0 }] }],
+    ['whether it is hidden in a reading renderers agree on', { markedContent: [{ ...SEQUENCE, hiddenFrom: 0 }] }, { markedContent: [{ ...SEQUENCE, hiddenFrom: 0, agreedFrom: 0 }] }],
+    ['the sign of a zero', { state: { ...STATE, fillAlpha: 0 } }, { state: { ...STATE, fillAlpha: -0 } }],
+  ])('differs where %s differs', (_name, left, right) => {
+    const memo = new FormMemo();
+    expect(memo.key(draw(left))).not.toBe(memo.key(draw(right)));
   });
 });
 

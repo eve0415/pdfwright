@@ -1862,7 +1862,7 @@ describe('forms walked once for each state', () => {
       { number: 101, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 750 750 re f') },
       formWith(110, '/Font<</T3 100 0 R>>', 'BT /T3 10 Tf 1 0 0 rg (b) Tj ET'),
     ];
-    const page = { content: '/F Do BT /T3 10 Tf (a) Tj ET /F Do', resources: '/XObject<</F 110 0 R>>/Font<</T3 100 0 R>>' };
+    const page = { content: '/T3 10 Tf /F Do BT (a) Tj ET /F Do', resources: '/XObject<</F 110 0 R>>/Font<</T3 100 0 R>>' };
     expect([walk(page, objects).paints.map(paint => describePaint(paint)), once(page, objects).paints.map(paint => describePaint(paint))]).toStrictEqual([
       ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 1 0 0'],
       ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 1 0 0'],
