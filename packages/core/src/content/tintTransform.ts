@@ -1,13 +1,15 @@
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { Bounded, BoundedFunction } from '../function/boundedFunction.ts';
+import type { CalculatorWord } from '../function/calculatorFunction.ts';
 import type { FunctionResolver, PdfFunction } from '../function/pdfFunction.ts';
-import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
+import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { ObjectReader } from './defaultColorSpace.ts';
 
 import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { decodedData, numberOf } from '../font/fontValues.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
+import { readCalculatorProgram } from '../function/calculatorFunction.ts';
 import { createPdfFunctionReader } from '../function/pdfFunction.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
@@ -20,11 +22,19 @@ export interface AlternateColour {
   readonly components: ReadonlyArray<number>;
 }
 
-/** A built tint transform, the same on bounds, and the bytes each evaluation charges to the operation: the length of every Type 4 program in it and 2^m × n for every sampled function of m inputs and n outputs, the work an evaluation can do beyond its outputs. */
+/** What a tint transform gives for one set of tints: its outputs and the same on bounds, or undefined for a transform that cannot be evaluated at them. */
+interface Evaluation {
+  readonly outputs: ReadonlyArray<number>;
+  readonly bounded: ReadonlyArray<Bounded> | undefined;
+}
+
+/** A built tint transform, the same on bounds, the bytes each evaluation charges to the operation (`evaluationCost`), its evaluations so far by their tints, and the last tints it was asked for with their evaluation. */
 interface Built {
   readonly evaluate: PdfFunction;
   readonly bounded: BoundedFunction;
   readonly cost: number;
+  readonly evaluations: Map<string, Evaluation | undefined>;
+  last: { readonly tints: ReadonlyArray<number>; readonly evaluation: Evaluation | undefined } | undefined;
 }
 
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
@@ -32,6 +42,113 @@ const FUNCTION_TYPE = pdfName('FunctionType').bytes;
 const NEAR = 2 ** -12;
 const SIZE = pdfName('Size').bytes;
 const RANGE = pdfName('Range').bytes;
+const BITS_PER_SAMPLE = pdfName('BitsPerSample').bytes;
+const C0 = pdfName('C0').bytes;
+const FUNCTIONS = pdfName('Functions').bytes;
+const DOMAIN = pdfName('Domain').bytes;
+// The processed bytes an evaluation charges, measured to follow the time it takes whatever the functions' types: for the work of an evaluation besides its functions; for an evaluation that fails, which builds an error; for each output of a sampled function, which it also reads on bounds, and each of the 2^m samples it interpolates for it and each bit and input of each; for each output of an exponential function; for a stitching function, and for each of its subfunctions, whose Bounds it searches on bounds too; for each byte of a calculator program, for each of its inputs and outputs, which it clips and copies, and for each operator in it that does more than one step of arithmetic.
+const EVALUATION_BYTES = 192;
+const FAILED_EVALUATION_BYTES = 512;
+const SAMPLE_BYTES = 3;
+const SAMPLED_OUTPUT_BYTES = 64;
+const EXPONENTIAL_OUTPUT_BYTES = 96;
+const STITCHING_BYTES = 16;
+const SUBFUNCTION_BYTES = 5;
+const PROGRAM_BYTES = 3;
+const PROGRAM_VALUE_BYTES = 16;
+// roll moves up to the 100 values a stack holds; and, or and xor on integers run a loop over 32 bits; an arithmetic operator computes its result and its bounds, each rounded.
+const OPERATOR_BYTES: ReadonlyMap<string, number> = new Map([
+  ['roll', 256],
+  ['and', 24],
+  ['or', 24],
+  ['xor', 24],
+  ...[
+    'abs',
+    'add',
+    'atan',
+    'ceiling',
+    'cos',
+    'cvi',
+    'cvr',
+    'div',
+    'exp',
+    'floor',
+    'idiv',
+    'ln',
+    'log',
+    'mod',
+    'mul',
+    'neg',
+    'round',
+    'sin',
+    'sqrt',
+    'sub',
+    'truncate',
+  ].map(word => [word, 8] as const),
+]);
+// The bytes each lookup of an evaluation charges for each tint: comparing it with the last tints, and spelling it in the key of the evaluations kept.
+const COMPARED_TINT_BYTES = 1;
+const KEYED_TINT_BYTES = 4;
+// The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
+const MAX_EVALUATIONS = 4096;
+const MAX_EVALUATION_NUMBERS = 65_536;
+
+// The tints exactly, -0 apart from 0, since String gives each other number its own shortest round-trip spelling.
+const tintsKey = (tints: ReadonlyArray<number>): string => tints.map(tint => (Object.is(tint, -0) ? '-0' : String(tint))).join(' ');
+
+// The bytes a calculator program's operators charge beyond its length, each word counted as the program reads it, comments removed.
+const operatorCost = (words: ReadonlyArray<CalculatorWord>): number =>
+  words.reduce((sum, word) => sum + (typeof word === 'string' ? (OPERATOR_BYTES.get(word) ?? 0) : operatorCost(word.words)), 0);
+
+/**
+ * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: each of the n outputs of a sampled function of m inputs and its 2^m × (BitsPerSample + m) sample bits and inputs (ISO 32000-1:2008, 7.10.2), each output of an exponential function, its C0 or one where C0 is absent or null (7.10.3), a stitching function and each of its subfunctions plus its costliest subfunction, the one an evaluation evaluates (7.10.4), and each byte, input and output and costly operator of a calculator program, `streams` giving each stream's decoded data (7.10.5).
+ * Each object, and each Functions array however many stitching functions share it, is costed once, one processed byte for each object and each array entry walked, so that the walk is linear in the graph.
+ */
+const evaluationCost = (value: PdfObject, resolve: FunctionResolver, streams: WeakMap<PdfObject, Uint8Array>, known: Map<PdfObject, number>): number => {
+  const object = value.kind === 'reference' ? resolve(value) : value;
+  const cached = known.get(object);
+  if (cached !== undefined) {
+    return cached;
+  }
+  currentMeter().charge(1);
+  // 7.3.7: a null value, direct or through a reference, is an absent entry.
+  const entry = (dictionary: PdfDictionaryEntries | undefined, key: Uint8Array): PdfObject | undefined => {
+    const item = dictionary?.get(key);
+    const direct = item?.kind === 'reference' ? resolve(item) : item;
+    return direct?.kind === 'null' ? undefined : direct;
+  };
+  const dictionary = object.kind === 'stream' ? object.dictionary : object.kind === 'dictionary' ? object.entries : undefined;
+  const items = (key: Uint8Array): ReadonlyArray<PdfDirectObject> => {
+    const item = entry(dictionary, key);
+    return item?.kind === 'array' ? item.items : [];
+  };
+  let cost = 0;
+  const type = numberOf(entry(dictionary, FUNCTION_TYPE));
+  if (type === 0) {
+    const inputs = items(SIZE).length;
+    const outputs = items(RANGE).length / 2;
+    cost = outputs * (SAMPLED_OUTPUT_BYTES + SAMPLE_BYTES * 2 ** inputs * ((numberOf(entry(dictionary, BITS_PER_SAMPLE)) ?? 0) + inputs));
+  } else if (type === 2) {
+    cost = EXPONENTIAL_OUTPUT_BYTES * (entry(dictionary, C0) === undefined ? 1 : items(C0).length);
+  } else if (type === 3) {
+    const functions = entry(dictionary, FUNCTIONS);
+    const subfunctions = functions?.kind === 'array' ? functions.items : [];
+    let costliest = functions === undefined ? 0 : known.get(functions);
+    if (costliest === undefined && functions !== undefined) {
+      currentMeter().charge(subfunctions.length);
+      costliest = subfunctions.reduce((most, item) => Math.max(most, evaluationCost(item, resolve, streams, known)), 0);
+      known.set(functions, costliest);
+    }
+    cost = STITCHING_BYTES + SUBFUNCTION_BYTES * subfunctions.length + (costliest ?? 0);
+  } else if (type === 4) {
+    const program = streams.get(object);
+    cost =
+      (program === undefined ? 0 : program.length * PROGRAM_BYTES + operatorCost(readCalculatorProgram(program))) +
+      PROGRAM_VALUE_BYTES * ((items(DOMAIN).length + items(RANGE).length) / 2);
+  }
+  known.set(object, cost);
+  return cost;
+};
 
 /**
  * Whether a component of an alternate colour is the one every renderer computes, within what the walk reports: its bounds lie within the component's range, so that no renderer clamps it, and either every arithmetic gives the same value, or every one gives a value strictly inside the range within NEAR × the range of the others, which differ by rounding only.
@@ -44,26 +161,49 @@ export const agrees = (value: number, bounds: Bounded | undefined, minimum: numb
   value <= bounds.high &&
   (bounds.low === bounds.high || (bounds.low > minimum && bounds.high < maximum && bounds.high - bounds.low <= (maximum - minimum) * NEAR));
 
-/** Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes. */
+/**
+ * Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes.
+ * Each tint transform is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time. An indirect space, or a space whose tint transform is indirect, is known by its object number and generation, so that parsing it again finds what was kept; an edit of the document's objects drops everything kept.
+ */
 export class TintTransforms {
   private readonly document: DocumentInternals;
   private readonly read: ObjectReader;
-  private readonly built = new WeakMap<PdfObject, Built | undefined>();
+  // Built transforms by the indirect space or function they come from, which stays the same object however often the document parses it again, and by space object for a direct space with a direct function. An entry under a reference always reflects what that reference resolves to at the current object revision: a function is built through the resolver, which reads its current body, a caller passes a space's reference only for a space it read at the current revision, and an edit drops every entry.
+  private keyed = new Map<string, Built | undefined>();
+  private built = new WeakMap<PdfObject, Built | undefined>();
+  private evaluations = 0;
+  private numbers = 0;
+  private revision: number;
 
   constructor(document: DocumentInternals, read: ObjectReader) {
     this.document = document;
     this.read = read;
+    this.revision = document.objects.objectRevision;
   }
 
-  // The space's tint transform, built once whether or not it can be read: a function that fails to build is not kept by a function reader, and building it again on every call would count its objects again.
-  private transform(space: PdfObject & { readonly kind: 'array' }): Built | undefined {
-    if (this.built.has(space)) {
-      return this.built.get(space);
+  // The space's tint transform, built once whether or not it can be read: a function that fails to build is not kept by a function reader, and building it again on every call would count its objects again. An edit of the document's objects drops every transform and evaluation kept, since any object a transform reads may have changed.
+  private transform(space: PdfObject & { readonly kind: 'array' }, reference: PdfReference | undefined): Built | undefined {
+    if (this.document.objects.objectRevision !== this.revision) {
+      this.revision = this.document.objects.objectRevision;
+      this.keyed = new Map();
+      this.built = new WeakMap();
+      this.evaluations = 0;
+      this.numbers = 0;
+    }
+    const value = space.items[3];
+    const key =
+      reference !== undefined
+        ? `space ${String(reference.objectNumber)} ${String(reference.generation)}`
+        : value?.kind === 'reference'
+          ? `function ${String(value.objectNumber)} ${String(value.generation)}`
+          : undefined;
+    if (key === undefined ? this.built.has(space) : this.keyed.has(key)) {
+      return key === undefined ? this.built.get(space) : this.keyed.get(key);
     }
     const { document } = this;
-    let cost = 0;
+    const streams = new WeakMap<PdfObject, Uint8Array>();
     const resolved = new Map<string, PdfObject>();
-    // 7.10.5: a Type 4 function is a stream whose data is a program without loops, so an evaluation executes at most its operators; 7.10.2: a sampled function interpolates between the 2^m samples around its input for each output. A stream that cannot be decoded is a function that cannot be read.
+    // A stream that cannot be decoded is a function that cannot be read.
     const decode = (value: PdfDirectObject): PdfObject => {
       // A function object a renderer fails to read makes it refuse the whole function, as Ghostscript 10.05.1 does for a number of 256 characters or more.
       if (value.kind === 'reference' && !document.objects.spelling(value.objectNumber).regular) {
@@ -77,15 +217,9 @@ export class TintTransforms {
       if (typeof data === 'string') {
         throw new ParseError(`a tint transform cannot be decoded: ${data}`, 0);
       }
-      const type = numberOf(document.objects.deref(object.dictionary.get(FUNCTION_TYPE)));
-      if (type === 4) {
-        cost += data.length;
-      } else if (type === 0) {
-        const inputs = document.objects.deref(object.dictionary.get(SIZE));
-        const range = document.objects.deref(object.dictionary.get(RANGE));
-        cost += 2 ** Math.min(inputs?.kind === 'array' ? inputs.items.length : 0, 8) * (range?.kind === 'array' ? range.items.length / 2 : 0);
-      }
-      return { kind: 'stream', dictionary: object.dictionary, data };
+      const decoded: PdfObject = { kind: 'stream', dictionary: object.dictionary, data };
+      streams.set(decoded, data);
+      return decoded;
     };
     // Each object is read and decoded once, for the function and for its bounds.
     const resolve: FunctionResolver = value => {
@@ -100,25 +234,38 @@ export class TintTransforms {
       }
       return object;
     };
-    const value = space.items[3];
     let built: Built | undefined;
     try {
       const evaluate = value === undefined ? undefined : createPdfFunctionReader(resolve)(value);
-      built = evaluate === undefined || value === undefined ? undefined : { evaluate, bounded: createBoundedFunctionReader(resolve)(value), cost };
+      built =
+        evaluate === undefined || value === undefined
+          ? undefined
+          : {
+              evaluate,
+              bounded: createBoundedFunctionReader(resolve)(value),
+              cost: EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map()),
+              evaluations: new Map(),
+              last: undefined,
+            };
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
     }
-    this.built.set(space, built);
+    if (key === undefined) {
+      this.built.set(space, built);
+    } else {
+      this.keyed.set(key, built);
+    }
     return built;
   }
 
   /**
    * The colour that `tints` in a Separation or DeviceN space give in its alternate space (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5): the tint transform "shall be called with a tint value and shall return the corresponding colour component values", one value for each colorant.
    * Undefined for another space, a number of tints the space does not take, a transform that cannot be read or evaluated or gives a number of outputs the alternate space does not take, a transform outside the regular class of `createBoundedFunctionReader` or a tint it does not admit, a transform with an indirect object that is not regularly written, and a component that `agrees` does not accept. A transform past the limits of PDF functions, or evaluations past the operation's processed bytes, throw ResourceLimitError.
+   * `reference`, when given, is the indirect object `space` was read from at the document's current object revision.
    */
-  alternate(space: PdfObject | undefined, tints: ReadonlyArray<number>): AlternateColour | undefined {
+  alternate(space: PdfObject | undefined, tints: ReadonlyArray<number>, reference?: PdfReference): AlternateColour | undefined {
     const family = colorSpaceFamily(this.read, space);
     if (space?.kind !== 'array' || (family !== 'Separation' && family !== 'DeviceN')) {
       return undefined;
@@ -127,27 +274,60 @@ export class TintTransforms {
     const inputs = family === 'Separation' ? 1 : colorants?.kind === 'array' ? colorants.items.length : 0;
     const alternate = this.read(space.items[2]);
     const ranges = componentRanges(this.read, alternate);
-    const transform = this.transform(space);
+    const transform = this.transform(space, reference);
     if (tints.length !== inputs || ranges === undefined || transform === undefined) {
       return undefined;
     }
-    currentMeter().charge(transform.cost);
-    let outputs: ReadonlyArray<number>;
-    try {
-      outputs = transform.evaluate(tints);
-    } catch (error: unknown) {
-      if (!unreadable(error)) {
-        throw error;
-      }
+    const evaluation = this.evaluation(transform, tints);
+    if (evaluation === undefined) {
       return undefined;
     }
-    const bounds = tints.map(tint => boundedReal(tint));
-    const bounded = bounds.every(value => value !== undefined) ? transform.bounded(bounds) : undefined;
+    const { outputs, bounded } = evaluation;
     if (outputs.length * 2 !== ranges.length || bounded?.length !== outputs.length) {
       return undefined;
     }
     const components = [...outputs];
     const agreed = components.every((value, index) => agrees(value, bounded[index], ranges[index * 2] ?? 0, ranges[index * 2 + 1] ?? 1));
     return agreed ? { space: alternate, components } : undefined;
+  }
+
+  // The transform's evaluation at the tints: the one kept, or a new one, charged to the operation and kept while the instance holds fewer than its limits; a function is the same for the same tints, so a kept evaluation is the one evaluating again gives. Every lookup charges for comparing the tints with the last kept ones it was asked for, and one that differs for spelling them in a key.
+  private evaluation(transform: Built, tints: ReadonlyArray<number>): Evaluation | undefined {
+    const meter = currentMeter();
+    meter.charge(COMPARED_TINT_BYTES * tints.length);
+    const { last } = transform;
+    if (last?.tints.length === tints.length && last.tints.every((tint, index) => Object.is(tint, tints[index]))) {
+      return last.evaluation;
+    }
+    meter.charge(KEYED_TINT_BYTES * tints.length);
+    const key = tintsKey(tints);
+    const known = transform.evaluations.get(key);
+    if (known !== undefined || transform.evaluations.has(key)) {
+      transform.last = { tints: [...tints], evaluation: known };
+      return known;
+    }
+    currentMeter().charge(transform.cost);
+    let outputs: ReadonlyArray<number> | undefined;
+    try {
+      outputs = transform.evaluate(tints);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      currentMeter().charge(FAILED_EVALUATION_BYTES);
+    }
+    let evaluation: Evaluation | undefined;
+    if (outputs !== undefined) {
+      const bounds = tints.map(tint => boundedReal(tint));
+      evaluation = { outputs, bounded: bounds.every(value => value !== undefined) ? transform.bounded(bounds) : undefined };
+    }
+    const numbers = tints.length + (evaluation === undefined ? 0 : evaluation.outputs.length + 2 * (evaluation.bounded?.length ?? 0));
+    if (this.evaluations < MAX_EVALUATIONS && this.numbers + numbers <= MAX_EVALUATION_NUMBERS) {
+      this.evaluations++;
+      this.numbers += numbers;
+      transform.evaluations.set(key, evaluation);
+      transform.last = { tints: [...tints], evaluation };
+    }
+    return evaluation;
   }
 }

@@ -77,6 +77,34 @@ const sampledAtZero = (entries: string): string => evaluateFunction(streamBody(`
 // A type 2 function that gives 0.2, written in the number of characters given.
 const constant = (characters: number): string => `<</FunctionType 2/Domain[0 1]/C0[0.2${'0'.repeat(characters - 3)}]/C1[0.2]/N 1>>`;
 
+// The bytes each call charges, after the transform of space `number` is built at the tints given first.
+const charges = (objects: ReadonlyArray<TestObject>, number: number, calls: ReadonlyArray<ReadonlyArray<number>>): ReadonlyArray<number> =>
+  inOperation(() => {
+    const document = textPdf({ pages: [{ content: '' }], objects });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const transforms = new TintTransforms(document, read);
+    const space = read(pdfReference(number, 0));
+    return calls.map(tints => {
+      const before = currentMeter().used;
+      transforms.alternate(space, tints);
+      return currentMeter().used - before;
+    });
+  });
+
+// The bytes the first evaluation of space 100 charges, building its transform, under a budget of `budget`.
+const firstCharge = (objects: ReadonlyArray<TestObject>, budget: number): number =>
+  withOperation([], { maxProcessedBytes: budget, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    const document = textPdf({ pages: [{ content: '' }], objects });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const space = read(pdfReference(100, 0));
+    const before = currentMeter().used;
+    new TintTransforms(document, read).alternate(space, [0.3]);
+    return currentMeter().used - before;
+  });
+
+// 20 DeviceN tints: the first given and 0.5 for the others.
+const twentyTints = (first: number): ReadonlyArray<number> => [first, ...Array.from({ length: 19 }, () => 0.5)];
+
 describe('tint transforms', () => {
   it('evaluates the tint transform of a Separation or DeviceN space in its alternate space', () => {
     // ISO 32000-1:2008, 8.6.6.4: the tint transform "shall be called with a tint value and shall return the corresponding colour component values" of the alternate space; 8.6.6.5 calls it with one value per colorant.
@@ -115,7 +143,7 @@ describe('tint transforms', () => {
     expect(results).toStrictEqual(new Set([undefined]));
   });
 
-  it("charges each evaluation of a calculator function the length of its program to the operation's processed bytes", () => {
+  it("charges each evaluation of a calculator function three bytes for each byte of its program to the operation's processed bytes", () => {
     // A Type 4 function has no loops (7.10.5), so one evaluation executes at most its program's operators.
     const charges = inOperation(() => {
       const document = textPdf({ pages: [{ content: '' }], objects: OBJECTS });
@@ -124,22 +152,22 @@ describe('tint transforms', () => {
       const space = read(pdfReference(108, 0));
       transforms.alternate(space, [0.5]);
       const used = [currentMeter().used];
-      for (let index = 0; index < 2; index++) {
-        transforms.alternate(space, [0.5]);
+      for (const tint of [0.25, 0.75]) {
+        transforms.alternate(space, [tint]);
         used.push(currentMeter().used);
       }
       return used.slice(1).map((value, index) => value - (used[index] ?? 0));
     });
-    // And one byte for the function evaluated on bounds.
-    expect(charges).toStrictEqual([LONG_PROGRAM.length + 1, LONG_PROGRAM.length + 1]);
-    // Under a budget of 100 programs, which reading the document also spends, 100 evaluations are refused rather than run.
+    // 192 for the evaluation, three for each of the program's 39,995 bytes, 16 for each of its input and output, one for the function evaluated on bounds, and five for looking the tint up.
+    expect(charges).toStrictEqual([120_215, 120_215]);
+    // Under a budget of 100 programs, which reading the document also spends, 100 evaluations at tints of their own are refused rather than run.
     expect(() => {
       withOperation([], { maxProcessedBytes: LONG_PROGRAM.length * 100, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
         const document = textPdf({ pages: [{ content: '' }], objects: OBJECTS });
         const transforms = new TintTransforms(document, value => (value?.kind === 'stream' ? value : document.objects.deref(value)));
         const space = document.objects.deref(pdfReference(108, 0));
         for (let index = 0; index < 100; index++) {
-          transforms.alternate(space, [0.5]);
+          transforms.alternate(space, [index / 100]);
         }
       });
     }).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
@@ -296,8 +324,8 @@ describe('tint transforms', () => {
     ]);
   });
 
-  it('evaluates one path through nested stitching functions on bounds, one function each, counting each against the processed bytes', () => {
-    // 15 stitching functions, each whose two subfunctions are the next, end in a type 2 function; Encode maps the bound 0.5 and 0.25 to themselves. Inside a subdomain the walk evaluates the 16 functions once; on the bound, which renderers place differently, it stops at the first.
+  it('evaluates one path through nested stitching functions on bounds, one function each, counting each against the processed bytes besides the charge of the evaluation', () => {
+    // 15 stitching functions, each whose two subfunctions are the next, end in a type 2 function; Encode maps the bound 0.5 and 0.25 to themselves. Inside a subdomain the walk evaluates the 16 functions once; on the bound, which renderers place differently, it stops at the first. Each is measured after the transform is built at the other tint.
     const objects: ReadonlyArray<TestObject> = [
       { number: 100, body: '[/Separation/Spot/DeviceGray 120 0 R]' },
       ...Array.from({ length: 15 }, (_, level) => ({
@@ -312,14 +340,15 @@ describe('tint transforms', () => {
         const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
         const transforms = new TintTransforms(document, read);
         const space = read(pdfReference(100, 0));
-        transforms.alternate(space, [tint]);
+        transforms.alternate(space, [tint === 0.25 ? 0.5 : 0.25]);
         const before = currentMeter().used;
         const result = transforms.alternate(space, [tint]);
         return [result === undefined ? 'undefined' : String(result.components[0]), currentMeter().used - before] as const;
       });
+    // Each evaluation charges 678 bytes before it runs: 192 for the evaluation, 16 for each stitching function and five for each of its two subfunctions, and 96 for the output of the type 2 function.
     expect([counted(0.25), counted(0.5)]).toStrictEqual([
-      ['0.75', 16],
-      ['undefined', 1],
+      ['0.75', 678 + 16 + 5],
+      ['undefined', 678 + 1 + 5],
     ]);
   });
 
@@ -338,5 +367,317 @@ describe('tint transforms', () => {
 
   it('lets a function past its limits throw', () => {
     expect(() => evaluate(106, [0.5])).toThrow(ResourceLimitError);
+  });
+
+  describe('evaluations kept', () => {
+    it('evaluates a sampled DeviceN transform once for each of three tints painted 100,000 times', () => {
+      // Two colorants, four outputs, 2 × 2 samples of 8 bits for each output.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/DeviceN[/A/B]/DeviceCMYK 110 0 R]' },
+        {
+          number: 110,
+          body: streamBody('/FunctionType 0/Domain[0 1 0 1]/Range[0 1 0 1 0 1 0 1]/Size[2 2]/BitsPerSample 8', '\u0000'.repeat(4) + '\u00ff'.repeat(12)),
+        },
+      ];
+      const tints = [
+        [0.25, 0.5],
+        [0.5, 0.25],
+        [1, 1],
+      ];
+      const [miss = 0, ...repeated] = charges(objects, 100, [
+        [0.75, 0.75],
+        [0.75, 0.25],
+        ...Array.from({ length: 100_000 }, (_, index) => tints[index % 3] ?? []),
+      ]).slice(1);
+      expect(miss).toBeGreaterThan(0);
+      // Each lookup charges one byte for each tint compared with the last ones and four for each tint spelled in a key, which the tints cycling through three spell every time.
+      expect(repeated.reduce((sum, value) => sum + value, 0)).toBe(3 * miss + (100_000 - 3) * 2 * (1 + 4));
+      expect(repeated.slice(0, 3)).toStrictEqual([miss, miss, miss]);
+    });
+
+    it('charges a lookup of the tints asked for last only for comparing them', () => {
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/DeviceN[/A/B]/DeviceCMYK 110 0 R]' },
+        { number: 110, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1 0 1]', '{ pop pop 0 0 0 0 }') },
+      ];
+      const [, miss = 0, ...lookups] = charges(objects, 100, [
+        [0.25, 0.5],
+        [0.5, 0.25],
+        [0.5, 0.25],
+        [0.5, 0.25],
+        [0.25, 0.5],
+        [0.25, 0.5],
+      ]);
+      expect(miss).toBeGreaterThan(0);
+      // One byte for each of the two tints compared, and four more for each spelled in a key when they differ from the last.
+      expect(lookups).toStrictEqual([2, 2, 10, 2]);
+    });
+
+    it('gives each space and each set of tints its own evaluation, -0 apart from 0', () => {
+      const objects: ReadonlyArray<TestObject> = [
+        ...OBJECTS,
+        // Each tint as it is, -0 too, which 1 mul keeps.
+        { number: 116, body: '[/Separation/Spot/DeviceGray 117 0 R]' },
+        { number: 117, body: streamBody('/FunctionType 4/Domain[-1 1]/Range[-1 1]', '{ 1 mul }') },
+      ];
+      const results = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        return [
+          [100, 0.25],
+          [104, 0.25],
+          [100, 0.5],
+          [116, -0],
+          [116, 0],
+          [116, -0],
+        ].map(([number = 0, tint = 0]) => transforms.alternate(read(pdfReference(number, 0)), [tint])?.components);
+      });
+      expect(results).toStrictEqual([[0, 0.2, 0.1, 0.025], [0.5], [0, 0.4, 0.2, 0.05], [-0], [0], [-0]]);
+      expect(results.slice(3).map(components => Object.is(components?.[0], -0))).toStrictEqual([true, false, true]);
+    });
+
+    it('keeps an evaluation that gives no colour', () => {
+      // Two pops of one tint underflow the calculator stack.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
+        { number: 110, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop pop }') },
+      ];
+      const [miss = 0, again, other, later] = charges(objects, 100, [[0.25], [0.5], [0.5], [0.25], [0.5]]).slice(1);
+      expect(miss).toBeGreaterThan(0);
+      // Only comparing the tint with the last one asked for, and after another tint, comparing and spelling it.
+      expect([again, other, later]).toStrictEqual([1, 5, 5]);
+    });
+
+    it('gives a failed evaluation again, not the evaluation before it, in a space that succeeds at other tints', () => {
+      // 0.25 divided by the tint: 0.5 at 0.5, and an undefined result at 0.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
+        { number: 110, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 0.25 exch div }') },
+      ];
+      const results = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        const space = read(pdfReference(100, 0));
+        return [[0.5], [0], [0], [0.5], [0]].map(tints => transforms.alternate(space, tints)?.components);
+      });
+      expect(results).toStrictEqual([[0.5], undefined, undefined, [0.5], undefined]);
+    });
+
+    it('keeps the evaluations of spaces of different colorant counts that share a transform apart', () => {
+      // The one-input function evaluated at the first of two DeviceN tints would give a colour; the two tints give none.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
+        { number: 101, body: '[/DeviceN[/A/B]/DeviceGray 110 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+      ];
+      const results = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        return [transforms.alternate(read(pdfReference(100, 0)), [0.5])?.components, transforms.alternate(read(pdfReference(101, 0)), [0.5, 0.25])?.components];
+      });
+      expect(results).toStrictEqual([[0.5], undefined]);
+    });
+
+    it('keeps new evaluations again after an edit drops the 4,096 kept', () => {
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+        { number: 111, body: 'null' },
+      ];
+      const used = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        const space = read(pdfReference(100, 0));
+        for (let index = 0; index < 4096; index++) {
+          transforms.alternate(space, [index / 8192]);
+        }
+        document.objects.set(pdfReference(111, 0), { kind: 'integer', value: 1 });
+        return [[0.75], [0.875], [0.75]].map(tints => {
+          const before = currentMeter().used;
+          transforms.alternate(space, tints);
+          return currentMeter().used - before;
+        });
+      });
+      // The first builds again; the second is a new evaluation; the third finds the kept first, comparing and spelling its tint.
+      expect(used.slice(1)).toStrictEqual([192 + 96 + 1 + 5, 5]);
+    });
+
+    it('keeps 4,096 evaluations and evaluates the next each time', () => {
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+      ];
+      const kept = Array.from({ length: 4096 }, (_, index) => [index / 8192]);
+      const used = charges(objects, 100, [...kept, ...kept, [0.75], [0.75]]);
+      // The first call also builds the transform.
+      const miss = used[1] ?? 0;
+      expect(miss).toBeGreaterThan(0);
+      // Each lookup of a kept evaluation charges one byte for comparing its tint and four for spelling it.
+      expect(used.slice(4096, 8192).every(value => value === 5)).toBe(true);
+      expect(used.slice(8192)).toStrictEqual([miss, miss]);
+    });
+
+    it('keeps evaluations holding 65,536 numbers and evaluates the next each time', () => {
+      // 20 tints, four outputs and their bounds: 32 numbers each, so 2,048 evaluations hold 65,536; a failed evaluation in a Separation space holds its one tint.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: `[/DeviceN[${Array.from({ length: 20 }, (_, index) => `/C${String(index)}`).join('')}]/DeviceCMYK 110 0 R]` },
+        { number: 110, body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(20)}]/Range[0 1 0 1 0 1 0 1]`, `{ ${'pop '.repeat(16)}}`) },
+        { number: 101, body: '[/Separation/Spot/DeviceGray 111 0 R]' },
+        { number: 111, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop pop }') },
+      ];
+      const kept = Array.from({ length: 2048 }, (_, index) => twentyTints(index / 4096));
+      const used = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        const calls: ReadonlyArray<readonly [number, ReadonlyArray<number>]> = [
+          ...[...kept, ...kept, twentyTints(0.75), twentyTints(0.75)].map(tints => [100, tints] as const),
+          [101, [0.25]],
+          [101, [0.25]],
+          [101, [0.25]],
+        ];
+        return calls.map(([number, tints]) => {
+          const before = currentMeter().used;
+          transforms.alternate(read(pdfReference(number, 0)), tints);
+          return currentMeter().used - before;
+        });
+      });
+      // The first call to each space also builds its transform.
+      const miss = used[1] ?? 0;
+      expect(miss).toBeGreaterThan(0);
+      // Each lookup of a kept evaluation charges five bytes for each of its 20 tints.
+      expect(used.slice(2048, 4096).every(value => value === 100)).toBe(true);
+      expect(used.slice(4096, 4098)).toStrictEqual([miss, miss]);
+      // At 65,536 numbers, the one more of the failed evaluation is not kept either.
+      // 192, three for each of the program's 11 bytes, 32 for its input and output, 512 for the failure and 5 for the lookup.
+      expect(used.slice(4099)).toStrictEqual([774, 774]);
+    });
+  });
+
+  describe('charges', () => {
+    // 192 bytes for each evaluation besides its functions', one for each function evaluated on bounds, and five for each tint looked up.
+    it.each([
+      // For each of 3 outputs, 64 and 3 × 2^3 samples × (16 bits + 3 inputs), and one function on bounds.
+      [
+        'a sampled function by its outputs, samples, bits and inputs',
+        '[/DeviceN[/A/B/C]/DeviceRGB 110 0 R]',
+        [[streamBody('/FunctionType 0/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1]/Size[2 2 2]/BitsPerSample 16', '\u0000'.repeat(48))]],
+        [0.25, 0.5, 0.75],
+        192 + 3 * (64 + 3 * 8 * 19) + 1,
+      ],
+      // 96 for each of three outputs.
+      [
+        'an exponential function by its outputs',
+        '[/Separation/Spot/DeviceRGB 110 0 R]',
+        [['<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>']],
+        [0.25],
+        192 + 288 + 1,
+      ],
+      // C0 defaults to [0], one output (7.10.3).
+      [
+        'an exponential function without C0 as one output',
+        '[/Separation/Spot/DeviceGray 110 0 R]',
+        [['<</FunctionType 2/Domain[0 1]/C1[1]/N 1>>']],
+        [0.25],
+        192 + 96 + 1,
+      ],
+      // 7.3.7: a reference to null is an absent entry.
+      [
+        'an exponential function whose C0 refers to null as one output',
+        '[/Separation/Spot/DeviceGray 110 0 R]',
+        [['<</FunctionType 2/Domain[0 1]/C0 111 0 R/C1[1]/N 1>>'], ['null']],
+        [0.25],
+        192 + 96 + 1,
+      ],
+      // 16 for the stitching function, five for each of its three subfunctions, and 96 for the costliest of them, the type 2 function in the middle, rather than the 41 of the program the tint selects or all three; two functions on bounds.
+      [
+        'a stitching function by its subfunctions and the costliest of them',
+        '[/Separation/Spot/DeviceGray 110 0 R]',
+        [
+          ['<</FunctionType 3/Domain[0 1]/Functions[111 0 R 112 0 R 113 0 R]/Bounds[0.5 0.75]/Encode[0 0.5 0.5 0.75 0.75 1]>>'],
+          [streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ }')],
+          ['<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>'],
+          [streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ }')],
+        ],
+        [0.25],
+        192 + 16 + 15 + 96 + 2,
+      ],
+      // Three for each of 30 bytes, 256 for each of the two rolls and none for the one in the comment, and 16 for each of two inputs and three outputs.
+      [
+        'a calculator function by its bytes, rolls, inputs and outputs',
+        '[/DeviceN[/A/B]/DeviceRGB 110 0 R]',
+        [[streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ 1 1 roll 1 1 roll 0 % roll\n}')]],
+        [0.25, 0.5],
+        192 + 3 * 30 + 2 * 256 + 80 + 1,
+      ],
+      // Three for each of 32 bytes, 24 for each of or, xor and and, which loop over 32 bits, 8 for the arithmetic of cvi, and 16 for the input and the output; no function on bounds, since cvi is outside the class evaluated on bounds.
+      [
+        'a calculator function by its logical operators',
+        '[/Separation/Spot/DeviceGray 110 0 R]',
+        [[streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ cvi 1 or 1 xor 1 and pop 0.5 }')]],
+        [0.25],
+        192 + 3 * 32 + 3 * 24 + 8 + 32,
+      ],
+      // Three for each of 41 bytes, 8 for exp and 24 for xor inside the procedure that if may run, and 16 for the input and the output; outside the class evaluated on bounds.
+      [
+        'the operators of a calculator procedure',
+        '[/Separation/Spot/DeviceGray 110 0 R]',
+        [[streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop true { 2 2 exp 1 xor pop } if 0.5 }')]],
+        [0.25],
+        192 + 3 * 41 + 8 + 24 + 32,
+      ],
+    ])('charges %s', (_name, space, functions, tints, expected) => {
+      const objects: ReadonlyArray<TestObject> = [{ number: 100, body: space }, ...functions.map(([body = ''], index) => ({ number: 110 + index, body }))];
+      // The second evaluation, at other tints, after the first has built the transform.
+      expect(charges(objects, 100, [tints.map(tint => tint / 2), tints])[1]).toBe(expected + 5 * tints.length);
+    });
+
+    it('charges an evaluation that fails 512 bytes more', () => {
+      // Two pops of one tint underflow the calculator stack: 192, three for each of 11 bytes, and 16 for the input and the output.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
+        { number: 110, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop pop }') },
+      ];
+      expect(charges(objects, 100, [[0.25], [0.5]])[1]).toBe(192 + 33 + 32 + 512 + 5);
+    });
+
+    it('costs each function of a graph once, however many stitching functions refer to it, counting each object and array entry it walks', () => {
+      // 15 stitching functions, each of eight subfunctions that are all the next, end in a type 2 function: 8^15 paths, and 16 objects. Walking each path would pass the budget.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 120 0 R]' },
+        ...Array.from({ length: 15 }, (_, level) => ({
+          number: 120 + level,
+          body: `<</FunctionType 3/Domain[0 1]/Functions[${Array.from({ length: 8 }, () => `${String(121 + level)} 0 R`).join(' ')}]/Bounds[${Array.from({ length: 7 }, (_, index) => String((index + 1) / 8)).join(' ')}]/Encode[${Array.from({ length: 8 }, (_, index) => `${String(index / 8)} ${String((index + 1) / 8)}`).join(' ')}]>>`,
+        })),
+        { number: 135, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+      ];
+      // 180,638 for reading the objects, 16 for the objects walked and 120 for the entries of their Functions arrays, and the evaluation: 192, 16 and 40 for each level, 96 for the type 2 function, and 16 functions on bounds, and five for the lookup.
+      expect(firstCharge(objects, 200_000)).toBe(180_638 + 16 + 120 + 192 + 15 * (16 + 40) + 96 + 16 + 5);
+    });
+
+    it('walks a Functions array that stitching functions share once', () => {
+      // 64 stitching functions under a stitching function share one indirect Functions array of 64 references to one type 2 function.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 120 0 R]' },
+        {
+          number: 120,
+          body: `<</FunctionType 3/Domain[0 1]/Functions[${Array.from({ length: 64 }, (_, index) => `${String(200 + index)} 0 R`).join(' ')}]/Bounds 151 0 R/Encode 152 0 R>>`,
+        },
+        ...Array.from({ length: 64 }, (_, index) => ({
+          number: 200 + index,
+          body: '<</FunctionType 3/Domain[0 1]/Functions 150 0 R/Bounds 151 0 R/Encode 152 0 R>>',
+        })),
+        { number: 150, body: `[${Array.from({ length: 64 }, () => '160 0 R').join(' ')}]` },
+        { number: 151, body: `[${Array.from({ length: 63 }, (_, index) => String((index + 1) / 64)).join(' ')}]` },
+        { number: 152, body: `[${Array.from({ length: 64 }, (_, index) => `${String(index / 64)} ${String((index + 1) / 64)}`).join(' ')}]` },
+        { number: 160, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' },
+      ];
+      // 320,410 for reading the objects, 66 for the functions walked and 128 for the entries of the two Functions arrays, read once each, and the evaluation: 192, 16 and 320 for each of the two levels, 96 for the type 2 function, and three functions on bounds, and five for the lookup.
+      expect(firstCharge(objects, 400_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3 + 5);
+    });
   });
 });
