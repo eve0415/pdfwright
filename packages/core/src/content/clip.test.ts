@@ -534,6 +534,31 @@ describe('clip work', () => {
   );
 });
 
+describe('clip index margin', () => {
+  it(
+    'lists an edge in the band of a point that its nearest-point rounding puts on the edge, where the point lies outside the edge span by less than the margin',
+    inOperationOf(() => {
+      // 23 edges, so the path is indexed, and the largest coordinate 1e10 makes the margin about 5.7e-4 on top of 1e-6.
+      // The edge from (100, 1e10) down to (100, 2608695615.2173924) ends 1.4e-6 above the point's y, and a band boundary falls between the two, so the edge is listed in the point's band only when the margin is wider than 1e-6. Rounding puts the nearest point of that edge onto the point, so the walk finds the point on the boundary, while the other edges show it outside.
+      const top = 1e10;
+      const end = 2_608_695_615.2173924;
+      const path = pathOf([
+        [
+          [100, top],
+          [100, end],
+          [150, end],
+          [150, -50],
+          [200, -50],
+          [200, top],
+          ...Array.from({ length: 17 }, (_, index) => [200 - ((index + 1) * 50) / 9, top] as const),
+        ],
+      ]);
+      const clip = Clip.NONE.intersect(path, 'nonzero');
+      expect(clip.classifyPoint(100.00000000000001, 2_608_695_615.217391)).toBe('inside');
+    }),
+  );
+});
+
 type Polygon = ReadonlyArray<readonly [number, number]>;
 
 const pathOf = (polygons: ReadonlyArray<Polygon>): PathBuilder => {
