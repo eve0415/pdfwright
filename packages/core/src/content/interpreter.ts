@@ -361,6 +361,8 @@ export interface InterpretHandlers {
    * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 92), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
+  /** Called, when forms run once for each state, for a skipped draw of a form whose first run made paint events, with the number of sources of the shallowest of them, in place of those events. */
+  readonly formSkipped?: (shallowest: number) => InterpretControl;
   /** Given to the reader of every content stream as `LexContext.irregularToken`, with offsets in the token's stream. */
   readonly irregularToken?: (offset: number, kind: IrregularToken) => void;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
@@ -386,7 +388,7 @@ export interface InterpretOptions extends InterpretHandlers {
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';
   /**
-   * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form.
+   * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events but `formSkipped`, and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form.
    * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
@@ -918,11 +920,12 @@ class Interpreter {
   private decodedOnce = new Set<string>();
   private keptContent = new Map<string, KeptContent>();
   private keptRevision: number;
-  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; and the reads of streams an edit set or added, which tell a run that read one.
+  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; and the fewest sources of a paint event made since the innermost run began.
   private readonly memo: FormMemo | undefined;
   private activeStreams = 0;
   private colouredGlyphPaints = 0;
   private editedReads = 0;
+  private shallowest: number | undefined = undefined;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
@@ -1354,6 +1357,9 @@ class Interpreter {
           counter.seen++;
         }
       }
+    }
+    if (this.memo !== undefined) {
+      this.shallowest = Math.min(this.shallowest ?? Infinity, scope.context.sources.length);
     }
     stopAt(
       this.handlers.paint?.({
@@ -2689,14 +2695,19 @@ class Interpreter {
     return key;
   }
 
-  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it; otherwise draws, and stores the run unless the document was edited during it, it read a stream an edit set or added, whose data the caller may change without an edit, or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
+  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it and telling the handler how shallow its events were, since a consumer can pair an earlier event with the next one at its depth or shallower; otherwise draws, and stores the run unless the document was edited during it, it read a stream an edit set or added, whose data the caller may change without an edit, or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
   private memoised(key: string, revision: number, draw: () => void): void {
     const known = this.memo?.get(key);
+    const outer = this.shallowest;
     if (known !== undefined) {
       for (const counter of this.counters) {
         counter.paints += known.paints;
         counter.visible += known.visible;
         counter.seen += known.seen;
+      }
+      if (known.shallowest !== undefined) {
+        this.shallowest = Math.min(outer ?? Infinity, known.shallowest);
+        stopAt(this.handlers.formSkipped?.(known.shallowest));
       }
       return;
     }
@@ -2704,14 +2715,24 @@ class Interpreter {
     const glyphPaints = this.colouredGlyphPaints;
     const editedReads = this.editedReads;
     this.counters.push(counter);
+    this.shallowest = undefined;
+    let shallowest: number | undefined;
     try {
       draw();
     } finally {
       this.counters.pop();
+      shallowest = this.restoreShallowest(outer);
     }
     if (this.document.objects.objectRevision === revision && this.colouredGlyphPaints === glyphPaints && this.editedReads === editedReads) {
-      this.memo?.store(key, counter);
+      this.memo?.store(key, { ...counter, shallowest });
     }
+  }
+
+  // Ends a run begun with no paint event: returns the fewest sources of a paint event it made, and makes the outer run's count include them.
+  private restoreShallowest(outer: number | undefined): number | undefined {
+    const inner = this.shallowest;
+    this.shallowest = inner === undefined ? outer : Math.min(outer ?? Infinity, inner);
+    return inner;
   }
 
   // 8.7.4.2: sh paints the shading named in the Shading resources, in the shading dictionary's ColorSpace (8.7.4.3, Table 78).

@@ -19,11 +19,12 @@ const MAX_DESCRIPTION = 1024;
 const MAX_COMPONENTS = 32;
 const MAX_NAME = 64;
 
-/** What the first run of a form counted for the tiling cells and glyph procedures it is drawn in, which a skipped draw counts again. */
+/** What the first run of a form counted for the tiling cells and glyph procedures it is drawn in, which a skipped draw counts again, and the fewest sources of a paint event it made, undefined where it made none. */
 export interface FormRun {
   readonly paints: number;
   readonly visible: number;
   readonly seen: number;
+  readonly shallowest: number | undefined;
 }
 
 /** Everything a form's paints can depend on at one draw, apart from the transformation matrix and the clip. */

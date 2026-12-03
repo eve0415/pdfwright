@@ -744,6 +744,14 @@ class PaintWalker {
     return undefined;
   }
 
+  // A skipped draw of a form would have made events with `shallowest` sources or more, the first of which ends a wait as `paint` does.
+  formSkipped(shallowest: number): InterpretControl {
+    if (this.pending !== undefined && shallowest <= this.pending.context.sources.length) {
+      return this.flush();
+    }
+    return undefined;
+  }
+
   drawn(event: DrawnEvent): InterpretControl {
     if (this.pending?.sequence === event.paint) {
       this.pending = undefined;
@@ -863,6 +871,7 @@ export const walkPaints = (
           forms,
           paint: event => walker.paint(event),
           drawn: event => walker.drawn(event),
+          formSkipped: shallowest => walker.formSkipped(shallowest),
           missingAppearance: event => walker.missingAppearance(event),
           ambiguous: detail => walker.ambiguous(detail),
           irregularToken: (offset, kind) => {

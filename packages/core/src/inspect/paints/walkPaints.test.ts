@@ -1975,6 +1975,24 @@ describe('forms walked once for each state', () => {
     expect(greys).toStrictEqual([[0.25], [0.75], [0.75]]);
   });
 
+  it('reports Type 3 text of a missing glyph that an earlier form left waiting where a skipped draw would have ended the wait', () => {
+    // Form 111 shows a glyph without a procedure at alpha 0.5, which waits for a paint of its procedure; the second draw of form 110 ends the wait, and form 113, drawn deeper through 112, shows another.
+    const page = { content: '/F Do /H Do /F Do /K Do', resources: '/XObject<</F 110 0 R/H 111 0 R/K 112 0 R>>' };
+    const objects = [
+      TYPE3(''),
+      form(110, FILL),
+      formWith(111, '/Font<</T3 100 0 R>>/ExtGState<</A<</ca 0.5>>>>', '/A gs BT /T3 10 Tf (a) Tj ET'),
+      formWith(112, '/XObject<</L 113 0 R>>', '/L Do'),
+      formWith(113, '/Font<</T3 100 0 R>>', 'BT /T3 10 Tf (a) Tj ET'),
+    ];
+    expect(new Set(once(page, objects).paints.map(paint => summary(paint)))).toStrictEqual(new Set(walk(page, objects).paints.map(paint => summary(paint))));
+    expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual([
+      'fill DeviceGray 0 alpha 1',
+      'text-fill unknown colour-unresolved alpha 0.5',
+      'text-fill unknown colour-unresolved alpha 1',
+    ]);
+  });
+
   it('refuses a forms mode outside its type', () => {
     expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
   });

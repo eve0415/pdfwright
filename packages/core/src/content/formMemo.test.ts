@@ -167,7 +167,7 @@ describe('sources', () => {
 describe('bounds', () => {
   it('stores up to its entries and refuses one more, keeping what it stored', () => {
     const memo = new FormMemo({ entries: 2, characters: FORM_MEMO_LIMITS.characters });
-    const run = { paints: 1, visible: 1, seen: 1 };
+    const run = { paints: 1, visible: 1, seen: 1, shallowest: 2 };
     expect([memo.store('a', run), memo.store('b', run), memo.store('c', run), memo.get('a'), memo.get('c'), memo.size]).toStrictEqual([
       true,
       true,
@@ -179,7 +179,7 @@ describe('bounds', () => {
   });
 
   it('stores keys up to its characters and refuses a key one character past them', () => {
-    const run = { paints: 0, visible: 0, seen: 0 };
+    const run = { paints: 0, visible: 0, seen: 0, shallowest: undefined };
     const memo = new FormMemo({ entries: 10, characters: 10 });
     expect([memo.store('abcde', run), memo.store('fghij', run), memo.store('k', run)]).toStrictEqual([true, true, false]);
   });
@@ -187,7 +187,7 @@ describe('bounds', () => {
   it('numbers equal colours apart once descriptions would pass its characters, so that a later draw misses rather than matches wrongly', () => {
     const memo = new FormMemo({ entries: 10, characters: 0 });
     const [first, second] = [gray(0.5), gray(0.5)].map(use => memo.colour(use));
-    expect([first === second, memo.store('k', { paints: 0, visible: 0, seen: 0 })]).toStrictEqual([false, false]);
+    expect([first === second, memo.store('k', { paints: 0, visible: 0, seen: 0, shallowest: undefined })]).toStrictEqual([false, false]);
   });
 
   it('is 4,096 entries and 1 MiB of characters', () => {
