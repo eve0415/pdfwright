@@ -357,21 +357,23 @@ describe('a processed-bytes cap and image work', () => {
     ).toStrictEqual(['done', 'done']);
   });
 
+  // How a conversion and then `call` with the largest cap end in a scope of `limits`, and what the call charged to the scope.
+  const afterConversion = (call: (typeof calls)[keyof typeof calls], limits: { readonly maxProcessedBytes?: number; readonly maxImageBytes?: number }) => {
+    const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
+    return withBudget([document], limits, () => {
+      const first = outcomeOf(() => {
+        convertToCmyk(document, options);
+      });
+      const before = currentMeter().used;
+      const capped = outcomeOf(() => call(document, { maxProcessedBytes: Number.MAX_SAFE_INTEGER }));
+      return { first, capped, charged: currentMeter().used - before };
+    });
+  };
+
   for (const [name, call] of Object.entries(calls)) {
     it(`refuses a capped ${name} before it starts in a scope whose processed bytes ran out, and runs it in one whose image bytes ran out`, () => {
-      const exhausted = (limits: { readonly maxProcessedBytes?: number; readonly maxImageBytes?: number }) => {
-        const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
-        return withBudget([document], limits, () => {
-          const first = outcomeOf(() => {
-            convertToCmyk(document, options);
-          });
-          const before = currentMeter().used;
-          const capped = outcomeOf(() => call(document, { maxProcessedBytes: Number.MAX_SAFE_INTEGER }));
-          return { first, capped, charged: currentMeter().used - before };
-        });
-      };
-      const { charged } = exhausted({ maxImageBytes: declared - 1 });
-      expect([charged > 0, exhausted({ maxProcessedBytes: 1 }), exhausted({ maxImageBytes: declared - 1 })]).toStrictEqual([
+      const { charged } = afterConversion(call, { maxImageBytes: declared - 1 });
+      expect([charged > 0, afterConversion(call, { maxProcessedBytes: 1 }), afterConversion(call, { maxImageBytes: declared - 1 })]).toStrictEqual([
         true,
         { first: 'max-processed-bytes', capped: 'max-processed-bytes', charged: 0 },
         { first: 'max-image-bytes', capped: 'done', charged },
@@ -424,10 +426,12 @@ describe('options a caller without type checking passes', () => {
   });
 });
 
+// The content of a page that fills 2,000 paths in Separation S`index` and shows text in font F`index`.
+const pageContent = (index: number): string =>
+  `/S${String(index)} cs 1 sc ${Array.from({ length: 2000 }, (_, path) => `${String(path)} 0 m ${String(path)} 1 l f\n`).join('')}BT /F${String(index)} 10 Tf (Page) Tj ET`;
+
 describe('a processed-bytes cap across the pages of one call', () => {
   // Two pages that each fill 2,000 paths in a Separation of their own and show text in a font of their own.
-  const page = (index: number): string =>
-    `/S${String(index)} cs 1 sc ${Array.from({ length: 2000 }, (_, path) => `${String(path)} 0 m ${String(path)} 1 l f\n`).join('')}BT /F${String(index)} 10 Tf (Page) Tj ET`;
   const twoPages = buildPdf([
     {
       xref: 'classic',
@@ -438,8 +442,8 @@ describe('a processed-bytes cap across the pages of one call', () => {
           number,
           body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</ColorSpace<</S${String(number)}[/Separation/Spot${String(number)}/DeviceGray 7 0 R]>>/Font<</F${String(number)} ${String(number + 5)} 0 R>>>>/Contents ${String(number + 2)} 0 R>>`,
         })),
-        { number: 5, body: streamBody('/Filter/FlateDecode', flated(page(3))) },
-        { number: 6, body: streamBody('/Filter/FlateDecode', flated(page(4))) },
+        { number: 5, body: streamBody('/Filter/FlateDecode', flated(pageContent(3))) },
+        { number: 6, body: streamBody('/Filter/FlateDecode', flated(pageContent(4))) },
         { number: 7, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 exch sub }') },
         { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
         { number: 9, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
