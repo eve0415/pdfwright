@@ -1,4 +1,4 @@
-import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { LoadedDocument, LoadOptions } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
@@ -750,11 +750,10 @@ const completeAroundSet = (written: string): ReadonlyArray<boolean> => {
   return [before, walkPaints(document, 0, none).complete];
 };
 
-// The elements of the arrays a walk searches, on a page whose content streams of q Q come before one stream of as many inline images.
+// The elements of the arrays a walk searches, on a page whose content streams of q Q come before one stream of as many inline images, each in a gray of its own, so that the walk resolves the colour of each.
 const searched = (images: number): number => {
-  const document = loadDocument(
-    textPdfBytes({ pages: [{ content: [...Array.from({ length: images }, () => 'q Q'), '1 g BI /IM true /W 8 /H 1 ID x\nEI\n'.repeat(images)] }] }),
-  );
+  const masks = Array.from({ length: images }, (_, index) => `${String((index + 1) / 1000)} g BI /IM true /W 8 /H 1 ID x\nEI\n`).join('');
+  const document = loadDocument(textPdfBytes({ pages: [{ content: [...Array.from({ length: images }, () => 'q Q'), masks] }] }));
   using finds = vi.spyOn(Array.prototype, 'find');
   expect(walkPaints(document, 0, none).complete).toBe(true);
   return finds.mock.contexts.reduce((sum: number, array: unknown) => sum + (Array.isArray(array) ? array.length : 0), 0);
@@ -1120,6 +1119,124 @@ describe('the objects given to the callback', () => {
       return undefined;
     });
     expect([first.length, second]).toStrictEqual([1, ['fill DeviceRGB 1 0 0']]);
+  });
+});
+
+// The paints a walk gives, the number of distinct colour objects among them, which is the number of times the walk resolved a colour, its warning codes, its processed bytes and the warnings the document gathered.
+const resolved = (bytes: Uint8Array, options: LoadOptions = {}) => {
+  const document = loadDocument(bytes, options);
+  const paints: Array<PagePaint> = [];
+  const budget = createBudget([document]);
+  const result = budget.run(() =>
+    walkPaints(document, 0, paint => {
+      paints.push(paint);
+      return undefined;
+    }),
+  );
+  const colours = new Set(paints.flatMap(paint => (paint.mark === 'none' || paint.colour === undefined ? [] : [paint.colour])));
+  return {
+    paints: paints.map(paint => describePaint(paint)),
+    resolutions: colours.size,
+    warnings: result.warnings.map(warning => warning.code),
+    spent: budget.processedBytes.spent,
+    documentWarnings: document.warnings.length,
+  };
+};
+
+// Each of `distinct` grays in turn, then the last of them again.
+const grays = (distinct: number): Uint8Array => {
+  const values = Array.from({ length: distinct }, (_, index) => String((index + 1) / 10_000));
+  const content = [...values, values.at(-1)].map(value => `${value ?? ''} g 0 0 1 1 re f`).join(' ');
+  return textPdfBytes({ pages: [{ content }] });
+};
+
+describe('colours selected again', () => {
+  it('resolves an Indexed colour set 10,000 times once', () => {
+    const content = `/I cs ${'0 sc 0 0 1 1 re f '.repeat(10_000)}`;
+    const walked = resolved(textPdfBytes({ pages: [{ content, resources: '/ColorSpace<</I[/Indexed/DeviceRGB 1<FF000000FF00>]>>' }] }));
+    expect({ ...walked, paints: new Set(walked.paints) }).toStrictEqual({
+      paints: new Set(['fill DeviceRGB 1 0 0']),
+      resolutions: 1,
+      warnings: [],
+      spent: 180_672,
+      documentWarnings: 0,
+    });
+  });
+
+  it('resolves a colour again in another space, resources or colour, and keeps the charges and warnings of each resolution', () => {
+    const resources =
+      '/ColorSpace<</I[/Indexed/DeviceRGB 1<FF000000FF00>]/J[/Indexed/DeviceRGB 1<FF000000FF00>]/L[/Lab<</WhitePoint[0.9505 1 1.089]/Range[-50 50 -50 50]>>]/S[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0.5 0 0]/N 1>>]/U 101 0 R>>/XObject<</F 100 0 R>>';
+    const content = [
+      '1 0 0 rg 0 0 1 1 re f 0 1 0 rg 0 0 1 1 re f 1 0 0 rg 0 0 1 1 re f',
+      '/I cs 1 sc 0 0 1 1 re f 0 sc 0 0 1 1 re f 1 sc 0 0 1 1 re f /J cs 1 sc 0 0 1 1 re f',
+      '/L cs 50 0 10 sc 0 0 1 1 re f 50 0 0 sc 0 0 1 1 re f 50 0 10 sc 0 0 1 1 re f',
+      '/S cs 0.5 scn 0 0 1 1 re f 0.5 scn 0 0 1 1 re f',
+      '/U cs 0 sc 0 0 1 1 re f 0 sc 0 0 1 1 re f',
+      '/F Do 1 0 0 rg 0 0 1 1 re f',
+    ].join(' ');
+    const objects: ReadonlyArray<TestObject> = [
+      form(100, '1 0 0 rg 0 0 1 1 re f', '/Resources<</ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>>>'),
+      { number: 101, body: '[/Indexed/DeviceRGB 1 102 0 R]' },
+      { number: 102, body: '<</Length 6' },
+    ];
+    expect(resolved(textPdfBytes({ pages: [{ content, resources }], objects }))).toStrictEqual({
+      paints: [
+        'fill DeviceRGB 1 0 0',
+        'fill DeviceRGB 0 1 0',
+        'fill DeviceRGB 1 0 0',
+        'fill DeviceRGB 0 1 0',
+        'fill DeviceRGB 1 0 0',
+        'fill DeviceRGB 0 1 0',
+        'fill DeviceRGB 0 1 0',
+        'fill Lab 50 0 10',
+        'fill Lab 50 0 0',
+        'fill Lab 50 0 10',
+        'fill Separation(Spot) 0.5 -> DeviceCMYK 0.5 0.25 0 0',
+        'fill Separation(Spot) 0.5 -> DeviceCMYK 0.5 0.25 0 0',
+        'fill unknown colour-unresolved',
+        'fill unknown colour-unresolved',
+        'fill unknown default-colour-space [CalRGB 1 0 0]',
+        'fill DeviceRGB 1 0 0',
+      ],
+      // Two RGB colours, two Indexed colours in I and one in J, two Lab colours, each Separation selection, whose tint lookup is charged, and the form's colour under its own Default space. The unreadable lookup gives no colour.
+      resolutions: 10,
+      warnings: ['content-unreadable', 'renderers-differ', 'renderers-differ', 'renderers-differ'],
+      spent: 7298,
+      documentWarnings: 1,
+    });
+  });
+
+  // An ICCBased space whose profile stream, object 102, repeats a key, which each parse of it reports; the form's padding pushes it out of a cache of 600 bytes.
+  it.each([
+    [8 * 1024 * 1024, 5751, 1],
+    [600, 19_409, 2],
+  ])(
+    'resolves a colour again that reads an indirect object, which a cache of %d bytes can drop between two selections',
+    (parsedObjectCacheBytes, spent, documentWarnings) => {
+      const page = {
+        content: `/S cs 0.5 0.5 0.5 sc ${FILL} 0.5 0.5 0.5 sc ${FILL} /F Do 0.5 0.5 0.5 sc ${FILL}`,
+        resources: '/ColorSpace<</S 100 0 R>>/XObject<</F 101 0 R>>',
+      };
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/ICCBased 102 0 R]' },
+        form(101, `0 g ${FILL}`, `/Pad(${'x'.repeat(600)})`),
+        { number: 102, body: streamBody('/N 3/N 3', 'x') },
+      ];
+      expect(resolved(textPdfBytes({ pages: [page], objects }), { parsedObjectCacheBytes })).toStrictEqual({
+        paints: ['fill ICCBased 0.5 0.5 0.5', 'fill ICCBased 0.5 0.5 0.5', 'fill DeviceGray 0', 'fill ICCBased 0.5 0.5 0.5'],
+        resolutions: 4,
+        warnings: ['renderers-differ'],
+        spent,
+        documentWarnings,
+      });
+    },
+  );
+
+  it.each([
+    [4096, 4096],
+    [4097, 4098],
+  ])('keeps %d distinct colours resolved for the walk and resolves those past them again', (distinct, resolutions) => {
+    expect(resolved(grays(distinct)).resolutions).toBe(resolutions);
   });
 });
 
