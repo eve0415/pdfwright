@@ -10,7 +10,7 @@ export class OperationScopeError extends Error {
   }
 }
 
-/** Whether an error must pass through every tolerant reader: an operation's budget running out, or work running outside an operation. */
+/** Whether an error must pass through every tolerant reader: an operation's budget running out, a read the document's beforeRead refused, or work running outside an operation. */
 export const mustPropagate = (error: unknown): boolean => error instanceof OperationScopeError || isExhausted(error);
 
 /** The limits of one operation: bytes processed, and decoded image bytes that colour conversion reads. */

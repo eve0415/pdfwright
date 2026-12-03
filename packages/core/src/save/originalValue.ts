@@ -36,9 +36,8 @@ export const annotateOriginal = (bytes: Uint8Array, limits: FileParseLimits): Or
 export const originalValue = (store: ObjectStore, objectNumber: number): OriginalValue | undefined => {
   const entry = store.index.get(objectNumber);
   if (entry.type === COMPRESSED) {
-    const stream = store.objectStream(entry.location);
-    const member = stream.members[entry.generation];
-    return member === undefined ? undefined : annotateOriginal(stream.data.subarray(member.start, member.end), store.parseLimits);
+    const syntax = store.memberSyntax(objectNumber);
+    return syntax === undefined ? undefined : annotateOriginal(syntax, store.parseLimits);
   }
   if (entry.type !== IN_FILE) {
     return undefined;

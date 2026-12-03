@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
@@ -1854,5 +1855,69 @@ describe('how the source writes an object', () => {
 
   it.each([0, 4096, 1_048_576])('leaves what the next reads decode and charge as it was, with a cache of %d bytes', budget => {
     expect(afterSpelling(budget, true)).toStrictEqual(afterSpelling(budget, false));
+  });
+});
+
+// The store a test's beforeRead reads from, once armed.
+interface Observer {
+  armed: boolean;
+  store: ObjectStore | undefined;
+}
+
+describe('reads from inside beforeRead', () => {
+  // Object 1 in the file and member 20 of object stream 10, each read once and kept before the callback runs, so that a read of either from the callback is one a cache serves; the callback runs when object 2 is parsed.
+  const pdf = buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        { number: 1, body: '(one)' },
+        { number: 2, body: '(two)' },
+      ],
+      objectStreams: [{ number: 10, members: [{ number: 20, body: '(twenty)' }] }],
+    },
+  ]);
+  const entries = {
+    resolve: store => store.resolve(1, 0),
+    load: store => store.load(1),
+    loadWithoutData: store => store.loadWithoutData(1),
+    parse: store => store.parse(1),
+    spelling: store => store.spelling(1),
+    noteRead: store => {
+      store.noteRead(1);
+    },
+    memberSyntax: store => store.memberSyntax(20),
+  } satisfies Record<string, (store: ObjectStore) => void>;
+
+  it.each(Object.entries(entries))('refuses %s, whether a cache would serve it or not', (_, read) => {
+    const outcomes: Array<unknown> = [];
+    const state: Observer = { armed: false, store: undefined };
+    const warnings: Array<LoadWarning> = [];
+    const context = {
+      ...contextOf(warnings),
+      beforeRead: (): undefined => {
+        const { store } = state;
+        if (state.armed && store !== undefined) {
+          state.armed = false;
+          try {
+            read(store);
+            outcomes.push('read');
+          } catch (error: unknown) {
+            outcomes.push(error instanceof InvalidArgumentError ? error.reason : error);
+          }
+        }
+      },
+    };
+    const source = new ByteSource(pdf.bytes);
+    const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+    const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
+    state.store = store;
+    inOperation(() => {
+      store.resolve(1, 0);
+      store.resolve(20, 0);
+      store.spelling(1);
+    });
+    state.armed = true;
+    inOperation(() => store.parse(2));
+    expect(outcomes).toStrictEqual(['read-observer-reentry']);
   });
 });
