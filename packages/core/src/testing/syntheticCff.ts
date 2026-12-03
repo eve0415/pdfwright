@@ -1,0 +1,361 @@
+import type { SyntheticFontOptions } from './syntheticTrueType.ts';
+
+import { bytesOf, i16, syntheticFontBox, syntheticFontTables, syntheticSfnt, tag, u16, u32 } from './syntheticTrueType.ts';
+
+/** A glyph's advance, optional rectangle in font units, and CFF identifiers. */
+export interface SyntheticCffGlyph {
+  readonly advance: number;
+  readonly box?: readonly [number, number, number, number];
+  readonly vertical?: { readonly advance: number; readonly topSideBearing: number };
+  /** The charset's CID, by default the glyph index. */
+  readonly cid?: number;
+  /** The FDSelect index, by default 0. */
+  readonly fd?: number;
+  /** A standard string ID for a name-keyed glyph, which otherwise gets a generated name. */
+  readonly sid?: number;
+  /** A complete Type 2 program in place of the generated charstring, with the advance and box still used for the OpenType metrics. */
+  readonly data?: ReadonlyArray<number>;
+}
+
+/** CFF Private DICT width values, both 0 by default. */
+interface SyntheticCffWidths {
+  readonly defaultWidthX?: number;
+  readonly nominalWidthX?: number;
+}
+
+/** One FDArray entry with its own Private DICT and optional FontMatrix. */
+interface SyntheticCffFontDict extends SyntheticCffWidths {
+  readonly fontMatrix?: readonly [number, number, number, number, number, number];
+}
+
+type SyntheticCffKeying =
+  | (SyntheticCffWidths & {
+      readonly kind: 'name';
+      /** The format 0 Encoding codes for glyphs 1 onward, empty by default. */
+      readonly encoding?: ReadonlyArray<number>;
+    })
+  | {
+      readonly kind: 'cid';
+      /** Registry, ordering and supplement, defaulting to Adobe-Identity-0. */
+      readonly ros?: readonly [string, string, number];
+      readonly fontDicts: ReadonlyArray<SyntheticCffFontDict>;
+      /** Format 3 by default. */
+      readonly fdSelect?: 0 | 3;
+    };
+
+type SyntheticCffDamage =
+  | 'decreasing-index-offsets'
+  | 'index-offsize-zero'
+  | 'index-offsize-five'
+  | 'dict-operand-underflow'
+  | 'missing-fd'
+  | 'unterminated-charstring';
+
+/** The OpenType metrics and CFF structures of a synthetic font. */
+export interface SyntheticCffOptions extends Pick<SyntheticFontOptions, 'name' | 'characters' | 'unitsPerEm' | 'ascender' | 'descender'> {
+  /** Glyphs in index order, starting with .notdef. */
+  readonly glyphs: ReadonlyArray<SyntheticCffGlyph>;
+  /** Name-keyed by default. */
+  readonly keying?: SyntheticCffKeying;
+  /** Charset format, 0 by default. */
+  readonly charsetFormat?: 0 | 1 | 2;
+  /** Subroutine calls nested beneath a generated outline, 0 by default (Type 2 permits at most 10), with a local subroutine at the end of chains of at least two calls. */
+  readonly subroutineDepth?: number;
+  /** One malformed structure, affecting the last glyph for the FDSelect and charstring variants. */
+  readonly malformed?: SyntheticCffDamage;
+  /** Includes vhea and vmtx, and adds VORG when a default origin is supplied. */
+  readonly vertical?:
+    | true
+    | {
+        readonly defaultOriginY: number;
+        readonly origins?: ReadonlyArray<readonly [number, number]>;
+      };
+}
+
+const card8 = (value: number): number => {
+  if (!Number.isInteger(value) || value < 0 || value > 255) {
+    throw new RangeError(`Invalid CFF Card8 ${String(value)}`);
+  }
+  return value;
+};
+
+const card16 = (value: number): Array<number> => {
+  if (value < 0) {
+    throw new RangeError(`Invalid CFF Card16 ${String(value)}`);
+  }
+  return u16(value);
+};
+
+// Adobe Technical Note #5176, §5: an INDEX with no objects is just a zero count, otherwise it has one-based offsets and an end offset.
+const index = (objects: ReadonlyArray<ReadonlyArray<number>>): Array<number> => {
+  if (objects.length === 0) {
+    return [0, 0];
+  }
+  const offsets = [1];
+  let end = 1;
+  for (const object of objects) {
+    end += object.length;
+    offsets.push(end);
+  }
+  const offSize = end <= 0xff ? 1 : end <= 0xff_ff ? 2 : end <= 0xff_ff_ff ? 3 : 4;
+  return [...u16(objects.length), offSize, ...offsets.flatMap(offset => bytesOf(offset, offSize)), ...objects.flat()];
+};
+
+// Adobe Technical Note #5177, §3: Type 2 integer operands, including the shortint form shared with CFF DICTs.
+const type2Integer = (value: number): Array<number> => {
+  if (!Number.isInteger(value)) {
+    throw new RangeError(`Invalid Type 2 integer ${String(value)}`);
+  }
+  if (value >= -107 && value <= 107) {
+    return [value + 139];
+  }
+  if (Math.abs(value) <= 1131) {
+    const magnitude = Math.abs(value) - 108;
+    return [(value < 0 ? 251 : 247) + (magnitude >> 8), magnitude & 255];
+  }
+  return [28, ...i16(value)];
+};
+
+// Adobe Technical Note #5176, §4: DICT integers can also use a signed 32-bit operand, and real numbers use nibbles.
+const dictLong = (value: number): Array<number> => {
+  if (value > 0x7f_ff_ff_ff) {
+    throw new RangeError(`Invalid CFF DICT integer ${String(value)}`);
+  }
+  return [29, ...u32(value)];
+};
+
+const dictNumber = (value: number): Array<number> => {
+  if (Number.isInteger(value)) {
+    return value >= -32_768 && value <= 32_767 ? type2Integer(value) : dictLong(value);
+  }
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`Invalid CFF real number ${String(value)}`);
+  }
+  const digits = String(value).replace('e-', 'C').replace(/e\+?/u, 'B').replace('.', 'A').replace('-', 'E') + 'F';
+  const padded = digits.length % 2 === 0 ? digits : digits + 'F';
+  return [30, ...(padded.match(/../gu) ?? []).map(pair => Number.parseInt(pair, 16))];
+};
+
+const fontMatrix = (matrix: NonNullable<SyntheticCffFontDict['fontMatrix']>): Array<number> => [...matrix.flatMap(dictNumber), 12, 7];
+
+// Adobe Technical Note #5176, §13: format 0 lists identifiers, while formats 1 and 2 encode runs of identifiers with byte or word nLeft.
+const charset = (ids: ReadonlyArray<number>, format: 0 | 1 | 2): Array<number> => {
+  if (format === 0) {
+    return [format, ...ids.flatMap(card16)];
+  }
+  const bytes: Array<number> = [format];
+  let first = ids[0];
+  let nLeft = 0;
+  for (const id of ids.slice(1)) {
+    if (first !== undefined && id === first + nLeft + 1 && (format === 2 || nLeft < 255)) {
+      nLeft++;
+    } else {
+      if (first !== undefined) {
+        bytes.push(...card16(first), ...bytesOf(nLeft, format));
+      }
+      first = id;
+      nLeft = 0;
+    }
+  }
+  if (first !== undefined) {
+    bytes.push(...card16(first), ...bytesOf(nLeft, format));
+  }
+  return bytes;
+};
+
+// Adobe Technical Note #5176, §19: format 0 lists one FD per glyph, while format 3 uses GID ranges and a sentinel.
+const select = (fds: ReadonlyArray<number>, format: 0 | 3): Array<number> => {
+  if (format === 0) {
+    return [format, ...fds.map(card8)];
+  }
+  const ranges = fds.flatMap((fd, gid) => (fd === fds[gid - 1] ? [] : [...u16(gid), card8(fd)]));
+  return [format, ...u16(ranges.length / 3), ...ranges, ...u16(fds.length)];
+};
+
+// Adobe Technical Note #5176, §15 and §16: Subrs is relative to the start of the Private DICT and points just past its last byte.
+const privateDict = (widths: SyntheticCffWidths, hasLocals: boolean): Array<number> => {
+  const values = [...dictNumber(widths.defaultWidthX ?? 0), 20, ...dictNumber(widths.nominalWidthX ?? 0), 21];
+  return hasLocals ? [...values, ...dictLong(values.length + 6), 19] : values;
+};
+
+// Adobe Technical Note #5176, §16 and Adobe Technical Note #5177, §2.3 and §4.7: operands for callsubr and callgsubr are relative to the INDEX bias.
+const subrBias = (count: number): number => (count < 1240 ? 107 : count < 33_900 ? 1131 : 32_768);
+
+const globalSubrs = (count: number, hasLocals: boolean): Array<number> =>
+  index(
+    Array.from({ length: count }, (_, i) => {
+      if (i + 1 < count) {
+        return [...type2Integer(i + 1 - subrBias(count)), 29, 11];
+      }
+      return hasLocals ? [...type2Integer(-subrBias(1)), 10, 11] : [5, 11];
+    }),
+  );
+
+// Adobe Technical Note #5177, §4.1 and §4.2: a width different from defaultWidthX is written as a delta from nominalWidthX before rmoveto or endchar.
+const charstring = (glyph: SyntheticCffGlyph, widths: SyntheticCffWidths, globals: number, unterminated: boolean): Array<number> => {
+  if (glyph.data !== undefined) {
+    return glyph.data.map(card8).slice(0, unterminated && glyph.data.at(-1) === 14 ? -1 : undefined);
+  }
+  const width = glyph.advance === (widths.defaultWidthX ?? 0) ? [] : type2Integer(glyph.advance - (widths.nominalWidthX ?? 0));
+  const bytes = [...width];
+  if (glyph.box !== undefined) {
+    const [xMin, yMin, xMax, yMax] = glyph.box;
+    const dx = xMax - xMin;
+    const dy = yMax - yMin;
+    bytes.push(
+      ...[xMin, yMin].flatMap(type2Integer),
+      21,
+      ...[dx, 0, 0, dy, -dx, 0, 0, -dy].flatMap(type2Integer),
+      ...(globals === 0 ? [5] : [...type2Integer(-subrBias(globals)), 29]),
+    );
+  }
+  if (!unterminated) {
+    bytes.push(14);
+  }
+  return bytes;
+};
+
+const glyphIdentifiers = (glyphs: ReadonlyArray<SyntheticCffGlyph>, cid: boolean, names: Array<Array<number>>): Array<number> => {
+  const ids = new Set<number>();
+  return glyphs.slice(1).map((glyph, i) => {
+    let id = cid ? (glyph.cid ?? i + 1) : glyph.sid;
+    if (id === undefined) {
+      // Adobe Technical Note #5176, §10 and Appendix A: custom strings start at SID 391.
+      id = 391 + names.length;
+      names.push(tag(`glyph${String(i + 1)}`));
+    }
+    if (!Number.isInteger(id) || id < 1 || id > (cid ? 65_535 : 64_999) || ids.has(id) || (!cid && glyph.sid !== undefined && id >= 391)) {
+      throw new RangeError(`Invalid CFF charset identifier ${String(id)}`);
+    }
+    ids.add(id);
+    return id;
+  });
+};
+
+// Adobe Technical Note #5176, §2, §6–§10 and §14: the CFF header and four initial INDEXes precede the data addressed by the Top DICT.
+const cffTable = (options: SyntheticCffOptions): Array<number> => {
+  const { glyphs, keying = { kind: 'name' }, malformed, subroutineDepth = 0, unitsPerEm = 1000 } = options;
+  // Only the global INDEX grows with depth, and its count is a Card16.
+  if (!Number.isInteger(subroutineDepth) || subroutineDepth < 0 || subroutineDepth > 65_536) {
+    throw new RangeError('Invalid CFF subroutine depth');
+  }
+  const cid = keying.kind === 'cid';
+  const fontDicts = cid ? keying.fontDicts : [keying];
+  if (fontDicts.length === 0 || fontDicts.length > 256 || (malformed === 'missing-fd' && !cid)) {
+    throw new RangeError('Invalid CFF font dictionary count');
+  }
+  const fds = glyphs.map(glyph => (cid ? (glyph.fd ?? 0) : 0));
+  const hasLocals = subroutineDepth > 1;
+  const globals = subroutineDepth - Number(hasLocals);
+  const charstrings = index(
+    glyphs.map((glyph, gid) => {
+      const fd = fontDicts[fds[gid] ?? 0];
+      if (fd === undefined) {
+        throw new RangeError(`Missing CFF font dictionary for glyph ${String(gid)}`);
+      }
+      return charstring(glyph, fd, globals, malformed === 'unterminated-charstring' && gid === glyphs.length - 1);
+    }),
+  );
+  // Keep the offset array the same size so that only the intended INDEX field is malformed.
+  if (malformed === 'decreasing-index-offsets') {
+    const offSize = charstrings[2] ?? 1;
+    charstrings.fill(0, 3 + offSize, 3 + offSize * 2);
+  } else if (malformed === 'index-offsize-zero' || malformed === 'index-offsize-five') {
+    charstrings[2] = malformed === 'index-offsize-zero' ? 0 : 5;
+  }
+  const strings: Array<Array<number>> = [];
+  const [registry, ordering, supplement] = cid ? (keying.ros ?? ['Adobe', 'Identity', 0]) : ['', '', 0];
+  if (cid) {
+    strings.push(tag(registry), tag(ordering));
+  }
+  const ids = glyphIdentifiers(glyphs, cid, strings);
+  const charsetBytes = charset(ids, options.charsetFormat ?? 0);
+  const names = index([tag(options.name)]);
+  const stringIndex = index(strings);
+  const globalIndex = globalSubrs(globals, hasLocals);
+  const privates = fontDicts.map(fd => privateDict(fd, hasLocals));
+  const locals = hasLocals ? index([[5, 11]]) : [];
+  const privateData = privates.flatMap(bytes => [...bytes, ...locals]);
+  let auxiliary: Array<number>;
+  if (cid) {
+    if (malformed === 'missing-fd') {
+      fds[glyphs.length - 1] = fontDicts.length;
+    }
+    auxiliary = select(fds, keying.fdSelect ?? 3);
+  } else {
+    // Adobe Technical Note #5176, §12: format 0 assigns each code to the next glyph after .notdef.
+    const codes = keying.encoding ?? [];
+    if (codes.length >= glyphs.length || new Set(codes).size !== codes.length) {
+      throw new RangeError('Invalid CFF Encoding codes');
+    }
+    auxiliary = [0, card8(codes.length), ...codes.map(card8)];
+  }
+  // Adobe Technical Note #5176, §9 and §18: CID-keyed fonts start with ROS and reference FDArray and FDSelect in place of Encoding and Private.
+  // Keep DICT offsets at a fixed width so calculating their values cannot change the size of either INDEX.
+  const topDict = (charsetAt: number, charstringsAt: number, auxiliaryAt: number): Array<number> => [
+    ...(cid ? [...dictNumber(391), ...dictNumber(392), ...dictNumber(supplement), 12, 30] : []),
+    141,
+    12,
+    6,
+    ...(unitsPerEm === 1000 ? [] : fontMatrix([1 / unitsPerEm, 0, 0, 1 / unitsPerEm, 0, 0])),
+    ...(malformed === 'dict-operand-underflow' ? [] : syntheticFontBox(glyphs).flatMap(dictNumber)),
+    5,
+    ...dictLong(charsetAt),
+    15,
+    ...dictLong(charstringsAt),
+    17,
+    ...(cid
+      ? [...dictNumber(Math.max(0, ...ids) + 1), 12, 34, ...dictLong(auxiliaryAt + auxiliary.length), 12, 36, ...dictLong(auxiliaryAt), 12, 37]
+      : [...dictLong(auxiliaryAt), 16, ...dictNumber(privates[0]?.length ?? 0), ...dictLong(auxiliaryAt + auxiliary.length), 18]),
+  ];
+  const fdArray = (start: number): Array<number> => {
+    let at = start;
+    return index(
+      privates.map((bytes, fd) => {
+        const matrix = cid ? keying.fontDicts[fd]?.fontMatrix : undefined;
+        const entry = [...(matrix === undefined ? [] : fontMatrix(matrix)), ...dictNumber(bytes.length), ...dictLong(at), 18];
+        at += bytes.length + locals.length;
+        return entry;
+      }),
+    );
+  };
+
+  const header = [1, 0, 4, 4];
+  const charsetAt = header.length + names.length + index([topDict(0, 0, 0)]).length + stringIndex.length + globalIndex.length;
+  const charstringsAt = charsetAt + charsetBytes.length;
+  const auxiliaryAt = charstringsAt + charstrings.length;
+  const top = index([topDict(charsetAt, charstringsAt, auxiliaryAt)]);
+  const fonts = cid ? fdArray(auxiliaryAt + auxiliary.length + fdArray(0).length) : [];
+  return [...header, ...names, ...top, ...stringIndex, ...globalIndex, ...charsetBytes, ...charstrings, ...auxiliary, ...fonts, ...privateData];
+};
+
+// OpenType VORG, Table format: version 1.0 and a default origin, with per-glyph overrides in glyph index order.
+const vorg = (glyphs: number, defaultOriginY: number, origins: ReadonlyArray<readonly [number, number]>): Array<number> => {
+  const records = origins.toSorted(([left], [right]) => left - right);
+  const bytes = [...u16(1, 0), ...i16(defaultOriginY), ...u16(records.length)];
+  let previous = -1;
+  for (const [glyph, origin] of records) {
+    if (glyph <= previous || glyph >= glyphs) {
+      throw new RangeError(`Invalid VORG glyph index ${String(glyph)}`);
+    }
+    bytes.push(...card16(glyph), ...i16(origin));
+    previous = glyph;
+  }
+  return bytes;
+};
+
+/** Writes one synthetic CFF 1 font in an OpenType sfnt. */
+export const syntheticCff = (options: SyntheticCffOptions): Uint8Array => {
+  const { glyphs, vertical } = options;
+  const common = syntheticFontTables(options, 'cff', vertical !== undefined);
+  return syntheticSfnt(
+    [
+      ...common,
+      ['CFF ', cffTable(options)],
+      // OpenType maxp, version 0.5: only numGlyphs follows the version.
+      ['maxp', [...u32(0x00_00_50_00), ...u16(glyphs.length)]],
+      ...(typeof vertical === 'object' ? [['VORG', vorg(glyphs.length, vertical.defaultOriginY, vertical.origins ?? [])] as const] : []),
+    ],
+    'cff',
+  );
+};
