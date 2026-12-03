@@ -12,6 +12,7 @@
     "get.segments": 2543,
     "get.compressedSegments": 8743,
     "set.segments": 640,
+    "set.resizable": 1000,
     "decodeStream.none": 3283,
     "decodeStream.flate": 2296,
     "decodeStream.flatePng": 1612,

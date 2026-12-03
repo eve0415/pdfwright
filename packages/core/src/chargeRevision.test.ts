@@ -540,6 +540,12 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
         data: { byteLength: 7, spans: [latin1Bytes('0 g '), latin1Bytes('0 G')] },
       });
     }),
+    'set.resizable': charged(inputs.objectsSource, document => {
+      // An array in a resizable buffer is copied into one of fixed length when the stream is set, since the caller can shrink it.
+      const data = new Uint8Array(new ArrayBuffer(1000, { maxByteLength: 2000 }));
+      data.fill(0x20);
+      document.set(pdfReference(22, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
+    }),
     ...Object.fromEntries(
       Object.entries(FILTERS).map(([name, number]) => [
         `decodeStream.${name}`,
