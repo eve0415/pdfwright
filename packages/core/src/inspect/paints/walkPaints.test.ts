@@ -31,6 +31,9 @@ const ALL_GROUPS = '/OCProperties<</OCGs[10 0 R 11 0 R 12 0 R]/D<</OFF[10 0 R 12
 
 const FILL = '0 0 10 10 re f';
 
+// Text as ASCIIHexDecode data.
+const hex = (text: string): string => `${[...latin1Bytes(text)].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;
+
 interface Walked {
   readonly paints: ReadonlyArray<PagePaint>;
   readonly walk: PaintWalk;
@@ -1353,6 +1356,61 @@ describe('options and limits', () => {
       return undefined;
     });
     expect(alternates).toStrictEqual([[0.25], [0.75]]);
+  });
+
+  // Form 110 fills in grey 0.25, and after its second draw, whose decoded content is kept, the callback replaces the form with one filling in 0.75, or replaces the filter object 112 it names with FlateDecode, which cannot decode its data.
+  it.each([
+    [0, 'the form', 110, [[0.25], [0.25], [0.75], [0.75]]],
+    [undefined, 'the form', 110, [[0.25], [0.25], [0.75], [0.75]]],
+    [0, 'its filter', 112, [[0.25], [0.25]]],
+    [undefined, 'its filter', 112, [[0.25], [0.25]]],
+  ])('with a cache of %s bytes, draws a form from what it reads after an edit of %s during the walk', (cache, _name, number, expected) => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '/Fm1 Do /Fm1 Do /Fm1 Do /Fm1 Do', resources: '/XObject<</Fm1 110 0 R>>' }],
+        objects: [
+          { number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 112 0 R', hex(`0.25 g ${FILL}`)) },
+          { number: 111, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 112 0 R', hex(`0.75 g ${FILL}`)) },
+          { number: 112, body: '/ASCIIHexDecode' },
+          { number: 113, body: '/FlateDecode' },
+        ],
+      }),
+      cache === undefined ? {} : { parsedObjectCacheBytes: cache },
+    );
+    const greys: Array<ReadonlyArray<number> | undefined> = [];
+    walkPaints(document, 0, paint => {
+      greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+      if (greys.length === 2) {
+        document.set(pdfReference(number, 0), document.get(pdfReference(number + 1, 0)));
+      }
+      return undefined;
+    });
+    expect(greys).toStrictEqual(expected);
+  });
+
+  it('draws a form set with an array from what the array holds at each draw when the caller changes it during the walk', () => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '/Fm1 Do /Fm1 Do /Fm1 Do /Fm1 Do', resources: '/XObject<</Fm1 110 0 R>>' }],
+        objects: [{ number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter/ASCIIHexDecode', hex(`0.25 g ${FILL}`)) }],
+      }),
+    );
+    const form = document.get(pdfReference(110, 0));
+    if (form.kind !== 'stream') {
+      throw new Error('object 110 is not a stream');
+    }
+    // `set` keeps the array, so changing it changes what the document reads from then on.
+    const data = latin1Bytes(hex(`0.25 g ${FILL}`));
+    document.set(pdfReference(110, 0), { kind: 'stream', dictionary: form.dictionary, data });
+    const greys: Array<ReadonlyArray<number> | undefined> = [];
+    walkPaints(document, 0, paint => {
+      greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+      if (greys.length === 2) {
+        data.set(latin1Bytes(hex(`0.75 g ${FILL}`)));
+      }
+      return undefined;
+    });
+    expect(greys).toStrictEqual([[0.25], [0.25], [0.75], [0.75]]);
   });
 
   it('runs inside the document operation, sharing its budget with no other call', () => {

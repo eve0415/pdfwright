@@ -899,11 +899,16 @@ class Interpreter {
   // The open text object, numbered in order of BT, and the count of those begun.
   private textObject: number | undefined = undefined;
   private textObjects = 0;
+  // The forms decoded once, by reference, and the decoded content of those decoded again, which later draws read instead of decoding it again. Both hold what references resolve to at `keptRevision`, and an edit of the document's objects drops them.
+  private decodedOnce = new Set<string>();
+  private keptContent = new Map<string, StreamBytes>();
+  private keptRevision: number;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
     this.handlers = options;
     this.fonts = fonts;
+    this.keptRevision = document.objects.objectRevision;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
     const limits = interpreterLimits('interpretPage', options);
     this.maxOperations = limits.maxOperations;
@@ -1534,9 +1539,29 @@ class Interpreter {
     return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
   }
 
-  private decoded(stream: PdfStream, where: string): StreamBytes | undefined {
+  // `reference`, when given, is the indirect object `stream` was read from with no callback since, so that it still resolves to `stream`. A stream decoded a second time under a reference keeps its content for later draws, so a page that draws each form once holds and charges what it would without this. Kept content never exceeds maxContentBytes: each entry is run next, since only a stream already being drawn is refused, and `run` counts every run's bytes against that limit.
+  private decoded(stream: PdfStream, where: string, reference?: PdfReference): StreamBytes | undefined {
+    if (this.document.objects.objectRevision !== this.keptRevision) {
+      this.keptRevision = this.document.objects.objectRevision;
+      this.decodedOnce = new Set();
+      this.keptContent = new Map();
+    }
+    // An edited or added object's stream data can be an array its caller keeps and changes, which changes what the document reads (see `LoadedDocument.set`), so it is decoded on every draw; the bytes a document was loaded from must not change while it is in use.
+    const key = reference === undefined || this.document.objects.changes.has(reference.objectNumber) ? undefined : referenceKey(reference);
+    const kept = key === undefined ? undefined : this.keptContent.get(key);
+    if (kept !== undefined) {
+      return kept;
+    }
     const data = decodedBytes(this.document, stream);
     if (typeof data !== 'string') {
+      // A stream being drawn already is decoded for a draw that `nested` refuses, so its content is not kept.
+      if (key !== undefined && !this.active.has(key)) {
+        if (this.decodedOnce.has(key)) {
+          this.keptContent.set(key, data);
+        } else {
+          this.decodedOnce.add(key);
+        }
+      }
       return data;
     }
     this.warn('content-unreadable', `${where}: the stream cannot be read: ${data}`, true);
@@ -1696,7 +1721,7 @@ class Interpreter {
     const reference = value?.kind === 'reference' ? value : undefined;
     const parent: Scope = { ...parentScope, context: { sources: drawing.parent, colour: drawing.colour } };
     const scope = this.childScope(parent, { stream, reference, source, colour: drawing.colour, state, hidden: drawing.hidden, skippable: drawing.skippable });
-    const data = decoded ?? this.decoded(stream, where);
+    const data = decoded ?? this.decoded(stream, where, reference);
     if (data !== undefined) {
       this.nested(where, { value, data, scope, markedContent: drawing.markedContent });
     }
@@ -2404,7 +2429,8 @@ class Interpreter {
       let decoded: StreamBytes | undefined;
       if (missingAppearance !== undefined) {
         // A stream that cannot be decoded draws nothing, and is reported as a missing one.
-        decoded = stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where) : undefined;
+        decoded =
+          stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where, value?.kind === 'reference' ? value : undefined) : undefined;
         const subtype = this.deref(annotation.get(SUBTYPE));
         const widget = subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
         if (widget) {
