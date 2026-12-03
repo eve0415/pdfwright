@@ -312,6 +312,10 @@ const nested = (count: number): Clip =>
     Clip.NONE,
   );
 
+// The square 0…100 wide and 0…top high, with its bottom side split into 13 edges, 16 edges in all.
+const tall = (top: number): Clip =>
+  Clip.NONE.intersect(pathOf([[[0, 0], ...Array.from({ length: 13 }, (_, index) => [(100 * (index + 1)) / 13, 0] as const), [100, top], [0, top]]]), 'nonzero');
+
 const TURN_30: Matrix = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6), -Math.sin(Math.PI / 6), Math.cos(Math.PI / 6), 0, 0];
 
 describe('clip work', () => {
@@ -492,6 +496,75 @@ describe('clip work', () => {
       expect([measured(() => clip.classifyPoint(5, 300)), measured(() => clip.classifyPoint(5, 300))]).toStrictEqual([
         ['inside', 73_744],
         ['inside', 3208],
+      ]);
+    }),
+  );
+
+  it(
+    'walks a path of 15 edges whole, and indexes a path of 16 edges at its first test',
+    inOperationOf(() => {
+      const fifteen = Clip.NONE.intersect(manyVertices(15), 'nonzero');
+      const sixteen = Clip.NONE.intersect(manyVertices(16), 'nonzero');
+      // 15 edges: 1 step for the path and 15 for the edges, at every test. 16 edges: the first test builds the index, 16 steps for the edges and 124 for the 16 bands holding 46 entries, and reads the 2 edges of the band at y 50.
+      expect([
+        measured(() => fifteen.classifyPoint(50, 50)),
+        measured(() => fifteen.classifyPoint(50, 50)),
+        measured(() => sixteen.classifyPoint(50, 50)),
+        measured(() => sixteen.classifyPoint(50, 50)),
+      ]).toStrictEqual([
+        ['inside', 128],
+        ['inside', 128],
+        ['inside', 1144],
+        ['inside', 24],
+      ]);
+    }),
+  );
+
+  it(
+    'keeps 8 entries for each edge, and no more, when it indexes edges that each span every band',
+    inOperationOf(() => {
+      // 16 edges that each span the whole height: 16 bands would hold 256 entries and 8 bands hold 128, exactly 8 for each edge, so the index keeps 8 bands and each test reads all 16 edges.
+      // The build is 16 steps for each of the two counts of bands tried, 2 × 128 for the entries, 8 for the bands and 16 for the edges, and the test adds 1 and 16.
+      const polygon = Array.from({ length: 16 }, (_, index) => [index * 10, index % 2 === 0 ? 0 : 100] as const);
+      const zigzag = Clip.NONE.intersect(pathOf([polygon]), 'nonzero');
+      const walked = walkPoint([polygon], 'nonzero', [75, 50]);
+      expect([measured(() => zigzag.classifyPoint(75, 50)), measured(() => zigzag.classifyPoint(75, 50))]).toStrictEqual([
+        [walked ? 'inside' : 'outside', 2632],
+        [walked ? 'inside' : 'outside', 136],
+      ]);
+    }),
+  );
+
+  it(
+    'reads the bands a quad spans for a path of 16 edges, and walks every edge once they hold more entries than the path has edges',
+    inOperationOf(() => {
+      const comb = Clip.NONE.intersect(manyVertices(16), 'nonzero');
+      comb.classifyPoint(50, 50);
+      // Band 0 of the 16 holds 15 of the 16 edges, so a quad within it reads 1 band and 15 entries, exactly as many as the path has edges, and is charged those 16 reads and 4 steps for each of the 15 edges: 1 step for the path, 16 for the setup, 5 × 16 for the samples and 76 make 173 steps.
+      // A quad in bands 0 and 1 reads 2 bands and 17 entries, one more than the edges, so it is charged the 2 bands and 4 steps for each of the 16 edges: 1 + 16 + (3 × 16 + 2 × 3) for the samples, which in band 1 meet the 2 sides, and 2 + 64 make 137 steps.
+      expect([measured(() => comb.classifyQuad(quad([40, 1, 60, 3]))), measured(() => comb.classifyQuad(quad([40, 1, 60, 7])))]).toStrictEqual([
+        ['inside', 1384],
+        ['inside', 1096],
+      ]);
+    }),
+  );
+
+  it(
+    'charges the edges of a path that has a coordinate past 2^1020 once for the index it refuses to build, and indexes a path whose largest coordinate is 2^1020',
+    inOperationOf(() => {
+      const limit = tall(2 ** 1020);
+      const past = tall(2 ** 1021);
+      // Past the limit each test walks the 16 edges, 17 steps, and the first adds the 16 steps of the refused build. At the limit the first test builds the index, 156 steps, and the next reads the 15 edges of band 0 for 16 steps.
+      expect([
+        measured(() => past.classifyPoint(50, 50)),
+        measured(() => past.classifyPoint(50, 50)),
+        measured(() => limit.classifyPoint(50, 50)),
+        measured(() => limit.classifyPoint(50, 50)),
+      ]).toStrictEqual([
+        ['inside', 264],
+        ['inside', 136],
+        ['inside', 1248],
+        ['inside', 128],
       ]);
     }),
   );
