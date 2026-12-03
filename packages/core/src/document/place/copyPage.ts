@@ -941,7 +941,7 @@ export const readPlacementBoxes =
 /**
  * Prepares a caller's placement from the staged copies before committing them to the target.
  * `readBoxes` reads the page's boxes, before any object is copied, so a caller reads only the boxes it uses and a malformed box it does not read cannot fail the call.
- * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the bytes around the value of each object it copies, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source.
+ * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the bytes around the value of each object it copies, from its cross-reference offset to its end, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source.
  */
 export const preparePageCopy = <Boxes, T>(
   target: PdfDocument | LoadedDocument,
