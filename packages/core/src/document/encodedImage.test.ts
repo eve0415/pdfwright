@@ -536,6 +536,27 @@ describe('JPEG pass-through validation', () => {
     }
   });
 
+  it('refuses sampling factors that do not divide the largest factor of their direction', () => {
+    for (const [sampling, width, height] of [
+      [[0x21, 0x11, 0x11], 16, 8],
+      [[0x31, 0x11, 0x11], 24, 8],
+      [[0x41, 0x21, 0x11], 32, 8],
+      [[0x22, 0x21, 0x12], 16, 16],
+      [[0x11, 0x21, 0x11], 16, 8],
+    ] as const) {
+      const data = blankImageJpeg({ width, height, sampling });
+      expect(passedThrough(data, 3, width, height)).toStrictEqual(data);
+    }
+    for (const [sampling, width, height] of [
+      [[0x31, 0x21, 0x11], 24, 8],
+      [[0x11, 0x21, 0x31], 24, 8],
+      [[0x13, 0x12, 0x11], 8, 24],
+      [[0x23, 0x12, 0x11], 16, 24],
+    ] as const) {
+      refusal(blankImageJpeg({ width, height, sampling }), 3, 'image-jpeg-sampling', width, height);
+    }
+  });
+
   it.each([
     ['garbage', Uint8Array.of(1, 2, 3, 4)],
     ['second image', imageJpeg(1)],

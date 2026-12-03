@@ -14,6 +14,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `image-jpeg-dimensions` — A JPEG frame is wider or taller than 65,500 pixels, the most libjpeg decodes.
  * - `image-jpeg-dnl` — A JPEG uses DNL, which PDF pass-through does not support.
  * - `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous.
+ * - `image-jpeg-sampling` — A JPEG component's sampling factor does not divide the frame's largest factor in the same direction.
  * - `image-jpeg-trailing-data` — Bytes follow the first JPEG end-of-image marker.
  * - `invalid-image-data` — Encoded image data is malformed or uses an unsupported encoding.
  * - `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
@@ -51,6 +52,7 @@ export type InvalidArgumentReason =
   | 'image-jpeg-dimensions'
   | 'image-jpeg-dnl'
   | 'image-jpeg-color-transform'
+  | 'image-jpeg-sampling'
   | 'image-jpeg-trailing-data'
   | 'invalid-image-data'
   | 'invalid-form-matrix'

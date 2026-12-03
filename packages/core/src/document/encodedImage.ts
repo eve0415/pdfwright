@@ -213,6 +213,12 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
     ) {
       throw new InvalidArgumentError('RGB component labels without Adobe APP14 have an ambiguous colour transform', 'image-jpeg-color-transform');
     }
+    // ITU-T T.81 (1992), A.1.1 allows any sampling factors from 1 to 4, but libjpeg upsamples a component only by a whole ratio of the largest factor in each direction.
+    const maxHorizontal = Math.max(...jpeg.frameComponents.map(component => component.horizontal));
+    const maxVertical = Math.max(...jpeg.frameComponents.map(component => component.vertical));
+    if (jpeg.frameComponents.some(component => maxHorizontal % component.horizontal !== 0 || maxVertical % component.vertical !== 0)) {
+      throw new InvalidArgumentError('JPEG sampling factors do not divide the largest factor', 'image-jpeg-sampling');
+    }
     if (context.limits.validateJpeg !== false) {
       // Sequential scans check every entropy code at eighth scale; progressive AC codes require full scale.
       if (jpeg.progressive) {
