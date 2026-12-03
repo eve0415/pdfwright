@@ -40,6 +40,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
  * - `budget-options` — `createBudget` was given options that are not a plain object or that name a limit that is not a non-negative safe integer.
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
+ * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
+ * - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -78,7 +80,9 @@ export type InvalidArgumentReason =
   | 'glyph-font'
   | 'budget-documents'
   | 'budget-options'
-  | 'budget-callback';
+  | 'budget-callback'
+  | 'read-observer-callback'
+  | 'read-observer-reentry';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {
