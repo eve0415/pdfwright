@@ -17,6 +17,21 @@ import { loadDocument } from './loadDocument.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
+const PAGE = { mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) };
+
+const FRACTIONAL_FACE = parseTrueTypeFont(
+  syntheticTrueType({
+    name: 'Fractional-Marks',
+    unitsPerEm: 2048,
+    glyphs: [{ advance: 500 }, { advance: 1024, box: [0, 0, 800, 1000] }, { advance: 683, box: [100, 300, 200, 600] }, { advance: 1025 }],
+    characters: [
+      [0x51, 1],
+      [0x3_01, 2],
+      [0x61, 3],
+    ],
+  }),
+);
+
 const FONT = parseTrueTypeFont(
   syntheticTrueType({
     name: 'Combining-Marks',
@@ -64,7 +79,7 @@ const FONT = parseTrueTypeFont(
 const show = (input: string, size = 20, setup?: (text: TextBuilder) => void, then?: (text: TextBuilder) => void): PageText => {
   const document = createDocument();
   const font = embedFont(document, FONT);
-  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+  document.addPage(PAGE).draw(content => {
     content.text(text => {
       text.font(font, size);
       text.matrix(1, 0, 0, 1, 20, 40);
@@ -216,22 +231,10 @@ describe('combining marks in show', () => {
   });
 
   it('cancels mark advances when a loaded document saves at a different precision', () => {
-    const face = parseTrueTypeFont(
-      syntheticTrueType({
-        name: 'Fractional-Marks',
-        unitsPerEm: 2048,
-        glyphs: [{ advance: 500 }, { advance: 1024, box: [0, 0, 800, 1000] }, { advance: 683, box: [100, 300, 200, 600] }],
-        characters: [
-          [0x51, 1],
-          [0x3_01, 2],
-          [0x61, 1],
-        ],
-      }),
-    );
     const initial = createDocument();
-    initial.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) });
+    initial.addPage(PAGE);
     const document = loadDocument(initial.save().toBytes());
-    const font = embedFont(document, face);
+    const font = embedFont(document, FRACTIONAL_FACE);
     const input = 'Q' + '\u0301'.repeat(100);
     document.page(0).appendContent(content => {
       content.text(text => {
@@ -243,8 +246,62 @@ describe('combining marks in show', () => {
     for (const fractionDigits of [0, 5, 10]) {
       const page = extractText(loadDocument(document.save({ fractionDigits }).toBytes()), 0);
       expect(sources(page)).toBe(input + 'a');
-      expect(page.glyphs.at(-1)?.origin).toStrictEqual([expect.closeTo(face.textWidth(input, 20), 8), 0]);
+      expect(page.glyphs.at(-1)?.origin).toStrictEqual([expect.closeTo(FRACTIONAL_FACE.textWidth(input, 20), 8), 0]);
     }
+  });
+
+  it('allocates a separate code for a positioned mark already drawn in shaped text', () => {
+    const initial = createDocument();
+    initial.addPage(PAGE);
+    const document = loadDocument(initial.save().toBytes());
+    const font = embedFont(document, FRACTIONAL_FACE);
+    document.page(0).appendContent(content => {
+      content.text(text => {
+        text.drawGlyphs(font, [{ text: 'Q\u0301', glyphs: [1, 2].map(glyphId => ({ glyphId, xAdvance: 0, yAdvance: 0, xOffset: 0, yOffset: 0 })) }], {
+          size: 20,
+        });
+        text.show('Q\u0301a');
+      });
+    });
+    const page = extractText(loadDocument(document.save({ fractionDigits: 0 }).toBytes()), 0);
+    expect(page.glyphs.map(glyph => [glyph.gid, glyph.cid])).toStrictEqual([
+      [1, 1],
+      [2, 2],
+      [1, 1],
+      [2, 3],
+      [3, 4],
+    ]);
+    expect(page.glyphs.at(-1)?.origin).toStrictEqual([expect.closeTo(FRACTIONAL_FACE.textWidth('Q', 20), 8), 0]);
+  });
+
+  it('restores font codes and width precision when a draw with a positioned mark throws', () => {
+    const initial = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+    initial.addPage(PAGE);
+    const bytes = initial.save().toBytes();
+    const prepare = () => {
+      const document = loadDocument(bytes);
+      const font = embedFont(document, FRACTIONAL_FACE);
+      const append = (input: string, stop: boolean): void => {
+        document.page(0).appendContent(content => {
+          content.text(text => {
+            text.font(font, 20);
+            text.show(input);
+          });
+          if (stop) {
+            throw new RangeError('stop');
+          }
+        });
+      };
+      return { document, append };
+    };
+    const clean = prepare();
+    const recovered = prepare();
+    expect(() => {
+      recovered.append('Q\u0301', true);
+    }).toThrow(RangeError);
+    clean.append('a', false);
+    recovered.append('a', false);
+    expect(recovered.document.save({ fractionDigits: 0 }).toBytes()).toStrictEqual(clean.document.save({ fractionDigits: 0 }).toBytes());
   });
 
   describe('properties', () => {
