@@ -33,10 +33,11 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `sparse-array` — An array to copy or write has a hole or an undefined item.
  * - `stream-options` — A decoded stream read has invalid options.
  * - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
- * - `glyph-cluster-index` — A cluster offset is outside the source text or is not an integer.
- * - `glyph-cluster-boundary` — A cluster offset splits a surrogate pair.
+ * - `glyph-cluster-index` — A cluster offset is outside the run range or is not an integer.
+ * - `glyph-cluster-boundary` — A cluster offset or run range splits a surrogate pair.
  * - `glyph-cluster-order` — Cluster offsets are out of order for the run direction.
- * - `glyph-cluster-start` — Nonempty source text has no cluster at offset zero.
+ * - `glyph-cluster-start` — Nonempty run text has no cluster at the start of its range.
+ * - `glyph-run-range` — A positioned run has invalid range options.
  * - `glyph-direction` — A positioned run specifies an unknown direction.
  * - `glyph-id-out-of-range` — An integer glyph ID is outside the font.
  * - `glyph-id` — An original glyph ID is not an integer within the font.
@@ -85,6 +86,7 @@ export type InvalidArgumentReason =
   | 'glyph-cluster-boundary'
   | 'glyph-cluster-order'
   | 'glyph-cluster-start'
+  | 'glyph-run-range'
   | 'glyph-direction'
   | 'glyph-id-out-of-range'
   | 'glyph-id'

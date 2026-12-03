@@ -43,11 +43,11 @@ See [writing images](../packages/core/README.md#writing-images) for component la
 
 ## Drawing a positioned run
 
-Use `glyphClustersFromShaping` to turn positioned glyphs from one run into clusters for `drawGlyphs`. Pass the original string and the parsed font whose original glyph IDs the run uses. Use UTF-16 offsets for `cluster` and the font's units per em as the positioning scale, with positive Y pointing up.
+Use `glyphClustersFromShaping` to turn positioned glyphs from one run into clusters for `drawGlyphs`. Pass the source text and the parsed font whose original glyph IDs the run uses. If the run covers part of the source text, pass its inclusive start and exclusive end as UTF-16 offsets in `{ range: { start, end } }`. Use UTF-16 offsets for `cluster` and the font's units per em as the positioning scale, with positive Y pointing up.
 
 For example, a run for `fi` with one ligature glyph has a single record `{ glyphId: fiGlyphId, cluster: 0, xAdvance: fiAdvance, yAdvance: 0, xOffset: 0, yOffset: 0 }`. Build its clusters with `glyphClustersFromShaping('fi', glyphs, face, 'ltr')` and embed the same face with `embedFont(document, face)`. Inside the page's text callback, pass the embedded font and clusters to `text.drawGlyphs(font, clusters, { size: 12, matrix: [1, 0, 0, 1, 36, 72] })`.
 
-Pass glyphs in run order. Distinct offsets increase for `ltr` and `ttb` and decrease for `rtl` and `btt`. Equal offsets group glyphs in painting order, including repositioned marks. Every offset must start at a code point, and the run must include offset zero for nonempty text. The helper slices the original text from each offset to the next one in source order, so the example's single ligature maps to both letters.
+Pass glyphs in run order. Distinct offsets increase for `ltr` and `ttb` and decrease for `rtl` and `btt`. Equal offsets group glyphs in painting order, including repositioned marks. Every offset must start at a code point, and a nonempty run must include a cluster at the start of its range. The helper slices the original text from each offset to the next one in source order or to the end of the range, so the example's single ligature maps to both letters.
 
 For `ltr` or `ttb`, put the drawing matrix at the input run's starting pen. For `rtl` or `btt`, put it at the input run's final pen, typically the right edge for a horizontal right-to-left run. The helper changes advances and offsets on both axes to keep the glyph positions while listing the clusters in source order. Supply one run at a time after resolving direction and font.
 

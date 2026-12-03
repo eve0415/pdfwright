@@ -63,6 +63,59 @@ describe('glyphClustersFromShaping', () => {
     expect(glyphClustersFromShaping('', [], font, 'ltr')).toStrictEqual([]);
   });
 
+  it('ends a truncated run at the end of its range', () => {
+    expect(glyphClustersFromShaping('ab אבג', [shaped(0), shaped(1), shaped(2)], font, 'ltr', { range: { start: 0, end: 3 } })).toStrictEqual([
+      { text: 'a', glyphs: [glyph(0)] },
+      { text: 'b', glyphs: [glyph(0)] },
+      { text: ' ', glyphs: [glyph(0)] },
+    ]);
+  });
+
+  it('counts only the selected range toward the run text limit', () => {
+    const text = 'a'.repeat(524_288) + '😀x';
+    expect(glyphClustersFromShaping(text, [shaped(524_288)], font, 'ltr', { range: { start: 524_288, end: 524_290 } })).toStrictEqual([
+      { text: '😀', glyphs: [glyph(0)] },
+    ]);
+    const run = () => glyphClustersFromShaping(text, [shaped(1)], font, 'ltr', { range: { start: 1, end: text.length } });
+    expect(run).toThrow(ResourceLimitError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'glyph-run-text' }));
+  });
+
+  it.each(['ltr', 'rtl'] as const)('requires a cluster at the range start in %s', direction => {
+    const text = '😀ab';
+    const options = { range: { start: 2, end: 4 } };
+    const withStart = direction === 'ltr' ? [shaped(2), shaped(3)] : [shaped(3), shaped(2)];
+    expect(glyphClustersFromShaping(text, withStart, font, direction, options)).toStrictEqual([
+      { text: 'a', glyphs: [glyph(0)] },
+      { text: 'b', glyphs: [glyph(0)] },
+    ]);
+    const run = () => glyphClustersFromShaping(text, [shaped(3)], font, direction, options);
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'glyph-cluster-start' }));
+  });
+
+  it.each([
+    { start: 2, end: 4, clusters: [0, 2], direction: 'ltr', reason: 'glyph-cluster-index' },
+    { start: 2, end: 3, clusters: [2, 3], direction: 'ltr', reason: 'glyph-cluster-index' },
+    { start: 1, end: 4, clusters: [2, 3], direction: 'ltr', reason: 'glyph-cluster-boundary' },
+    { start: 0, end: 1, clusters: [0], direction: 'ltr', reason: 'glyph-cluster-boundary' },
+    { start: -1, end: 2, clusters: [0], direction: 'ltr', reason: 'glyph-run-range' },
+    { start: 0, end: 6, clusters: [0], direction: 'ltr', reason: 'glyph-run-range' },
+    { start: 2, end: 0, clusters: [0], direction: 'ltr', reason: 'glyph-run-range' },
+    { start: 0, end: 2.5, clusters: [0], direction: 'ltr', reason: 'glyph-run-range' },
+  ] as const)('refuses range [$start, $end) and clusters $clusters with reason $reason', ({ start, end, clusters, direction, reason }) => {
+    const run = () =>
+      glyphClustersFromShaping(
+        '😀abc',
+        clusters.map(cluster => shaped(cluster)),
+        font,
+        direction,
+        { range: { start, end } },
+      );
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason }));
+  });
+
   it.each([
     { label: 'no glyphs', text: 'AB', glyphs: [], direction: 'ltr', reason: 'glyph-cluster-start' },
     { label: 'missing initial text', text: 'AB', glyphs: [shaped(1)], direction: 'ltr', reason: 'glyph-cluster-start' },

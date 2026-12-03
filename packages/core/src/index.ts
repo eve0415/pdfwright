@@ -194,7 +194,7 @@ export type { ContentBuilder, ContentNumber, PathBuilder } from './document/cont
 export type { DrawGlyphsOptions } from './document/drawGlyphs.ts';
 export type { GlyphCluster, PositionedGlyph } from './font/embed/glyphRun.ts';
 export { glyphClustersFromShaping } from './font/embed/shapedClusters.ts';
-export type { ShapedGlyph, ShapingDirection } from './font/embed/shapedClusters.ts';
+export type { ShapedGlyph, ShapingDirection, ShapingOptions } from './font/embed/shapedClusters.ts';
 export type { ShowTextOptions, TextBuilder } from './document/textObject.ts';
 export type { TextOptions } from './font/fontFile/textOptions.ts';
 export { cmyk, gray, rgb } from './document/color.ts';
