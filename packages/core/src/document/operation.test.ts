@@ -22,7 +22,7 @@ import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
-import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
@@ -31,6 +31,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
+import { createBudget } from './budget.ts';
 import { loadDocument } from './loadDocument.ts';
 import {
   chargeImage,
@@ -1110,15 +1111,78 @@ const nestedOutcomes = (past: number) => ({
   scope: nestedAfter((owner, run) => withScope([owner], operationBudgets(budget(10)), run), 10 + past),
 });
 
+// A page with one stroke, and an array whose parse charges far more than the walk of the page.
+const strokedPage = textPdfBytes({
+  pages: [{ content: '0 0 m 10 10 l S' }],
+  objects: [{ number: 100, body: `[${Array.from({ length: 3000 }, (_, index) => String(index % 97)).join(' ')}]` }],
+});
+const largeArray = pdfReference(100, 0);
+
+// What `run` charges on a fresh copy of the stroked page, in a budget of its own.
+const strokedSpent = (run: (document: LoadedDocument) => void): number => {
+  const document = loadDocument(strokedPage);
+  const held = operationBudgets(budget(Number.MAX_SAFE_INTEGER));
+  withScope([document], held, () => {
+    run(document);
+  });
+  return held.meter.used;
+};
+
+// What a walk of the stroked page charges, and what reading the array does.
+const strokedCosts = {
+  walk: strokedSpent(document => walkPaints(document, 0, () => 'stop')),
+  array: strokedSpent(document => document.get(largeArray)),
+};
+
+// A walk whose visitor reads the array, which runs the limit out, catches the refusal and then reads the page, which the walk has cached, adds an object and sets one made before: how the walk and each of the four ended.
+const visitAfterRefusal = (document: LoadedDocument, walk: (visit: () => 'stop') => void): Array<string> => {
+  const made = document.object(pdfInteger(0));
+  const outcomes: Array<string> = [];
+  const visit = (): 'stop' => {
+    outcomes.push(
+      outcomeOf(() => document.get(largeArray)),
+      outcomeOf(() => document.get(document.page(0).reference)),
+      outcomeOf(() => document.object(pdfInteger(1))),
+      outcomeOf(() => {
+        document.set(made, pdfInteger(2));
+      }),
+    );
+    return 'stop';
+  };
+  return [
+    outcomeOf(() => {
+      walk(visit);
+    }),
+    ...outcomes,
+  ];
+};
+
 describe('a call nested in a call on the same document', () => {
-  it('is refused before it starts once a budget the outer call charges has run out, and runs while that budget is at its limit', () => {
+  it('is refused before it starts once a budget entry or a cap the outer call charges has run out, and runs while that budget is at its limit', () => {
     expect([nestedOutcomes(0), nestedOutcomes(1)]).toStrictEqual([
       { call: ['done', 'done', true], cap: ['done', 'done', true], scope: ['done', 'done', true] },
       {
-        call: ['max-processed-bytes', 'max-processed-bytes', false],
+        // Outside any budget or cap, a call that shares a budget which has run out starts, and is refused at its first charge.
+        call: ['max-processed-bytes', 'done', true],
         cap: ['max-processed-bytes', 'max-processed-bytes', false],
         scope: ['max-processed-bytes', 'max-processed-bytes', false],
       },
+    ]);
+  });
+
+  it('after a callback catches a refusal, still reads cached objects and edits outside any budget, and refuses them inside a budget or under a cap', () => {
+    const limit = strokedCosts.walk + strokedCosts.array - 1;
+    const own = loadDocument(strokedPage, { maxProcessedBytes: limit });
+    const budgeted = loadDocument(strokedPage);
+    const capped = loadDocument(strokedPage);
+    expect([
+      visitAfterRefusal(own, visit => walkPaints(own, 0, visit)),
+      visitAfterRefusal(budgeted, visit => createBudget([budgeted], { maxProcessedBytes: limit }).run(() => walkPaints(budgeted, 0, visit))),
+      visitAfterRefusal(capped, visit => walkPaints(capped, 0, visit, { maxProcessedBytes: limit })),
+    ]).toStrictEqual([
+      ['done', 'max-processed-bytes', 'done', 'done', 'done'],
+      ['done', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'],
+      ['done', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'],
     ]);
   });
 });

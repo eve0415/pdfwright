@@ -40,6 +40,9 @@ interface Operation {
 // The library is synchronous, so one slot holds the operation running now.
 let active: Operation | undefined;
 
+// How many budget scope entries are running now.
+let entries = 0;
+
 // The processed-bytes caps running now, each on the documents it names, innermost last.
 const caps: Array<{ readonly owners: ReadonlyArray<object>; readonly meter: WorkBudget }> = [];
 
@@ -195,7 +198,7 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
 
 /**
  * Runs one public operation on the documents `owners` names under fresh budgets.
- * Called from a running call on the same documents, it shares that call's budgets, and is refused before it starts when they, a budget they lie inside or a running cap they count against have run out of processed bytes, as when a callback catches the refusal and calls again; called from one on other documents, such as a callback of another document's call, it runs under its own budgets and the outer ones resume after it.
+ * Called from a running call on the same documents, it shares that call's budgets; while a budget scope or a cap runs, it is refused before it starts when they, a budget they lie inside or a running cap they count against have run out of processed bytes, as when a callback catches the refusal and calls again; called from one on other documents, such as a callback of another document's call, it runs under its own budgets and the outer ones resume after it.
  * Inside a budget scope on any of its documents, wherever the scope is among the running operations, it charges the scope instead (see `withScope`).
  */
 export const withOperation = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
@@ -204,7 +207,8 @@ export const withOperation = <T>(owners: ReadonlyArray<object>, limits: Operatio
     // A cap on these documents opened inside the outer call since it started, or one on only the outer call's other documents, needs a meter of its own that counts against the caps on these; everything else stays shared.
     const shared = cappedFor(owners, outer);
     const meter = shared ? outer.budgets.meter : capped(owners, outer.base);
-    const exhausted = meter.exhausted();
+    // Only while a budget scope or a cap runs: outside both, a call that shares a budget which has run out starts, and is refused at its first charge.
+    const exhausted = entries > 0 || caps.length > 0 ? meter.exhausted() : undefined;
     if (exhausted !== undefined) {
       throw exhausted.error();
     }
@@ -252,7 +256,12 @@ export const withScope = <T>(owners: ReadonlyArray<object>, held: HeldBudgets, r
   if (exhausted !== undefined) {
     throw exhausted.error();
   }
-  return installed({ owners, budgets: { ...budgets, meter }, kind: 'scope' }, run);
+  entries++;
+  try {
+    return installed({ owners, budgets: { ...budgets, meter }, kind: 'scope' }, run);
+  } finally {
+    entries--;
+  }
 };
 
 /** Runs one read of deferred work on `owners`, such as a read of a streamed save: inside a budget scope on its documents it charges the scope, and anywhere else it has fresh budgets of `limits`, even inside a call on the same documents. */
