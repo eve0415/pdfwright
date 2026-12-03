@@ -3,6 +3,7 @@ import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfDocument } from '../../document/pdfDocument.ts';
 import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { FontProgram } from './fontObjects.ts';
 import type { GlyphCluster } from './glyphRun.ts';
 import type { EncodedTextUnit } from './textRun.ts';
 
@@ -14,8 +15,7 @@ import { MissingGlyphError, ValidationError } from '../../error/validationError.
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
-import { fontObjects } from './fontObjects.ts';
-import { createGlyphCheck } from './glyphClosure.ts';
+import { trueTypeFontProgram } from './fontObjects.ts';
 import { validateGlyphRun } from './glyphRun.ts';
 import { textRun } from './textRun.ts';
 
@@ -44,13 +44,12 @@ interface PreparedCodes {
 const alternateKey = (text: string, glyph: number): string => '\udc00' + String.fromCharCode(glyph) + text;
 const markKey = (glyph: number): string => '\udc01' + String.fromCharCode(glyph);
 
-const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): FontRecord => {
+const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals, program: FontProgram): FontRecord => {
   const cids = new Map<string, number>();
   const texts: Array<string> = [];
   const positioned = new Set<number>();
   let glyphs = new Uint16Array();
   let unicodeBytes = 0;
-  const check = createGlyphCheck(internals, font.glyphCount);
   // Stage pairs in first-use order; validation and content formatting may still refuse the call.
   const prepare = (units: ReadonlyArray<EncodedTextUnit>): PreparedCodes => {
     const fresh = new Map<string, number>();
@@ -80,7 +79,7 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
       codes[2 * index] = cid >> 8;
       codes[2 * index + 1] = cid & 0xff;
     }
-    check(additions.map(unit => unit.glyph));
+    program.checkGlyphs(additions.map(unit => unit.glyph));
     return {
       codes,
       commit: (): void => {
@@ -105,6 +104,7 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
     };
   };
   return {
+    objectCount: program.objectCount,
     needsActualText: () => texts.includes(''),
     prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => {
       validateGlyphRun(clusters, font.glyphCount);
@@ -141,8 +141,8 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
       }
       texts.length = unitCount;
     },
-    build: (numbers, taken, fractionDigits) =>
-      fontObjects(font, internals, { texts, glyphs: glyphs.subarray(0, texts.length), positionedMarks: positioned.size > 0 }, numbers, taken, fractionDigits),
+    build: (firstNumber, taken, fractionDigits) =>
+      program.build({ texts, glyphs: glyphs.subarray(0, texts.length), positionedMarks: positioned.size > 0 }, firstNumber, taken, fractionDigits),
   };
 };
 
@@ -190,7 +190,7 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: TrueType
     });
   }
   const handle: PdfFont = Object.freeze({ kind: 'PdfFont' });
-  const record = createFontRecord(font, internals);
+  const record = createFontRecord(font, internals, trueTypeFontProgram(font, internals));
   host.records.set(handle, record);
   host.fonts.push(record);
   host.handles.set(font, handle);
