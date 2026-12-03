@@ -1234,6 +1234,27 @@ describe('a call nested in a call on the same document', () => {
     ]);
   });
 
+  it('lets an error of the visitor itself through a capped walk whose cap ran out, rather than the cap refusal', () => {
+    const document = loadDocument(strokedPage);
+    const thrown = (() => {
+      try {
+        walkPaints(
+          document,
+          0,
+          () => {
+            outcomeOf(() => document.get(largeArray));
+            throw new TypeError('the visitor failed');
+          },
+          { maxProcessedBytes: strokedCosts.walk + 10 },
+        );
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(thrown).toBeInstanceOf(TypeError);
+  });
+
   it('after a callback catches a refusal, still reads cached objects and edits outside any budget, and refuses them inside a budget or under a cap', () => {
     const limit = strokedCosts.walk + strokedCosts.array - 1;
     const own = loadDocument(strokedPage, { maxProcessedBytes: limit });
