@@ -12,6 +12,8 @@ import { IDENTITY } from './matrix.ts';
 
 const gray = (value: number): ColorSpaceUse => ({ space: pdfName('DeviceGray'), resourceName: undefined, components: [value], pattern: undefined });
 
+const components = (count: number): ColorSpaceUse => ({ ...gray(0), components: Array.from({ length: count }, () => 0.5) });
+
 const STATE: GraphicsState = {
   ctm: IDENTITY,
   clip: Clip.NONE,
@@ -144,8 +146,8 @@ describe('colours', () => {
 
   it('numbers a colour of 33 components by identity, and one of 32 by value', () => {
     const memo = new FormMemo();
-    const of = (count: number): ColorSpaceUse => ({ ...gray(0), components: Array.from({ length: count }, () => 0.5) });
-    expect([memo.colour(of(32)) === memo.colour(of(32)), memo.colour(of(33)) === memo.colour(of(33))]).toStrictEqual([true, false]);
+    const [short, shortAgain, long, longAgain] = [32, 32, 33, 33].map(count => memo.colour(components(count)));
+    expect([short === shortAgain, long === longAgain]).toStrictEqual([true, false]);
   });
 });
 
@@ -184,7 +186,8 @@ describe('bounds', () => {
 
   it('numbers equal colours apart once descriptions would pass its characters, so that a later draw misses rather than matches wrongly', () => {
     const memo = new FormMemo({ entries: 10, characters: 0 });
-    expect([memo.colour(gray(0.5)) === memo.colour(gray(0.5)), memo.store('k', { paints: 0, visible: 0, seen: 0 })]).toStrictEqual([false, false]);
+    const [first, second] = [gray(0.5), gray(0.5)].map(use => memo.colour(use));
+    expect([first === second, memo.store('k', { paints: 0, visible: 0, seen: 0 })]).toStrictEqual([false, false]);
   });
 
   it('is 4,096 entries and 1 MiB of characters', () => {

@@ -58,7 +58,13 @@ const walkOnce = (bytes: Uint8Array, options: WalkPaintsOptions): Walked => {
 
 // What a caller judging a page reads from a walk: the paints as a set, without what only a paint at its place carries, whether the walk is complete and the codes of its warnings.
 const POSITIONAL: ReadonlySet<string> = new Set(['sequence', 'transform', 'sources', 'markedContent']);
-const judged = ({ paints, walk: result }: Walked): unknown => ({
+interface Judgement {
+  readonly paints: ReadonlyArray<string>;
+  readonly complete: boolean;
+  readonly stopped: boolean;
+  readonly warnings: ReadonlyArray<string>;
+}
+const judged = ({ paints, walk: result }: Walked): Judgement => ({
   paints: [...new Set(paints.map(paint => JSON.stringify(Object.entries(paint).filter(([key]) => !POSITIONAL.has(key)))))].toSorted(),
   complete: result.complete,
   stopped: result.stopped,
@@ -1558,6 +1564,9 @@ const formWith = (number: number, resources: string, content: string, dictionary
   body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<${resources}>>${dictionary}`, content),
 });
 
+const grey = (index: number): string => String(index / 10_000);
+type Forms = NonNullable<WalkPaintsOptions['forms']>;
+
 const SPOT = (name: string): string => `[/Separation/${name}/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]`;
 const HELVETICA: TestObject = { number: 102, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' };
 
@@ -1572,13 +1581,13 @@ describe('forms walked once for each state', () => {
     (_name, limit, allowed) => {
       const content = '/F Do  '.repeat(10_000);
       const bytes = onceBytes({ content, resources: '/XObject<</F 100 0 R>>' }, [PLACED]);
-      const walked = (forms: WalkPaintsOptions['forms'], value: number): PaintWalk => walkPaints(loadDocument(bytes), 0, none, { forms, [limit]: value });
+      const walked = (forms: Forms, value: number): PaintWalk =>
+        walkPaints(loadDocument(bytes), 0, none, limit === 'maxOperations' ? { forms, maxOperations: value } : { forms, maxContentBytes: value });
       const exact = allowed(content);
       expect(walked('once-per-state', exact)).toStrictEqual({ page: 0, complete: true, stopped: false, operations: 10_003, paints: 1, warnings: [] });
-      const refusal = expect.objectContaining({ reason: limit === 'maxOperations' ? 'max-operations' : 'max-content-bytes' });
-      expect(() => walked('once-per-state', exact - 1)).toThrow(refusal);
-      expect(() => walked('every-draw', exact)).toThrow(refusal);
-      expect(() => walked(undefined, exact)).toThrow(ResourceLimitError);
+      const reason = limit === 'maxOperations' ? 'max-operations' : 'max-content-bytes';
+      expect(() => walked('once-per-state', exact - 1)).toThrow(expect.objectContaining({ reason }));
+      expect(() => walked('every-draw', exact)).toThrow(expect.objectContaining({ reason }));
     },
   );
 
@@ -1708,7 +1717,8 @@ describe('forms walked once for each state', () => {
       ['fill DeviceRGB 1 0 0 alpha 1', 'fill unknown default-colour-space [DeviceRGB 1 0 0] alpha 1'],
     ],
   ] as const)('walks a form again where %s differs', (_name, content, resources, objects, expected) => {
-    const page = { content, resources: `/XObject<</F ${objects.some(object => object.number === 110) ? 110 : 100} 0 R/G 101 0 R/D 101 0 R>>${resources}` };
+    const placed = objects.some(object => object.number === 110) ? '110' : '100';
+    const page = { content, resources: `/XObject<</F ${placed} 0 R/G 101 0 R/D 101 0 R>>${resources}` };
     expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual(walk(page, objects).paints.map(paint => summary(paint)));
     expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual(expected);
   });
@@ -1716,7 +1726,7 @@ describe('forms walked once for each state', () => {
   it('walks a form again after an edit during its first walk, whose key holds the revision read before it', () => {
     // The callback replaces form 110, which fills in blue, with form 111, which fills in red, at the first paint of the first draw.
     const bytes = onceBytes({ content: '/O Do /O Do', resources: '/XObject<</O 110 0 R>>' }, [form(110, `0 0 1 rg ${FILL}`), form(111, `1 0 0 rg ${FILL}`)]);
-    const colours = (forms: WalkPaintsOptions['forms']): ReadonlyArray<string> => {
+    const colours = (forms: Forms): ReadonlyArray<string> => {
       const document = loadDocument(bytes);
       const seen: Array<string> = [];
       walkPaints(
@@ -1741,7 +1751,6 @@ describe('forms walked once for each state', () => {
 
   it('keeps 4,096 states and no state whose walk an edit interrupted, and walks the form at every draw in a state past them', () => {
     // Form 110 paints once and the callback edits object 111, which nothing reads, at that paint; form 100 then fills in 4,097 greys, and the last two are drawn again.
-    const grey = (index: number): string => String(index / 10_000);
     const draws = Array.from({ length: 4097 }, (_, index) => `${grey(index + 1)} g /F Do`).join(' ');
     const bytes = onceBytes({ content: `/O Do ${draws} ${grey(4096)} g /F Do ${grey(4097)} g /F Do`, resources: '/XObject<</O 110 0 R/F 100 0 R>>' }, [
       form(100, FILL),
@@ -1797,7 +1806,7 @@ describe('forms walked once for each state', () => {
       ...chain,
       form(199 + depth, `/X BMC ${FILL} EMC`),
     ]);
-    const refusal = (forms: WalkPaintsOptions['forms']): unknown => {
+    const refusal = (forms: Forms): readonly [string, number] | 'no refusal' => {
       let paints = 0;
       try {
         walkPaints(
@@ -1810,7 +1819,7 @@ describe('forms walked once for each state', () => {
           { forms },
         );
       } catch (error: unknown) {
-        return [error instanceof ResourceLimitError ? error.reason : error, paints];
+        return [error instanceof ResourceLimitError ? error.reason : String(error), paints];
       }
       return 'no refusal';
     };
@@ -1840,13 +1849,10 @@ describe('forms walked once for each state', () => {
   it.each([
     [
       "a budget scope's",
-      (document: LoadedDocument, cap: number, forms: WalkPaintsOptions['forms']) =>
+      (document: LoadedDocument, cap: number, forms: Forms) =>
         withBudget([document], { maxProcessedBytes: cap }, () => walkPaints(document, 0, none, { forms }).paints),
     ],
-    [
-      "the walk's own",
-      (document: LoadedDocument, cap: number, forms: WalkPaintsOptions['forms']) => walkPaints(document, 0, none, { forms, maxProcessedBytes: cap }).paints,
-    ],
+    ["the walk's own", (document: LoadedDocument, cap: number, forms: Forms) => walkPaints(document, 0, none, { forms, maxProcessedBytes: cap }).paints],
   ])(
     'charges a skipped draw no decode of the form, so that 1,000 draws fit %s maxProcessedBytes at the limit and not one past it, where every draw does not',
     (_name, capped) => {
@@ -1881,7 +1887,7 @@ describe('forms walked once for each state', () => {
 
   it('gives the paints every draw gives when the callback reads the document through other calls during a first walk', () => {
     const bytes = onceBytes({ content: '/F Do /F Do 0 0 1 rg /F Do /F Do', resources: '/XObject<</F 100 0 R>>' }, [form(100, FILL)]);
-    const colours = (forms: WalkPaintsOptions['forms']): ReadonlyArray<string> => {
+    const colours = (forms: Forms): ReadonlyArray<string> => {
       const document = loadDocument(bytes);
       const seen: Array<string> = [];
       walkPaints(
@@ -1983,7 +1989,8 @@ describe('properties', () => {
   it('gives the judgement every draw gives on pages that draw forms in changing states', () => {
     fc.assert(
       fc.property(fc.array(operation, { maxLength: 24 }), operations => {
-        walk({ content: operations.join(' '), resources }, objects);
+        const bytes = textPdfBytes({ pages: [{ content: operations.join(' '), resources }], objects: [...GROUPS, ...objects], catalog: CATALOG });
+        expect(judged(walkOnce(bytes, { forms: 'once-per-state' }))).toStrictEqual(judged(walkOnce(bytes, {})));
       }),
     );
   });

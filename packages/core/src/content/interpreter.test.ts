@@ -1185,10 +1185,11 @@ describe('forms', () => {
   });
 });
 
-describe('forms run once for each state', () => {
-  const bytes = (content: string, objects: ReadonlyArray<TestObject>, resources: string): DocumentInternals =>
-    textPdf({ pages: [{ content, resources }], objects: [...FONTS, ...objects] });
+// One page of the content and resources given, with the fonts above and `objects`.
+const onePage = (content: string, objects: ReadonlyArray<TestObject>, resources: string): DocumentInternals =>
+  textPdf({ pages: [{ content, resources }], objects: [...FONTS, ...objects] });
 
+describe('forms run once for each state', () => {
   it.each([
     ['select', { select: () => undefined }],
     ['text', { text: () => undefined }],
@@ -1198,21 +1199,21 @@ describe('forms run once for each state', () => {
   ] satisfies ReadonlyArray<[string, InterpretOptions]>)(
     'refuses once-per-state with a %s handler, whose events a skipped draw would drop',
     (_name, handlers) => {
-      const document = bytes('', [], '');
+      const document = onePage('', [], '');
       expect(() => interpretPage(document, 0, { ...handlers, forms: 'once-per-state' })).toThrow(InvalidArgumentError);
       expect(interpretPage(document, 0, { ...handlers, forms: 'every-draw' }).complete).toBe(true);
     },
   );
 
   it('refuses a forms mode outside its type', () => {
-    expect(() => interpretPage(bytes('', [], ''), 0, Object.fromEntries([['forms', 'twice']]))).toThrow(InvalidArgumentError);
+    expect(() => interpretPage(onePage('', [], ''), 0, Object.fromEntries([['forms', 'twice']]))).toThrow(InvalidArgumentError);
   });
 
   it.each(['every-draw', 'once-per-state'] as const)(
     'counts the paints of a skipped draw for the tiling cell and the glyph procedure it is in, as running it does (%s)',
     forms => {
       // The cell of pattern 110 and the d0 procedure of glyph a each draw form 111 twice, and the page paints the pattern and shows the glyph twice each.
-      const document = bytes(
+      const document = onePage(
         `/Pattern cs /P scn 0 0 10 10 re f 0 0 10 10 re f BT /T3 10 Tf (aa) Tj ET`,
         [
           {
