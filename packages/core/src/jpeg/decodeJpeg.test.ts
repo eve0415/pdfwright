@@ -2408,6 +2408,20 @@ const jpegResult = (data: StreamBytes, options?: DecodeJpegOptions) =>
     return { headers, rows: [...rows()] };
   });
 
+// ITU-T T.81 (1992), B.1.1.2: any marker may be preceded by fill bytes; `fills[index]` 0xFF bytes go before the index-th RSTm or EOI marker.
+const withFillBytes = (data: Uint8Array, fills: ReadonlyArray<number>): Uint8Array => {
+  const filled: Array<number> = [];
+  let marker = 0;
+  for (const [index, value] of data.entries()) {
+    const code = data[index + 1] ?? 0;
+    if (value === 0xff && ((code >= 0xd0 && code <= 0xd7) || code === 0xd9)) {
+      filled.push(...Array.from({ length: fills[marker++] ?? 0 }, () => 0xff));
+    }
+    filled.push(value);
+  }
+  return Uint8Array.from(filled);
+};
+
 describe('JPEG stream spans', () => {
   it('preserves eighth-scale progressive samples across every cut with a restart after each MCU', () => {
     const image = detailedImage(17, 33, [0x22, 0x11, 0x11]);
@@ -2415,6 +2429,21 @@ describe('JPEG stream spans', () => {
     const expected = eighthRows(image);
     for (const split of atEveryCut(data)) {
       expect([...decodeJpeg(split, EIGHTH).rows()]).toStrictEqual(expected);
+    }
+  });
+
+  it.each([1, 2])('skips runs of fill bytes before restart markers and EOI across every cut with a restart interval of %i', interval => {
+    const image: DcImage = { width: 48, height: 8, differences: [5, -3, 9, 2, -7, 4], interval };
+    const data = withFillBytes(dcJpeg(image), [3, 1, 4, 0, 5, 2]);
+    expect(data.length).toBeGreaterThan(dcJpeg(image).length + 5);
+    const expected = grayDcRows(image);
+    expect(decodedRows(data)).toStrictEqual(expected);
+    const singles = { byteLength: data.length, spans: Array.from(data, (_, index) => data.subarray(index, index + 1)) };
+    const eighth = jpegResult(data, EIGHTH);
+    expect(eighth).toHaveProperty('value');
+    for (const split of [...atEveryCut(data), singles]) {
+      expect([...decodeJpeg(split).rows()]).toStrictEqual(expected);
+      expect(jpegResult(split, EIGHTH)).toStrictEqual(eighth);
     }
   });
 

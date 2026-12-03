@@ -595,19 +595,46 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
       break;
     }
     let markerPosition = position + 1;
-    while (
-      markerPosition < stop &&
-      (bytes !== undefined ? bytes[markerPosition] : markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition)) === 0xff
-    ) {
+    let marker = bytes !== undefined ? bytes[markerPosition] : markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition);
+    if (marker === 0xff && markerPosition < stop) {
       markerPosition++;
+      if (bytes !== undefined) {
+        while (markerPosition < stop && bytes[markerPosition] === 0xff) {
+          markerPosition++;
+        }
+        marker = bytes[markerPosition];
+      } else {
+        // Keep the offset local to the span, as the search above does: V8's Maglev miscompiled a loop that advanced an absolute position and indexed the span by its difference from the span start.
+        while (markerPosition < stop) {
+          if (denseSpan !== undefined && markerPosition < spanEnd) {
+            let offset = markerPosition - spanStart;
+            const length = Math.min(spanEnd, stop) - spanStart;
+            while (offset < length && denseSpan[offset] === 0xff) {
+              offset++;
+            }
+            markerPosition = spanStart + offset;
+            if (offset < length) {
+              marker = denseSpan[offset];
+              break;
+            }
+          } else {
+            marker = spans?.at(markerPosition);
+            if (marker !== 0xff) {
+              break;
+            }
+            markerPosition++;
+          }
+        }
+        if (markerPosition === stop) {
+          marker = markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition);
+        }
+      }
     }
     // Fill bytes that run to the stop are more than the steps left; a marker code at the stop is read, since it is not entropy-coded data.
     if (markerPosition === stop && stop < data.length && byteAt(data, markerPosition) === 0xff) {
       break;
     }
-    const marker =
-      (bytes !== undefined ? bytes[markerPosition] : markerPosition < spanEnd ? denseSpan?.[markerPosition - spanStart] : spans?.at(markerPosition)) ??
-      byte(data, markerPosition);
+    marker ??= byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
       if (maxSkippedRestarts !== undefined && invalidSkippedOffset === undefined) {
         // ITU-T T.81 (1992), B.2.1: restart markers are numbered modulo eight beginning with RST0.
