@@ -633,6 +633,7 @@ describe('image input boundaries', () => {
   it.each([
     ['filter', 'FlateDecode'],
     ['filter', 'DCTDecode'],
+    ['filter', undefined],
     ['samples', samples],
   ] as const)('refuses %s %j on the image of an encoded preparation function, which names the filter itself', (field, value) => {
     const flateOptions: PrepareFlateImageOptions = { ...flate };
