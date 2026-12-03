@@ -125,9 +125,12 @@ const SAMPLED: ReadonlyArray<TestObject> = [
   },
 ];
 
-// What a built transform is counted as holding besides its streams' data: 4,096 bytes, and 3,072 for each function object.
+// What a built transform is counted as holding besides its streams' data: 4,096 bytes, 3,072 for each function object, and 160 for each value of the objects it reads.
 const BUILT = 4096;
 const FUNCTION = 3072;
+const VALUE = 160;
+// The dictionary of a sampled transform of SAMPLED: the stream and the values of FunctionType, Domain, Range, Size, BitsPerSample and Length, and the 46 bytes of their keys.
+const SAMPLED_DICTIONARY = (1 + 1 + 3 + 3 + 2 + 1 + 1) * VALUE + 46;
 
 // For each draw of a space at a tint, under a bound of `maxKeptBytes` on the bytes kept: the bytes it charges, the bytes the transforms kept are counted as holding after it, and its alternate colour. Spaces 103 and 104 are read from object 120 without a reference, as direct spaces.
 const keptDraws = (
@@ -744,7 +747,7 @@ describe('tint transforms', () => {
     const REBUILT_A = 64 + 1 + 192 + 118 + 1 + 5;
     const REBUILT_B = 128 + 1 + 192 + 118 + 1 + 5;
     // What the transforms of A, B and C are counted as holding: one function object each and its samples.
-    const [A = 0, B = 0, C = 0] = SAMPLED_SIZES.map(size => BUILT + FUNCTION + size);
+    const [A = 0, B = 0, C = 0] = SAMPLED_SIZES.map(size => BUILT + FUNCTION + SAMPLED_DICTIONARY + size);
 
     it('keeps built transforms while the bytes they are counted as holding are within the bound, and drops the least recently used past it', () => {
       const unbounded = keptDraws(undefined, ORDER);
@@ -794,9 +797,12 @@ describe('tint transforms', () => {
         [101, 0.25],
         [102, 0.25],
       ];
-      const E = BUILT + FUNCTION;
-      const P = BUILT + FUNCTION + 20 + 23 * 20;
-      const S = BUILT + 3 * FUNCTION;
+      // Object 110: the dictionary and the values of FunctionType, Domain, C0, C1 and N, and 23 bytes of keys.
+      const E = BUILT + FUNCTION + 10 * VALUE + 23;
+      // Object 111: the program, the stream and the values of FunctionType, Domain, Range and Length, and 29 bytes of keys.
+      const P = BUILT + FUNCTION + 20 + 23 * 20 + 9 * VALUE + 29;
+      // The direct stitching function with its direct type 2 function, 24 values and 62 bytes of keys, and object 110.
+      const S = BUILT + 3 * FUNCTION + 24 * VALUE + 62 + 10 * VALUE + 23;
       const kept = (maxKeptBytes: number | undefined): ReadonlyArray<number> => keptDraws(maxKeptBytes, draws, objects).map(([, bytes]) => bytes);
       expect([kept(undefined), kept(E + P + S), kept(E + P + S - 1), kept(P + S - 1)]).toStrictEqual([
         [E, E + P, E + P + S],
@@ -804,6 +810,34 @@ describe('tint transforms', () => {
         [E, E + P, P + S],
         [E, E + P, S],
       ]);
+    });
+
+    it('counts 160 bytes for each value of the objects a transform reads and one for each byte of their strings, names and keys, read by its functions or not', () => {
+      // A type 2 function whose C0 is an indirect array, with an array, a string and a name its functions do not read.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/J/DeviceGray 110 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0 120 0 R/C1[1]/N 1/Junk[0 0 0 0 0 0 0 0 0 0]/Note(abcdefgh)/Kind/Spot>>' },
+        { number: 120, body: '[0.25]' },
+      ];
+      // Object 110: the dictionary and the values of FunctionType, Domain, C0, C1, N, Junk, Note and Kind, 35 bytes of keys and 12 of the string and the name; object 120: the array and its entry.
+      const J = BUILT + FUNCTION + 22 * VALUE + 35 + 12 + 2 * VALUE;
+      expect(keptDraws(undefined, [[100, 0.5]], objects)).toStrictEqual([[expect.any(Number), J, [0.625]]]);
+    });
+
+    it('drops transforms that share large indirect arrays, counting the arrays for each', () => {
+      // Spaces 80 to 91, whose type 2 functions name the same two indirect arrays of 1,000 entries, under a bound that holds three of them.
+      const objects: ReadonlyArray<TestObject> = [
+        ...Array.from({ length: 12 }, (_, index) => [
+          { number: 80 + index, body: `[/Separation/S${String(index)}/DeviceGray ${String(300 + index)} 0 R]` },
+          { number: 300 + index, body: `<</FunctionType 2/Domain[0 1]/C0 400 0 R/C1 401 0 R/N ${String(index + 1)}>>` },
+        ]).flat(),
+        { number: 400, body: `[${'0 '.repeat(1000)}]` },
+        { number: 401, body: `[${'1 '.repeat(1000)}]` },
+      ];
+      // The dictionary and the values of FunctionType, Domain, C0, C1 and N, 23 bytes of keys, and each array with its entries.
+      const T = BUILT + FUNCTION + 8 * VALUE + 23 + 2 * 1001 * VALUE;
+      const draws = Array.from({ length: 12 }, (_, index) => [80 + index, 1] as const);
+      expect(keptDraws(3 * T, draws, objects).map(([, bytes]) => bytes)).toStrictEqual([T, 2 * T, ...Array.from({ length: 10 }, () => 3 * T)]);
     });
 
     it('keeps the transform used last whatever its size, building a dropped one again on its next use', () => {
@@ -836,8 +870,8 @@ describe('tint transforms', () => {
       const [d = 0, b = 0] = keptDraws(undefined, draws).map(([charge]) => charge);
       // The build again: the 64 samples decoded, the stitching function, its Functions entry and the sampled function walked; the evaluation: 192, 16 and 5 for the stitching function and 118 for the sampled one, two functions on bounds and five for the lookup.
       const rebuilt = 64 + 3 + 192 + 16 + 5 + 118 + 2 + 5;
-      // Two function objects and the 64 samples.
-      const D = BUILT + 2 * FUNCTION + 64;
+      // Two function objects: the direct stitching function, 11 values and 39 bytes of keys, and the sampled function of space 100 with its 64 samples.
+      const D = BUILT + 2 * FUNCTION + 11 * VALUE + 39 + SAMPLED_DICTIONARY + 64;
       expect([keptDraws(undefined, draws), keptDraws(0, draws)]).toStrictEqual([
         [
           [d, D, undefined],

@@ -101,11 +101,34 @@ const KEYED_TINT_BYTES = 4;
 // The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
 const MAX_EVALUATIONS = 4096;
 const MAX_EVALUATION_NUMBERS = 65_536;
-// The bytes the built transforms one instance keeps are counted as holding in all, the one used last apart, and what each is counted as holding, measured to cover its heap: for the transform, for each function object it reads, and for each byte of a calculator program besides its data, which is held read into words twice, for the function and on bounds; the decoded data of each stream it reads counts once.
+// The bytes the built transforms one instance keeps are counted as holding in all, the one used last apart, and what each is counted as holding, measured to cover its heap: for the transform, for each function object it reads, for each byte of a calculator program besides its data, which is held read into words twice, for the function and on bounds, and for each value of the objects it reads (`keptValueBytes`); the decoded data of each stream it reads counts once.
 const MAX_KEPT_BYTES = 16 * 1024 * 1024;
 const KEPT_BUILT_BYTES = 4096;
 const KEPT_FUNCTION_BYTES = 3072;
 const KEPT_PROGRAM_BYTES = 23;
+const KEPT_VALUE_BYTES = 160;
+
+// What a transform is counted as holding for an object it read: KEPT_VALUE_BYTES for each value in it, the entries of its arrays and dictionaries and the dictionary of a stream included, and one for each byte of its strings, names and keys; an indirect object it names counts where it is read, and a stream's data where it is decoded.
+const keptValueBytes = (object: PdfObject): number => {
+  let bytes = 0;
+  const pending: Array<PdfObject> = [object];
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    bytes += KEPT_VALUE_BYTES;
+    if (item.kind === 'string' || item.kind === 'name') {
+      bytes += item.bytes.byteLength;
+    } else if (item.kind === 'array') {
+      for (const entry of item.items) {
+        pending.push(entry);
+      }
+    } else if (item.kind === 'dictionary' || item.kind === 'stream') {
+      for (const [name, value] of (item.kind === 'stream' ? item.dictionary : item.entries).entries()) {
+        bytes += name.byteLength;
+        pending.push(value);
+      }
+    }
+  }
+  return bytes;
+};
 
 // The tints exactly, -0 apart from 0, since String gives each other number its own shortest round-trip spelling.
 const tintsKey = (tints: ReadonlyArray<number>): string => tints.map(tint => (Object.is(tint, -0) ? '-0' : String(tint))).join(' ');
@@ -187,7 +210,7 @@ export const agrees = (value: number, bounds: Bounded | undefined, minimum: numb
 /**
  * Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes.
  * Each tint transform is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time. An indirect space, or a space whose tint transform is indirect, is known by its object number and generation, so that parsing it again finds what was kept; an edit of the document's objects drops everything kept.
- * The built transforms kept are counted as holding at most `maxKeptBytes` in all, 16 MiB by default, besides the one used last: 4,096 bytes for each, 3,072 for each function object it reads, the decoded data of each stream it reads and 23 more for each byte of a calculator program. Past the bound the least recently used are dropped with their evaluations, and a transform dropped is built, charged and evaluated again on its next use, giving the same colours. A transform that cannot be built holds nothing and is kept whatever the bound.
+ * The built transforms kept are counted as holding at most `maxKeptBytes` in all, 16 MiB by default, besides the one used last: 4,096 bytes for each, 3,072 for each function object it reads, 160 for each value of the objects it reads and one for each byte of their strings, names and keys, the decoded data of each stream it reads and 23 more for each byte of a calculator program. Past the bound the least recently used are dropped with their evaluations, and a transform dropped is built, charged and evaluated again on its next use, giving the same colours. A transform that cannot be built holds nothing and is kept whatever the bound.
  */
 export class TintTransforms {
   private readonly document: DocumentInternals;
@@ -311,7 +334,8 @@ export class TintTransforms {
               evaluate,
               bounded: createBoundedFunctionReader(resolve)(value),
               cost: EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map(), held),
-              bytes: held.bytes,
+              // The objects read, which the functions built hold, the function object of a direct transform among them.
+              bytes: [...(value.kind === 'reference' ? [] : [value]), ...resolved.values()].reduce((sum, object) => sum + keptValueBytes(object), held.bytes),
               evaluations: new Map(),
               numbers: 0,
               last: undefined,

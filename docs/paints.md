@@ -201,7 +201,8 @@ An edit of the document from the `visit` callback drops everything kept.
 
 A walk keeps each tint transform it builds, with its evaluations, so that a space drawn again neither reads nor decodes its function again.
 The transforms kept are counted as holding at most 16 MiB in all, whatever `parsedObjectCacheBytes` is, besides the one used last, which is kept whatever its size.
-Each counts 4,096 bytes, 3,072 for each function object it reads, the decoded data of each stream it reads, and 23 more for each byte of a calculator program, which it holds read into words twice; these figures are measured to cover what a transform holds in memory.
+Each counts 4,096 bytes, 3,072 for each function object it reads, 160 for each value of the objects it reads, the entries of their arrays and dictionaries included, whether its functions use them or not, one for each byte of their strings, names and keys, the decoded data of each stream it reads, and 23 more for each byte of a calculator program, which it holds read into words twice.
+These figures are measured against the memory a transform holds: for every function type and shape measured, from sampled tables to arrays of 10,000 entries, a transform holds at most about as much as it counts.
 A stream without filters counts its data although that data is a view of the file, so dropping its transform frees nothing of it.
 A transform that cannot be built holds nothing and stays kept.
 
