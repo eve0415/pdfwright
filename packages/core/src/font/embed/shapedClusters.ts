@@ -123,7 +123,7 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
   const groups: Array<GlyphGroup> = [];
   let group: GlyphGroup | undefined;
   for (const glyph of glyphs) {
-    validatePositionedGlyph(glyph, font.glyphCount, 'glyph-id-out-of-range');
+    validatePositionedGlyph(glyph, font.glyphCount);
     const { glyphId, xAdvance, yAdvance, xOffset, yOffset } = glyph;
     const cluster = 'cluster' in glyph ? glyph.cluster : undefined;
     if (typeof cluster !== 'number' || !Number.isInteger(cluster) || cluster < start || cluster >= end) {

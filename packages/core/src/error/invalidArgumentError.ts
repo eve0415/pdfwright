@@ -39,7 +39,6 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-cluster-start` — A run with glyphs has no cluster at the start of its range.
  * - `glyph-run-range` — A positioned run has invalid range options.
  * - `glyph-direction` — A positioned run specifies an unknown direction.
- * - `glyph-id-out-of-range` — An integer glyph ID is outside the font.
  * - `glyph-id` — An original glyph ID is not an integer within the font.
  * - `glyph-position` — A glyph position or derived text position is non-finite or out of range.
  * - `glyph-source-text` — Source text is not a well-formed UTF-16 string.
@@ -88,7 +87,6 @@ export type InvalidArgumentReason =
   | 'glyph-cluster-start'
   | 'glyph-run-range'
   | 'glyph-direction'
-  | 'glyph-id-out-of-range'
   | 'glyph-id'
   | 'glyph-position'
   | 'glyph-source-text'

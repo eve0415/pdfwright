@@ -94,7 +94,7 @@ Pass glyphs in run order. Distinct offsets increase for `ltr` and `ttb` and decr
 
 For `ltr` or `ttb`, put the drawing matrix at the input run's starting pen. For `rtl` or `btt`, put it at the input run's final pen, typically the right edge for a horizontal right-to-left run. The helper changes advances and offsets on both axes to keep the glyph positions while listing the clusters in source order.
 
-The helper accepts up to 65,535 glyphs and 1 MiB of source UTF-16 bytes per run, with up to 256 UTF-16 code units per cluster. Exceeding these limits throws `ResourceLimitError` with reason `glyph-run-glyphs`, `glyph-run-text` or `glyph-cluster-text`. Invalid inputs throw `InvalidArgumentError`, with reasons such as `glyph-cluster-boundary` for a split surrogate pair and `glyph-id-out-of-range` for an integer ID outside the font. See [drawing positioned text](../packages/core/README.md#drawing-text) for the glyph and drawing contracts.
+The helper accepts up to 65,535 glyphs and 1 MiB of source UTF-16 bytes per run, with up to 256 UTF-16 code units per cluster. Exceeding these limits throws `ResourceLimitError` with reason `glyph-run-glyphs`, `glyph-run-text` or `glyph-cluster-text`. Invalid inputs throw `InvalidArgumentError`, with reasons such as `glyph-cluster-boundary` for a split surrogate pair and `glyph-id` for an integer ID outside the font. See [drawing positioned text](../packages/core/README.md#drawing-text) for the glyph and drawing contracts.
 
 ## Extracting positioned text
 

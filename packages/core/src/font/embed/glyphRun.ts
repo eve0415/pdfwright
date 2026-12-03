@@ -86,11 +86,7 @@ export const validateGlyphRun = (clusters: unknown, glyphCount: number): void =>
   }
 };
 
-export function validatePositionedGlyph(
-  glyph: unknown,
-  glyphCount: number,
-  rangeReason: 'glyph-id' | 'glyph-id-out-of-range' = 'glyph-id',
-): asserts glyph is PositionedGlyph {
+export function validatePositionedGlyph(glyph: unknown, glyphCount: number): asserts glyph is PositionedGlyph {
   if (typeof glyph !== 'object' || glyph === null || !('glyphId' in glyph)) {
     throw new InvalidArgumentError('positioned glyph requires a glyphId field', 'glyph-id');
   }
@@ -98,7 +94,7 @@ export function validatePositionedGlyph(
     throw new InvalidArgumentError('glyphId must be an integer', 'glyph-id');
   }
   if (glyph.glyphId < 0 || glyph.glyphId >= glyphCount) {
-    throw new InvalidArgumentError('glyph ID is outside the font', rangeReason);
+    throw new InvalidArgumentError('glyph ID is outside the font', 'glyph-id');
   }
   if (!('xAdvance' in glyph) || !('yAdvance' in glyph) || !('xOffset' in glyph) || !('yOffset' in glyph)) {
     throw new InvalidArgumentError('glyph positions require both advances and offsets', 'glyph-position');
