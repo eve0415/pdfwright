@@ -3,6 +3,6 @@
  *
  * The pinned charges are read through `createBudget(...).processedBytes.spent`, or for `loadDocument`, which no budget is charged, as the smallest `maxProcessedBytes` it loads under. They cover loading, including a stream whose Length is wrong; `get`, `read` and `decodeStream` with each filter; `walkPaints` in both `forms` modes over clips, tint transforms of each function type, Indexed and ICCBased colours, a shading, a form, an image, an inline image and Type 3 text; `extractText` under clips; `listColorants`; `listFonts`; `placePage` and the structure bytes it reports; `convertToCmyk` and the image bytes it charges; full, packed and incremental saves after an edit; and one budget entered twice.
  *
- * Raise this revision whenever a change moves a pinned charge, including when correcting an undercount or an overcharge.
+ * The revision is raised when a change moves a figure that the charge revision test pins, including when it corrects an undercount or an overcharge.
  */
 export const CHARGE_REVISION: number = 1;

@@ -566,7 +566,7 @@ Each call has its own budgets, so a caller that loops over streams sets any comb
 | `budget.firstEntry`          | A budget entered once for `walkPaints` of the `walkPaints` page.                                                                                                                                 |
 | `budget.bothEntries`         | The same budget after a second entry for `extractText` of that page.                                                                                                                             |
 
-The revision is raised whenever a change moves a pinned charge, including when it corrects an undercount or an overcharge. A caller that has measured its limits against the library measures them again when the revision changes.
+The revision is raised when a change moves a figure that the charge revision test pins, including when it corrects an undercount or an overcharge. A caller that has measured its limits against the library measures them again when the revision changes.
 
 ### When a call is refused part way
 
