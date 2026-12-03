@@ -1874,6 +1874,19 @@ describe('forms walked once for each state', () => {
     ]);
   });
 
+  it('counts in neither field a draw whose walk is not kept, after the page has reached its bound of 4,096 states', () => {
+    // Form 110 shows a glyph whose procedure begins with d1 and so paints in the colour of the text, which keeps its walk from being stored; it is drawn twice after form 120 fills 4,097 greys, the last of them past the bound.
+    const draws = Array.from({ length: 4097 }, (_, index) => `${greyState(index + 1)} /F Do`).join(' ');
+    const bytes = onceBytes({ content: `${draws} /D Do /D Do`, resources: '/XObject<</F 120 0 R/D 110 0 R>>' }, [
+      TYPE3('/a 101 0 R'),
+      { number: 101, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 750 750 re f') },
+      formWith(110, '/Font<</T3 100 0 R>>', 'BT /T3 10 Tf (a) Tj ET'),
+      form(120, FILL),
+    ]);
+    const walked = walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([4097 + 2, { skipped: 0, pastBounds: 1 }]);
+  });
+
   it('counts the draws of each walk alone, on pages of one document walked in turn', () => {
     const document = loadDocument(textPdfBytes({ pages: [drawingPage(3), drawingPage(5)], objects: [...GROUPS, PLACED], catalog: CATALOG }));
     expect([0, 1, 1, 0].map(index => walkPaints(document, index, none, { forms: 'once-per-state' }).formReuse)).toStrictEqual([
@@ -2043,7 +2056,7 @@ describe('forms walked once for each state', () => {
     const data = latin1Bytes(`0.25 g ${FILL}`);
     document.set(pdfReference(110, 0), { kind: 'stream', dictionary: placed.dictionary, data });
     const greys: Array<ReadonlyArray<number> | undefined> = [];
-    walkPaints(
+    const result = walkPaints(
       document,
       0,
       paint => {
@@ -2055,7 +2068,8 @@ describe('forms walked once for each state', () => {
       },
       { forms: 'once-per-state' },
     );
-    expect(greys).toStrictEqual([[0.25], [0.75], [0.75]]);
+    // A draw of a form an edit set has no state to keep, so it is neither skipped nor past the bounds.
+    expect([greys, result.formReuse]).toStrictEqual([[[0.25], [0.75], [0.75]], { skipped: 0, pastBounds: 0 }]);
   });
 
   // Form 110 reaches object 111 as the case names; object 111 is set with an array the callback changes at the first paint, from a grey of 0.25 to one of 0.75.
