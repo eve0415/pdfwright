@@ -1131,6 +1131,16 @@ describe('forms', () => {
       expect(() => charged(1000, budget - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     });
 
+    it("throws the budget's error when the processed bytes run out in the decode that keeps a form's content", () => {
+      // The second draw decodes the form and keeps its content: from what the first draw leaves to one byte under what the second charges, the budget runs out in that decode, in its data or in its output.
+      const first = charged(1).used;
+      expect(charged(2, first + DECODE).result).toStrictEqual(charged(2).result);
+      for (let budget = first; budget < first + DECODE; budget += 1) {
+        expect(() => charged(2, budget)).toThrow(ResourceLimitError);
+        expect(() => charged(2, budget)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+      }
+    });
+
     it('draws each of two forms in its own content however they alternate', () => {
       const { paints } = run({ content: '/A Do /B Do /A Do /B Do /A Do /B Do', resources: '/XObject<</A 110 0 R/B 111 0 R>>' }, [
         form(110, '/BBox[0 0 50 50]/Filter/ASCIIHexDecode', `${hex('0.25 g 0 0 1 1 re f')}>`),
