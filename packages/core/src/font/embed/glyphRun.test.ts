@@ -2,7 +2,7 @@ import type { FontRecord } from '../../document/fontRecord.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { GlyphCluster, PositionedGlyph } from './glyphRun.ts';
 
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import { fontHostOf } from '../../document/fontRecord.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
@@ -10,6 +10,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { inflateZlib } from '../../flate/inflate.ts';
+import { pdfArray, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -20,12 +21,13 @@ import { embedFont } from './embedFont.ts';
 
 const glyph = (glyphId = 2): PositionedGlyph => ({ glyphId, xAdvance: 650, yAdvance: 0, xOffset: 0, yOffset: 0 });
 const cluster = (text = 'fi', glyphId = 2): GlyphCluster => ({ text, glyphs: [glyph(glyphId)] });
-const record = (broken = false): FontRecord => {
+const record = (broken = false, fsType = 0): FontRecord => {
   const document = createDocument();
   const font = parseTrueTypeFont(
     syntheticTrueType({
       name: 'GlyphRun-Regular',
       unitsPerEm: 1000,
+      os2: { fsType },
       glyphs: [
         { advance: 500 },
         { advance: 480, box: [20, 0, 400, 700] },
@@ -51,29 +53,51 @@ const encode = (font: FontRecord, clusters: ReadonlyArray<GlyphCluster>): Array<
   run.commit();
   return run.clusters.flatMap(item => [...item.codes]);
 };
-const stream = (object: PdfObject): Uint8Array => {
-  if (object.kind !== 'stream') {
+const stream = (object: PdfObject | undefined): Uint8Array => {
+  if (object?.kind !== 'stream') {
     throw new Error('expected stream');
   }
   return inflateZlib(contiguousStreamBytes(object.data)).data;
 };
-const objects = (font: FontRecord): readonly [PdfObject, PdfObject, PdfObject, PdfObject, PdfObject, PdfObject] =>
-  font.build([1, 2, 3, 4, 5, 6], new Set(), 5).objects;
-const cmapBody = (object: PdfObject): Array<string> => {
+const objects = (font: FontRecord): ReadonlyArray<PdfObject> => font.build(1, new Set(), 5).objects;
+const cmapBody = (object: PdfObject | undefined): Array<string> => {
   const lines = new TextDecoder().decode(stream(object)).split('\n');
   return lines.slice(lines.indexOf('endcodespacerange') + 1, lines.indexOf('endcmap'));
 };
 
 describe('glyph run encoding', () => {
+  it.each([
+    { fsType: 0, subset: true },
+    { fsType: 0x1_00, subset: false },
+  ])('reports and builds its ordered objects with subsetting $subset', ({ fsType, subset }) => {
+    const font = record(false, fsType);
+    encode(font, [cluster()]);
+    expect(font.objectCount).toBe(6);
+    const { objects: built, tag } = font.build(29, new Set(), 5);
+    expect(tag !== undefined).toBe(subset);
+    expect(built.map(object => object.kind)).toStrictEqual(['dictionary', 'dictionary', 'dictionary', 'stream', 'stream', 'stream']);
+    const [type0, descendant, descriptor] = built;
+    if (type0.kind !== 'dictionary' || descendant?.kind !== 'dictionary' || descriptor?.kind !== 'dictionary') {
+      throw new Error('expected font dictionaries');
+    }
+    expect(type0.entries.get(pdfName('Subtype').bytes)).toStrictEqual(pdfName('Type0'));
+    expect(type0.entries.get(pdfName('DescendantFonts').bytes)).toStrictEqual(pdfArray([pdfReference(30, 0)]));
+    expect(type0.entries.get(pdfName('ToUnicode').bytes)).toStrictEqual(pdfReference(33, 0));
+    expect(descendant.entries.get(pdfName('FontDescriptor').bytes)).toStrictEqual(pdfReference(31, 0));
+    expect(descendant.entries.get(pdfName('CIDToGIDMap').bytes)).toStrictEqual(pdfReference(34, 0));
+    expect(descriptor.entries.get(pdfName('FontFile2').bytes)).toStrictEqual(pdfReference(32, 0));
+  });
+
   it('assigns CIDs to glyph and source pairs and writes every mapping and nominal width', () => {
     const font = record();
     expect(encode(font, [cluster('fi'), cluster('\ufb01'), cluster('fi', 3), cluster('fi')])).toStrictEqual([0, 1, 0, 2, 0, 3, 0, 1]);
     const [, widths, , , unicode, map] = objects(font);
     expect([...stream(map)]).toStrictEqual([0, 0, 0, 2, 0, 2, 0, 3]);
     expect(cmapBody(unicode)).toStrictEqual(['3 beginbfchar', '<0001> <00660069>', '<0002> <FB01>', '<0003> <00660069>', 'endbfchar']);
+    assert(widths !== undefined);
     expect(new TextDecoder().decode(serializeObject(widths, { fractionDigits: 5 }))).toBe(
       '<</Type/Font/Subtype/CIDFontType2/BaseFont/' +
-        (font.build([1, 2, 3, 4, 5, 6], new Set(), 5).tag ?? '') +
+        (font.build(1, new Set(), 5).tag ?? '') +
         '+GlyphRun-Regular/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 3 0 R/DW 650/W[3 [260]]/CIDToGIDMap 6 0 R>>',
     );
   });

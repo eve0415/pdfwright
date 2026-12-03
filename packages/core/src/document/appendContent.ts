@@ -115,13 +115,16 @@ const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace 
   return name === 'DeviceRGB' || name === 'DeviceGray' ? name : 'DeviceCMYK';
 };
 
-// Writes the image and group objects a record uses, nested groups first, once per document, and reserves the six objects of each font it uses, which materializeFonts fills.
+// Writes the image and group objects a record uses, nested groups first, once per document, and reserves the objects of each font it uses, which materializeFonts fills.
 const place = (context: ContentContext, record: ResourceRecord, forms: FormObjects): void => {
   const { objects, placed } = context;
   for (const font of record.fonts.keys()) {
     if (!placed.fontNumbers.has(font)) {
-      const reserve = (): number => objects.add({ kind: 'null' }).objectNumber;
-      placed.fontNumbers.set(font, [reserve(), reserve(), reserve(), reserve(), reserve(), reserve()]);
+      const firstNumber = objects.size;
+      for (let index = 0; index < font.objectCount; index++) {
+        objects.add({ kind: 'null' });
+      }
+      placed.fontNumbers.set(font, firstNumber);
     }
   }
   for (const image of record.images.keys()) {
@@ -165,8 +168,8 @@ export type FontState = Pick<ContentContext, 'objects' | 'placed' | 'fontBuilds'
 export const materializeFonts = (state: FontState): void => {
   const { placed, fontBuilds } = state;
   const tags = new Map<FontRecord, string | undefined>([...fontBuilds].map(([font, build]) => [font, build.tag] as const));
-  const built: Array<{ readonly font: FontRecord; readonly units: number; readonly numbers: ReadonlyArray<number>; readonly objects: FontObjects }> = [];
-  for (const [font, numbers] of placed.fontNumbers) {
+  const built: Array<{ readonly font: FontRecord; readonly units: number; readonly firstNumber: number; readonly objects: FontObjects }> = [];
+  for (const [font, firstNumber] of placed.fontNumbers) {
     const units = font.unitCount();
     if (fontBuilds.get(font)?.units === units) {
       continue;
@@ -177,13 +180,13 @@ export const materializeFonts = (state: FontState): void => {
         taken.add(tag);
       }
     }
-    const objects = font.build(numbers, taken, state.fractionDigits);
+    const objects = font.build(firstNumber, taken, state.fractionDigits);
     tags.set(font, objects.tag);
-    built.push({ font, units, numbers, objects });
+    built.push({ font, units, firstNumber, objects });
   }
-  for (const { font, units, numbers, objects } of built) {
+  for (const { font, units, firstNumber, objects } of built) {
     for (const [index, value] of objects.objects.entries()) {
-      state.objects.set(pdfReference(numbers[index] ?? 0, 0), value);
+      state.objects.set(pdfReference(firstNumber + index, 0), value);
     }
     fontBuilds.set(font, { units, tag: objects.tag });
   }
@@ -262,7 +265,7 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   } else if (resource.kind === 'form') {
     number = context.placed.formNumbers.get(resource.record);
   } else if (resource.kind === 'font') {
-    number = context.placed.fontNumbers.get(resource.record)?.[0];
+    number = context.placed.fontNumbers.get(resource.record);
   }
   const category: ResourceCategory = resource.kind === 'separation' ? 'ColorSpace' : resource.kind === 'font' ? 'Font' : 'XObject';
   let value: PdfDirectObject | undefined = number === undefined ? undefined : pdfReference(number, 0);
