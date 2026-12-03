@@ -404,6 +404,32 @@ describe('a document after a capped call on it ended early', () => {
   }
 });
 
+describe('a processed-bytes cap and work on another document', () => {
+  it("leaves the work a capped walk's callback does on another document, capped or not, off the walk's cap", () => {
+    const walkCost = costOf(document => calls.walkPaints(document, {}));
+    const textCost = costOf(document => calls.extractText(document, {}));
+    const fresh = extractText(load(), 0);
+    // How a walk capped at its own cost ends when its first paint's callback extracts the text of another document with this cap, or with none, and the text extracted.
+    const run = (maxProcessedBytes?: number) => {
+      const document = load();
+      const other = load();
+      let inner = 'not run';
+      let text: unknown;
+      const visit = firstPaint(() => {
+        inner = outcomeOf(() => {
+          text = extractText(other, 0, maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
+        });
+      });
+      return { walk: outcomeOf(() => walkPaints(document, 0, visit, { maxProcessedBytes: walkCost })), inner, text };
+    };
+    expect([run(), run(textCost), run(textCost - 1)]).toStrictEqual([
+      { walk: 'done', inner: 'done', text: fresh },
+      { walk: 'done', inner: 'done', text: fresh },
+      { walk: 'done', inner: 'max-processed-bytes', text: undefined },
+    ]);
+  });
+});
+
 describe('a processed-bytes cap on a call made inside another call on the document', () => {
   it('caps the inner call at the limit and one byte under it, charging the outer call what it spent, while the outer call goes on', () => {
     const { charged } = inWalk();
