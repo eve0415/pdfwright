@@ -173,22 +173,10 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
   charged: new WeakSet(),
 });
 
-// Throws the error of the first processed-bytes budget of `enclosing`, or one it lies inside, that has already run out, so that work under it is refused before it starts rather than after its first charge.
-// An image budget that has run out is left to refuse the next image charge itself, so a call that converts no image still runs.
-const refuseExhausted = (enclosing: ReadonlyArray<Operation>): void => {
-  for (const { budgets } of enclosing) {
-    const exhausted = budgets.meter.exhausted();
-    if (exhausted !== undefined) {
-      throw exhausted.error();
-    }
-  }
-};
-
 // Runs one public call on `owners` against the budget scopes running on them, or under fresh budgets of `limits` when none is.
 // A single scope that works on every one of the documents lends the call its budgets; otherwise the call's budgets of `limits` lie inside those of the nearest scope on each document. Either way the call keeps an image set of its own, so an image converted again in another call counts again.
 const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const scopes = nearestOwners(owners, operation => operation.kind === 'scope');
-  refuseExhausted(scopes);
   const [scope] = scopes;
   const budgets =
     scope === undefined
@@ -196,7 +184,7 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
       : scopes.length === 1 && owners.every(owner => scope.owners.includes(owner))
         ? { meter: scope.budgets.meter, images: scope.budgets.images, charged: new WeakSet() }
         : nestedBudgets(limits, scopes);
-  // A running cap on its documents that has run out refuses the call before it starts, even when the call is reached through a call on another document.
+  // A scope it would charge, a budget that scope lies inside, or a running cap on its documents that has run out of processed bytes refuses the call before it starts, even when the call is reached through a call on another document. An image budget that has run out is left to refuse the next image charge itself, so a call that converts no image still runs.
   const meter = capped(owners, budgets.meter);
   const exhausted = meter.exhausted();
   if (exhausted !== undefined) {
