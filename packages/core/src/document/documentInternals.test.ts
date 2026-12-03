@@ -16,11 +16,11 @@ import { pt } from '../length/length.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
+import { createBudget } from './budget.ts';
 import { loadDocument } from './loadDocument.ts';
 import { currentMeter } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
-import { withBudget } from './withBudget.ts';
 
 // How a call ended: done, or the reason of the budget error it threw.
 const outcomeOf = (run: () => void): string => {
@@ -75,7 +75,7 @@ const calls = {
 // The bytes a run of `call` charges on a fresh document, measured inside a scope it does not reach.
 const costOf = (run: (document: LoadedDocument) => void): number => {
   const document = load();
-  return withBudget([document], {}, () => {
+  return createBudget([document], {}).run(() => {
     run(document);
     return currentMeter().used;
   });
@@ -103,7 +103,10 @@ describe('a processed-bytes cap on one inspection call', () => {
     it(`caps ${name} inside a budget scope at the limit and one byte under it, charging the scope exactly what the call spent`, () => {
       const scoped = (maxProcessedBytes: number): ReadonlyArray<string | number> => {
         const document = load();
-        return withBudget([document], { maxProcessedBytes: 10 * cost }, () => [outcomeOf(() => call(document, { maxProcessedBytes })), currentMeter().used]);
+        return createBudget([document], { maxProcessedBytes: 10 * cost }).run(() => [
+          outcomeOf(() => call(document, { maxProcessedBytes })),
+          currentMeter().used,
+        ]);
       };
       const [refused] = scoped(cost - 1);
       expect([scoped(cost), refused]).toStrictEqual([['done', cost], 'max-processed-bytes']);
@@ -112,7 +115,7 @@ describe('a processed-bytes cap on one inspection call', () => {
     it(`bounds a larger cap on ${name} by what the enclosing scope has left`, () => {
       const scoped = (maxProcessedBytes: number): string => {
         const document = load();
-        return withBudget([document], { maxProcessedBytes }, () => outcomeOf(() => call(document, { maxProcessedBytes: 10 * cost })));
+        return createBudget([document], { maxProcessedBytes }).run(() => outcomeOf(() => call(document, { maxProcessedBytes: 10 * cost })));
       };
       expect([scoped(cost), scoped(cost - 1)]).toStrictEqual(['done', 'max-processed-bytes']);
     });
@@ -246,7 +249,7 @@ describe('a processed-bytes cap on a paint walk', () => {
         }
         return undefined;
       };
-      return withBudget([document], {}, () => ({
+      return createBudget([document], {}).run(() => ({
         outcome: outcomeOf(() => walkPaints(document, 0, visit, maxProcessedBytes === undefined ? {} : { maxProcessedBytes })),
         used: currentMeter().used,
       }));
@@ -320,7 +323,7 @@ const uncappedHistory = (document: LoadedDocument): void => {
 const costAfterHistory = (run: (document: LoadedDocument) => void): number => {
   const document = load();
   uncappedHistory(document);
-  return withBudget([document], {}, () => {
+  return createBudget([document], {}).run(() => {
     run(document);
     return currentMeter().used;
   });
@@ -342,7 +345,7 @@ const hopWalkCost = (): number => {
   const document = load();
   uncappedHistory(document);
   const other = blankDocument();
-  return withBudget([document], {}, () => {
+  return createBudget([document], {}).run(() => {
     let read = 0;
     const visit = firstPaint(() => {
       const before = currentMeter().used;
@@ -388,7 +391,7 @@ describe('a document after a capped call on it ended early', () => {
       const charged = (() => {
         const document = load();
         endEarly(document);
-        return withBudget([document], {}, () => {
+        return createBudget([document], {}).run(() => {
           call(document);
           return currentMeter().used;
         });
@@ -578,7 +581,7 @@ describe('a processed-bytes cap and image work', () => {
   // How a conversion and then `call` with the largest cap end in a scope of `limits`, and what the call charged to the scope.
   const afterConversion = (call: (typeof calls)[keyof typeof calls], limits: { readonly maxProcessedBytes?: number; readonly maxImageBytes?: number }) => {
     const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
-    return withBudget([document], limits, () => {
+    return createBudget([document], limits).run(() => {
       const first = outcomeOf(() => {
         convertToCmyk(document, options);
       });
@@ -618,7 +621,7 @@ describe('a processed-bytes cap and image work', () => {
         }
         return undefined;
       };
-      return withBudget([document], { maxImageBytes: declared - 1 }, () => ({ walk: outcomeOf(() => walkPaints(document, 0, visit, cap)), saves }));
+      return createBudget([document], { maxImageBytes: declared - 1 }).run(() => ({ walk: outcomeOf(() => walkPaints(document, 0, visit, cap)), saves }));
     });
     const refusedTwice = { walk: 'done', saves: ['max-image-bytes', 'max-image-bytes'] };
     expect(outcomes).toStrictEqual([refusedTwice, refusedTwice]);
@@ -672,7 +675,7 @@ describe('a processed-bytes cap across the pages of one call', () => {
   const loadTwo = (): LoadedDocument => loadDocument(twoPages, { parsedObjectCacheBytes: 0 });
   const costIn = (run: (document: LoadedDocument) => void): number => {
     const document = loadTwo();
-    return withBudget([document], {}, () => {
+    return createBudget([document], {}).run(() => {
       run(document);
       return currentMeter().used;
     });
@@ -724,7 +727,7 @@ describe('a processed-bytes cap and clip tests', () => {
     );
   const costIn = (end: string): number => {
     const document = clipped(end);
-    return withBudget([document], {}, () => {
+    return createBudget([document], {}).run(() => {
       extractText(document, 0);
       return currentMeter().used;
     });

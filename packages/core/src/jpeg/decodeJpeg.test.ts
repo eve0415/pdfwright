@@ -623,6 +623,24 @@ describe('jpeg four components', () => {
   });
 });
 
+// ITU-T T.81 (1992), B.2.4.2 and Table B.5: each value is one byte. A JPEG with a Huffman table at AC destination 1, which its scan does not select, of 255 nine-bit codes and count − 255 ten-bit codes; these leave most of the code space free, so only the value count separates 256 from 257.
+const unusedAcTable = (count: number): Uint8Array =>
+  jpeg(
+    [
+      Q_ONE,
+      DC_ZERO,
+      AC_EOB,
+      dht(
+        0x11,
+        [0, 0, 0, 0, 0, 0, 0, 0, 255, count - 255],
+        Array.from({ length: count }, (_, index) => index % 256),
+      ),
+      GRAY_FRAME,
+      GRAY_SCAN,
+    ],
+    [0x3f],
+  );
+
 describe('jpeg header segments', () => {
   it.each([
     // ITU-T T.81 (1992), B.2.4.1: Pq is 0 or 1, Tq is 0 to 3, and quantization values are nonzero.
@@ -676,6 +694,11 @@ describe('jpeg header segments', () => {
     expect(decodedRows(jpeg([Q_ONE, dht(0x00, [1, 1], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
     // The scan selects DC table 0, so the table at destination 1 is never used.
     expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [2], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
+  });
+
+  it('refuses a Huffman table of 257 values that no scan selects, and decodes past one of 256', () => {
+    expect(decodedRows(unusedAcTable(256))).toStrictEqual(filled(8, 8, 128));
+    expect(failure(() => decodeJpeg(unusedAcTable(257)))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
   });
 
   it('refuses a selected DC table that lists a category above 11 even when the scan never codes it', () => {
@@ -1285,6 +1308,12 @@ describe('jpeg frames coded in several scans', () => {
     it('reports a major version other than 1 in a segment between scans', () => {
       const bytes = jfifJpeg([app0('JFIF\0', 1), app0('JFIF\0', 1)], [app0('JFIF\0', 7), app0('JFIF\0', 9)]);
       expect(decodeJpeg(bytes).unexpectedJfifMajorVersion).toBe(7);
+    });
+
+    it('keeps the first major version other than 1 when a segment of version 1 follows it, before the frame and between scans', () => {
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 2), app0('JFIF\0', 1)], [])).unexpectedJfifMajorVersion).toBe(2);
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 2)], [app0('JFIF\0', 1)])).unexpectedJfifMajorVersion).toBe(2);
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 1)], [app0('JFIF\0', 7), app0('JFIF\0', 1)])).unexpectedJfifMajorVersion).toBe(7);
     });
 
     it('reports undefined when every segment with its fixed fields has major version 1 or none is a JFIF segment', () => {
@@ -2533,6 +2562,20 @@ describe('JPEG stream spans', () => {
       for (const split of [...atEveryCut(data), singles]) {
         expect(jpegResult(split, { scale })).toStrictEqual(expected);
       }
+    }
+  });
+
+  it('reads the DNL marker code at the last step a scan may take after fill bytes, at every cut', () => {
+    // ITU-T T.81 (1992), B.1.1.2 and B.2.5: three fill bytes before the DNL segment of a frame of height 0, restarted after every MCU. At 119 steps the scan's search stops on the DNL marker code, which is read as a marker rather than as data, and the file needs one step more than that.
+    const image: DcImage = { width: 8, height: 8, differences: [5], interval: 1, dnl: { frameHeight: 0, lines: 8 } };
+    const plain = dcJpeg(image);
+    const at = plain.findLastIndex((value, index) => value === 0xff && plain[index + 1] === 0xdc);
+    const data = Uint8Array.from([...plain.subarray(0, at), 0xff, 0xff, 0xff, ...plain.subarray(at)]);
+    const singles = { byteLength: data.length, spans: Array.from(data, (_, index) => data.subarray(index, index + 1)) };
+    const expected = grayDcRows(image);
+    for (const split of [data, ...atEveryCut(data), singles]) {
+      expect([...decodeJpeg(split, { maxDecodeSteps: 120 }).rows()]).toStrictEqual(expected);
+      expect(jpegResult(split, { maxDecodeSteps: 119 })).toStrictEqual({ type: ResourceLimitError, reason: 'max-decode-steps' });
     }
   });
 
