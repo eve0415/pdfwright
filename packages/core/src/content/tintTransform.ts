@@ -39,10 +39,15 @@ interface Built {
   last: { readonly tints: ReadonlyArray<number>; readonly evaluation: Evaluation | undefined } | undefined;
 }
 
-/** Where an instance keeps what building a space's transform gave, under the key it was built for, until the bound on kept bytes drops it and leaves `dropped` in its place. */
+/** Where an instance keeps what building a space's transform gave, until the bound on kept bytes drops it and leaves `dropped` in its place. */
 interface Slot {
   built: Built | undefined | 'dropped';
-  readonly key: string | undefined;
+}
+
+/** What an object a transform read is counted as holding (`countedObject`), and the values in it. */
+interface Counted {
+  readonly bytes: number;
+  readonly values: number;
 }
 
 const FUNCTION_TYPE = pdfName('FunctionType').bytes;
@@ -100,7 +105,7 @@ const KEYED_TINT_BYTES = 4;
 // The evaluations one instance keeps, and the numbers they hold in all: their tints, outputs and the two bounds of each output.
 const MAX_EVALUATIONS = 4096;
 const MAX_EVALUATION_NUMBERS = 65_536;
-// The bytes the built transforms one instance keeps are counted as holding in all, the one used last apart, as a multiple of the document's `maxDecodedBytes`, so that the transforms of about four of the largest tables a stream may decode stay kept together; and what each is counted as holding, measured to cover its heap: for the transform, for each function object it reads, for each byte of a calculator program besides its data, which is held read into words twice, for the function and on bounds, and for each value of the objects it reads (`keptValueBytes`); the decoded data of each stream it reads counts once.
+// The bytes the built transforms one instance keeps are counted as holding in all, the one used last apart, as a multiple of the document's `maxDecodedBytes`, so that the transforms of about four of the largest tables a stream may decode stay kept together; and what each is counted as holding, measured to cover its heap: for the transform, for each function object it reads, for each byte of a calculator program besides its data, which is held read into words twice, for the function and on bounds, and for each value of the objects it reads (`countedObject`); the decoded data of each stream it reads counts once.
 const KEPT_DECODED_LIMITS = 4;
 const KEPT_BUILT_BYTES = 4096;
 const KEPT_FUNCTION_BYTES = 3072;
@@ -108,10 +113,12 @@ const KEPT_PROGRAM_BYTES = 23;
 const KEPT_VALUE_BYTES = 160;
 
 // What a transform is counted as holding for an object it read: KEPT_VALUE_BYTES for each value in it, the entries of its arrays and dictionaries and the dictionary of a stream included, and one for each byte of its strings, names and keys; an indirect object it names counts where it is read, and a stream's data where it is decoded.
-const keptValueBytes = (object: PdfObject): number => {
+const countedObject = (object: PdfObject): Counted => {
   let bytes = 0;
+  let values = 0;
   const pending: Array<PdfObject> = [object];
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    values++;
     bytes += KEPT_VALUE_BYTES;
     if (item.kind === 'string' || item.kind === 'name') {
       bytes += item.bytes.byteLength;
@@ -126,7 +133,7 @@ const keptValueBytes = (object: PdfObject): number => {
       }
     }
   }
-  return bytes;
+  return { bytes, values };
 };
 
 // The tints exactly, -0 apart from 0, since String gives each other number its own shortest round-trip spelling.
@@ -209,7 +216,7 @@ export const agrees = (value: number, bounds: Bounded | undefined, minimum: numb
 /**
  * Evaluates the tint transforms of Separation and DeviceN colour spaces, building each space's function once and charging each evaluation to the operation's processed bytes.
  * Each tint transform is evaluated once for each set of tints: the instance keeps up to 4,096 evaluations, holding up to 65,536 numbers in all, and evaluates and charges the others each time. An indirect space, or a space whose tint transform is indirect, is known by its object number and generation, so that parsing it again finds what was kept; an edit of the document's objects drops everything kept.
- * The built transforms kept are counted as holding at most `maxKeptBytes` in all, by default four times the document's `maxDecodedBytes` (64 MiB at the default limits), besides the one used last: 4,096 bytes for each, 3,072 for each function object it reads, 160 for each value of the objects it reads and one for each byte of their strings, names and keys, the decoded data of each stream it reads and 23 more for each byte of a calculator program. Past the bound the least recently used are dropped with their evaluations, and a transform dropped is built, charged and evaluated again on its next use, giving the same colours. A transform that cannot be built holds nothing and is kept whatever the bound.
+ * The built transforms kept are counted as holding at most `maxKeptBytes` in all, by default four times the document's `maxDecodedBytes` (64 MiB at the default limits), besides the one used last: 4,096 bytes for each, 3,072 for each function object it reads, 160 for each value of the objects it reads and one for each byte of their strings, names and keys, the decoded data of each stream it reads and 23 more for each byte of a calculator program. Past the bound the least recently used are dropped with their evaluations, and a transform dropped is built, charged and evaluated again on its next use, giving the same colours, and also charges one byte for each value of the objects it reads, which the document's cache may give it without a charge. A transform that cannot be built holds nothing and is kept whatever the bound.
  */
 export class TintTransforms {
   private readonly document: DocumentInternals;
@@ -218,6 +225,9 @@ export class TintTransforms {
   // Built transforms by the indirect space or function they come from, which stays the same object however often the document parses it again, and by space object for a direct space with a direct function. An entry under a reference always reflects what that reference resolves to at the current object revision: a function is built through the resolver, which reads its current body, a caller passes a space's reference only for a space it read at the current revision, and an edit drops every entry.
   private keyed = new Map<string, Slot>();
   private direct = new WeakMap<PdfObject, Slot>();
+  // What each object read is counted as holding, walked once for each parsed object, a stream known by its dictionary since each build decodes it into a new object, and the values walked in all.
+  private counted = new WeakMap<object, Counted>();
+  private walked = 0;
   // The slots of built transforms, least recently used first, the bytes they are counted as holding, and the slot used last among them.
   private held = new Set<Slot>();
   private heldBytes = 0;
@@ -238,6 +248,22 @@ export class TintTransforms {
     return this.heldBytes;
   }
 
+  /** The values the instance has walked to count what the objects its transforms read hold, each parsed object once. */
+  get walkedValues(): number {
+    return this.walked;
+  }
+
+  private count(object: PdfObject): Counted {
+    const key = object.kind === 'stream' ? object.dictionary : object;
+    let known = this.counted.get(key);
+    if (known === undefined) {
+      known = countedObject(object);
+      this.walked += known.values;
+      this.counted.set(key, known);
+    }
+    return known;
+  }
+
   // Drops the least recently used transforms while they hold more than the bound, never `kept`, the one just built: a transform dropped takes its evaluations with it, and is built again on its next use.
   private trim(kept: Slot): void {
     for (const slot of this.held) {
@@ -252,9 +278,6 @@ export class TintTransforms {
         this.numbers -= built.numbers;
       }
       slot.built = 'dropped';
-      if (slot.key !== undefined) {
-        this.keyed.delete(slot.key);
-      }
     }
   }
 
@@ -264,6 +287,7 @@ export class TintTransforms {
       this.revision = this.document.objects.objectRevision;
       this.keyed = new Map();
       this.direct = new WeakMap();
+      this.counted = new WeakMap();
       this.held = new Set();
       this.heldBytes = 0;
       this.newest = undefined;
@@ -325,25 +349,28 @@ export class TintTransforms {
     let built: Built | undefined;
     try {
       const evaluate = value === undefined ? undefined : createPdfFunctionReader(resolve)(value);
-      built =
-        evaluate === undefined || value === undefined
-          ? undefined
-          : {
-              evaluate,
-              bounded: createBoundedFunctionReader(resolve)(value),
-              cost: EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map(), held),
-              // The objects read, which the functions built hold, the function object of a direct transform among them.
-              bytes: [...(value.kind === 'reference' ? [] : [value]), ...resolved.values()].reduce((sum, object) => sum + keptValueBytes(object), held.bytes),
-              evaluations: new Map(),
-              numbers: 0,
-              last: undefined,
-            };
+      if (evaluate !== undefined && value !== undefined) {
+        const bounded = createBoundedFunctionReader(resolve)(value);
+        const cost = EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map(), held);
+        // The objects read, which the functions built hold, the function object of a direct transform among them.
+        let values = 0;
+        for (const object of [...(value.kind === 'reference' ? [] : [value]), ...resolved.values()]) {
+          const counted = this.count(object);
+          held.bytes += counted.bytes;
+          values += counted.values;
+        }
+        // A transform built again after the bound dropped it may read its objects from the document's cache, which charges nothing for them, so it charges one byte for each value they hold, which its function readers read again.
+        if (slot?.built === 'dropped') {
+          currentMeter().charge(values);
+        }
+        built = { evaluate, bounded, cost, bytes: held.bytes, evaluations: new Map(), numbers: 0, last: undefined };
+      }
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
     }
-    const kept: Slot = { built, key };
+    const kept: Slot = { built };
     if (key === undefined) {
       this.direct.set(space, kept);
     } else {

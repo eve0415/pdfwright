@@ -135,6 +135,28 @@ const VALUE = 160;
 // The dictionary of a sampled transform of SAMPLED: the stream and the values of FunctionType, Domain, Range, Size, BitsPerSample and Length, and the 46 bytes of their keys.
 const SAMPLED_DICTIONARY = (1 + 1 + 3 + 3 + 2 + 1 + 1) * VALUE + 46;
 
+// Spaces 100 to 104, in the alternate space given, each with its own stitching function over object 130, a type 2 function from 0 to 0.5 with 1,000 values it does not use.
+const sharedJunk = (alternate: string): ReadonlyArray<TestObject> => [
+  ...Array.from({ length: 5 }, (_, index) => [
+    { number: 100 + index, body: `[/Separation/S${String(index)}/${alternate} ${String(110 + index)} 0 R]` },
+    { number: 110 + index, body: '<</FunctionType 3/Domain[0 1]/Functions[130 0 R]/Bounds[]/Encode[0 1]>>' },
+  ]).flat(),
+  { number: 130, body: `<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.5]/N 1/Junk[${'0 '.repeat(1000)}]>>` },
+];
+
+// Spaces 100 to 104 of sharedJunk twice in turn: the bytes each draw charges and the values the instance walks to count what it holds.
+const rounds = (maxKeptBytes: number | undefined, alternate: string): ReadonlyArray<readonly [number, number]> =>
+  inOperation(() => {
+    const document = textPdf({ pages: [{ content: '' }], objects: sharedJunk(alternate) });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const transforms = new TintTransforms(document, read, maxKeptBytes);
+    return Array.from({ length: 10 }, (_, index) => {
+      const [used, walked] = [currentMeter().used, transforms.walkedValues];
+      transforms.alternate(read(pdfReference(100 + (index % 5), 0)), [0.5]);
+      return [currentMeter().used - used, transforms.walkedValues - walked] as const;
+    });
+  });
+
 // For each draw of a space at a tint, under a bound of `maxKeptBytes` on the bytes kept: the bytes it charges, the bytes the transforms kept are counted as holding after it, and its alternate colour. Spaces 103 and 104 are read from object 120 without a reference, as direct spaces.
 // `colorants` tints, each the tint given, are drawn in each space, of a document loaded with the `maxDecodedBytes` given or the default.
 const keptDraws = (
@@ -754,9 +776,9 @@ describe('tint transforms', () => {
     ];
     // The last samples of A, B and C, in the order drawn.
     const COLOURS = [[0xc0 / 255], [0xb0 / 255], [0xc0 / 255], [0xa0 / 255], [0xc0 / 255], [0xb0 / 255]];
-    // A build of A or B again, its objects parsed already: its 64 or 128 samples decoded and its one function walked, then 192 and 64 + 3 × 2 × (8 + 1) for the evaluation, one byte for the function on bounds and five for the lookup.
-    const REBUILT_A = 64 + 1 + 192 + 118 + 1 + 5;
-    const REBUILT_B = 128 + 1 + 192 + 118 + 1 + 5;
+    // A build of A or B again, its objects parsed already: its 64 or 128 samples decoded, its one function walked and the 12 values of its dictionary read again, then 192 and 64 + 3 × 2 × (8 + 1) for the evaluation, one byte for the function on bounds and five for the lookup.
+    const REBUILT_A = 64 + 1 + 12 + 192 + 118 + 1 + 5;
+    const REBUILT_B = 128 + 1 + 12 + 192 + 118 + 1 + 5;
     // What the transforms of A, B and C are counted as holding: one function object each and its samples.
     // The bytes kept after each draw of ORDER under the default bound, in a document of the maxDecodedBytes given.
     const order = (maxDecodedBytes: number): ReadonlyArray<number> => keptDraws(undefined, ORDER, SAMPLED, { maxDecodedBytes }).map(([, bytes]) => bytes);
@@ -950,6 +972,33 @@ describe('tint transforms', () => {
       expect(kept).toStrictEqual([A, B, C, A]);
     });
 
+    describe('built again', () => {
+      // A stitching function: 11 values and 39 bytes of keys; object 130: 1,011 values and 27 bytes of keys; and the two function objects.
+      const T = BUILT + 2 * FUNCTION + (11 + 1011) * VALUE + 39 + 27;
+      // The first walks the stitching function and object 130, the others their own stitching function only, and no draw walks an object counted before.
+      const WALKED = [1022, 11, 11, 11, 11, 0, 0, 0, 0, 0];
+
+      it('walks each object once, and charges a transform built again one byte for each value its objects hold', () => {
+        const unbounded = rounds(undefined, 'DeviceGray');
+        const first = unbounded.slice(0, 5).map(([charge]) => charge);
+        // Its objects read from the document's cache: the two functions and the Functions entry walked, the 1,022 values read again, and the evaluation: 192, 16 and 5 for the stitching function and 96 for the type 2 one, two functions on bounds and five for the lookup.
+        const rebuilt = 3 + 1022 + 192 + 16 + 5 + 96 + 2 + 5;
+        expect([unbounded, rounds(4 * T, 'DeviceGray')]).toStrictEqual([
+          WALKED.map((walked, index) => [first[index] ?? 1, walked]),
+          WALKED.map((walked, index) => [first[index] ?? rebuilt, walked]),
+        ]);
+      });
+
+      it('charges a transform built again for the values it reads when no evaluation follows', () => {
+        // An alternate space that cannot be read gives no colour, after the transform is built.
+        const bounded = rounds(4 * T, 'Bogus');
+        const first = rounds(undefined, 'Bogus')
+          .slice(0, 5)
+          .map(([charge]) => charge);
+        expect(bounded).toStrictEqual(WALKED.map((walked, index) => [first[index] ?? 3 + 1022, walked]));
+      });
+    });
+
     it('keeps the transform used last whatever its size, building a dropped one again on its next use', () => {
       const draws: ReadonlyArray<readonly [number, number]> = [
         [100, 1],
@@ -978,8 +1027,8 @@ describe('tint transforms', () => {
         [103, 0.5],
       ];
       const [d = 0, b = 0] = keptDraws(undefined, draws).map(([charge]) => charge);
-      // The build again: the 64 samples decoded, the stitching function, its Functions entry and the sampled function walked; the evaluation: 192, 16 and 5 for the stitching function and 118 for the sampled one, two functions on bounds and five for the lookup.
-      const rebuilt = 64 + 3 + 192 + 16 + 5 + 118 + 2 + 5;
+      // The build again: the 64 samples decoded, the stitching function, its Functions entry and the sampled function walked, and the 11 values of the direct stitching function and 12 of the sampled one read again; the evaluation: 192, 16 and 5 for the stitching function and 118 for the sampled one, two functions on bounds and five for the lookup.
+      const rebuilt = 64 + 3 + 11 + 12 + 192 + 16 + 5 + 118 + 2 + 5;
       // Two function objects: the direct stitching function, 11 values and 39 bytes of keys, and the sampled function of space 100 with its 64 samples.
       const D = BUILT + 2 * FUNCTION + 11 * VALUE + 39 + SAMPLED_DICTIONARY + 64;
       expect([keptDraws(undefined, draws), keptDraws(0, draws)]).toStrictEqual([
