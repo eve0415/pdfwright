@@ -1323,12 +1323,45 @@ describe('object locations', () => {
     ]);
   });
 
-  it('reports object zero absent in a reconstructed index', () => {
-    const pdf = buildPdf([{ xref: 'classic', objects: [catalog, pages], trailer: '/Root 1 0 R' }]);
+  it('answers references outside the bounds of a written reference in a reconstructed index', () => {
+    const pdf = buildPdf([section]);
     const document = loadDocument(pdf.bytes.subarray(0, pdf.sections[0]));
-    expect([document.structure.status, document.objectLocation({ kind: 'reference', objectNumber: 0, generation: 0 })]).toStrictEqual([
-      'reconstructed',
+    expect(document.structure.status).toBe('reconstructed');
+    const at = (objectNumber: number, generation: number) => document.objectLocation({ kind: 'reference', objectNumber, generation });
+    expect([
+      at(0, 0),
+      at(0, 65_535),
+      at(-1, 0),
+      at(2_147_483_647, 0),
+      at(2_147_483_648, 0),
+      at(Number.MAX_SAFE_INTEGER, 0),
+      at(Number.MIN_SAFE_INTEGER, 0),
+      at(6, -1),
+      at(6, 3),
+      at(6, 65_535),
+      at(6, 65_536),
+      at(6, Number.MAX_SAFE_INTEGER),
+      at(3, 0),
+      at(3, -1),
+      at(3, 1),
+      at(3, 65_536),
+    ]).toStrictEqual([
       { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'absent' },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'file', offset: pdf.offsets.get(6) },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'other-generation', generation: 3 },
+      { kind: 'object-stream', stream: 8, index: 1 },
+      { kind: 'other-generation', generation: 0 },
+      { kind: 'other-generation', generation: 0 },
+      { kind: 'other-generation', generation: 0 },
     ]);
   });
 
