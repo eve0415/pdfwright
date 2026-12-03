@@ -15,7 +15,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { createDocumentHandles } from './documentHandles.ts';
 import { prepareFlateImage, prepareJpegImage } from './encodedImage.ts';
-import { adobeSegment, blankImageJpeg, damagedImageJpeg, dnlImageJpeg, imageJpeg, rgbImageJpeg } from './encodedImageFixture.ts';
+import { adobeSegment, blankImageJpeg, damagedImageJpeg, dnlImageJpeg, imageJpeg, jfifSegment, rgbImageJpeg } from './encodedImageFixture.ts';
 import { imageObject, prepareImage, softMaskObject } from './image.ts';
 import { entry, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -533,6 +533,26 @@ describe('JPEG pass-through validation', () => {
       const run = () => prepareJpegImage({ width: 8, height, components: 1, bitsPerComponent: 8, data }, { validateJpeg });
       expect(run).toThrow(InvalidArgumentError);
       expect(run).toThrow(expect.objectContaining({ reason }));
+    }
+  });
+
+  it('refuses a JFIF segment of a major version other than 1, wherever it is', () => {
+    const colour = [0x11, 0x11, 0x11];
+    for (const data of [
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(1)] }),
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(1)], between: [jfifSegment(1)] }),
+      // libjpeg reads the version only from a segment that holds all 14 bytes of fixed fields.
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(1), jfifSegment(2, 13)] }),
+    ]) {
+      expect(passedThrough(data, 3)).toStrictEqual(data);
+    }
+    for (const data of [
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(0)] }),
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(2)] }),
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(1), jfifSegment(2)] }),
+      blankImageJpeg({ width: 8, height: 8, sampling: colour, before: [jfifSegment(1)], between: [jfifSegment(2)] }),
+    ]) {
+      refusal(data, 3, 'image-jpeg-jfif-version');
     }
   });
 

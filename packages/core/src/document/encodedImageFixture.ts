@@ -93,6 +93,10 @@ export const blankImageJpeg = (input: {
   ]);
 };
 
+/** A JFIF APP0 segment (JFIF 1.02) with the given major version and minor version 2, cut to its first `length` bytes after the segment length; 14 holds every fixed field. */
+export const jfifSegment = (major: number, length = 14): Array<number> =>
+  segment(0xe0, [0x4a, 0x46, 0x49, 0x46, 0, major, 2, 0, 0, 1, 0, 1, 0, 0].slice(0, length));
+
 /** An Adobe APP14 segment (Adobe Technical Note #5116) with the given transform flag. */
 export const adobeSegment = (transform: number): Array<number> => segment(0xee, [65, 100, 111, 98, 101, 0, 100, 0, 0, 0, 0, transform]);
 

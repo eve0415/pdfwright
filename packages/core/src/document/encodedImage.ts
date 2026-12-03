@@ -217,6 +217,10 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
     if (jpeg.frameComponents.length === 4 && jpeg.adobeColorTransform === 1) {
       throw new InvalidArgumentError('Adobe APP14 transform 1 is not defined for four components', 'image-jpeg-color-transform');
     }
+    // JFIF 1.02, the APP0 marker: the version's most significant byte is the major revision, 1 for JFIF 1.02; libjpeg warns on any other major revision.
+    if (jpeg.jfifMajorVersions.some(major => major !== 1)) {
+      throw new InvalidArgumentError('JFIF segment has a major version other than 1', 'image-jpeg-jfif-version');
+    }
     // ITU-T T.81 (1992), A.1.1 allows any sampling factors from 1 to 4, but libjpeg upsamples a component only by a whole ratio of the largest factor in each direction.
     const maxHorizontal = Math.max(...jpeg.frameComponents.map(component => component.horizontal));
     const maxVertical = Math.max(...jpeg.frameComponents.map(component => component.vertical));
