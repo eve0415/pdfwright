@@ -432,37 +432,40 @@ describe('combining marks in show', () => {
     expect(page.glyphs.at(-1)?.origin).toStrictEqual([expect.closeTo(FRACTIONAL_FACE.textWidth('Q', 20), 8), 0]);
   });
 
-  it('restores font codes and width precision when a draw with a positioned mark throws', () => {
-    const initial = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
-    initial.addPage(PAGE);
-    const bytes = initial.save().toBytes();
-    const prepare = () => {
-      const document = loadDocument(bytes);
-      const font = embedFont(document, FRACTIONAL_FACE);
-      const append = (input: string, stop: boolean): void => {
-        document.page(0).appendContent(content => {
-          content.text(text => {
-            text.font(font, 20);
-            text.show(input);
+  it.each([{ inputs: ['a', '\u0301'] }, { inputs: ['a', '\u0301', 'Q\u0301'] }])(
+    'restores font codes and width precision before appending $inputs',
+    ({ inputs }) => {
+      const initial = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+      initial.addPage(PAGE);
+      const bytes = initial.save().toBytes();
+      const prepare = () => {
+        const document = loadDocument(bytes);
+        const font = embedFont(document, FRACTIONAL_FACE);
+        const append = (input: string, stop: boolean): void => {
+          document.page(0).appendContent(content => {
+            content.text(text => {
+              text.font(font, 20);
+              text.show(input);
+            });
+            if (stop) {
+              throw new RangeError('stop');
+            }
           });
-          if (stop) {
-            throw new RangeError('stop');
-          }
-        });
+        };
+        return { document, append };
       };
-      return { document, append };
-    };
-    const clean = prepare();
-    const recovered = prepare();
-    expect(() => {
-      recovered.append('Q\u0301', true);
-    }).toThrow(RangeError);
-    for (const input of ['a', '\u0301', 'Q\u0301']) {
-      clean.append(input, false);
-      recovered.append(input, false);
-    }
-    expect(recovered.document.save({ fractionDigits: 0 }).toBytes()).toStrictEqual(clean.document.save({ fractionDigits: 0 }).toBytes());
-  });
+      const clean = prepare();
+      const recovered = prepare();
+      expect(() => {
+        recovered.append('Q\u0301', true);
+      }).toThrow(RangeError);
+      for (const input of inputs) {
+        clean.append(input, false);
+        recovered.append(input, false);
+      }
+      expect(recovered.document.save({ fractionDigits: 0 }).toBytes()).toStrictEqual(clean.document.save({ fractionDigits: 0 }).toBytes());
+    },
+  );
 
   describe('properties', () => {
     it('measures the pen movement produced by show over composed, positioned and nominal glyphs', () => {
