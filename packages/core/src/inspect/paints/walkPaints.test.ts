@@ -1233,6 +1233,15 @@ describe('colours selected again', () => {
     },
   );
 
+  it('resolves a selection in a Pattern space again once a pattern no longer goes with it', () => {
+    const page = {
+      content: `/Pattern cs /P3 scn ${FILL} /Pattern cs ${FILL}`,
+      resources:
+        '/Pattern<</P3<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>>>>>',
+    };
+    expect(resolved(textPdfBytes({ pages: [page] })).paints).toStrictEqual(['fill unknown shading', 'fill none empty-pattern']);
+  });
+
   it('resolves a colour again after a callback repairs its tint transform', () => {
     const page = {
       content: `/S cs 0.5 scn ${FILL} 0.5 scn ${FILL} 0.5 scn ${FILL} /S cs 0.5 scn ${FILL} 0.5 scn ${FILL}`,
