@@ -157,11 +157,11 @@ describe('endstream index', () => {
     ]);
   });
 
-  it('reads without a charge when it is made to', () => {
+  it('reads keywords and runs of white space without a charge when it is made to, and still reports white space and comments read from an offset', () => {
     const source = new ByteSource(encode(`a endstream${' '.repeat(3000)}b endstream`));
     const index = new EndstreamIndex(source, 'uncharged');
     const meter = unlimited();
-    expect([index.search(0, meter), meter.used, index.blankEnd(100).read, index.commentEnd(11).read]).toStrictEqual([2, 0, 0, 0]);
+    expect([index.search(0, meter), meter.used, index.blankEnd(100).read, index.commentEnd(11).read]).toStrictEqual([2, 0, 0, 3000]);
   });
 });
 

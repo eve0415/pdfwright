@@ -128,15 +128,18 @@ export class EndstreamIndex {
     }
   }
 
-  /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read; each offset is read once. */
+  /**
+   * The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read; each offset is read once.
+   * These bytes are reported read in either mode, since a parse that reads what follows endstream through the lexer charges them too.
+   */
   commentEnd(offset: number): BlankReach {
     const known = this.commentEnds.get(offset);
     if (known !== undefined) {
-      return this.reach(known, 0);
+      return { end: known, read: 0 };
     }
     const end = this.source.blankEnd(offset, true);
     this.commentEnds.set(offset, end);
-    return this.reach(end, end - offset);
+    return { end, read: end - offset };
   }
 
   // Reads backward from the end for the last keyword, no further than the meter allows.
