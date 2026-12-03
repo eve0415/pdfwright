@@ -22,7 +22,7 @@ import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
-import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
+import { pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../parse/parseObject.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
@@ -31,6 +31,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
+import { createBudget } from './budget.ts';
 import { loadDocument } from './loadDocument.ts';
 import {
   chargeImage,
@@ -40,6 +41,7 @@ import {
   operationBudgets,
   OperationScopeError,
   withBudgets,
+  withCap,
   withinBudget,
   withOperation,
   withScope,
@@ -674,8 +676,8 @@ describe('every public entry point that takes a document', () => {
     'srgbColorSource',
     'srgbProfileBytes',
     'subtract',
-    // Takes a list of documents and runs other calls on them under one budget; tested in withBudget.test.ts.
-    'withBudget',
+    // Takes a list of documents and makes a budget that the calls on them made inside its entries are charged to; tested in budget.test.ts.
+    'createBudget',
   ];
 
   const unread = pdfReference(20, 0);
@@ -834,23 +836,23 @@ describe('budget scopes', () => {
       });
     // Outside a scope the innermost call decides: the call on first inside second's call has budgets of its own.
     expect(nested()).toStrictEqual([7, 6]);
-    expect(outcomeOf(() => withScope([first], budget(12), nested))).toBe('max-processed-bytes');
-    expect(withScope([first], budget(13), () => [...nested(), currentMeter().used])).toStrictEqual([13, 13, 13]);
+    expect(outcomeOf(() => withScope([first], operationBudgets(budget(12)), nested))).toBe('max-processed-bytes');
+    expect(withScope([first], operationBudgets(budget(13)), () => [...nested(), currentMeter().used])).toStrictEqual([13, 13, 13]);
   });
 
   it('bounds a scope inside another by the smaller of its own limit and what the outer has left, charging the outer as it goes', () => {
-    const outcomes = withScope([first], budget(10), () => {
+    const outcomes = withScope([first], operationBudgets(budget(10)), () => {
       const outer = currentMeter();
       outer.charge(2);
       // The inner limit binds: 4 of the outer's 8.
-      const own = withScope([first], budget(4), () => {
+      const own = withScope([first], operationBudgets(budget(4)), () => {
         const remaining = currentMeter().remaining;
         currentMeter().charge(4);
         return [remaining, outcomeOf(charging(1))];
       });
       const afterOwn = outer.used;
       // The outer binds: 3 left of the 1,000 the inner asks for.
-      const left = withScope([first], budget(1000), () => {
+      const left = withScope([first], operationBudgets(budget(1000)), () => {
         const remaining = currentMeter().remaining;
         currentMeter().charge(3);
         return [remaining, outcomeOf(charging(1))];
@@ -862,14 +864,14 @@ describe('budget scopes', () => {
   });
 
   it('counts the whole of a charge past the inner limit against the outer, since it stands for work done, and a refusal one step past', () => {
-    const used = withScope([first], budget(100), () => {
+    const used = withScope([first], operationBudgets(budget(100)), () => {
       const outer = currentMeter();
       const charged = outcomeOf(() => {
-        withScope([first], budget(4), charging(50));
+        withScope([first], operationBudgets(budget(4)), charging(50));
       });
       const afterCharge = outer.used;
       const refused = outcomeOf(() => {
-        withScope([first], budget(4), () => currentMeter().refuse());
+        withScope([first], operationBudgets(budget(4)), () => currentMeter().refuse());
       });
       return [charged, afterCharge, refused, outer.used];
     });
@@ -877,11 +879,11 @@ describe('budget scopes', () => {
   });
 
   it('keeps the outer total equal to the work done when each of several small inner scopes runs out and is caught', () => {
-    const outcomes = withScope([first], budget(30), () => {
+    const outcomes = withScope([first], operationBudgets(budget(30)), () => {
       const outer = currentMeter();
       const attempts = [0, 1, 2].map(() =>
         outcomeOf(() => {
-          withScope([first], budget(1), charging(10));
+          withScope([first], operationBudgets(budget(1)), charging(10));
         }),
       );
       const totals = outer.used;
@@ -891,8 +893,8 @@ describe('budget scopes', () => {
   });
 
   it('keeps an inner scope within an outer that a call on a document the inner does not list charges meanwhile', () => {
-    const outcomes = withScope([first, second], budget(10), () =>
-      withScope([first], budget(100), () => {
+    const outcomes = withScope([first, second], operationBudgets(budget(10)), () =>
+      withScope([first], operationBudgets(budget(100)), () => {
         withOperation([second], budget(1000), () => {
           currentMeter().charge(8);
         });
@@ -909,7 +911,7 @@ describe('budget scopes', () => {
   });
 
   it('gives a call that works on a scope document and an unlisted one a budget of its own limit inside the scope', () => {
-    const outcomes = withScope([first], budget(10), () => {
+    const outcomes = withScope([first], operationBudgets(budget(10)), () => {
       const scope = currentMeter();
       withOperation([first, second], budget(1000), () => {
         currentMeter().charge(6);
@@ -927,7 +929,7 @@ describe('budget scopes', () => {
   });
 
   it('charges a scope from a call whose documents the scope and another running call share between them', () => {
-    const used = withScope([first], budget(10), () => {
+    const used = withScope([first], operationBudgets(budget(10)), () => {
       withOperation([second], budget(1000), () => {
         withOperation([first, second], budget(1000), () => {
           currentMeter().charge(6);
@@ -940,7 +942,7 @@ describe('budget scopes', () => {
 
   it('charges an image once within one call and again in each later call of the scope', () => {
     const image = {};
-    const outcomes = withScope([first], imageLimit(10), () => {
+    const outcomes = withScope([first], operationBudgets(imageLimit(10)), () => {
       const once = outcomeOf(() => {
         withOperation([first], imageLimit(1000), () => {
           chargeImage(image, 6);
@@ -960,7 +962,7 @@ describe('budget scopes', () => {
   it('bounds a scope opened inside a call on its document by what the call has left, charging the call', () => {
     const outcomes = withOperation([first], budget(10), () => {
       currentMeter().charge(4);
-      const inner = withScope([first], budget(1000), () => {
+      const inner = withScope([first], operationBudgets(budget(1000)), () => {
         const remaining = currentMeter().remaining;
         currentMeter().charge(5);
         return [remaining, outcomeOf(charging(2))];
@@ -971,9 +973,9 @@ describe('budget scopes', () => {
   });
 
   it('charges a scope once from a call whose budget lies inside it both directly and through an inner scope', () => {
-    const used = withScope([first, second], budget(100), () => {
+    const used = withScope([first, second], operationBudgets(budget(100)), () => {
       const outer = currentMeter();
-      withScope([first], budget(100), () => {
+      withScope([first], operationBudgets(budget(100)), () => {
         withOperation([second], budget(1000), () => {
           withOperation([first, second], budget(1000), charging(6));
         });
@@ -984,9 +986,9 @@ describe('budget scopes', () => {
   });
 
   it('refuses a declared image size past an inner room as work that never started, counting one byte past it against the outer', () => {
-    const outcomes = withScope([first], imageLimit(300), () => {
+    const outcomes = withScope([first], operationBudgets(imageLimit(300)), () => {
       const inner = outcomeOf(() => {
-        withScope([first], imageLimit(100), () => {
+        withScope([first], operationBudgets(imageLimit(100)), () => {
           withOperation([first], imageLimit(1000), () => {
             chargeImage({}, 192);
           });
@@ -1009,13 +1011,13 @@ describe('budget scopes', () => {
   });
 
   it('refuses a call or scope inside a scope that has run out before it does any work', () => {
-    const outcomes = withScope([first], budget(10), () => {
+    const outcomes = withScope([first], operationBudgets(budget(10)), () => {
       const inner = outcomeOf(() => {
-        withScope([first], budget(1000), charging(11));
+        withScope([first], operationBudgets(budget(1000)), charging(11));
       });
       const started: Array<string> = [];
       const scope = outcomeOf(() => {
-        withScope([first], budget(1000), () => {
+        withScope([first], operationBudgets(budget(1000)), () => {
           started.push('scope');
         });
       });
@@ -1030,7 +1032,7 @@ describe('budget scopes', () => {
   });
 
   it('refuses only image work in a scope whose image budget has run out, and not a later call that charges processed bytes only', () => {
-    const outcomes = withScope([first], imageLimit(100), () => {
+    const outcomes = withScope([first], operationBudgets(imageLimit(100)), () => {
       const refused = outcomeOf(() => {
         withOperation([first], imageLimit(1000), () => {
           chargeImage({}, 192);
@@ -1040,7 +1042,7 @@ describe('budget scopes', () => {
         withOperation([first], imageLimit(1000), charging(5));
       });
       const scope = outcomeOf(() => {
-        withScope([first], imageLimit(1000), charging(5));
+        withScope([first], operationBudgets(imageLimit(1000)), charging(5));
       });
       const image = outcomeOf(() => {
         withOperation([first], imageLimit(1000), () => {
@@ -1069,7 +1071,7 @@ describe('budget scopes', () => {
     const used = withOperation([first], budget(100), () => {
       expect(
         outcomeOf(() => {
-          withScope([second], budget(1), charging(2));
+          withScope([second], operationBudgets(budget(1)), charging(2));
         }),
       ).toBe('max-processed-bytes');
       currentMeter().charge(3);
@@ -1077,5 +1079,422 @@ describe('budget scopes', () => {
     });
     expect(used).toBe(3);
     expect(() => currentMeter()).toThrow(OperationScopeError);
+  });
+});
+
+// A document an operation works on, named for the test.
+interface Owner {
+  readonly name: string;
+}
+
+// In a call on a document that `around` runs, with a budget of 1,000 of its own, charges `steps`, catching a refusal, then makes a call on the same document from inside it: how the charge ended, how the nested call ended, and whether the nested call started.
+const nestedAfter = (around: (owner: Owner, run: () => Array<unknown>) => Array<unknown>, steps: number): Array<unknown> => {
+  const owner: Owner = { name: 'document' };
+  let started = false;
+  return around(owner, () =>
+    withOperation([owner], budget(1000), () => {
+      const charged = outcomeOf(charging(steps));
+      const nested = outcomeOf(() => {
+        withOperation([owner], budget(1000), () => {
+          started = true;
+        });
+      });
+      return [charged, nested, started];
+    }),
+  );
+};
+
+// What `run` returns under a cap of `limit` on `owners`, and how the capped call ended: once the cap has run out, even when `run` caught its refusal, the capped call throws it on return.
+const capThen = <T>(owners: ReadonlyArray<Owner>, limit: number, run: () => T): [T | undefined, string] => {
+  let value: T | undefined;
+  const ended = outcomeOf(() => {
+    withCap(owners, limit, () => {
+      value = run();
+    });
+  });
+  return [value, ended];
+};
+
+// The outer call alone, under a cap of 10 on its document, and inside a budget scope of 10 on it, at the limit that binds or one step past it.
+const nestedOutcomes = (past: number) => ({
+  call: nestedAfter((_, run) => run(), 1000 + past),
+  cap: nestedAfter((owner, run) => capThen([owner], 10, run), 10 + past),
+  scope: nestedAfter((owner, run) => withScope([owner], operationBudgets(budget(10)), run), 10 + past),
+});
+
+// A page with one stroke, and an array whose parse charges far more than the walk of the page.
+const strokedPage = textPdfBytes({
+  pages: [{ content: '0 0 m 10 10 l S' }],
+  objects: [{ number: 100, body: `[${Array.from({ length: 3000 }, (_, index) => String(index % 97)).join(' ')}]` }],
+});
+const largeArray = pdfReference(100, 0);
+
+// What `run` charges on a fresh copy of the stroked page, in a budget of its own.
+const strokedSpent = (run: (document: LoadedDocument) => void): number => {
+  const document = loadDocument(strokedPage);
+  const held = operationBudgets(budget(Number.MAX_SAFE_INTEGER));
+  withScope([document], held, () => {
+    run(document);
+  });
+  return held.meter.used;
+};
+
+// What a walk of the stroked page charges, and what reading the array does.
+const strokedCosts = {
+  walk: strokedSpent(document => walkPaints(document, 0, () => 'stop')),
+  array: strokedSpent(document => document.get(largeArray)),
+};
+
+// A walk whose visitor reads the array, which runs the limit out, catches the refusal and then reads the page, which the walk has cached, adds an object and sets one made before: how the walk and each of the four ended.
+const visitAfterRefusal = (document: LoadedDocument, walk: (visit: () => 'stop') => void): Array<string> => {
+  const made = document.object(pdfInteger(0));
+  const outcomes: Array<string> = [];
+  const visit = (): 'stop' => {
+    outcomes.push(
+      outcomeOf(() => document.get(largeArray)),
+      outcomeOf(() => document.get(document.page(0).reference)),
+      outcomeOf(() => document.object(pdfInteger(1))),
+      outcomeOf(() => {
+        document.set(made, pdfInteger(2));
+      }),
+    );
+    return 'stop';
+  };
+  return [
+    outcomeOf(() => {
+      walk(visit);
+    }),
+    ...outcomes,
+  ];
+};
+
+// A capped walk of the stroked page whose visitor reads the array once and catches a refusal: how the read and the walk ended.
+const walked = (maxProcessedBytes: number): Array<string> => {
+  const document = loadDocument(strokedPage);
+  let read = '';
+  const walk = outcomeOf(() => {
+    walkPaints(
+      document,
+      0,
+      () => {
+        read = outcomeOf(() => document.get(largeArray));
+        return 'stop';
+      },
+      { maxProcessedBytes },
+    );
+  });
+  return [read, walk];
+};
+
+// Under a cap of 10, a call on the capped document charges 10 or 11 against its cap of 10, catching a refusal, then reaches the document again through a call on another one.
+const hop = (steps: number): Array<unknown> => {
+  const capped: Owner = { name: 'capped' };
+  const other: Owner = { name: 'other' };
+  const started: Array<string> = [];
+  const [inner] = capThen([capped], 10, () =>
+    withOperation([capped], budget(1000), () => [
+      outcomeOf(charging(steps)),
+      outcomeOf(() => {
+        withOperation([other], budget(1000), () => {
+          withOperation([capped], budget(1000), () => {
+            started.push('capped');
+          });
+        });
+      }),
+    ]),
+  );
+  return [inner, started];
+};
+
+// A capped walk of the stroked page whose visitor reads the array in an entry of a budget of 1,000, which refuses the parse after counting it in full, and catches that refusal.
+const walkedInBudget = (maxProcessedBytes: number): Array<string> => {
+  const document = loadDocument(strokedPage);
+  let read = '';
+  const walk = outcomeOf(() => {
+    walkPaints(
+      document,
+      0,
+      () => {
+        read = outcomeOf(() => createBudget([document], { maxProcessedBytes: 1000 }).run(() => document.get(largeArray)));
+        return 'stop';
+      },
+      { maxProcessedBytes },
+    );
+  });
+  return [read, walk];
+};
+
+describe('a call nested in a call on the same document', () => {
+  it('is refused before it starts once a budget entry or a cap the outer call charges has run out, and runs while that budget is at its limit', () => {
+    expect([nestedOutcomes(0), nestedOutcomes(1)]).toStrictEqual([
+      { call: ['done', 'done', true], cap: [['done', 'done', true], 'done'], scope: ['done', 'done', true] },
+      {
+        // Outside any budget or cap, a call that shares a budget which has run out starts, and is refused at its first charge.
+        call: ['max-processed-bytes', 'done', true],
+        cap: [['max-processed-bytes', 'max-processed-bytes', false], 'max-processed-bytes'],
+        scope: ['max-processed-bytes', 'max-processed-bytes', false],
+      },
+    ]);
+  });
+
+  it('refuses a capped walk whose callback caught the refusal of its cap, at the cap and one byte under it', () => {
+    const cost = strokedCosts.walk + strokedCosts.array;
+    expect([walked(cost), walked(cost - 1)]).toStrictEqual([
+      ['done', 'done'],
+      ['max-processed-bytes', 'max-processed-bytes'],
+    ]);
+  });
+
+  it('refuses a call on the capped document made through a call on another document before it starts once the cap has run out', () => {
+    expect([hop(10), hop(11)]).toStrictEqual([
+      [['done', 'done'], ['capped']],
+      [['max-processed-bytes', 'max-processed-bytes'], []],
+    ]);
+  });
+
+  it('throws the cap refusal from a capped walk whose visitor caught another budget refusal for work past the cap, and returns at the cap', () => {
+    const cost = strokedCosts.walk + strokedCosts.array;
+    expect([walkedInBudget(cost), walkedInBudget(cost - 1)]).toStrictEqual([
+      ['max-processed-bytes', 'done'],
+      ['max-processed-bytes', 'max-processed-bytes'],
+    ]);
+  });
+
+  it('lets an error of the visitor itself through a capped walk whose cap ran out, rather than the cap refusal', () => {
+    const document = loadDocument(strokedPage);
+    const thrown = (() => {
+      try {
+        walkPaints(
+          document,
+          0,
+          () => {
+            outcomeOf(() => document.get(largeArray));
+            throw new TypeError('the visitor failed');
+          },
+          { maxProcessedBytes: strokedCosts.walk + 10 },
+        );
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    })();
+    expect(thrown).toBeInstanceOf(TypeError);
+  });
+
+  it('after a callback catches a refusal, still reads cached objects and edits outside any budget, and refuses them inside a budget or under a cap', () => {
+    const limit = strokedCosts.walk + strokedCosts.array - 1;
+    const own = loadDocument(strokedPage, { maxProcessedBytes: limit });
+    const budgeted = loadDocument(strokedPage);
+    const capped = loadDocument(strokedPage);
+    expect([
+      visitAfterRefusal(own, visit => walkPaints(own, 0, visit)),
+      visitAfterRefusal(budgeted, visit => createBudget([budgeted], { maxProcessedBytes: limit }).run(() => walkPaints(budgeted, 0, visit))),
+      visitAfterRefusal(capped, visit => walkPaints(capped, 0, visit, { maxProcessedBytes: limit })),
+    ]).toStrictEqual([
+      ['done', 'max-processed-bytes', 'done', 'done', 'done'],
+      ['done', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'],
+      // The capped walk itself throws the cap's error after its visitor caught it.
+      ['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'],
+    ]);
+  });
+
+  it('after a callback catches a refusal, still reads cached objects and edits on a document with no budget or cap of its own while one runs on another document', () => {
+    const limit = strokedCosts.walk + strokedCosts.array - 1;
+    const inBudget = loadDocument(strokedPage, { maxProcessedBytes: limit });
+    const underCap = loadDocument(strokedPage, { maxProcessedBytes: limit });
+    const other = loadDocument(strokedPage);
+    expect([
+      visitAfterRefusal(inBudget, visit => createBudget([other]).run(() => walkPaints(inBudget, 0, visit))),
+      visitAfterRefusal(underCap, visit =>
+        walkPaints(
+          other,
+          0,
+          () => {
+            walkPaints(underCap, 0, visit);
+            return 'stop';
+          },
+          { maxProcessedBytes: Number.MAX_SAFE_INTEGER },
+        ),
+      ),
+    ]).toStrictEqual([
+      ['done', 'max-processed-bytes', 'done', 'done', 'done'],
+      ['done', 'max-processed-bytes', 'done', 'done', 'done'],
+    ]);
+  });
+});
+
+describe('a cap inside a call on two documents', () => {
+  it('counts the reads of its own document and not those of the other, which still charge the shared call', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    // The cap's 10 allow 4 and 6 on its document and not one step more, whatever the other document reads meanwhile.
+    const outcomes = withOperation([capped, other], budget(1000), () => {
+      const shared = currentMeter();
+      const inner = capThen([capped], 10, () =>
+        withOperation([capped], budget(1000), () => {
+          currentMeter().charge(4);
+          return [
+            outcomeOf(() => {
+              withOperation([other], budget(1000), charging(20));
+            }),
+            outcomeOf(() => {
+              withOperation([capped], budget(1000), charging(6));
+            }),
+            outcomeOf(() => {
+              withOperation([capped], budget(1000), charging(1));
+            }),
+          ];
+        }),
+      );
+      return [inner, shared.used];
+    });
+    expect(outcomes).toStrictEqual([[['done', 'done', 'max-processed-bytes'], 'max-processed-bytes'], 31]);
+  });
+
+  it('keeps the cap off a budget entry or a structure budget on the other document, and on a cap opened before the call keeps it on every read of the call', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    // Inside a call on both documents, with a cap of 10 on one opened inside it: work on the other document in an entry or under a structure budget.
+    const otherWork = withOperation([capped, other], budget(1000), () =>
+      capThen([capped], 10, () =>
+        withOperation([capped], budget(1000), () => [
+          outcomeOf(() => {
+            withScope([other], operationBudgets(budget(1000)), () => {
+              withOperation([other], budget(1000), charging(20));
+            });
+          }),
+          outcomeOf(() => {
+            withinBudget(structureBytesBudget(1000), () => {
+              withOperation([other], budget(1000), charging(20));
+            });
+          }),
+        ]),
+      ),
+    );
+    // A cap of 10 on one document opened before a call on both: the call charges 4, and a call on the other document nested in it 6 or 7 more.
+    const before = (steps: number): Array<unknown> =>
+      capThen([other], 10, () =>
+        withOperation([capped, other], budget(1000), () => {
+          currentMeter().charge(4);
+          return outcomeOf(() => {
+            withOperation([capped], budget(1000), charging(steps));
+          });
+        }),
+      );
+    expect([otherWork, before(6), before(7)]).toStrictEqual([
+      [['done', 'done'], 'done'],
+      ['done', 'done'],
+      ['max-processed-bytes', 'max-processed-bytes'],
+    ]);
+  });
+
+  it('lets a read of the other document run once the cap has run out, and refuses a read of its own document made from it before it starts', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    const outcomes = withOperation([capped, other], budget(1000), () => {
+      const shared = currentMeter();
+      const started: Array<string> = [];
+      const inner = capThen([capped], 10, () =>
+        withOperation([capped], budget(1000), () => {
+          const ranOut = outcomeOf(charging(11));
+          const read = outcomeOf(() => {
+            withOperation([other], budget(1000), () => {
+              started.push('other');
+              currentMeter().charge(5);
+              withOperation([capped], budget(1000), () => {
+                started.push('capped');
+              });
+            });
+          });
+          return [ranOut, read];
+        }),
+      );
+      return [inner, started, shared.used];
+    });
+    expect(outcomes).toStrictEqual([[['max-processed-bytes', 'max-processed-bytes'], 'max-processed-bytes'], ['other'], 16]);
+  });
+
+  it('runs a budget entry on the other document once the cap has run out, as it runs a call there, and refuses one on the capped document before it starts', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    // The capped document's read charges 10 or 11 against the cap of 10; then an entry and a call on the other document each charge 5, and an entry on the capped document charges nothing.
+    const afterCharging = (steps: number): Array<unknown> =>
+      withOperation([capped, other], budget(1000), () =>
+        capThen([capped], 10, () =>
+          withOperation([capped], budget(1000), () => [
+            outcomeOf(charging(steps)),
+            outcomeOf(() => {
+              withScope([other], operationBudgets(budget(1000)), charging(5));
+            }),
+            outcomeOf(() => {
+              withOperation([other], budget(1000), charging(5));
+            }),
+            outcomeOf(() => {
+              withScope([capped], operationBudgets(budget(1000)), charging(0));
+            }),
+          ]),
+        ),
+      );
+    expect([afterCharging(10), afterCharging(11)]).toStrictEqual([
+      [['done', 'done', 'done', 'done'], 'done'],
+      [['max-processed-bytes', 'done', 'done', 'max-processed-bytes'], 'max-processed-bytes'],
+    ]);
+  });
+
+  it('keeps the cap off a structure budget opened under a read of the other document', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    // Under a read of the other document, 20 under a structure budget, which the cap of 10 on the capped document does not count.
+    const underOther = withOperation([capped, other], budget(1000), () =>
+      capThen([capped], 10, () =>
+        outcomeOf(() => {
+          withOperation([other], budget(1000), () => {
+            withinBudget(structureBytesBudget(1000), charging(20));
+          });
+        }),
+      ),
+    );
+    // Under a read of the capped document, with a cap of 10 on the other one: its own cap of 1,000 binds, at its limit and one step past it.
+    const underCapped = (steps: number): Array<unknown> =>
+      withOperation([capped, other], budget(1000), () =>
+        withCap([other], 10, () =>
+          capThen([capped], 1000, () =>
+            outcomeOf(() => {
+              withOperation([capped], budget(10_000), () => {
+                withinBudget(structureBytesBudget(10_000), charging(steps));
+              });
+            }),
+          ),
+        ),
+      );
+    expect([underOther, underCapped(1000), underCapped(1001)]).toStrictEqual([
+      ['done', 'done'],
+      ['done', 'done'],
+      ['max-processed-bytes', 'max-processed-bytes'],
+    ]);
+  });
+
+  it('counts a read of the other document made under a structure budget against that budget, at its limit and one step past it', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    const read = (limit: number): Array<unknown> => {
+      const structure = structureBytesBudget(limit);
+      const outcome = withOperation([capped, other], budget(1000), () =>
+        withCap([capped], 10, () =>
+          withOperation([capped], budget(1000), () =>
+            withinBudget(structure, () =>
+              outcomeOf(() => {
+                withOperation([other], budget(1000), charging(20));
+              }),
+            ),
+          ),
+        ),
+      );
+      return [outcome, structure.used];
+    };
+    expect([read(20), read(19)]).toStrictEqual([
+      ['done', 20],
+      ['max-structure-bytes', 20],
+    ]);
   });
 });

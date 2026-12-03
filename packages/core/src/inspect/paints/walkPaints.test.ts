@@ -6,13 +6,13 @@ import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './wal
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { gray } from '../../document/color.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../../document/operation.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
-import { withBudget } from '../../document/withBudget.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -1527,7 +1527,7 @@ describe('options and limits', () => {
     // Each decode of form 110 charges its 37 bytes of ASCIIHexDecode data and its 18 decoded bytes, and the page draws it once or 1,000 times.
     const once = loadDocument(drawnBytes(1));
     const budget =
-      withBudget([once], {}, () => {
+      createBudget([once], {}).run(() => {
         walkPaints(once, 0, none);
         return currentMeter().used;
       }) +
@@ -1599,7 +1599,7 @@ const boundedBytes = (states: number, state: (index: number) => string, prefix =
 // The result of walking a page, and the processed bytes the walk charged.
 const walkAndCharge = (bytes: Uint8Array, forms: Forms): readonly [PaintWalk, number] => {
   const document = loadDocument(bytes);
-  return withBudget([document], {}, () => {
+  return createBudget([document], {}).run(() => {
     const result = walkPaints(document, 0, none, { forms });
     return [result, currentMeter().used] as const;
   });
@@ -1975,7 +1975,7 @@ describe('forms walked once for each state', () => {
     [
       "a budget scope's",
       (document: LoadedDocument, cap: number, forms: Forms) =>
-        withBudget([document], { maxProcessedBytes: cap }, () => walkPaints(document, 0, none, { forms }).paints),
+        createBudget([document], { maxProcessedBytes: cap }).run(() => walkPaints(document, 0, none, { forms }).paints),
     ],
     ["the walk's own", (document: LoadedDocument, cap: number, forms: Forms) => walkPaints(document, 0, none, { forms, maxProcessedBytes: cap }).paints],
   ])(
@@ -1983,7 +1983,7 @@ describe('forms walked once for each state', () => {
     (_name, capped) => {
       const bytes = drawnBytes(1000);
       const measured = loadDocument(bytes);
-      const used = withBudget([measured], {}, () => {
+      const used = createBudget([measured], {}).run(() => {
         walkPaints(measured, 0, none, { forms: 'once-per-state' });
         return currentMeter().used;
       });

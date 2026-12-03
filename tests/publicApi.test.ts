@@ -12,6 +12,7 @@ import {
   ValidationError,
   cmyk,
   contiguousStreamBytes,
+  createBudget,
   createDocument,
   deflateZlib,
   embedFont,
@@ -31,7 +32,6 @@ import {
   ResourceLimitError,
   UnsupportedFeatureError,
   walkPaints,
-  withBudget,
 } from '@pdfwright/core';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -83,6 +83,7 @@ describe('public API', () => {
         'compareDocuments',
         'contiguousStreamBytes',
         'convertToCmyk',
+        'createBudget',
         'createColorTransform',
         'createDeflateStream',
         'createDocument',
@@ -149,7 +150,6 @@ describe('public API', () => {
         'srgbProfileBytes',
         'subtract',
         'walkPaints',
-        'withBudget',
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
@@ -254,19 +254,19 @@ describe('borrowed loaded objects', () => {
     const copyBytes = parseBytes + 1024 * 1024;
     expectExhausted(() => {
       const document = loadDocument(file.bytes);
-      return withBudget([document], { maxProcessedBytes: parseBytes - 1 }, () => document.read(stream));
+      return createBudget([document], { maxProcessedBytes: parseBytes - 1 }).run(() => document.read(stream));
     });
     const document = loadDocument(file.bytes);
-    const borrowed = withBudget([document], { maxProcessedBytes: parseBytes }, () => document.read(stream));
+    const borrowed = createBudget([document], { maxProcessedBytes: parseBytes }).run(() => document.read(stream));
     expect(borrowed.kind).toBe('stream');
-    expect(withBudget([document], { maxProcessedBytes: 0 }, () => document.read(stream))).toBe(borrowed);
+    expect(createBudget([document], { maxProcessedBytes: 0 }).run(() => document.read(stream))).toBe(borrowed);
 
     expectExhausted(() => {
       const fresh = loadDocument(file.bytes);
-      return withBudget([fresh], { maxProcessedBytes: copyBytes - 1 }, () => fresh.get(stream));
+      return createBudget([fresh], { maxProcessedBytes: copyBytes - 1 }).run(() => fresh.get(stream));
     });
     const fresh = loadDocument(file.bytes);
-    expect(withBudget([fresh], { maxProcessedBytes: copyBytes }, () => fresh.get(stream))).toStrictEqual(borrowed);
+    expect(createBudget([fresh], { maxProcessedBytes: copyBytes }).run(() => fresh.get(stream))).toStrictEqual(borrowed);
   });
 
   it.each([
@@ -535,7 +535,7 @@ describe('@pdfwright/core', () => {
     expect(() => loadDocument(notPdf)).toThrow(PdfwrightError);
   });
 
-  it('reads a stream inside a budget scope, and refuses a second read the scope cannot also afford', () => {
+  it('reads a stream inside a budget, and refuses a second read in a later entry that the budget cannot also afford', () => {
     const data = latin1Bytes('0 0 m 10 10 l S\n'.repeat(100));
     const bytes = buildPdf([
       {
@@ -552,12 +552,14 @@ describe('@pdfwright/core', () => {
     const document = loadDocument(bytes, { parsedObjectCacheBytes: 0 });
     const reference = pdfReference(4, 0);
     // One read of the stream fits in 3,000 processed bytes and two do not.
-    expect(withBudget([document], { maxProcessedBytes: 3000 }, () => document.decodeStream(reference).data)).toStrictEqual(data);
-    const twoReads = (): void => {
-      withBudget([document], { maxProcessedBytes: 3000 }, () => [document.decodeStream(reference), document.decodeStream(reference)]);
+    const budget = createBudget([document], { maxProcessedBytes: 3000 });
+    expect(budget.run(() => document.decodeStream(reference).data)).toStrictEqual(data);
+    expect(budget.processedBytes.spent + budget.processedBytes.remaining).toBe(3000);
+    const again = (): void => {
+      budget.run(() => document.decodeStream(reference));
     };
-    expect(twoReads).toThrow(ResourceLimitError);
-    expect(twoReads).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(again).toThrow(ResourceLimitError);
+    expect(again).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 });
 
