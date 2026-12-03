@@ -1,78 +1,358 @@
 # Walking paints
 
 `walkPaints(document, pageIndex, visit, options)` calls `visit` with each painting operation of a page in content order, then with those of the annotations its `annotations` option chooses, until `visit` returns `'stop'`.
-It walks fills, strokes, glyph fills and strokes, images, image masks and shadings, in forms, tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, and reports each chosen annotation without an appearance to draw.
-A fill and stroke and text that fills and strokes give two paints, fill first; a tiling pattern's paint and a Type 3 glyph are not paints of their own, since the paints of the cell or the glyph's procedure follow, and paths that only clip are not paints.
-Each paint says what it marks:
 
-- `mark: 'none'` leaves no mark, because optional content hides it in a reading every renderer shares, its alpha is 0 (for an image or image mask, that of the transparency groups it is in, since Ghostscript draws an image it downsamples whatever its own alpha), it is in a soft mask's group, or it paints a Pattern space with no pattern.
-- `mark: 'colour'` deposits `colour`, composited with the Normal blend mode and no transfer function: its space, its components after Default colour space substitution and an Indexed space's lookup, and for a Separation or DeviceN space the `alternate` colour its tint transform gives.
-- `mark: 'unknown'` is a paint whose colour the walk does not know: an image's samples, a shading, a paint that optional content hides only in a reading renderers differ on (a membership dictionary with a visibility expression, the `AllOn` policy, an unknown policy, or an `OCGs` entry that is not an array of groups, which 8.11.2.2 reads as this does, or a repeated key in an optional content dictionary, and an annotation's `OC` entry, which Ghostscript ignores when printing), a colour that cannot be resolved (an Indexed index past `hival` or below -1, which renderers paint differently, and an Indexed lookup shorter than `hival` asks, which Poppler refuses, among them), a `None` separation or a DeviceN space of `None` colorants only, which renderers paint differently, an annotation without an appearance, a blend mode other than Normal, a transfer function (`TR`, `TR2`, or that of the paint that draws a tiling cell), or a device colour that a Default colour space replaces with a space other than ICCBased, which MuPDF does not apply, or where the streams drawing it give different Default spaces, since Ghostscript and Poppler read them from other streams than the current resource dictionary 8.6.5.6 names.
+## What a walk visits
 
-In `colour.space`, a Separation gives its name as `colorant` and a DeviceN gives its names as `colorants` in component order. Each name is decoded as UTF-8, retaining a leading U+FEFF. If a name contains invalid UTF-8, the entire name is read as Latin-1, with one character per byte. `colorantBytes` gives a fresh copy of the original PDF name bytes for a Separation and an array of fresh copies in `colorants` order for a DeviceN.
+`walkPaints` walks fills, strokes, glyph fills and strokes, images, image masks and shadings, in forms, tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances.
+It also reports each chosen annotation without an appearance to draw.
 
-Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content; what it shares with other paints is frozen, so the walk allocates one object a paint.
-Optional content is read as `listColorants` reads it, apart from what it hides only in a reading renderers differ on, which is unknown, and `optionalContent: 'ignore'` reads every paint as visible.
+- A fill and stroke and text that fills and strokes give two paints, fill first.
+- A tiling pattern's paint and a Type 3 glyph are not paints of their own, since the paints of the cell or the glyph's procedure follow.
+- Paths that only clip are not paints.
 
-`forms: 'once-per-state'` walks a form XObject's paints once for each distinct state that can change them and skips the form's later draws in an equal state, so a page that places one symbol thousands of times costs its distinct content rather than every placement; `forms: 'every-draw'`, the default, walks every draw.
-A skipped draw reports nothing: no paints, no warnings, and so no transform, sources or marked content for that placement, and `paints` and `operations` count only what was walked. Its `Do` operation counts against `maxOperations` and its bytes in the content that draws it against `maxContentBytes`; nothing of the form counts, neither its decode nor its content nor its glyphs.
-What stays equal to `every-draw` is the set of paints compared without `sequence`, `transform`, `sources` and `markedContent`, the warning codes, `complete`, and every judgement made from that set, such as whether the page paints only white; the order, the counts and the positions do not.
-The state holds everything a form inherits that can change a paint it reports: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the content streams the draw is in and those being drawn, the resource dictionaries, and the document's revision, so a draw after an edit from the callback is walked again.
-It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the content streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of content streams whose description passes 1,024 characters or the bound below are compared by identity, as the font and the resource dictionaries are, so that an object parsed again makes a new state rather than a wrong match.
+## What a paint marks
+
+Each paint says what it marks: `none`, `colour` or `unknown`.
+
+### `mark: 'none'`
+
+`mark: 'none'` leaves no mark, because any one of these holds:
+
+- optional content hides it in a reading every renderer shares
+- its alpha is 0 (for an image or image mask, that of the transparency groups it is in, since Ghostscript draws an image it downsamples whatever its own alpha)
+- it is in a soft mask's group
+- it paints a Pattern space with no pattern
+
+### `mark: 'colour'`
+
+`mark: 'colour'` deposits `colour`, composited with the Normal blend mode and no transfer function:
+
+- its space
+- its components after Default colour space substitution and an Indexed space's lookup
+- for a Separation or DeviceN space, the `alternate` colour its tint transform gives
+
+### `mark: 'unknown'`
+
+`mark: 'unknown'` is a paint whose colour the walk does not know:
+
+- an image's samples
+- a shading
+- a paint that optional content hides only in a reading renderers differ on:
+  - a membership dictionary with a visibility expression, the `AllOn` policy, an unknown policy, or an `OCGs` entry that is not an array of groups, which 8.11.2.2 reads as this does
+  - a repeated key in an optional content dictionary
+  - an annotation's `OC` entry, which Ghostscript ignores when printing
+- a colour that cannot be resolved, among them:
+  - an Indexed index past `hival` or below -1, which renderers paint differently
+  - an Indexed lookup shorter than `hival` asks, which Poppler refuses
+- a `None` separation or a DeviceN space of `None` colorants only, which renderers paint differently
+- an annotation without an appearance
+- a blend mode other than Normal
+- a transfer function (`TR`, `TR2`, or that of the paint that draws a tiling cell)
+- a device colour that a Default colour space replaces with a space other than ICCBased, which MuPDF does not apply, or where the streams drawing it give different Default spaces, since Ghostscript and Poppler read them from other streams than the current resource dictionary 8.6.5.6 names
+
+## Colorant names
+
+In `colour.space`, a Separation gives its name as `colorant` and a DeviceN gives its names as `colorants` in component order.
+Each name is decoded as UTF-8, retaining a leading U+FEFF.
+If a name contains invalid UTF-8, the entire name is read as Latin-1, with one character per byte.
+`colorantBytes` gives a fresh copy of the original PDF name bytes for a Separation and an array of fresh copies in `colorants` order for a DeviceN.
+
+## What a paint carries
+
+Each paint also carries its operation, alpha, blend mode, soft mask, transform, the content streams it is in and its open marked content.
+What it shares with other paints is frozen, so the walk allocates one object a paint.
+
+## Optional content
+
+Optional content is read as `listColorants` reads it, apart from what it hides only in a reading renderers differ on, which is unknown.
+`optionalContent: 'ignore'` reads every paint as visible.
+
+## Walking a form once for each state
+
+`forms: 'once-per-state'` walks a form XObject's paints once for each distinct state that can change them and skips the form's later draws in an equal state, so a page that places one symbol thousands of times costs its distinct content rather than every placement.
+`forms: 'every-draw'`, the default, walks every draw.
+
+### What a skipped draw reports
+
+A skipped draw reports nothing: no paints, no warnings, and so no transform, sources or marked content for that placement.
+`paints` and `operations` count only what was walked.
+
+Its `Do` operation counts against `maxOperations` and its bytes in the content that draws it against `maxContentBytes`.
+Nothing of the form counts, neither its decode nor its content nor its glyphs.
+
+### What stays equal to `every-draw`
+
+What stays equal to `every-draw` is:
+
+- the set of paints compared without `sequence`, `transform`, `sources` and `markedContent`
+- the warning codes
+- `complete`
+- every judgement made from that set, such as whether the page paints only white
+
+The order, the counts and the positions do not.
+
+### The state
+
+The state holds everything a form inherits that can change a paint it reports:
+
+- the fill and stroke colour spaces and colours
+- the font
+- the text state
+- the alpha constants
+- the blend mode
+- whether a soft mask and a transfer function are set
+- the enclosing transparency groups
+- whether optional content hides the draw
+- how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on
+- the content streams the draw is in and those being drawn
+- the resource dictionaries
+- the document's revision, so a draw after an edit from the callback is walked again
+
+It is compared by value, except for the following, which are compared by identity, as the font and the resource dictionaries are, so that an object parsed again makes a new state rather than a wrong match:
+
+- a pattern
+- a colour of more than 32 components
+- a colour space or ColorSpace resource name that is not a name of at most 64 bytes
+- the content streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters
+- a colour or set of content streams whose description passes 1,024 characters or the bound below
+
 The transformation matrix and the clip are left out because a paint reports them only as its position: a paint the clip hides is reported all the same, and a soft mask or a pattern positioned by the matrix paints the same colours wherever it lies.
-A form without an indirect reference, a form an edit set or added, whose data the caller may change in place, a form whose walk reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure or an Indexed lookup, and a form whose walk shows Type 3 text in a glyph that paints in the colour of the text or has no procedure, whose paint the walk pairs with the paints after it, are walked at every draw, and so are tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, though a form drawn inside one can be skipped.
-Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower, and a draw whose first walk made one is walked again rather than skipped while the text waits, so that the text is reported, and `visit` called, where `every-draw` does so.
-A walk of a form in which `visit` throws a `ParseError` or `UnsupportedFeatureError`, or a font fails to load, which a `cmapProvider` that throws can cause, is not kept, so the next draw in that state is walked again.
-A page keeps up to 4,096 states, and up to 1,048,576 characters (UTF-16 code units) of their keys and of the descriptions of colours and content streams the keys share; past either bound a draw in a new state is walked as in `every-draw` and not kept, and the states already kept still skip their draws. The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes` and `cmapProvider` as `extractText` does, and each evaluation of a tint transform counts against the processed bytes of the call before it runs, as much as the work it can do: 192 bytes, plus for a sampled function of m inputs 64 and 3 × 2^m × (BitsPerSample + m) for each output, 96 for each output of an exponential function, 16 for a stitching function and five for each of its subfunctions plus the charge of the costliest of them, and for a calculator function three for each byte of its program, 16 for each of its inputs and outputs, 256 for each `roll`, 24 for each `and`, `or` and `xor` and 8 for each arithmetic operator in it; each function evaluated on bounds adds one byte, an evaluation that fails 512 more, and building a transform one for each function and each entry of a `Functions` array it reads. A transform of many inputs therefore counts much more for each distinct set of tints than its length: a DeviceN space of eight colorants with a sampled transform of 2^8 samples counts about 50,000 bytes for each, so a page that paints 5,000 distinct tints in it counts about 250 MB, where a caller with a small `maxProcessedBytes` may see `max-processed-bytes`. A walk evaluates each tint transform once for each set of tints and keeps up to 4,096 of these evaluations, holding up to 65,536 numbers in all, so a colour that operators set again counts only its lookup: one byte for each tint, and four more for each when the tints differ from the last ones looked up in that transform. An evaluation past those limits is not kept and counts each time. An indirect colour space, or a space whose tint transform is indirect, is known by its object number, so a space parsed again because `parsedObjectCacheBytes` did not keep it finds what was kept; an edit of the document from the `visit` callback drops everything kept.
 
-This example accepts a page only when the walk reads every paint, those of printable annotations included, as leaving no mark or depositing white, and reads the whole page as regular content.
+### What is walked at every draw
+
+These forms are walked at every draw:
+
+- a form without an indirect reference
+- a form an edit set or added, whose data the caller may change in place
+- a form whose walk reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure or an Indexed lookup
+- a form whose walk shows Type 3 text in a glyph that paints in the colour of the text or has no procedure, whose paint the walk pairs with the paints after it
+
+So are tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, though a form drawn inside one can be skipped.
+
+Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower.
+A draw whose first walk made one is walked again rather than skipped while the text waits, so that the text is reported, and `visit` called, where `every-draw` does so.
+
+A walk of a form in which `visit` throws a `ParseError` or `UnsupportedFeatureError`, or a font fails to load, which a `cmapProvider` that throws can cause, is not kept, so the next draw in that state is walked again.
+
+### Bounds
+
+A page keeps up to 4,096 states, and up to 1,048,576 characters (UTF-16 code units) of their keys and of the descriptions of colours and content streams the keys share.
+Past either bound a draw in a new state is walked as in `every-draw` and not kept, and the states already kept still skip their draws.
+
+## Limits and costs
+
+The walk takes `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes` and `cmapProvider` as `extractText` does.
+
+### Tint transform charges
+
+Each evaluation of a tint transform counts against the processed bytes of the call before it runs, as much as the work it can do: 192 bytes, plus the following for its function.
+
+| Function                       | Adds                                                                                                                                                                       |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a sampled function of m inputs | 64 and 3 × 2^m × (BitsPerSample + m) for each output                                                                                                                       |
+| an exponential function        | 96 for each output                                                                                                                                                         |
+| a stitching function           | 16, and five for each of its subfunctions plus the charge of the costliest of them                                                                                         |
+| a calculator function          | three for each byte of its program, 16 for each of its inputs and outputs, 256 for each `roll`, 24 for each `and`, `or` and `xor` and 8 for each arithmetic operator in it |
+
+Further charges:
+
+| Work                              | Charge                                                               |
+| --------------------------------- | -------------------------------------------------------------------- |
+| each function evaluated on bounds | one byte                                                             |
+| an evaluation that fails          | 512 more                                                             |
+| building a transform              | one for each function and each entry of a `Functions` array it reads |
+
+A transform of many inputs therefore counts much more for each distinct set of tints than its length: a DeviceN space of eight colorants with a sampled transform of 2^8 samples counts about 50,000 bytes for each, so a page that paints 5,000 distinct tints in it counts about 250 MB, where a caller with a small `maxProcessedBytes` may see `max-processed-bytes`.
+
+### Kept evaluations
+
+A walk evaluates each tint transform once for each set of tints and keeps up to 4,096 of these evaluations, holding up to 65,536 numbers in all, so a colour that operators set again counts only its lookup: one byte for each tint, and four more for each when the tints differ from the last ones looked up in that transform.
+An evaluation past those limits is not kept and counts each time.
+
+An indirect colour space, or a space whose tint transform is indirect, is known by its object number, so a space parsed again because `parsedObjectCacheBytes` did not keep it finds what was kept.
+An edit of the document from the `visit` callback drops everything kept.
 
 ## What the example reads as white
 
+[The README example](../README.md#paints) accepts a page only when the walk reads every paint, those of printable annotations included, as leaving no mark or depositing white, and reads the whole page as regular content.
+
+### What counts as white
+
 White is what each colour space calls no ink: 1 in DeviceGray and in each DeviceRGB component, 0 in each DeviceCMYK component.
-A Separation or DeviceN colour is white only at tint 0 in every colorant and when its alternate colour is white too, since a device with the colorant puts no ink on its plate and a composite render paints the alternate; a spot named `White` at tint 1 is ink.
+
+A Separation or DeviceN colour is white only at tint 0 in every colorant and when its alternate colour is white too, since a device with the colorant puts no ink on its plate and a composite render paints the alternate.
+A spot named `White` at tint 1 is ink.
+
 The example treats CalGray, CalRGB, Lab and ICCBased colours, also where a Default colour space puts them in place of a device space, as ink, since whether they are white depends on the profile and the output.
-It reads an `unknown` paint as ink, and a page whose walk is not `complete` as not only white. It does not consider geometry: a paint outside the page's boxes, wholly clipped away or covered by a later paint still counts.
+It reads an `unknown` paint as ink, and a page whose walk is not `complete` as not only white.
+
+### What the example does not consider
+
+The example does not consider geometry: a paint outside the page's boxes, wholly clipped away or covered by a later paint still counts.
+
 Overprint is not considered either: it can only leave a colour that was painted before unchanged ([ISO 32000-1:2008, 8.6.7](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
 
-The example is backed by recorded comparisons with Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03, whose readings of 88 pages and of 117 numbers of type 4 programs the oracle tests record, and by the walk taking colours only from the regular class of content and functions below. It is not a proof: a caller who needs certainty for arbitrary files should render the page.
+### What the example rests on
+
+The example is backed by recorded comparisons with Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03, whose readings of 88 pages and of 117 numbers of type 4 programs the oracle tests record, and by the walk taking colours only from the regular class of content and functions below.
+It is not a proof: a caller who needs certainty for arbitrary files should render the page.
+
 The limit of 32 characters for a number, and the 16 characters of a type 4 number that Ghostscript reads, are fitted to the readings recorded, not taken from the renderers' sources.
-The example can still accept a page a renderer inks where the file's cross-reference data would make that renderer rebuild it while this reads it as written: a `startxref` offset that is off or written with a sign or after a comment, a cross-reference entry written with a sign, a trailer `Size` that is absent, too small or hundreds of characters long, or bytes before the header or after `%%EOF`, each followed by a later copy of an object, which the rebuilding renderer reads in place of the one the cross-reference data names; and a hybrid file whose classic table frees an object that its `XRefStm` stream gives, which Ghostscript reads.
+
+### Pages a renderer inks that the example can still accept
+
+The example can still accept a page a renderer inks where the file's cross-reference data would make that renderer rebuild it while this reads it as written:
+
+- one of these, each followed by a later copy of an object, which the rebuilding renderer reads in place of the one the cross-reference data names:
+  - a `startxref` offset that is off or written with a sign or after a comment
+  - a cross-reference entry written with a sign
+  - a trailer `Size` that is absent, too small or hundreds of characters long
+  - bytes before the header or after `%%EOF`
+- a hybrid file whose classic table frees an object that its `XRefStm` stream gives, which Ghostscript reads
+
 The walk can also be complete for inline image data that the renderers end in different places:
 
-- DCT data with a marker segment that holds `EI` between its last scan and its EOI marker, which MuPDF and Poppler end at that `EI`;
-- CCITTFax data with bytes between its coded rows and its EOFB or RTC marker, which Ghostscript decodes as further codes;
-- CCITTFax data in ASCII85 text that holds `EI` after the coded rows the image needs, which MuPDF and Poppler end at that `EI`;
-- group 4 CCITTFax data whose EOFB marker is cut short, which Poppler reads past its `EI`;
-- the data of an image that optional content hides, which Ghostscript reads as content up to an `EI` token.
+- DCT data with a marker segment that holds `EI` between its last scan and its EOI marker, which MuPDF and Poppler end at that `EI`
+- CCITTFax data with bytes between its coded rows and its EOFB or RTC marker, which Ghostscript decodes as further codes
+- CCITTFax data in ASCII85 text that holds `EI` after the coded rows the image needs, which MuPDF and Poppler end at that `EI`
+- group 4 CCITTFax data whose EOFB marker is cut short, which Poppler reads past its `EI`
+- the data of an image that optional content hides, which Ghostscript reads as content up to an `EI` token
 
 The trailer and the dictionary of a cross-reference stream are not read again for how they are written, and an object that was set no longer tells that the source repeated a key in it.
 
-The walk is incomplete, with a `renderers-differ` warning, for content outside the regular class.
-If a filter exceeds the document's `maxDecodedBytes` while the walk checks where inline image data ends, the walk reports `inline-image-decode-limit` with the byte limit and is incomplete. If inline image data contains an `EI` pair and the final filter exceeds the image's sample count at or below that byte limit, the walk reports `renderers-differ`.
-It reads again, once for each object of a document and counted against the processed bytes of the call, the source of every indirect object it read, with the object that holds its stream's `Length`, read once however many streams name it, and, for a member of an object stream, the stream's own object and header; an object that was set is judged by what the source wrote for its number, since a save copies the values a change left alone as they are written. A first walk of a document is charged about one and three quarter times what it was charged without this, and later walks nothing more for it. The other inspections do none of this.
-Content and objects are outside the class for:
+### The regular class of content
 
-- an operator that Annex A of ISO 32000-1:2008 does not define, also between `BX` and `EX`, such as a glued `fQ`, which Ghostscript splits;
-- a number of more than 32 characters, in content or in an object the walk reads, since Ghostscript and MuPDF read a number into 256 characters, cut a longer one, and Ghostscript fails to read the object it is in; a plus sign and zeros before a digit, which 7.3.3 allows, all three read alike;
-- a name, in content or in such an object, with a null byte, where Ghostscript and Poppler end it, a number sign that two hexadecimal digits do not follow, where Poppler reads a delimiter as a digit, or more than 127 bytes, of which MuPDF keeps 127; and a literal string with a carriage return in an object the walk reads, where an Indexed lookup is a string: 7.3.4.2 reads the carriage return as a line feed, alone or with one, and the renderers each otherwise, which moves the entries of the lookup;
-- an object the walk reads that the cross-reference data has no entry for, which Ghostscript looks for in the body of the file where this reads null; an integer object without `endobj`, which MuPDF reads on into the next object as the start of a reference; a stream the walk reads that does not end where its `Length` says, since Ghostscript and Poppler read to the `Length`, or whose indirect `Length` is itself a stream; a `Length` held in an object stream is read as any other, as Ghostscript's own files write it, and only the `Length` of an object stream must be direct or an object of the file (7.5.7); a member of an object stream whose header repeats an object number, lists offsets that do not increase, or does not hold one pair a member, which Poppler refuses and MuPDF reads by the first number; and an object that cannot be read again;
-- a page object without a `Type` of `Page`, in which Ghostscript finds no page; a page or a page tree node above it whose `Parent` is not the node that holds it, since MuPDF inherits along `Parent`, or whose `Resources` entry is null or not a dictionary, which Ghostscript and MuPDF read as resources of its own; and a file whose cross-reference data had to be reconstructed, as that of a file whose trailer names no catalog, which no renderer draws;
-- an inline image whose data renderers end elsewhere than the walk does, since 8.9.7 does not say how the end is found: all three read unfiltered data by the length its parameters give, so data of another length; Ghostscript runs as operators what follows a filter's end of data before `EI`, and MuPDF and Poppler skip it and stop decoding once they have the samples the image needs, so filtered data that does not decode through ASCIIHex, ASCII85, RunLength, Flate and LZW to each filter's end-of-data marker with only white space after it, where a filter inside an outermost ASCIIHex or ASCII85 layer may instead end with that layer, filtered data that holds an `E` followed by `I` and decodes to more samples than the image needs, DCT data that does not end at its EOI marker, and CCITTFax data with an `EI` in it outside the text of an ASCII layer, without `EndOfBlock`, or with anything but white space after its EOFB or RTC marker, or with no RTC where it is not group 4; parameters the renderers read differently: a width or height that is not a whole number, a `BitsPerComponent` that is absent, not an integer, or from 0 to 30 and not 1, 2, 4, 8 or 16, an image mask of other than 1 bit, an `ImageMask` that is not a boolean, no `ColorSpace`, a Pattern space, or a filter none of them implements; and, for parameters all three refuse, which end the data at the first `EI`, an `EI` inside the data, which this does not end at one no white space precedes; finding where the data ends is charged its length and what decoding it costs;
-- an operator with operands past those it takes, of another type, or outside the values its clause allows: a number of 2^31 or more in magnitude; a device colour component outside 0 to 1; `SC`, `sc`, `SCN` or `scn` operands that are not the components of the current space within their ranges, an Indexed index that is not an integer, and a name other than the pattern of `SCN` or `scn` in a Pattern space; a render mode other than 0 to 7; and line caps, joins, widths, miter limits, flatness and dash arrays outside the values of Table 52;
-- a colour operator in a `d1` glyph procedure, which Poppler applies where it does not cache the glyph, and a comment that ends one content stream, which MuPDF and Poppler carry into the next;
-- an inline image that writes a key twice, an image mask with a ColorSpace, an indirect `ImageMask` or more than 1 bit a sample, an XObject that is neither a form nor an image, and a tiling pattern whose `PaintType` is not an integer;
-- a `Q` with no saved state to restore outside a form or an annotation appearance, a `BM` entry that names no blend mode while another than Normal is current, an annotation flag word that is not an integer, and an `EMC` that would end a hidden sequence the stream drawing it opened;
-- a resource of a type Table 33 does not allow, a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, a key repeated in any dictionary the walk reads, of which Ghostscript reads the first and the others the last, a ColorSpace resource of the content or of a stream drawing it named like a device family or `Pattern`, and a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole;
-- a resource that a form or Type 3 font without `Resources` names, where 7.8.3 takes the page's and renderers those of the stream drawing it, or that a tiling pattern without `Resources` names.
+The walk is incomplete, with a `renderers-differ` warning, for content outside the regular class.
+
+If a filter exceeds the document's `maxDecodedBytes` while the walk checks where inline image data ends, the walk reports `inline-image-decode-limit` with the byte limit and is incomplete.
+If inline image data contains an `EI` pair and the final filter exceeds the image's sample count at or below that byte limit, the walk reports `renderers-differ`.
+
+It reads again, once for each object of a document and counted against the processed bytes of the call, the source of every indirect object it read, with the object that holds its stream's `Length`, read once however many streams name it, and, for a member of an object stream, the stream's own object and header.
+An object that was set is judged by what the source wrote for its number, since a save copies the values a change left alone as they are written.
+A first walk of a document is charged about one and three quarter times what it was charged without this, and later walks nothing more for it.
+The other inspections do none of this.
+
+### Content outside the regular class
+
+Content and objects are outside the class for the following.
+
+#### Operators, numbers, names and strings
+
+- an operator that Annex A of ISO 32000-1:2008 does not define, also between `BX` and `EX`, such as a glued `fQ`, which Ghostscript splits
+- a number of more than 32 characters, in content or in an object the walk reads, since Ghostscript and MuPDF read a number into 256 characters, cut a longer one, and Ghostscript fails to read the object it is in. A plus sign and zeros before a digit, which 7.3.3 allows, all three read alike.
+- a name, in content or in such an object, with:
+  - a null byte, where Ghostscript and Poppler end it
+  - a number sign that two hexadecimal digits do not follow, where Poppler reads a delimiter as a digit
+  - more than 127 bytes, of which MuPDF keeps 127
+- a literal string with a carriage return in an object the walk reads, where an Indexed lookup is a string: 7.3.4.2 reads the carriage return as a line feed, alone or with one, and the renderers each otherwise, which moves the entries of the lookup
+
+#### Objects
+
+- an object the walk reads that the cross-reference data has no entry for, which Ghostscript looks for in the body of the file where this reads null
+- an integer object without `endobj`, which MuPDF reads on into the next object as the start of a reference
+- a stream the walk reads that does not end where its `Length` says, since Ghostscript and Poppler read to the `Length`, or whose indirect `Length` is itself a stream. A `Length` held in an object stream is read as any other, as Ghostscript's own files write it, and only the `Length` of an object stream must be direct or an object of the file (7.5.7).
+- a member of an object stream whose header repeats an object number, lists offsets that do not increase, or does not hold one pair a member, which Poppler refuses and MuPDF reads by the first number
+- an object that cannot be read again
+
+#### Pages
+
+- a page object without a `Type` of `Page`, in which Ghostscript finds no page
+- a page or a page tree node above it whose `Parent` is not the node that holds it, since MuPDF inherits along `Parent`, or whose `Resources` entry is null or not a dictionary, which Ghostscript and MuPDF read as resources of its own
+- a file whose cross-reference data had to be reconstructed, as that of a file whose trailer names no catalog, which no renderer draws
+
+#### Inline image data
+
+An inline image whose data renderers end elsewhere than the walk does is outside the class, since 8.9.7 does not say how the end is found.
+
+All three read unfiltered data by the length its parameters give, so data of another length is outside it.
+
+Ghostscript runs as operators what follows a filter's end of data before `EI`, and MuPDF and Poppler skip it and stop decoding once they have the samples the image needs, so these are outside it:
+
+- filtered data that does not decode through ASCIIHex, ASCII85, RunLength, Flate and LZW to each filter's end-of-data marker with only white space after it, where a filter inside an outermost ASCIIHex or ASCII85 layer may instead end with that layer
+- filtered data that holds an `E` followed by `I` and decodes to more samples than the image needs
+- DCT data that does not end at its EOI marker
+- CCITTFax data with an `EI` in it outside the text of an ASCII layer, without `EndOfBlock`, or with anything but white space after its EOFB or RTC marker, or with no RTC where it is not group 4
+
+So are parameters the renderers read differently:
+
+- a width or height that is not a whole number
+- a `BitsPerComponent` that is absent, not an integer, or from 0 to 30 and not 1, 2, 4, 8 or 16
+- an image mask of other than 1 bit
+- an `ImageMask` that is not a boolean
+- no `ColorSpace`
+- a Pattern space
+- a filter none of them implements
+
+For parameters all three refuse, which end the data at the first `EI`, an `EI` inside the data, which this does not end at one no white space precedes, is outside the class.
+
+Finding where the data ends is charged its length and what decoding it costs.
+
+#### Operands
+
+- an operator with operands past those it takes, of another type, or outside the values its clause allows:
+  - a number of 2^31 or more in magnitude
+  - a device colour component outside 0 to 1
+  - `SC`, `sc`, `SCN` or `scn` operands that are not the components of the current space within their ranges
+  - an Indexed index that is not an integer
+  - a name other than the pattern of `SCN` or `scn` in a Pattern space
+  - a render mode other than 0 to 7
+  - line caps, joins, widths, miter limits, flatness and dash arrays outside the values of Table 52
+
+#### Glyph procedures and stream ends
+
+- a colour operator in a `d1` glyph procedure, which Poppler applies where it does not cache the glyph
+- a comment that ends one content stream, which MuPDF and Poppler carry into the next
+
+#### Images, XObjects and patterns
+
+- an inline image that writes a key twice
+- an image mask with a ColorSpace, an indirect `ImageMask` or more than 1 bit a sample
+- an XObject that is neither a form nor an image
+- a tiling pattern whose `PaintType` is not an integer
+
+#### Graphics state, annotation flags and marked content
+
+- a `Q` with no saved state to restore outside a form or an annotation appearance
+- a `BM` entry that names no blend mode while another than Normal is current
+- an annotation flag word that is not an integer
+- an `EMC` that would end a hidden sequence the stream drawing it opened
+
+#### Resources and dictionaries
+
+- a resource of a type Table 33 does not allow
+- a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore
+- a key repeated in any dictionary the walk reads, of which Ghostscript reads the first and the others the last
+- a ColorSpace resource of the content or of a stream drawing it named like a device family or `Pattern`
+- a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole
+- a resource that a form or Type 3 font without `Resources` names, where 7.8.3 takes the page's and renderers those of the stream drawing it, or that a tiling pattern without `Resources` names
+
+### Tint transforms in the regular class
 
 The `alternate` of a Separation or DeviceN colour is given only for a tint transform in the regular class, at the tints it admits, and is unresolved otherwise:
 
-- a type 2 function;
-- a type 4 program of numbers written as plain decimals, without exponent or plus sign, that Ghostscript reads as their values: it reads the first 16 characters of a number, so an integer has at most 16, a real has its period among its first 17, and a digit past the sixteenth character is admitted only where dropping it leaves the same number or one that rounds to the same single-precision number, as in `0.30000000000000004`; below 2^31 in magnitude and, for an integer, at most 2^24; and of the operators `add`, `sub`, `mul`, `div`, `neg`, `abs`, `cvr`, `pop`, `dup`, `exch`, and `copy`, `index` and `roll` right after counts written as integers, separated by spaces, tabs and line ends only, since Ghostscript does not separate words at a form feed: no branches, comparisons, transcendental functions or rounding anywhere in the program;
-- a type 0 function with Domain `[0 1]`, the default Encode and a Decode of `[0 1]`, its `Size`, `BitsPerSample` and `Order` written as integers, at tints of exactly 0 or 1, its first and last samples;
-- a type 3 function whose Bounds increase strictly inside its Domain and whose Encode maps each subdomain onto itself, at a tint strictly inside one subdomain, and whose every subfunction, the ones the tint does not select too, is in the class, takes one input, gives as many outputs as the others and has a Domain that holds its subdomain, since Ghostscript and Poppler refuse the whole function for one subfunction they refuse;
-- in each case with no repeated key, an integer `FunctionType`, a Range that counts the outputs, every number below 2^31 in magnitude, and every indirect object of the function regularly written, as the walk requires of the objects it reads.
+- a type 2 function
+- a type 4 program:
+  - of numbers written as plain decimals, without exponent or plus sign, that Ghostscript reads as their values. It reads the first 16 characters of a number, so an integer has at most 16, a real has its period among its first 17, and a digit past the sixteenth character is admitted only where dropping it leaves the same number or one that rounds to the same single-precision number, as in `0.30000000000000004`.
+  - whose numbers are below 2^31 in magnitude and, for an integer, at most 2^24
+  - of the operators `add`, `sub`, `mul`, `div`, `neg`, `abs`, `cvr`, `pop`, `dup`, `exch`, and `copy`, `index` and `roll` right after counts written as integers, separated by spaces, tabs and line ends only, since Ghostscript does not separate words at a form feed. No branches, comparisons, transcendental functions or rounding anywhere in the program.
+- a type 0 function with Domain `[0 1]`, the default Encode and a Decode of `[0 1]`, its `Size`, `BitsPerSample` and `Order` written as integers, at tints of exactly 0 or 1, its first and last samples
+- a type 3 function whose Bounds increase strictly inside its Domain and whose Encode maps each subdomain onto itself, at a tint strictly inside one subdomain, and whose every subfunction, the ones the tint does not select too, is in the class, takes one input, gives as many outputs as the others and has a Domain that holds its subdomain, since Ghostscript and Poppler refuse the whole function for one subfunction they refuse
 
-Each function admits a tint only where every reading of it lies within its Domain, and gives a colour only where every reading of each output lies within its Range and the alternate space's ranges, so that no renderer's clipping, or its absence, changes the result. The walk evaluates the class on bounds that hold every arithmetic from single precision up; a component is reported where all of them give the same value, or where all give a value strictly inside its range within 2^-12 of the range of one another.
-Ghostscript, MuPDF and Poppler also differ from the specification and from one another in reading optional content, as listed under Text below, and the walk reports what they hide differently as unknown; MuPDF also ignores transfer functions, paints a `None` separation in its alternate space and draws the annotations that do not print, as Poppler does, and Ghostscript paints a DeviceN space of `None` colorants in its alternate space; the walk reports these as unknown, and also the paints of a `d1` Type 3 glyph in a stroking render mode where the stroke colour differs from the fill colour, which MuPDF strokes in the stroke colour, and the paints of a tiling cell at its own alpha, since MuPDF does not composite a cell at the alpha of the paint that draws it. A page the example rejects may still print white: all three renderers hide a group whose `Intent` the default configuration does not include, which 8.11.2.3 says has no effect.
+In each case the function has no repeated key, an integer `FunctionType`, a Range that counts the outputs, every number below 2^31 in magnitude, and every indirect object of the function regularly written, as the walk requires of the objects it reads.
+
+Each function admits a tint only where every reading of it lies within its Domain, and gives a colour only where every reading of each output lies within its Range and the alternate space's ranges, so that no renderer's clipping, or its absence, changes the result.
+The walk evaluates the class on bounds that hold every arithmetic from single precision up.
+A component is reported where all of them give the same value, or where all give a value strictly inside its range within 2^-12 of the range of one another.
+
+### Renderer differences
+
+Ghostscript, MuPDF and Poppler also differ from the specification and from one another in reading optional content, as listed under [Text](inspecting.md#text), and the walk reports what they hide differently as unknown.
+
+MuPDF also ignores transfer functions, paints a `None` separation in its alternate space and draws the annotations that do not print, as Poppler does, and Ghostscript paints a DeviceN space of `None` colorants in its alternate space.
+The walk reports these as unknown, and also:
+
+- the paints of a `d1` Type 3 glyph in a stroking render mode where the stroke colour differs from the fill colour, which MuPDF strokes in the stroke colour
+- the paints of a tiling cell at its own alpha, since MuPDF does not composite a cell at the alpha of the paint that draws it
+
+A page the example rejects may still print white: all three renderers hide a group whose `Intent` the default configuration does not include, which 8.11.2.3 says has no effect.
