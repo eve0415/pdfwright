@@ -35,12 +35,12 @@ const PAINT_TYPE = pdfName('PaintType').bytes;
 const MCID = pdfName('MCID').bytes;
 const COLORANT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-const colorantText = (bytes: Uint8Array): string => {
-  // ISO 32000-2:2020, 7.3.5 recommends UTF-8 when interpreting a colorant name as text.
+const colorantText = (bytes: Uint8Array): string | undefined => {
+  // ISO 32000-1:2008, 7.3.5 recommends UTF-8 when interpreting a colorant name as text.
   try {
     return COLORANT_DECODER.decode(bytes);
   } catch {
-    return latin1(bytes);
+    return undefined;
   }
 };
 
@@ -95,15 +95,23 @@ export type PaintColorSpace =
   | { readonly family: 'ICCBased'; readonly components: number }
   | {
       readonly family: 'Separation';
-      /** The name decoded as UTF-8, retaining a leading U+FEFF, or as Latin-1 if any byte sequence is invalid UTF-8. */
-      readonly colorant: string;
+      /**
+       * The name decoded as UTF-8, retaining a leading U+FEFF, or `undefined` if the bytes are invalid UTF-8.
+       * Compare text with `===`, since `trim()` can remove a leading U+00A0 (`#C2#A0`) or U+FEFF from a valid name.
+       * Compare `colorantBytes` when the text is `undefined`.
+       */
+      readonly colorant: string | undefined;
       /** A fresh copy of the original PDF name bytes. */
       readonly colorantBytes: Uint8Array;
     }
   | {
       readonly family: 'DeviceN';
-      /** Names in component order, decoded individually as UTF-8, retaining a leading U+FEFF, or as Latin-1 if the name is invalid UTF-8. */
-      readonly colorants: ReadonlyArray<string>;
+      /**
+       * Names in component order, each decoded as UTF-8, retaining a leading U+FEFF, or `undefined` if its bytes are invalid UTF-8.
+       * Compare text with `===`, since `trim()` can remove a leading U+00A0 (`#C2#A0`) or U+FEFF from a valid name.
+       * When an entry is `undefined`, compare the bytes at its index in `colorantBytes`.
+       */
+      readonly colorants: ReadonlyArray<string | undefined>;
       /** Fresh copies of the original PDF name bytes in the same order as `colorants`. */
       readonly colorantBytes: ReadonlyArray<Uint8Array>;
     };
@@ -139,7 +147,7 @@ export type PaintSource =
       readonly kind: 'type3-glyph';
       /** The object number of the glyph procedure's stream, undefined where it is not an indirect object. */
       readonly objectNumber: number | undefined;
-      /** The glyph's name in the font's CharProcs. */
+      /** The glyph's name in the font's CharProcs. It is read as Latin-1, one byte per character. */
       readonly glyphName: string;
       /** The procedure's first operator, d0 or d1 (Table 113), undefined where it begins with another. */
       readonly described: 'd0' | 'd1' | undefined;
@@ -159,6 +167,7 @@ export type PaintSource =
 
 /** A marked-content sequence open at a paint (ISO 32000-1:2008, 14.6): its tag, its MCID, and the visibility optional content gives it. */
 export interface PaintMarkedContent {
+  /** The tag is read as Latin-1, one byte per character. */
   readonly tag: string;
   readonly mcid: number | undefined;
   readonly optionalContent: 'visible' | 'hidden' | undefined;
