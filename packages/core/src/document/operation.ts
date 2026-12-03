@@ -187,13 +187,19 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
   const scopes = nearestOwners(owners, operation => operation.kind === 'scope');
   refuseExhausted(scopes);
   const [scope] = scopes;
-  if (scope === undefined) {
-    return installed({ owners, budgets: operationBudgets(limits), kind: 'call' }, run);
+  const budgets =
+    scope === undefined
+      ? operationBudgets(limits)
+      : scopes.length === 1 && owners.every(owner => scope.owners.includes(owner))
+        ? { meter: scope.budgets.meter, images: scope.budgets.images, charged: new WeakSet() }
+        : nestedBudgets(limits, scopes);
+  // A running cap on its documents that has run out refuses the call before it starts, even when the call is reached through a call on another document.
+  const meter = capped(owners, budgets.meter);
+  const exhausted = meter.exhausted();
+  if (exhausted !== undefined) {
+    throw exhausted.error();
   }
-  if (scopes.length === 1 && owners.every(owner => scope.owners.includes(owner))) {
-    return installed({ owners, budgets: { meter: scope.budgets.meter, images: scope.budgets.images, charged: new WeakSet() }, kind: 'call' }, run);
-  }
-  return installed({ owners, budgets: nestedBudgets(limits, scopes), kind: 'call' }, run);
+  return installed({ owners, budgets: { ...budgets, meter }, kind: 'call' }, run, []);
 };
 
 /**
