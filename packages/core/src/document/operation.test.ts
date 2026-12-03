@@ -1104,10 +1104,21 @@ const nestedAfter = (around: (owner: Owner, run: () => Array<unknown>) => Array<
   );
 };
 
+// What `run` returns under a cap of `limit` on `owners`, and how the capped call ended: once the cap has run out, even when `run` caught its refusal, the capped call throws it on return.
+const capThen = <T>(owners: ReadonlyArray<Owner>, limit: number, run: () => T): [T | undefined, string] => {
+  let value: T | undefined;
+  const ended = outcomeOf(() => {
+    withCap(owners, limit, () => {
+      value = run();
+    });
+  });
+  return [value, ended];
+};
+
 // The outer call alone, under a cap of 10 on its document, and inside a budget scope of 10 on it, at the limit that binds or one step past it.
 const nestedOutcomes = (past: number) => ({
   call: nestedAfter((_, run) => run(), 1000 + past),
-  cap: nestedAfter((owner, run) => withCap([owner], 10, run), 10 + past),
+  cap: nestedAfter((owner, run) => capThen([owner], 10, run), 10 + past),
   scope: nestedAfter((owner, run) => withScope([owner], operationBudgets(budget(10)), run), 10 + past),
 });
 
@@ -1157,16 +1168,42 @@ const visitAfterRefusal = (document: LoadedDocument, walk: (visit: () => 'stop')
   ];
 };
 
+// A capped walk of the stroked page whose visitor reads the array once and catches a refusal: how the read and the walk ended.
+const walked = (maxProcessedBytes: number): Array<string> => {
+  const document = loadDocument(strokedPage);
+  let read = '';
+  const walk = outcomeOf(() => {
+    walkPaints(
+      document,
+      0,
+      () => {
+        read = outcomeOf(() => document.get(largeArray));
+        return 'stop';
+      },
+      { maxProcessedBytes },
+    );
+  });
+  return [read, walk];
+};
+
 describe('a call nested in a call on the same document', () => {
   it('is refused before it starts once a budget entry or a cap the outer call charges has run out, and runs while that budget is at its limit', () => {
     expect([nestedOutcomes(0), nestedOutcomes(1)]).toStrictEqual([
-      { call: ['done', 'done', true], cap: ['done', 'done', true], scope: ['done', 'done', true] },
+      { call: ['done', 'done', true], cap: [['done', 'done', true], 'done'], scope: ['done', 'done', true] },
       {
         // Outside any budget or cap, a call that shares a budget which has run out starts, and is refused at its first charge.
         call: ['max-processed-bytes', 'done', true],
-        cap: ['max-processed-bytes', 'max-processed-bytes', false],
+        cap: [['max-processed-bytes', 'max-processed-bytes', false], 'max-processed-bytes'],
         scope: ['max-processed-bytes', 'max-processed-bytes', false],
       },
+    ]);
+  });
+
+  it('refuses a capped walk whose callback caught the refusal of its cap, at the cap and one byte under it', () => {
+    const cost = strokedCosts.walk + strokedCosts.array;
+    expect([walked(cost), walked(cost - 1)]).toStrictEqual([
+      ['done', 'done'],
+      ['max-processed-bytes', 'max-processed-bytes'],
     ]);
   });
 
@@ -1182,7 +1219,8 @@ describe('a call nested in a call on the same document', () => {
     ]).toStrictEqual([
       ['done', 'max-processed-bytes', 'done', 'done', 'done'],
       ['done', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'],
-      ['done', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'],
+      // The capped walk itself throws the cap's error after its visitor caught it.
+      ['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'],
     ]);
   });
 });
@@ -1194,7 +1232,7 @@ describe('a cap inside a call on two documents', () => {
     // The cap's 10 allow 4 and 6 on its document and not one step more, whatever the other document reads meanwhile.
     const outcomes = withOperation([capped, other], budget(1000), () => {
       const shared = currentMeter();
-      const inner = withCap([capped], 10, () =>
+      const inner = capThen([capped], 10, () =>
         withOperation([capped], budget(1000), () => {
           currentMeter().charge(4);
           return [
@@ -1212,7 +1250,7 @@ describe('a cap inside a call on two documents', () => {
       );
       return [inner, shared.used];
     });
-    expect(outcomes).toStrictEqual([['done', 'done', 'max-processed-bytes'], 31]);
+    expect(outcomes).toStrictEqual([[['done', 'done', 'max-processed-bytes'], 'max-processed-bytes'], 31]);
   });
 
   it('keeps the cap off a budget entry or a structure budget on the other document, and on a cap opened before the call keeps it on every read of the call', () => {
@@ -1220,7 +1258,7 @@ describe('a cap inside a call on two documents', () => {
     const other: Owner = { name: 'other' };
     // Inside a call on both documents, with a cap of 10 on one opened inside it: work on the other document in an entry or under a structure budget.
     const otherWork = withOperation([capped, other], budget(1000), () =>
-      withCap([capped], 10, () =>
+      capThen([capped], 10, () =>
         withOperation([capped], budget(1000), () => [
           outcomeOf(() => {
             withScope([other], operationBudgets(budget(1000)), () => {
@@ -1236,8 +1274,8 @@ describe('a cap inside a call on two documents', () => {
       ),
     );
     // A cap of 10 on one document opened before a call on both: the call charges 4, and a call on the other document nested in it 6 or 7 more.
-    const before = (steps: number): string =>
-      withCap([other], 10, () =>
+    const before = (steps: number): Array<unknown> =>
+      capThen([other], 10, () =>
         withOperation([capped, other], budget(1000), () => {
           currentMeter().charge(4);
           return outcomeOf(() => {
@@ -1245,7 +1283,11 @@ describe('a cap inside a call on two documents', () => {
           });
         }),
       );
-    expect([otherWork, before(6), before(7)]).toStrictEqual([['done', 'done'], 'done', 'max-processed-bytes']);
+    expect([otherWork, before(6), before(7)]).toStrictEqual([
+      [['done', 'done'], 'done'],
+      ['done', 'done'],
+      ['max-processed-bytes', 'max-processed-bytes'],
+    ]);
   });
 
   it('lets a read of the other document run once the cap has run out, and refuses a read of its own document made from it before it starts', () => {
@@ -1254,7 +1296,7 @@ describe('a cap inside a call on two documents', () => {
     const outcomes = withOperation([capped, other], budget(1000), () => {
       const shared = currentMeter();
       const started: Array<string> = [];
-      const inner = withCap([capped], 10, () =>
+      const inner = capThen([capped], 10, () =>
         withOperation([capped], budget(1000), () => {
           const ranOut = outcomeOf(charging(11));
           const read = outcomeOf(() => {
@@ -1271,16 +1313,16 @@ describe('a cap inside a call on two documents', () => {
       );
       return [inner, started, shared.used];
     });
-    expect(outcomes).toStrictEqual([['max-processed-bytes', 'max-processed-bytes'], ['other'], 16]);
+    expect(outcomes).toStrictEqual([[['max-processed-bytes', 'max-processed-bytes'], 'max-processed-bytes'], ['other'], 16]);
   });
 
   it('runs a budget entry on the other document once the cap has run out, as it runs a call there', () => {
     const capped: Owner = { name: 'capped' };
     const other: Owner = { name: 'other' };
     // The capped document's read charges 10 or 11 against the cap of 10; then an entry and a call on the other document each charge 5.
-    const afterCharging = (steps: number): Array<string> =>
+    const afterCharging = (steps: number): Array<unknown> =>
       withOperation([capped, other], budget(1000), () =>
-        withCap([capped], 10, () =>
+        capThen([capped], 10, () =>
           withOperation([capped], budget(1000), () => [
             outcomeOf(charging(steps)),
             outcomeOf(() => {
@@ -1293,8 +1335,8 @@ describe('a cap inside a call on two documents', () => {
         ),
       );
     expect([afterCharging(10), afterCharging(11)]).toStrictEqual([
-      ['done', 'done', 'done'],
-      ['max-processed-bytes', 'done', 'done'],
+      [['done', 'done', 'done'], 'done'],
+      [['max-processed-bytes', 'done', 'done'], 'max-processed-bytes'],
     ]);
   });
 
@@ -1303,7 +1345,7 @@ describe('a cap inside a call on two documents', () => {
     const other: Owner = { name: 'other' };
     // Under a read of the other document, 20 under a structure budget, which the cap of 10 on the capped document does not count.
     const underOther = withOperation([capped, other], budget(1000), () =>
-      withCap([capped], 10, () =>
+      capThen([capped], 10, () =>
         outcomeOf(() => {
           withOperation([other], budget(1000), () => {
             withinBudget(structureBytesBudget(1000), charging(20));
@@ -1312,10 +1354,10 @@ describe('a cap inside a call on two documents', () => {
       ),
     );
     // Under a read of the capped document, with a cap of 10 on the other one: its own cap of 1,000 binds, at its limit and one step past it.
-    const underCapped = (steps: number): string =>
+    const underCapped = (steps: number): Array<unknown> =>
       withOperation([capped, other], budget(1000), () =>
         withCap([other], 10, () =>
-          withCap([capped], 1000, () =>
+          capThen([capped], 1000, () =>
             outcomeOf(() => {
               withOperation([capped], budget(10_000), () => {
                 withinBudget(structureBytesBudget(10_000), charging(steps));
@@ -1324,7 +1366,11 @@ describe('a cap inside a call on two documents', () => {
           ),
         ),
       );
-    expect([underOther, underCapped(1000), underCapped(1001)]).toStrictEqual(['done', 'done', 'max-processed-bytes']);
+    expect([underOther, underCapped(1000), underCapped(1001)]).toStrictEqual([
+      ['done', 'done'],
+      ['done', 'done'],
+      ['max-processed-bytes', 'max-processed-bytes'],
+    ]);
   });
 
   it('counts a read of the other document made under a structure budget against that budget, at its limit and one step past it', () => {

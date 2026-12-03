@@ -220,14 +220,22 @@ export const withOperation = <T>(owners: ReadonlyArray<object>, limits: Operatio
 /**
  * Runs `run` with a cap of `limit` processed bytes on `owners`: the meter of the running operation, and of every operation on any of `owners` started while `run` is on the stack, also counts against the cap, so that their charges together cannot pass it.
  * Only the processed bytes are capped: the operations' budgets, image budgets and images already charged are what they are without the cap.
+ * When `run` returns after the cap has run out, because a callback caught its refusal, the cap's error is thrown instead of the result.
  */
 export const withCap = <T>(owners: ReadonlyArray<object>, limit: number, run: () => T): T => {
-  caps.push({ owners, meter: processedBytesBudget(limit) });
+  const cap = { owners, meter: processedBytesBudget(limit) };
+  caps.push(cap);
+  let result: T;
   try {
-    return run();
+    result = run();
   } finally {
     caps.pop();
   }
+  // A callback that caught the cap's refusal does not turn the capped call into a success.
+  if (cap.meter.used > cap.meter.limit) {
+    throw cap.meter.error();
+  }
+  return result;
 };
 
 /** The budgets a budget scope keeps across its entries: the processed bytes and the image bytes every entry charges. */
