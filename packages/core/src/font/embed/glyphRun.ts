@@ -91,8 +91,11 @@ export function validatePositionedGlyph(
   glyphCount: number,
   rangeReason: 'glyph-id' | 'glyph-id-out-of-range' = 'glyph-id',
 ): asserts glyph is PositionedGlyph {
-  if (typeof glyph !== 'object' || glyph === null || !('glyphId' in glyph) || typeof glyph.glyphId !== 'number' || !Number.isInteger(glyph.glyphId)) {
-    throw new InvalidArgumentError('glyph ID is outside the font', 'glyph-id');
+  if (typeof glyph !== 'object' || glyph === null || !('glyphId' in glyph)) {
+    throw new InvalidArgumentError('positioned glyph requires a glyphId field', 'glyph-id');
+  }
+  if (typeof glyph.glyphId !== 'number' || !Number.isInteger(glyph.glyphId)) {
+    throw new InvalidArgumentError('glyphId must be an integer', 'glyph-id');
   }
   if (glyph.glyphId < 0 || glyph.glyphId >= glyphCount) {
     throw new InvalidArgumentError('glyph ID is outside the font', rangeReason);

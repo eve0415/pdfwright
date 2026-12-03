@@ -71,6 +71,14 @@ describe('glyphClustersFromShaping', () => {
     ]);
   });
 
+  it('names the missing glyphId field', () => {
+    const glyphs = [{ codepoint: 1, cluster: 0, xAdvance: 500, yAdvance: 0, xOffset: 0, yOffset: 0 }];
+    const run = () => clustersFromRun('A', glyphs, font, 'ltr');
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'glyph-id' }));
+    expect(run).toThrow(/glyphId/u);
+  });
+
   it('counts only the selected range toward the run text limit', () => {
     const text = 'a'.repeat(524_288) + '😀x';
     expect(glyphClustersFromShaping(text, [shaped(524_288)], font, 'ltr', { range: { start: 524_288, end: 524_290 } })).toStrictEqual([

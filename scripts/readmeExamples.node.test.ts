@@ -8,19 +8,19 @@ import { expect, it } from 'vitest';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const run = promisify(execFile);
-const readmes = ['README.md', 'packages/core/README.md', 'packages/illustrator/README.md'];
+const guides = ['README.md', 'packages/core/README.md', 'packages/illustrator/README.md', 'docs/writing.md'];
 
-it('type-checks every TypeScript README example through the source package entries', async () => {
+it('type-checks every TypeScript example in the READMEs and writing guide through the source package entries', async () => {
   await using directory = await mkdtempDisposable(path.join(root, '.readme-examples-'));
   const files: Array<string> = [];
-  for (const readme of readmes) {
-    const text = await readFile(path.join(root, readme), 'utf8');
+  for (const guide of guides) {
+    const text = await readFile(path.join(root, guide), 'utf8');
     const blocks = [...text.matchAll(/^```ts\r?\n([\s\S]*?)^```\s*$/gmu)];
     if (blocks.length === 0) {
-      throw new Error(`${readme} has no TypeScript examples`);
+      throw new Error(`${guide} has no TypeScript examples`);
     }
     for (const [index, block] of blocks.entries()) {
-      const filename = `${readme.replaceAll('/', '-')}-${String(index + 1)}.ts`;
+      const filename = `${guide.replaceAll('/', '-')}-${String(index + 1)}.ts`;
       const source = block[1];
       if (source === undefined) {
         throw new Error(`missing source for ${filename}`);
