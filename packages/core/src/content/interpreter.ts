@@ -1588,7 +1588,7 @@ class Interpreter {
       this.decodedOnce = new Set();
       this.keptContent = new Map();
     }
-    // An edited or added object's stream data can be an array its caller keeps and changes, which changes what the document reads (see `LoadedDocument.set`), so it is decoded on every draw. A stream read from the input is kept, since the README says that a change to the input made during a call may not be seen until the next call.
+    // An edited or added object's stream data can be an array its caller keeps and changes, which changes what the document reads (see `LoadedDocument.set`), so it is decoded on every draw. A stream read from the input is kept, since docs/editing.md says that a change to the input made during a call may not be seen until the next call.
     const key = reference === undefined || this.document.objects.changes.has(reference.objectNumber) ? undefined : referenceKey(reference);
     const kept = key === undefined ? undefined : this.keptContent.get(key);
     if (kept !== undefined) {

@@ -1,0 +1,196 @@
+# Metadata
+
+This page covers reading metadata with `readMetadata` and `readXmp`, how Info text strings are decoded, writing it with `setMetadata`, and `createDocument({ info })`.
+
+## Reading metadata
+
+### What `readMetadata` reports
+
+`readMetadata(document)` reports:
+
+- the document information dictionary
+- the catalog's XMP packet
+- one row per key mapped by XMP Specification Part 3, Table 20 (Title, Author, Subject, Keywords, Creator, Producer, CreationDate, ModDate, Trapped), with both values and their `agreement` (`agree`, `differ`, `indeterminate`, `info-only`, `xmp-only` or `absent`)
+- the side ISO 32000-1:2008, 14.3.2 makes authoritative (`xmp`, `info` or `indeterminate`)
+- the metadata streams other objects carry
+- the orphaned metadata streams nothing reachable references
+- how many `<?xpacket begin=` headers a byte scan of the file finds in each place, including earlier revisions
+
+`readMetadata` never throws for damaged metadata. What cannot be read is a finding.
+
+### XMP limits
+
+XMP reading accepts `readMetadata(document, { maxXmpTokens })`, and metadata edits accept the same option in `setMetadata(document, input, { maxXmpTokens })`.
+
+The default is 160,000 XML tokens per packet, in addition to fixed limits of 64 nested elements and 256 attributes per element.
+
+Packets past the cap are reported as unreadable with reason `too-many-tokens`. `setMetadata` refuses to discard one unless `unreadableXmp: 'replace'` is supplied.
+
+### Scopes
+
+`readMetadata(document, { scope })` chooses how much of the file it reads.
+
+The default, `'all'`, reads everything above, which means parsing every object reachable from the trailer, every object in use and the whole file.
+
+`'catalog'` reads the document information dictionary and the catalog's XMP packet and maps them, resolving only:
+
+- the trailer's Info and Root entries
+- the objects Info's values name, with what parsing them needs, such as a stream value's indirect Length
+- the catalog's Version and Metadata entries
+- the metadata stream's Length, Filter and DecodeParms and the objects they name
+- each object stream that holds one of these, with its own Filter and DecodeParms and the objects they name
+
+A stream among these whose Length is wrong is recovered by finding its endstream keyword in the loaded document's index of them. The index reads backward from the end of the file for the last keyword once, without a charge, and forward from the stream's data to the keyword that decides it, never a block that an earlier search read. As in every read, the bytes it reads forward count against `maxProcessedBytes`.
+
+So the cost of a `'catalog'` read grows with those objects, the object streams that hold them and, when a Length is wrong, the length of the file, but not with the file's other objects.
+
+With `'catalog'`, `packets` is the string `'not-read'` rather than empty lists:
+
+- In TypeScript, `packets.orphans` and `packets?.orphans` do not compile until the string is ruled out.
+- Untyped JavaScript reads `undefined` from it, so `packets?.orphans ?? []` there turns not-read into an empty list.
+
+With `'catalog'`, the `orphan-metadata` and `superseded-packets` findings, which only the walk and the scan report, are absent, so `findings` alone does not tell the scopes apart.
+
+## Reading one XMP packet
+
+### Results
+
+`readXmp(bytes, { maxXmpTokens, maxXmpBytes })` reads one XMP packet from its bytes, in UTF-8, UTF-16 or UTF-32.
+
+It returns `{ ok: true, packet }` with its wrapper, subject, top-level properties (each with its span in `bytes`) and findings, or `{ ok: false, reason }` when the bytes are not an XMP packet, with reasons such as `doctype`, `not-well-formed`, `undecodable` or `not-xmp`.
+
+It refuses a DOCTYPE and every entity but the five XML predefines, so no input expands.
+
+### Duplicate properties
+
+A `duplicate-property` finding, here and in `readMetadata`, is reported once for each namespace and local name that occurs more than once.
+
+Its detail shows the two joined and cut to 256 UTF-16 code units, so at the default token limit a packet yields at most 80,000 such findings of at most 279 code units each.
+
+### Limits and errors
+
+Before decoding anything, `readXmp` throws `ResourceLimitError` with reason `max-xmp-bytes` for more than `maxXmpBytes` bytes. `maxXmpBytes` is 16 MiB by default and at most 536,870,888, the longest string every supported runtime can hold.
+
+Past a token, nesting or attribute limit it throws `ResourceLimitError`, refusing the token, level or attribute past the limit before reading it:
+
+| Limit                                   | Value              | Reason           |
+| --------------------------------------- | ------------------ | ---------------- |
+| XML tokens                              | 160,000 by default | `max-xmp-tokens` |
+| Nested elements with start and end tags | 64                 | `xmp-depth`      |
+| Attributes on one element               | 256                | `xmp-attributes` |
+
+A `maxXmpTokens` that is not a positive safe integer or a `maxXmpBytes` outside its range throws `InvalidArgumentError`.
+
+## How Info text strings are decoded
+
+An Info text string is decoded by the bytes that open it, and its `encoding` says which decoding was used:
+
+| Decoding       | When                                                                                                                                                              | `encoding` |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| UTF-16BE       | After the bytes `FE FF`                                                                                                                                           | `utf-16be` |
+| UTF-8          | After `EF BB BF` in a PDF 2.0 file, whose header or catalog `Version` is 2.0 and whose header `writeGtsPdfxOutputIntent` has not lowered to 1.6 for the next save | `utf8`     |
+| PDFDocEncoding | Otherwise, so that in an earlier file those three bytes read as `ï»¿`                                                                                             | `pdfdoc`   |
+
+Language escapes are removed and listed in `languages`, and `replaced` counts the undecodable bytes or code units read as U+FFFD.
+
+`checkPdfX4` and `writeGtsPdfxOutputIntent` read output intent text the same way, except that with PDF/X version lowering (the default) `writeGtsPdfxOutputIntent` compares a kept intent's identifier as PDF 1.6 reads text strings, as PDFDocEncoding after `EF BB BF`.
+
+## Writing metadata with `setMetadata`
+
+`setMetadata(document, input)` writes Info and the document's XMP packet from one input, so that they agree.
+
+### Keys and dates
+
+- A key left out keeps the document's value, taken from the authoritative side where the two disagree and from Info where neither is.
+- `null`, or an empty string for a text key, removes the key's value.
+- `modificationDate` is required and sets ModDate, `xmp:ModifyDate` and `xmp:MetadataDate`, which are never read from a clock.
+- Trapped `Unknown` has no XMP form, since `pdf:Trapped` is Boolean.
+
+### Replacing the packet
+
+When the catalog's metadata stream can be read and no other object shares it, the packet replaces it in place:
+
+- Every managed and legacy property is removed wherever it occurs.
+- One `rdf:Description` holding the managed values is inserted before the `rdf:RDF` end tag.
+- The rest of the packet is kept apart from the white space before each removed property.
+
+Dates are written to each side at its own precision.
+
+### Repeating an edit
+
+When the packet is replaced in place, an `rdf:Description` whose properties were all removed, and that holds nothing else such as a comment, an `rdf:ID` or an `xml:id`, is removed with the white space after it, so that repeating an edit before a save writes what one edit writes.
+
+In a packet whose descriptions name different subjects, the one that names the subject the managed values take stays when removing it would leave another subject first.
+
+A property kept as it is because the input leaves its key out, and that the earlier edit wrote, keeps that edit's `rdf:Description` too, so the repeated edit adds another one.
+
+### Values the input leaves out
+
+When the packet is replaced in place, for a key the input leaves out, these are left as they are:
+
+- a property that occurs once and agrees with the resolved value
+- a property in a form the mapping does not read, such as a qualified value
+- a date or Trapped value in the packet that cannot be parsed
+
+An Info value of the wrong type or a date that does not parse is kept unless the packet or the input gives the key a value.
+
+### Legacy duplicates and orphans
+
+- Legacy duplicates such as `pdf:Author` are removed (`removedLegacy`).
+- Orphaned metadata streams are deleted (`deletedOrphans`).
+
+### Document and instance IDs
+
+`xmpMM:DocumentID` is kept, or derived from the first file identifier when the packet has none. `documentId: { value }` writes the given value in place of either, and a document with neither throws `ValidationError` `document-id-required`.
+
+Pass `instanceId` to set `xmpMM:InstanceID`. Otherwise it is derived when the document is saved from the DocumentID, the metadata date, the previous InstanceID and the objects the save writes as changed, added or deleted.
+
+### Revisions and signed documents
+
+With the default `revisions: 'remove'`, the next save must rewrite the file, so that it holds exactly one document packet, and `save({ mode: 'incremental' })` throws `InvalidArgumentError` `metadata-history`.
+
+A rewrite moves the bytes signatures cover, so a document with any of these is refused with `ValidationError` `signed-document`:
+
+- a populated signature field
+- AcroForm `SigFlags` that sets SignaturesExist (bit 1) or AppendOnly (bit 2) or cannot be read as an unsigned 32-bit integer (a negative value included)
+- a catalog `Perms` dictionary
+
+`revisions: 'keep'` allows an incremental update and reports `saveMode: 'incremental-required'` for a signed document. A later full save throws `InvalidArgumentError` `signed-document` unless `save({ invalidateSignatures: true })` explicitly permits invalidation.
+
+With `revisions: 'keep'`, `supersededPackets` counts the packets an incremental update leaves in earlier revisions.
+
+### Errors
+
+- A packet that cannot be read throws `ValidationError` `xmp-unreadable` unless `unreadableXmp: 'replace'`.
+- A value XML 1.0 cannot carry throws `ValidationError` `xmp-unrepresentable`.
+- A text value holding U+001B throws `InvalidArgumentError` instead, here and wherever the library writes a text string, since that character opens a language escape and no text string can hold it.
+
+Everything is validated before anything changes.
+
+## The returned `MetadataChange`
+
+The returned `MetadataChange` lists the values the edit discarded (`reconciled`).
+
+Its `findings` say what else a caller may need to know:
+
+- a direct Info dictionary made indirect (`info-not-indirect`)
+- a packet re-encoded as UTF-8 (`xmp-transcoded`)
+- values left as they were stored (`info-value-kept`, `xmp-value-kept`, `opaque-property-kept`)
+
+## Cost of an edit
+
+The edit walks every object reachable from the trailer and reads every other object in use to find orphaned metadata. Parsed objects are cached up to `parsedObjectCacheBytes`, so objects that do not fit are parsed again on each pass.
+
+Stream bytes borrowed from the input cost the cache nothing, since the document keeps the input anyway. Segmented descriptors and any contiguous copies that readers need count against the cache budget.
+
+A rewrite unpacks any object stream that holds a changed object.
+
+## Metadata for a created document
+
+`createDocument({ info })` writes an agreeing XMP packet by default. It requires `info.modificationDate` (`ValidationError` `metadata-date-required`) and derives the DocumentID from the first file identifier unless `metadata.documentId` gives one.
+
+Pass `metadata.instanceId` to set the InstanceID, or `metadata: { xmp: false }` to write Info without XMP.
+
+## Example
+
+[The README example](../README.md#setting-metadata) reads Info and XMP, updates both from one input, and checks that two saves of the same edited document produce identical bytes.

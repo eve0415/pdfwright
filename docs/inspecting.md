@@ -1,0 +1,304 @@
+# Inspecting a file
+
+`listFonts`, `listColorants`, `walkPaints`, `extractText` and `matchText` read a loaded document without changing it.
+
+## Errors, options and limits
+
+### Errors
+
+Damaged content never makes these functions throw.
+What cannot be read becomes a warning or a problem, and the page results of `listColorants`, `walkPaints` and `extractText` say `complete: false`.
+
+They throw `InvalidArgumentError` for:
+
+- a page index that is not a page
+- a mode, limit or page list outside its type
+
+They throw `ResourceLimitError` past their limits.
+`groupGlyphs` and `orderGlyphs` throw `InvalidArgumentError` for a layout outside `GlyphLayout`.
+
+### Per-call options
+
+`extractText`, `listFonts`, `listColorants` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page.
+An absent or `null` option is the default.
+`listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
+
+The same four take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
+See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
+
+### Limits
+
+The inspection functions bound content interpretation as follows.
+
+- A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts against `maxOperations` and `maxContentBytes` each time it is drawn, except a draw of a form that `walkPaints` with `forms: 'once-per-state'` skips, which counts only its `Do` operation.
+- A form, soft-mask group or annotation appearance also counts against `maxProcessedBytes` what decoding its data charges each time it is drawn, although a page usually decodes it for its first two draws only ([processed bytes](../packages/core/README.md#processed-bytes) lists the exceptions).
+
+| Limit                                               |      Value | Configurable by   | Error                |
+| --------------------------------------------------- | ---------: | ----------------- | -------------------- |
+| Content operations per page                         | 10,000,000 | `maxOperations`   | `ResourceLimitError` |
+| Decoded content lexed per page                      |    256 MiB | `maxContentBytes` | `ResourceLimitError` |
+| Nested content streams                              |         64 | Fixed             | `ResourceLimitError` |
+| Graphics-state saves (`q`) within one stream        |         64 | Fixed             | `ResourceLimitError` |
+| Marked-content sequences across nested streams      |         64 | Fixed             | `ResourceLimitError` |
+| Pending content operands                            |     16,384 | Fixed             | `ResourceLimitError` |
+| Direct values in one operand, including the operand |     16,384 | Fixed             | `ResourceLimitError` |
+| CMap definitions and array destinations             |     65,536 | Fixed             | `ResourceLimitError` |
+| Definitions across a resolved `usecmap` chain       |     65,536 | Fixed             | `ResourceLimitError` |
+| CMap codespace checks per page                      | 10,000,000 | Fixed             | `ResourceLimitError` |
+| Glyphs extracted per page                           |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
+| `matchText` comparisons and search steps            |  2,000,000 | Fixed             | `ResourceLimitError` |
+| Opaque-rectangle comparisons per page               |  4,000,000 | Fixed             | `ResourceLimitError` |
+| TrueType format 14 variation entries                |     16,384 | Fixed             | `ResourceLimitError` |
+| `listColorants` Colorants entries read per page     |     65,536 | Fixed             | `ResourceLimitError` |
+
+Identical codespace ranges and opaque fills under the same clip are indexed once.
+Inherited codespace ranges are shared between CMaps instead of copied into each child.
+
+### Clip-test charge
+
+`extractText` tests each glyph's boxes and each opaque rectangle fill against the clipping path in force, and charges the tests to the call's `maxProcessedBytes` in steps of 8 bytes.
+A glyph takes one box test and point tests at a grid of 5 by 5 points on its boxes: 27 for a glyph inside the clip that no later fill covers, and at most 75.
+
+The steps a test costs are:
+
+- A point test takes one step for each path of the clip it visits and one for each edge it walks.
+- A box test takes one step for each path, 16 more for each path whose bounds the box meets, and 4 for each edge of that path it tests when the box's corners and centre agree.
+- A path of 16 edges or more lists its edges by horizontal band at its first test, at one step per edge, one per edge for each division into bands it tries, one per band and two per entry.
+- After that listing, a point test walks only the edges listed in its band, and a box with horizontal and vertical sides tests only the edges listed in the bands its height spans, at one more step for each band and entry it reads.
+- A point outside the bounds of any path of the clip, or farther than 10⁻⁶ inside an axis-aligned rectangle or inside every path of a clip made only of them, takes one step.
+
+Past the budget, the call throws `ResourceLimitError` with reason `max-processed-bytes`.
+A clip of more than 10,000 vertices is not tested: the glyphs under it are classified `unknown` and cost nothing, while a clip just under that size is charged for each test.
+
+## Fonts
+
+`listFonts(document)` returns one entry per font dictionary the pages reach through their resources, with its subtype, name, descendant CIDFont, embedding, subset tag, encoding, ToUnicode state and problems, the pages whose resources reach it (`pages`) and the pages whose content shows text with it (`shownOn`).
+The inventory follows a shading pattern's own `ExtGState` to its `Font` and to fonts reachable through its soft-mask group.
+Filling `shownOn` interprets every page; `shownOn: false` gives an inventory of resources alone.
+
+A Type 3 font's embedding is `not-applicable`, since its glyphs are content streams in the font dictionary, and its `type3.glyphs` says whether they paint `vector` shapes, `image`s, both (`mixed`), or cannot be read.
+Entries that share a `descriptor` are parts of one font, such as Type 3 fonts that each hold up to 256 of its glyphs.
+
+## Spot colorants
+
+`listColorants(document)` lists each page's colorants by name bytes, for every page or those its `pages` option names.
+
+### Painted, selected and declared
+
+A colorant is:
+
+- `painted` when a painting operator reaches it in content, forms, patterns, Type 3 glyphs, images, shadings or printable annotation appearances.
+- `selected` when executed content sets its colour space without a visible mark.
+- `declared`, with each reason that applies, when it is named where its colour does not print.
+
+The reasons a colorant is `declared` are that it is named:
+
+- in resources
+- in a soft mask's group
+- in a `d1` glyph procedure or an uncoloured pattern cell
+- in annotations that do not print
+- in content that optional content hides (`hidden-optional-content`)
+- in the `Colorants` dictionary of a DeviceN space's attributes (whatever its `Subtype`), for a colorant that is not a component of the space and, in an NChannel space, not named by that space's own `Process` dictionary
+- in `SeparationInfo`
+
+A painted or selected colorant also lists every such reason except `resources`.
+The resource inventory also lists colorants reachable through a shading pattern's `ExtGState`, including colorants declared in its soft-mask group.
+`painted` is what separations print.
+
+### Optional content
+
+Optional content is read under the document's default configuration, as [ISO 32000-1:2008, 8.11.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) has a printing application read it, and the result tells three things apart.
+
+- A mark is a paint that optional content does not hide, and only a mark is `painted`. A paint that hidden marked content or the object's own `OC` entry hides is declared `hidden-optional-content` instead, whichever of the two hides it.
+- An executed selection is a colour space set in hidden marked content, also inside a form drawn there. 8.11.3.1 has such content still set its graphics state, so with no mark the colorant is `selected: ['colour-space-only']`, and Ghostscript's `tiffsep` makes its plate, blank.
+- A skipped object is a form, image or annotation that its own `OC` entry hides, or a tiling cell or Type 3 glyph procedure that a hidden paint would draw. 8.11.3.1 lets a reader skip it, so what it selects is only declared, and Ghostscript makes no plate for it.
+
+So in Ghostscript's separations a plate is made for what is `painted` or `selected`, and only a `painted` colorant can leave ink on it, as tint and geometry decide.
+Ghostscript 10.05.1 differs in three cases:
+
+- It draws an annotation whose `OC` entry hides it, and makes its plate.
+- It also applies a group's own `PrintState` when printing, which 8.11.4.5 leaves to viewers, so its plate stays blank where `extractText` and `listColorants` warn `optional-content`.
+- It makes a plate for the shading a shading pattern paints in as soon as `scn` chooses the pattern, which is not reported as a selection.
+
+`optionalContent: 'ignore'` reads every paint as a reader without optional content support draws it, as a RIP that ignores optional content prints it.
+
+### What counts as painted
+
+Text in a Type 3 font is drawn in every render mode but 3, the only mode that changes such text ([ISO 32000-1:2008, 9.3.6 and Table 113](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf)).
+A `d1` glyph's shape is painted in the fill colour of the text at its fill alpha, whatever its description paints with.
+A `d0` glyph, or one whose description declares neither, paints what its description's own operators paint.
+
+Tints and geometry are not considered: a colorant painted at tint 0, outside the CropBox or wholly clipped away is painted.
+
+A device colour space that a paint uses is read as the `DefaultGray`, `DefaultRGB` or `DefaultCMYK` space the current resources give it, also where it is the base of an Indexed space or the underlying space of a Pattern space.
+It is not read that way where it is the alternate space of a Separation or DeviceN space, which [ISO 32000-1:2008, 8.6.5.6](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) replaces "only if the alternate colour space is actually selected".
+
+### Kinds and names
+
+- `All` and `None` have the kinds `all` and `none`.
+- Separations named `Cyan`, `Magenta`, `Yellow` or `Black` are `process`.
+- `alternates` lists each distinct alternate definition, so that one spot defined two ways shows.
+- A name that any colour space on the page gives as a spot, as a component or as an extra `Colorants` entry, is `spot` even where an NChannel space's `Process` dictionary also lists it, and its `painted`, `selected` and `declared` then include its uses as that process component.
+- A `SeparationInfo` device colorant takes its kind from the colour spaces that name it, and from its name only where none does.
+
+## Text
+
+`extractText(document, pageIndex)` returns the glyphs a page shows in content order.
+
+### Glyph data
+
+Each glyph has its code, font key, CID and GID where known, and three layers of text: `toUnicode`, `encodingText` (from the glyph name or CID collection) and the ActualText span it lies in.
+`text` is the glyph's own text, its ToUnicode text else its encoding text, never ActualText; when it is null, `reason` says why.
+ActualText is a text string, decoded as the Info values `readMetadata` reports are, and a span's `language` is its first language escape, else its `Lang` entry.
+
+Positions are in the page's default user space, before `/Rotate` and `UserUnit`, and boxes are advance boxes, not ink bounds.
+Writing mode 1 follows `W2` and `DW2`.
+
+### Visibility flags
+
+Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and `visible`.
+`visible` is false for:
+
+- optional content that hides it
+- render modes 3 and 7 (for a Type 3 font only 3)
+- alpha 0 (for a `d1` Type 3 glyph the fill alpha, and for any other the alpha of every paint its description makes)
+- a soft mask's group
+- a degenerate size
+- an empty glyph
+
+`covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
+
+### Optional content and renderer differences
+
+Optional content is read under the document's default configuration, as [ISO 32000-1:2008, 8.11.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) has a printing application read it.
+A glyph has `invisibleBecause: 'optional-content'` when it is in:
+
+- an optional content group or membership dictionary that the configuration turns off
+- a form or image whose `OC` entry does
+- an annotation whose `OC` entry does
+
+A Type 3 glyph whose procedure paints only in such content has it too, and a fill there covers nothing.
+
+`optionalContent: 'ignore'` reads every glyph as a reader without optional content support draws it.
+
+Renderers and RIPs do not all draw what the specification hides:
+
+- Ghostscript 10.05.1 draws an annotation whose `OC` entry hides it and ignores visibility expressions (`VE`), reading `OCGs` and `P` instead.
+- MuPDF 1.25.1 also ignores `VE`, reads `AllOn` and `AnyOff` of groups in different states the other way, and draws a `d0` Type 3 glyph shown in hidden content.
+- Poppler 25.03 agreed with the specification on every case tested.
+
+`optionalContent: 'ignore'` matches a device that draws all optional content.
+Neither mode matches one that hides some of it and draws the rest, as Ghostscript does with annotations, so a caller printing through such a device checks what it draws there itself.
+
+### Annotations
+
+`extractText`'s `annotations` option reads the normal appearances of `'printable'` annotations or `'all'` of them after the page content, and none by default.
+
+### CMaps
+
+`extractText`'s `cmapProvider` option supplies predefined CMaps.
+Identity-H and Identity-V are built in, and without a provider a string in another CMap of ISO 32000-1 Table 118 has `reason: 'predefined-cmap-unavailable'`.
+A caller loads such files, for example from Adobe's `cmap-resources` and `mapping-resources-pdf` repositories, before extracting, since extraction is synchronous.
+
+### Grouping and ordering glyphs
+
+`groupGlyphs(glyphs, layout)` returns, for each layout:
+
+- `rows`: one group per row (top to bottom, with glyphs left to right)
+- `columns-rtl`: one group per column (right to left, with glyphs top to bottom)
+- `content`: one group in the order the content stream draws the glyphs in
+
+Empty input returns no groups for any layout.
+Use the groups to insert line breaks or spaces when joining text.
+
+`orderGlyphs(glyphs, layout)` returns the same glyphs in a flat array.
+Neither function detects the layout.
+Mixed layouts on one page, rotated pages and bidirectional text are not handled, and ruby set beside its base text becomes a row or column of its own, so a caller selects the glyphs to order (by region, font or size) first.
+
+## Checking the text of a proof
+
+`matchText(page, intended)` compares the text a page shows with an intended text, such as a printed name, code point for code point.
+A caller checking a print proof extracts with `annotations: 'printable'` and treats any status but `match` as a rejection.
+
+Text that optional content hides is left out of the comparison.
+`listFonts` reads every font the content shows, hidden or not, so [the README example](../README.md#checking-the-text-of-a-proof) still requires a font shown only in hidden content to be embedded, as a RIP that ignores optional content prints it.
+The README example accepts the first page of a proof only when it matches the name and every font it shows is embedded or draws vector Type 3 glyphs.
+
+### Which glyphs are compared
+
+By default the glyphs compared are those that paint (or are empty Type 3 glyphs, which count as missing where they stand for text) and are not covered, not entirely hidden, not clipped out and not under a clip whose shape is unknown, and whose box's centre lies inside the CropBox clipped to the MediaBox (ISO 32000-1:2008, 14.11.2).
+`select` replaces that choice and `order` reads them in another layout.
+
+### Folds
+
+Neither text is normalised: NFC rewrites compatibility ideographs such as 神 (U+FA19) to another registered form, and NFKC erases the difference between full-width and half-width forms that a print must keep.
+Instead, a few folds read characters on the page's side as the characters they commonly stand in for:
+
+- `radicals` reads CJK radicals as their Unicode Equivalent_Unified_Ideograph, except U+2F2A, U+2F2C and U+2F3E.
+- `vertical-forms` reads vertical presentation forms as the characters they stand for.
+- `ligatures` reads Latin ligatures as their letters.
+- `shared-glyphs` reads U+2027 as U+30FB.
+
+The `folds` option chooses them and `equivalents` adds pairs a caller has verified.
+The result lists each fold used, and `embedded-cmap` among them when a glyph was accepted for an intended character because its font's embedded cmap maps that character to exactly the glyph drawn.
+
+When the selected glyphs are two or more consecutive copies of one run, each shifted from the first by less than a quarter of the font size and half the run's advance, only the last copy drawn is compared unless `duplicates` is `'keep'`.
+White space and variation selectors follow the `whitespace` and `variationSelectors` options.
+
+### Statuses
+
+The status is `mismatch` when:
+
+- a glyph is `.notdef` or empty (`missing-glyph`)
+- a glyph has no text (`unmapped`)
+- the texts differ (`substituted`, `missing`, `extra`)
+- font evidence contradicts the glyph's text (`glyph-disagrees`, `encoding-disagrees`)
+
+The two font-evidence reasons mean:
+
+- `glyph-disagrees`: the embedded cmap or glyph width contradicts the text. The cmap maps it to another glyph, maps only its unfolded text to the drawn glyph, or cannot confirm a full-width character drawn half an em wide in a font without proportional widths for such characters.
+- `encoding-disagrees`: a simple TrueType font's ToUnicode text contradicts its encoding text.
+
+It is `unverified`, which a person must check, when the texts agree only on weaker evidence:
+
+- `actual-text-disagrees`: an ActualText span says something its glyphs' own text does not. The glyphs' own text is compared, since a span can name the source character of a glyph that an OpenType feature such as `jis78` replaced.
+- `variant-unverified`: only an ActualText span carries an intended variation selector.
+- `glyph-unchecked`: a Type 0 font with a `CIDFontType2` descendant embeds a TrueType program without a usable Unicode cmap, so nothing confirms which glyph a code shows.
+- `no-glyph-evidence`: an ActualText span none of whose glyphs is compared lies between compared glyphs.
+- `partly-hidden`: the clip or later opaque rectangles cut more than 0.1 em into compared glyphs.
+- `page-incomplete`: some of the page's content could not be read, so what it would have drawn is unknown.
+
+A character whose Unicode `Vertical_Orientation` is `Tu` or `Tr` is often drawn in vertical text with a vertical alternate that the cmap does not give.
+Such a character set upright in a column does not disagree for being drawn with another glyph than the cmap's, and wherever the cmap does not list it, it is not checked by its width or its own text.
+
+### Evidence
+
+`evidence` is:
+
+- `glyph-checked` when the embedded cmap of every compared glyph's font maps the glyph's text to the glyph drawn.
+- `glyph-text-only` when some glyph was checked by its text alone, as a Type 3 glyph or a simple font's always is.
+
+### What `match` does not prove
+
+`match` means every compared glyph is a real, painting glyph of its font, and the glyphs' own text, and any ActualText, which must agree with it, equals the intended text in the chosen order after the listed folds.
+
+It does not prove:
+
+- that the shapes are right where no embedded TrueType cmap confirms the glyph (Type 3 and simple fonts, `evidence: 'glyph-text-only'`) or where a substitution is invisible to the cmap
+- that no fallback font was used (`fonts` lists them so a caller can require one)
+
+It also does not check sizes, positions, colours or covering by anything but opaque rectangles.
+
+`matchText`'s documentation lists what it cannot see, among them alpha near zero, a renderer that draws content optional content hides, and a glyph whose ToUnicode claims another character than the one it shows, without an ActualText span, when the font's embedded cmap does not list that character.
+Of these, only half-width forms of full-width characters are caught, by their width.
+
+## Chromium proofs
+
+Chromium's print-to-PDF writes different font structures according to the font's outlines, which affects what `matchText` can check.
+
+- Chromium's print-to-PDF writes a static TrueType-outline face such as IPAGothic as a `Type0` font with a `CIDFontType2` subset in `FontFile2`, an `Identity-H` CMap and a ToUnicode CMap; `matchText` checks each glyph against the subset's own cmap and reports `glyph-checked`.
+- Chromium's print-to-PDF writes a CFF-outline face such as Noto Sans CJK JP as Type 3 fonts whose glyph procedures draw vector paths; `matchText` compares their ToUnicode text and reports `glyph-text-only`.
+- Chromium's print-to-PDF writes a character missing from the chosen face in another installed font as a separate font resource, which `listFonts` lists independently and `matchText` includes in `fonts`.
+- Chromium's print-to-PDF writes vertical text one glyph at a time with an `Identity-H` CMap, so `extractText` reports writing mode 0 for those glyphs (ISO 32000-1:2008, 9.7.5.2, Table 118).
+
+A preflight that rejects Type 3 fonts outright rejects proofs using those fonts; one that accepts vector Type 3 glyphs tests `font.type3?.glyphs === 'vector'`.
