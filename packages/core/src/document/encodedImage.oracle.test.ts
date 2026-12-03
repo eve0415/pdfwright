@@ -6,12 +6,14 @@ import path from 'node:path';
 
 import { expect, it } from 'vitest';
 
-import { runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
+import { runChecked, runQpdf, runTool } from '../../../../scripts/readerOracle.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { dynamicBlock, lengths, zlib } from '../flate/dynamicBlockFixture.ts';
 import { prepareFlateImage, prepareJpegImage } from '../index.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pt } from '../length/length.ts';
+import { buildPdf, latin1Text } from '../testing/pdfBuilder.ts';
 
 import { dnlImageJpeg, imageJpeg, rgbImageJpeg } from './encodedImageFixture.ts';
 import { createDocument } from './pdfDocument.ts';
@@ -90,4 +92,71 @@ it.each([
 ] as const)('refuses $name before writing an image that PDF readers interpret differently', ({ run, reason }) => {
   expect(run).toThrow(InvalidArgumentError);
   expect(run).toThrow(expect.objectContaining({ reason }));
+});
+
+// Each block decodes to bytes of 42 with one tree in a shape zlib's inflate accepts or refuses: a literal 42 and the end of block, or a literal 42 and a match of length 3 at distance 1.
+const LITERAL = lengths(257, { 42: 1, 256: 1 });
+const MATCH_LITERALS = lengths(258, { 42: 1, 256: 2, 257: 2 });
+const literalBlock = (literal = LITERAL, codeLengthLengths?: ReadonlyArray<number>): Uint8Array =>
+  dynamicBlock(literal, [0], [42, 256], codeLengthLengths === undefined ? {} : { codeLengthLengths });
+const matchBlock = (distance: Array<number>): Uint8Array => dynamicBlock(MATCH_LITERALS, distance, [42, [257, 0], 256]);
+
+it.each([
+  { tree: 'a complete code-length code', raw: literalBlock(), bytes: 1, decoded: true },
+  { tree: 'a complete code-length code of two one-bit codes', raw: literalBlock(LITERAL, lengths(19, { 0: 1, 1: 1 })), bytes: 1, decoded: true },
+  { tree: 'a code-length code of two two-bit codes', raw: literalBlock(LITERAL, lengths(19, { 0: 2, 1: 2 })), bytes: 1, decoded: false },
+  { tree: 'a code-length code of codes 0, 10 and 110', raw: literalBlock(LITERAL, lengths(19, { 0: 1, 1: 2, 2: 3 })), bytes: 1, decoded: false },
+  { tree: 'a literal/length code of two two-bit codes', raw: literalBlock(lengths(257, { 42: 2, 256: 2 })), bytes: 1, decoded: false },
+  { tree: 'a literal/length code of codes 0, 10 and 110', raw: literalBlock(lengths(257, { 42: 1, 43: 2, 256: 3 })), bytes: 1, decoded: false },
+  { tree: 'a distance code with no codes', raw: dynamicBlock(LITERAL, [0, 0, 0], [42, 256]), bytes: 1, decoded: true },
+  { tree: 'a distance code of one one-bit code', raw: matchBlock([1]), bytes: 4, decoded: true },
+  {
+    tree: 'a distance code of one one-bit code at distance symbol 3',
+    raw: dynamicBlock(MATCH_LITERALS, [0, 0, 0, 1], [42, 42, 42, 42, [257, 3], 256]),
+    bytes: 7,
+    decoded: true,
+  },
+  { tree: 'a complete distance code of two one-bit codes', raw: matchBlock([1, 1]), bytes: 4, decoded: true },
+  { tree: 'a distance code of one two-bit code', raw: matchBlock([2]), bytes: 4, decoded: false },
+  { tree: 'a distance code of two two-bit codes', raw: matchBlock([2, 2]), bytes: 4, decoded: false },
+  { tree: 'a distance code of codes 0, 10 and 110', raw: matchBlock([1, 2, 3]), bytes: 4, decoded: false },
+])('prepares a zlib image stream with $tree exactly when qpdf inflates it', async ({ raw, bytes, decoded }) => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-flate-tree-'));
+  const data = zlib(raw, new Uint8Array(bytes).fill(42));
+  let prepared: boolean;
+  try {
+    prepareFlateImage({ width: bytes, height: 1, components: 1, bitsPerComponent: 8, data });
+    prepared = true;
+  } catch (error: unknown) {
+    if (!(error instanceof InvalidArgumentError) || error.reason !== 'invalid-image-data') {
+      throw error;
+    }
+    prepared = false;
+  }
+  // The stream is written as it is, through the test builder, since a refused one cannot be written through the library.
+  const image = `<< /Type /XObject /Subtype /Image /Width ${String(bytes)} /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${String(data.length)} >>\nstream\n${latin1Text(data)}\nendstream`;
+  const file = path.join(directory.path, 'image.pdf');
+  await writeFile(
+    file,
+    buildPdf([
+      {
+        objects: [
+          { number: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+          { number: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+          { number: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 8] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>' },
+          { number: 4, body: image },
+          { number: 5, body: '<< /Length 23 >>\nstream\n8 0 0 8 0 0 cm /Im1 Do\nendstream' },
+        ],
+        xref: 'classic',
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+  // qpdf exits 0 having written the inflated bytes, 42 being the character *, or exits 3 with a warning naming the stream it could not inflate.
+  const run = await runTool('qpdf', ['--show-object=4', '--filtered-stream-data', file]);
+  const inflated = run.code === 0 && run.output === '*'.repeat(bytes);
+  if (!inflated && !(run.code === 3 && run.output.includes('error decoding stream data for object 4 0'))) {
+    throw new Error(`qpdf exited ${String(run.code)}: ${run.output}`);
+  }
+  expect({ prepared, inflated }).toStrictEqual({ prepared: decoded, inflated: decoded });
 });

@@ -149,7 +149,8 @@ const flateEncoding = (data: Uint8Array, input: ImageInput, layout: ImageLayout,
   const output = new InflateOutput(predictedLength, context.meter);
   let inflated: ReturnType<typeof inflateZlibInto>;
   try {
-    inflated = inflateZlibInto(data, output);
+    // The stream is copied into the PDF unchanged, so it is held to the Huffman trees zlib's inflate accepts, which many PDF readers use.
+    inflated = inflateZlibInto(data, output, 'zlib');
   } catch (error: unknown) {
     if (error instanceof ResourceLimitError && error.reason === 'max-output-bytes') {
       throw lengthMismatch();

@@ -99,6 +99,7 @@ Raw and encoded fields cannot be combined, even when a field is `undefined` (`In
 A consumer that only imports `createDocument`, `loadDocument` or `prepareImage` does not bundle JPEG decoding or encoded image validation; one that imports `prepareFlateImage` or `prepareJpegImage` bundles both, since either accepts a Flate or JPEG soft mask.
 
 Flate data is inflated once during preparation, checked for a complete zlib wrapper and checksum, and required to fill exactly the declared byte-aligned rows, including packed 1-bit stencils.
+Its Huffman codes must be ones zlib's inflate accepts (RFC 1951, 3.2.2 and 3.2.7): each complete, except that a literal/length or distance code may be a single one-bit code and a distance code may have no codes. A stream with any other incomplete code is refused with `invalid-image-data`, because PDF readers built on zlib cannot inflate it, although `inflateZlib` and the reading of loaded documents decode it as long as it uses only assigned codes.
 `ImageDecodeParms` uses `predictor`, `colors`, `bitsPerComponent` and `columns`, with PDF defaults 1, 1, 8 and 1.
 Predictor 1 leaves the samples unchanged; 2 reverses TIFF horizontal differences; 10 to 15 use PNG row tags 0–4, including the per-row selection of predictor 15 (ISO 32000-1:2008, 7.4.4.4, Table 10).
 All other predictor values are refused with `invalid-image-data`.

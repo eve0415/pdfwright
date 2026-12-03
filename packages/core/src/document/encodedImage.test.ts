@@ -8,6 +8,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { decodeStream } from '../filter/decodeStream.ts';
 import { deflateZlib } from '../flate/deflate.ts';
+import { dynamicBlock, lengths, zlib } from '../flate/dynamicBlockFixture.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pt } from '../length/length.ts';
 import { pdfArray, pdfInteger, pdfName } from '../object/pdfObject.ts';
@@ -54,6 +55,10 @@ const refusal = (data: Uint8Array, components: 1 | 3 | 4, reason: string, width 
     expect(run).toThrow(expect.objectContaining({ reason }));
   }
 };
+
+// A literal 42 and then length 3 at distance 1 fill a 2 by 2 gray image with 42; the trees differ only in whether zlib's inflate accepts them.
+const runOf42 = (distance: Array<number>, literal = lengths(258, { 42: 1, 256: 2, 257: 2 })): Uint8Array =>
+  zlib(dynamicBlock(literal, distance, [42, [257, 0], 256]), Uint8Array.of(42, 42, 42, 42));
 
 describe('encoded image', () => {
   it('writes the same complete PDF from raw and Flate samples, including an encoded soft mask', () => {
@@ -134,6 +139,26 @@ describe('encoded image', () => {
       expect(run).toThrow(InvalidArgumentError);
       expect(run).toThrow(expect.objectContaining({ reason: 'image-data-length' }));
     }
+  });
+
+  it.each([
+    ['a literal/length code of two two-bit codes', runOf42([1], lengths(258, { 42: 2, 256: 2, 257: 2 }))],
+    ['a distance code of one two-bit code', runOf42([2])],
+  ])('refuses a zlib stream with %s, which zlib refuses as incomplete', (_, data) => {
+    const run = () => prepareFlateImage({ ...flate, data });
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+  });
+
+  it.each([
+    ['a distance code of one one-bit code', runOf42([1])],
+    ['a complete distance code of two one-bit codes', runOf42([1, 1])],
+  ])('retains a zlib stream with %s unchanged', (_, data) => {
+    const image = pageResource(reload(save(attach({ ...flate, data }))), 0, 'XObject', 'Im1');
+    if (image.kind !== 'stream') {
+      throw new Error('missing image stream');
+    }
+    expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
   });
 
   it.each(['checksum', 'truncated', 'tag', 'predictor'] as const)('rejects malformed Flate input: %s', kind => {

@@ -1,4 +1,5 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { Run } from './dynamicBlockFixture.ts';
 import type { FlateWarning } from './inflate.ts';
 
 import fc from 'fast-check';
@@ -14,10 +15,9 @@ import { processedBytesBudget } from '../error/workBudget.ts';
 import { comparison } from '../testing/byteComparison.ts';
 import { atCuts, atEveryCut, cutPositions, outcome as decodeOutcome } from '../testing/streamCuts.ts';
 
-import { adler32 } from './adler32.ts';
 import { BitWriter } from './bitWriter.ts';
 import { deflateZlib } from './deflate.ts';
-import { canonicalCodes } from './huffmanEncoder.ts';
+import { dynamicBlock, lengths, zlib } from './dynamicBlockFixture.ts';
 import { InflateOutput, inflateChunks, inflateRaw, inflateStreamChunks, inflateStreamInto, inflateZlib, inflateZlibInto } from './inflate.ts';
 import { concat, foxText, largeData, randomData, seededInput } from './testData.ts';
 
@@ -53,58 +53,6 @@ it('copies from a distance of 32768 bytes and refuses 32769', () => {
   expect(over).toThrow(expect.objectContaining({ offset: 7 }));
   expect(output.toUint8Array()).toStrictEqual(expected);
 });
-
-const CODE_LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-
-// The code-length code of the hand-built dynamic blocks: symbols 0-12 take four bits and 13-18 five, which fills the code space exactly.
-const CODE_LENGTH_LENGTHS = Array.from({ length: 19 }, (_, symbol) => (symbol <= 12 ? 4 : 5));
-
-// RFC 1951, 3.2.7: repeat code 16 takes 2 extra bits, 17 takes 3 and 18 takes 7.
-const REPEAT_BITS = new Map([
-  [16, 2],
-  [17, 3],
-  [18, 7],
-]);
-
-const lengths = (count: number, used: Record<number, number>): Array<number> => Array.from({ length: count }, (_, symbol) => used[symbol] ?? 0);
-
-type Run = readonly [symbol: number, extra: number];
-
-interface DynamicExtras {
-  // The code-length symbols with their extra values, in place of one symbol per code length.
-  readonly runs?: ReadonlyArray<Run>;
-  // Bits written after the symbols, as [value, count].
-  readonly tail?: readonly [number, number];
-}
-
-/**
- * One final dynamic block (RFC 1951, 3.2.7) with the given literal/length and distance code lengths, followed by the given literal/length symbols.
- * The builder takes its codes from the library's canonicalCodes, so a bit-order defect shared by it and the decoder would pass here; the round trips through pako and fflate catch that class instead.
- */
-const dynamicBlock = (literal: Array<number>, distance: Array<number>, symbols: Array<number>, extras: DynamicExtras = {}): Uint8Array => {
-  const writer = new BitWriter();
-  writer.writeBits(0b101, 3);
-  writer.writeBits(literal.length - 257, 5);
-  writer.writeBits(distance.length - 1, 5);
-  writer.writeBits(19 - 4, 4);
-  for (const symbol of CODE_LENGTH_ORDER) {
-    writer.writeBits(CODE_LENGTH_LENGTHS[symbol] ?? 0, 3);
-  }
-  const codeCodes = canonicalCodes(CODE_LENGTH_LENGTHS);
-  const runs = extras.runs ?? [...literal, ...distance].map((length): Run => [length, 0]);
-  for (const [symbol, extra] of runs) {
-    writer.writeBits(codeCodes[symbol] ?? 0, CODE_LENGTH_LENGTHS[symbol] ?? 0);
-    writer.writeBits(extra, REPEAT_BITS.get(symbol) ?? 0);
-  }
-  const literalCodes = canonicalCodes(literal);
-  for (const symbol of symbols) {
-    writer.writeBits(literalCodes[symbol] ?? 0, literal[symbol] ?? 0);
-  }
-  if (extras.tail !== undefined) {
-    writer.writeBits(...extras.tail);
-  }
-  return writer.finish();
-};
 
 // RFC 1951, 3.1.1: Huffman codes are packed starting with their most-significant bit.
 const writeCode = (writer: BitWriter, code: number, length: number): void => {
@@ -146,12 +94,6 @@ const fixedBlock = (...codes: Array<Write>): Uint8Array => {
     code(writer);
   }
   return writer.finish();
-};
-
-// RFC 1950, 2.2: a zlib stream is CMF 78, an FLG that makes the header a multiple of 31, the raw deflate data and the Adler-32 of the decoded data, most-significant byte first.
-const zlib = (raw: Uint8Array, decoded: Uint8Array = new Uint8Array()): Uint8Array => {
-  const checksum = adler32(decoded);
-  return concat([Uint8Array.of(0x78, 0x01), raw, Uint8Array.of(checksum >>> 24, (checksum >>> 16) & 255, (checksum >>> 8) & 255, checksum & 255)]);
 };
 
 const chunked = (data: Uint8Array): Uint8Array => concat([...inflateChunks(data)]);
@@ -453,6 +395,69 @@ describe('malformed deflate data', () => {
   });
 });
 
+// A literal 42, then length symbol 257 (length 3) at distance symbol 0 (distance 1), so the block decodes to four bytes of 42.
+const MATCH_LITERALS = lengths(258, { 42: 1, 256: 2, 257: 2 });
+const MATCH = [42, [257, 0], 256] as const;
+const FORTY_TWO = Uint8Array.of(42);
+const FOUR_FORTY_TWOS = Uint8Array.of(42, 42, 42, 42);
+
+// Blocks whose trees zlib's inflate refuses as incomplete, each of which the oversubscription check alone decodes, with what the refusal names.
+const zlibRefusedTrees: ReadonlyArray<readonly [string, Uint8Array, Uint8Array, RegExp]> = [
+  [
+    'a code-length code of two two-bit codes',
+    dynamicBlock(lengths(257, { 42: 1, 256: 1 }), [0], [42, 256], { codeLengthLengths: lengths(19, { 0: 2, 1: 2 }) }),
+    FORTY_TWO,
+    /incomplete code-length/u,
+  ],
+  [
+    'a code-length code of codes 0, 10 and 110',
+    dynamicBlock(lengths(257, { 42: 1, 256: 1 }), [0], [42, 256], { codeLengthLengths: lengths(19, { 0: 1, 1: 2, 2: 3 }) }),
+    FORTY_TWO,
+    /incomplete code-length/u,
+  ],
+  ['a literal/length code of two two-bit codes', dynamicBlock(lengths(257, { 42: 2, 256: 2 }), [0], [42, 256]), FORTY_TWO, /incomplete literal\/length/u],
+  ['a literal/length code of one two-bit code', dynamicBlock(lengths(257, { 256: 2 }), [0], [256]), new Uint8Array(), /incomplete literal\/length/u],
+  ['a distance code of one two-bit code', dynamicBlock(MATCH_LITERALS, [2], MATCH), FOUR_FORTY_TWOS, /incomplete distance/u],
+  ['a distance code of two two-bit codes', dynamicBlock(MATCH_LITERALS, [2, 2], MATCH), FOUR_FORTY_TWOS, /incomplete distance/u],
+  ['a distance code of codes 0, 10 and 110', dynamicBlock(MATCH_LITERALS, [1, 2, 3], MATCH), FOUR_FORTY_TWOS, /incomplete distance/u],
+];
+
+// The nearest blocks zlib's inflate accepts: complete codes, a single one-bit literal/length or distance code, and a distance code with no codes.
+const zlibAcceptedTrees: ReadonlyArray<readonly [string, Uint8Array, Uint8Array]> = [
+  [
+    'a complete code-length code of two one-bit codes',
+    dynamicBlock(lengths(257, { 42: 1, 256: 1 }), [0], [42, 256], { codeLengthLengths: lengths(19, { 0: 1, 1: 1 }) }),
+    FORTY_TWO,
+  ],
+  ['a complete literal/length code of two one-bit codes', dynamicBlock(lengths(257, { 42: 1, 256: 1 }), [0], [42, 256]), FORTY_TWO],
+  ['a literal/length code of one one-bit code for the end of block', dynamicBlock(lengths(257, { 256: 1 }), [0], [256]), new Uint8Array()],
+  ['a distance code with no codes', dynamicBlock(lengths(257, { 42: 1, 256: 1 }), [0, 0, 0], [42, 256]), FORTY_TWO],
+  ['a distance code of one one-bit code that a match uses', dynamicBlock(MATCH_LITERALS, [1], MATCH), FOUR_FORTY_TWOS],
+  [
+    'a distance code of one one-bit code at distance symbol 3',
+    dynamicBlock(MATCH_LITERALS, [0, 0, 0, 1], [42, 42, 42, 42, [257, 3], 256]),
+    Uint8Array.of(42, 42, 42, 42, 42, 42, 42),
+  ],
+  ['a complete distance code of two one-bit codes', dynamicBlock(MATCH_LITERALS, [1, 1], MATCH), FOUR_FORTY_TWOS],
+];
+
+describe('the zlib tree check', () => {
+  it.each(zlibRefusedTrees)('refuses %s, which the oversubscription check decodes', (_, raw, expected, message) => {
+    const data = zlib(raw, expected);
+    expect(inflateZlibInto(data, new InflateOutput(16, undefined))).toStrictEqual({ data: expected, warnings: [], end: data.length });
+    const strict = (): void => {
+      inflateZlibInto(data, new InflateOutput(16, undefined), 'zlib');
+    };
+    expect(strict).toThrow(ParseError);
+    expect(strict).toThrow(message);
+  });
+
+  it.each(zlibAcceptedTrees)('decodes %s', (_, raw, expected) => {
+    const data = zlib(raw, expected);
+    expect(inflateZlibInto(data, new InflateOutput(16, undefined), 'zlib')).toStrictEqual({ data: expected, warnings: [], end: data.length });
+  });
+});
+
 describe('zlib trailer warnings', () => {
   const payload = new TextEncoder().encode('stream payload');
   const compressed = deflateZlib(payload);
@@ -701,6 +706,15 @@ describe('properties', () => {
           'value' in pieces && 'value' in whole ? { ...pieces, value: { ...pieces.value, data: comparison(pieces.value.data, whole.value.data) } } : pieces;
         const expected = 'value' in whole ? { ...whole, value: { ...whole.value, data: [whole.value.data.byteLength, -1] } } : whole;
         expect(actual).toStrictEqual(expected);
+      }),
+    );
+  });
+
+  it('decodes what deflateZlib writes at every level under the zlib tree check', () => {
+    fc.assert(
+      fc.property(input, level, (data, chosen) => {
+        const stream = deflateZlib(data, { level: chosen });
+        expect(inflateZlibInto(stream, new InflateOutput(data.length, undefined), 'zlib')).toStrictEqual({ data, warnings: [], end: stream.length });
       }),
     );
   });
