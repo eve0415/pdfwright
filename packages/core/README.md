@@ -322,7 +322,7 @@ Both decoders check their size limits against the headers before decoding any sa
 
 ## Locating loaded objects
 
-`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged. It accepts every reference a parse can produce, whatever its numbers: object 0, object numbers past 2,147,483,647, negative numbers and any generation are looked up like the rest, and answer as reading the reference does. It throws `InvalidArgumentError` for a value that is not a PDF reference, or whose object number or generation is not a safe integer.
+`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged. It accepts every reference a parse can produce, whatever its numbers: object 0, object numbers past 2,147,483,647, negative numbers and any generation are looked up like the rest, and the answer matches what `get` of the reference does. It throws `InvalidArgumentError` for a value that is not a PDF reference, or whose object number or generation is not a safe integer.
 
 | Result                                     | Meaning                                                                                                     |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |

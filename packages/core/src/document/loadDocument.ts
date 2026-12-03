@@ -152,7 +152,7 @@ export interface LoadedDocument {
   /**
    * Queries the loaded cross-reference index, including any recovery, without reading objects, decoding streams or spending an operation's budget; works inside or outside an operation.
    * A file offset counts bytes from the start of the input; an object-stream location gives the containing stream's object number and the member's zero-based index.
-   * Any reference a parse can produce is accepted, whatever its numbers: object 0, numbers past 2,147,483,647, negative numbers and any generation are looked up like the rest and answer as reading them does.
+   * Any reference a parse can produce is accepted, whatever its numbers: object 0, numbers past 2,147,483,647, negative numbers and any generation are looked up like the rest and the answer matches what `get` of the reference does.
    * An in-use object number asked with another generation returns `other-generation` with the generation in use, regardless of generationMismatch; object-stream members have generation 0, and a free entry returns `free` regardless of generation.
    * Edited and deleted objects keep their source locations; newly added objects return `absent`, even after saving, until the saved bytes are loaded again.
    * Locations describe the index, not whether an object is readable or already cached; querying leaves warnings and caches unchanged.
