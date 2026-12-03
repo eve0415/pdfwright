@@ -175,7 +175,9 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 };
 ```
 
-[Editing an existing file](docs/editing.md) covers save modes, buffer ownership, object streams, comparison, memory use and reading streams.
+`document.read(reference)` borrows a loaded object and its stored stream bytes for inspection. Use `document.get(reference)` for a copy you can change.
+
+[Editing an existing file](docs/editing.md) covers save modes, buffer ownership, object streams, comparison, memory use and reading objects and streams.
 
 ## Inspecting a file
 
@@ -369,7 +371,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 | Page                                                       | Covers                                                                        |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | [Writing documents](docs/writing.md)                       | Object streams in a created document, and reusing image data                  |
-| [Editing an existing file](docs/editing.md)                | Loading, save modes, buffer ownership, comparison, memory and reading streams |
+| [Editing an existing file](docs/editing.md)                | Loading, saving, ownership, comparison, memory and object reads               |
 | [Inspecting a file](docs/inspecting.md)                    | Inspection limits, fonts, spot colorants, text and proof checks               |
 | [Walking paints](docs/paints.md)                           | `walkPaints`, its form reuse, its costs and what it reads as regular content  |
 | [Metadata](docs/metadata.md)                               | Reading and writing Info and XMP                                              |

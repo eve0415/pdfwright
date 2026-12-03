@@ -581,12 +581,17 @@ describe('encoded stream ownership', () => {
       outputIntent: { outputConditionIdentifier: 'FOGRA28' },
     });
     const stored = document.encodedStream(image);
+    const borrowed = document.read(image);
+    if (borrowed.kind !== 'stream') {
+      throw new Error('expected a converted image stream');
+    }
     const generated = document.get(image);
     if (generated.kind !== 'stream') {
       throw new Error('expected a converted image stream');
     }
     expect(stored.dictionary.get(pdfName('ColorSpace').bytes)).toStrictEqual(pdfName('DeviceCMYK'));
     expect(stored.data).toStrictEqual(generated.data);
+    expect(borrowed.data).toStrictEqual(stored.data);
     expect(document.encodedStream(image).data).not.toBe(stored.data);
     expect(document.decodeStream(image).data).toStrictEqual(unzlibSync(contiguousStreamBytes(generated.data)));
   });
