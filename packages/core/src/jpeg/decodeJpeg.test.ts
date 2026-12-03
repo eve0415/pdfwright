@@ -300,6 +300,10 @@ const parseOffset = (run: () => void): number => {
 const adobe = (transform: number, identifier = 'Adobe'): Array<number> =>
   segment(0xee, [...Array.from(identifier, character => character.codePointAt(0) ?? 0), 0, 100, 0, 0, 0, 0, transform]);
 
+// JFIF 1.02: APP0 "JFIF\0", major and minor version, density units, X and Y density, thumbnail width and height: 14 bytes.
+const app0 = (identifier: string, major: number, length = 14): Array<number> =>
+  segment(0xe0, [...Array.from(identifier, character => character.codePointAt(0) ?? 0), major, 2, 0, 0, 1, 0, 1, 0, 0].slice(0, length));
+
 // A three-component 8 × 8 image whose Y, Cb and Cr data units are 129, 144 and 112, so that converting YCbCr to RGB changes every sample.
 const COLOUR: DcImage = { width: 8, height: 8, sampling: [0x11, 0x11, 0x11], differences: [1, 16, -16] };
 
@@ -1248,6 +1252,32 @@ describe('jpeg frames coded in several scans', () => {
       [],
     );
     expect(storedRows(bytes)).toStrictEqual(Array.from({ length: 8 }, () => Uint8Array.from(Array.from({ length: 8 }, () => [129, 131, 131]).flat())));
+  });
+
+  it('lists the major version of every JFIF segment with its fixed fields, including one between scans', () => {
+    const bytes = jpeg(
+      [
+        app0('JFIF\0', 1),
+        app0('JFIF\0', 3, 13),
+        app0('JFIFX', 4),
+        app0('JFIF\0', 0),
+        Q_ONE,
+        DC_ZERO,
+        AC_EOB,
+        sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+        sos([[1, 0x00]]),
+        entropyBytes('00'),
+        app0('JFIF\0', 7),
+        sos([
+          [2, 0x00],
+          [3, 0x00],
+        ]),
+        entropyBytes('0000'),
+      ],
+      [],
+    );
+    expect(decodeJpeg(bytes).jfifMajorVersions).toStrictEqual([1, 0, 7]);
+    expect(decodeJpeg(dcJpeg(COLOUR)).jfifMajorVersions).toStrictEqual([]);
   });
 
   it('dequantizes each component with the table installed when its scan starts', () => {
