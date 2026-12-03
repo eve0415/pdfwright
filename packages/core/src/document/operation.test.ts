@@ -1122,3 +1122,91 @@ describe('a call nested in a call on the same document', () => {
     ]);
   });
 });
+
+describe('a cap inside a call on two documents', () => {
+  it('counts the reads of its own document and not those of the other, which still charge the shared call', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    // The cap's 10 allow 4 and 6 on its document and not one step more, whatever the other document reads meanwhile.
+    const outcomes = withOperation([capped, other], budget(1000), () => {
+      const shared = currentMeter();
+      const inner = withCap([capped], 10, () =>
+        withOperation([capped], budget(1000), () => {
+          currentMeter().charge(4);
+          return [
+            outcomeOf(() => {
+              withOperation([other], budget(1000), charging(20));
+            }),
+            outcomeOf(() => {
+              withOperation([capped], budget(1000), charging(6));
+            }),
+            outcomeOf(() => {
+              withOperation([capped], budget(1000), charging(1));
+            }),
+          ];
+        }),
+      );
+      return [inner, shared.used];
+    });
+    expect(outcomes).toStrictEqual([['done', 'done', 'max-processed-bytes'], 31]);
+  });
+
+  it('keeps the cap off a budget entry or a structure budget on the other document, and on a cap opened before the call keeps it on every read of the call', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    // Inside a call on both documents, with a cap of 10 on one opened inside it: work on the other document in an entry or under a structure budget.
+    const otherWork = withOperation([capped, other], budget(1000), () =>
+      withCap([capped], 10, () =>
+        withOperation([capped], budget(1000), () => [
+          outcomeOf(() => {
+            withScope([other], operationBudgets(budget(1000)), () => {
+              withOperation([other], budget(1000), charging(20));
+            });
+          }),
+          outcomeOf(() => {
+            withinBudget(structureBytesBudget(1000), () => {
+              withOperation([other], budget(1000), charging(20));
+            });
+          }),
+        ]),
+      ),
+    );
+    // A cap of 10 on one document opened before a call on both: the call charges 4, and a call on the other document nested in it 6 or 7 more.
+    const before = (steps: number): string =>
+      withCap([other], 10, () =>
+        withOperation([capped, other], budget(1000), () => {
+          currentMeter().charge(4);
+          return outcomeOf(() => {
+            withOperation([capped], budget(1000), charging(steps));
+          });
+        }),
+      );
+    expect([otherWork, before(6), before(7)]).toStrictEqual([['done', 'done'], 'done', 'max-processed-bytes']);
+  });
+
+  it('lets a read of the other document run once the cap has run out, and refuses a read of its own document made from it before it starts', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    const outcomes = withOperation([capped, other], budget(1000), () => {
+      const shared = currentMeter();
+      const started: Array<string> = [];
+      const inner = withCap([capped], 10, () =>
+        withOperation([capped], budget(1000), () => {
+          const ranOut = outcomeOf(charging(11));
+          const read = outcomeOf(() => {
+            withOperation([other], budget(1000), () => {
+              started.push('other');
+              currentMeter().charge(5);
+              withOperation([capped], budget(1000), () => {
+                started.push('capped');
+              });
+            });
+          });
+          return [ranOut, read];
+        }),
+      );
+      return [inner, started, shared.used];
+    });
+    expect(outcomes).toStrictEqual([['max-processed-bytes', 'max-processed-bytes'], ['other'], 16]);
+  });
+});

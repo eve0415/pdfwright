@@ -27,10 +27,12 @@ export interface OperationBudgets {
   readonly charged: WeakSet<WeakKey>;
 }
 
-// The operation running now: the documents it works on, its budgets, whether it is one public call or a budget scope around several, and the operation it was installed over.
+// The operation running now: the documents it works on, its budgets, its base meter, whether it is one public call or a budget scope around several, and the operation it was installed over.
+// The base meter is what every operation sharing it charges, with the caps that ran on its documents when it started; its meter adds the caps opened since then on the documents of a call that shares it.
 interface Operation {
   readonly owners: ReadonlyArray<object>;
   readonly budgets: OperationBudgets;
+  readonly base: WorkBudget;
   readonly kind: 'call' | 'scope';
   readonly outer: Operation | undefined;
 }
@@ -51,6 +53,17 @@ const capped = (owners: ReadonlyArray<object>, meter: WorkBudget): WorkBudget =>
   );
   return reached.length === 0 ? meter : jointMeter(meter, reached);
 };
+
+// Whether `meter` counts every charge against `budget`.
+const countsAgainst = (meter: WorkBudget, budget: WorkBudget): boolean => meter === budget || meter.enclosing.includes(budget);
+
+// Whether the meter of `operation` counts against every running cap on any of `owners`, and against no other cap that its base meter does not count against.
+const cappedFor = (owners: ReadonlyArray<object>, operation: Operation): boolean =>
+  caps.every(cap =>
+    cap.owners.some(owner => owners.includes(owner))
+      ? countsAgainst(operation.budgets.meter, cap.meter)
+      : !countsAgainst(operation.budgets.meter, cap.meter) || countsAgainst(operation.base, cap.meter),
+  );
 
 const GIBIBYTE = 1024 * 1024 * 1024;
 
@@ -82,8 +95,9 @@ export const currentMeter = (): WorkBudget => running().budgets.meter;
  * The joint meter has no limit of its own, and on a tie the operation's meter throws, so `budget` refuses only work the operation's meter has room for.
  */
 export const withinBudget = <T>(budget: WorkBudget, run: () => T): T => {
-  const { owners, budgets, kind } = running();
-  return installed({ owners, budgets: { ...budgets, meter: jointMeter(budgets.meter, [budget]) }, kind }, run);
+  const { owners, budgets, base, kind } = running();
+  const meter = jointMeter(budgets.meter, [budget]);
+  return installed({ owners, budgets: { ...budgets, meter }, base: base === budgets.meter ? meter : jointMeter(base, [budget]), kind }, run);
 };
 
 /** The running operation's meter, when a helper can also be called independently of a document. */
@@ -107,11 +121,15 @@ export const chargeImage = (image: WeakKey, bytes: number): void => {
 };
 
 // Runs `run` with an operation of these parts as the running one, installed over whatever ran before, and puts that back afterwards.
-// Its meter also counts against every running cap on its documents.
-const installed = <T>(operation: Omit<Operation, 'outer'>, run: () => T): T => {
+// Its meter also counts against every running cap on `capOwners`, its own documents unless a call on some of them shares it, and that meter is its base unless one is given.
+const installed = <T>(
+  operation: Omit<Operation, 'outer' | 'base'> & { readonly base?: WorkBudget },
+  run: () => T,
+  capOwners: ReadonlyArray<object> = operation.owners,
+): T => {
   const outer = active;
-  const { budgets } = operation;
-  active = { ...operation, budgets: { ...budgets, meter: capped(operation.owners, budgets.meter) }, outer };
+  const meter = capped(capOwners, operation.budgets.meter);
+  active = { ...operation, budgets: { ...operation.budgets, meter }, base: operation.base ?? meter, outer };
   try {
     return run();
   } finally {
@@ -139,7 +157,7 @@ const nearestOwners = (owners: ReadonlyArray<object>, accepts: (operation: Opera
 const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operation>): OperationBudgets => ({
   meter: processedBytesBudget(
     limits.maxProcessedBytes,
-    enclosing.map(operation => operation.budgets.meter),
+    enclosing.map(operation => operation.base),
   ),
   images: imageBytesBudget(
     limits.maxImageBytes,
@@ -182,12 +200,14 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
 export const withOperation = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const outer = active;
   if (outer?.kind === 'call' && owners.every(owner => outer.owners.includes(owner))) {
-    const exhausted = outer.budgets.meter.exhausted();
+    // A cap on these documents opened inside the outer call since it started, or one on only the outer call's other documents, needs a meter of its own that counts against the caps on these; everything else stays shared.
+    const shared = cappedFor(owners, outer);
+    const meter = shared ? outer.budgets.meter : capped(owners, outer.base);
+    const exhausted = meter.exhausted();
     if (exhausted !== undefined) {
       throw exhausted.error();
     }
-    // A cap opened inside the outer call since it started needs a meter that counts against it; everything else stays shared.
-    return capped(owners, outer.budgets.meter) === outer.budgets.meter ? run() : installed(outer, run);
+    return shared ? run() : installed({ owners: outer.owners, budgets: { ...outer.budgets, meter }, base: outer.base, kind: outer.kind }, run, owners);
   }
   return withinScopes(owners, limits, run);
 };
@@ -225,7 +245,7 @@ export const withScope = <T>(owners: ReadonlyArray<object>, held: HeldBudgets, r
     enclosing.length === 0
       ? { meter: held.meter, images: held.images, charged: new WeakSet() }
       : {
-          meter: processedBytesBudget(Number.POSITIVE_INFINITY, [held.meter, ...enclosing.map(operation => operation.budgets.meter)]),
+          meter: processedBytesBudget(Number.POSITIVE_INFINITY, [held.meter, ...enclosing.map(operation => operation.base)]),
           images: imageBytesBudget(Number.POSITIVE_INFINITY, [held.images, ...enclosing.map(operation => operation.budgets.images)]),
           charged: new WeakSet(),
         };
