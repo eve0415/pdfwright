@@ -200,15 +200,18 @@ An edit of the document from the `visit` callback drops everything kept.
 ### Kept transforms
 
 A walk keeps each tint transform it builds, with its evaluations, so that a space drawn again neither reads nor decodes its function again.
-The transforms kept are counted as holding at most 16 MiB in all, whatever `parsedObjectCacheBytes` is, besides the one used last, which is kept whatever its size.
+The transforms kept are counted as holding at most four times the document's `maxDecodedBytes` in all, 64 MiB at the default limits, whatever `parsedObjectCacheBytes` is, besides the one used last, which is kept whatever its size.
 Each counts 4,096 bytes, 3,072 for each function object it reads, 160 for each value of the objects it reads, the entries of their arrays and dictionaries included, whether its functions use them or not, one for each byte of their strings, names and keys, the decoded data of each stream it reads, and 23 more for each byte of a calculator program, which it holds read into words twice.
 These figures are measured against the memory a transform holds: for every function type and shape measured, from sampled tables to arrays of 10,000 entries, a transform holds at most about as much as it counts.
 A stream without filters counts its data although that data is a view of the file, so dropping its transform frees nothing of it.
 A transform that cannot be built holds nothing and stays kept.
 
-Past 16 MiB the transforms used least recently are dropped, and their evaluations with them, which leaves room for other transforms to keep theirs.
-A transform dropped is built again on its next use, which counts its build again, the reads and decodes of its objects and one byte for each function and `Functions` entry, and each evaluation it makes again; the colours it gives are the same.
-So a page that draws in rotation more spaces than 16 MiB holds counts each build at each turn, and with a small `maxProcessedBytes` it can see `max-processed-bytes` where a page of fewer spaces would not.
+When a build takes the count past the bound, the transforms used least recently are dropped, with their evaluations, until the count is within the bound again or only the transform just built is left; the evaluations dropped leave room for other transforms to keep theirs.
+A transform is built again only when its space is drawn after it was dropped, and the colours it gives are the same.
+Each build is charged in full, as the first was: the reads and decodes of its objects, which for a sampled table is at least its decoded size, one byte for each function and `Functions` entry, and each evaluation it makes again.
+A page whose tables all fit within the bound builds each transform once.
+A page that draws in turn from more table bytes than the bound builds a transform again at nearly every draw, and can reach `max-processed-bytes` at the default limits.
+For example, four spaces whose tables each decode to the 16 MiB that `maxDecodedBytes` allows by default count more than 64 MiB together, since each transform also counts its dictionaries and functions, so drawn in turn each draw from the fifth on decodes and charges at least 16 MiB again, and the default `maxProcessedBytes` of 1 GiB runs out after 64 such builds, at about the 64th draw.
 
 ## What the example reads as white
 

@@ -5,12 +5,15 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { internalsOf } from '../document/documentInternals.ts';
+import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
-import { textPdf } from '../testing/textPdf.ts';
+import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
 import { agrees, TintTransforms } from './tintTransform.ts';
 
@@ -133,13 +136,18 @@ const VALUE = 160;
 const SAMPLED_DICTIONARY = (1 + 1 + 3 + 3 + 2 + 1 + 1) * VALUE + 46;
 
 // For each draw of a space at a tint, under a bound of `maxKeptBytes` on the bytes kept: the bytes it charges, the bytes the transforms kept are counted as holding after it, and its alternate colour. Spaces 103 and 104 are read from object 120 without a reference, as direct spaces.
+// `colorants` tints, each the tint given, are drawn in each space, of a document loaded with the `maxDecodedBytes` given or the default.
 const keptDraws = (
   maxKeptBytes: number | undefined,
   draws: ReadonlyArray<readonly [number, number]>,
   objects: ReadonlyArray<TestObject> = SAMPLED,
+  { colorants = 1, maxDecodedBytes }: { readonly colorants?: number; readonly maxDecodedBytes?: number } = {},
 ): ReadonlyArray<readonly [number, number, ReadonlyArray<number> | undefined]> =>
   inOperation(() => {
-    const document = textPdf({ pages: [{ content: '' }], objects });
+    const document = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects }), maxDecodedBytes === undefined ? {} : { maxDecodedBytes }));
+    if (document === undefined) {
+      throw new Error('the document has no internals');
+    }
     const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
     const transforms = new TintTransforms(document, read, maxKeptBytes);
     const direct = read(pdfReference(120, 0));
@@ -151,7 +159,10 @@ const keptDraws = (
         : read(pdfReference(number, 0));
     return draws.map(([number, tint]) => {
       const before = currentMeter().used;
-      const colour = transforms.alternate(space(number), [tint]);
+      const colour = transforms.alternate(
+        space(number),
+        Array.from({ length: colorants }, () => tint),
+      );
       return [currentMeter().used - before, transforms.keptBytes, colour?.components] as const;
     });
   });
@@ -747,6 +758,8 @@ describe('tint transforms', () => {
     const REBUILT_A = 64 + 1 + 192 + 118 + 1 + 5;
     const REBUILT_B = 128 + 1 + 192 + 118 + 1 + 5;
     // What the transforms of A, B and C are counted as holding: one function object each and its samples.
+    // The bytes kept after each draw of ORDER under the default bound, in a document of the maxDecodedBytes given.
+    const order = (maxDecodedBytes: number): ReadonlyArray<number> => keptDraws(undefined, ORDER, SAMPLED, { maxDecodedBytes }).map(([, bytes]) => bytes);
     const [A = 0, B = 0, C = 0] = SAMPLED_SIZES.map(size => BUILT + FUNCTION + SAMPLED_DICTIONARY + size);
 
     it('keeps built transforms while the bytes they are counted as holding are within the bound, and drops the least recently used past it', () => {
@@ -778,6 +791,42 @@ describe('tint transforms', () => {
         [REBUILT_A, A, COLOURS[4]],
         [REBUILT_B, A + B, COLOURS[5]],
       ]);
+    });
+
+    it("keeps transforms counted as holding up to four times the document's maxDecodedBytes by default", () => {
+      // A + C is 18,524 bytes, four times 4,631: the default bound holds A and C at that limit, and at one byte less only C.
+      expect(A + C).toBe(4 * 4631);
+      expect([order(4631), order(4630)]).toStrictEqual([
+        [A, A + B, A + B, A + C, A + C, A + B],
+        [A, A + B, A + B, C, A, A + B],
+      ]);
+    });
+
+    it('keeps two DeviceN transforms of 9,487,368 bytes of samples each drawn in turn at the default limits, building each once', () => {
+      // Four colorants into DeviceCMYK, a grid of 33 points on each axis and 16-bit samples of four outputs: 9,487,368 bytes, nearly all 0x80, the first output of the first sample 0x1000 or 0x2000 and the fourth of the last 0xF000 or 0xE000.
+      const samples = 33 ** 4 * 4 * 2;
+      const table = (index: number): string => {
+        const data = new Uint8Array(samples).fill(0x80);
+        data.set([0x10 * (index + 1), 0, 0, 0, 0, 0, 0, 0], 0);
+        data.set([0, 0, 0, 0, 0, 0, 0xf0 - 0x10 * index, 0], samples - 8);
+        return latin1Text(deflateZlib(data));
+      };
+      const objects: ReadonlyArray<TestObject> = [0, 1].flatMap(index => [
+        { number: 100 + index, body: `[/DeviceN[/A/B/C/D]/DeviceCMYK ${String(110 + index)} 0 R]` },
+        {
+          number: 110 + index,
+          body: streamBody(
+            '/FunctionType 0/Domain[0 1 0 1 0 1 0 1]/Range[0 1 0 1 0 1 0 1]/Size[33 33 33 33]/BitsPerSample 16/Filter/FlateDecode',
+            table(index),
+          ),
+        },
+      ]);
+      const draws = Array.from({ length: 20 }, (_, index) => [100 + (index % 2), 1] as const);
+      const result = keptDraws(undefined, draws, objects, { colorants: 4 });
+      const [first = 0, second = 0] = result.map(([charge]) => charge);
+      // After each is built, a draw compares its four tints with the last ones asked for, one byte each.
+      expect(result.map(([charge]) => charge)).toStrictEqual([first, second, ...Array.from({ length: 18 }, () => 4)]);
+      expect(result.at(-1)?.[2]).toStrictEqual([0, 0, 0, 0xe0_00 / 0xff_ff]);
     });
 
     it('counts each transform as 4,096 bytes, 3,072 for each function object, the data of its streams and 23 more for each byte of a calculator program', () => {
