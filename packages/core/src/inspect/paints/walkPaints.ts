@@ -50,11 +50,11 @@ export interface WalkPaintsOptions {
   readonly annotations?: 'printable' | 'none' | 'all';
   /** `default` reads optional content under the document's default configuration, as a printing application does (8.11.4.5); `ignore` reads every paint as visible, as a reader without optional content support draws it. Default `default`. */
   readonly optionalContent?: 'default' | 'ignore';
-  /** The content operations the page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. Default 10,000,000. */
+  /** The content operations the page may execute, counting a form's operations each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 10,000,000. */
   readonly maxOperations?: number;
-  /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn; past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
+  /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
   readonly maxContentBytes?: number;
-  /** The glyphs the page's text may show; past it ResourceLimitError is thrown. Default 1,000,000. */
+  /** The glyphs the page's text may show, counting a form's glyphs each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /**
    * The bytes the whole call may process, the objects and streams it parses and decodes and the tint transforms it evaluates, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
@@ -63,6 +63,13 @@ export interface WalkPaintsOptions {
   readonly maxProcessedBytes?: number;
   /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs. */
   readonly cmapProvider?: CMapProvider;
+  /**
+   * `every-draw`, the default, walks a form XObject's paints each time Do draws it. `once-per-state` walks them once for each distinct state that can change them and skips a later draw of the form in an equal state, so a page that places one form many times costs its distinct content: the limits count a skipped draw's Do operation and nothing of the form, neither its decode nor its content.
+   * A skipped draw reports no paints and no warnings: its transforms, sources and marked content are not reported, and `paints` and `operations` count only what was walked. The set of paints, compared without `sequence`, `transform`, `sources` and `markedContent`, the warning codes, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not.
+   * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, how many marked-content sequences are open and whether optional content hides one of them, in any reading and in one renderers agree on, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. It is compared by value, except that a pattern, a colour of more than 32 components, a colour space or ColorSpace resource name that is not a name of at most 64 bytes, the streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters, and a colour or set of streams whose description passes 1,024 characters or the bound below are compared by identity, as the font and the resource dictionaries are.
+   * A form without an indirect reference, one an edit set or added, one whose run reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure or an Indexed lookup, and one whose run shows Type 3 text whose glyph paints in the colour of the text or has no procedure to run are walked at every draw. While Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower, a draw whose first walk made one is walked again rather than skipped. A walk in which `visit` throws a ParseError or UnsupportedFeatureError, or a font fails to load, is not kept. Up to 4,096 states and 1,048,576 characters (UTF-16 code units) of keys and of the descriptions they share are kept for a page; past them, further draws are walked as in `every-draw`, and the states kept still skip.
+   */
+  readonly forms?: 'every-draw' | 'once-per-state';
 }
 
 /** The result of walking a page's paints. */
@@ -256,6 +263,7 @@ const DEVICE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'Ca
 const deviceFamily = (family: string): (typeof DEVICE_FAMILIES)[number] | undefined => DEVICE_FAMILIES.find(name => name === family);
 
 const OPTIONAL_CONTENT_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['optionalContent']>>(['default', 'ignore']);
+const FORM_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['forms']>>(['every-draw', 'once-per-state']);
 
 const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ kind: 'page' })]);
 const NO_MARKED_CONTENT: ReadonlyArray<PaintMarkedContent> = Object.freeze([]);
@@ -737,6 +745,11 @@ class PaintWalker {
     return undefined;
   }
 
+  // Whether a paint event with `shallowest` sources would end the wait as `paint` does; a draw of a form whose first walk made such an event is walked rather than skipped, so that the wait ends, and `visit` runs, where every draw ends it.
+  endsWait(shallowest: number): boolean {
+    return this.pending !== undefined && shallowest <= this.pending.context.sources.length;
+  }
+
   drawn(event: DrawnEvent): InterpretControl {
     if (this.pending?.sequence === event.paint) {
       this.pending = undefined;
@@ -837,6 +850,10 @@ export const walkPaints = (
     if (!OPTIONAL_CONTENT_MODES.has(mode)) {
       throw new InvalidArgumentError(`walkPaints: optionalContent ${JSON.stringify(mode)} is not one of default, ignore`);
     }
+    const forms = options.forms ?? 'every-draw';
+    if (!FORM_MODES.has(forms)) {
+      throw new InvalidArgumentError(`walkPaints: forms ${JSON.stringify(forms)} is not one of every-draw, once-per-state`);
+    }
     const walker = new PaintWalker(parts, visit);
     // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
     const read = new Set<number>();
@@ -849,8 +866,10 @@ export const walkPaints = (
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
+          forms,
           paint: event => walker.paint(event),
           drawn: event => walker.drawn(event),
+          endsWait: shallowest => walker.endsWait(shallowest),
           missingAppearance: event => walker.missingAppearance(event),
           ambiguous: detail => walker.ambiguous(detail),
           irregularToken: (offset, kind) => {

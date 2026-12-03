@@ -32,6 +32,7 @@ import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
 import { Clip, rectanglePath } from './clip.ts';
 import { directValues, MAX_OPERATIONS, readContentByteSpans, readTransientContent } from './contentOperations.ts';
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
+import { FormMemo } from './formMemo.ts';
 import { endsWhereRenderersEnd } from './inlineImageEnd.ts';
 import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
@@ -360,6 +361,8 @@ export interface InterpretHandlers {
    * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 92), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
+  /** Asked, when forms run once for each state, before a draw of a form whose first run made paint events is skipped, with the number of sources of the shallowest of them: true when a paint event with that many sources would end something the handler waits for, and the draw is then run, so that what the handler does at that event happens where running the form makes it happen. It must not call out of the interpretation. */
+  readonly endsWait?: (shallowest: number) => boolean;
   /** Given to the reader of every content stream as `LexContext.irregularToken`, with offsets in the token's stream. */
   readonly irregularToken?: (offset: number, kind: IrregularToken) => void;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
@@ -384,9 +387,16 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';
+  /**
+   * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
+   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
+   */
+  readonly forms?: 'every-draw' | 'once-per-state';
 }
 
 const ANNOTATION_MODES: ReadonlyArray<NonNullable<InterpretOptions['annotations']>> = ['printable', 'none', 'all'];
+
+const FORM_MODES: ReadonlyArray<NonNullable<InterpretOptions['forms']>> = ['every-draw', 'once-per-state'];
 
 /** The limits of the content interpreter, each a non-negative safe integer. */
 export type InterpreterLimits = Required<Pick<InterpretOptions, 'maxContentBytes' | 'maxOperations'>>;
@@ -910,6 +920,13 @@ class Interpreter {
   private decodedOnce = new Set<string>();
   private keptContent = new Map<string, KeptContent>();
   private keptRevision: number;
+  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
+  private readonly memo: FormMemo | undefined;
+  private activeStreams = 0;
+  private colouredGlyphPaints = 0;
+  private editedReads = 0;
+  private failedCallouts = 0;
+  private shallowest: number | undefined = undefined;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
@@ -917,6 +934,7 @@ class Interpreter {
     this.fonts = fonts;
     this.keptRevision = document.objects.objectRevision;
     this.optionalContent = options.optionalContent === 'ignore' ? undefined : options.optionalContent;
+    this.memo = options.forms === 'once-per-state' ? new FormMemo() : undefined;
     const limits = interpreterLimits('interpretPage', options);
     this.maxOperations = limits.maxOperations;
     this.maxContentBytes = limits.maxContentBytes;
@@ -1016,7 +1034,7 @@ class Interpreter {
     return value;
   }
 
-  // Font loading reads objects as it needs them, and a font object that cannot be parsed makes the font unusable rather than the content unreadable.
+  // Font loading reads objects as it needs them, and a font object that cannot be parsed makes the font unusable rather than the content unreadable. A failed load is not kept, and can call the caller's CMap provider, which may answer at the next load, so it keeps the run around it from being stored.
   private font<T>(font: string, read: () => T): T | undefined {
     try {
       return read();
@@ -1024,6 +1042,7 @@ class Interpreter {
       if (!unreadable(error)) {
         throw error;
       }
+      this.failedCallouts++;
       this.warn('font-unreadable', `font ${font}: ${error.message}`, true);
       return undefined;
     }
@@ -1341,21 +1360,33 @@ class Interpreter {
         }
       }
     }
-    stopAt(
-      this.handlers.paint?.({
-        kind,
-        colorSpaces,
-        resources: scope.resources,
-        resourceChain: scope.resourceChain,
-        spaceOf,
-        state,
-        context: scope.context,
-        markedContent: this.markedContent,
-        sequence: this.sequence++,
-        hidden: hidden !== false,
-        contested: hidden === 'contested',
-      }),
-    );
+    if (this.memo !== undefined) {
+      this.shallowest = Math.min(this.shallowest ?? Infinity, scope.context.sources.length);
+      this.countEditedLookups(colorSpaces);
+    }
+    const event: PaintEvent = {
+      kind,
+      colorSpaces,
+      resources: scope.resources,
+      resourceChain: scope.resourceChain,
+      spaceOf,
+      state,
+      context: scope.context,
+      markedContent: this.markedContent,
+      sequence: this.sequence++,
+      hidden: hidden !== false,
+      contested: hidden === 'contested',
+    };
+    let control: InterpretControl;
+    try {
+      control = this.handlers.paint?.(event);
+    } catch (error: unknown) {
+      if (unreadable(error)) {
+        this.failedCallouts++;
+      }
+      throw error;
+    }
+    stopAt(control);
   }
 
   private paintWith(
@@ -1501,7 +1532,7 @@ class Interpreter {
     const colour = base === undefined ? parent.parentColour : 'uncoloured-pattern';
     // A cell that a hidden paint would draw is hidden whole, and a reader need not run it.
     const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden !== false });
-    const data = this.decoded(stream, step.where);
+    const data = this.decoded(stream, step.where, undefined, reference);
     if (data !== undefined) {
       this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
     }
@@ -1547,7 +1578,11 @@ class Interpreter {
   }
 
   // `reference`, when given, is the indirect object `stream` was read from with no callback since, so that it still resolves to `stream`. A stream decoded a second time under a reference keeps its content for later draws, so a page that draws each form once holds and charges what it would without this. Kept content never exceeds maxContentBytes: each entry is run next, since only a stream already being drawn is refused, and `run` counts every run's bytes against that limit. A draw that reads kept content charges maxProcessedBytes what the decode that kept it charged for the stream's data and each filter's output, so that budget bounds the content interpreted across pages and calls as it does when every draw decodes; only the objects Filter and DecodeParms name are not read again, so where the document's cache is too small to keep them, neither they nor the objects it would drop to make room for them, such as the form's own dictionary, are parsed and charged again. Since those draws do not read them, the cache can also drop them sooner, and a later read of one then parses and charges it again.
-  private decoded(stream: PdfStream, where: string, reference?: PdfReference): StreamBytes | undefined {
+  // `origin` is the indirect object `stream` was read from, whether or not its content may be kept, so that a read of a stream an edit set or added is counted.
+  private decoded(stream: PdfStream, where: string, reference?: PdfReference, origin: PdfReference | undefined = reference): StreamBytes | undefined {
+    if (origin !== undefined && this.document.objects.changes.has(origin.objectNumber)) {
+      this.editedReads++;
+    }
     if (this.document.objects.objectRevision !== this.keptRevision) {
       this.keptRevision = this.document.objects.objectRevision;
       this.decodedOnce = new Set();
@@ -1624,12 +1659,14 @@ class Interpreter {
       owner = referenceKey(resources);
     }
     const current = own ?? this.page.resources;
+    const sources = [...parent.context.sources, source];
+    this.memo?.extend(parent.context.sources, sources);
     return {
       resources: current,
       resourceChain: this.chained(parent.resourceChain, current),
       inherited: own ?? (source.kind === 'tiling-pattern' ? undefined : parent.inherited),
       owner,
-      context: { sources: [...parent.context.sources, source], colour },
+      context: { sources, colour },
       label: () => `${source.kind} ${key}`,
       initial: state,
       pageText: parent.pageText && source.kind !== 'type3-glyph',
@@ -1676,8 +1713,12 @@ class Interpreter {
       this.markedContent = [];
     }
     this.markedFloor = this.markedContent.length;
+    const activeStreams = this.activeStreams;
     if (key !== undefined) {
       this.active.add(key);
+      if (this.memo !== undefined) {
+        this.activeStreams = this.memo.active(activeStreams, key);
+      }
     }
     this.depth++;
     try {
@@ -1710,6 +1751,7 @@ class Interpreter {
       if (key !== undefined) {
         this.active.delete(key);
       }
+      this.activeStreams = activeStreams;
       this.depth--;
     }
   }
@@ -2120,11 +2162,18 @@ class Interpreter {
     const name = glyph.glyphName;
     const value = name === undefined ? undefined : font.type3?.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
     const stream = this.deref(value);
-    const data = name === undefined || stream?.kind !== 'stream' ? undefined : this.decoded(stream, step.where);
+    const data =
+      name === undefined || stream?.kind !== 'stream'
+        ? undefined
+        : this.decoded(stream, step.where, undefined, value?.kind === 'reference' ? value : undefined);
     const described = data === undefined ? undefined : this.described(data);
     // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
     const paint = this.sequence;
-    this.paintWith('text', described === 'd1' || data === undefined ? this.state.fill : undefined, undefined, step, hidden);
+    const coloured = described === 'd1' || data === undefined;
+    if (coloured) {
+      this.colouredGlyphPaints++;
+    }
+    this.paintWith('text', coloured ? this.state.fill : undefined, undefined, step, hidden);
     if (name === undefined || stream?.kind !== 'stream' || data === undefined) {
       return;
     }
@@ -2581,6 +2630,7 @@ class Interpreter {
 
   private xObject(step: Step, name: Uint8Array): void {
     const { scope, where } = step;
+    const revision = this.document.objects.objectRevision;
     const value = this.resource(step, XOBJECT, name);
     const object = this.deref(value);
     if (object?.kind !== 'stream') {
@@ -2611,7 +2661,14 @@ class Interpreter {
         hidden,
         skippable: scope.skippable || own !== false,
       };
-      this.drawForm(where, { value, stream: object, parentScope: scope, drawing });
+      const key = this.memo === undefined || reference === undefined ? undefined : this.formKey(step, reference, hidden, revision);
+      if (key === undefined) {
+        this.drawForm(where, { value, stream: object, parentScope: scope, drawing });
+      } else {
+        this.memoised(key, revision, () => {
+          this.drawForm(where, { value, stream: object, parentScope: scope, drawing });
+        });
+      }
       return;
     }
     // 8.9.5, Table 89, ImageMask: "unmasked areas shall be painted using the current nonstroking colour".
@@ -2626,6 +2683,87 @@ class Interpreter {
     } else {
       this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden);
     }
+  }
+
+  // The key of a draw of a form that can be skipped, or undefined for a form an edit set or added, whose data its caller may change without an edit. Its parts other than colours and sources are a few numbers each, and colours and sources are described once for each object, so a key costs a bounded amount whatever the content.
+  private formKey({ scope }: Step, reference: PdfReference, hidden: Hiding, revision: number): string | undefined {
+    if (this.memo === undefined || this.document.objects.changes.has(reference.objectNumber)) {
+      return undefined;
+    }
+    const key = this.memo.key({
+      reference: referenceKey(reference),
+      revision,
+      depth: this.depth,
+      active: this.activeStreams,
+      sources: scope.context.sources,
+      colour: scope.context.colour,
+      resourceChain: scope.resourceChain,
+      inherited: scope.inherited,
+      hidden,
+      markedContent: this.markedContent,
+      state: this.state,
+    });
+    return key;
+  }
+
+  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it and how shallow its events were, unless the handler says one of them would end a wait, since a consumer can pair an earlier event with the next one at its depth or shallower and its response can call out to code that edits the document; otherwise draws, and stores the run unless the document was edited during it, it read a stream an edit set or added, whose data the caller may change without an edit, an error read as unreadable content came from the paint handler or a font load, either of which may succeed at the next draw, or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
+  private memoised(key: string, revision: number, draw: () => void): void {
+    const known = this.memo?.get(key);
+    const outer = this.shallowest;
+    if (known !== undefined && (known.shallowest === undefined || this.handlers.endsWait?.(known.shallowest) !== true)) {
+      for (const counter of this.counters) {
+        counter.paints += known.paints;
+        counter.visible += known.visible;
+        counter.seen += known.seen;
+      }
+      if (known.shallowest !== undefined) {
+        this.shallowest = Math.min(outer ?? Infinity, known.shallowest);
+      }
+      return;
+    }
+    const counter: PaintCount = { paints: 0, visible: 0, seen: 0 };
+    const glyphPaints = this.colouredGlyphPaints;
+    const editedReads = this.editedReads;
+    const failedCallouts = this.failedCallouts;
+    this.counters.push(counter);
+    this.shallowest = undefined;
+    let shallowest: number | undefined;
+    try {
+      draw();
+    } finally {
+      this.counters.pop();
+      shallowest = this.restoreShallowest(outer);
+    }
+    if (
+      this.document.objects.objectRevision === revision &&
+      this.colouredGlyphPaints === glyphPaints &&
+      this.editedReads === editedReads &&
+      this.failedCallouts === failedCallouts
+    ) {
+      this.memo?.store(key, { ...counter, shallowest });
+    }
+  }
+
+  // 8.6.6.3: a consumer reads an Indexed space's lookup for each paint in it, so a lookup stream an edit set or added, whose data the caller may change without an edit, is a read of it at each such paint.
+  private countEditedLookups(colorSpaces: ReadonlyArray<ColorSpaceUse>): void {
+    const { changes } = this.document.objects;
+    if (changes.size === 0) {
+      return;
+    }
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : this.quietly(value));
+    for (const { space } of colorSpaces) {
+      const lookup = space?.kind === 'array' ? space.items[3] : undefined;
+      if (lookup?.kind === 'reference' && changes.has(lookup.objectNumber) && colorSpaceFamily(read, space) === 'Indexed') {
+        this.editedReads++;
+      }
+    }
+  }
+
+  // Ends a run begun with no paint event: returns the fewest sources of a paint event it made, and makes the outer run's count include them.
+  private restoreShallowest(outer: number | undefined): number | undefined {
+    const inner = this.shallowest;
+    this.shallowest = inner === undefined ? outer : Math.min(outer ?? Infinity, inner);
+    return inner;
   }
 
   // 8.7.4.2: sh paints the shading named in the Shading resources, in the shading dictionary's ColorSpace (8.7.4.3, Table 78).
@@ -2786,6 +2924,14 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   }
   if (options.maxGlyphs !== undefined && (!Number.isSafeInteger(options.maxGlyphs) || options.maxGlyphs < 0)) {
     throw new InvalidArgumentError('maxGlyphs must be a non-negative safe integer');
+  }
+  const forms = options.forms ?? 'every-draw';
+  if (!FORM_MODES.includes(forms)) {
+    throw new InvalidArgumentError(`forms ${JSON.stringify(forms)} is not one of ${FORM_MODES.join(', ')}`);
+  }
+  // A skipped draw makes none of these events, and the key leaves out what they report beyond paints, such as whether a selection is skippable.
+  if (forms === 'once-per-state' && [options.select, options.text, options.cover, options.fontKey, options.glyph].some(handler => handler !== undefined)) {
+    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey or glyph handler');
   }
   const interpreter = new Interpreter(document, options, options.fonts ?? new FontCache(document, undefined));
   const { resources, owner } = pageResources(interpreter, page, { document, cache: options.inheritance ?? createInheritedCache() });
