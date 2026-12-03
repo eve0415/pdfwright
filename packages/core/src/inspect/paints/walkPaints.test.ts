@@ -11,7 +11,9 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../../document/operation.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
+import { withBudget } from '../../document/withBudget.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { pt } from '../../length/length.ts';
 import { pdfDictionary, pdfReference } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -1179,6 +1181,13 @@ const changing = (content: string, data: string, resources = '') => {
   return { bytes, change, restore };
 };
 
+// A page drawing form 110, which fills in grey 0, `draws` times, padded to one length whatever the count.
+const drawnBytes = (draws: number): Uint8Array =>
+  textPdfBytes({
+    pages: [{ content: '/Fm1 Do '.repeat(draws).padEnd(8000, ' '), resources: '/XObject<</Fm1 110 0 R>>' }],
+    objects: [{ number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter/ASCIIHexDecode', hex(`0 g ${FILL}`)) }],
+  });
+
 describe('options and limits', () => {
   it('refuses a page that is not a page, a callback that is not a function and options outside their types', () => {
     const loaded = twoFills();
@@ -1483,6 +1492,27 @@ describe('options and limits', () => {
       }
     });
     expect(greys).toStrictEqual([[0.25], [0], [0.75], [0.75]]);
+  });
+
+  it.each([
+    ["the document's budget", (budget: number) => [{ maxProcessedBytes: budget }, {}] as const],
+    ['a cap on the walk', (budget: number) => [{}, { maxProcessedBytes: budget }] as const],
+  ])('counts each draw of kept form content against %s as a decode of its data', (_name, limits) => {
+    // Each decode of form 110 charges its 37 bytes of ASCIIHexDecode data and its 18 decoded bytes, and the page draws it once or 1,000 times.
+    const once = loadDocument(drawnBytes(1));
+    const budget =
+      withBudget([once], {}, () => {
+        walkPaints(once, 0, none);
+        return currentMeter().used;
+      }) +
+      999 * (37 + 18);
+    const walk = (limit: number): number => {
+      const [load, options] = limits(limit);
+      return walkPaints(loadDocument(drawnBytes(1000), load), 0, none, options).paints;
+    };
+    expect(walk(budget)).toBe(1000);
+    expect(() => walk(budget - 1)).toThrow(ResourceLimitError);
+    expect(() => walk(budget - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('runs inside the document operation, sharing its budget with no other call', () => {
