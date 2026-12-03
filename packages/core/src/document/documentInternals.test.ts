@@ -305,6 +305,31 @@ describe('a processed-bytes cap and image work', () => {
       }),
     ).toStrictEqual(['done', 'done']);
   });
+
+  it('refuses a save from a callback again after the image size it declares was refused in the same call, with or without a cap', () => {
+    const outcomes = [{}, { maxProcessedBytes: Number.MAX_SAFE_INTEGER }].map(cap => {
+      const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
+      convertToCmyk(document, options);
+      const saves: Array<string> = [];
+      let first = true;
+      const visit = (): undefined => {
+        if (first) {
+          first = false;
+          for (const _attempt of [1, 2]) {
+            saves.push(
+              outcomeOf(() => {
+                document.save();
+              }),
+            );
+          }
+        }
+        return undefined;
+      };
+      return withBudget([document], { maxImageBytes: declared - 1 }, () => ({ walk: outcomeOf(() => walkPaints(document, 0, visit, cap)), saves }));
+    });
+    const refusedTwice = { walk: 'done', saves: ['max-image-bytes', 'max-image-bytes'] };
+    expect(outcomes).toStrictEqual([refusedTwice, refusedTwice]);
+  });
 });
 
 describe('options a caller without type checking passes', () => {
