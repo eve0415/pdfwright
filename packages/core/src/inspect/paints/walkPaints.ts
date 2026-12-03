@@ -50,9 +50,9 @@ export interface WalkPaintsOptions {
   readonly annotations?: 'printable' | 'none' | 'all';
   /** `default` reads optional content under the document's default configuration, as a printing application does (8.11.4.5); `ignore` reads every paint as visible, as a reader without optional content support draws it. Default `default`. */
   readonly optionalContent?: 'default' | 'ignore';
-  /** The content operations the page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. Default 10,000,000. */
+  /** The content operations the page may execute, counting a form's operations each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 10,000,000. */
   readonly maxOperations?: number;
-  /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn; past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
+  /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
   readonly maxContentBytes?: number;
   /** The glyphs the page's text may show; past it ResourceLimitError is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
