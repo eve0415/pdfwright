@@ -14,11 +14,6 @@ export class KeptResolutions<Space extends object, Chain extends object, Value> 
     this.limit = limit;
   }
 
-  /** The entries held strongly: one for each family name, or the absent space, that a value is kept for. */
-  get strongEntries(): number {
-    return this.names.size;
-  }
-
   get(space: Space | string | undefined, chain: Chain, key: string): Value | undefined {
     return this.byChain(space)?.get(chain)?.get(key);
   }

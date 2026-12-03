@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { KeptResolutions } from './keptResolutions.ts';
 
@@ -21,14 +21,20 @@ describe('kept resolutions', () => {
   });
 
   // A space parsed again is a new object; holding each copy strongly would keep every copy alive for the walk.
-  it('holds strongly only the named spaces, however many object spaces and chains it keeps values for', () => {
-    const kept = new KeptResolutions<object, object, number>(4096);
-    for (let index = 0; index < 1000; index++) {
-      kept.set({}, {}, '0.5', index);
-      kept.set('DeviceRGB', {}, '0.5', index);
-    }
-    kept.set('DeviceGray', {}, '0.5', 0);
-    expect(kept.strongEntries).toBe(2);
+  it('holds the object spaces and chains it keeps values for only as weak keys', () => {
+    const kept = new KeptResolutions<object, object, number>(8);
+    const [space, chain] = [{}, {}];
+    using weak = vi.spyOn(WeakMap.prototype, 'set');
+    using strong = vi.spyOn(Map.prototype, 'set');
+    kept.set(space, chain, '0.5', 1);
+    kept.set('DeviceRGB', chain, '0.5', 2);
+    const weakKeys = weak.mock.calls.map(([key]) => key);
+    const strongKeys = strong.mock.calls.map(([key]: ReadonlyArray<unknown>) => key);
+    expect([weakKeys.filter(key => key === space).length, weakKeys.filter(key => key === chain).length, strongKeys]).toStrictEqual([
+      1,
+      2,
+      ['0.5', 'DeviceRGB', '0.5'],
+    ]);
   });
 
   it('keeps values up to its limit and none past it until cleared', () => {
@@ -38,12 +44,6 @@ describe('kept resolutions', () => {
     const found = ['A', 'B', 'C'].map(space => kept.get(space, chain, '1'));
     kept.clear();
     const cleared = kept.get('A', chain, '1');
-    expect([stored, found, cleared, kept.set('C', chain, '1', 3), kept.strongEntries]).toStrictEqual([
-      [true, true, false],
-      [1, 2, undefined],
-      undefined,
-      true,
-      1,
-    ]);
+    expect([stored, found, cleared, kept.set('C', chain, '1', 3)]).toStrictEqual([[true, true, false], [1, 2, undefined], undefined, true]);
   });
 });
