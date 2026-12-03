@@ -379,7 +379,7 @@ const huffmanTables = (
     }
     position += 16;
     chargeSegments(tables, 16 + symbolCount);
-    // ITU-T T.81 (1992), B.2.4.2 and Table B.5: each value Vi,j is one byte, so a table of more than 256 codes repeats a value; libjpeg refuses such a table wherever it is defined.
+    // ITU-T T.81 (1992), B.2.4.2 and Table B.5 make each value Vi,j one byte and set no limit on how many a table lists, so a table of more than 256 values must repeat one. libjpeg, whose tables hold 256 values, refuses such a table wherever it is defined, and qpdf, MuPDF and djpeg fail on it, so it is refused here.
     if (position + symbolCount > end || symbolCount === 0 || symbolCount > 256) {
       return invalid(position, 'Huffman values are invalid');
     }
