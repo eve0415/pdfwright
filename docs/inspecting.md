@@ -66,6 +66,7 @@ The steps a test costs are:
 - A path of 16 edges or more lists its edges by horizontal band at its first test, at one step per edge, one per edge for each division into bands it tries, one per band and two per entry.
 - After that listing, a point test walks only the edges listed in its band, and a box with horizontal and vertical sides tests only the edges listed in the bands its height spans, at one more step for each band and entry it reads.
 - A point outside the bounds of any path of the clip, or farther than 10⁻⁶ inside an axis-aligned rectangle or inside every path of a clip made only of them, takes one step.
+- A subpath of one point, which has no edge and bounds no area, is left out of its path and of the path's bounds, so no test walks it; it still counts towards the 10,000 vertices below.
 
 Past the budget, the call throws `ResourceLimitError` with reason `max-processed-bytes`.
 A clip of more than 10,000 vertices is not tested: the glyphs under it are classified `unknown` and cost nothing, while a clip just under that size is charged for each test.
