@@ -5,7 +5,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
 
 import { ByteSource } from './byteSource.ts';
-import { BLOCK_BYTES, EndstreamIndex } from './endstreamIndex.ts';
+import { BLOCK_BYTES, EndstreamIndex, follow } from './endstreamIndex.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
@@ -67,6 +67,9 @@ const budgeted = (index: EndstreamIndex, starts: ReadonlyArray<number>, budget: 
     }
   });
 
+// A keyword followed by endobj at `keyword`, and another at 2,000, in the second block.
+const keywordsAt = (keyword: number): ByteSource => new ByteSource(encode(`${`${'x'.repeat(keyword)}endstream endobj`.padEnd(2000, 'x')}endstream endobj`));
+
 describe('endstream index', () => {
   it('prefers the second of two keywords when endobj follows only it, and else takes the first', () => {
     // Keywords at 2, 15, 33 and 43, and endobj after the second only.
@@ -91,6 +94,19 @@ describe('endstream index', () => {
       [2, BLOCK_BYTES],
       [last, BLOCK_BYTES],
       [last, 0],
+    ]);
+  });
+
+  it('finds a keyword that starts in the last bytes of a block, searched from before it, from it and from one byte past it', () => {
+    // A keyword that ends with the first block, and one that starts at its last byte.
+    const ending = BLOCK_BYTES - 9;
+    const last = BLOCK_BYTES - 1;
+    expect([
+      searches(keywordsAt(ending), [0, ending, ending + 1]).map(([found]) => found),
+      searches(keywordsAt(last), [0, last, last + 1]).map(([found]) => found),
+    ]).toStrictEqual([
+      [ending, ending, 2000],
+      [last, last, 2000],
     ]);
   });
 
@@ -166,6 +182,43 @@ describe('endstream index', () => {
       { end: 3011, read: 0 },
       { end: 3011, read: 0 },
     ]);
+  });
+});
+
+// `length` blocks that each link to the next, then a block that holds keywords, read through a view that counts the entries read.
+const chain = (length: number) => {
+  const target = Int32Array.from({ length: length + 1 }, (_, block) => (block < length ? block + 1 : -1));
+  let reads = 0;
+  const blocks = new Proxy(target, {
+    get: (array, key) => {
+      if (key === 'length') {
+        return array.length;
+      }
+      reads++;
+      return typeof key === 'string' ? array[Number(key)] : undefined;
+    },
+    set: (array, key, value: number) => {
+      array[Number(key.toString())] = value;
+      return true;
+    },
+  });
+  return { blocks, reads: () => reads };
+};
+
+// What following a chain of `length` links from 64 blocks spread along it finds once the chain has been followed from its start, and how many entries those follows read.
+const followed = (length: number): readonly [ReadonlyArray<number>, number] => {
+  const { blocks, reads } = chain(length);
+  follow(blocks, 0);
+  const before = reads();
+  const found = Array.from({ length: 64 }, (_, index) => follow(blocks, Math.floor((index * length) / 64)));
+  return [found, reads() - before];
+};
+
+describe('block links', () => {
+  it('shortens the links it follows, so that following any part of the chain again reads as many entries however long the chain is', () => {
+    const [shortFound, shortReads] = followed(2048);
+    const [longFound, longReads] = followed(4096);
+    expect([shortFound, longFound, longReads]).toStrictEqual([Array.from({ length: 64 }, () => 2048), Array.from({ length: 64 }, () => 4096), shortReads]);
   });
 });
 

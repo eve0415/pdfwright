@@ -23,7 +23,7 @@ export interface BlankReach {
 export type IndexReads = 'charged' | 'uncharged';
 
 // Follows the next-block links of `blocks` from `start` to the first block that is not a link (a positive entry), shortening the links it passed to point there.
-const follow = (blocks: Int32Array, start: number): number => {
+export const follow = (blocks: Int32Array, start: number): number => {
   let block = start;
   while (block < blocks.length && (blocks[block] ?? 0) > 0) {
     block = blocks[block] ?? blocks.length;
