@@ -419,6 +419,19 @@ describe('JPEG image registration', () => {
       expect(run).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     }
   });
+
+  it('refuses progressive output past the processed-bytes budget before it allocates coefficients', () => {
+    // A progressive frame is validated at full scale, 8 by 8 by 3 bytes; a coefficient limit of 1 byte shows whether the scans were reached.
+    const data = imageJpeg(3, true);
+    const options: PrepareJpegImageOptions = { width: 8, height: 8, components: 3, bitsPerComponent: 8, data };
+    const over = () => prepareJpegImage(options, { maxProcessedBytes: data.length + 191, maxCoefficientBytes: 1 });
+    expect(over).toThrow(ResourceLimitError);
+    expect(over).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    const fits = () => prepareJpegImage(options, { maxProcessedBytes: data.length + 192, maxCoefficientBytes: 1 });
+    expect(fits).toThrow(ResourceLimitError);
+    expect(fits).toThrow(expect.objectContaining({ reason: 'max-coefficient-bytes' }));
+  });
+
   it.each([1, 3, 4] as const)('preserves baseline and progressive JPEG streams with %s components', components => {
     for (const progressive of [false, true]) {
       for (const adobe of [false, true]) {

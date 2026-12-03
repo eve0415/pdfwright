@@ -233,6 +233,10 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
       if (jpeg.progressive) {
         jpeg = decodeJpeg(data, { ...options, scale: 'full' });
       }
+      // The headers give the rows' size at the validation scale, so output past the budget left is refused before any scan is decoded or coefficient buffer allocated.
+      if (jpeg.width * jpeg.height * jpeg.components > context.meter.remaining) {
+        context.meter.refuse();
+      }
       for (const row of jpeg.rows()) {
         context.meter.charge(row.length);
       }

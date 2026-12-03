@@ -107,6 +107,7 @@ For prediction, the components, bit depth and columns must equal the image's lay
 The same rules apply to a mask's own dimensions and one 8-bit component.
 
 JPEG preparation reads the headers and decodes the scans once to check entropy data, at eighth scale for sequential frames and full scale for progressive frames, whose AC codes are not checked at eighth scale.
+The rows that decode yields, width × height × components bytes at that scale, are checked against what is left of `maxProcessedBytes` before any scan is decoded, so a JPEG whose output cannot fit is refused with `max-processed-bytes` before its coefficient buffer is allocated.
 It accepts 8-bit sequential and progressive frames and checks the frame dimensions and component count: 1 for gray or Separation, 3 for RGB and 4 for CMYK (ISO 32000-1:2008, 7.4.8 and 8.9.5.1).
 A JPEG cannot be a 1-bit stencil.
 Four-component JPEGs with Adobe APP14 get `/Decode [1 0 1 0 1 0 1 0]`, following the reader's `invertedCmyk` hint; other JPEGs keep their normal decode range.
