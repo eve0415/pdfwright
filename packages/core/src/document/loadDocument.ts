@@ -98,7 +98,19 @@ export interface LoadOptions {
   maxRecoveredObjects?: number;
   /** Whether newly added colorant names must use ASCII bytes 0x21 through 0x7E, excluding spaces. */
   colorantPolicy?: { asciiOnly?: boolean };
+  /**
+   * Called before the document parses an object of the source and before it decodes an object stream, from the first read of the catalog during loading through every later call, however deep in a resolution: a stream's indirect Length, Filter, DecodeParms and decoder values, the object stream that holds a member, and the reads a walk or a save makes again to check how objects are written. A member read reports the member, then the object stream's own object when it is parsed, then the object stream's decode, so a refusal at the member comes before anything of the object stream is read.
+   * Reads the caches serve are not reported, so which calls report what depends on what the caches hold, as charges do. Reading the cross-reference data and the scan that reconstructs a damaged file's index, which run before the index exists and are bounded by `maxRecoveredObjects` and `maxProcessedBytes`, are not reported.
+   * Throwing refuses the read: nothing of it has been parsed or decoded, and the call throws ResourceLimitError with reason `read-refused` and the thrown value as its `cause`, which every reader that tolerates damage lets through as it lets an exhausted budget through.
+   * The callback must not read the document it observes: a read of its objects from inside the callback, served from a cache or not, throws InvalidArgumentError with reason `read-observer-reentry`, and that error leaving the callback refuses the read as any other throw does. `objectLocation`, which reads only the index, may be called. A value that is not a function throws InvalidArgumentError.
+   */
+  beforeRead?: (read: SourceRead) => void;
 }
+
+/** A read of the source a loaded document is about to make because none of its caches holds the parsed object or decoded object stream it needs: the parse of object `objectNumber` where the index locates it, or the decode of object stream `objectNumber`, whose object is at `offset` in the file. */
+export type SourceRead =
+  | { readonly kind: 'object'; readonly objectNumber: number; readonly location: Extract<ObjectLocation, { readonly kind: 'file' | 'object-stream' }> }
+  | { readonly kind: 'object-stream'; readonly objectNumber: number; readonly offset: number };
 
 /** Selects auto, incremental, or full save, defaulting to auto and five real fraction digits; table gaps are limited to 100,000 entries and generated cross-reference entries to ten million, with ResourceLimitError for overflow, InvalidArgumentError reason `signed-document` for a protected full rewrite, and `color-conversion` for an incremental save after colour conversion under ISO 32000-1:2008, 7.5.6–7.5.8, and reason `object-number-limit` for a save that would number an object above 2,147,483,647. */
 export interface SaveOptions {
@@ -156,7 +168,7 @@ export interface LoadedDocument {
    * The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
    * Reading the same reference again is a cache hit while the object is still cached. After eviction the next read parses the object again. A converted image generates fresh stream bytes on each read.
    * Free, absent and deleted references read as null, and a generation mismatch behaves as in `get`.
-   * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it.
+   * Parsing a stream resolves an indirect `/Length` (ISO 32000-1:2008, 7.3.8.2), which can decode the object stream that holds it; `LoadOptions.beforeRead` reports that before it runs.
    */
   read: (reference: PdfReference) => ReadonlyPdfObject;
   /**
@@ -226,6 +238,18 @@ const count = (value: number | undefined, fallback: number, name: string): numbe
   return result;
 };
 
+const isObserver = (value: unknown): value is (read: SourceRead) => void => typeof value === 'function';
+
+const observer = (beforeRead: unknown): ((read: SourceRead) => void) | undefined => {
+  if (beforeRead === undefined) {
+    return undefined;
+  }
+  if (!isObserver(beforeRead)) {
+    throw new InvalidArgumentError('beforeRead must be a function');
+  }
+  return beforeRead;
+};
+
 const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession['options'] => ({
   maxDecodedBytes: count(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
   maxNesting: count(options.maxNesting, 256, 'maxNesting'),
@@ -236,6 +260,7 @@ const sessionOptions = (options: LoadOptions, sourceLength: number): LoadSession
   generationMismatch: options.generationMismatch ?? 'error',
   recovery: options.recovery ?? 'refuse-ambiguous',
   maxRecoveredObjects: count(options.maxRecoveredObjects, defaultMaxRecoveredObjects(sourceLength), 'maxRecoveredObjects'),
+  beforeRead: observer(options.beforeRead),
 });
 
 const recoverySaveWarnings = (warnings: ReadonlyArray<LoadWarning>): Array<SaveWarning> => {

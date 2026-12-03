@@ -7,9 +7,11 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { FileParseLimits } from '../parse/parseObject.ts';
 import type { ObjectIndex } from '../xref/objectIndex.ts';
 import type { DecodedObjectStream, ObjectStreamContext } from '../xref/objectStream.ts';
+import type { SourceRead } from './loadDocument.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { isExhausted } from '../error/workBudget.ts';
@@ -32,6 +34,8 @@ export interface StoreContext extends ObjectStreamContext {
   readonly generationMismatch: 'error' | 'null';
   /** Approximate budget, in bytes, of each of the cache of parsed objects and the pool of spare decoded object streams; the four object streams used last are kept decoded outside both. */
   readonly parsedObjectCacheBytes: number;
+  /** Called before each parse of an object of the source and each decode of an object stream; a throw refuses the read. */
+  readonly beforeRead?: ((read: SourceRead) => void) | undefined;
 }
 
 /** Where a compressed object's value is: its span in the decoded object stream. */
@@ -170,12 +174,56 @@ export class ObjectStore {
   private readonly dangling = new Set<string>();
   // Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own.
   private readonly endstreams: EndstreamIndex;
+  private readonly beforeRead: ((read: SourceRead) => void) | undefined;
+  // Whether beforeRead is running, during which no object of the store may be read.
+  private observing = false;
 
   constructor(source: ByteSource, index: ObjectIndex, context: StoreContext) {
     this.source = source;
     this.index = index;
     this.context = context;
     this.endstreams = context.endstreams ?? new EndstreamIndex(source);
+    this.beforeRead = context.beforeRead;
+  }
+
+  // Refuses a read of the store's objects made from inside beforeRead, whether a cache would serve it or not.
+  private enter(): void {
+    if (this.observing) {
+      throw new InvalidArgumentError('the beforeRead callback read an object of the document it observes', 'read-observer-reentry');
+    }
+  }
+
+  // Reports to beforeRead the parse of object `objectNumber` where the index locates it, before the parse starts; nothing for an object the index does not locate.
+  private announceObject(objectNumber: number): void {
+    if (this.beforeRead === undefined) {
+      return;
+    }
+    const entry = this.index.get(objectNumber);
+    if (entry.type === IN_FILE) {
+      this.announce(this.beforeRead, { kind: 'object', objectNumber, location: { kind: 'file', offset: entry.location } });
+    } else if (entry.type === COMPRESSED) {
+      this.announce(this.beforeRead, { kind: 'object', objectNumber, location: { kind: 'object-stream', stream: entry.location, index: entry.generation } });
+    }
+  }
+
+  // Reports to beforeRead the decode of object stream `streamNumber`, before the decode starts.
+  private announceStream(streamNumber: number): void {
+    if (this.beforeRead !== undefined) {
+      this.announce(this.beforeRead, { kind: 'object-stream', objectNumber: streamNumber, offset: this.index.get(streamNumber).location });
+    }
+  }
+
+  // Runs beforeRead with no read of the store allowed, turning its throw into the refusal of the read, an exhaustion that every tolerant reader lets through.
+  private announce(beforeRead: (read: SourceRead) => void, read: SourceRead): void {
+    this.observing = true;
+    try {
+      beforeRead(read);
+    } catch (error: unknown) {
+      const what = read.kind === 'object' ? `the parse of object ${String(read.objectNumber)}` : `the decode of object stream ${String(read.objectNumber)}`;
+      throw new ResourceLimitError('read-refused', `beforeRead refused ${what}`, undefined, { cause: error });
+    } finally {
+      this.observing = false;
+    }
   }
 
   /** Parsing limits retained from the load and reused when source syntax is parsed again. */
@@ -321,6 +369,7 @@ export class ObjectStore {
    * Warnings from decoding a stream are reported when it is decoded, so a stream read again from the four or from the spare pool reports none of them again.
    */
   objectStream(objectNumber: number): DecodedObjectStream {
+    this.enter();
     const pinned = this.pinned.get(objectNumber);
     if (pinned !== undefined) {
       this.pinned.delete(objectNumber);
@@ -384,6 +433,7 @@ export class ObjectStore {
         readDecodeInputs(object.value, deref);
         return spare;
       }
+      this.announceStream(objectNumber);
       const stream = decodeObjectStream(
         objectNumber,
         object?.value ?? { kind: 'null' },
@@ -434,13 +484,16 @@ export class ObjectStore {
    * `aside` runs the reads of other objects the parse needs: resolving an indirect Length, and decoding the object stream that holds the object.
    */
   parse(objectNumber: number, data: 'read' | 'skip' = 'read', aside?: Aside): StoredObject | undefined {
+    this.enter();
     const entry = this.index.get(objectNumber);
     if (entry.type === COMPRESSED) {
+      this.announceObject(objectNumber);
       return this.parseCompressed(objectNumber, entry.location, entry.generation, aside);
     }
     if (entry.type !== IN_FILE) {
       return undefined;
     }
+    this.announceObject(objectNumber);
     this.nest();
     this.resolving.add(objectNumber);
     try {
@@ -485,6 +538,7 @@ export class ObjectStore {
    * `aside` runs the reads of other objects a parse needs, as for `parse`; a cached object needs none.
    */
   loadWithoutData(objectNumber: number, aside?: Aside): StoredObject | undefined {
+    this.enter();
     this.watcher?.(objectNumber);
     const hit = this.cachedObject(objectNumber);
     if (hit !== undefined) {
@@ -502,6 +556,7 @@ export class ObjectStore {
 
   /** Tells a watcher that an object was read otherwise than from the store, as one that was set is. */
   noteRead(objectNumber: number): void {
+    this.enter();
     this.watcher?.(objectNumber);
   }
 
@@ -524,6 +579,7 @@ export class ObjectStore {
    * Only the exhaustion of an operation's budget is thrown.
    */
   spelling(objectNumber: number, decoded: Map<number, DecodedObjectStream> = new Map<number, DecodedObjectStream>()): Spelling {
+    this.enter();
     const known = this.spellings.get(objectNumber);
     if (known !== undefined) {
       return known;
@@ -550,6 +606,7 @@ export class ObjectStore {
 
   // Reads an object of the file again from its span, without the store's caches or its record of what is being read. `lengthOf` gives the value of an indirect Length.
   private reread(objectNumber: number, data: 'read' | 'skip', lengthOf: (objectNumber: number) => number | undefined): Reread {
+    this.announceObject(objectNumber);
     const entry = this.index.get(objectNumber);
     // What the parse's callbacks find.
     const read = { regular: true, carriageReturn: false, missingEndobj: false };
@@ -736,6 +793,7 @@ export class ObjectStore {
       }
       return this.cachedObject(item.objectNumber)?.object.value ?? this.leaf(item.objectNumber).value;
     };
+    this.announceStream(streamNumber);
     const stream = decodeObjectStream(streamNumber, value, { ...this.context, warn: quietly, deref }, currentMeter());
     decoded.set(streamNumber, stream);
     return stream;
@@ -776,6 +834,7 @@ export class ObjectStore {
   private member(objectNumber: number, entry: { readonly location: number; readonly generation: number }, decoded: Map<number, DecodedObjectStream>): Reread {
     let regular = true;
     let carriageReturn = false;
+    this.announceObject(objectNumber);
     const value = parseMember(
       this.decodedStream(entry.location, decoded),
       { objectNumber, index: entry.generation },
@@ -797,6 +856,7 @@ export class ObjectStore {
 
   /** The parsed object, from the cache when present. */
   load(objectNumber: number): StoredObject | undefined {
+    this.enter();
     this.watcher?.(objectNumber);
     const hit = this.cachedObject(objectNumber);
     if (hit !== undefined) {
@@ -816,6 +876,7 @@ export class ObjectStore {
    * pdfwright throws ParseError for a reference whose generation differs from the in-use entry's unless generationMismatch is 'null'.
    */
   resolve(objectNumber: number, generation: number): PdfObject {
+    this.enter();
     const entry = this.index.get(objectNumber);
     if (entry.type !== IN_FILE && entry.type !== COMPRESSED) {
       this.watcher?.(objectNumber);

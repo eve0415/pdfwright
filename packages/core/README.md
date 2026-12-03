@@ -770,6 +770,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
 - `object-values` — Values in one content operand, including its root value.
 - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
+- `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
 - `recursive-form` — A form XObject paints itself through Do operators.
 - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
 - `reference-depth` — References followed when describing a compared value.
@@ -824,6 +825,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
 - `budget-options` — `createBudget` was given options that are not a plain object or that name a limit that is not a non-negative safe integer.
 - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
+- `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
 
 ### `InvalidProfileReason`
 
