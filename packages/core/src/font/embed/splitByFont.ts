@@ -11,14 +11,15 @@ export interface FontRun {
 }
 
 interface Coverage {
-  readonly exact: Set<number>;
-  readonly fallback: Set<number>;
+  readonly first: number;
+  readonly exact: boolean;
 }
 
 /**
  * Splits text into runs that keep each base and its following marks in one font, with the same canonical composition and variation sequences as `show`.
  * A cluster stays in the preceding font if that font covers it, or takes the first font that does. A font that covers every explicit variation sequence takes precedence over one that falls back to a base glyph.
  * If no font covers a cluster, its run has an undefined font. Unattached variation selectors stay in the surrounding run so the run texts join back to the input.
+ * Each distinct cluster scans the fonts up to the first exact match once. Each occurrence can also check its preceding font, so the work is bounded by the text length plus the total length of the distinct clusters times the number of fonts.
  * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. Use `drawGlyphs` for fully shaped text.
  * Throws InvalidArgumentError for a font `parseTrueTypeFont` did not return, or ResourceLimitError with reason glyph-cluster-text for a combining cluster over 256 UTF-16 code units.
  */
@@ -39,22 +40,18 @@ export const splitByFont = (text: string, fonts: ReadonlyArray<TrueTypeFont>): R
     }
   };
   if (!hasMarkCodePoints(text)) {
-    const cache = new Map<string, Set<number>>();
+    const cache = new Map<string, number>();
     for (const character of text) {
-      let covered = cache.get(character);
-      if (covered === undefined) {
-        const codePoint = character.codePointAt(0) ?? 0;
-        covered = new Set();
-        for (const [index, candidate] of candidates.entries()) {
-          if (baseGlyph(candidate.font, codePoint) !== 0) {
-            covered.add(index);
-          }
-        }
-        cache.set(character, covered);
+      const codePoint = character.codePointAt(0) ?? 0;
+      let first = cache.get(character);
+      if (first === undefined) {
+        first = candidates.findIndex(candidate => baseGlyph(candidate.font, codePoint) !== 0);
+        cache.set(character, first);
       }
       const last = runs.at(-1);
       const current = last?.font;
-      const font = current !== undefined && covered.has(current) ? current : covered.values().next().value;
+      const stay = first !== -1 && current !== undefined && current > first ? candidates[current] : undefined;
+      const font = stay !== undefined && baseGlyph(stay.font, codePoint) !== 0 ? current : first === -1 ? undefined : first;
       append(character, last, font);
     }
     return runs.map(run => Object.freeze(run));
@@ -69,19 +66,33 @@ export const splitByFont = (text: string, fonts: ReadonlyArray<TrueTypeFont>): R
     const key = cluster.units.map(unit => unit.text).join('');
     let coverage = cache.get(key);
     if (coverage === undefined) {
-      coverage = { exact: new Set(), fallback: new Set() };
+      let firstExact = -1;
+      let firstFallback = -1;
       for (const [index, candidate] of candidates.entries()) {
         const { glyphs, exact } = mapCluster(cluster.units, candidate.font, candidate.internals);
         if (glyphs.every(glyph => glyph.glyph !== 0)) {
-          (exact ? coverage.exact : coverage.fallback).add(index);
+          if (exact) {
+            firstExact = index;
+            break;
+          }
+          if (firstFallback === -1) {
+            firstFallback = index;
+          }
         }
       }
+      coverage = firstExact === -1 ? { first: firstFallback, exact: false } : { first: firstExact, exact: true };
       cache.set(key, coverage);
     }
-    const preferred = coverage.exact.size > 0 ? coverage.exact : coverage.fallback;
     const last = runs.at(-1);
     const current = last?.font;
-    const font = current !== undefined && preferred.has(current) ? current : preferred.values().next().value;
+    const stay = coverage.first !== -1 && current !== undefined && current > coverage.first ? candidates[current] : undefined;
+    let font = coverage.first === -1 ? undefined : coverage.first;
+    if (stay !== undefined) {
+      const { glyphs, exact } = mapCluster(cluster.units, stay.font, stay.internals);
+      if (exact === coverage.exact && glyphs.every(glyph => glyph.glyph !== 0)) {
+        font = current;
+      }
+    }
     append(leading + cluster.text, last, font);
     leading = '';
   }

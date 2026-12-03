@@ -14,6 +14,20 @@ import { splitByFont } from './splitByFont.ts';
 
 const GLYPHS = [{ advance: 500 }, { advance: 600 }, { advance: 700 }, { advance: 800 }, { advance: 900 }];
 
+const countGlyphLookups = (font: ReturnType<typeof parseTrueTypeFont>, lookup: () => void): ReturnType<typeof parseTrueTypeFont> => {
+  const cmap = trueTypeInternalsOf(font)?.cmap;
+  if (cmap !== undefined) {
+    const glyph = cmap.glyph.bind(cmap);
+    Object.defineProperty(cmap, 'glyph', {
+      value: (codePoint: number): number | undefined => {
+        lookup();
+        return glyph(codePoint);
+      },
+    });
+  }
+  return font;
+};
+
 // The first font maps A and B and U+845B without variants; the second maps A, B, C and U+845B with a variant for VS17.
 const FIRST = parseTrueTypeFont(
   syntheticTrueType({
@@ -173,25 +187,38 @@ describe('splitByFont', () => {
   });
 
   it('looks each distinct character up in each font once, however often the text repeats it', () => {
-    // A call-through counter on each font's Unicode subtable counts the lookups.
     let lookups = 0;
-    const fonts = Array.from({ length: 40 }, (_, index) => {
-      const font = parseTrueTypeFont(syntheticTrueType({ name: `Count${String(index)}`, glyphs: GLYPHS, characters: [[0x41 + index, 1]] }));
-      const cmap = trueTypeInternalsOf(font)?.cmap;
-      if (cmap !== undefined) {
-        const glyph = cmap.glyph.bind(cmap);
-        Object.defineProperty(cmap, 'glyph', {
-          value: (codePoint: number): number | undefined => {
-            lookups++;
-            return glyph(codePoint);
-          },
-        });
-      }
-      return font;
-    });
+    const fonts = Array.from({ length: 40 }, (_, index) =>
+      countGlyphLookups(parseTrueTypeFont(syntheticTrueType({ name: `Count${String(index)}`, glyphs: GLYPHS, characters: [[0x41 + index, 1]] })), () => {
+        lookups++;
+      }),
+    );
     // No font maps ?, so the cluster is looked up in all 40 fonts, once.
     expect(splitByFont('?'.repeat(10_000), fonts)).toStrictEqual([{ font: undefined, text: '?'.repeat(10_000) }]);
     expect(lookups).toBe(40);
+  });
+
+  it('stays within 5,999 lookups for 2,000 different characters covered by the first of ten fonts', () => {
+    let lookups = 0;
+    const points = Array.from({ length: 2000 }, (_, index) => 0x4e_00 + index);
+    const fonts = Array.from({ length: 10 }, (_, index) =>
+      countGlyphLookups(
+        parseTrueTypeFont(
+          syntheticTrueType({
+            name: `Kanji${String(index)}`,
+            glyphs: GLYPHS,
+            characters: index === 0 ? points.map(codePoint => [codePoint, 1]) : [[0x41 + index, 1]],
+          }),
+        ),
+        () => {
+          lookups++;
+        },
+      ),
+    );
+    const text = String.fromCodePoint(...points);
+    expect(splitByFont(text, fonts)).toStrictEqual([{ font: 0, text }]);
+    expect(lookups).toBeLessThanOrEqual(5999);
+    expect(lookups).toBe(2000);
   });
 
   it('refuses a font this library did not read', () => {
