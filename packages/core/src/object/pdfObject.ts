@@ -150,7 +150,7 @@ export const pdfDictionary = (entries: PdfDictionaryEntries = new PdfDictionaryE
 });
 
 // ISO 32000-1:2008, 7.3.10 and Annex C, Table C.1.
-export const validateReferenceNumbers = (objectNumber: number, generation: number): void => {
+const validateReferenceNumbers = (objectNumber: number, generation: number): void => {
   if (!Number.isSafeInteger(objectNumber) || objectNumber < 1 || objectNumber > 2_147_483_647) {
     throw new InvalidArgumentError('invalid object number');
   }
