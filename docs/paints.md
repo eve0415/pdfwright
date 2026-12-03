@@ -79,9 +79,13 @@ Optional content is read as `listColorants` reads it, apart from what it hides o
 
 A skipped draw reports nothing: no paints, no warnings, and so no transform, sources or marked content for that placement.
 `paints` and `operations` count only what was walked.
+`visit` is called only for the paints walked, so it is called fewer times than in `every-draw`, and a callback that acts on its nth call, or returns `'stop'` after a count, sees a different paint there.
 
 Its `Do` operation counts against `maxOperations` and its bytes in the content that draws it against `maxContentBytes`.
 Nothing of the form counts, neither its decode nor its content nor its glyphs.
+
+A draw that is walked, in a state not walked before or for any reason below, counts as in `every-draw`.
+It may read the form's content decoded earlier on the page rather than decoding it again, but it charges `maxProcessedBytes` what that decode charged, so its charge is that of `every-draw`.
 
 ### What stays equal to `every-draw`
 
@@ -141,6 +145,23 @@ A walk of a form in which `visit` throws a `ParseError` or `UnsupportedFeatureEr
 
 A page keeps up to 4,096 states, and up to 1,048,576 characters (UTF-16 code units) of their keys and of the descriptions of colours and content streams the keys share.
 Past either bound a draw in a new state is walked as in `every-draw` and not kept, and the states already kept still skip their draws.
+
+### What the result counts
+
+With `forms: 'once-per-state'` the walk's result carries `formReuse`, which `every-draw` leaves out.
+It counts the draws of that one call:
+
+- `skipped`, the draws skipped because the form was walked before in an equal state
+- `pastBounds`, the draws walked in a state the page could not keep because it had reached one of the bounds above, each draw in that state, the first among them
+
+A walk whose `pastBounds` is above 0 met more states than a page keeps, and its repeated draws in the states past the bounds cost what they cost in `every-draw`.
+The bounds are not the only reason a draw is walked rather than skipped, and the others count in neither field:
+
+- a draw in a state not walked before
+- a draw of a form listed in [What is walked at every draw](#what-is-walked-at-every-draw)
+- a draw in a state whose walk was not kept, because the document was edited during it or for a reason listed there
+- a draw walked again while Type 3 text waits
+- a draw whose state differs only in a value compared by identity
 
 ## Limits and costs
 
