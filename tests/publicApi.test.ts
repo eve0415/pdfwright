@@ -334,7 +334,7 @@ describe('borrowed loaded objects', () => {
     expect(loadDocument(file.bytes, { generationMismatch: 'null' }).read(wrong)).toStrictEqual({ kind: 'null' });
   });
 
-  it('exposes read-only objects and dictionary entries', () => {
+  it('exposes read-only objects, dictionary entries, array items and scalar fields', () => {
     const document = loadDocument(file.bytes);
     const borrowed = document.read(dictionary);
     expectTypeOf(borrowed).toEqualTypeOf<ReadonlyPdfObject>();
@@ -346,10 +346,25 @@ describe('borrowed loaded objects', () => {
     expectTypeOf(borrowed.entries).toEqualTypeOf<ReadonlyPdfDictionary>();
     expectTypeOf(borrowed.entries.get(values)).toEqualTypeOf<ReadonlyPdfDirectObject | undefined>();
     expectTypeOf<'set'>().not.toExtend<keyof ReadonlyPdfDictionary>();
-    expect(borrowed.entries.get(values)).toStrictEqual({ kind: 'array', items: integers(2, 5) });
+    const array = borrowed.entries.get(values);
+    expect(array).toStrictEqual({ kind: 'array', items: integers(2, 5) });
+    const borrowedStream = document.read(stream);
+    if (borrowedStream.kind !== 'stream' || array?.kind !== 'array') {
+      throw new Error('expected a stream and an array');
+    }
+    const [integer] = array.items;
+    if (integer?.kind !== 'integer') {
+      throw new Error('expected an integer');
+    }
+    // @ts-expect-error Borrowed stream dictionaries do not expose set.
+    expectTypeOf<typeof borrowedStream.dictionary.set>().toExtend<unknown>();
+    // @ts-expect-error Borrowed arrays do not expose push.
+    expectTypeOf<typeof array.items.push>().toExtend<unknown>();
     expectTypeOf(() => {
       // @ts-expect-error Replacing an object requires a mutable PDF value.
       document.set(dictionary, borrowed);
+      // @ts-expect-error Borrowed integer fields are read-only.
+      integer.value = 1;
     }).toEqualTypeOf<() => void>();
   });
 });
