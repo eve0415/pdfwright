@@ -567,51 +567,66 @@ describe('codespace checks', () => {
 });
 
 describe('clipping', () => {
-  it('intersects the clip with a path after the operator that paints it, in page space, until Q', () => {
-    const { texts, paints } = textRun('q 2 0 0 2 0 0 cm 0 0 50 50 re W f BT /F1 10 Tf (A) Tj ET Q BT /F1 10 Tf (A) Tj ET');
-    const clipped = texts[0]?.state.clip;
-    // ISO 32000-1:2008, 8.5.4: the clip changes "After the path has been painted", so the fill itself is not clipped by its own path.
-    expect([
-      clipped?.classifyPoint(90, 90),
-      clipped?.classifyPoint(110, 90),
-      texts[1]?.state.clip.vertices,
-      paints.map(paint => paint.kind),
-      paints[0]?.state.clip.classifyPoint(110, 90),
-    ]).toStrictEqual(['inside', 'outside', 0, ['fill', 'text', 'text'], 'inside']);
-  });
+  it(
+    'intersects the clip with a path after the operator that paints it, in page space, until Q',
+    inOperationOf(() => {
+      const { texts, paints } = textRun('q 2 0 0 2 0 0 cm 0 0 50 50 re W f BT /F1 10 Tf (A) Tj ET Q BT /F1 10 Tf (A) Tj ET');
+      const clipped = texts[0]?.state.clip;
+      // ISO 32000-1:2008, 8.5.4: the clip changes "After the path has been painted", so the fill itself is not clipped by its own path.
+      expect([
+        clipped?.classifyPoint(90, 90),
+        clipped?.classifyPoint(110, 90),
+        texts[1]?.state.clip.vertices,
+        paints.map(paint => paint.kind),
+        paints[0]?.state.clip.classifyPoint(110, 90),
+      ]).toStrictEqual(['inside', 'outside', 0, ['fill', 'text', 'text'], 'inside']);
+    }),
+  );
 
-  it('builds a path under the CTM in force when its first segment is added, whatever operators came before', () => {
-    const { covers, texts } = textRun('1 w 2 0 0 2 0 0 cm 0 0 100 100 re f 0.5 w 1 0 0 1 100 100 cm 0 0 50 50 re W n BT /F1 10 Tf (A) Tj ET');
-    expect([covers.map(cover => cover.rectangle), texts[0]?.state.clip.classifyPoint(250, 250)]).toStrictEqual([[[0, 0, 200, 200]], 'inside']);
-  });
+  it(
+    'builds a path under the CTM in force when its first segment is added, whatever operators came before',
+    inOperationOf(() => {
+      const { covers, texts } = textRun('1 w 2 0 0 2 0 0 cm 0 0 100 100 re f 0.5 w 1 0 0 1 100 100 cm 0 0 50 50 re W n BT /F1 10 Tf (A) Tj ET');
+      expect([covers.map(cover => cover.rectangle), texts[0]?.state.clip.classifyPoint(250, 250)]).toStrictEqual([[[0, 0, 200, 200]], 'inside']);
+    }),
+  );
 
-  it('keeps the CTM a path was started under when cm appears inside the path object', () => {
-    // 8.2 and Annex L, Figure 9 do not allow cm inside a path object; the triangle is built under the identity in force at its m.
-    const { texts } = textRun('0 0 m 2 0 0 2 0 0 cm 50 0 l 50 50 l h W n BT /F1 10 Tf (A) Tj ET');
-    expect([texts[0]?.state.clip.classifyPoint(40, 10), texts[0]?.state.clip.classifyPoint(90, 10)]).toStrictEqual(['inside', 'outside']);
-  });
+  it(
+    'keeps the CTM a path was started under when cm appears inside the path object',
+    inOperationOf(() => {
+      // 8.2 and Annex L, Figure 9 do not allow cm inside a path object; the triangle is built under the identity in force at its m.
+      const { texts } = textRun('0 0 m 2 0 0 2 0 0 cm 50 0 l 50 50 l h W n BT /F1 10 Tf (A) Tj ET');
+      expect([texts[0]?.state.clip.classifyPoint(40, 10), texts[0]?.state.clip.classifyPoint(90, 10)]).toStrictEqual(['inside', 'outside']);
+    }),
+  );
 
-  it('builds clips from curves and applies the even-odd rule of W*', () => {
-    const { texts } = textRun(
-      '0 50 m 0 77.6 22.4 100 50 100 c 77.6 100 100 77.6 100 50 c 100 22.4 77.6 0 50 0 c 22.4 0 0 22.4 0 50 c h W n BT /F1 10 Tf (A) Tj ET 0 0 m 100 0 l 100 100 l 0 100 l h 25 25 m 75 25 l 75 75 l 25 75 l h W* n BT /F1 10 Tf (A) Tj ET',
-    );
-    // The circle of radius 50 about (50, 50) excludes (5, 5), inside its bounding square; the even-odd square then cuts out its middle.
-    expect([texts[0]?.state.clip.classifyPoint(5, 5), texts[0]?.state.clip.classifyPoint(20, 50), texts[1]?.state.clip.classifyPoint(50, 50)]).toStrictEqual([
-      'outside',
-      'inside',
-      'outside',
-    ]);
-  });
+  it(
+    'builds clips from curves and applies the even-odd rule of W*',
+    inOperationOf(() => {
+      const { texts } = textRun(
+        '0 50 m 0 77.6 22.4 100 50 100 c 77.6 100 100 77.6 100 50 c 100 22.4 77.6 0 50 0 c 22.4 0 0 22.4 0 50 c h W n BT /F1 10 Tf (A) Tj ET 0 0 m 100 0 l 100 100 l 0 100 l h 25 25 m 75 25 l 75 75 l 25 75 l h W* n BT /F1 10 Tf (A) Tj ET',
+      );
+      // The circle of radius 50 about (50, 50) excludes (5, 5), inside its bounding square; the even-odd square then cuts out its middle.
+      expect([texts[0]?.state.clip.classifyPoint(5, 5), texts[0]?.state.clip.classifyPoint(20, 50), texts[1]?.state.clip.classifyPoint(50, 50)]).toStrictEqual([
+        'outside',
+        'inside',
+        'outside',
+      ]);
+    }),
+  );
 
-  it('builds curves whose omitted control point is the current point or the end point', () => {
-    // v takes the current point as its first control point and y the end point as its second (8.5.2.2, Table 59); both bulge out to the right here.
-    const { texts } = textRun('0 0 m 100 50 0 100 v h W n BT /F1 10 Tf (A) Tj ET 0 0 m 100 50 0 100 y h W n BT /F1 10 Tf (A) Tj ET');
-    expect([texts[0]?.state.clip.classifyPoint(30, 50), texts[1]?.state.clip.classifyPoint(30, 50), texts[1]?.state.clip.classifyPoint(60, 50)]).toStrictEqual([
-      'inside',
-      'inside',
-      'outside',
-    ]);
-  });
+  it(
+    'builds curves whose omitted control point is the current point or the end point',
+    inOperationOf(() => {
+      // v takes the current point as its first control point and y the end point as its second (8.5.2.2, Table 59); both bulge out to the right here.
+      const { texts } = textRun('0 0 m 100 50 0 100 v h W n BT /F1 10 Tf (A) Tj ET 0 0 m 100 50 0 100 y h W n BT /F1 10 Tf (A) Tj ET');
+      expect([
+        texts[0]?.state.clip.classifyPoint(30, 50),
+        texts[1]?.state.clip.classifyPoint(30, 50),
+        texts[1]?.state.clip.classifyPoint(60, 50),
+      ]).toStrictEqual(['inside', 'inside', 'outside']);
+    }),
+  );
 });
 
 describe('transparency', () => {
@@ -745,34 +760,37 @@ describe('transparency', () => {
     ]);
   });
 
-  it('does not report fills that could let what is below show through or that are not rectangles', () => {
-    const { covers } = run(
-      {
-        content: [
-          'q /Half gs 0 0 10 10 re f Q',
-          'q /Masked gs 0 0 10 10 re f Q',
-          'q /Multiply gs 0 0 10 10 re f Q',
-          'q /P0 cs /Pat scn 0 0 10 10 re f Q',
-          'q /None cs 1 sc 0 0 10 10 re f Q',
-          'q 1 1 -1 1 0 0 cm 0 0 10 10 re f Q',
-          '0 0 m 10 0 l 0 10 l f 0 0 5 5 re 4 4 5 5 re f 0 0 10 10 re S',
-          'q 0 0 5 5 re W n 0 0 10 10 re f Q',
-          'q /Listed gs 0 0 50 50 re W n 0 0 10 10 re f Q',
+  it(
+    'does not report fills that could let what is below show through or that are not rectangles',
+    inOperationOf(() => {
+      const { covers } = run(
+        {
+          content: [
+            'q /Half gs 0 0 10 10 re f Q',
+            'q /Masked gs 0 0 10 10 re f Q',
+            'q /Multiply gs 0 0 10 10 re f Q',
+            'q /P0 cs /Pat scn 0 0 10 10 re f Q',
+            'q /None cs 1 sc 0 0 10 10 re f Q',
+            'q 1 1 -1 1 0 0 cm 0 0 10 10 re f Q',
+            '0 0 m 10 0 l 0 10 l f 0 0 5 5 re 4 4 5 5 re f 0 0 10 10 re S',
+            'q 0 0 5 5 re W n 0 0 10 10 re f Q',
+            'q /Listed gs 0 0 50 50 re W n 0 0 10 10 re f Q',
+          ],
+          resources: `${STATES}/ColorSpace<</P0/Pattern/None[/Separation/None/DeviceGray 111 0 R]>>/Pattern<</Pat 112 0 R>>`,
+        },
+        [
+          GROUP,
+          { number: 111, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+          { number: 112, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 0 5 5 re f') },
         ],
-        resources: `${STATES}/ColorSpace<</P0/Pattern/None[/Separation/None/DeviceGray 111 0 R]>>/Pattern<</Pat 112 0 R>>`,
-      },
-      [
-        GROUP,
-        { number: 111, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
-        { number: 112, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 0 5 5 re f') },
-      ],
-    );
-    // Only the fills under clips cover, each with its clip: the part a clip cuts away paints nothing.
-    expect(covers.map(cover => [cover.rectangle, cover.clip.classifyPoint(7, 7)])).toStrictEqual([
-      [[0, 0, 10, 10], 'outside'],
-      [[0, 0, 10, 10], 'inside'],
-    ]);
-  });
+      );
+      // Only the fills under clips cover, each with its clip: the part a clip cuts away paints nothing.
+      expect(covers.map(cover => [cover.rectangle, cover.clip.classifyPoint(7, 7)])).toStrictEqual([
+        [[0, 0, 10, 10], 'outside'],
+        [[0, 0, 10, 10], 'inside'],
+      ]);
+    }),
+  );
 });
 
 // A transfer function as the object number of the function, the object numbers of an array of four, or `none`.
@@ -980,19 +998,22 @@ const sourceKinds = (events: ReadonlyArray<{ readonly context: { readonly source
   events.map(event => event.context.sources.map(source => source.kind).join('/'));
 
 describe('forms', () => {
-  it('draws a form under its Matrix, clipped to its BBox, with its own resources', () => {
-    const { texts } = run({ content: 'q 1 0 0 1 100 100 cm /Fm1 Do Q', resources: '/XObject<</Fm1 110 0 R>>' }, [
-      form(110, `/BBox[0 0 50 50]/Matrix[2 0 0 2 0 0]/Resources<<${FONT_RESOURCES}>>`, 'BT /F1 10 Tf 5 5 Td (A) Tj ET'),
-    ]);
-    // ISO 32000-1:2008, 8.10.1: Do concatenates the form's Matrix with the CTM and clips to the BBox, here 100…200 in page space.
-    const [text] = texts;
-    expect([text?.state.ctm, text?.state.clip.classifyPoint(150, 150), text?.state.clip.classifyPoint(250, 150), text?.context.sources]).toStrictEqual([
-      [2, 0, 0, 2, 100, 100],
-      'inside',
-      'outside',
-      [{ kind: 'page' }, { kind: 'form', reference: { kind: 'reference', objectNumber: 110, generation: 0 } }],
-    ]);
-  });
+  it(
+    'draws a form under its Matrix, clipped to its BBox, with its own resources',
+    inOperationOf(() => {
+      const { texts } = run({ content: 'q 1 0 0 1 100 100 cm /Fm1 Do Q', resources: '/XObject<</Fm1 110 0 R>>' }, [
+        form(110, `/BBox[0 0 50 50]/Matrix[2 0 0 2 0 0]/Resources<<${FONT_RESOURCES}>>`, 'BT /F1 10 Tf 5 5 Td (A) Tj ET'),
+      ]);
+      // ISO 32000-1:2008, 8.10.1: Do concatenates the form's Matrix with the CTM and clips to the BBox, here 100…200 in page space.
+      const [text] = texts;
+      expect([text?.state.ctm, text?.state.clip.classifyPoint(150, 150), text?.state.clip.classifyPoint(250, 150), text?.context.sources]).toStrictEqual([
+        [2, 0, 0, 2, 100, 100],
+        'inside',
+        'outside',
+        [{ kind: 'page' }, { kind: 'form', reference: { kind: 'reference', objectNumber: 110, generation: 0 } }],
+      ]);
+    }),
+  );
 
   it('takes the page resources for a form without Resources and restores the state afterwards', () => {
     const { texts, result } = run({ content: '/Fm1 Do BT /F1 10 Tf (A) Tj ET', resources: `${FONT_RESOURCES}/XObject<</Fm1 110 0 R>>` }, [

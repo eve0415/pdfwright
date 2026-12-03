@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { Clip, rectanglePath } from '../../content/clip.ts';
 import { IDENTITY } from '../../content/matrix.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { inOperationOf } from '../../testing/inOperation.ts';
 
 import { CoverIndex, quadBounds } from './coverIndex.ts';
 
@@ -30,15 +31,18 @@ const hiddenByOne = (rectangle: CoverEvent['rectangle'], [x, y]: readonly [numbe
 };
 
 describe('cover index', () => {
-  it('does not repeat comparisons for identical fills', () => {
-    const index = new CoverIndex(BOUNDS, 4000);
-    const clip = Clip.NONE.intersect(rectanglePath([10, 10, 20, 20], IDENTITY), 'nonzero');
-    for (let sequence = 0; sequence < 40_000; sequence++) {
-      index.add(fill([0, 0, 100, 100], sequence, clip));
-    }
-    const hidden = Array.from({ length: 200 }, () => index.hides(50, 50));
-    expect([hidden.every(value => !value)]).toStrictEqual([true]);
-  });
+  it(
+    'does not repeat comparisons for identical fills',
+    inOperationOf(() => {
+      const index = new CoverIndex(BOUNDS, 4000);
+      const clip = Clip.NONE.intersect(rectanglePath([10, 10, 20, 20], IDENTITY), 'nonzero');
+      for (let sequence = 0; sequence < 40_000; sequence++) {
+        index.add(fill([0, 0, 100, 100], sequence, clip));
+      }
+      const hidden = Array.from({ length: 200 }, () => index.hides(50, 50));
+      expect([hidden.every(value => !value)]).toStrictEqual([true]);
+    }),
+  );
 
   it('omits wide fills from queries outside their coarse bands', () => {
     // 2001 distinct fills read by each of 2001 queries would be 4,004,001 comparisons, past the limit, so a query must not read the bands it lies outside.
@@ -73,23 +77,26 @@ describe('cover index', () => {
     ]).toStrictEqual([true, true, false, true, true, false]);
   });
 
-  it('bounds comparisons when many large fills overlap a query but their clips exclude it', () => {
-    const index = new CoverIndex(BOUNDS, 4000);
-    const clip = Clip.NONE.intersect(rectanglePath([10, 10, 80, 80], IDENTITY), 'nonzero');
-    for (let sequence = 0; sequence < 2001; sequence++) {
-      index.add(fill([0, 0, 100 + sequence / 1_000_000, 100], sequence, clip));
-    }
-    expect(() => {
-      for (let query = 0; query < 2001; query++) {
-        index.hides(0, 0);
+  it(
+    'bounds comparisons when many large fills overlap a query but their clips exclude it',
+    inOperationOf(() => {
+      const index = new CoverIndex(BOUNDS, 4000);
+      const clip = Clip.NONE.intersect(rectanglePath([10, 10, 80, 80], IDENTITY), 'nonzero');
+      for (let sequence = 0; sequence < 2001; sequence++) {
+        index.add(fill([0, 0, 100 + sequence / 1_000_000, 100], sequence, clip));
       }
-    }).toThrow(ResourceLimitError);
-    expect(() => {
-      for (let query = 0; query < 2001; query++) {
-        index.hides(0, 0);
-      }
-    }).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
-  });
+      expect(() => {
+        for (let query = 0; query < 2001; query++) {
+          index.hides(0, 0);
+        }
+      }).toThrow(ResourceLimitError);
+      expect(() => {
+        for (let query = 0; query < 2001; query++) {
+          index.hides(0, 0);
+        }
+      }).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
+    }),
+  );
 
   it('keeps fills spanning 64 cells in the grid and charges band queries up to the comparison limit', () => {
     // 10,000 glyphs in these bounds give one-unit cells. The short fills span 8 × 8 cells and the wide fills span 65 × 1 cells.
@@ -107,16 +114,19 @@ describe('cover index', () => {
     expect(() => band.hides(90, 12.5)).toThrow(expect.objectContaining({ reason: 'cover-comparisons' }));
   });
 
-  it('counts a fill only where its clip is known to contain the point', () => {
-    const clips = [Clip.NONE, Clip.NONE.intersect(rectanglePath([0, 0, 5, 5], IDENTITY), 'nonzero'), Clip.NONE.intersectUnknown()];
-    expect(
-      clips.map(clip => {
-        const index = new CoverIndex(BOUNDS, 1);
-        index.add(fill([10, 10, 20, 20], 0, clip));
-        return index.hides(15, 15);
-      }),
-    ).toStrictEqual([true, false, false]);
-  });
+  it(
+    'counts a fill only where its clip is known to contain the point',
+    inOperationOf(() => {
+      const clips = [Clip.NONE, Clip.NONE.intersect(rectanglePath([0, 0, 5, 5], IDENTITY), 'nonzero'), Clip.NONE.intersectUnknown()];
+      expect(
+        clips.map(clip => {
+          const index = new CoverIndex(BOUNDS, 1);
+          index.add(fill([10, 10, 20, 20], 0, clip));
+          return index.hides(15, 15);
+        }),
+      ).toStrictEqual([true, false, false]);
+    }),
+  );
 
   it('counts a point within 10⁻⁶ of a fill’s edge as covered, and one further out as not', () => {
     // 100 glyphs over 100 by 100 give cells 10 wide, so the fill's edges lie on cell edges and a point just past them lies in the next cell.
@@ -155,13 +165,16 @@ describe('cover index', () => {
   it.each([
     ['across', { left: -1e308, bottom: 0, right: 1e308, top: 100 }],
     ['up', { left: 0, bottom: -1e308, right: 100, top: 1e308 }],
-  ])('keeps fills when the bounds span more %s than a number can hold', (_, bounds) => {
-    // The width or height of these bounds overflows to Infinity, which no cell size divides into a count of cells.
-    const index = new CoverIndex(bounds, 3);
-    index.add(fill([10, 10, 20, 20]));
-    index.add(fill([-1e308, -1e308, 1e308, 1e308], 1, Clip.NONE.intersect(rectanglePath([50, 50, 60, 60], IDENTITY), 'nonzero')));
-    expect([index.hides(15, 15), index.hides(30, 15), index.hides(55, 55), index.hides(70, 70)]).toStrictEqual([true, false, true, false]);
-  });
+  ])(
+    'keeps fills when the bounds span more %s than a number can hold',
+    inOperationOf((_, bounds) => {
+      // The width or height of these bounds overflows to Infinity, which no cell size divides into a count of cells.
+      const index = new CoverIndex(bounds, 3);
+      index.add(fill([10, 10, 20, 20]));
+      index.add(fill([-1e308, -1e308, 1e308, 1e308], 1, Clip.NONE.intersect(rectanglePath([50, 50, 60, 60], IDENTITY), 'nonzero')));
+      expect([index.hides(15, 15), index.hides(30, 15), index.hides(55, 55), index.hides(70, 70)]).toStrictEqual([true, false, true, false]);
+    }),
+  );
 
   it('keeps a fill whose edges lie at the extremes of bounds that overflow, for points at those extremes too', () => {
     const index = new CoverIndex({ left: -1e308, bottom: 0, right: 1e308, top: 100 }, 3);
@@ -169,14 +182,17 @@ describe('cover index', () => {
     expect([index.hides(-1e308, 25), index.hides(0, 25), index.hides(1e308, 25), index.hides(1e308, 75)]).toStrictEqual([true, true, true, false]);
   });
 
-  it('keeps the same rectangle again when it is painted under another clip', () => {
-    // The first fill's clip excludes the query point; the second, under no clip, covers it.
-    const index = new CoverIndex(BOUNDS, 1);
-    const clip = Clip.NONE.intersect(rectanglePath([60, 60, 70, 70], IDENTITY), 'nonzero');
-    index.add(fill([10, 10, 50, 50], 0, clip));
-    index.add(fill([10, 10, 50, 50], 1));
-    expect(index.hides(20, 20)).toBe(true);
-  });
+  it(
+    'keeps the same rectangle again when it is painted under another clip',
+    inOperationOf(() => {
+      // The first fill's clip excludes the query point; the second, under no clip, covers it.
+      const index = new CoverIndex(BOUNDS, 1);
+      const clip = Clip.NONE.intersect(rectanglePath([60, 60, 70, 70], IDENTITY), 'nonzero');
+      index.add(fill([10, 10, 50, 50], 0, clip));
+      index.add(fill([10, 10, 50, 50], 1));
+      expect(index.hides(20, 20)).toBe(true);
+    }),
+  );
 
   it('builds one cell over bounds without area and finds the fill covering them', () => {
     const point = new CoverIndex({ left: 5, bottom: 5, right: 5, top: 5 }, 10);
