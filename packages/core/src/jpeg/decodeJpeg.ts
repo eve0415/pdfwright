@@ -31,7 +31,7 @@ import { buildHuffmanTable, byte, entropyReader, invalid, segment, word, ZIGZAG 
 export interface DecodedJpeg {
   /** Encoded byte length through the first EOI marker, excluding any trailing bytes. */
   readonly byteLength: number;
-  /** Whether DNL supplied or replaced the SOF height (ITU-T T.81 (1992), B.2.5). */
+  /** Whether a DNL segment is present (ITU-T T.81 (1992), B.2.5). */
   readonly hasDnl: boolean;
   /** Width in pixels at the requested scale. */
   readonly width: number;
@@ -41,6 +41,8 @@ export interface DecodedJpeg {
   readonly frameWidth: number;
   /** Frame height in pixels at every scale, resolved from DNL when present. */
   readonly frameHeight: number;
+  /** The original Y value from the SOF segment, including 0, before any DNL resolution (ITU-T T.81 (1992), B.2.2 and B.2.5). */
+  readonly sofHeight: number;
   /** Original SOF component descriptors in frame order (ITU-T T.81 (1992), B.2.2), including unnormalized sampling factors for grey frames; these do not select the colour transform. */
   readonly frameComponents: ReadonlyArray<{
     /** Component identifier Ci. */
@@ -161,6 +163,7 @@ interface HuffmanDefinition {
 }
 
 interface JpegFrame extends Frame {
+  readonly sofHeight: number;
   readonly frameComponents: DecodedJpeg['frameComponents'];
 }
 
@@ -299,11 +302,11 @@ const frameHeader = (data: ByteView, bounds: SegmentBounds): JpegFrame => {
   const [only] = components;
   if (count === 1 && only !== undefined) {
     // ITU-T T.81 (1992), A.2.2: a scan of one component is non-interleaved, one data unit per MCU in raster order, and A.1.1 makes a lone component the frame's own size whatever its factors.
-    return { width, height, frameComponents, components: [{ ...only, horizontal: 1, vertical: 1 }], maxHorizontal: 1, maxVertical: 1 };
+    return { width, height, sofHeight: height, frameComponents, components: [{ ...only, horizontal: 1, vertical: 1 }], maxHorizontal: 1, maxVertical: 1 };
   }
   const maxHorizontal = Math.max(...components.map(component => component.horizontal));
   const maxVertical = Math.max(...components.map(component => component.vertical));
-  return { width, height, frameComponents, components, maxHorizontal, maxVertical };
+  return { width, height, sofHeight: height, frameComponents, components, maxHorizontal, maxVertical };
 };
 
 // ITU-T T.81 (1992), B.2.4.1 and Figure B.6 specify DQT element precision and zigzag ordering.
@@ -1188,6 +1191,7 @@ const finishImage = (input: {
     ...outputDimensions(frame, blockSize),
     frameWidth: frame.width,
     frameHeight: frame.height,
+    sofHeight: frame.sofHeight,
     frameComponents: frame.frameComponents,
     scale,
     ...color,

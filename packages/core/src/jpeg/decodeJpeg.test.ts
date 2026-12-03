@@ -2261,6 +2261,18 @@ const referenceInverseDct = (block: Int32Array): Uint8Array => {
 };
 
 describe('properties', () => {
+  it.each(['full', 'eighth'] as const)('reports the SOF Y bytes at %s scale', scale => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 65_535 }), fc.integer({ min: 1, max: 32 }), (declaredHeight, height) => {
+        const picture = sampled(9, height, [0x11]);
+        const bytes = dcJpeg({ ...picture, dnl: { frameHeight: declaredHeight, lines: height } });
+        // SOI and the tables precede SOF, and Y follows the marker, length and precision byte (ITU-T T.81 (1992), B.2.2).
+        const y = 2 + Q_EIGHT.length + DC_CATEGORIES.length + AC_EOB.length + 5;
+        expect(decodeJpeg(bytes, { scale }).sofHeight).toBe(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(y));
+      }),
+    );
+  });
+
   it('decodes a DC-only grey image to 128 plus each data unit’s predicted DC, on every iteration of rows', () => {
     fc.assert(
       fc.property(grayImages, image => {
@@ -2751,6 +2763,22 @@ describe('jpeg frame components', () => {
 });
 
 describe('jpeg DNL', () => {
+  describe.each(['full', 'eighth'] as const)('at %s scale', scale => {
+    it.each([
+      { name: 'DNL defines the height', declaredHeight: 0, hasDnl: true },
+      { name: 'DNL confirms the height', declaredHeight: 17, hasDnl: true },
+      { name: 'DNL redefines the height', declaredHeight: 33, hasDnl: true },
+      { name: 'DNL is absent', declaredHeight: 17, hasDnl: false },
+    ])('reports the frame heights when $name', ({ declaredHeight, hasDnl }) => {
+      const picture = sampled(9, 17, [0x11, 0x11, 0x11]);
+      const plain = dcJpeg(picture);
+      const bytes = hasDnl ? dcJpeg({ ...picture, dnl: { frameHeight: declaredHeight, lines: picture.height } }) : plain;
+      const decoded = decodeJpeg(bytes, { scale });
+      expect([...decoded.rows()]).toStrictEqual(decodedRows(plain, { scale }));
+      expect([decoded.sofHeight, decoded.frameHeight, decoded.hasDnl]).toStrictEqual([declaredHeight, picture.height, hasDnl]);
+    });
+  });
+
   it.each([0, 2])('decodes subsampled frames at both scales with restart interval %i', interval => {
     for (const sampling of [[0x11], [0x22, 0x11, 0x11], [0x22, 0x11, 0x11, 0x22]]) {
       const picture = sampled(19, 17, sampling, interval);
