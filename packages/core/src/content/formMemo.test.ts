@@ -52,7 +52,15 @@ const draw = (changes: Partial<FormDraw> = {}): FormDraw => ({
 });
 
 const PATTERN: PatternUse = { name: pdfName('P').bytes, reference: undefined, value: undefined, parentState: STATE, parentColour: 'used' };
-const SEQUENCE = { id: 0, tag: pdfName('X').bytes, properties: undefined, optionalContent: undefined, hiddenFrom: undefined, agreedFrom: undefined, textObject: undefined };
+const SEQUENCE = {
+  id: 0,
+  tag: pdfName('X').bytes,
+  properties: undefined,
+  optionalContent: undefined,
+  hiddenFrom: undefined,
+  agreedFrom: undefined,
+  textObject: undefined,
+};
 
 describe('the key of a draw', () => {
   it('is the same for draws that differ only in the transformation matrix and the clip, and in no paint a later draw reports', () => {
@@ -101,7 +109,11 @@ describe('the key of a draw', () => {
   // Each pair differs in one input and nothing else.
   it.each<[string, Partial<FormDraw>, Partial<FormDraw>]>([
     ['whether the innermost open sequence is hidden', { markedContent: [SEQUENCE] }, { markedContent: [{ ...SEQUENCE, hiddenFrom: 0 }] }],
-    ['whether it is hidden in a reading renderers agree on', { markedContent: [{ ...SEQUENCE, hiddenFrom: 0 }] }, { markedContent: [{ ...SEQUENCE, hiddenFrom: 0, agreedFrom: 0 }] }],
+    [
+      'whether it is hidden in a reading renderers agree on',
+      { markedContent: [{ ...SEQUENCE, hiddenFrom: 0 }] },
+      { markedContent: [{ ...SEQUENCE, hiddenFrom: 0, agreedFrom: 0 }] },
+    ],
     ['the sign of a zero', { state: { ...STATE, fillAlpha: 0 } }, { state: { ...STATE, fillAlpha: -0 } }],
   ])('differs where %s differs', (_name, left, right) => {
     const memo = new FormMemo();
@@ -154,7 +166,14 @@ describe('bounds', () => {
   it('stores up to its entries and refuses one more, keeping what it stored', () => {
     const memo = new FormMemo({ entries: 2, characters: FORM_MEMO_LIMITS.characters });
     const run = { paints: 1, visible: 1, seen: 1 };
-    expect([memo.store('a', run), memo.store('b', run), memo.store('c', run), memo.get('a'), memo.get('c'), memo.size]).toStrictEqual([true, true, false, run, undefined, 2]);
+    expect([memo.store('a', run), memo.store('b', run), memo.store('c', run), memo.get('a'), memo.get('c'), memo.size]).toStrictEqual([
+      true,
+      true,
+      false,
+      run,
+      undefined,
+      2,
+    ]);
   });
 
   it('stores keys up to its characters and refuses a key one character past them', () => {

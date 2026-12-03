@@ -1544,7 +1544,8 @@ describe('options and limits', () => {
 });
 
 // A page as `walk` builds it, walked with each form walked once for each state.
-const onceBytes = (page: TestPage, objects: ReadonlyArray<TestObject> = []): Uint8Array => textPdfBytes({ pages: [page], objects: [...GROUPS, ...objects], catalog: CATALOG });
+const onceBytes = (page: TestPage, objects: ReadonlyArray<TestObject> = []): Uint8Array =>
+  textPdfBytes({ pages: [page], objects: [...GROUPS, ...objects], catalog: CATALOG });
 const once = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: WalkPaintsOptions = {}): Walked =>
   walkOnce(onceBytes(page, objects), { ...options, forms: 'once-per-state' });
 
@@ -1566,17 +1567,20 @@ describe('forms walked once for each state', () => {
   it.each([
     ['the operations', 'maxOperations', (content: string): number => content.length / 7 + 3],
     ['the content bytes', 'maxContentBytes', (content: string): number => content.length + `0 0 1 rg ${FILL}`.length],
-  ] as const)('walks a page placing a form 10,000 times within %s of its distinct content, at the limit and one past it, where every draw does not', (_name, limit, allowed) => {
-    const content = '/F Do  '.repeat(10_000);
-    const bytes = onceBytes({ content, resources: '/XObject<</F 100 0 R>>' }, [PLACED]);
-    const walked = (forms: WalkPaintsOptions['forms'], value: number): PaintWalk => walkPaints(loadDocument(bytes), 0, none, { forms, [limit]: value });
-    const exact = allowed(content);
-    expect(walked('once-per-state', exact)).toStrictEqual({ page: 0, complete: true, stopped: false, operations: 10_003, paints: 1, warnings: [] });
-    const refusal = expect.objectContaining({ reason: limit === 'maxOperations' ? 'max-operations' : 'max-content-bytes' });
-    expect(() => walked('once-per-state', exact - 1)).toThrow(refusal);
-    expect(() => walked('every-draw', exact)).toThrow(refusal);
-    expect(() => walked(undefined, exact)).toThrow(ResourceLimitError);
-  });
+  ] as const)(
+    'walks a page placing a form 10,000 times within %s of its distinct content, at the limit and one past it, where every draw does not',
+    (_name, limit, allowed) => {
+      const content = '/F Do  '.repeat(10_000);
+      const bytes = onceBytes({ content, resources: '/XObject<</F 100 0 R>>' }, [PLACED]);
+      const walked = (forms: WalkPaintsOptions['forms'], value: number): PaintWalk => walkPaints(loadDocument(bytes), 0, none, { forms, [limit]: value });
+      const exact = allowed(content);
+      expect(walked('once-per-state', exact)).toStrictEqual({ page: 0, complete: true, stopped: false, operations: 10_003, paints: 1, warnings: [] });
+      const refusal = expect.objectContaining({ reason: limit === 'maxOperations' ? 'max-operations' : 'max-content-bytes' });
+      expect(() => walked('once-per-state', exact - 1)).toThrow(refusal);
+      expect(() => walked('every-draw', exact)).toThrow(refusal);
+      expect(() => walked(undefined, exact)).toThrow(ResourceLimitError);
+    },
+  );
 
   it('skips draws of a form placed under other transforms, with no cache of parsed objects, and reports the first', () => {
     const content = Array.from({ length: 1000 }, (_, index) => `q 1 0 0 1 ${String(index)} 0 cm /F Do Q`).join(' ');
@@ -1591,7 +1595,10 @@ describe('forms walked once for each state', () => {
       },
       { forms: 'once-per-state' },
     );
-    expect([paints.map(paint => [describePaint(paint), paint.transform]), result.operations]).toStrictEqual([[['fill DeviceRGB 0 0 1', [1, 0, 0, 1, 0, 0]]], 4003]);
+    expect([paints.map(paint => [describePaint(paint), paint.transform]), result.operations]).toStrictEqual([
+      [['fill DeviceRGB 0 0 1', [1, 0, 0, 1, 0, 0]]],
+      4003,
+    ]);
   });
 
   it('walks a form that paints in the inherited colour once for each colour, comparing colours by value', () => {
@@ -1605,7 +1612,13 @@ describe('forms walked once for each state', () => {
 
   // Each page draws form 100 twice, in states that differ in one input a form inherits, and the two draws paint differently.
   it.each([
-    ['the stroke colour', '1 0 0 RG /F Do 0 0 1 RG /F Do', '', [form(100, '0 0 10 10 re S')], ['stroke DeviceRGB 1 0 0 alpha 1', 'stroke DeviceRGB 0 0 1 alpha 1']],
+    [
+      'the stroke colour',
+      '1 0 0 RG /F Do 0 0 1 RG /F Do',
+      '',
+      [form(100, '0 0 10 10 re S')],
+      ['stroke DeviceRGB 1 0 0 alpha 1', 'stroke DeviceRGB 0 0 1 alpha 1'],
+    ],
     [
       'the colour space, at equal components',
       '/A cs /F Do /B cs /F Do',
@@ -1614,8 +1627,20 @@ describe('forms walked once for each state', () => {
       ['fill Separation(SpotA) 1 -> DeviceGray 0 alpha 1', 'fill Separation(SpotB) 1 -> DeviceGray 0 alpha 1'],
     ],
     ['the fill alpha', '/F Do /H gs /F Do', '/ExtGState<</H<</ca 0>>>>', [form(100, FILL)], ['fill DeviceGray 0 alpha 1', 'fill none alpha alpha 0']],
-    ['the stroke alpha', '/F Do /H gs /F Do', '/ExtGState<</H<</CA 0>>>>', [form(100, '0 0 10 10 re S')], ['stroke DeviceGray 0 alpha 1', 'stroke none alpha alpha 0']],
-    ['the blend mode', '/F Do /M gs /F Do', '/ExtGState<</M<</BM/Multiply>>>>', [form(100, FILL)], ['fill DeviceGray 0 alpha 1', 'fill unknown blend-mode [DeviceGray 0] alpha 1']],
+    [
+      'the stroke alpha',
+      '/F Do /H gs /F Do',
+      '/ExtGState<</H<</CA 0>>>>',
+      [form(100, '0 0 10 10 re S')],
+      ['stroke DeviceGray 0 alpha 1', 'stroke none alpha alpha 0'],
+    ],
+    [
+      'the blend mode',
+      '/F Do /M gs /F Do',
+      '/ExtGState<</M<</BM/Multiply>>>>',
+      [form(100, FILL)],
+      ['fill DeviceGray 0 alpha 1', 'fill unknown blend-mode [DeviceGray 0] alpha 1'],
+    ],
     [
       'the soft mask',
       '/F Do /S gs /F Do',
@@ -1644,7 +1669,13 @@ describe('forms walked once for each state', () => {
       [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 d0 0 0 1 rg 0 0 750 750 re f') }, HELVETICA, form(110, 'BT (a) Tj ET')],
       ['text-fill DeviceGray 0 alpha 1', 'fill DeviceRGB 0 0 1 alpha 1'],
     ],
-    ['the render mode', '/H1 10 Tf /F Do 1 Tr /F Do', '/Font<</H1 102 0 R>>', [HELVETICA, form(100, 'BT (a) Tj ET')], ['text-fill DeviceGray 0 alpha 1', 'text-stroke DeviceGray 0 alpha 1']],
+    [
+      'the render mode',
+      '/H1 10 Tf /F Do 1 Tr /F Do',
+      '/Font<</H1 102 0 R>>',
+      [HELVETICA, form(100, 'BT (a) Tj ET')],
+      ['text-fill DeviceGray 0 alpha 1', 'text-stroke DeviceGray 0 alpha 1'],
+    ],
     [
       'whether optional content hides the draw',
       '/OC /Off BDC /F Do EMC /F Do',
@@ -1791,7 +1822,11 @@ describe('forms walked once for each state', () => {
     const page = { content: '/F Do /F Do', resources: '/XObject<</F 100 0 R>>' };
     const objects = [formWith(100, '/XObject<</F 100 0 R>>', `${FILL} /F Do`)];
     const walked = once(page, objects);
-    expect([walk(page, objects).walk.warnings.length, walked.walk.warnings.map(warning => warning.code), walked.walk.paints]).toStrictEqual([2, ['content-cycle'], 1]);
+    expect([walk(page, objects).walk.warnings.length, walked.walk.warnings.map(warning => warning.code), walked.walk.paints]).toStrictEqual([
+      2,
+      ['content-cycle'],
+      1,
+    ]);
   });
 
   it('knows a form by its reference, under any name, and two forms of equal content apart', () => {
@@ -1803,19 +1838,29 @@ describe('forms walked once for each state', () => {
   });
 
   it.each([
-    ["a budget scope's", (document: LoadedDocument, cap: number, forms: WalkPaintsOptions['forms']) => withBudget([document], { maxProcessedBytes: cap }, () => walkPaints(document, 0, none, { forms }).paints)],
-    ["the walk's own", (document: LoadedDocument, cap: number, forms: WalkPaintsOptions['forms']) => walkPaints(document, 0, none, { forms, maxProcessedBytes: cap }).paints],
-  ])('charges a skipped draw no decode of the form, so that 1,000 draws fit %s maxProcessedBytes at the limit and not one past it, where every draw does not', (_name, capped) => {
-    const bytes = drawnBytes(1000);
-    const measured = loadDocument(bytes);
-    const used = withBudget([measured], {}, () => {
-      walkPaints(measured, 0, none, { forms: 'once-per-state' });
-      return currentMeter().used;
-    });
-    expect(capped(loadDocument(bytes), used, 'once-per-state')).toBe(1);
-    expect(() => capped(loadDocument(bytes), used - 1, 'once-per-state')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    expect(() => capped(loadDocument(bytes), used, 'every-draw')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-  });
+    [
+      "a budget scope's",
+      (document: LoadedDocument, cap: number, forms: WalkPaintsOptions['forms']) =>
+        withBudget([document], { maxProcessedBytes: cap }, () => walkPaints(document, 0, none, { forms }).paints),
+    ],
+    [
+      "the walk's own",
+      (document: LoadedDocument, cap: number, forms: WalkPaintsOptions['forms']) => walkPaints(document, 0, none, { forms, maxProcessedBytes: cap }).paints,
+    ],
+  ])(
+    'charges a skipped draw no decode of the form, so that 1,000 draws fit %s maxProcessedBytes at the limit and not one past it, where every draw does not',
+    (_name, capped) => {
+      const bytes = drawnBytes(1000);
+      const measured = loadDocument(bytes);
+      const used = withBudget([measured], {}, () => {
+        walkPaints(measured, 0, none, { forms: 'once-per-state' });
+        return currentMeter().used;
+      });
+      expect(capped(loadDocument(bytes), used, 'once-per-state')).toBe(1);
+      expect(() => capped(loadDocument(bytes), used - 1, 'once-per-state')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+      expect(() => capped(loadDocument(bytes), used, 'every-draw')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    },
+  );
 
   it('stores nothing of a first walk that the callback ends by throwing, and walks the form again in the next walk', () => {
     const bytes = onceBytes({ content: '/F Do /F Do 0 0 1 rg /F Do', resources: '/XObject<</F 100 0 R>>' }, [form(100, FILL)]);
@@ -1870,7 +1915,9 @@ describe('forms walked once for each state', () => {
   });
 
   it('walks at every draw a form set with an array, which the caller can change during the walk without an edit', () => {
-    const document = loadDocument(textPdfBytes({ pages: [{ content: '/Fm1 Do /Fm1 Do /Fm1 Do', resources: '/XObject<</Fm1 110 0 R>>' }], objects: [form(110, FILL)] }));
+    const document = loadDocument(
+      textPdfBytes({ pages: [{ content: '/Fm1 Do /Fm1 Do /Fm1 Do', resources: '/XObject<</Fm1 110 0 R>>' }], objects: [form(110, FILL)] }),
+    );
     const placed = document.get(pdfReference(110, 0));
     if (placed.kind !== 'stream') {
       throw new Error('object 110 is not a stream');
