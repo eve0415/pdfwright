@@ -674,8 +674,8 @@ describe('every public entry point that takes a document', () => {
     'srgbColorSource',
     'srgbProfileBytes',
     'subtract',
-    // Takes a list of documents and runs other calls on them under one budget; tested in withBudget.test.ts.
-    'withBudget',
+    // Takes a list of documents and makes a budget that the calls on them made inside its entries are charged to; tested in budget.test.ts.
+    'createBudget',
   ];
 
   const unread = pdfReference(20, 0);
@@ -834,23 +834,23 @@ describe('budget scopes', () => {
       });
     // Outside a scope the innermost call decides: the call on first inside second's call has budgets of its own.
     expect(nested()).toStrictEqual([7, 6]);
-    expect(outcomeOf(() => withScope([first], budget(12), nested))).toBe('max-processed-bytes');
-    expect(withScope([first], budget(13), () => [...nested(), currentMeter().used])).toStrictEqual([13, 13, 13]);
+    expect(outcomeOf(() => withScope([first], operationBudgets(budget(12)), nested))).toBe('max-processed-bytes');
+    expect(withScope([first], operationBudgets(budget(13)), () => [...nested(), currentMeter().used])).toStrictEqual([13, 13, 13]);
   });
 
   it('bounds a scope inside another by the smaller of its own limit and what the outer has left, charging the outer as it goes', () => {
-    const outcomes = withScope([first], budget(10), () => {
+    const outcomes = withScope([first], operationBudgets(budget(10)), () => {
       const outer = currentMeter();
       outer.charge(2);
       // The inner limit binds: 4 of the outer's 8.
-      const own = withScope([first], budget(4), () => {
+      const own = withScope([first], operationBudgets(budget(4)), () => {
         const remaining = currentMeter().remaining;
         currentMeter().charge(4);
         return [remaining, outcomeOf(charging(1))];
       });
       const afterOwn = outer.used;
       // The outer binds: 3 left of the 1,000 the inner asks for.
-      const left = withScope([first], budget(1000), () => {
+      const left = withScope([first], operationBudgets(budget(1000)), () => {
         const remaining = currentMeter().remaining;
         currentMeter().charge(3);
         return [remaining, outcomeOf(charging(1))];
@@ -862,14 +862,14 @@ describe('budget scopes', () => {
   });
 
   it('counts the whole of a charge past the inner limit against the outer, since it stands for work done, and a refusal one step past', () => {
-    const used = withScope([first], budget(100), () => {
+    const used = withScope([first], operationBudgets(budget(100)), () => {
       const outer = currentMeter();
       const charged = outcomeOf(() => {
-        withScope([first], budget(4), charging(50));
+        withScope([first], operationBudgets(budget(4)), charging(50));
       });
       const afterCharge = outer.used;
       const refused = outcomeOf(() => {
-        withScope([first], budget(4), () => currentMeter().refuse());
+        withScope([first], operationBudgets(budget(4)), () => currentMeter().refuse());
       });
       return [charged, afterCharge, refused, outer.used];
     });
@@ -877,11 +877,11 @@ describe('budget scopes', () => {
   });
 
   it('keeps the outer total equal to the work done when each of several small inner scopes runs out and is caught', () => {
-    const outcomes = withScope([first], budget(30), () => {
+    const outcomes = withScope([first], operationBudgets(budget(30)), () => {
       const outer = currentMeter();
       const attempts = [0, 1, 2].map(() =>
         outcomeOf(() => {
-          withScope([first], budget(1), charging(10));
+          withScope([first], operationBudgets(budget(1)), charging(10));
         }),
       );
       const totals = outer.used;
@@ -891,8 +891,8 @@ describe('budget scopes', () => {
   });
 
   it('keeps an inner scope within an outer that a call on a document the inner does not list charges meanwhile', () => {
-    const outcomes = withScope([first, second], budget(10), () =>
-      withScope([first], budget(100), () => {
+    const outcomes = withScope([first, second], operationBudgets(budget(10)), () =>
+      withScope([first], operationBudgets(budget(100)), () => {
         withOperation([second], budget(1000), () => {
           currentMeter().charge(8);
         });
@@ -909,7 +909,7 @@ describe('budget scopes', () => {
   });
 
   it('gives a call that works on a scope document and an unlisted one a budget of its own limit inside the scope', () => {
-    const outcomes = withScope([first], budget(10), () => {
+    const outcomes = withScope([first], operationBudgets(budget(10)), () => {
       const scope = currentMeter();
       withOperation([first, second], budget(1000), () => {
         currentMeter().charge(6);
@@ -927,7 +927,7 @@ describe('budget scopes', () => {
   });
 
   it('charges a scope from a call whose documents the scope and another running call share between them', () => {
-    const used = withScope([first], budget(10), () => {
+    const used = withScope([first], operationBudgets(budget(10)), () => {
       withOperation([second], budget(1000), () => {
         withOperation([first, second], budget(1000), () => {
           currentMeter().charge(6);
@@ -940,7 +940,7 @@ describe('budget scopes', () => {
 
   it('charges an image once within one call and again in each later call of the scope', () => {
     const image = {};
-    const outcomes = withScope([first], imageLimit(10), () => {
+    const outcomes = withScope([first], operationBudgets(imageLimit(10)), () => {
       const once = outcomeOf(() => {
         withOperation([first], imageLimit(1000), () => {
           chargeImage(image, 6);
@@ -960,7 +960,7 @@ describe('budget scopes', () => {
   it('bounds a scope opened inside a call on its document by what the call has left, charging the call', () => {
     const outcomes = withOperation([first], budget(10), () => {
       currentMeter().charge(4);
-      const inner = withScope([first], budget(1000), () => {
+      const inner = withScope([first], operationBudgets(budget(1000)), () => {
         const remaining = currentMeter().remaining;
         currentMeter().charge(5);
         return [remaining, outcomeOf(charging(2))];
@@ -971,9 +971,9 @@ describe('budget scopes', () => {
   });
 
   it('charges a scope once from a call whose budget lies inside it both directly and through an inner scope', () => {
-    const used = withScope([first, second], budget(100), () => {
+    const used = withScope([first, second], operationBudgets(budget(100)), () => {
       const outer = currentMeter();
-      withScope([first], budget(100), () => {
+      withScope([first], operationBudgets(budget(100)), () => {
         withOperation([second], budget(1000), () => {
           withOperation([first, second], budget(1000), charging(6));
         });
@@ -984,9 +984,9 @@ describe('budget scopes', () => {
   });
 
   it('refuses a declared image size past an inner room as work that never started, counting one byte past it against the outer', () => {
-    const outcomes = withScope([first], imageLimit(300), () => {
+    const outcomes = withScope([first], operationBudgets(imageLimit(300)), () => {
       const inner = outcomeOf(() => {
-        withScope([first], imageLimit(100), () => {
+        withScope([first], operationBudgets(imageLimit(100)), () => {
           withOperation([first], imageLimit(1000), () => {
             chargeImage({}, 192);
           });
@@ -1009,13 +1009,13 @@ describe('budget scopes', () => {
   });
 
   it('refuses a call or scope inside a scope that has run out before it does any work', () => {
-    const outcomes = withScope([first], budget(10), () => {
+    const outcomes = withScope([first], operationBudgets(budget(10)), () => {
       const inner = outcomeOf(() => {
-        withScope([first], budget(1000), charging(11));
+        withScope([first], operationBudgets(budget(1000)), charging(11));
       });
       const started: Array<string> = [];
       const scope = outcomeOf(() => {
-        withScope([first], budget(1000), () => {
+        withScope([first], operationBudgets(budget(1000)), () => {
           started.push('scope');
         });
       });
@@ -1030,7 +1030,7 @@ describe('budget scopes', () => {
   });
 
   it('refuses only image work in a scope whose image budget has run out, and not a later call that charges processed bytes only', () => {
-    const outcomes = withScope([first], imageLimit(100), () => {
+    const outcomes = withScope([first], operationBudgets(imageLimit(100)), () => {
       const refused = outcomeOf(() => {
         withOperation([first], imageLimit(1000), () => {
           chargeImage({}, 192);
@@ -1040,7 +1040,7 @@ describe('budget scopes', () => {
         withOperation([first], imageLimit(1000), charging(5));
       });
       const scope = outcomeOf(() => {
-        withScope([first], imageLimit(1000), charging(5));
+        withScope([first], operationBudgets(imageLimit(1000)), charging(5));
       });
       const image = outcomeOf(() => {
         withOperation([first], imageLimit(1000), () => {
@@ -1069,7 +1069,7 @@ describe('budget scopes', () => {
     const used = withOperation([first], budget(100), () => {
       expect(
         outcomeOf(() => {
-          withScope([second], budget(1), charging(2));
+          withScope([second], operationBudgets(budget(1)), charging(2));
         }),
       ).toBe('max-processed-bytes');
       currentMeter().charge(3);

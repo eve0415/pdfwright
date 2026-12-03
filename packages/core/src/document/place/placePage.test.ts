@@ -32,7 +32,7 @@ import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
-import { currentMeter, withOperation, withScope } from '../operation.ts';
+import { currentMeter, operationBudgets, withOperation, withScope } from '../operation.ts';
 
 import { placementHostOf } from './placementHost.ts';
 
@@ -1005,7 +1005,7 @@ interface Probe {
 // A placement from a freshly loaded source inside a budget scope: whether it placed, what it counted against maxStructureBytes, and what it charged the scope, placed or refused.
 const probe = (bytes: Uint8Array, options: PlacePageOptions = {}, load: LoadOptions = {}, sameDocument = false): Probe => {
   const document = loadDocument(bytes, load);
-  return withScope([document], unlimited, () => {
+  return withScope([document], operationBudgets(unlimited), () => {
     const meter = currentMeter();
     let structureBytes = -1;
     const outcome = refusal(() => {
@@ -1320,7 +1320,7 @@ describe('placePage counts every read of an object it does not copy', () => {
     // The source places a page from the walk's first paint, and the walk stops there.
     const walkAndPlace = (cap?: number, options: PlacePageOptions = {}): Probe => {
       const document = loadDocument(bytes);
-      return withScope([document], unlimited, () => {
+      return withScope([document], operationBudgets(unlimited), () => {
         const meter = currentMeter();
         let structureBytes = -1;
         const outcome = refusal(() => {

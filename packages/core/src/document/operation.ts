@@ -202,15 +202,31 @@ export const withCap = <T>(owners: ReadonlyArray<object>, limit: number, run: ()
   }
 };
 
+/** The budgets a budget scope keeps across its entries: the processed bytes and the image bytes every entry charges. */
+export type HeldBudgets = Pick<OperationBudgets, 'meter' | 'images'>;
+
 /**
- * Runs `run` as a budget scope over `owners` with budgets of `limits`.
- * Inside running operations on any of its documents, its budgets lie inside the budgets of the nearest such operation on each document, so every charge counts against those as well and the scope can never spend more than they have left; otherwise its budgets are fresh.
- * A public call on its documents made while `run` is on the stack charges the scope, even from a callback of a call on another document.
+ * Runs `run` as one entry of a budget scope over `owners` that charges `held`, which the caller keeps across entries.
+ * When `held` has run out of processed bytes, the entry is refused before `run` starts, as it is when an enclosing operation on its documents has.
+ * Inside running operations on any of its documents, every charge counts against `held` and against the budgets of the nearest such operation on each document at once, so the entry can never spend more than they have left; otherwise it charges `held` alone.
+ * A public call on its documents made while `run` is on the stack charges the entry, even from a callback of a call on another document. Each entry has a set of images already charged of its own.
  */
-export const withScope = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
+export const withScope = <T>(owners: ReadonlyArray<object>, held: HeldBudgets, run: () => T): T => {
+  if (held.meter.used > held.meter.limit) {
+    throw held.meter.error();
+  }
   const enclosing = nearestOwners(owners, () => true);
   refuseExhausted(enclosing);
-  return installed({ owners, budgets: enclosing.length === 0 ? operationBudgets(limits) : nestedBudgets(limits, enclosing), kind: 'scope' }, run);
+  // A joint meter lists `held` first, so that on a tie its own error is thrown, and charges it once however often it is reached, as when an entry runs inside another entry of the same scope.
+  const budgets =
+    enclosing.length === 0
+      ? { meter: held.meter, images: held.images, charged: new WeakSet() }
+      : {
+          meter: processedBytesBudget(Number.POSITIVE_INFINITY, [held.meter, ...enclosing.map(operation => operation.budgets.meter)]),
+          images: imageBytesBudget(Number.POSITIVE_INFINITY, [held.images, ...enclosing.map(operation => operation.budgets.images)]),
+          charged: new WeakSet(),
+        };
+  return installed({ owners, budgets, kind: 'scope' }, run);
 };
 
 /** Runs one read of deferred work on `owners`, such as a read of a streamed save: inside a budget scope on its documents it charges the scope, and anywhere else it has fresh budgets of `limits`, even inside a call on the same documents. */

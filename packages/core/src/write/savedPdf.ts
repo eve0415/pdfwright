@@ -25,7 +25,7 @@ export interface BufferedSavedPdf {
 /**
  * A repeatable full save whose Flate image bytes are generated while `toStream` is read; `toBytes` and `chunks` materialize output, while no fixed output-size limit is imposed by this type under ISO 32000-1:2008, 7.5.
  * Each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one `toStream` stream) generates the output again under its own budget of the document's maxProcessedBytes.
- * A read other than `toStream` made inside a `withBudget` scope on the document is charged to the scope instead.
+ * A read other than `toStream` made inside an entry of a budget on the document (`createBudget`) is charged to the budget instead.
  */
 export interface StreamedSavedPdf extends SaveDetails {
   readonly kind: 'streamed';
@@ -95,14 +95,14 @@ const metered = function* (produce: () => Generator<Uint8Array>, limits: Operati
   }
 };
 
-/** What a streamed save reads with: its document, whose budget scope a synchronous read charges, and the limits each read has outside one. */
+/** What a streamed save reads with: its document, whose running budget entry a synchronous read charges, and the limits each read has outside one. */
 export interface StreamedReads extends OperationLimits {
   readonly owner: object;
 }
 
 /** A repeatable save whose output is generated as the reader consumes it. */
 export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & StreamedReads): StreamedSavedPdf => {
-  // A synchronous read generates the whole output in one step, charged to a budget scope on the document when one is running.
+  // A synchronous read generates the whole output in one step, charged to an entry of a budget on the document when one is running.
   const read = <T>(consume: (chunks: Generator<Uint8Array>) => T): T => withRead([details.owner], details, () => consume(generate()));
   const length = (): number =>
     read(chunks => {

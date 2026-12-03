@@ -1,0 +1,146 @@
+import type { WorkBudget } from '../error/workBudget.ts';
+import type { LoadedDocument } from './loadDocument.ts';
+
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+
+import { internalsOf } from './documentInternals.ts';
+import { operationBudgets, withScope } from './operation.ts';
+
+/** The limits of a budget. Each defaults to, and is capped at, the smallest of the budget's documents' own limit of that name. */
+export interface BudgetOptions {
+  /** Most bytes every call inside the budget's entries may process in total, counted as `LoadOptions.maxProcessedBytes` counts them for one call. Past it, ResourceLimitError with reason `max-processed-bytes`. */
+  readonly maxProcessedBytes?: number;
+  /** Most decoded image bytes colour conversion may read in total across the calls inside the budget's entries, counted as `LoadOptions.maxImageBytes` counts them for one call. Past it, ResourceLimitError with reason `max-image-bytes`. */
+  readonly maxImageBytes?: number;
+}
+
+/** How much of one limit a budget has used, read when it is asked for. */
+export interface BudgetUse {
+  /** The limit in force: the option, capped at the smallest own limit of the budget's documents. */
+  readonly limit: number;
+  /** Everything charged so far, across every entry. After a ResourceLimitError thrown inside an entry, by this budget or by a budget or capped call inside it, an upper bound on the work done rather than a measure of it. */
+  readonly spent: number;
+  /** `max(0, limit - spent)`: the budget's own room, not counting any budget or call an entry runs inside. */
+  readonly remaining: number;
+}
+
+/** A result `Budget.run` accepts from its callback: anything but a value whose work runs when it is consumed, which would run outside the entry. */
+export type BudgetResult<T = unknown> = T extends PromiseLike<unknown> | Iterator<unknown> | AsyncIterator<unknown> | AsyncIterable<unknown> ? never : T;
+
+/**
+ * One allowance of work on a fixed list of loaded documents, which `run` enters synchronously any number of times, so that a job split across `await`s cannot process more than its options allow in total.
+ * The readings are taken when they are read, between entries as well as inside one.
+ */
+export interface Budget {
+  /** The processed bytes the entries have charged, against `BudgetOptions.maxProcessedBytes`. */
+  readonly processedBytes: BudgetUse;
+  /** The decoded image bytes the entries have charged, against `BudgetOptions.maxImageBytes`. */
+  readonly imageBytes: BudgetUse;
+  /**
+   * Runs `run` with every call on the budget's documents made while it runs charged to the budget, and returns what `run` returns.
+   * Once the budget's processed bytes have run out, every later entry throws ResourceLimitError with reason `max-processed-bytes` before `run` starts. An image refusal leaves later entries running, and refuses only their image work.
+   * `run` must do its work before it returns. A result whose work runs when it is consumed, a promise or other thenable, an iterator such as a generator, or an async iterable such as an async generator or a stream, throws InvalidArgumentError with reason `budget-callback` once `run` returns, as does a `run` that is not a function.
+   */
+  run<T>(run: () => BudgetResult<T>): T;
+}
+
+const limit = (value: unknown, name: string): number => {
+  if (value === undefined) {
+    return Number.POSITIVE_INFINITY;
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new InvalidArgumentError(`createBudget: ${name} must be a non-negative integer`, 'budget-options');
+  }
+  return value;
+};
+
+// An ordinary object, made by a literal or with a null prototype, rather than an array, a date, a map or a class instance, whose properties would not be the options.
+const plain = (value: unknown): boolean => {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
+// A value whose work runs when it is consumed rather than when `run` returns: a promise or other thenable, an iterator such as a generator, or an async iterable such as an async generator or a stream.
+const deferred = (value: unknown): 'thenable' | 'iterator' | undefined => {
+  if ((typeof value !== 'object' || value === null) && typeof value !== 'function') {
+    return undefined;
+  }
+  if ('then' in value && typeof value.then === 'function') {
+    return 'thenable';
+  }
+  return ('next' in value && typeof value.next === 'function') || Symbol.asyncIterator in value ? 'iterator' : undefined;
+};
+
+// Throws for a result of `run` whose work would run after the entry.
+const refuseDeferred = (result: unknown): void => {
+  const kind = deferred(result);
+  if (kind === 'thenable') {
+    // A dropped native promise may still reject; handling that here keeps it from surfacing as an unhandled rejection. Any other thenable rejects only once its own then is called, which would run caller code after the entry, so it is left alone.
+    if (typeof result === 'object' && result !== null && Object.getPrototypeOf(result) === Promise.prototype) {
+      try {
+        void Promise.prototype.then.call(result, undefined, () => undefined);
+      } catch {
+        // A value that only claims the prototype, such as Object.create(Promise.prototype) or a proxy, is no promise and has no rejection to absorb.
+      }
+    }
+    throw new InvalidArgumentError('budget.run: run returned a promise, and calls after its first await would run outside the entry', 'budget-callback');
+  }
+  if (kind === 'iterator') {
+    throw new InvalidArgumentError('budget.run: run returned an iterator, whose work would run outside the entry as it is consumed', 'budget-callback');
+  }
+};
+
+const use = (budget: WorkBudget): BudgetUse => ({ limit: budget.limit, spent: budget.used, remaining: budget.remaining });
+
+/**
+ * Makes a budget of `options` over `documents`, whose `run` charges every call on them to one set of budgets, so that a job of several calls cannot process more than `options` allows in total, even when it runs in several entries separated by `await`s.
+ * Each call inside an entry is charged as it would be on its own: `LoadedDocument` and `LoadedPage` methods, `save`, the functions that take a document, such as `walkPaints`, `extractText` or `placePage`, and synchronous reads of a streamed save of one of the documents, including such a call made from a callback of a call on another document. Each call still returns its own warnings, and exhaustion throws ResourceLimitError from the call that ran the budget out.
+ * The list is read once, here: changing the array afterwards changes nothing.
+ * Work is counted, not calls: a read served from a document's caches costs nothing. Work that a function taking no document does inside an entry and charges to the running operation, such as `createPdfFunction` joining segmented sample data, also counts against the budget. A call on a document not listed runs under its own budgets, as does `loadDocument` and anything that loads a document internally. A `toStream` stream of a streamed save, and any read of one outside an entry, has budgets of its own.
+ * An entry made inside a running call or entry on any of its documents, of this budget or another, lies inside it: every charge counts against the budget and the outer one at once, so the entry never spends more than the outer has left, and an entry of this budget inside another entry of it charges the budget once.
+ * Two promise chains that enter one budget share its allowance: whichever entry runs it out throws, and every later entry of either chain is refused.
+ * Throws InvalidArgumentError with reason `budget-documents` for an empty list or a value `loadDocument` did not return, and `budget-options` for options that are not a plain object or a limit that is not a non-negative safe integer.
+ */
+export const createBudget = (documents: ReadonlyArray<LoadedDocument>, options: BudgetOptions = {}): Budget => {
+  const given: unknown = documents;
+  if (!Array.isArray(given) || given.length === 0) {
+    throw new InvalidArgumentError('createBudget: documents must list at least one loaded document', 'budget-documents');
+  }
+  // A copy, so that a change to the caller's array cannot add or remove a document afterwards.
+  const listed = [...documents];
+  const settings: unknown = options;
+  if (!plain(settings)) {
+    throw new InvalidArgumentError('createBudget: options must be a plain object', 'budget-options');
+  }
+  let maxProcessedBytes = limit(options.maxProcessedBytes, 'maxProcessedBytes');
+  let maxImageBytes = limit(options.maxImageBytes, 'maxImageBytes');
+  for (const document of listed) {
+    const parts = internalsOf(document);
+    if (parts === undefined) {
+      throw new InvalidArgumentError('createBudget: every document must be one loadDocument returned', 'budget-documents');
+    }
+    maxProcessedBytes = Math.min(maxProcessedBytes, parts.maxProcessedBytes);
+    maxImageBytes = Math.min(maxImageBytes, parts.maxImageBytes);
+  }
+  const held = operationBudgets({ maxProcessedBytes, maxImageBytes });
+  return {
+    get processedBytes(): BudgetUse {
+      return use(held.meter);
+    },
+    get imageBytes(): BudgetUse {
+      return use(held.images);
+    },
+    run: <T>(run: () => BudgetResult<T>): T => {
+      const callback: unknown = run;
+      if (typeof callback !== 'function') {
+        throw new InvalidArgumentError('budget.run: run must be a function', 'budget-callback');
+      }
+      const result = withScope(listed, held, run);
+      refuseDeferred(result);
+      return result;
+    },
+  };
+};
