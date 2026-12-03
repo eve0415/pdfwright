@@ -411,6 +411,26 @@ export const interpreterLimits = (caller: string, options: Pick<InterpretOptions
   return { maxOperations, maxContentBytes };
 };
 
+/**
+ * The cap an inspection call's `maxProcessedBytes` option sets on the bytes the call processes, or undefined when the option is absent or `null`.
+ * A value that is not a non-negative safe integer throws InvalidArgumentError naming `caller`, as `interpreterLimits` does for the content limits; it is read before the call starts, since the cap bounds the whole call.
+ */
+export const processedBytesCap = (caller: string, options: { readonly maxProcessedBytes?: number }): number | undefined => {
+  // A caller without type checking can pass anything: options that are not an object are left to the checks the call makes once it starts, and null reads as absent, as it does for the content limits.
+  const given: unknown = options;
+  if (typeof given !== 'object' || given === null || !('maxProcessedBytes' in given)) {
+    return undefined;
+  }
+  const { maxProcessedBytes } = given;
+  if (maxProcessedBytes === undefined || maxProcessedBytes === null) {
+    return undefined;
+  }
+  if (typeof maxProcessedBytes !== 'number' || !Number.isSafeInteger(maxProcessedBytes) || maxProcessedBytes < 0) {
+    throw refusedLimit(caller, 'maxProcessedBytes', maxProcessedBytes);
+  }
+  return maxProcessedBytes;
+};
+
 export interface InterpretResult {
   /** False when some content could not be read or interpreted: undecodable streams, bad operands, missing resources. */
   readonly complete: boolean;

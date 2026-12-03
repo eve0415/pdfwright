@@ -10,10 +10,10 @@ import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { ActualTextSpan } from './textUnits.ts';
 
 import { Clip } from '../../content/clip.ts';
-import { FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { FILLING_MODES, STROKING_MODES, interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -171,6 +171,11 @@ export interface ExtractTextOptions {
   readonly maxOperations?: number;
   /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
   readonly maxContentBytes?: number;
+  /**
+   * The bytes the whole call may process, the objects and streams it parses and decodes, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
+   * The call runs under the smaller of this and the document's own limit, and inside a `withBudget` scope, or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`. Such a read from a call on another document, or of a streamed save, runs under budgets of its own without the option, so any cap, even one above the document's limit, counts it with the call. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   */
+  readonly maxProcessedBytes?: number;
   /**
    * `default` hides the optional content that the document's default configuration turns off, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `ignore` reads every glyph as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
    * Default `default`, also when `null`.
@@ -526,10 +531,10 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: Array
 /**
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
  * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations`, `maxContentBytes` or `maxProcessedBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText =>
-  withDocumentOperation(document, () => {
+  withCappedDocumentOperation(document, processedBytesCap('extractText', options), () => {
     const parts = internalsOf(document);
     if (parts === undefined) {
       throw new InvalidArgumentError('the document was not loaded by loadDocument');

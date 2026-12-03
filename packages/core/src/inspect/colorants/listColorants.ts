@@ -8,10 +8,10 @@ import type { PdfObject } from '../../object/pdfObject.ts';
 import type { AlternateSummary, ColorantKind, ColorantsBudget, SpaceColorant } from './colorSpaceColorants.ts';
 
 import { DefaultColorSpaces } from '../../content/defaultColorSpace.ts';
-import { interpretPage, interpreterLimits, paintAlpha } from '../../content/interpreter.ts';
+import { interpretPage, interpreterLimits, paintAlpha, processedBytesCap } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
@@ -91,6 +91,11 @@ export interface ListColorantsOptions {
   readonly maxOperations?: number;
   /** The decoded content bytes a page may lex, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
   readonly maxContentBytes?: number;
+  /**
+   * The bytes the whole call may process, over every page it inspects rather than for each page, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
+   * The call runs under the smaller of this and the document's own limit, and inside a `withBudget` scope, or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap. Only processed bytes are capped: image limits are as without the option. Default: no cap, also when `null`.
+   */
+  readonly maxProcessedBytes?: number;
   /**
    * `default` reads the optional content that the document's default configuration turns off as hidden, as a printing application does (ISO 32000-1:2008, 8.11.4.5); `ignore` reads every paint as a reader without optional content support draws it (8.11.3.1, NOTE 5), which is what some renderers and RIPs print.
    * Default `default`, also when `null`.
@@ -627,10 +632,10 @@ const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => 
 /**
  * Lists the colorants of each page: those painting operators reach in content, forms, patterns, Type 3 glyphs, images, shadings and annotation appearances (`painted`), those executed content selects without a visible mark (`selected`), and those named without being executed (`declared`), each with every reason that applies.
  * Optional content is read under the document's default configuration: a paint it hides counts as `hidden-optional-content`, not painted, while a colour space selected in hidden marked content is still selected, since it is still set, unless the selection is in a form, image, annotation, tiling cell or Type 3 glyph procedure that optional content hides whole; `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
- * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, the interpreter's fixed limits or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError.
+ * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations`, `maxContentBytes` or `maxProcessedBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError.
  */
 export const listColorants = (document: LoadedDocument, options: ListColorantsOptions = {}): ReadonlyArray<PageColorants> =>
-  withDocumentOperation(document, () => {
+  withCappedDocumentOperation(document, processedBytesCap('listColorants', options), () => {
     const parts = internalsOf(document);
     if (parts === undefined) {
       throw new InvalidArgumentError('the document was not loaded by loadDocument');

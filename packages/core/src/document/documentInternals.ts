@@ -3,7 +3,7 @@ import type { LoadedDocument } from './loadDocument.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, SaveBase } from './readStructure.ts';
 
-import { withOperation } from './operation.ts';
+import { withCap, withOperation } from './operation.ts';
 
 /** What other parts of the library read from a loaded document; the public interface does not expose it. */
 export interface DocumentInternals {
@@ -40,12 +40,21 @@ export const registerInternals = (document: LoadedDocument, parts: DocumentInter
 export const internalsOf = (document: LoadedDocument): DocumentInternals | undefined => internals.get(document);
 
 /** Runs a public operation on `document` under the document's processed-bytes budget; a value this library did not load has no source to process. */
-export const withDocumentOperation = <T>(document: LoadedDocument, run: () => T): T => {
+export const withDocumentOperation = <T>(document: LoadedDocument, run: () => T): T => withCappedDocumentOperation(document, undefined, run);
+
+/**
+ * Runs a public operation on `document` as `withDocumentOperation` does, with, given `maxProcessedBytes`, a cap of the smaller of it and the document's own limit on the bytes it processes.
+ * The cap counts every byte the operation charges and every byte charged by an operation on the document started while it runs, such as from a callback, including building the pending fonts; the operation's budgets are otherwise those it has without the cap.
+ */
+export const withCappedDocumentOperation = <T>(document: LoadedDocument, maxProcessedBytes: number | undefined, run: () => T): T => {
   const parts = internals.get(document);
-  return parts === undefined
-    ? run()
-    : withOperation([document], parts, () => {
-        parts.materializeFonts();
-        return run();
-      });
+  if (parts === undefined) {
+    return run();
+  }
+  const operation = (): T =>
+    withOperation([document], parts, () => {
+      parts.materializeFonts();
+      return run();
+    });
+  return maxProcessedBytes === undefined ? operation() : withCap([document], Math.min(maxProcessedBytes, parts.maxProcessedBytes), operation);
 };

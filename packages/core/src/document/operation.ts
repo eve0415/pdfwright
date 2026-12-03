@@ -38,6 +38,17 @@ interface Operation {
 // The library is synchronous, so one slot holds the operation running now.
 let active: Operation | undefined;
 
+// The processed-bytes caps running now, each on the documents it names, innermost last.
+const caps: Array<{ readonly owners: ReadonlyArray<object>; readonly meter: WorkBudget }> = [];
+
+// `meter`, made to count every charge also against each running cap on any of `owners` that it does not count against already.
+const capped = (owners: ReadonlyArray<object>, meter: WorkBudget): WorkBudget => {
+  const reached = caps.flatMap(cap =>
+    cap.owners.some(owner => owners.includes(owner)) && cap.meter !== meter && !meter.enclosing.includes(cap.meter) ? [cap.meter] : [],
+  );
+  return reached.length === 0 ? meter : processedBytesBudget(Number.POSITIVE_INFINITY, [meter, ...reached]);
+};
+
 const GIBIBYTE = 1024 * 1024 * 1024;
 
 /** The default processed-bytes budget of one operation on a source of `sourceLength` bytes: 1 GiB or 64 times the source, whichever is larger. */
@@ -84,9 +95,11 @@ export const chargeImage = (image: WeakKey, bytes: number): void => {
 };
 
 // Runs `run` with an operation of these parts as the running one, installed over whatever ran before, and puts that back afterwards.
+// Its meter also counts against every running cap on its documents.
 const installed = <T>(operation: Omit<Operation, 'outer'>, run: () => T): T => {
   const outer = active;
-  active = { ...operation, outer };
+  const { budgets } = operation;
+  active = { ...operation, budgets: { ...budgets, meter: capped(operation.owners, budgets.meter) }, outer };
   try {
     return run();
   } finally {
@@ -123,10 +136,11 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
   charged: new WeakSet(),
 });
 
-// Throws the error of the first budget of `enclosing`, or one it lies inside, that has already run out, so that work under it is refused before it starts rather than after its first charge.
+// Throws the error of the first processed-bytes budget of `enclosing`, or one it lies inside, that has already run out, so that work under it is refused before it starts rather than after its first charge.
+// An image budget that has run out is left to refuse the next image charge itself, so a call that converts no image still runs.
 const refuseExhausted = (enclosing: ReadonlyArray<Operation>): void => {
   for (const { budgets } of enclosing) {
-    for (const budget of [budgets.meter, ...budgets.meter.enclosing, budgets.images, ...budgets.images.enclosing]) {
+    for (const budget of [budgets.meter, ...budgets.meter.enclosing]) {
       if (budget.used > budget.limit) {
         throw budget.error();
       }
@@ -157,20 +171,34 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
 export const withOperation = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const outer = active;
   if (outer?.kind === 'call' && owners.every(owner => outer.owners.includes(owner))) {
-    return run();
+    // A cap opened inside the outer call since it started needs a meter that counts against it; everything else stays shared.
+    return capped(owners, outer.budgets.meter) === outer.budgets.meter ? run() : installed(outer, run);
   }
   return withinScopes(owners, limits, run);
 };
 
 /**
- * Runs `run` as a budget scope over `owners` with budgets of `limits` (or, with kind `'call'`, as one public call capped at them).
+ * Runs `run` with a cap of `limit` processed bytes on `owners`: the meter of the running operation, and of every operation on any of `owners` started while `run` is on the stack, also counts against the cap, so that their charges together cannot pass it.
+ * Only the processed bytes are capped: the operations' budgets, image budgets and images already charged are what they are without the cap.
+ */
+export const withCap = <T>(owners: ReadonlyArray<object>, limit: number, run: () => T): T => {
+  caps.push({ owners, meter: processedBytesBudget(limit) });
+  try {
+    return run();
+  } finally {
+    caps.pop();
+  }
+};
+
+/**
+ * Runs `run` as a budget scope over `owners` with budgets of `limits`.
  * Inside running operations on any of its documents, its budgets lie inside the budgets of the nearest such operation on each document, so every charge counts against those as well and the scope can never spend more than they have left; otherwise its budgets are fresh.
  * A public call on its documents made while `run` is on the stack charges the scope, even from a callback of a call on another document.
  */
-export const withScope = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T, kind: Operation['kind'] = 'scope'): T => {
+export const withScope = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const enclosing = nearestOwners(owners, () => true);
   refuseExhausted(enclosing);
-  return installed({ owners, budgets: enclosing.length === 0 ? operationBudgets(limits) : nestedBudgets(limits, enclosing), kind }, run);
+  return installed({ owners, budgets: enclosing.length === 0 ? operationBudgets(limits) : nestedBudgets(limits, enclosing), kind: 'scope' }, run);
 };
 
 /** Runs one read of deferred work on `owners`, such as a read of a streamed save: inside a budget scope on its documents it charges the scope, and anywhere else it has fresh budgets of `limits`, even inside a call on the same documents. */

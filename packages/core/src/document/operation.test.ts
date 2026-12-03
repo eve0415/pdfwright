@@ -978,6 +978,42 @@ describe('budget scopes', () => {
     expect(outcomes).toStrictEqual(['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', []]);
   });
 
+  it('refuses only image work in a scope whose image budget has run out, and not a later call that charges processed bytes only', () => {
+    const outcomes = withScope([first], imageLimit(100), () => {
+      const refused = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage({}, 192);
+        });
+      });
+      const bytes = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), charging(5));
+      });
+      const scope = outcomeOf(() => {
+        withScope([first], imageLimit(1000), charging(5));
+      });
+      const image = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage({}, 1);
+        });
+      });
+      return [refused, bytes, scope, image];
+    });
+    expect(outcomes).toStrictEqual(['max-image-bytes', 'done', 'done', 'max-image-bytes']);
+  });
+
+  it('leaves an image whose declared size was refused uncharged, so that reading it again in the same call is refused again', () => {
+    const image = {};
+    const outcomes = withOperation([first], imageLimit(100), () => [
+      outcomeOf(() => {
+        chargeImage(image, 192);
+      }),
+      outcomeOf(() => {
+        chargeImage(image, 192);
+      }),
+    ]);
+    expect(outcomes).toStrictEqual(['max-image-bytes', 'max-image-bytes']);
+  });
+
   it('restores the running operation after a scope that threw', () => {
     const used = withOperation([first], budget(100), () => {
       expect(
