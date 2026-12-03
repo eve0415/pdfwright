@@ -2168,6 +2168,45 @@ describe('forms walked once for each state', () => {
     expect([paints('every-draw'), paints('once-per-state')]).toStrictEqual([expected, expected]);
   });
 
+  // Form 100 selects Type 0 font 120, whose UniJIS-UCS2-H encoding only the provider supplies; the provider throws a ParseError at its first call and supplies a one-range CMap afterwards.
+  it.each([
+    ['the default cache', {}],
+    ['no cache of parsed objects', { parsedObjectCacheBytes: 0 }],
+  ] as const)('stores nothing of a first walk whose font load the cmapProvider failed, and walks the next draw, with %s', (_cache, load) => {
+    const bytes = onceBytes({ content: '/F Do /F Do', resources: '/XObject<</F 100 0 R>>' }, [
+      formWith(100, '/Font<</C0 120 0 R>>', 'BT /C0 10 Tf <00410042> Tj ET'),
+      { number: 120, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/UniJIS-UCS2-H/DescendantFonts[121 0 R]>>' },
+      { number: 121, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>/DW 1000>>' },
+    ]);
+    const cmap = latin1Bytes(
+      '/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /UniJIS-UCS2-H def /CIDSystemInfo 3 dict dup begin /Registry (Adobe) def /Ordering (Japan1) def /Supplement 6 def end def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange endcmap CMapName currentdict /CMap defineresource pop end end',
+    );
+    const walked = (forms: Forms): ReadonlyArray<string> => {
+      let calls = 0;
+      const cmapProvider = {
+        cmap: (name: string): Uint8Array | undefined => {
+          if (++calls === 1) {
+            throw new ParseError('the provider failed', 0);
+          }
+          return name === 'UniJIS-UCS2-H' ? cmap : undefined;
+        },
+      };
+      const seen: Array<string> = [];
+      const result = walkPaints(
+        loadDocument(bytes, load),
+        0,
+        paint => {
+          seen.push(describePaint(paint));
+          return undefined;
+        },
+        { forms, cmapProvider },
+      );
+      return [...seen, ...new Set(result.warnings.map(warning => warning.code))];
+    };
+    const expected = ['text-fill DeviceGray 0', 'font-unreadable', 'resource-missing', 'cmap-unavailable'];
+    expect([walked('every-draw'), walked('once-per-state')]).toStrictEqual([expected, expected]);
+  });
+
   it('refuses a forms mode outside its type', () => {
     expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
   });

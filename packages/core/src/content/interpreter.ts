@@ -389,7 +389,7 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly optionalContent?: OptionalContent | 'ignore';
   /**
    * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form. A draw whose first run made a paint event that `endsWait` says would end a wait is run instead.
-   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time, and a run that the paint handler cuts short with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
+   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time, and a run in which the paint handler or a font load fails with an error read as unreadable content is not kept. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
 }
@@ -920,12 +920,12 @@ class Interpreter {
   private decodedOnce = new Set<string>();
   private keptContent = new Map<string, KeptContent>();
   private keptRevision: number;
-  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; the errors a paint handler threw that a stream's run reads as unreadable content and goes on after, which tell a run the handler cut short; and the fewest sources of a paint event made since the innermost run began.
+  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
   private readonly memo: FormMemo | undefined;
   private activeStreams = 0;
   private colouredGlyphPaints = 0;
   private editedReads = 0;
-  private handlerFailures = 0;
+  private failedCallouts = 0;
   private shallowest: number | undefined = undefined;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
@@ -1034,7 +1034,7 @@ class Interpreter {
     return value;
   }
 
-  // Font loading reads objects as it needs them, and a font object that cannot be parsed makes the font unusable rather than the content unreadable.
+  // Font loading reads objects as it needs them, and a font object that cannot be parsed makes the font unusable rather than the content unreadable. A failed load is not kept, and can call the caller's CMap provider, which may answer at the next load, so it keeps the run around it from being stored.
   private font<T>(font: string, read: () => T): T | undefined {
     try {
       return read();
@@ -1042,6 +1042,7 @@ class Interpreter {
       if (!unreadable(error)) {
         throw error;
       }
+      this.failedCallouts++;
       this.warn('font-unreadable', `font ${font}: ${error.message}`, true);
       return undefined;
     }
@@ -1381,7 +1382,7 @@ class Interpreter {
       control = this.handlers.paint?.(event);
     } catch (error: unknown) {
       if (unreadable(error)) {
-        this.handlerFailures++;
+        this.failedCallouts++;
       }
       throw error;
     }
@@ -2705,7 +2706,7 @@ class Interpreter {
     return key;
   }
 
-  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it and how shallow its events were, unless the handler says one of them would end a wait, since a consumer can pair an earlier event with the next one at its depth or shallower and its response can call out to code that edits the document; otherwise draws, and stores the run unless the document was edited during it, it read a stream an edit set or added, whose data the caller may change without an edit, the handler cut it short with an error read as unreadable content, or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
+  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it and how shallow its events were, unless the handler says one of them would end a wait, since a consumer can pair an earlier event with the next one at its depth or shallower and its response can call out to code that edits the document; otherwise draws, and stores the run unless the document was edited during it, it read a stream an edit set or added, whose data the caller may change without an edit, an error read as unreadable content came from the paint handler or a font load, either of which may succeed at the next draw, or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
   private memoised(key: string, revision: number, draw: () => void): void {
     const known = this.memo?.get(key);
     const outer = this.shallowest;
@@ -2723,7 +2724,7 @@ class Interpreter {
     const counter: PaintCount = { paints: 0, visible: 0, seen: 0 };
     const glyphPaints = this.colouredGlyphPaints;
     const editedReads = this.editedReads;
-    const handlerFailures = this.handlerFailures;
+    const failedCallouts = this.failedCallouts;
     this.counters.push(counter);
     this.shallowest = undefined;
     let shallowest: number | undefined;
@@ -2737,7 +2738,7 @@ class Interpreter {
       this.document.objects.objectRevision === revision &&
       this.colouredGlyphPaints === glyphPaints &&
       this.editedReads === editedReads &&
-      this.handlerFailures === handlerFailures
+      this.failedCallouts === failedCallouts
     ) {
       this.memo?.store(key, { ...counter, shallowest });
     }
