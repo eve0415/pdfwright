@@ -153,6 +153,8 @@ interface HuffmanDefinition {
   readonly symbolCount: number;
   /** Whether the table assigns the code of all 1 bits of some length, which ITU-T T.81 (1992), C.2 reserves. */
   readonly allOnes: boolean;
+  /** The largest value the table lists. */
+  readonly largestValue: number;
   table: HuffmanTable | undefined;
 }
 
@@ -374,11 +376,15 @@ const huffmanTables = (
     if (position + symbolCount > end || symbolCount === 0) {
       return invalid(position, 'Huffman values are invalid');
     }
+    let largestValue = 0;
+    for (let index = position; index < position + symbolCount; index++) {
+      largestValue = Math.max(largestValue, byteAt(data, index) ?? 0);
+    }
     position += symbolCount;
     if (oversubscribed) {
       return invalid(position, 'Huffman code lengths oversubscribe the tree');
     }
-    const definition = { data, start: countsStart, symbolCount, allOnes, table: undefined };
+    const definition = { data, start: countsStart, symbolCount, allOnes, largestValue, table: undefined };
     if (tableClass === 0) {
       tables.dc[destination] = definition;
     } else {
@@ -398,6 +404,16 @@ const huffmanTable = (definition: HuffmanDefinition | undefined): HuffmanTable |
   }
   definition.table = buildHuffmanTable(data, start, symbolCount);
   return definition.table;
+};
+
+// ITU-T T.81 (1992), F.1.2.1.1 and Table F.1: 8-bit samples code DC differences in categories 0 to 11, and G.1.2.1: a progressive DC first scan codes them the same way. Categories 12 to 15 belong to 12-bit samples (F.1.5.1, Table F.6), which frameHeader refuses, so a DC table listing one is refused where a scan selects it.
+const LARGEST_DC_CATEGORY = 11;
+
+const dcHuffmanTable = (definition: HuffmanDefinition | undefined): HuffmanTable | undefined => {
+  if (definition !== undefined && definition.largestValue > LARGEST_DC_CATEGORY) {
+    return invalid(definition.start, 'Huffman DC table lists a category above 11');
+  }
+  return huffmanTable(definition);
 };
 
 interface ScanSelector {
@@ -442,7 +458,7 @@ const scanHeader = (data: ByteView, bounds: SegmentBounds, state: ParserState, f
       return invalid(position, 'component is coded in an earlier scan');
     }
     // ITU-T T.81 (1992), B.2.3 and B.2.4: a scan uses the Huffman tables installed when its SOS marker is read, and B.2.2: a component uses the quantization table installed when its scan starts.
-    const dcTable = huffmanTable(dc[Math.floor(selector / 16)]);
+    const dcTable = dcHuffmanTable(dc[Math.floor(selector / 16)]);
     const acTable = huffmanTable(ac[selector % 16]);
     const quantizationTable = quantization[component.quantization];
     if (dcTable === undefined || acTable === undefined || quantizationTable === undefined) {
@@ -487,7 +503,7 @@ const progressiveHeader = (data: ByteView, bounds: SegmentBounds, state: ParserS
   const components = selectors.map(({ component, index, selector, position }): ProgressiveScanComponent => {
     const dcSelector = selector >> 4;
     const acSelector = selector & 15;
-    const dcTable = dc && high === 0 ? huffmanTable(state.dc[dcSelector]) : undefined;
+    const dcTable = dc && high === 0 ? dcHuffmanTable(state.dc[dcSelector]) : undefined;
     const acTable = dc ? undefined : huffmanTable(state.ac[acSelector]);
     if (dcSelector > 3 || acSelector > 3 || (dc && high === 0 && dcTable === undefined) || (!dc && acTable === undefined)) {
       return invalid(position, 'scan table is missing');
@@ -1191,7 +1207,7 @@ const positiveInteger = (value: number | undefined, fallback: number, name: stri
  * A DNL segment immediately after the first scan supplies the frame height and is required when SOF gives height 0 (T.81, B.2.5). DNL can change a nonzero SOF height only if the SOF height also passes every applicable limit. Before reading DNL, `decodeJpeg` checks byte limits against the nonzero SOF height and uses that height to set the default step budget for the first scan. The height is resolved and byte limits checked before returning. The row iterator checks the encoded MCU row count against the resolved height.
  * A progressive frame's scans follow T.81's progression: a component's first DC scan before its AC scans, one first scan for each coefficient, and each refinement one bit below the scan before it; AC scans and refinements may be absent, so a file of DC scans alone is decoded.
  * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
- * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a DC Huffman table that a scan selects listing a category above 11, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => {
   let data: ByteView;

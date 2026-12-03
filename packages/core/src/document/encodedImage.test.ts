@@ -466,6 +466,20 @@ describe('JPEG pass-through validation', () => {
     expect(contiguousStreamBytes(image.data)).toStrictEqual(data);
   });
 
+  it('refuses a DC table value above 11 that the scan never codes, with validation on and off', () => {
+    const data = imageJpeg(3);
+    // The DC table lists categories 0 to 11 in order after its selector and 16 counts; the scan codes only categories 5 and 7, so category 9 is unused.
+    const table = data.findIndex((value, index) => value === 0xc4 && data[index - 1] === 0xff);
+    const offset = table + 3 + 1 + 16 + 9;
+    expect(data[offset]).toBe(9);
+    data[offset] = 53;
+    for (const validateJpeg of [true, false]) {
+      const run = () => prepareImage({ ...options, data }, { validateJpeg });
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+    }
+  });
+
   it.each([
     ['garbage', Uint8Array.of(1, 2, 3, 4)],
     ['second image', imageJpeg(1)],

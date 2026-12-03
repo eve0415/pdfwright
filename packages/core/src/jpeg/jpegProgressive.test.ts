@@ -118,10 +118,10 @@ const huffman = (selector: number, lengths: ReadonlyArray<readonly [number, numb
   };
 };
 
-// DC categories 0 to 15 as five-bit codes, and every AC symbol but run 15 and size 15, EOBn and ZRL included, as nine-bit codes; a count of 256 would not fit its byte.
+// DC categories 0 to 11, the categories of an 8-bit frame (ITU-T T.81 (1992), Table F.1), as five-bit codes, and every AC symbol but run 15 and size 15, EOBn and ZRL included, as nine-bit codes; a count of 256 would not fit its byte.
 const DC = huffman(
   0x00,
-  Array.from({ length: 16 }, (_, category) => [category, 5] as const),
+  Array.from({ length: 12 }, (_, category) => [category, 5] as const),
 );
 const AC = huffman(
   0x10,
@@ -849,6 +849,12 @@ describe('jpeg progression rules', () => {
     expect(failure(() => decodedRows(acCategory(11)))).toStrictEqual(INVALID);
   });
 
+  it('refuses a DC table that lists a category above 11 where a DC first scan selects it, even when the scan never codes it', () => {
+    // ITU-T T.81 (1992), G.1.2.1: a DC first scan codes its differences as F.1.2.1 does, in categories 0 to 11 for 8-bit samples (Table F.1).
+    expect(decodedRows(dcListing(11))).toStrictEqual(oneCoefficientRows(0, 0));
+    expect(failure(() => decodeJpeg(dcListing(12)))).toStrictEqual(INVALID);
+  });
+
   it('reports refinement data that ends early as truncated while iterating rows', () => {
     // Both blocks end their AC first scan at once, and the refinement after it holds no data.
     const bytes = (refinement: ReadonlyArray<number>): Uint8Array =>
@@ -885,6 +891,18 @@ const dcCategory = (category: number): Uint8Array =>
     sof(8, 8, [[1, 0x11, 0]]),
     DC_SCAN,
     entropyBytes('0' + magnitudeBits(2 ** category - 1, category)),
+  ]);
+// A grey progressive block whose DC first scan codes category 0 with a table that also lists `category`.
+const dcListing = (category: number): Uint8Array =>
+  jpeg([
+    Q_EIGHT,
+    huffman(0x00, [
+      [0, 1],
+      [category, 2],
+    ]).segment,
+    sof(8, 8, [[1, 0x11, 0]]),
+    DC_SCAN,
+    entropyBytes('0'),
   ]);
 // A grey progressive block whose AC first scan codes the largest magnitude of `size` at zigzag position 1.
 const acCategory = (size: number): Uint8Array =>
@@ -1028,13 +1046,13 @@ describe('jpeg progressive limits', () => {
   });
 
   it('decodes a progression that codes every coefficient 14 times within the default work limit', () => {
-    // Every coefficient of a grey image is coded 14 times, a first scan at Al 13 and 13 refinements, each scan with a restart after every block; the DC and AC coefficients are the largest 8-bit magnitudes, so that each carries a sign and nine or ten correction bits. Its 320 blocks take about 1,295 steps each, past 16 per coefficient plus 65,536.
+    // Every coefficient of a grey image is coded 14 times, a first scan at Al 13 and 13 refinements, each scan with a restart after every block; every coefficient has magnitude 1,023, the largest 8-bit AC magnitude and the largest DC whose differences between blocks stay within DC category 11 (ITU-T T.81 (1992), Table F.1), so that each carries a sign and nine correction bits. Its 320 blocks take about 1,295 steps each, past 16 per coefficient plus 65,536.
     const next = seeded(13);
     const picture = gray(
       160,
       128,
       Array.from({ length: 320 }, () =>
-        zigzagBlock(Object.fromEntries(Array.from({ length: 64 }, (_, position) => [position, (position === 0 ? 2047 : 1023) * (next() < 0.5 ? -1 : 1)]))),
+        zigzagBlock(Object.fromEntries(Array.from({ length: 64 }, (_, position) => [position, 1023 * (next() < 0.5 ? -1 : 1)]))),
       ),
     );
     const scans = [...bandScans([0], 0, 0, 13), ...bandScans([0], 1, 63, 13)].map(scan => ({ ...scan, interval: 1 }));
@@ -1044,7 +1062,7 @@ describe('jpeg progressive limits', () => {
   });
 
   it('decodes 500 scans of one coefficient each, each restarted after every block, within the default work limit', () => {
-    // A grey image whose DC is coded in 14 scans and each AC coefficient in a band of its own, 8 scans for the first 45 and 7 for the rest, 500 scans in all, each with a restart after every block; every AC magnitude is 128 to 1,023, so that every block of every scan codes a value or a correction bit. The entropy-coded bytes and restart markers grow with scans × blocks, not with coefficients.
+    // A grey image whose DC is coded in 14 scans and each AC coefficient in a band of its own, 8 scans for the first 45 and 7 for the rest, 500 scans in all, each with a restart after every block; every AC magnitude is 128 to 1,023 and every DC magnitude 1,023, so that DC differences stay within category 11 and every block of every scan codes a value or a correction bit. The entropy-coded bytes and restart markers grow with scans × blocks, not with coefficients.
     const next = seeded(15);
     const picture = gray(
       128,
@@ -1052,7 +1070,7 @@ describe('jpeg progressive limits', () => {
       Array.from({ length: 256 }, () =>
         zigzagBlock(
           Object.fromEntries(
-            Array.from({ length: 64 }, (_, position) => [position, (position === 0 ? 2047 : 128 + Math.floor(next() * 896)) * (next() < 0.5 ? -1 : 1)]),
+            Array.from({ length: 64 }, (_, position) => [position, (position === 0 ? 1023 : 128 + Math.floor(next() * 896)) * (next() < 0.5 ? -1 : 1)]),
           ),
         ),
       ),
@@ -1069,9 +1087,9 @@ describe('jpeg progressive limits', () => {
   });
 
   it('decodes 500 scans that each code a 16-bit code and stuffed bytes in every block within the default work limit', () => {
-    // Every symbol the scans use takes a 16-bit code of mostly 1 bits, and every coefficient has the largest 8-bit magnitude, all of whose bits are 1, so that each block of each scan codes 1 bits and its bytes are stuffed.
+    // Every symbol the scans use takes a 16-bit code of mostly 1 bits, and every coefficient has magnitude 1,023, the largest whose DC differences stay within category 11, all of whose bits are 1, so that each block of each scan codes 1 bits and its bytes are stuffed.
     const tables = {
-      dc: huffman(0x00, filler([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], [0, 13, 14, 15])),
+      dc: huffman(0x00, filler([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [0])),
       ac: huffman(0x10, filler([0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16], [0x00, 0x01, 0x02, 0x03, 0x04])),
     };
     const next = seeded(16);
@@ -1079,7 +1097,7 @@ describe('jpeg progressive limits', () => {
       128,
       128,
       Array.from({ length: 256 }, () =>
-        zigzagBlock(Object.fromEntries(Array.from({ length: 64 }, (_, position) => [position, (position === 0 ? 2047 : 1023) * (next() < 0.5 ? -1 : 1)]))),
+        zigzagBlock(Object.fromEntries(Array.from({ length: 64 }, (_, position) => [position, 1023 * (next() < 0.5 ? -1 : 1)]))),
       ),
     );
     const scans = [
@@ -1275,8 +1293,8 @@ describe('jpeg DNL scans', () => {
     const comment = segment(0xfe, []);
     const make = (comments: number): Uint8Array =>
       jpeg([...headersAtHeight(0), dc, dcData, dnl, ...Array.from({ length: comments }, () => comment), ac, acData]);
-    // One block gives 65536 + 16 * 64 segment steps. Seven segments, 64 quantization entries and the DC and AC tables (32 and 271 steps) use 374.
-    const commentsAtLimit = 65_536 + 16 * 64 - 374;
+    // One block gives 65536 + 16 * 64 segment steps. Seven segments, 64 quantization entries and the DC and AC tables (28 and 271 steps) use 370.
+    const commentsAtLimit = 65_536 + 16 * 64 - 370;
     expect(decodedRows(make(commentsAtLimit))).toStrictEqual(decodedRows(knownHeight));
     const read = () => decodeJpeg(make(commentsAtLimit + 1));
     expect(read).toThrow(ResourceLimitError);
@@ -1289,8 +1307,8 @@ describe('jpeg DNL scans', () => {
   ])('bounds the provisional step budget by $limit', ({ marker, spectralEnd, options, stepsPerCoefficient }) => {
     const headers = [Q_EIGHT, DC.segment, AC.segment, sof(0, 8, [[1, 0x11, 0]], marker), sos([1], 0, spectralEnd, 0, 0)];
     const make = (count: number): Uint8Array => jpeg([...headers, Array.from({ length: count }, () => 0)]);
-    // The byte limit allows one block. Five segments, 64 quantization entries and the DC and AC tables use 372 steps before the entropy data.
-    const bytesAtLimit = 65_536 + stepsPerCoefficient * 64 - 372;
+    // The byte limit allows one block. Five segments, 64 quantization entries and the DC and AC tables use 368 steps before the entropy data.
+    const bytesAtLimit = 65_536 + stepsPerCoefficient * 64 - 368;
     const atLimit = make(bytesAtLimit);
     // At the limit the walk reaches EOI and reports the missing DNL at the end of the scan.
     const readAtLimit = () => decodeJpeg(atLimit, options);

@@ -653,6 +653,15 @@ describe('jpeg header segments', () => {
     expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [2], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
   });
 
+  it('refuses a selected DC table that lists a category above 11 even when the scan never codes it', () => {
+    // ITU-T T.81 (1992), F.1.2.1.1 and Table F.1: 8-bit samples code DC differences in categories 0 to 11. Codes 0 and 10 hold category 0 and the listed category, and the scan codes only category 0.
+    const listing = (category: number): Uint8Array => jpeg([Q_ONE, dht(0x00, [1, 1], [0, category]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]);
+    expect(decodedRows(listing(11))).toStrictEqual(filled(8, 8, 128));
+    expect(failure(() => decodeJpeg(listing(12)))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    // The scan selects DC table 0, so the table at destination 1 is never used.
+    expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [1, 1], [0, 12]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
+  });
+
   it('refuses a repeated scan component of a three-component frame', () => {
     const components = [
       [1, 0x11, 0],
@@ -839,7 +848,6 @@ describe('jpeg entropy-coded data', () => {
     ['an undefined Huffman code', [Q_ONE, DC_ZERO, AC_EOB], [0x7f, 0xff, 0x00, 0xff, 0x00]],
     // ITU-T T.81 (1992), F.1.2.2.1: a zero size with a run other than 15 is end-of-block only for run 0.
     ['an AC run of 1 with size 0', [Q_ONE, DC_ZERO, dht(0x10, [1], [0x10])], [0x3f]],
-    ['a DC category of 17', [Q_ONE, dht(0x00, [1], [17]), AC_EOB], [0x3f]],
   ])('refuses %s while iterating rows', (_, tables, entropy) => {
     const image = decodeJpeg(jpeg([...tables, GRAY_FRAME, GRAY_SCAN], entropy));
     expect(failure(() => [...image.rows()])).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
@@ -1168,11 +1176,10 @@ const separately = (count: number): Array<ScanPlan> => Array.from({ length: coun
 // Decodes without converting colour, so that each component's samples can be read directly.
 const storedRows = (bytes: Uint8Array, options: DecodeJpegOptions = {}): Array<Uint8Array> => decodedRows(bytes, { ...options, colorTransform: 0 });
 
-// The code of a DC difference under a table of DC categories 15, 1 and 0 as 00, 01 and 10, followed by EOB as 0.
+// The code of a DC difference under DC_CATEGORIES, its category as four bits and then its magnitude bits, followed by EOB as 0.
 const code = (difference: number): string => {
-  const magnitude = Math.abs(difference);
-  const prefix = magnitude === 0 ? '10' : magnitude === 1 ? '01' : '00';
-  return `${prefix}${magnitude === 0 ? '' : magnitudeBits(difference, magnitude === 1 ? 1 : 15)}0`;
+  const category = difference === 0 ? 0 : Math.abs(difference).toString(2).length;
+  return `${category.toString(2).padStart(4, '0')}${category === 0 ? '' : magnitudeBits(difference, category)}0`;
 };
 // The Y samples of every pixel, decoded without colour conversion.
 const luma = (bytes: Uint8Array): Array<number> => storedRows(bytes).flatMap(row => [...row].filter((_, index) => index % 3 === 0));
@@ -1369,28 +1376,30 @@ describe('jpeg frames coded in several scans', () => {
   });
 
   it('refuses a DC coefficient outside the 16-bit range of the coefficient buffer', () => {
-    // Each block's DC adds its difference to the previous block's.
-    const tables = [Q_ONE, dht(0x00, [0, 3], [15, 1, 0]), AC_EOB];
+    // Each block's DC adds its difference to the previous block's, and an 8-bit frame's largest difference is 2,047 (ITU-T T.81 (1992), Table F.1), so 16 such steps and one more reach each end of the range.
+    const tables = [Q_ONE, DC_CATEGORIES, AC_EOB];
     const lumaBlocks = (differences: ReadonlyArray<number>): Uint8Array =>
       jpeg(
         [
           ...tables,
-          sof({ height: 8, width: 24, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+          sof({ height: 8, width: 8 * differences.length, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
           sos([[1, 0x00]]),
           entropyBytes(differences.map(difference => code(difference)).join('')),
           sos([[2, 0x00]]),
-          entropyBytes(code(0).repeat(3)),
+          entropyBytes(code(0).repeat(differences.length)),
           sos([[3, 0x00]]),
-          entropyBytes(code(0).repeat(3)),
+          entropyBytes(code(0).repeat(differences.length)),
         ],
         [],
       );
-    // 32,767 and −32,768 are stored; 128 + DC / 8 saturates to 255 and 0.
-    expect(luma(lumaBlocks([32_767, 0, 0]))).toStrictEqual(Array.from({ length: 8 * 24 }, () => 255));
-    expect(luma(lumaBlocks([-32_767, -1, 0]))).toStrictEqual(Array.from({ length: 8 * 24 }, () => 0));
+    const up = [...Array.from({ length: 16 }, () => 2047), 15];
+    const down = [...Array.from({ length: 16 }, () => -2047), -16];
+    // 32,767 and −32,768 are stored; 128 + DC / 8 saturates to 255 and 0 in every block, whose DCs are all at least 2,047 from 0.
+    expect(luma(lumaBlocks(up))).toStrictEqual(Array.from({ length: 8 * 8 * 17 }, () => 255));
+    expect(luma(lumaBlocks(down))).toStrictEqual(Array.from({ length: 8 * 8 * 17 }, () => 0));
     for (const differences of [
-      [32_767, 1, 0],
-      [-32_767, -1, -1],
+      [...up, 1],
+      [...down, -1],
     ]) {
       const image = decodeJpeg(lumaBlocks(differences));
       expect(failure(() => [...image.rows()])).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
