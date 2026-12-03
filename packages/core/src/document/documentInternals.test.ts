@@ -549,6 +549,32 @@ describe('a processed-bytes cap and image work', () => {
     ).toStrictEqual(['done', 'done']);
   });
 
+  it('lets a capped call made from a callback of an uncapped call share the images the uncapped call has already charged', () => {
+    // The image limit is the image's declared size, so a save from the inner walk's callback that charged the converted image again would be refused.
+    const outcomes = [{}, { maxProcessedBytes: Number.MAX_SAFE_INTEGER }].map(cap => {
+      const document = loadDocument(source, { parsedObjectCacheBytes: 0, maxImageBytes: declared });
+      let inner = 'not run';
+      const visit = firstPaint(() => {
+        convertToCmyk(document, options);
+        inner = outcomeOf(() =>
+          walkPaints(
+            document,
+            0,
+            firstPaint(() => {
+              document.save();
+            }),
+            cap,
+          ),
+        );
+      });
+      return { walk: outcomeOf(() => walkPaints(document, 0, visit)), inner };
+    });
+    expect(outcomes).toStrictEqual([
+      { walk: 'done', inner: 'done' },
+      { walk: 'done', inner: 'done' },
+    ]);
+  });
+
   // How a conversion and then `call` with the largest cap end in a scope of `limits`, and what the call charged to the scope.
   const afterConversion = (call: (typeof calls)[keyof typeof calls], limits: { readonly maxProcessedBytes?: number; readonly maxImageBytes?: number }) => {
     const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
