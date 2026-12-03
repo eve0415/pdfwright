@@ -63,6 +63,12 @@ export interface WalkPaintsOptions {
   readonly maxProcessedBytes?: number;
   /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs. */
   readonly cmapProvider?: CMapProvider;
+  /**
+   * `every-draw`, the default, walks a form XObject's paints each time Do draws it. `once-per-state` walks them once for each distinct state that can change them and skips a later draw of the form in an equal state, so a page that places one form many times costs its distinct content: the limits count a skipped draw's Do operation and nothing of the form, neither its decode nor its content.
+   * A skipped draw reports no paints and no warnings: its transforms, sources and marked content are not reported, and `paints` and `operations` count only what was walked. The set of paints, compared without `sequence`, `transform`, `sources` and `markedContent`, the warning codes, `complete` and every judgement made from that set are those of `every-draw`; counts, order and positions are not.
+   * The state compared is everything a form inherits that can change a paint: the fill and stroke colour spaces and colours by value, the font, the text state, the alpha constants, the blend mode, whether a soft mask and a transfer function are set, the enclosing transparency groups, whether optional content hides the draw, the open marked content, the streams the draw is in and those being drawn, the resource dictionaries, and the document's revision. A form without an indirect reference, one an edit set or added, and one whose run shows Type 3 text whose glyph paints in the colour of the text or has no procedure to run are walked at every draw. Up to 4,096 states and 1 MiB of key text are kept for a page; past them, further draws are walked as in `every-draw`, and the states kept still skip.
+   */
+  readonly forms?: 'every-draw' | 'once-per-state';
 }
 
 /** The result of walking a page's paints. */
@@ -256,6 +262,7 @@ const DEVICE_FAMILIES = ['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'Ca
 const deviceFamily = (family: string): (typeof DEVICE_FAMILIES)[number] | undefined => DEVICE_FAMILIES.find(name => name === family);
 
 const OPTIONAL_CONTENT_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['optionalContent']>>(['default', 'ignore']);
+const FORM_MODES: ReadonlySet<string> = new Set<NonNullable<WalkPaintsOptions['forms']>>(['every-draw', 'once-per-state']);
 
 const PAGE_SOURCES: ReadonlyArray<PaintSource> = Object.freeze([Object.freeze({ kind: 'page' })]);
 const NO_MARKED_CONTENT: ReadonlyArray<PaintMarkedContent> = Object.freeze([]);
@@ -837,6 +844,10 @@ export const walkPaints = (
     if (!OPTIONAL_CONTENT_MODES.has(mode)) {
       throw new InvalidArgumentError(`walkPaints: optionalContent ${JSON.stringify(mode)} is not one of default, ignore`);
     }
+    const forms = options.forms ?? 'every-draw';
+    if (!FORM_MODES.has(forms)) {
+      throw new InvalidArgumentError(`walkPaints: forms ${JSON.stringify(forms)} is not one of every-draw, once-per-state`);
+    }
     const walker = new PaintWalker(parts, visit);
     // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.
     const read = new Set<number>();
@@ -849,6 +860,7 @@ export const walkPaints = (
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',
           optionalContent: mode === 'ignore' ? 'ignore' : new OptionalContent(parts),
+          forms,
           paint: event => walker.paint(event),
           drawn: event => walker.drawn(event),
           missingAppearance: event => walker.missingAppearance(event),

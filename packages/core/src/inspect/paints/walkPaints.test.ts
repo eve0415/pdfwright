@@ -3,6 +3,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TestPage } from '../../testing/textPdf.ts';
 import type { PagePaint, PaintColour, PaintWalk, WalkPaintsOptions } from './walkPaints.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 
 import { gray } from '../../document/color.ts';
@@ -41,11 +42,10 @@ interface Walked {
   readonly walk: PaintWalk;
 }
 
-const walk = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: WalkPaintsOptions = {}, catalog = CATALOG): Walked => {
-  const document = loadDocument(textPdfBytes({ pages: [page], objects: [...GROUPS, ...objects], catalog }));
+const walkOnce = (bytes: Uint8Array, options: WalkPaintsOptions): Walked => {
   const paints: Array<PagePaint> = [];
   const result = walkPaints(
-    document,
+    loadDocument(bytes),
     0,
     paint => {
       paints.push(paint);
@@ -54,6 +54,25 @@ const walk = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: 
     options,
   );
   return { paints, walk: result };
+};
+
+// What a caller judging a page reads from a walk: the paints as a set, without what only a paint at its place carries, whether the walk is complete and the codes of its warnings.
+const POSITIONAL: ReadonlySet<string> = new Set(['sequence', 'transform', 'sources', 'markedContent']);
+const judged = ({ paints, walk: result }: Walked): unknown => ({
+  paints: [...new Set(paints.map(paint => JSON.stringify(Object.entries(paint).filter(([key]) => !POSITIONAL.has(key)))))].toSorted(),
+  complete: result.complete,
+  stopped: result.stopped,
+  warnings: [...new Set(result.warnings.map(warning => warning.code))].toSorted(),
+});
+
+// Walks the page, and, unless `options` choose how forms are walked, walks it again walking each form once for each state and expects the same judgement.
+const walk = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: WalkPaintsOptions = {}, catalog = CATALOG): Walked => {
+  const bytes = textPdfBytes({ pages: [page], objects: [...GROUPS, ...objects], catalog });
+  const walked = walkOnce(bytes, options);
+  if (options.forms === undefined) {
+    expect(judged(walkOnce(bytes, { ...options, forms: 'once-per-state' }))).toStrictEqual(judged(walked));
+  }
+  return walked;
 };
 
 const inspectRunLengthMask = (width: number, runLengthData: string): PaintWalk => {
@@ -1521,6 +1540,405 @@ describe('options and limits', () => {
     const before = listColorants(loaded);
     walkPaints(loaded, 0, none);
     expect(listColorants(loaded)).toStrictEqual(before);
+  });
+});
+
+// A page as `walk` builds it, walked with each form walked once for each state.
+const onceBytes = (page: TestPage, objects: ReadonlyArray<TestObject> = []): Uint8Array => textPdfBytes({ pages: [page], objects: [...GROUPS, ...objects], catalog: CATALOG });
+const once = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: WalkPaintsOptions = {}): Walked =>
+  walkOnce(onceBytes(page, objects), { ...options, forms: 'once-per-state' });
+
+// A paint as `describePaint` gives it, with what else a state can change: the alpha, a soft mask and a transfer function.
+const summary = (paint: PagePaint): string =>
+  `${describePaint(paint)} alpha ${String(paint.alpha)}${paint.softMasked ? ' masked' : ''}${paint.transfer ? ' transfer' : ''}`;
+
+const formWith = (number: number, resources: string, content: string, dictionary = ''): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<${resources}>>${dictionary}`, content),
+});
+
+const SPOT = (name: string): string => `[/Separation/${name}/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]`;
+const HELVETICA: TestObject = { number: 102, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' };
+
+describe('forms walked once for each state', () => {
+  const PLACED = form(100, `0 0 1 rg ${FILL}`);
+
+  it.each([
+    ['the operations', 'maxOperations', (content: string): number => content.length / 7 + 3],
+    ['the content bytes', 'maxContentBytes', (content: string): number => content.length + `0 0 1 rg ${FILL}`.length],
+  ] as const)('walks a page placing a form 10,000 times within %s of its distinct content, at the limit and one past it, where every draw does not', (_name, limit, allowed) => {
+    const content = '/F Do  '.repeat(10_000);
+    const bytes = onceBytes({ content, resources: '/XObject<</F 100 0 R>>' }, [PLACED]);
+    const walked = (forms: WalkPaintsOptions['forms'], value: number): PaintWalk => walkPaints(loadDocument(bytes), 0, none, { forms, [limit]: value });
+    const exact = allowed(content);
+    expect(walked('once-per-state', exact)).toStrictEqual({ page: 0, complete: true, stopped: false, operations: 10_003, paints: 1, warnings: [] });
+    const refusal = expect.objectContaining({ reason: limit === 'maxOperations' ? 'max-operations' : 'max-content-bytes' });
+    expect(() => walked('once-per-state', exact - 1)).toThrow(refusal);
+    expect(() => walked('every-draw', exact)).toThrow(refusal);
+    expect(() => walked(undefined, exact)).toThrow(ResourceLimitError);
+  });
+
+  it('skips draws of a form placed under other transforms, with no cache of parsed objects, and reports the first', () => {
+    const content = Array.from({ length: 1000 }, (_, index) => `q 1 0 0 1 ${String(index)} 0 cm /F Do Q`).join(' ');
+    const document = loadDocument(onceBytes({ content, resources: '/XObject<</F 100 0 R>>' }, [PLACED]), { parsedObjectCacheBytes: 0 });
+    const paints: Array<PagePaint> = [];
+    const result = walkPaints(
+      document,
+      0,
+      paint => {
+        paints.push(paint);
+        return undefined;
+      },
+      { forms: 'once-per-state' },
+    );
+    expect([paints.map(paint => [describePaint(paint), paint.transform]), result.operations]).toStrictEqual([[['fill DeviceRGB 0 0 1', [1, 0, 0, 1, 0, 0]]], 4003]);
+  });
+
+  it('walks a form that paints in the inherited colour once for each colour, comparing colours by value', () => {
+    const page = { content: '1 0 0 rg /F Do /F Do 0 0 1 rg /F Do 1 0 0 rg /F Do', resources: '/XObject<</F 100 0 R>>' };
+    const objects = [form(100, FILL)];
+    expect([walk(page, objects).walk.paints, once(page, objects).paints.map(paint => describePaint(paint))]).toStrictEqual([
+      4,
+      ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 0 0 1'],
+    ]);
+  });
+
+  // Each page draws form 100 twice, in states that differ in one input a form inherits, and the two draws paint differently.
+  it.each([
+    ['the stroke colour', '1 0 0 RG /F Do 0 0 1 RG /F Do', '', [form(100, '0 0 10 10 re S')], ['stroke DeviceRGB 1 0 0 alpha 1', 'stroke DeviceRGB 0 0 1 alpha 1']],
+    [
+      'the colour space, at equal components',
+      '/A cs /F Do /B cs /F Do',
+      `/ColorSpace<</A${SPOT('SpotA')}/B${SPOT('SpotB')}>>`,
+      [form(100, FILL)],
+      ['fill Separation(SpotA) 1 -> DeviceGray 0 alpha 1', 'fill Separation(SpotB) 1 -> DeviceGray 0 alpha 1'],
+    ],
+    ['the fill alpha', '/F Do /H gs /F Do', '/ExtGState<</H<</ca 0>>>>', [form(100, FILL)], ['fill DeviceGray 0 alpha 1', 'fill none alpha alpha 0']],
+    ['the stroke alpha', '/F Do /H gs /F Do', '/ExtGState<</H<</CA 0>>>>', [form(100, '0 0 10 10 re S')], ['stroke DeviceGray 0 alpha 1', 'stroke none alpha alpha 0']],
+    ['the blend mode', '/F Do /M gs /F Do', '/ExtGState<</M<</BM/Multiply>>>>', [form(100, FILL)], ['fill DeviceGray 0 alpha 1', 'fill unknown blend-mode [DeviceGray 0] alpha 1']],
+    [
+      'the soft mask',
+      '/F Do /S gs /F Do',
+      '/ExtGState<</S<</SMask<</S/Luminosity/G 101 0 R>>>>>>',
+      [form(100, FILL), form(101, '', '/Group<</S/Transparency>>')],
+      ['fill DeviceGray 0 alpha 1', 'fill DeviceGray 0 alpha 1 masked'],
+    ],
+    [
+      'the transfer function',
+      '/F Do /T gs /F Do',
+      '/ExtGState<</T<</TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>',
+      [form(100, FILL)],
+      ['fill DeviceGray 0 alpha 1', 'fill unknown transfer-function [DeviceGray 0] alpha 1 transfer'],
+    ],
+    [
+      'the alpha of the enclosing group',
+      '/G Do /H gs /G Do',
+      '/ExtGState<</H<</ca 0.5>>>>',
+      [form(100, FILL), formWith(101, '/XObject<</F 100 0 R>>', '/F Do', '/Group<</S/Transparency>>')],
+      ['fill DeviceGray 0 alpha 1', 'fill DeviceGray 0 alpha 0.5'],
+    ],
+    [
+      'the font',
+      '/H1 10 Tf /F Do /T3 10 Tf /F Do',
+      '/Font<</H1 102 0 R/T3 100 0 R>>',
+      [TYPE3('/a 101 0 R'), { number: 101, body: streamBody('', '1000 0 d0 0 0 1 rg 0 0 750 750 re f') }, HELVETICA, form(110, 'BT (a) Tj ET')],
+      ['text-fill DeviceGray 0 alpha 1', 'fill DeviceRGB 0 0 1 alpha 1'],
+    ],
+    ['the render mode', '/H1 10 Tf /F Do 1 Tr /F Do', '/Font<</H1 102 0 R>>', [HELVETICA, form(100, 'BT (a) Tj ET')], ['text-fill DeviceGray 0 alpha 1', 'text-stroke DeviceGray 0 alpha 1']],
+    [
+      'whether optional content hides the draw',
+      '/OC /Off BDC /F Do EMC /F Do',
+      PROPERTIES,
+      [form(100, FILL)],
+      ['fill none optional-content alpha 1', 'fill DeviceGray 0 alpha 1'],
+    ],
+    [
+      'the stream it is drawn in',
+      '/F Do /S gs',
+      '/ExtGState<</S<</SMask<</S/Luminosity/G 101 0 R>>>>>>',
+      [form(100, FILL), formWith(101, '/XObject<</F 100 0 R>>', '/F Do', '/Group<</S/Transparency>>')],
+      ['fill DeviceGray 0 alpha 1', 'fill none soft-mask-group alpha 1'],
+    ],
+    [
+      'whether colour operators take effect',
+      `/F Do /P0 cs 0 0 1 /U scn ${FILL}`,
+      '/ColorSpace<</P0[/Pattern/DeviceRGB]>>/Pattern<</U 101 0 R>>',
+      [
+        form(100, `1 0 0 rg ${FILL}`),
+        { number: 101, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</XObject<</F 100 0 R>>>>', '/F Do') },
+      ],
+      ['fill DeviceRGB 1 0 0 alpha 1', 'fill DeviceRGB 0 0 1 alpha 1'],
+    ],
+    [
+      'the Default colour spaces of the streams drawing it',
+      '1 0 0 rg /F Do /D Do',
+      '',
+      [form(100, FILL), formWith(101, '/XObject<</F 100 0 R>>/ColorSpace<</DefaultRGB/DeviceCMYK>>', '/F Do')],
+      ['fill DeviceRGB 1 0 0 alpha 1', 'fill unknown default-colour-space [DeviceRGB 1 0 0] alpha 1'],
+    ],
+  ] as const)('walks a form again where %s differs', (_name, content, resources, objects, expected) => {
+    const page = { content, resources: `/XObject<</F ${objects.some(object => object.number === 110) ? 110 : 100} 0 R/G 101 0 R/D 101 0 R>>${resources}` };
+    expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual(walk(page, objects).paints.map(paint => summary(paint)));
+    expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual(expected);
+  });
+
+  it('walks a form again after an edit during its first walk, whose key holds the revision read before it', () => {
+    // The callback replaces form 110, which fills in blue, with form 111, which fills in red, at the first paint of the first draw.
+    const bytes = onceBytes({ content: '/O Do /O Do', resources: '/XObject<</O 110 0 R>>' }, [form(110, `0 0 1 rg ${FILL}`), form(111, `1 0 0 rg ${FILL}`)]);
+    const colours = (forms: WalkPaintsOptions['forms']): ReadonlyArray<string> => {
+      const document = loadDocument(bytes);
+      const seen: Array<string> = [];
+      walkPaints(
+        document,
+        0,
+        paint => {
+          seen.push(describePaint(paint));
+          if (seen.length === 1) {
+            document.set(pdfReference(110, 0), document.get(pdfReference(111, 0)));
+          }
+          return undefined;
+        },
+        { forms },
+      );
+      return seen;
+    };
+    expect([colours('every-draw'), colours('once-per-state')]).toStrictEqual([
+      ['fill DeviceRGB 0 0 1', 'fill DeviceRGB 1 0 0'],
+      ['fill DeviceRGB 0 0 1', 'fill DeviceRGB 1 0 0'],
+    ]);
+  });
+
+  it('keeps 4,096 states and no state whose walk an edit interrupted, and walks the form at every draw in a state past them', () => {
+    // Form 110 paints once and the callback edits object 111, which nothing reads, at that paint; form 100 then fills in 4,097 greys, and the last two are drawn again.
+    const grey = (index: number): string => String(index / 10_000);
+    const draws = Array.from({ length: 4097 }, (_, index) => `${grey(index + 1)} g /F Do`).join(' ');
+    const bytes = onceBytes({ content: `/O Do ${draws} ${grey(4096)} g /F Do ${grey(4097)} g /F Do`, resources: '/XObject<</O 110 0 R/F 100 0 R>>' }, [
+      form(100, FILL),
+      form(110, FILL),
+      { number: 111, body: '<</Unread true>>' },
+    ]);
+    const document = loadDocument(bytes);
+    let paints = 0;
+    const result = walkPaints(
+      document,
+      0,
+      () => {
+        if (++paints === 1) {
+          document.set(pdfReference(111, 0), document.get(pdfReference(111, 0)));
+        }
+        return undefined;
+      },
+      { forms: 'once-per-state' },
+    );
+    expect(result.paints).toBe(1 + 4097 + 1);
+  });
+
+  it('skips the forms inside a skipped draw, and walks an inner form once for each state the outer form gives it', () => {
+    const page = { content: '1 0 0 rg /O Do /O Do 0 0 1 rg /O Do', resources: '/XObject<</O 101 0 R>>' };
+    const objects = [form(100, FILL), formWith(101, '/XObject<</I 100 0 R>>', '/I Do 0 1 0 rg /I Do')];
+    expect([walk(page, objects).paints.map(paint => describePaint(paint)), once(page, objects).paints.map(paint => describePaint(paint))]).toStrictEqual([
+      ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 0 1 0', 'fill DeviceRGB 1 0 0', 'fill DeviceRGB 0 1 0', 'fill DeviceRGB 0 0 1', 'fill DeviceRGB 0 1 0'],
+      ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 0 1 0', 'fill DeviceRGB 0 0 1'],
+    ]);
+  });
+
+  it('walks forms that each draw the next twice, 24 deep, in operations linear in the depth, where every draw exceeds maxOperations', () => {
+    const levels = Array.from({ length: 24 }, (_, index) => formWith(200 + index, `/XObject<</N ${String(201 + index)} 0 R>>`, '/N Do /N Do'));
+    const bytes = onceBytes({ content: '/N Do', resources: '/XObject<</N 200 0 R>>' }, [...levels, form(224, FILL)]);
+    expect(walkPaints(loadDocument(bytes), 0, none, { forms: 'once-per-state', maxOperations: 1000 })).toStrictEqual({
+      page: 0,
+      complete: true,
+      stopped: false,
+      operations: 1 + 24 * 2 + 2,
+      paints: 1,
+      warnings: [],
+    });
+    expect(() => walkPaints(loadDocument(bytes), 0, none, { maxOperations: 1000 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+  });
+
+  it.each([
+    ['content streams that nest too deep', 70, ''],
+    ['marked content that nests too deep', 1, `${'/X BMC '.repeat(63)}/F Do /X BMC /F Do`],
+  ])('refuses %s at the same draw as every draw does', (_name, depth, content) => {
+    // A chain of forms each drawing the next, or a page that draws a form opening one sequence first inside 63 open sequences and then inside 64.
+    const chain = Array.from({ length: depth - 1 }, (_, index) => formWith(200 + index, `/XObject<</F ${String(201 + index)} 0 R>>`, '/F Do /F Do'));
+    const bytes = onceBytes({ content: content === '' ? '/F Do /F Do' : content, resources: '/XObject<</F 200 0 R>>' }, [
+      ...chain,
+      form(199 + depth, `/X BMC ${FILL} EMC`),
+    ]);
+    const refusal = (forms: WalkPaintsOptions['forms']): unknown => {
+      let paints = 0;
+      try {
+        walkPaints(
+          loadDocument(bytes),
+          0,
+          () => {
+            paints++;
+            return undefined;
+          },
+          { forms },
+        );
+      } catch (error: unknown) {
+        return [error instanceof ResourceLimitError ? error.reason : error, paints];
+      }
+      return 'no refusal';
+    };
+    expect(refusal('once-per-state')).toStrictEqual(refusal('every-draw'));
+    expect(refusal('once-per-state')).toStrictEqual(depth === 1 ? ['marked-content-depth', 1] : ['content-stream-depth', 0]);
+  });
+
+  it('reports a form that draws itself as every draw does, refusing the inner draw once for each state', () => {
+    const page = { content: '/F Do /F Do', resources: '/XObject<</F 100 0 R>>' };
+    const objects = [formWith(100, '/XObject<</F 100 0 R>>', `${FILL} /F Do`)];
+    const walked = once(page, objects);
+    expect([walk(page, objects).walk.warnings.length, walked.walk.warnings.map(warning => warning.code), walked.walk.paints]).toStrictEqual([2, ['content-cycle'], 1]);
+  });
+
+  it('knows a form by its reference, under any name, and two forms of equal content apart', () => {
+    const objects = [form(100, FILL), form(110, FILL)];
+    expect([
+      once({ content: '/A Do /B Do', resources: '/XObject<</A 100 0 R/B 100 0 R>>' }, objects).walk.paints,
+      once({ content: '/A Do /B Do', resources: '/XObject<</A 100 0 R/B 110 0 R>>' }, objects).walk.paints,
+    ]).toStrictEqual([1, 2]);
+  });
+
+  it.each([
+    ["a budget scope's", (document: LoadedDocument, cap: number, forms: WalkPaintsOptions['forms']) => withBudget([document], { maxProcessedBytes: cap }, () => walkPaints(document, 0, none, { forms }).paints)],
+    ["the walk's own", (document: LoadedDocument, cap: number, forms: WalkPaintsOptions['forms']) => walkPaints(document, 0, none, { forms, maxProcessedBytes: cap }).paints],
+  ])('charges a skipped draw no decode of the form, so that 1,000 draws fit %s maxProcessedBytes at the limit and not one past it, where every draw does not', (_name, capped) => {
+    const bytes = drawnBytes(1000);
+    const measured = loadDocument(bytes);
+    const used = withBudget([measured], {}, () => {
+      walkPaints(measured, 0, none, { forms: 'once-per-state' });
+      return currentMeter().used;
+    });
+    expect(capped(loadDocument(bytes), used, 'once-per-state')).toBe(1);
+    expect(() => capped(loadDocument(bytes), used - 1, 'once-per-state')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(() => capped(loadDocument(bytes), used, 'every-draw')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  it('stores nothing of a first walk that the callback ends by throwing, and walks the form again in the next walk', () => {
+    const bytes = onceBytes({ content: '/F Do /F Do 0 0 1 rg /F Do', resources: '/XObject<</F 100 0 R>>' }, [form(100, FILL)]);
+    const document = loadDocument(bytes);
+    const failure = new Error('callback failed');
+    expect(() =>
+      walkPaints(
+        document,
+        0,
+        () => {
+          throw failure;
+        },
+        { forms: 'once-per-state' },
+      ),
+    ).toThrow(failure);
+    expect(walkPaints(document, 0, none, { forms: 'once-per-state' }).paints).toBe(2);
+  });
+
+  it('gives the paints every draw gives when the callback reads the document through other calls during a first walk', () => {
+    const bytes = onceBytes({ content: '/F Do /F Do 0 0 1 rg /F Do /F Do', resources: '/XObject<</F 100 0 R>>' }, [form(100, FILL)]);
+    const colours = (forms: WalkPaintsOptions['forms']): ReadonlyArray<string> => {
+      const document = loadDocument(bytes);
+      const seen: Array<string> = [];
+      walkPaints(
+        document,
+        0,
+        paint => {
+          seen.push(describePaint(paint));
+          walkPaints(document, 0, none, { forms });
+          listColorants(document);
+          return undefined;
+        },
+        { forms },
+      );
+      return [...new Set(seen)];
+    };
+    expect(colours('once-per-state')).toStrictEqual(colours('every-draw'));
+  });
+
+  it('walks at every draw a form whose Type 3 text paints in the colour of the text, which a later paint pairs with the text before it', () => {
+    // Glyph a has no procedure, so its text paint waits for the next paint; glyph b is a d1 glyph, whose text paint in form 110 replaces the waiting one in every draw.
+    const objects = [
+      TYPE3('/b 101 0 R'),
+      { number: 101, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 750 750 re f') },
+      formWith(110, '/Font<</T3 100 0 R>>', 'BT /T3 10 Tf 1 0 0 rg (b) Tj ET'),
+    ];
+    const page = { content: '/F Do BT /T3 10 Tf (a) Tj ET /F Do', resources: '/XObject<</F 110 0 R>>/Font<</T3 100 0 R>>' };
+    expect([walk(page, objects).paints.map(paint => describePaint(paint)), once(page, objects).paints.map(paint => describePaint(paint))]).toStrictEqual([
+      ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 1 0 0'],
+      ['fill DeviceRGB 1 0 0', 'fill DeviceRGB 1 0 0'],
+    ]);
+  });
+
+  it('walks at every draw a form set with an array, which the caller can change during the walk without an edit', () => {
+    const document = loadDocument(textPdfBytes({ pages: [{ content: '/Fm1 Do /Fm1 Do /Fm1 Do', resources: '/XObject<</Fm1 110 0 R>>' }], objects: [form(110, FILL)] }));
+    const placed = document.get(pdfReference(110, 0));
+    if (placed.kind !== 'stream') {
+      throw new Error('object 110 is not a stream');
+    }
+    const data = latin1Bytes(`0.25 g ${FILL}`);
+    document.set(pdfReference(110, 0), { kind: 'stream', dictionary: placed.dictionary, data });
+    const greys: Array<ReadonlyArray<number> | undefined> = [];
+    walkPaints(
+      document,
+      0,
+      paint => {
+        greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+        if (greys.length === 1) {
+          data.set(latin1Bytes(`0.75 g ${FILL}`));
+        }
+        return undefined;
+      },
+      { forms: 'once-per-state' },
+    );
+    expect(greys).toStrictEqual([[0.25], [0.75], [0.75]]);
+  });
+
+  it('refuses a forms mode outside its type', () => {
+    expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
+  });
+});
+
+describe('properties', () => {
+  // Forms 110 to 113 paint in the colour they inherit, set their own colour and draw form 110 in a graphics state of their own, draw themselves, and draw form 111 in hidden marked content inside a transparency group; form 115 shows Type 3 text whose d0 glyph draws form 110, and the uncoloured pattern 116 draws form 110 in its cell.
+  const objects: ReadonlyArray<TestObject> = [
+    form(110, FILL),
+    formWith(111, '/XObject<</A 110 0 R>>/ExtGState<</H<</ca 0>>>>', `0 1 0 rg ${FILL} q /H gs /A Do Q /A Do`),
+    formWith(112, '/XObject<</A 110 0 R/C 112 0 R>>', '/A Do 0.5 g /C Do'),
+    formWith(113, `/XObject<</B 111 0 R>>${PROPERTIES}`, '/OC /Off BDC /B Do EMC /B Do', '/Group<</S/Transparency>>'),
+    TYPE3('/a 114 0 R'),
+    { number: 114, body: streamBody('/Resources<</XObject<</A 110 0 R>>>>', '1000 0 d0 /A Do') },
+    formWith(115, '/XObject<</A 110 0 R>>/Font<</T3 100 0 R>>', 'BT /T3 10 Tf (ab) Tj ET /A Do'),
+    { number: 116, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<</XObject<</A 110 0 R>>>>', '/A Do') },
+  ];
+  const resources = `/XObject<</A 110 0 R/B 111 0 R/C 112 0 R/D 113 0 R/E 115 0 R>>/ExtGState<</H<</ca 0>>/M<</BM/Multiply>>/T<</TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>${PROPERTIES}/Font<</T3 100 0 R>>/ColorSpace<</P0[/Pattern/DeviceRGB]/S${SPOT('Spot')}>>/Pattern<</U 116 0 R>>`;
+  const operation = fc.constantFrom(
+    '/A Do',
+    '/B Do',
+    '/C Do',
+    '/D Do',
+    '/E Do',
+    '1 0 0 rg',
+    '0 0 1 rg',
+    '0.5 g',
+    '/S cs 0.5 sc',
+    '/H gs',
+    '/M gs',
+    '/T gs',
+    'q',
+    'Q',
+    '2 0 0 2 5 5 cm',
+    '/OC /Off BDC',
+    'EMC',
+    'BT /T3 10 Tf (a) Tj ET',
+    `/P0 cs 0 1 0 /U scn ${FILL}`,
+  );
+
+  it('gives the judgement every draw gives on pages that draw forms in changing states', () => {
+    fc.assert(
+      fc.property(fc.array(operation, { maxLength: 24 }), operations => {
+        walk({ content: operations.join(' '), resources }, objects);
+      }),
+    );
   });
 });
 
