@@ -57,6 +57,8 @@ The oracle project runs on Node and checks generated files with qpdf. The devcon
 
 Tests are colocated with the code they test, and the file suffix decides where a test runs. `scripts/testCollection.node.test.ts` fails when a test file is collected by no project or by a project its suffix does not name.
 
+When identical input and options produce different written bytes, raise the affected package's `OUTPUT_REVISION` and re-record its pinned hashes, including when correcting the output.
+
 - `X.test.ts` runs in the node, browser, workers, Bun and Deno projects.
 - `X.oracle.test.ts` runs only in the oracle project, on Node with the external tools installed.
 - `X.node.test.ts` runs only in the node project; scripts are tested this way.

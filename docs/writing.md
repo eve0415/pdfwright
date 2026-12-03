@@ -2,6 +2,12 @@
 
 This page covers saving a document made with `createDocument`. The [README](../README.md#writing-a-print-page) shows a complete print page.
 
+## Output revisions
+
+`@pdfwright/core` and `@pdfwright/illustrator` each export a positive integer `OUTPUT_REVISION`, starting at 1. For the documents covered by each package's revision test, identical input and options produce identical PDF bytes in Node, Chromium, Cloudflare Workers, Bun and Deno while that package's revision stays the same.
+
+The affected package raises its revision whenever identical input and options produce different bytes, including when a fix corrects the output.
+
 ## Object streams
 
 `save({ objectStreams: 'generate' })` packs eligible objects, such as pages and font dictionaries, and writes a compressed cross-reference stream in the PDF 1.7 file. Streams, the catalog and Info dictionary stay top-level, along with other values that cannot be packed.

@@ -65,6 +65,7 @@ describe('public API', () => {
         'InvalidArgumentError',
         'InvalidProfileError',
         'MissingGlyphError',
+        'OUTPUT_REVISION',
         'ParseError',
         'PdfDictionaryEntries',
         'PdfwrightError',
@@ -150,7 +151,7 @@ describe('public API', () => {
         'writePdfX4Metadata',
       ],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
-      '@pdfwright/illustrator': ['IllustratorContainerError', 'readIllustratorPdf', 'writeIllustratorPdf'],
+      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
 });

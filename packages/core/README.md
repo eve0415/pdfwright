@@ -32,6 +32,8 @@ Calling `save()` or `save(undefined)` defaults to `objectStreams: 'preserve'`, w
 
 Both modes use the same trailer `ID` when `fileIdentifier` is supplied or an XMP packet is written. The XMP identifier is derived from the objects before packing so it can be used in the packet and the trailer. In other cases the identifier hashes the serialized body and trailer fields, so it depends on the layout written. Repeated saves with the same options produce the same bytes. `toStream()` reads the saved chunks. Each span of segmented stream data is emitted as its own chunk, and a contiguous stream of 16,384 bytes or more remains a view of its stored array.
 
+`OUTPUT_REVISION` tracks changes to written bytes across releases. See [Output revisions](https://github.com/eve0415/pdfwright/blob/main/docs/writing.md#output-revisions) for the cross-runtime guarantee.
+
 ## Writing images
 
 `document.image(options)` accepts raw `ImageOptions`: positive integer `width` and `height`, `samples`, and either an 8-bit `colorSpace` (`'DeviceGray'`, `'DeviceRGB'`, `'DeviceCMYK'` or a Separation from this document) or `'ImageMask'` with `bitsPerComponent: 1`.

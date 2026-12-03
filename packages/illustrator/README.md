@@ -8,6 +8,8 @@ This package is an independent implementation for interoperability, written from
 
 Adobe and Illustrator are either registered trademarks or trademarks of Adobe in the United States and/or other countries. This project is not affiliated with, endorsed by or sponsored by Adobe.
 
+`OUTPUT_REVISION` tracks changes to the bytes of written Illustrator PDFs across releases. See [Output revisions](https://github.com/eve0415/pdfwright/blob/main/docs/writing.md#output-revisions) for the cross-runtime guarantee.
+
 ## Example
 
 This page has a CMYK image, white ink and primer plates sharing one soft mask, and a hairline die stroke. The complete example is executed by the package tests.
