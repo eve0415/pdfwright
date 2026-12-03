@@ -1,7 +1,7 @@
 import type { WorkMeter } from '../error/workBudget.ts';
 import type { PredictorParameters } from '../filter/predictor.ts';
 import type { DecodeJpegOptions } from '../jpeg/decodeJpeg.ts';
-import type { ImageSamples, PreparedImage } from './image.ts';
+import type { ImageLayout, ImagePreparation, ImageSamples, PreparedImage } from './image.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
@@ -29,7 +29,7 @@ export interface ImageDecodeParms {
   readonly columns?: number;
 }
 
-/** Raw samples or encoded image bytes. Encoded data is validated and copied during preparation; callers may change or release either input after the call returns. */
+/** Raw samples or encoded bytes for the soft mask of an encoded image, the filter naming the encoding. Encoded data is validated and copied during preparation; callers may change or release either input after the call returns. */
 export type ImageInput =
   | ImageSamples
   | {
@@ -47,7 +47,7 @@ export type ImageInput =
       decodeParms?: never;
     };
 
-/** Limits for validating encoded input in prepareImage; raw sample compression is unaffected. Byte limits must be non-negative safe integers; JPEG row, coefficient, scan and step limits must be positive safe integers. */
+/** Limits for validating encoded input in prepareFlateImage and prepareJpegImage; raw sample compression is unaffected. Byte limits must be non-negative safe integers; JPEG row, coefficient, scan and step limits must be positive safe integers. Every limit is checked whatever the input, and an invalid one throws InvalidArgumentError with reason `invalid-image-options`. */
 export interface PrepareImageLimits extends Pick<DecodeJpegOptions, 'maxRowBytes' | 'maxCoefficientBytes' | 'maxScans' | 'maxDecodeSteps'> {
   /** Decode JPEG scans once to check entropy data, true by default. Set false only for trusted JPEGs; malformed entropy data can produce an unreadable PDF. Headers are always checked. */
   readonly validateJpeg?: boolean;
@@ -57,12 +57,29 @@ export interface PrepareImageLimits extends Pick<DecodeJpegOptions, 'maxRowBytes
   readonly maxProcessedBytes?: number;
 }
 
-/** Pixel dimensions and raw or encoded image input, prepared independently of a document's colour spaces. */
-export type PrepareImageOptions = ImageInput &
-  ImageLayout & {
-    /** Optional 8-bit gray alpha image with independent dimensions (ISO 32000-1:2008, 11.6.5.3). */
-    softMask?: ImageInput & { width: number; height: number };
-  };
+/** Pixel dimensions and a zlib stream, prepared independently of a document's colour spaces. */
+export type PrepareFlateImageOptions = ImageLayout & {
+  /** A zlib stream whose decoded samples fill the declared image exactly. */
+  data: Uint8Array;
+  decodeParms?: ImageDecodeParms;
+  samples?: never;
+  filter?: never;
+  /** Optional 8-bit gray alpha image with independent dimensions, as raw samples, Flate or JPEG (ISO 32000-1:2008, 11.6.5.3). */
+  softMask?: ImageInput & { width: number; height: number };
+};
+
+/** Pixel dimensions and a JPEG, prepared independently of a document's colour spaces. */
+export type PrepareJpegImageOptions = Omit<ImageLayout, 'bitsPerComponent'> & {
+  /** JPEG images have 8-bit components; a stencil cannot be a JPEG. */
+  bitsPerComponent: 8;
+  /** An 8-bit sequential or progressive JPEG with matching frame dimensions and components. Its scans are decoded once for validation unless validateJpeg is false. */
+  data: Uint8Array;
+  samples?: never;
+  filter?: never;
+  decodeParms?: never;
+  /** Optional 8-bit gray alpha image with independent dimensions, as raw samples, Flate or JPEG (ISO 32000-1:2008, 11.6.5.3). */
+  softMask?: ImageInput & { width: number; height: number };
+};
 
 /** Encoded bytes and the PDF entries that describe their decoding. */
 export interface ImageEncoding {
@@ -70,18 +87,6 @@ export interface ImageEncoding {
   readonly filter: 'FlateDecode' | 'DCTDecode';
   readonly decodeParms?: PredictorParameters;
   readonly invertedCmyk?: boolean;
-}
-
-/** The declared sample layout of an image or soft mask. */
-export interface ImageLayout {
-  /** Image width in pixels. */
-  readonly width: number;
-  /** Image height in pixels. */
-  readonly height: number;
-  /** Components per pixel: 1 for gray or Separation, 3 for RGB, 4 for CMYK. Stencils require 1. */
-  readonly components: 1 | 3 | 4;
-  /** Ordinary images use 8-bit components; stencils use packed 1-bit rows. */
-  readonly bitsPerComponent: 1 | 8;
 }
 
 /** The size cap and processed-bytes meter shared by image and mask validation. */
@@ -213,8 +218,7 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
   }
 };
 
-/** Validates and prepares an image and optional soft mask once. Raw samples are Flate-compressed; Flate and JPEG input is copied unchanged after bounded validation. JPEG scans are decoded at eighth scale for sequential frames and full scale for progressive frames unless validateJpeg is false. The frozen handle retains only encoded bytes for document.image({ source, colorSpace }). */
-export const prepareImage = (options: PrepareImageOptions, limits: PrepareImageLimits = {}): PreparedImage => {
+const prepareEncodedImage = (options: ImagePreparation, limits: PrepareImageLimits): PreparedImage => {
   if (limits.validateJpeg !== undefined && typeof limits.validateJpeg !== 'boolean') {
     throw new InvalidArgumentError('validateJpeg must be boolean', 'invalid-image-options');
   }
@@ -224,4 +228,22 @@ export const prepareImage = (options: PrepareImageOptions, limits: PrepareImageL
     limits,
   };
   return createPreparedImage(encodeImage(options, (input, layout) => validateEncodedImage(input, layout, context)));
+};
+
+const checkEncodedFields = (options: PrepareFlateImageOptions | PrepareJpegImageOptions): void => {
+  if ('filter' in options) {
+    throw new InvalidArgumentError('the preparation function names the image filter', 'invalid-image-options');
+  }
+};
+
+/** Validates a zlib-encoded image and optional soft mask under the limits and prepares them once. The zlib stream is inflated once to check its wrapper, checksum, predictor and length, then copied unchanged. The frozen handle retains only encoded bytes for document.image({ source, colorSpace }). */
+export const prepareFlateImage = (options: PrepareFlateImageOptions, limits: PrepareImageLimits = {}): PreparedImage => {
+  checkEncodedFields(options);
+  return prepareEncodedImage({ ...options, filter: 'FlateDecode' }, limits);
+};
+
+/** Validates a JPEG image and optional soft mask under the limits and prepares them once. JPEG scans are decoded at eighth scale for sequential frames and full scale for progressive frames unless validateJpeg is false, then the JPEG is copied unchanged. The frozen handle retains only encoded bytes for document.image({ source, colorSpace }). */
+export const prepareJpegImage = (options: PrepareJpegImageOptions, limits: PrepareImageLimits = {}): PreparedImage => {
+  checkEncodedFields(options);
+  return prepareEncodedImage({ ...options, filter: 'DCTDecode' }, limits);
 };

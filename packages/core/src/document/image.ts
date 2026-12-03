@@ -1,5 +1,5 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
-import type { ImageInput, ImageEncoding, ImageLayout, PrepareImageOptions } from './encodedImage.ts';
+import type { ImageEncoding, ImageInput } from './encodedImage.ts';
 import type { Separation, SeparationRecord } from './separation.ts';
 
 import { borrowBytes } from '../bytes/fixedBytes.ts';
@@ -44,6 +44,31 @@ export type ImageOptions = ImageSamples & {
       }
   );
 
+/** The declared sample layout of an image or soft mask. */
+export interface ImageLayout {
+  /** Image width in pixels. */
+  readonly width: number;
+  /** Image height in pixels. */
+  readonly height: number;
+  /** Components per pixel: 1 for gray or Separation, 3 for RGB, 4 for CMYK. Stencils require 1. */
+  readonly components: 1 | 3 | 4;
+  /** Ordinary images use 8-bit components; stencils use packed 1-bit rows. */
+  readonly bitsPerComponent: 1 | 8;
+}
+
+/** Pixel dimensions and raw samples to encode once, independently of a document's colour spaces. Invalid dimensions, sample lengths or component layouts throw ValidationError without a reason; encoded data fields throw InvalidArgumentError with reason `invalid-image-options`. */
+export type PrepareImageOptions = ImageSamples &
+  ImageLayout & {
+    /** Optional 8-bit gray alpha samples with independent dimensions (ISO 32000-1:2008, 11.6.5.3). */
+    softMask?: ImageSamples & { width: number; height: number };
+  };
+
+/** Raw or encoded image input with its layout and optional soft mask, as the preparation functions accept it. */
+export type ImagePreparation = ImageInput &
+  ImageLayout & {
+    softMask?: ImageInput & { width: number; height: number };
+  };
+
 /** An image XObject created by, and usable only in, the document that returned it. */
 export interface PdfImage {
   readonly kind: 'PdfImage';
@@ -56,7 +81,7 @@ export interface PreparedImage {
 
 /** Attaches prepared samples to a document's colour space. Mismatched layouts, forged handles and foreign Separations throw ValidationError without a reason. Supplying raw image fields throws InvalidArgumentError with reason `invalid-image-options`. */
 export interface ImageSourceOptions {
-  /** Image prepared once with prepareImage; its dimensions, bit depth and soft mask are reused. */
+  /** Image prepared once with prepareImage, prepareFlateImage or prepareJpegImage; its dimensions, bit depth and soft mask are reused. */
   source: PreparedImage;
   /** Must match the prepared components: gray or Separation for 1, RGB for 3, CMYK for 4, or ImageMask for 1-bit samples. */
   colorSpace: ImageColorSpace | 'ImageMask';
@@ -128,10 +153,10 @@ const checkImageInputOptions = (input: ImageInput): void => {
 type EncodeImageData = (input: ImageInput, layout: ImageLayout) => ImageEncoding;
 
 const refuseEncodedImage = (): never => {
-  throw new InvalidArgumentError('encoded images must be prepared before attachment', 'invalid-image-options');
+  throw new InvalidArgumentError('encoded image data must be prepared with prepareFlateImage or prepareJpegImage', 'invalid-image-options');
 };
 
-export const encodeImage = (options: PrepareImageOptions, encodeData: EncodeImageData = refuseEncodedImage): PreparedImageRecord => {
+export const encodeImage = (options: ImagePreparation, encodeData: EncodeImageData = refuseEncodedImage): PreparedImageRecord => {
   const { width, height, components, bitsPerComponent, softMask } = options;
   if (!validDimension(width) || !validDimension(height)) {
     throw new ValidationError('image dimensions must be positive integers');
@@ -168,10 +193,13 @@ export const createPreparedImage = (record: PreparedImageRecord): PreparedImage 
   return handle;
 };
 
+/** Validates and Flate-compresses raw image samples and an optional raw soft mask once. The returned frozen handle retains only encoded bytes; input arrays can be changed or released after this call. Encoded input goes through prepareFlateImage or prepareJpegImage. */
+export const prepareImage = (options: PrepareImageOptions): PreparedImage => createPreparedImage(encodeImage(options));
+
 const preparedRecord = (source: PreparedImage): PreparedImageRecord => {
   const record = preparedImages.get(source);
   if (record === undefined) {
-    throw new ValidationError('image source was not created by prepareImage');
+    throw new ValidationError('image source was not created by an image preparation function');
   }
   return record;
 };

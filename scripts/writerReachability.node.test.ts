@@ -191,3 +191,13 @@ it('keeps JPEG, inflate and predictor validation out of created documents', asyn
     ),
   ).toStrictEqual([]);
 });
+
+it('keeps JPEG decoding, inflate and predictor validation out of raw image preparation imported from the package entry', async () => {
+  // Messages that only the JPEG decoder, inflate, the predictor and encoded image validation throw, as markers of their code in a bundle.
+  const markers = ['JPEG decoding exceeds maxDecodeSteps', 'invalid backward distance', 'unknown PNG predictor tag', 'undefined image predictor'];
+  const raw = await bundled('prepareImage', 'index.ts');
+  expect(raw.code).toContain('image sample length does not match dimensions and colour space');
+  expect(markers.filter(marker => raw.code.includes(marker))).toStrictEqual([]);
+  const jpeg = await bundled('prepareJpegImage', 'index.ts');
+  expect(markers.filter(marker => jpeg.code.includes(marker))).toStrictEqual(markers);
+});

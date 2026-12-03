@@ -9,7 +9,7 @@ import { expect, it } from 'vitest';
 import { runChecked, runQpdf } from '../../../../scripts/readerOracle.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
-import { prepareImage } from '../index.ts';
+import { prepareFlateImage, prepareJpegImage } from '../index.ts';
 import { decodeJpeg } from '../jpeg/decodeJpeg.ts';
 import { pt } from '../length/length.ts';
 
@@ -37,15 +37,15 @@ it.each(['Flate', 'baseline', 'progressive', 'CMYK', 'mask'] as const)(
     const common = { width: 8, height: 8, bitsPerComponent: 8, colorSpace: components === 4 ? 'DeviceCMYK' : 'DeviceRGB' } as const;
     const alpha = Uint8Array.from({ length: 64 }, (_, index) => (kind === 'mask' ? 32 : (index * 53 + 17) % 256));
     const raw: ImageOptions = { ...common, samples, softMask: { width: 8, height: 8, samples: alpha } };
-    const source = prepareImage({
-      width: 8,
-      height: 8,
-      components,
-      bitsPerComponent: 8,
-      data: kind === 'Flate' || kind === 'mask' ? deflateZlib(samples) : jpeg,
-      filter: kind === 'Flate' || kind === 'mask' ? 'FlateDecode' : 'DCTDecode',
-      softMask: { width: 8, height: 8, data: kind === 'mask' ? imageJpeg(1) : deflateZlib(alpha), filter: kind === 'mask' ? 'DCTDecode' : 'FlateDecode' },
-    });
+    const layout = { width: 8, height: 8, components, bitsPerComponent: 8 } as const;
+    const softMask =
+      kind === 'mask'
+        ? ({ width: 8, height: 8, data: imageJpeg(1), filter: 'DCTDecode' } as const)
+        : ({ width: 8, height: 8, data: deflateZlib(alpha), filter: 'FlateDecode' } as const);
+    const source =
+      kind === 'Flate' || kind === 'mask'
+        ? prepareFlateImage({ ...layout, data: deflateZlib(samples), softMask })
+        : prepareJpegImage({ ...layout, data: jpeg, softMask });
     const input: ImageSourceOptions = { source, colorSpace: common.colorSpace };
     const images: Array<Array<Uint8Array>> = [[], [], []];
     for (const [name, options] of [
@@ -71,19 +71,23 @@ it.each(['Flate', 'baseline', 'progressive', 'CMYK', 'mask'] as const)(
   },
 );
 
+const LAYOUT = { width: 8, height: 8, components: 3, bitsPerComponent: 8 } as const;
+
 it.each([
   {
     name: 'predictor 16',
-    data: deflateZlib(Uint8Array.from({ length: 8 * 25 }, (_, index) => (index % 25 === 0 ? 0 : 31))),
-    filter: 'FlateDecode',
-    decodeParms: { predictor: 16, columns: 8, colors: 3 },
+    run: () =>
+      prepareFlateImage({
+        ...LAYOUT,
+        data: deflateZlib(Uint8Array.from({ length: 8 * 25 }, (_, index) => (index % 25 === 0 ? 0 : 31))),
+        decodeParms: { predictor: 16, columns: 8, colors: 3 },
+      }),
     reason: 'invalid-image-data',
   },
-  { name: 'DNL height 0', data: dnlImageJpeg(0), filter: 'DCTDecode', reason: 'image-jpeg-dnl' },
-  { name: 'DNL height 16', data: dnlImageJpeg(16), filter: 'DCTDecode', reason: 'image-jpeg-dnl' },
-  { name: 'RGB without APP14', data: rgbImageJpeg(false), filter: 'DCTDecode', reason: 'image-jpeg-color-transform' },
-] as const)('refuses $name before writing an image that PDF readers interpret differently', ({ name: _name, reason, ...input }) => {
-  const run = () => prepareImage({ width: 8, height: 8, components: 3, bitsPerComponent: 8, ...input });
+  { name: 'DNL height 0', run: () => prepareJpegImage({ ...LAYOUT, data: dnlImageJpeg(0) }), reason: 'image-jpeg-dnl' },
+  { name: 'DNL height 16', run: () => prepareJpegImage({ ...LAYOUT, data: dnlImageJpeg(16) }), reason: 'image-jpeg-dnl' },
+  { name: 'RGB without APP14', run: () => prepareJpegImage({ ...LAYOUT, data: rgbImageJpeg(false) }), reason: 'image-jpeg-color-transform' },
+] as const)('refuses $name before writing an image that PDF readers interpret differently', ({ run, reason }) => {
   expect(run).toThrow(InvalidArgumentError);
   expect(run).toThrow(expect.objectContaining({ reason }));
 });

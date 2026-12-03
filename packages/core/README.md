@@ -64,25 +64,24 @@ for (const document of documents) {
 const saved = documents.map(document => document.save());
 ```
 
-`PrepareImageOptions` takes the same dimensions, raw or encoded data and optional soft mask, with `components` instead of `colorSpace`: 1 for gray or Separation, 3 for RGB, 4 for CMYK, and 1 for a 1-bit stencil.
+`PrepareImageOptions` takes the same dimensions, raw samples and optional raw soft mask, with `components` instead of `colorSpace`: 1 for gray or Separation, 3 for RGB, 4 for CMYK, and 1 for a 1-bit stencil.
 Attaching requires a matching colour space and bit depth; a mismatch, a forged source handle or a Separation from another document throws `ValidationError` without a reason.
 Supplying raw or encoded image fields alongside a prepared source throws `InvalidArgumentError` with reason `invalid-image-options`.
 The returned `PdfImage` belongs to the attaching document; the prepared source can be shared by created and loaded documents, including different documents' Separations.
 Attaching the same source with the same colour space in one document returns the same `PdfImage` and uses one image XObject.
 
-`prepareImage` also accepts encoded data instead of `samples`, with `bytes` below holding the complete zlib stream:
+Encoded data goes through `prepareFlateImage` for a zlib stream and `prepareJpegImage` for a JPEG, each returning the same `PreparedImage`, with `bytes` below holding the complete zlib stream:
 
 ```ts
-import { createDocument, prepareImage } from '@pdfwright/core';
+import { createDocument, prepareFlateImage } from '@pdfwright/core';
 
-const source = prepareImage(
+const source = prepareFlateImage(
   {
     width: 2480,
     height: 3508,
     components: 4,
     bitsPerComponent: 8,
     data: bytes,
-    filter: 'FlateDecode',
   },
   { maxDecodedBytes: 64 * 1024 * 1024 },
 );
@@ -90,11 +89,12 @@ const document = createDocument();
 const image = document.image({ source, colorSpace: 'DeviceCMYK' });
 ```
 
-`ImageInput` accepts `{ samples }`, `{ data, filter: 'FlateDecode', decodeParms? }` or `{ data, filter: 'DCTDecode' }` for the image and for its optional soft mask.
+`prepareFlateImage` takes `{ width, height, components, bitsPerComponent, data, decodeParms?, softMask? }`, and `prepareJpegImage` the same with `bitsPerComponent: 8` and no `decodeParms`; the function names the image's filter, so a `filter` or `samples` field on the image throws `InvalidArgumentError` with reason `invalid-image-options`.
+The soft mask of either is an `ImageInput`: `{ samples }`, `{ data, filter: 'FlateDecode', decodeParms? }` or `{ data, filter: 'DCTDecode' }`, with its own `width` and `height`.
 Encoded `data` must be a `Uint8Array`; raw samples also accept `Uint8ClampedArray`.
 Raw and encoded fields cannot be combined, even when a field is `undefined` (`InvalidArgumentError`, `invalid-image-options`).
-`document.image` accepts raw samples or a prepared source; encoded input must go through `prepareImage`.
-A consumer that only imports `createDocument` or `loadDocument` does not bundle JPEG decoding or encoded image validation.
+`prepareImage` and `document.image` accept raw samples only, for the image and its soft mask; encoded data there throws `InvalidArgumentError` with reason `invalid-image-options`.
+A consumer that only imports `createDocument`, `loadDocument` or `prepareImage` does not bundle JPEG decoding or encoded image validation; one that imports `prepareFlateImage` or `prepareJpegImage` bundles both, since either accepts a Flate or JPEG soft mask.
 
 Flate data is inflated once during preparation, checked for a complete zlib wrapper and checksum, and required to fill exactly the declared byte-aligned rows, including packed 1-bit stencils.
 `ImageDecodeParms` uses `predictor`, `colors`, `bitsPerComponent` and `columns`, with PDF defaults 1, 1, 8 and 1.
@@ -114,11 +114,11 @@ Bytes after the first EOI marker, including a second JPEG, are refused with `ima
 EXIF orientation and embedded ICC profiles are ignored when writing a JPEG image: apply orientation and colour conversion before preparation if needed.
 APP segments are retained and count against the processed-bytes budget.
 
-For JPEGs from a trusted source, `prepareImage(options, { validateJpeg: false })` skips the scan decode; the default is `true`.
+For JPEGs from a trusted source, `prepareJpegImage(options, { validateJpeg: false })` skips the scan decode; the default is `true`.
 Headers, layout, DNL, component labels and trailing bytes are still checked.
 With validation disabled, damaged entropy data can produce a PDF that readers cannot decode correctly.
 
-`prepareImage(options, limits)` sets validation limits independently of the document that later attaches the source.
+`prepareFlateImage(options, limits)` and `prepareJpegImage(options, limits)` set validation limits independently of the document that later attaches the source.
 `maxDecodedBytes` defaults to 16 MiB per encoded image or mask, measured at the declared full size; raise it for larger images, as in the A4 300 dpi CMYK example above (34,799,360 decoded bytes).
 `maxProcessedBytes` defaults to 1 GiB across image and mask and counts encoded bytes once before copying, inflated bytes including PNG row tags, predictor output bytes and rows produced by JPEG validation.
 Both must be non-negative safe integers; exceeding them throws `ResourceLimitError` with reason `max-decoded-bytes` or `max-processed-bytes`.
