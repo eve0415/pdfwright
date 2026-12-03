@@ -98,9 +98,11 @@ const present = <K extends string, V>(key: K, value: V | undefined): Partial<Rec
 const reportSettings: ReadonlySet<unknown> = new Set([true, false, undefined]);
 
 const reportFields = (report: PlacePageOptions['report']): ReportFields => {
-  // A caller without type checking can pass any value, and only undefined or a plain object selects fields.
-  if (report !== undefined && (typeof report !== 'object' || Array.isArray(report) || Object.is(report, null))) {
-    throw new InvalidArgumentError('placePage: report must be an object');
+  // A caller without type checking can pass any value, and only undefined or an ordinary object, made by a literal or with a null prototype, selects fields, so an array, a Map or a class instance is refused rather than read for fields it may not hold.
+  const given: unknown = report;
+  const prototype: unknown = typeof given === 'object' && given !== null ? Object.getPrototypeOf(given) : undefined;
+  if (given !== undefined && prototype !== Object.prototype && prototype !== null) {
+    throw new InvalidArgumentError('placePage: report must be a plain object');
   }
   const field = (name: keyof ReportFields): boolean => {
     const value = report?.[name];

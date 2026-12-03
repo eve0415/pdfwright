@@ -974,6 +974,15 @@ describe('placePage reads outside the copy', () => {
       () => placeFresh(bytes, { report: [] }),
       // @ts-expect-error -- a caller without type checking can pass any value
       () => placeFresh(bytes, { report: { outputIntents: 0 } }),
+      // Only an ordinary object selects fields, whatever a Map or a class instance holds.
+      // @ts-expect-error -- a caller without type checking can pass any value
+      () => placeFresh(bytes, { report: new Map([['outputIntents', false]]) }),
+      () =>
+        placeFresh(bytes, {
+          report: new (class {
+            readonly outputIntents = false;
+          })(),
+        }),
     ];
     for (const call of calls) {
       expect(call).toThrow(InvalidArgumentError);
