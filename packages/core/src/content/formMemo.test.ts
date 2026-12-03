@@ -150,6 +150,11 @@ describe('colours', () => {
     expect([short === shortAgain, long === longAgain]).toStrictEqual([true, false]);
   });
 
+  it('numbers colours in two family names apart at equal components, as g and rg with three operands set them', () => {
+    const memo = new FormMemo();
+    const rgb: ColorSpaceUse = { space: pdfName('DeviceRGB'), resourceName: undefined, components: [0.2, 0.4, 0.6], pattern: undefined };
+    expect(memo.colour({ ...rgb, space: pdfName('DeviceGray') }) === memo.colour({ ...rgb })).toBe(false);
+  });
 });
 
 describe('sources', () => {
@@ -164,6 +169,19 @@ describe('sources', () => {
     expect([memo.sources(first) === memo.sources(second), memo.sources(first) === memo.sources(other)]).toStrictEqual([true, false]);
   });
 
+  it('numbers apart a stream drawn by one form inside parents that end in the same group, as a soft mask and as a form', () => {
+    const memo = new FormMemo();
+    const page = [{ kind: 'page' }] as const;
+    const masked = [...page, { kind: 'soft-mask', group: pdfReference(40, 0) }] as const;
+    const drawn = [...page, { kind: 'form', reference: pdfReference(40, 0) }] as const;
+    const inner = { kind: 'form', reference: pdfReference(41, 0) } as const;
+    const [inMask, inForm] = [[...masked, inner] as const, [...drawn, inner] as const];
+    memo.extend(page, masked);
+    memo.extend(page, drawn);
+    memo.extend(masked, inMask);
+    memo.extend(drawn, inForm);
+    expect(memo.sources(inMask) === memo.sources(inForm)).toBe(false);
+  });
 });
 
 describe('bounds', () => {
