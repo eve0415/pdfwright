@@ -97,7 +97,8 @@ export const currentMeter = (): WorkBudget => running().budgets.meter;
 export const withinBudget = <T>(budget: WorkBudget, run: () => T): T => {
   const { owners, budgets, base, kind } = running();
   const meter = jointMeter(budgets.meter, [budget]);
-  return installed({ owners, budgets: { ...budgets, meter }, base: base === budgets.meter ? meter : jointMeter(base, [budget]), kind }, run);
+  // The running meter already counts every cap the operation is under, so no cap is added here, not even one on another document of the operation.
+  return installed({ owners, budgets: { ...budgets, meter }, base: base === budgets.meter ? meter : jointMeter(base, [budget]), kind }, run, []);
 };
 
 /** The running operation's meter, when a helper can also be called independently of a document. */

@@ -1233,4 +1233,57 @@ describe('a cap inside a call on two documents', () => {
       ['max-processed-bytes', 'done', 'done'],
     ]);
   });
+
+  it('keeps the cap off a structure budget opened under a read of the other document', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    // Under a read of the other document, 20 under a structure budget, which the cap of 10 on the capped document does not count.
+    const underOther = withOperation([capped, other], budget(1000), () =>
+      withCap([capped], 10, () =>
+        outcomeOf(() => {
+          withOperation([other], budget(1000), () => {
+            withinBudget(structureBytesBudget(1000), charging(20));
+          });
+        }),
+      ),
+    );
+    // Under a read of the capped document, with a cap of 10 on the other one: its own cap of 1,000 binds, at its limit and one step past it.
+    const underCapped = (steps: number): string =>
+      withOperation([capped, other], budget(1000), () =>
+        withCap([other], 10, () =>
+          withCap([capped], 1000, () =>
+            outcomeOf(() => {
+              withOperation([capped], budget(10_000), () => {
+                withinBudget(structureBytesBudget(10_000), charging(steps));
+              });
+            }),
+          ),
+        ),
+      );
+    expect([underOther, underCapped(1000), underCapped(1001)]).toStrictEqual(['done', 'done', 'max-processed-bytes']);
+  });
+
+  it('counts a read of the other document made under a structure budget against that budget, at its limit and one step past it', () => {
+    const capped: Owner = { name: 'capped' };
+    const other: Owner = { name: 'other' };
+    const read = (limit: number): Array<unknown> => {
+      const structure = structureBytesBudget(limit);
+      const outcome = withOperation([capped, other], budget(1000), () =>
+        withCap([capped], 10, () =>
+          withOperation([capped], budget(1000), () =>
+            withinBudget(structure, () =>
+              outcomeOf(() => {
+                withOperation([other], budget(1000), charging(20));
+              }),
+            ),
+          ),
+        ),
+      );
+      return [outcome, structure.used];
+    };
+    expect([read(20), read(19)]).toStrictEqual([
+      ['done', 20],
+      ['max-structure-bytes', 20],
+    ]);
+  });
 });
