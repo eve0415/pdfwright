@@ -152,10 +152,9 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
 // An image budget that has run out is left to refuse the next image charge itself, so a call that converts no image still runs.
 const refuseExhausted = (enclosing: ReadonlyArray<Operation>): void => {
   for (const { budgets } of enclosing) {
-    for (const budget of [budgets.meter, ...budgets.meter.enclosing]) {
-      if (budget.used > budget.limit) {
-        throw budget.error();
-      }
+    const exhausted = budgets.meter.exhausted();
+    if (exhausted !== undefined) {
+      throw exhausted.error();
     }
   }
 };
@@ -177,12 +176,16 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
 
 /**
  * Runs one public operation on the documents `owners` names under fresh budgets.
- * Called from a running call on the same documents, it shares that call's budgets; called from one on other documents, such as a callback of another document's call, it runs under its own budgets and the outer ones resume after it.
+ * Called from a running call on the same documents, it shares that call's budgets, and is refused before it starts when they, a budget they lie inside or a running cap they count against have run out of processed bytes, as when a callback catches the refusal and calls again; called from one on other documents, such as a callback of another document's call, it runs under its own budgets and the outer ones resume after it.
  * Inside a budget scope on any of its documents, wherever the scope is among the running operations, it charges the scope instead (see `withScope`).
  */
 export const withOperation = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const outer = active;
   if (outer?.kind === 'call' && owners.every(owner => outer.owners.includes(owner))) {
+    const exhausted = outer.budgets.meter.exhausted();
+    if (exhausted !== undefined) {
+      throw exhausted.error();
+    }
     // A cap opened inside the outer call since it started needs a meter that counts against it; everything else stays shared.
     return capped(owners, outer.budgets.meter) === outer.budgets.meter ? run() : installed(outer, run);
   }

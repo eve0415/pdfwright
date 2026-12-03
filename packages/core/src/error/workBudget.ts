@@ -44,6 +44,11 @@ export class WorkBudget {
     return [];
   }
 
+  /** This budget, or the nearest budget it lies inside, whose charges have passed its limit; undefined while every one of them is within its limit. */
+  exhausted(): WorkBudget | undefined {
+    return this.used > this.limit ? this : undefined;
+  }
+
   /** The error this budget throws when a charge exceeds its limit. */
   error(): ResourceLimitError {
     return new ResourceLimitError(this.reason, this.message);
@@ -84,6 +89,13 @@ export class NestedBudget extends WorkBudget {
 
   override get remaining(): number {
     return room(this.binding());
+  }
+
+  override exhausted(): WorkBudget | undefined {
+    if (this.used > this.limit) {
+      return this;
+    }
+    return this.outers.find(budget => budget.used > budget.limit);
   }
 
   // Counts `steps` against this budget and every budget it lies inside.

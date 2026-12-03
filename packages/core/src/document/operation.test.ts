@@ -40,6 +40,7 @@ import {
   operationBudgets,
   OperationScopeError,
   withBudgets,
+  withCap,
   withinBudget,
   withOperation,
   withScope,
@@ -1077,5 +1078,47 @@ describe('budget scopes', () => {
     });
     expect(used).toBe(3);
     expect(() => currentMeter()).toThrow(OperationScopeError);
+  });
+});
+
+// A document an operation works on, named for the test.
+interface Owner {
+  readonly name: string;
+}
+
+// In a call on a document that `around` runs, with a budget of 1,000 of its own, charges `steps`, catching a refusal, then makes a call on the same document from inside it: how the charge ended, how the nested call ended, and whether the nested call started.
+const nestedAfter = (around: (owner: Owner, run: () => Array<unknown>) => Array<unknown>, steps: number): Array<unknown> => {
+  const owner: Owner = { name: 'document' };
+  let started = false;
+  return around(owner, () =>
+    withOperation([owner], budget(1000), () => {
+      const charged = outcomeOf(charging(steps));
+      const nested = outcomeOf(() => {
+        withOperation([owner], budget(1000), () => {
+          started = true;
+        });
+      });
+      return [charged, nested, started];
+    }),
+  );
+};
+
+// The outer call alone, under a cap of 10 on its document, and inside a budget scope of 10 on it, at the limit that binds or one step past it.
+const nestedOutcomes = (past: number) => ({
+  call: nestedAfter((_, run) => run(), 1000 + past),
+  cap: nestedAfter((owner, run) => withCap([owner], 10, run), 10 + past),
+  scope: nestedAfter((owner, run) => withScope([owner], operationBudgets(budget(10)), run), 10 + past),
+});
+
+describe('a call nested in a call on the same document', () => {
+  it('is refused before it starts once a budget the outer call charges has run out, and runs while that budget is at its limit', () => {
+    expect([nestedOutcomes(0), nestedOutcomes(1)]).toStrictEqual([
+      { call: ['done', 'done', true], cap: ['done', 'done', true], scope: ['done', 'done', true] },
+      {
+        call: ['max-processed-bytes', 'max-processed-bytes', false],
+        cap: ['max-processed-bytes', 'max-processed-bytes', false],
+        scope: ['max-processed-bytes', 'max-processed-bytes', false],
+      },
+    ]);
   });
 });
