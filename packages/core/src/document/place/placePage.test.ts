@@ -786,3 +786,198 @@ describe('placePage', () => {
     ]);
   });
 });
+
+const structurePage = '/Contents 4 0 R/Resources 5 0 R';
+const structurePageObjects: ReadonlyArray<TestObject> = [
+  { number: 4, body: streamBody('', contents) },
+  { number: 5, body: '<<>>' },
+];
+const outputIntent = (number: number, name: string): TestObject => ({
+  number,
+  body: `<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier(${name})>>`,
+});
+const squareAnnotation = (number: number, flags: number): TestObject => ({ number, body: `<</Type/Annot/Subtype/Square/Rect[0 0 9 9]/F ${String(flags)}>>` });
+// Every report field that reads the source outside the copy has something to read: a printable and a hidden annotation, an output intent, a structure tree, and Resources a second page shares.
+const ordinarySource = buildPdf([
+  {
+    xref: 'classic',
+    objects: [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OutputIntents 8 0 R/StructTreeRoot 10 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R 11 0 R]/Count 2/MediaBox[0 0 140 100]>>' },
+      { number: 3, body: `<</Type/Page/Parent 2 0 R${structurePage}/Annots[6 0 R 7 0 R]>>` },
+      ...structurePageObjects,
+      squareAnnotation(6, 4),
+      squareAnnotation(7, 6),
+      { number: 8, body: '[9 0 R]' },
+      outputIntent(9, 'FOGRA39'),
+      { number: 10, body: '<</Type/StructTreeRoot/K[]>>' },
+      { number: 11, body: '<</Type/Page/Parent 2 0 R/Resources 5 0 R>>' },
+    ],
+    trailer: '/Root 1 0 R',
+  },
+]).bytes;
+// Each probe loads its source afresh, since a source keeps what one placement read for the next.
+const placeFresh = (bytes: Uint8Array, options?: PlacePageOptions): PdfForm => placePage(createDocument(), loadDocument(bytes), 0, options);
+const refusal = (call: () => PdfForm): string => {
+  try {
+    call();
+    return 'placed';
+  } catch (error: unknown) {
+    return error instanceof ResourceLimitError ? `${error.name} ${error.reason}` : String(error);
+  }
+};
+const reportReads = (report: PdfForm['placement']) => ({
+  resources: report.resources,
+  outputIntents: report.outputIntents,
+  printableAnnotations: report.leftBehind.printableAnnotations,
+});
+const intentList = (count: number): string => `[${Array.from({ length: count }, (_, index) => `${String(100 + index)} 0 R`).join(' ')}]`;
+const sourceWithIntents = (count: number, catalogValue: string): Uint8Array =>
+  makePdf(
+    structurePage,
+    [
+      ...structurePageObjects,
+      { number: 20, body: intentList(count) },
+      ...Array.from({ length: count }, (_, index) => outputIntent(100 + index, `C${String(index)}`)),
+    ],
+    `/OutputIntents ${catalogValue}`,
+  );
+// An annotation dictionary reached from the resources is document structure: the copy reads it and copies a null instead.
+const severedSource = (values: number): Uint8Array =>
+  makePdf('/Contents 4 0 R/Resources<</Properties<</P 6 0 R>>>>', [
+    { number: 4, body: streamBody('', contents) },
+    { number: 6, body: `<</Type/Annot/Subtype/Text/Rect[0 0 1 1]/Values[${'7 '.repeat(values)}]>>` },
+  ]);
+// A graphics state whose Type is read through a reference to an object the catalog lists, which is document structure and is never copied.
+const lookThroughSource = (values: number): Uint8Array =>
+  makePdf(
+    '/Contents 4 0 R/Resources<</ExtGState<</G 5 0 R>>>>',
+    [
+      { number: 4, body: streamBody('', contents) },
+      { number: 5, body: '<</Type 9 0 R/CA 0.5>>' },
+      { number: 9, body: `[${'7 '.repeat(values)}]` },
+    ],
+    '/Extra 9 0 R',
+  );
+const placeWithNumericResources = (): PdfForm =>
+  placeFresh(makePdf('/Contents 4 0 R/Resources 5/Annots[6 0 R]', [...structurePageObjects.slice(0, 1), { number: 6, body: '<</F 4' }]));
+const readCost = (bytes: Uint8Array, number: number): number => {
+  const document = loadDocument(bytes);
+  return withDocumentOperation(document, () => {
+    const before = currentMeter().used;
+    document.get(pdfReference(number, 0));
+    return currentMeter().used - before;
+  });
+};
+
+describe('placePage reads outside the copy', () => {
+  it('places with maxStructureBytes at the bytes it reports and refuses one byte less', () => {
+    const { placement } = placeFresh(ordinarySource);
+    expect([
+      placement.resources,
+      placement.outputIntents,
+      placement.leftBehind.printableAnnotations,
+      placement.leftBehind.sourceHasStructureTree,
+    ]).toStrictEqual(['shared', [{ subtype: 'GTS_PDFX', outputConditionIdentifier: 'FOGRA39' }], 1, true]);
+    expect(placeFresh(ordinarySource, { maxStructureBytes: placement.structureBytes }).placement).toStrictEqual(placement);
+    const short = (): PdfForm => placeFresh(ordinarySource, { maxStructureBytes: placement.structureBytes - 1 });
+    expect(short).toThrow(ResourceLimitError);
+    expect(short).toThrow(expect.objectContaining({ reason: 'max-structure-bytes' }));
+  });
+
+  it.each([
+    ['outputIntents', 'resources'],
+    ['printableAnnotations', 'outputIntents'],
+    ['resources', 'printableAnnotations'],
+  ] as const)('leaves %s out of the report and skips its reads', (field, kept) => {
+    const full = placeFresh(ordinarySource).placement;
+    const skipped = placeFresh(ordinarySource, { report: { [field]: false } }).placement;
+    expect([field in skipped || field in skipped.leftBehind, reportReads(skipped)[kept]]).toStrictEqual([false, reportReads(full)[kept]]);
+    // The skipped reads are what the full report needs beyond the bytes the opted-out placement counts.
+    expect(refusal(() => placeFresh(ordinarySource, { maxStructureBytes: skipped.structureBytes }))).toBe('ResourceLimitError max-structure-bytes');
+    expect(refusal(() => placeFresh(ordinarySource, { report: { [field]: false }, maxStructureBytes: skipped.structureBytes }))).toBe('placed');
+  });
+
+  it.each([
+    ['outputIntents', '', '/OutputIntents[6 0 R]'],
+    ['printableAnnotations', '/Annots[6 0 R]', ''],
+  ] as const)('reads no unreadable %s member when the report leaves it out', (field, pageEntry, catalogEntry) => {
+    const bytes = makePdf(
+      `${structurePage}${pageEntry}`,
+      [...structurePageObjects, { number: 6, body: '<</S/GTS_PDFX/F 4/OutputConditionIdentifier(x' }],
+      catalogEntry,
+    );
+    expect(() => placeFresh(bytes)).toThrow(ParseError);
+    expect(placeFresh(bytes, { report: { [field]: false } }).placement.copied.objects).toBe(2);
+  });
+
+  it('refuses an OutputIntents array far past the caps unless the report leaves it out', () => {
+    const { copied } = placeFresh(sourceWithIntents(1, '20 0 R')).placement;
+    const caps = { maxCopiedObjects: copied.objects, maxCopiedBytes: copied.bytes, maxStructureBytes: 64 * 1024 };
+    expect(placeFresh(sourceWithIntents(1, '20 0 R'), caps).placement.outputIntents).toStrictEqual([{ subtype: 'GTS_PDFX', outputConditionIdentifier: 'C0' }]);
+    expect(refusal(() => placeFresh(sourceWithIntents(10_000, '20 0 R'), caps))).toBe('ResourceLimitError max-structure-bytes');
+    const skipped = { ...caps, report: { outputIntents: false } };
+    expect(placeFresh(sourceWithIntents(10_000, '20 0 R'), skipped).placement).toStrictEqual(placeFresh(sourceWithIntents(1, '20 0 R'), skipped).placement);
+  });
+
+  it('counts the catalog entries the copy reads to tell document structure, whatever the report leaves out', () => {
+    // A direct array in the catalog is read with the catalog, which the copy reads to find the objects it must not copy.
+    const options = { maxStructureBytes: 64 * 1024, report: { outputIntents: false } };
+    expect([
+      refusal(() => placeFresh(sourceWithIntents(10_000, '20 0 R'), options)),
+      refusal(() => placeFresh(sourceWithIntents(10_000, intentList(10_000)), options)),
+    ]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
+  });
+
+  it('counts what reading the document structure it leaves behind cost', () => {
+    const [small, large] = [severedSource(10), severedSource(1010)];
+    const placed = [placeFresh(small).placement, placeFresh(large).placement];
+    expect(placed.map(({ copied, leftBehind }) => [copied.objects, leftBehind.severedReferences])).toStrictEqual([
+      [1, 1],
+      [1, 1],
+    ]);
+    const [before, after] = placed;
+    expect((after?.structureBytes ?? 0) - (before?.structureBytes ?? 0)).toBe(readCost(large, 6) - readCost(small, 6));
+  });
+
+  it('counts what reading through a reference to document structure cost, for a dictionary it copies', () => {
+    const [small, large] = [lookThroughSource(10), lookThroughSource(10_010)];
+    const placed = [placeFresh(small).placement, placeFresh(large).placement];
+    expect(placed.map(({ copied, leftBehind }) => [copied.objects, leftBehind.severedReferences])).toStrictEqual([
+      [2, 1],
+      [2, 1],
+    ]);
+    const [before, after] = placed;
+    expect((after?.structureBytes ?? 0) - (before?.structureBytes ?? 0)).toBe(readCost(large, 9) - readCost(small, 9));
+  });
+
+  it('reads the report fields after refusing Resources that are not a dictionary', () => {
+    expect(placeWithNumericResources).toThrow(ParseError);
+    expect(placeWithNumericResources).toThrow(/Resources/);
+  });
+
+  it('refuses a maxStructureBytes that is not a positive safe integer and a report that is not an object of booleans', () => {
+    const bytes = makePdf(structurePage, structurePageObjects);
+    const calls = [
+      () => placeFresh(bytes, { maxStructureBytes: 0 }),
+      () => placeFresh(bytes, { maxStructureBytes: -1 }),
+      () => placeFresh(bytes, { maxStructureBytes: 1.5 }),
+      () => placeFresh(bytes, { maxStructureBytes: Number.POSITIVE_INFINITY }),
+      () => placeFresh(bytes, { maxStructureBytes: Number.NaN }),
+      // @ts-expect-error -- a caller without type checking can pass any value
+      () => placeFresh(bytes, { report: 'none' }),
+      // @ts-expect-error -- a caller without type checking can pass any value
+      () => placeFresh(bytes, { report: false }),
+      // @ts-expect-error -- a caller without type checking can pass any value
+      () => placeFresh(bytes, { report: null }),
+      // @ts-expect-error -- a caller without type checking can pass any value
+      () => placeFresh(bytes, { report: [] }),
+      // @ts-expect-error -- a caller without type checking can pass any value
+      () => placeFresh(bytes, { report: { outputIntents: 0 } }),
+    ];
+    for (const call of calls) {
+      expect(call).toThrow(InvalidArgumentError);
+    }
+    expect(placeFresh(bytes, { maxStructureBytes: 1 << 30, report: {} }).placement.resources).toBe('own');
+  });
+});

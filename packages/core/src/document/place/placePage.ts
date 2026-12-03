@@ -13,6 +13,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { ValidationError } from '../../error/validationError.ts';
+import { structureBytesBudget } from '../../error/workBudget.ts';
 import { decodeStreamBytes } from '../../filter/decodeStream.ts';
 import { deflateStreamBytes } from '../../flate/deflateStreamBytes.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
@@ -23,9 +24,10 @@ import { pdfArray, pdfDictionary, pdfName, pdfReal, pdfReference } from '../../o
 import { streamBytesFromSpans, streamDescriptorBytes, streamSpans } from '../../object/streamBytes.ts';
 import { DEFAULT_COPY_LIMITS, ValueWalk } from '../../object/valueWalk.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
+import { internalsOf } from '../documentInternals.ts';
 import { formRecordsOf } from '../formRecord.ts';
 import { createInheritedCache, inherited } from '../loadedPage.ts';
-import { currentMeter } from '../operation.ts';
+import { currentMeter, withinBudget } from '../operation.ts';
 import { versionNumber } from '../readStructure.ts';
 
 import { preparePageCopy, readPlacementBoxes } from './copyPage.ts';
@@ -49,7 +51,7 @@ const DECODE_PARMS = key('DecodeParms');
 const XOBJECT = pdfName('XObject');
 const TRUE = { kind: 'boolean', value: true } as const;
 
-/** Selects the page boundary and transparency policy and bounds the objects copied into a target. */
+/** Selects the page boundary and transparency policy, the report fields to fill, and bounds the objects copied into a target and the source reads outside them. */
 export interface PlacePageOptions extends CopyPageOptions {
   /** The box to place, intersected with MediaBox. Default 'CropBox'. Only this box, the MediaBox and, when the page does not set this box itself, the CropBox are read (ISO 32000-1:2008, 7.7.3.3, Table 30), so a malformed box outside those is ignored. */
   readonly box?: BoxName;
@@ -61,7 +63,68 @@ export interface PlacePageOptions extends CopyPageOptions {
   readonly group?: 'isolated' | 'as-page';
   /** 'merge' (default) carries the source default layer states. 'refuse' rejects pages with optional content. */
   readonly optionalContent?: 'merge' | 'refuse';
+  /**
+   * The report fields to fill that read source objects only the report needs, each true by default.
+   * A field set to false is absent from `placement`, and the call reads nothing for it.
+   */
+  readonly report?: {
+    /** Reads the catalog's OutputIntents array and each intent it lists. */
+    readonly outputIntents?: boolean;
+    /** Reads the page's Annots array and each annotation it lists. */
+    readonly printableAnnotations?: boolean;
+    /** Reads the OCProperties Configs array, when the page uses optional content that is merged. */
+    readonly alternateConfigurations?: boolean;
+    /** Reads the Resources entry each page of the source has or inherits, to tell a shared Resources dictionary from the page's own. */
+    readonly resources?: boolean;
+  };
+  /**
+   * The most bytes, counted as maxProcessedBytes counts them, that one call processes reading source objects it does not copy; past it ResourceLimitError with reason `max-structure-bytes` is thrown.
+   * Default the source's maxProcessedBytes, so that by default it refuses nothing that limit allows.
+   */
+  readonly maxStructureBytes?: number;
 }
+
+type ReportFields = Required<NonNullable<PlacePageOptions['report']>>;
+
+// An object with `key` set to `value`, or with no keys when the value is undefined, so that a report field the caller left out is absent rather than undefined.
+const present = <K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> => {
+  const result: Partial<Record<K, V>> = {};
+  if (value !== undefined) {
+    result[key] = value;
+  }
+  return result;
+};
+
+const reportSettings: ReadonlySet<unknown> = new Set([true, false, undefined]);
+
+const reportFields = (report: PlacePageOptions['report']): ReportFields => {
+  // A caller without type checking can pass any value, and only undefined or a plain object selects fields.
+  if (report !== undefined && (typeof report !== 'object' || Array.isArray(report) || Object.is(report, null))) {
+    throw new InvalidArgumentError('placePage: report must be an object');
+  }
+  const field = (name: keyof ReportFields): boolean => {
+    const value = report?.[name];
+    if (!reportSettings.has(value)) {
+      throw new InvalidArgumentError(`placePage: report.${name} must be a boolean`);
+    }
+    return value ?? true;
+  };
+  return {
+    outputIntents: field('outputIntents'),
+    printableAnnotations: field('printableAnnotations'),
+    alternateConfigurations: field('alternateConfigurations'),
+    resources: field('resources'),
+  };
+};
+
+const maxStructureBytes = (value: number | undefined, source: LoadedDocument): number => {
+  // An invalid source is refused when the copy starts; the fallback only keeps this check total.
+  const limit = value ?? internalsOf(source)?.maxProcessedBytes ?? 1;
+  if (!Number.isSafeInteger(limit) || limit <= 0) {
+    throw new InvalidArgumentError(`placePage: maxStructureBytes ${String(limit)} is not a positive safe integer`);
+  }
+  return limit;
+};
 
 interface Geometry {
   readonly bbox: PlacementReport['bbox'];
@@ -396,7 +459,9 @@ const resourceOrigin = (page: PageCopy): PlacementReport['resources'] => {
   return reference?.kind === 'reference' && sharedResources(page.source).has(referenceKey(reference)) ? 'shared' : 'own';
 };
 
-const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined): PlacementReport['outputIntents'] => {
+type OutputIntents = NonNullable<PlacementReport['outputIntents']>;
+
+const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined): OutputIntents => {
   // ISO 32000-1:2008, Table 365: S identifies the conformance standard and OutputConditionIdentifier is a text string.
   const { objects, structure } = page.source;
   const array = objects.deref(catalog?.get(key('OutputIntents')));
@@ -404,7 +469,7 @@ const outputIntents = (page: PageCopy, catalog: PdfDictionaryEntries | undefined
     return [];
   }
   const version = Math.max(versionNumber(structure.headerVersion), versionNumber(nameOf(objects.deref(catalog?.get(key('Version')))) ?? ''));
-  const result: Array<PlacementReport['outputIntents'][number]> = [];
+  const result: Array<OutputIntents[number]> = [];
   for (const item of array.items) {
     currentMeter().charge(VALUE_WEIGHT);
     const intent = dictionaryOf(objects.deref(item));
@@ -495,7 +560,7 @@ const formRecord = (
  * Match the target page's blending colour space to the source page group's explicit blending space for the same appearance. 'isolated' separates the form from the target backdrop; 'as-page' keeps the original group's policy.
  * With streamData: 'view', changing the source input bytes after placement can change what the target saves.
  * Reachable optional content groups in the source configuration are registered with their default states on the first draw into a loaded target, or on save for a created target. Use optionalContent: 'refuse' to reject pages that use layers.
- * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap or decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
+ * Throws UnsupportedFeatureError for refused optional content, incompatible layer configurations, external-file streams or streams generated on save; ResourceLimitError past a copy cap, maxStructureBytes or a decoding limit; ValidationError for a box with no area; and ParseError for unreadable page data, including a malformed box the placement reads: the chosen box, the MediaBox, the CropBox the chosen box defaults to, Rotate or UserUnit. A malformed box it does not read is ignored.
  * Throws InvalidArgumentError for an invalid document handle, page index or option. Drawing the returned form in a different target throws ValidationError with reason 'foreign-form'.
  */
 export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDocument, pageIndex: number, options: PlacePageOptions = {}): PdfForm => {
@@ -515,18 +580,28 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   if (!optionalContentPolicies.has(optionalContent)) {
     throw new InvalidArgumentError('placePage: optionalContent must be merge or refuse');
   }
-  const { handle, record, layers } = preparePageCopy(target, source, pageIndex, options, readPlacementBoxes(box), page => {
+  const fields = reportFields(options.report);
+  const uncopied = structureBytesBudget(maxStructureBytes(options.maxStructureBytes, source));
+  const outside = <R>(read: () => R): R => withinBudget(uncopied, read);
+  const prepare = (page: PageCopy<PlacementBoxes>) => {
     const { bbox, rotate, userUnit, width, height, matrix } = geometry(page.boxes, box);
     const { catalog } = page;
     const features = featuresOf(page);
     const { colorants, overprint, transparency } = features;
-    const layers = prepareOptionalContent(target, page, catalog, optionalContent, features);
+    const layers = outside(() =>
+      prepareOptionalContent(target, page, catalog, optionalContent, features, { alternateConfigurations: fields.alternateConfigurations }),
+    );
     const group = formGroup(page, policy, transparency);
     const contents = formContents(page);
     const resources = deref(page, page.copy.resources);
     if (resources !== undefined && resources.kind !== 'null' && resources.kind !== 'dictionary') {
       throw new ParseError('the effective page Resources is not a dictionary', 0);
     }
+    const reported = outside(() => ({
+      resources: fields.resources ? resourceOrigin(page) : undefined,
+      outputIntents: fields.outputIntents ? outputIntents(page, catalog) : undefined,
+      printableAnnotations: fields.printableAnnotations ? printableAnnotations(page) : undefined,
+    }));
     // ISO 32000-1:2008, 8.10.2, Table 95: BBox, Matrix and Resources describe the page in the form's coordinate system.
     const entries = new PdfDictionaryEntries([
       [TYPE, XOBJECT],
@@ -545,25 +620,28 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
       rotate,
       userUnit,
       group: group.report,
-      resources: resourceOrigin(page),
+      ...present('resources', reported.resources),
       copied: page.copy.copied,
+      structureBytes: uncopied.used,
       colorants,
       overprint,
-      outputIntents: outputIntents(page, catalog),
+      ...present('outputIntents', reported.outputIntents),
       optionalContent: {
         addedGroups: layers.addedGroups.map(group => group.name),
         hidden: layers.hidden,
-        alternateConfigurations: layers.alternateConfigurations,
+        ...present('alternateConfigurations', layers.alternateConfigurations),
       },
       leftBehind: {
         ...page.copy.leftBehind,
-        printableAnnotations: printableAnnotations(page),
+        ...present('printableAnnotations', reported.printableAnnotations),
+        // A key test on the catalog the copy has already read; it reads no object.
         sourceHasStructureTree: catalog?.has(key('StructTreeRoot')) ?? false,
       },
     };
     const handle: PdfForm = Object.freeze({ kind: 'PdfForm', width, height, placement: report });
     return { handle, record: formRecord(page.at, entries, contents.chunks, layers, features.expression), layers };
-  });
+  };
+  const { handle, record, layers } = preparePageCopy(target, source, pageIndex, options, readPlacementBoxes(box), prepare, uncopied);
   const known = placementHostOf(target)?.optionalGroups;
   for (const group of layers.addedGroups) {
     known?.add(group.id);

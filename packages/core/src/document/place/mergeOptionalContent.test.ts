@@ -1,4 +1,4 @@
-import type { LoadedDocument, PdfForm, PdfObject } from '../../index.ts';
+import type { LoadedDocument, PdfForm, PdfObject, PlacePageOptions } from '../../index.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 
 import { expect, it } from 'vitest';
@@ -987,4 +987,27 @@ it('preserves every default and alternate layer state through a packed rewrite o
       Configs: [{ BaseState: 'OFF', ON: ['A', 'Target'], OFF: ['B'] }],
     },
   ]);
+});
+
+const withConfigs = (count: number): LoadedDocument =>
+  pdf(
+    [basicPage],
+    [...layers, { number: 30, body: `[${'<</Name(Alt)/OFF[20 0 R]>> '.repeat(count)}]` }],
+    config('/OFF[21 0 R]', '20 0 R 21 0 R', '/Configs 30 0 R'),
+  );
+
+it('refuses an alternate configuration list far past the caps unless the report leaves it out', () => {
+  const { copied } = placePage(createDocument(), withConfigs(1), 0).placement;
+  const caps = { maxCopiedObjects: copied.objects, maxCopiedBytes: copied.bytes, maxStructureBytes: 64 * 1024 };
+  const place = (count: number, options: PlacePageOptions): PdfForm['placement'] => placePage(createDocument(), withConfigs(count), 0, options).placement;
+  expect([place(1, caps).optionalContent, placePage(createDocument(), withConfigs(10_000), 0).placement.optionalContent]).toStrictEqual([
+    { addedGroups: ['A', 'B'], hidden: 1, alternateConfigurations: 1 },
+    { addedGroups: ['A', 'B'], hidden: 1, alternateConfigurations: 10_000 },
+  ]);
+  const refuse = () => place(10_000, caps);
+  expect(refuse).toThrow(ResourceLimitError);
+  expect(refuse).toThrow(expect.objectContaining({ reason: 'max-structure-bytes' }));
+  const skipped = { ...caps, report: { alternateConfigurations: false } };
+  expect(place(10_000, skipped)).toStrictEqual(place(1, skipped));
+  expect(place(1, skipped).optionalContent).toStrictEqual({ addedGroups: ['A', 'B'], hidden: 1 });
 });

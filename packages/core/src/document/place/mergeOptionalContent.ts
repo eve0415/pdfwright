@@ -79,7 +79,8 @@ export interface PlacedOptionalContent {
   readonly radios: ReadonlyArray<Radio>;
   readonly originals: ReadonlyMap<number, PdfReference>;
   readonly addedGroups: ReadonlyArray<Group>;
-  readonly alternateConfigurations: number;
+  /** Undefined when the caller does not ask for it. */
+  readonly alternateConfigurations: number | undefined;
 }
 
 const refuse = (): never => {
@@ -528,6 +529,11 @@ const selectRules = <T extends { readonly index: number }>(
     .map(([rule, members]) => [rule, members.sort((left, right) => left.position - right.position).map(({ id }) => id)]);
 };
 
+/** What the source reads beyond the groups the page reaches: whether to count the source's alternate configurations. */
+export interface SourceReads {
+  readonly alternateConfigurations: boolean;
+}
+
 /** Reads the configuration of the groups the page's copied objects reach. */
 export const prepareOptionalContent = (
   target: PdfDocument | LoadedDocument,
@@ -535,6 +541,7 @@ export const prepareOptionalContent = (
   catalog: PdfDictionaryEntries | undefined,
   policy: 'merge' | 'refuse',
   features: { readonly membership: boolean; readonly layers: ReadonlySet<number | undefined> },
+  reads: SourceReads,
 ): PlacedOptionalContent => {
   const { objects } = page.source;
   const used = features.layers.size > 0 || features.membership || page.page.has(OC);
@@ -600,7 +607,11 @@ export const prepareOptionalContent = (
       }
     }
   }
-  const alternateConfigurations = !used || own || policy === 'refuse' ? 0 : (source.alternateCount ??= items(read, properties?.get(CONFIGS), refuse).length);
+  const alternateConfigurations = !reads.alternateConfigurations
+    ? undefined
+    : !used || own || policy === 'refuse'
+      ? 0
+      : (source.alternateCount ??= items(read, properties?.get(CONFIGS), refuse).length);
   if (groups.length === 0) {
     return { used, hidden, groups, originals, applications: [], radios: [], addedGroups: [], alternateConfigurations };
   }
