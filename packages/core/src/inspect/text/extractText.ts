@@ -301,8 +301,17 @@ const samples = (quad: Quad): Array<readonly [number, number]> => {
  * Rectangles are tested together, so adjacent fills that hide a glyph between them count, and the part of the box a clip hides needs no cover.
  */
 const coveredBy = (covers: CoverIndex, { quad, clip }: { quad: Quad; clip: Clip }): boolean => {
-  const shown = samples(quad).filter(([x, y]) => clip.classifyPoint(x, y) !== 'outside');
-  return shown.length > 0 && shown.every(([x, y]) => covers.hides(x, y));
+  // The points are classified one at a time, so that the first one shown and not hidden ends the test: the fills are asked about the same points in the same order as when every point is classified first.
+  let shown = 0;
+  for (const [x, y] of samples(quad)) {
+    if (clip.classifyPoint(x, y) !== 'outside') {
+      shown++;
+      if (!covers.hides(x, y)) {
+        return false;
+      }
+    }
+  }
+  return shown > 0;
 };
 
 // How much of a quad the clip or the fills added to the index hide, at the same grid of points as covers are tested: a point outside the clip or under a fill is hidden.
@@ -517,7 +526,7 @@ const boxesOf = (document: DocumentInternals, pageIndex: number, warnings: Array
 /**
  * The glyphs a page shows, in content order, each with its code, font, text layers and advance box in the page's default user space.
  * Text that optional content hides under the document's default configuration is listed with `visible: false` and `invisibleBecause: 'optional-content'`, and a fill it hides covers nothing; `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
- * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError.
+ * Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, or an `annotations`, `optionalContent`, `maxGlyphs`, `maxOperations` or `maxContentBytes` value outside its type, throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxGlyphs`, the interpreter's fixed limits or the limits on reading optional content throws ResourceLimitError, as do tests of glyphs and fills against the clipping path past the processed bytes of the call, which they charge by the paths and edges they visit.
  */
 export const extractText = (document: LoadedDocument, pageIndex: number, options: ExtractTextOptions = {}): PageText =>
   withDocumentOperation(document, () => {

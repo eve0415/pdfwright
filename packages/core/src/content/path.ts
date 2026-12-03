@@ -19,8 +19,8 @@ export type Rectangle = readonly [number, number, number, number];
 /** A fill of more subpaths than this is not read as rectangles, so that checking them for overlaps costs bounded work. */
 export const MAX_RECTANGLES = 64;
 
-// The corners of a polygon that is a rectangle with sides parallel to the page axes and positive area, closed implicitly or by a last point equal to the first.
-const rectangleOf = (polygon: ReadonlyArray<Point>): Rectangle | undefined => {
+/** The corners of a polygon that is a rectangle with sides parallel to the page axes and positive area, closed implicitly or by a last point equal to the first. */
+export const rectangleOf = (polygon: ReadonlyArray<Point>): Rectangle | undefined => {
   const [a, b, c, d, last] = polygon;
   if (a === undefined || b === undefined || c === undefined || d === undefined || polygon.length > 5) {
     return undefined;
