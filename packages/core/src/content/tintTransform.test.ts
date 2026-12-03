@@ -1038,6 +1038,21 @@ describe('tint transforms', () => {
         ]);
       });
 
+      it('does not walk again a stream it decodes again, knowing it by its dictionary', () => {
+        // Under a bound of 0, B drops A and A drops B; each decode of A's sampled function makes a new stream over the same dictionary of 12 values.
+        const walked = inOperation(() => {
+          const document = textPdf({ pages: [{ content: '' }], objects: SAMPLED });
+          const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+          const transforms = new TintTransforms(document, read, 0);
+          return [100, 101, 100, 101].map(number => {
+            const before = transforms.walkedValues;
+            transforms.alternate(read(pdfReference(number, 0)), [1]);
+            return transforms.walkedValues - before;
+          });
+        });
+        expect(walked).toStrictEqual([12, 12, 0, 0]);
+      });
+
       it('charges a transform built again for the values it reads when no evaluation follows', () => {
         // An alternate space that cannot be read gives no colour, after the transform is built.
         const bounded = rounds(4 * T, 'Bogus');
