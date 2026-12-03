@@ -12,7 +12,7 @@ See the [repository README](https://github.com/eve0415/pdfwright#readme) for usa
 
 ## Text reading order
 
-Pass glyphs from `extractText` to `groupGlyphs(glyphs, layout)` to get one group per row or right-to-left column, or one group in content order. Empty input returns no groups. `orderGlyphs(glyphs, layout)` flattens those groups. See [Text](https://github.com/eve0415/pdfwright#text) for the layout rules.
+Pass glyphs from `extractText` to `groupGlyphs(glyphs, layout)` to get one group per row or right-to-left column, or one group in content order. Empty input returns no groups. `orderGlyphs(glyphs, layout)` flattens those groups. See [Text](https://github.com/eve0415/pdfwright/blob/main/docs/inspecting.md#text) for the layout rules.
 
 ## Page boxes
 
