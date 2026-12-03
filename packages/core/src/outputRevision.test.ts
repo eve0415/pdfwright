@@ -104,6 +104,40 @@ const ligaturePair = [
   { text: 'V', glyphs: [positioned(5, 680)] },
 ];
 
+const combiningMarks = (): Uint8Array<ArrayBuffer> => {
+  const document = createDocument();
+  const face = parseTrueTypeFont(
+    syntheticTrueType({
+      name: 'Combining-Regular',
+      unitsPerEm: 2048,
+      glyphs: [
+        { advance: 1000 },
+        { advance: 1440, box: [200, -200, 1160, 1240] },
+        { advance: 683, box: [220, 800, 620, 1000] },
+        { advance: 1100, box: [200, 1200, 600, 1400] },
+        { advance: 0, box: [-560, 160, -320, 400] },
+      ],
+      characters: [
+        [0x51, 1],
+        [0x3_01, 2],
+        [0x3_08, 3],
+        [0x1_d1_27, 4],
+        [0x61, 1],
+      ],
+    }),
+  );
+  const font = embedFont(document, face);
+  document.addPage({ mediaBox }).draw(content => {
+    content.text(text => {
+      text.font(font, 20);
+      text.matrix(1, 0, 0, 1, 12, 30);
+      text.characterSpacing(1.5);
+      text.show('Q\u{1D127}\u0301\u0308a');
+    });
+  });
+  return document.save().toBytes();
+};
+
 const createdDocument = (inputs: { readonly fontProgram: Uint8Array; readonly rgbJpeg: Uint8Array; readonly cmykJpeg: Uint8Array }) => {
   const document = createDocument({ info: { title: 'Café', modificationDate: date } });
   const fonts = [embedFont(document, parseTrueTypeFont(inputs.fontProgram)), embedFont(document, parseTrueTypeFont(inputs.fontProgram))];
@@ -420,6 +454,7 @@ it('pins the core output revision and written PDF bytes', async () => {
   const outputs = {
     classic: document.save({ objectStreams: 'preserve' }).toBytes(),
     packed: document.save({ objectStreams: 'generate' }).toBytes(),
+    combiningMarks: combiningMarks(),
     placed: placedPage(inputs.placedSource),
     edited: edited.save({ mode: 'full' }).toBytes(),
     editedPacked: edited.save({ mode: 'full', objectStreams: 'generate' }).toBytes(),
