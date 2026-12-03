@@ -93,9 +93,9 @@ const round = (value: number): number => Math.round(value * 1e4) / 1e4;
 const colourOf = ({ space, components, alternate }: PaintColour): string => {
   let family: string = space.family;
   if (space.family === 'Separation') {
-    family = `Separation(${space.colorant})`;
+    family = `Separation(${space.colorant ?? '(invalid UTF-8)'})`;
   } else if (space.family === 'DeviceN') {
-    family = `DeviceN(${space.colorants.join(',')})`;
+    family = `DeviceN(${space.colorants.map(name => name ?? '(invalid UTF-8)').join(',')})`;
   }
   const own = `${family} ${components.map(value => String(round(value))).join(' ')}`;
   return alternate === undefined ? own : `${own} -> ${colourOf(alternate)}`;
@@ -2257,33 +2257,77 @@ describe('properties', () => {
   });
 });
 
+const spacesFor = (content: string, resources: string, objects?: ReadonlyArray<TestObject>): ReadonlyArray<PaintColour['space'] | undefined> =>
+  walk({ content, resources }, objects).paints.map(paint => (paint.mark === 'none' ? undefined : paint.colour?.space));
+
 describe('paint colorant names', () => {
-  it('reports Separation and DeviceN names as text with their original bytes in component order', () => {
-    const tint = '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>';
-    const resources = `/ColorSpace<</A[/Separation/Ink/DeviceGray${tint}]/J[/Separation/#E7#99#BD/DeviceGray${tint}]/L[/Separation/#C3#A9#80/DeviceGray${tint}]/D[/DeviceN[/#C3#A9#80/Ink/#E7#99#BD]/DeviceGray 100 0 R]>>`;
-    const content = `/A cs 0.2 scn ${FILL} /J cs 0.4 scn ${FILL} /L cs 0.6 scn ${FILL} /D cs 0.8 0.4 0.2 scn ${FILL}`;
-    const { paints } = walk({ content, resources }, [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1]', '{ pop pop }') }]);
-    const spaces = paints.map(paint => (paint.mark === 'none' ? undefined : paint.colour?.space));
-    const ascii = Uint8Array.of(0x49, 0x6e, 0x6b);
-    const japanese = Uint8Array.of(0xe7, 0x99, 0xbd);
-    const legacy = Uint8Array.of(0xc3, 0xa9, 0x80);
+  it('reports Separation text only for well-formed UTF-8 names and always gives their original bytes', () => {
+    const names = ['Ink', '#E7#99#BD', '#A0White', '#E9', '#C3#A9', '#C2#A0White', '#F0#9F#98', '#ED#A0#80'];
+    const definitions = names.map((name, index) => `/S${String(index)}${SPOT(name)}`).join('');
+    const content = names.map((_, index) => `/S${String(index)} cs 0.5 scn ${FILL}`).join(' ');
+    const spaces = spacesFor(content, `/ColorSpace<<${definitions}>>`);
     const expected = [
-      { family: 'Separation', colorant: 'Ink', colorantBytes: ascii },
-      { family: 'Separation', colorant: '白', colorantBytes: japanese },
-      { family: 'Separation', colorant: '\u00c3\u00a9\u0080', colorantBytes: legacy },
-      { family: 'DeviceN', colorants: ['\u00c3\u00a9\u0080', 'Ink', '白'], colorantBytes: [legacy, ascii, japanese] },
+      { family: 'Separation', colorant: 'Ink', colorantBytes: Uint8Array.of(0x49, 0x6e, 0x6b) },
+      { family: 'Separation', colorant: '白', colorantBytes: Uint8Array.of(0xe7, 0x99, 0xbd) },
+      { family: 'Separation', colorant: undefined, colorantBytes: Uint8Array.of(0xa0, 0x57, 0x68, 0x69, 0x74, 0x65) },
+      { family: 'Separation', colorant: undefined, colorantBytes: Uint8Array.of(0xe9) },
+      { family: 'Separation', colorant: 'é', colorantBytes: Uint8Array.of(0xc3, 0xa9) },
+      { family: 'Separation', colorant: '\u00a0White', colorantBytes: Uint8Array.of(0xc2, 0xa0, 0x57, 0x68, 0x69, 0x74, 0x65) },
+      { family: 'Separation', colorant: undefined, colorantBytes: Uint8Array.of(0xf0, 0x9f, 0x98) },
+      { family: 'Separation', colorant: undefined, colorantBytes: Uint8Array.of(0xed, 0xa0, 0x80) },
     ];
     expect(spaces).toStrictEqual(expected);
     for (const space of spaces) {
       if (space?.family === 'Separation') {
         space.colorantBytes.fill(0);
-      } else if (space?.family === 'DeviceN') {
+      }
+    }
+    expect(spaces).toStrictEqual(expected);
+  });
+
+  it('keeps DeviceN text and original bytes aligned when a component name has invalid UTF-8', () => {
+    const content = `/A cs 0.8 0.4 scn ${FILL} /B cs 0.4 0.8 scn ${FILL}`;
+    const resources = '/ColorSpace<</A[/DeviceN[/#E9/#C3#A9]/DeviceGray 100 0 R]/B[/DeviceN[/#C3#A9/#E9]/DeviceGray 100 0 R]>>';
+    const spaces = spacesFor(content, resources, [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ pop }') }]);
+    const invalid = Uint8Array.of(0xe9);
+    const valid = Uint8Array.of(0xc3, 0xa9);
+    const expected = [
+      { family: 'DeviceN', colorants: [undefined, 'é'], colorantBytes: [invalid, valid] },
+      { family: 'DeviceN', colorants: ['é', undefined], colorantBytes: [valid, invalid] },
+    ];
+    expect(spaces).toStrictEqual(expected);
+    for (const space of spaces) {
+      if (space?.family === 'DeviceN') {
         for (const bytes of space.colorantBytes) {
           bytes.fill(0);
         }
       }
     }
     expect(spaces).toStrictEqual(expected);
+  });
+
+  describe('properties', () => {
+    it('reports text exactly for names whose original bytes round trip through UTF-8', () => {
+      const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+      const encoder = new TextEncoder();
+      fc.assert(
+        fc.property(fc.array(fc.integer({ min: 1, max: 255 }), { maxLength: 127 }), values => {
+          const bytes = Uint8Array.from(values);
+          const name = values.map(byte => `#${byte.toString(16).padStart(2, '0')}`).join('');
+          const spaces = spacesFor(`/S cs 0.5 scn ${FILL}`, `/ColorSpace<</S${SPOT(name)}>>`);
+          let text: string | undefined;
+          try {
+            text = decoder.decode(bytes);
+          } catch {
+            text = undefined;
+          }
+          expect(spaces).toStrictEqual([{ family: 'Separation', colorant: text, colorantBytes: bytes }]);
+          const [space] = spaces;
+          const colorant = space?.family === 'Separation' ? space.colorant : undefined;
+          expect(colorant === undefined ? undefined : encoder.encode(colorant)).toStrictEqual(text === undefined ? undefined : bytes);
+        }),
+      );
+    });
   });
 
   it('round trips a Separation name with an initial U+FEFF and a number sign', () => {

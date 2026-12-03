@@ -54,9 +54,11 @@ Each paint says what it marks: `none`, `colour` or `unknown`.
 ## Colorant names
 
 In `colour.space`, a Separation gives its name as `colorant` and a DeviceN gives its names as `colorants` in component order.
-Each name is decoded as UTF-8, retaining a leading U+FEFF.
-If a name contains invalid UTF-8, the entire name is read as Latin-1, with one character per byte.
+Each name is decoded as UTF-8 when its bytes are well-formed, retaining a leading U+FEFF, and gives `undefined` otherwise (ISO 32000-1:2008, 7.3.5 recommends interpreting colorant names as UTF-8).
 `colorantBytes` gives a fresh copy of the original PDF name bytes for a Separation and an array of fresh copies in `colorants` order for a DeviceN.
+Encoding defined text as UTF-8 reproduces the original name bytes.
+Compare the corresponding `colorantBytes` byte for byte when the text is `undefined`.
+Compare defined text with `===`, since `trim()` can remove a leading U+00A0 (`#C2#A0`) or U+FEFF (`#EF#BB#BF`) from a valid name.
 
 ## What a paint carries
 
