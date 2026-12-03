@@ -1,21 +1,61 @@
+import type { NameTable } from './fontMetrics.ts';
+
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { inflateZlib } from '../../flate/inflate.ts';
 import { sfntReader } from '../trueType/sfnt.ts';
 
+import { readName } from './fontMetrics.ts';
+
 /** The limits a font file is read under. */
 export interface FontFileLimits {
   readonly maxFontBytes: number;
   readonly maxFontTables: number;
+  readonly maxFontFaces: number;
   readonly copyInput: boolean;
 }
 
-/** The tables of a font file by tag, and the container they came from. */
+/** The options that set `FontFileLimits`, each a positive integer when present. */
+export interface FontFileLimitOptions {
+  readonly maxFontBytes?: number | undefined;
+  readonly maxFontTables?: number | undefined;
+  readonly maxFontFaces?: number | undefined;
+  readonly copyInput?: boolean | undefined;
+}
+
+const DEFAULT_MAX_FONT_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_FONT_TABLES = 256;
+const DEFAULT_MAX_FONT_FACES = 256;
+
+const positiveInteger = (value: number, name: string): number => {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new InvalidArgumentError(`${name} must be a positive integer`);
+  }
+  return value;
+};
+
+/** The limits the options set, with the defaults for those they leave out; a limit that is not a positive integer throws InvalidArgumentError. */
+export const fontFileLimits = (options: FontFileLimitOptions): FontFileLimits => ({
+  maxFontBytes: positiveInteger(options.maxFontBytes ?? DEFAULT_MAX_FONT_BYTES, 'maxFontBytes'),
+  maxFontTables: positiveInteger(options.maxFontTables ?? DEFAULT_MAX_FONT_TABLES, 'maxFontTables'),
+  maxFontFaces: positiveInteger(options.maxFontFaces ?? DEFAULT_MAX_FONT_FACES, 'maxFontFaces'),
+  copyInput: options.copyInput ?? true,
+});
+
+/** The outline format of a face: TrueType `glyf` outlines, a `CFF ` table, or a `CFF2` table. */
+export type FontOutlines = 'truetype' | 'cff' | 'cff2';
+
+/** The tables of one font by tag, the container they came from, and the outline format its sfnt version and tables declare. */
 export interface FontTables {
-  readonly format: 'sfnt' | 'woff';
+  readonly format: 'sfnt' | 'woff' | 'collection';
+  readonly outlines: FontOutlines;
   readonly tables: ReadonlyMap<string, Uint8Array>;
 }
+
+/** A face of a font file selected by its index from 0, or by its PostScript name (`name` ID 6). */
+export type FontFaceSelector = number | string;
 
 // The OpenType specification's font file chapter: sfntVersion 0x00010000 for TrueType outlines, 'OTTO' for CFF data, and 'ttcf' for a font collection header; Apple's TrueType Reference Manual also uses 'true'.
 const TRUETYPE = 0x00_01_00_00;
@@ -30,6 +70,9 @@ const WOFF_HEADER_BYTES = 44;
 const WOFF_ENTRY_BYTES = 20;
 const SFNT_HEADER_BYTES = 12;
 const SFNT_RECORD_BYTES = 16;
+const TTC_HEADER_BYTES = 12;
+// The font file chapter, TTC Header: version 2.0 adds ulDsigTag, ulDsigLength and ulDsigOffset after the offset array.
+const TTC_DSIG_BYTES = 12;
 
 const padded = (length: number): number => length + ((4 - (length % 4)) % 4);
 
@@ -43,14 +86,7 @@ const invalid = (what: string, offset: number): ParseError => new ParseError(wha
 // A copy that owns its memory: new Uint8Array copies the elements, where slice on a subclass such as Node.js Buffer returns a view.
 const copyOf = (bytes: Uint8Array): Uint8Array => new Uint8Array(bytes);
 
-const checkFlavor = (flavor: number): void => {
-  if (flavor === OTTO) {
-    throw new UnsupportedFeatureError('the font has CFF outlines, and only TrueType outlines are read', 'font-cff');
-  }
-  if (flavor === TTCF) {
-    throw new UnsupportedFeatureError('the file is a font collection, and only single fonts are read', 'font-collection');
-  }
-};
+const cffRefused = (): UnsupportedFeatureError => new UnsupportedFeatureError('the font has CFF outlines, and only TrueType outlines are read', 'font-cff');
 
 const checkTableCount = (count: number, limits: FontFileLimits): void => {
   if (count > limits.maxFontTables) {
@@ -58,25 +94,41 @@ const checkTableCount = (count: number, limits: FontFileLimits): void => {
   }
 };
 
-// The OpenType specification's font file chapter, Table Directory: sfntVersion, numTables and three search fields, then a TableRecord of tag, checksum, offset and length for each table.
-const readSfnt = (data: Uint8Array, limits: FontFileLimits): FontTables => {
+const checkFileSize = (data: Uint8Array, limits: FontFileLimits): void => {
   if (data.length > limits.maxFontBytes) {
     throw new ResourceLimitError('max-font-bytes', `the font has ${String(data.length)} bytes, more than maxFontBytes (${String(limits.maxFontBytes)})`);
   }
-  if (data.length < SFNT_HEADER_BYTES) {
+};
+
+// The font file chapter: an sfntVersion of 'OTTO' marks CFF data, which the CFF2 chapter stores in a 'CFF2' table instead of a 'CFF ' table.
+const outlinesOf = (flavor: number, tables: ReadonlyMap<string, Uint8Array>): FontOutlines => {
+  if (flavor !== OTTO) {
+    return 'truetype';
+  }
+  return tables.has('CFF2') && !tables.has('CFF ') ? 'cff2' : 'cff';
+};
+
+/** Whether every table must begin on a four-byte boundary, as the font file chapter requires, or may begin anywhere, as tables of collections in circulation do. */
+type TableAlignment = 'required' | 'any';
+
+/**
+ * The table directory at `at` in the file: sfntVersion, numTables and three search fields, then a TableRecord of tag, checksum, offset and length for each table (the OpenType specification's font file chapter, Table Directory).
+ * Table offsets count from the start of the file, in a single font and in a collection alike. The tables are views of `data`, and every offset reported is in the file.
+ */
+const readDirectory = (data: Uint8Array, at: number, limits: FontFileLimits, alignment: TableAlignment): ReadonlyMap<string, Uint8Array> => {
+  if (at + SFNT_HEADER_BYTES > data.length) {
     throw truncated('the table directory', data.length);
   }
   const read = sfntReader(data);
-  const count = read.u16(4);
+  const count = read.u16(at + 4);
   checkTableCount(count, limits);
-  if (SFNT_HEADER_BYTES + SFNT_RECORD_BYTES * count > data.length) {
+  if (at + SFNT_HEADER_BYTES + SFNT_RECORD_BYTES * count > data.length) {
     throw truncated('the table directory', data.length);
   }
-  const source = limits.copyInput ? copyOf(data) : data;
   const tables = new Map<string, Uint8Array>();
   const ranges: Array<{ readonly record: number; readonly offset: number; readonly end: number }> = [];
   for (let index = 0; index < count; index++) {
-    const record = SFNT_HEADER_BYTES + SFNT_RECORD_BYTES * index;
+    const record = at + SFNT_HEADER_BYTES + SFNT_RECORD_BYTES * index;
     const tag = tagAt(data, record);
     const offset = read.u32(record + 8);
     const length = read.u32(record + 12);
@@ -87,15 +139,15 @@ const readSfnt = (data: Uint8Array, limits: FontFileLimits): FontTables => {
       throw invalid(`the ${tag} table is listed twice`, record);
     }
     // The font file chapter, Table Directory: every table begins on a four-byte boundary. An empty table occupies no bytes and is not checked.
-    if (length > 0 && offset % 4 !== 0) {
+    if (alignment === 'required' && length > 0 && offset % 4 !== 0) {
       throw invalid(`the ${tag} table does not begin on a 4-byte boundary`, record + 8);
     }
     if (length > 0) {
       ranges.push({ record, offset, end: offset + length });
     }
-    tables.set(tag, source.subarray(offset, offset + length));
+    tables.set(tag, data.subarray(offset, offset + length));
   }
-  // No two tables share a byte; ties keep directory order, so the later record is the one reported.
+  // No two tables of one font share a byte; ties keep directory order, so the later record is the one reported. Faces of a collection may share tables with each other.
   let previousEnd = 0;
   for (const range of ranges.toSorted((left, right) => left.offset - right.offset)) {
     if (range.offset < previousEnd) {
@@ -103,7 +155,68 @@ const readSfnt = (data: Uint8Array, limits: FontFileLimits): FontTables => {
     }
     previousEnd = range.end;
   }
-  return { format: 'sfnt', tables };
+  return tables;
+};
+
+// Each table copied on its own, so that a face of a collection keeps only its own tables.
+const owned = (tables: ReadonlyMap<string, Uint8Array>, limits: FontFileLimits): ReadonlyMap<string, Uint8Array> =>
+  limits.copyInput ? new Map([...tables].map(([tag, bytes]) => [tag, copyOf(bytes)] as const)) : tables;
+
+/**
+ * The offsets of the table directories of a font collection (the font file chapter, TTC Header): the tag 'ttcf', majorVersion 1 or 2 with minorVersion 0, numFonts, then an Offset32 from the start of the file to each face's table directory; version 2.0 adds three DSIG fields, which are skipped.
+ * numFonts is checked against maxFontFaces before the offset array is read.
+ */
+const readCollectionHeader = (data: Uint8Array, limits: FontFileLimits): ReadonlyArray<number> => {
+  checkFileSize(data, limits);
+  if (data.length < TTC_HEADER_BYTES) {
+    throw truncated('the collection header', data.length);
+  }
+  const read = sfntReader(data);
+  const major = read.u16(4);
+  const minor = read.u16(6);
+  if ((major !== 1 && major !== 2) || minor !== 0) {
+    throw invalid(`the collection header version ${String(major)}.${String(minor)} is neither 1.0 nor 2.0`, 4);
+  }
+  const count = read.u32(8);
+  if (count === 0) {
+    throw invalid('the collection holds no fonts', 8);
+  }
+  if (count > limits.maxFontFaces) {
+    throw new ResourceLimitError('max-font-faces', `the collection holds ${String(count)} fonts, more than maxFontFaces (${String(limits.maxFontFaces)})`);
+  }
+  const headerEnd = TTC_HEADER_BYTES + 4 * count + (major === 2 ? TTC_DSIG_BYTES : 0);
+  if (headerEnd > data.length) {
+    throw truncated('the collection header', data.length);
+  }
+  const offsets: Array<number> = [];
+  for (let index = 0; index < count; index++) {
+    const field = TTC_HEADER_BYTES + 4 * index;
+    const offset = read.u32(field);
+    if (offset < headerEnd) {
+      throw invalid(`the table directory of font ${String(index)} begins inside the collection header`, field);
+    }
+    if (offset + SFNT_HEADER_BYTES > data.length) {
+      throw truncated(`the table directory of font ${String(index)}`, field);
+    }
+    offsets.push(offset);
+  }
+  return offsets;
+};
+
+// A face's table directory inside a collection; its sfntVersion names TrueType or CFF outlines, never another collection.
+const readCollectionFace = (data: Uint8Array, at: number, limits: FontFileLimits): FontTables => {
+  const flavor = sfntReader(data).u32(at);
+  if (flavor !== TRUETYPE && flavor !== APPLE_TRUETYPE && flavor !== OTTO) {
+    throw invalid('a font of the collection is not a TrueType or OpenType font', at);
+  }
+  const tables = readDirectory(data, at, limits, 'any');
+  return { format: 'collection', outlines: outlinesOf(flavor, tables), tables };
+};
+
+const readSfnt = (data: Uint8Array, limits: FontFileLimits): FontTables => {
+  checkFileSize(data, limits);
+  const tables = readDirectory(data, 0, limits, 'required');
+  return { format: 'sfnt', outlines: outlinesOf(sfntReader(data).u32(0), tables), tables };
 };
 
 interface WoffEntry {
@@ -198,15 +311,24 @@ const checkTrailingBlocks = (data: Uint8Array, tablesEnd: number): void => {
   checkPadding(data, end, length);
 };
 
+/** Whether a reader of one font refuses CFF outlines as soon as the sfnt version declares them, or reads the font's tables either way. */
+type CffOutlines = 'refuse' | 'read';
+
 // W3C WOFF File Format 1.0, 4 (header), 5 (table directory) and 6 (font data tables).
-const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
+const readWoff = (data: Uint8Array, limits: FontFileLimits, cff: CffOutlines): FontTables => {
   if (data.length < WOFF_HEADER_BYTES) {
     throw truncated('the WOFF header', data.length);
   }
   const read = sfntReader(data);
   const flavor = read.u32(4);
-  checkFlavor(flavor);
-  if (flavor !== TRUETYPE && flavor !== APPLE_TRUETYPE) {
+  if (flavor === OTTO && cff === 'refuse') {
+    throw cffRefused();
+  }
+  // WOFF 1.0, 4: flavor is the sfnt version of the one font the file wraps.
+  if (flavor === TTCF) {
+    throw new UnsupportedFeatureError('the WOFF flavor is a font collection, and a WOFF 1.0 file wraps one font', 'font-collection');
+  }
+  if (flavor !== TRUETYPE && flavor !== APPLE_TRUETYPE && flavor !== OTTO) {
     throw new UnsupportedFeatureError(`the WOFF flavor ${flavor.toString(16)} is not an sfnt version this reader knows`, 'font-flavor');
   }
   const length = read.u32(8);
@@ -283,27 +405,112 @@ const readWoff = (data: Uint8Array, limits: FontFileLimits): FontTables => {
     const stored = data.subarray(entry.offset, entry.offset + entry.compLength);
     tables.set(entry.tag, entry.compLength === entry.origLength ? (limits.copyInput ? copyOf(stored) : stored) : inflateTable(data, entry));
   }
-  return { format: 'woff', tables };
+  return { format: 'woff', outlines: outlinesOf(flavor, tables), tables };
 };
 
-/**
- * The tables of a TrueType font file, either an sfnt or a WOFF 1.0 file.
- * WOFF2 files, collections and fonts with CFF outlines throw UnsupportedFeatureError; a malformed container throws ParseError with a `font-*` reason and the byte offset in the file.
- */
-export const readFontTables = (data: Uint8Array, limits: FontFileLimits): FontTables => {
+const signatureOf = (data: Uint8Array): number => {
   if (data.length < 4) {
     throw truncated('the font file signature', data.length);
   }
-  const signature = sfntReader(data).u32(0);
+  return sfntReader(data).u32(0);
+};
+
+// The one font of an sfnt or WOFF 1.0 file.
+const readSingleFont = (data: Uint8Array, signature: number, limits: FontFileLimits, cff: CffOutlines): FontTables => {
   if (signature === WOFF) {
-    return readWoff(data, limits);
+    return readWoff(data, limits, cff);
   }
   if (signature === WOFF2) {
     throw new UnsupportedFeatureError('the font is a WOFF2 file, and only WOFF 1.0 is read', 'font-woff2');
   }
-  checkFlavor(signature);
-  if (signature !== TRUETYPE && signature !== APPLE_TRUETYPE) {
-    throw invalid('the file is not a TrueType font or a WOFF file', 0);
+  if (signature === OTTO && cff === 'refuse') {
+    throw cffRefused();
+  }
+  if (signature !== TRUETYPE && signature !== APPLE_TRUETYPE && signature !== OTTO) {
+    throw invalid('the file is not a TrueType or OpenType font, a font collection or a WOFF file', 0);
   }
   return readSfnt(data, limits);
+};
+
+/**
+ * Every face of a font file: each font of a collection in the order of its header, or the one font of an sfnt or WOFF 1.0 file, with tables that are views of the file's bytes wherever they are stored uncompressed.
+ * Fonts with CFF outlines are read too; WOFF2 files throw UnsupportedFeatureError, and a malformed container throws ParseError with a `font-*` reason and the byte offset in the file.
+ */
+export const readFontFaces = (data: Uint8Array, limits: FontFileLimits): ReadonlyArray<FontTables> => {
+  const signature = signatureOf(data);
+  if (signature === TTCF) {
+    return readCollectionHeader(data, limits).map(at => readCollectionFace(data, at, limits));
+  }
+  return [readSingleFont(data, signature, limits, 'read')];
+};
+
+/** The PostScript and family names of each face, from its `name` table; a table that several faces of a collection list at the same offset and length is read once. */
+export const faceNames = (faces: ReadonlyArray<FontTables>): ReadonlyArray<NameTable | undefined> => {
+  const read = new Map<string, NameTable>();
+  return faces.map(face => {
+    const table = face.tables.get('name');
+    if (table === undefined) {
+      return undefined;
+    }
+    const key = `${String(table.byteOffset)}:${String(table.length)}`;
+    const known = read.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const names = readName(table);
+    read.set(key, names);
+    return names;
+  });
+};
+
+const faceMissing = (face: FontFaceSelector, count: number): InvalidArgumentError =>
+  new InvalidArgumentError(
+    typeof face === 'number'
+      ? `face ${String(face)} is not an index from 0 to ${String(count - 1)}`
+      : `no face of the font file has the PostScript name "${face}"`,
+    'font-face',
+  );
+
+/**
+ * The tables of one font with TrueType outlines, from an sfnt, a WOFF 1.0 file or a font collection.
+ * A collection needs `face`, an index from 0 or a PostScript name, and throws InvalidArgumentError with reason `font-face-required` without one; a single font is face 0. A face the file does not have throws InvalidArgumentError with reason `font-face`.
+ * Selecting by name reads every face's table directory and `name` table and takes the first face whose PostScript name equals `face`; selecting by index reads only that face's directory.
+ * WOFF2 files and fonts with CFF outlines throw UnsupportedFeatureError; a malformed container throws ParseError with a `font-*` reason and the byte offset in the file.
+ */
+export const readFontTables = (data: Uint8Array, limits: FontFileLimits, face?: FontFaceSelector): FontTables => {
+  if (typeof face === 'number' && (!Number.isSafeInteger(face) || face < 0)) {
+    throw new InvalidArgumentError(`face ${String(face)} is neither an index from 0 nor a PostScript name`, 'font-face');
+  }
+  const signature = signatureOf(data);
+  if (signature === TTCF) {
+    const offsets = readCollectionHeader(data, limits);
+    if (face === undefined) {
+      throw new InvalidArgumentError(
+        `the file is a collection of ${String(offsets.length)} fonts, and face selects one by index or PostScript name`,
+        'font-face-required',
+      );
+    }
+    let selected: FontTables | undefined;
+    if (typeof face === 'number') {
+      const at = offsets[face];
+      selected = at === undefined ? undefined : readCollectionFace(data, at, limits);
+    } else {
+      const faces = offsets.map(at => readCollectionFace(data, at, limits));
+      const names = faceNames(faces);
+      selected = faces.find((_, index) => names[index]?.postScriptName === face);
+    }
+    if (selected === undefined) {
+      throw faceMissing(face, offsets.length);
+    }
+    if (selected.outlines !== 'truetype') {
+      throw cffRefused();
+    }
+    return { ...selected, tables: owned(selected.tables, limits) };
+  }
+  const single = readSingleFont(data, signature, limits, 'refuse');
+  if (face !== undefined && face !== 0 && (typeof face === 'number' || faceNames([single])[0]?.postScriptName !== face)) {
+    throw faceMissing(face, 1);
+  }
+  // readWoff copies or inflates every table it returns.
+  return single.format === 'woff' ? single : { ...single, tables: owned(single.tables, limits) };
 };

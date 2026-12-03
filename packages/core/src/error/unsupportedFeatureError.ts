@@ -10,7 +10,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `external-stream` — The stream's data is in an external file (ISO 32000-1:2008, 7.3.8.2, Table 5, F).
  * - `font-cff` — The font has CFF outlines.
  * - `font-cmap` — The font has no supported Unicode cmap subtable.
- * - `font-collection` — The font file is a collection.
+ * - `font-collection` — A WOFF 1.0 file's flavor is a font collection.
  * - `font-flavor` — A WOFF flavor is not a supported sfnt version.
  * - `font-woff2` — The font uses WOFF2 compression.
  * - `icc-mpet` — The ICC profile uses multi-process element tags.

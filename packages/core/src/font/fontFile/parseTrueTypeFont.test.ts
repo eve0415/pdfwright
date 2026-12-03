@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
@@ -597,8 +598,39 @@ describe('TrueType font handles', () => {
     expect(shared.table('head')).toStrictEqual(findTable(FONT, 'head'));
   });
 
+  it('reads the face of a collection that face selects by index or PostScript name', () => {
+    const alternate = syntheticTrueType({
+      ...OPTIONS,
+      name: 'PdfwrightTest-Alternate',
+      familyName: 'Pdfwright Alternate',
+      characters: [
+        [0x41, 2],
+        [0x42, 1],
+      ],
+    });
+    const collection = syntheticCollection([FONT, alternate]);
+    const faces = [parseTrueTypeFont(collection, { face: 0 }), parseTrueTypeFont(collection, { face: 'PdfwrightTest-Alternate' })];
+    expect(faces.map(font => [font.format, font.postScriptName, font.familyName, font.glyphId(0x41), font.textWidth('A', 2048)])).toStrictEqual([
+      ['collection', 'PdfwrightTest-Bold', 'Pdfwright Test', 1, 1200],
+      ['collection', 'PdfwrightTest-Alternate', 'Pdfwright Alternate', 2, 900],
+    ]);
+    expect(() => parseTrueTypeFont(collection)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face-required' }));
+    expect(() => parseTrueTypeFont(collection, { face: 2 })).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face' }));
+    expect(() => parseTrueTypeFont(collection, { face: 1, maxFontFaces: 1 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-faces' }),
+    );
+    expect(parseTrueTypeFont(FONT, { face: 'PdfwrightTest-Bold' }).format).toBe('sfnt');
+  });
+
   it('refuses limits that are not positive integers', () => {
-    for (const options of [{ maxFontBytes: 0 }, { maxFontBytes: 1.5 }, { maxFontTables: 0 }, { maxFontTables: Number.NaN }]) {
+    for (const options of [
+      { maxFontBytes: 0 },
+      { maxFontBytes: 1.5 },
+      { maxFontTables: 0 },
+      { maxFontTables: Number.NaN },
+      { maxFontFaces: 0 },
+      { maxFontFaces: 2.5 },
+    ]) {
       expect(() => parseTrueTypeFont(FONT, options)).toThrow(InvalidArgumentError);
     }
   });

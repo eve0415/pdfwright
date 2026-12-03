@@ -630,11 +630,11 @@ const width = font.textWidth('Proof 校正', 9);
 const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unitsPerEm;
 ```
 
-`parseTrueTypeFont(data: Uint8Array, options?: ParseTrueTypeFontOptions): TrueTypeFont` reads a font with TrueType outlines from a raw sfnt (`.ttf`) or a WOFF 1.0 file (W3C WOFF File Format 1.0), inflating compressed WOFF tables with this package's own inflater. It decodes every table it uses once at load and never scans one again: `glyphId` is a binary search over the decoded `cmap` ranges, plus one two-byte read for a format 4 segment that uses glyphIdArray, and `advanceWidth` reads a decoded array. The handle and its metadata are immutable; `table(tag)` returns a mutable copy of a table's bytes. Every length is in font units unless stated otherwise.
+`parseTrueTypeFont(data: Uint8Array, options?: ParseTrueTypeFontOptions): TrueTypeFont` reads a font with TrueType outlines from a raw sfnt (`.ttf`), a WOFF 1.0 file (W3C WOFF File Format 1.0), or one face of a font collection (`.ttc`), inflating compressed WOFF tables with this package's own inflater. It decodes every table it uses once at load and never scans one again: `glyphId` is a binary search over the decoded `cmap` ranges, plus one two-byte read for a format 4 segment that uses glyphIdArray, and `advanceWidth` reads a decoded array. The handle and its metadata are immutable; `table(tag)` returns a mutable copy of a table's bytes. Every length is in font units unless stated otherwise.
 
 | Member                                | Contents                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `format`                              | `'sfnt'` or `'woff'`, the container read.                                                                                                                                                                                                                                                                                                                                              |
+| `format`                              | `'sfnt'`, `'woff'` or `'collection'`, the container read.                                                                                                                                                                                                                                                                                                                              |
 | `unitsPerEm`, `glyphCount`, `bbox`    | `head` unitsPerEm, `maxp` numGlyphs, and the `head` bounding box `[xMin, yMin, xMax, yMax]`.                                                                                                                                                                                                                                                                                           |
 | `ascent`, `descent`, `lineGap`        | The default line metrics, with `descent` negative: `OS/2` sTypoAscender, sTypoDescender and sTypoLineGap when fsSelection bit 7 (USE_TYPO_METRICS) is set in a version 4 or later `OS/2` table, otherwise `hhea` ascender, descender and lineGap. When `hhea` gives an ascender and descender of 0, the typo values are used, then usWinAscent and −usWinDescent with a line gap of 0. |
 | `lineMetrics`                         | The source of the three values above (`'hhea'`, `'typo'` or `'win'`), the raw `hhea`, typo and Windows values, and whether USE_TYPO_METRICS applies.                                                                                                                                                                                                                                   |
@@ -652,27 +652,43 @@ const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unit
 
 The `ascent` rule follows the OpenType `OS/2` chapter: its fsSelection entry recommends the typo values when USE_TYPO_METRICS is set, and its version notes say to ignore that bit before version 4. The fallbacks when `hhea` holds zeros are the ones FreeType applies. FreeType also honours the bit in an `OS/2` table older than version 4; this reader follows the specification there.
 
-The tables are checked as the OpenType chapters lay them out: tables begin on 4-byte boundaries and do not overlap, `maxp` is version 1.0 and 32 bytes, an `OS/2` table holds every field of its version (a version 0 table may stop at usLastCharIndex, as legacy fonts do), and the `post` header is 32 bytes. `OS/2`, `post` and `name` may be absent, as they are in some Apple TrueType fonts that FreeType reads; their values are then `undefined`.
+The tables are checked as the OpenType chapters lay them out: tables begin on 4-byte boundaries (except in a collection, whose files in circulation place tables at any offset, as WenQuanYi Zen Hei does) and no two tables of one font overlap, `maxp` is version 1.0 and 32 bytes, an `OS/2` table holds every field of its version (a version 0 table may stop at usLastCharIndex, as legacy fonts do), and the `post` header is 32 bytes. `OS/2`, `post` and `name` may be absent, as they are in some Apple TrueType fonts that FreeType reads; their values are then `undefined`.
 
 | Condition                                                                                                          | Error                     | Reason                                                             |
 | ------------------------------------------------------------------------------------------------------------------ | ------------------------- | ------------------------------------------------------------------ |
 | A structure or table runs past the end of the file                                                                 | `ParseError`              | `'font-truncated'`                                                 |
 | A required table (`cmap`, `glyf`, `head`, `hhea`, `hmtx`, `loca`, `maxp`) is absent                                | `ParseError`              | `'font-missing-cmap'`, `'font-missing-glyf'`, … naming the table   |
 | Any other malformed structure or value, including each WOFF 1.0 header, directory, layout and inflation rule       | `ParseError`              | `'font-invalid'`                                                   |
-| CFF outlines (`OTTO`), a collection (`ttcf`), a WOFF2 file, or a WOFF flavor that is no sfnt version               | `UnsupportedFeatureError` | `'font-cff'`, `'font-collection'`, `'font-woff2'`, `'font-flavor'` |
+| CFF outlines (`OTTO`), a WOFF 1.0 flavor `ttcf`, a WOFF2 file, or a WOFF flavor that is no sfnt version            | `UnsupportedFeatureError` | `'font-cff'`, `'font-collection'`, `'font-woff2'`, `'font-flavor'` |
+| A collection read without `face`                                                                                   | `InvalidArgumentError`    | `'font-face-required'`                                             |
+| A `face` index or PostScript name the file does not have, or an index that is not a safe integer of 0 or more      | `InvalidArgumentError`    | `'font-face'`                                                      |
 | No Unicode `cmap` subtable of format 4 or 12, as in a symbol font                                                  | `UnsupportedFeatureError` | `'font-cmap'`                                                      |
-| A size past a limit below                                                                                          | `ResourceLimitError`      | `'max-font-bytes'`, `'max-font-tables'`                            |
+| A size past a limit below                                                                                          | `ResourceLimitError`      | `'max-font-bytes'`, `'max-font-tables'`, `'max-font-faces'`        |
 | A format 14 `cmap` subtable of more than 16,384 selector records, default ranges and non-default mappings          | `ResourceLimitError`      | `'cmap-variation-entries'`                                         |
 | A limit that is not a positive integer, a glyph ID outside the font, or a font size that is negative or not finite | `InvalidArgumentError`    |                                                                    |
 
 `ParseError.offset` is the byte offset in the file for the container, and the offset in the table for a problem inside one.
 
-| Limit                                                                                                         | Default | Option          |
-| ------------------------------------------------------------------------------------------------------------- | ------: | --------------- |
-| Bytes of the font after unwrapping: the file for an sfnt, and both totalSfntSize and the tables' sum for WOFF |  64 MiB | `maxFontBytes`  |
-| Entries in the table directory                                                                                |     256 | `maxFontTables` |
+| Limit                                                                                                                         | Default | Option          |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------: | --------------- |
+| Bytes of the font after unwrapping: the file for an sfnt or a collection, and both totalSfntSize and the tables' sum for WOFF |  64 MiB | `maxFontBytes`  |
+| Entries in each table directory                                                                                               |     256 | `maxFontTables` |
+| Fonts in a collection header, checked before its offset array is read                                                         |     256 | `maxFontFaces`  |
 
-A WOFF file's sizes are checked against `maxFontBytes` before any table is inflated. With `copyInput: false` the handle reads the caller's buffer instead of a copy, and the buffer must not change while the handle is in use.
+A WOFF file's sizes are checked against `maxFontBytes` before any table is inflated. With `copyInput: false` the handle reads the caller's buffer instead of a copy, and the buffer must not change while the handle is in use. A face of a collection copies only its own tables.
+
+### Font collections
+
+```ts
+import { listFontFaces, parseTrueTypeFont } from '@pdfwright/core';
+
+const faces = listFontFaces(bytes);
+const mono = parseTrueTypeFont(bytes, { face: 'WenQuanYiZenHeiMono' });
+```
+
+A font collection (the OpenType font file chapter, TTC Header, versions 1.0 and 2.0) holds several fonts that may share tables. `parseTrueTypeFont` reads the one the `face` option selects: an index from 0, or a PostScript name (`name` ID 6) compared exactly, which takes the first face that has it. A collection read without `face` throws `InvalidArgumentError` with reason `font-face-required` rather than taking face 0, because which regional or stylistic variant comes first differs between families. A single font is face 0, so `face: 0` or its own PostScript name reads it, and any other `face` throws with reason `font-face`. Selecting by index reads the header and that face's table directory; selecting by name reads every face's directory and `name` table first. Only faces with TrueType outlines are read; a face with CFF outlines throws `UnsupportedFeatureError` with reason `font-cff`. A face of a collection embeds as the same font read alone would.
+
+`listFontFaces(data: Uint8Array, options?: ListFontFacesOptions): ReadonlyArray<FontFileFace>` lists the faces of a collection in header order, or the one face of an sfnt or WOFF 1.0 file, as frozen `{ index, postScriptName, familyName, outlines }` entries, where `outlines` is `'truetype'`, `'cff'` or `'cff2'` and the names are `undefined` when a face has none readable. It reads each face's table directory and `name` table, and a `name` table that several faces list at the same offset and length once (a WOFF 1.0 file has all its tables inflated); it takes the `maxFontBytes`, `maxFontTables` and `maxFontFaces` limits above and throws the same errors for a malformed container.
 
 ## Embedding fonts
 
@@ -858,6 +874,7 @@ These APIs apply no kerning or ligatures and do not read GSUB, GPOS or GDEF. Use
 - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
 - `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
 - `max-font-bytes` — Bytes of a font file's tables after unwrapping, bounded by maxFontBytes.
+- `max-font-faces` — Fonts in a font collection's header, bounded by maxFontFaces.
 - `max-font-tables` — Tables in a font file's table directory, bounded by maxFontTables.
 - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
 - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
@@ -937,6 +954,8 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `glyph-source-text` — Cluster source text is not well-formed UTF-16.
 - `glyph-font` — A glyph run uses a font not embedded in this document.
 - `text-marks` — The mark placement mode is unsupported.
+- `font-face-required` — A font collection was read without a face to select.
+- `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
 - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
 - `budget-options` — `createBudget` was given options that are not a plain object or that name a limit that is not a non-negative safe integer.
 - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
@@ -1003,7 +1022,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `external-stream` — The stream's data is in an external file (ISO 32000-1:2008, 7.3.8.2, Table 5, F).
 - `font-cff` — The font has CFF outlines.
 - `font-cmap` — The font has no supported Unicode cmap subtable.
-- `font-collection` — The font file is a collection.
+- `font-collection` — A WOFF 1.0 file's flavor is a font collection.
 - `font-flavor` — A WOFF flavor is not a supported sfnt version.
 - `font-woff2` — The font uses WOFF2 compression.
 - `icc-mpet` — The ICC profile uses multi-process element tags.

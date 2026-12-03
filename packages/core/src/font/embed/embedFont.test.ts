@@ -25,6 +25,7 @@ import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
+import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -118,6 +119,19 @@ const drawn = (text: string, font: TrueTypeFont = FONT): LoadedDocument => {
     });
   });
   return loadDocument(document.save().toBytes());
+};
+
+// The saved bytes of a created page that shows AB in the font.
+const savedWith = (font: TrueTypeFont): Uint8Array => {
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) }).draw(content => {
+    content.text(writer => {
+      writer.font(handle, 12);
+      writer.show('AB');
+    });
+  });
+  return document.save().toBytes();
 };
 
 const objectsOf = (document: LoadedDocument): Array<PdfObject> => {
@@ -304,6 +318,23 @@ describe('embedFont', () => {
   it('cuts the BaseFont to printable ASCII, and falls back to the family name', () => {
     expect(baseFont(drawn('A', fontOf({ name: 'Pdfwright Test(1)', familyName: 'Family' })))).toMatch(/^[A-Z]{6}\+PdfwrightTest1$/u);
     expect(baseFont(drawn('A', fontOf({ name: '()[]', familyName: 'Fallback Family' })))).toMatch(/^[A-Z]{6}\+FallbackFamily$/u);
+  });
+
+  it('writes a face of a collection as it writes the same font read alone', () => {
+    // A and B swap glyphs, so the alternate face shows other glyphs for the same text.
+    const swapped = new Map([
+      [0x41, 2],
+      [0x42, 1],
+    ]);
+    const alternate = syntheticTrueType({
+      ...OPTIONS,
+      name: 'EmbedTest-Alternate',
+      characters: OPTIONS.characters.map(([codePoint, glyph]) => [codePoint, swapped.get(codePoint) ?? glyph] as const),
+    });
+    const collection = syntheticCollection([syntheticTrueType(OPTIONS), alternate]);
+    const [first, second] = [0, 'EmbedTest-Alternate'].map(face => savedWith(parseTrueTypeFont(collection, { face })));
+    expect([first, second]).toStrictEqual([savedWith(FONT), savedWith(parseTrueTypeFont(alternate))]);
+    expect(first).not.toStrictEqual(second);
   });
 
   describe('embedding rights', () => {

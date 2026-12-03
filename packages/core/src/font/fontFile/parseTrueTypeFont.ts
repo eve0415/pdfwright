@@ -8,18 +8,25 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { readCmapTable } from '../trueType/cmapTable.ts';
 
 import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
-import { readFontTables } from './fontTables.ts';
+import { fontFileLimits, readFontTables } from './fontTables.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, mapCluster, sourceClusters } from './textUnits.ts';
 import { isVariationSelector, registerTrueTypeInternals } from './trueTypeInternals.ts';
 
-/** Limits and input handling for `parseTrueTypeFont`. */
+/** Face selection, limits and input handling for `parseTrueTypeFont`. */
 export interface ParseTrueTypeFontOptions {
-  /** Largest size accepted for the font's tables after unwrapping, in bytes: the file's length for an sfnt, and both the totalSfntSize field and the size its tables need for a WOFF file, checked before any table is inflated; 64 MiB by default. */
+  /**
+   * The face to read: an index from 0, or a PostScript name (`name` ID 6) compared exactly, which selects the first face that has it. A font collection needs one; a single font is face 0.
+   * Selecting by name reads every face's table directory and `name` table, as `listFontFaces` does; selecting by index reads only that face's directory.
+   */
+  readonly face?: number | string;
+  /** Largest size accepted for the font's tables after unwrapping, in bytes: the file's length for an sfnt or a collection, and both the totalSfntSize field and the size its tables need for a WOFF file, checked before any table is inflated; 64 MiB by default. */
   readonly maxFontBytes?: number;
-  /** Largest number of entries accepted in the table directory; 256 by default. */
+  /** Largest number of entries accepted in a table directory; 256 by default. */
   readonly maxFontTables?: number;
-  /** Whether the handle keeps a copy of the input; true by default. With false the handle reads the caller's buffer, which must not change while the handle is in use. */
+  /** Largest number of fonts accepted in a collection header, checked before its offset array is read; 256 by default. */
+  readonly maxFontFaces?: number;
+  /** Whether the handle keeps a copy of the input; true by default. With false the handle reads the caller's buffer, which must not change while the handle is in use. A face of a collection copies only its own tables. */
   readonly copyInput?: boolean;
 }
 
@@ -48,10 +55,10 @@ export interface TrueTypeEmbedding {
   readonly bitmapOnly: boolean;
 }
 
-/** A TrueType font read from an sfnt or WOFF 1.0 file. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
+/** A TrueType font read from an sfnt, a WOFF 1.0 file or one face of a font collection. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
 export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike> {
   /** The container the font was read from. */
-  readonly format: 'sfnt' | 'woff';
+  readonly format: 'sfnt' | 'woff' | 'collection';
   /** `head` unitsPerEm, from 16 to 16384. */
   readonly unitsPerEm: number;
   /** `maxp` numGlyphs; glyph IDs run from 0 (.notdef) to glyphCount − 1. */
@@ -105,16 +112,6 @@ export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    */
   readonly textWidth: (text: string, fontSize: number, options?: TextOptions) => number;
 }
-
-const DEFAULT_MAX_FONT_BYTES = 64 * 1024 * 1024;
-const DEFAULT_MAX_FONT_TABLES = 256;
-
-const positiveInteger = (value: number, name: string): number => {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new InvalidArgumentError(`${name} must be a positive integer`);
-  }
-  return value;
-};
 
 // OpenType 1.9.1, OS/2, fsType: bits 0 to 3 hold one usage permission, bit 8 forbids subsetting and bit 9 allows only bitmaps to be embedded.
 const embeddingOf = (os2: Os2Table): TrueTypeEmbedding => {
@@ -171,17 +168,12 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
 };
 
 /**
- * Reads a TrueType font file, a raw sfnt or a W3C WOFF File Format 1.0 file, and returns a handle for measuring text with it.
+ * Reads a TrueType font file, a raw sfnt, a W3C WOFF File Format 1.0 file or one face of a font collection (`ttcf`) that `face` selects, and returns a handle for measuring text with it.
  * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
- * Malformed files throw ParseError with a `font-*` reason; CFF outlines, collections, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a font past `maxFontBytes` or `maxFontTables`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
+ * Malformed files throw ParseError with a `font-*` reason; CFF outlines, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables` or `maxFontFaces`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
 export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOptions = {}): TrueTypeFont<ArrayBuffer> => {
-  const limits = {
-    maxFontBytes: positiveInteger(options.maxFontBytes ?? DEFAULT_MAX_FONT_BYTES, 'maxFontBytes'),
-    maxFontTables: positiveInteger(options.maxFontTables ?? DEFAULT_MAX_FONT_TABLES, 'maxFontTables'),
-    copyInput: options.copyInput ?? true,
-  };
-  const { format, tables } = readFontTables(data, limits);
+  const { format, tables } = readFontTables(data, fontFileLimits(options), options.face);
   const headValues = readHead(requiredTable(tables, 'head'));
   const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'));
   const hhea = readHhea(requiredTable(tables, 'hhea'), glyphCount);
