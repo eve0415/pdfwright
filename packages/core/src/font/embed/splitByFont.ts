@@ -18,8 +18,8 @@ interface Coverage {
 }
 
 /**
- * Splits text into runs that keep a base with its attached nonspacing or enclosing marks, with the same canonical composition and variation sequences as `show`. Clusters with only spacing marks select fonts per glyph.
- * Both marks: 'place' (the default) and marks: 'leave' require one font to cover the same attached-mark cluster.
+ * Splits text into runs by font. With marks: 'place' (the default), one font must cover each base with its attached nonspacing or enclosing marks, using the same composition and variation sequences as `show`.
+ * With marks: 'leave', all clusters select fonts per glyph, keeping variation sequences together. A composable pair split across fonts stays decomposed. Clusters with only spacing marks select fonts per glyph in either mode.
  * A cluster stays in the preceding font if that font covers it, or takes the first font that does. A font that covers every explicit variation sequence takes precedence over one that falls back to a base glyph.
  * If no font covers a cluster, its run has an undefined font. Unattached variation selectors stay in the surrounding run so the run texts join back to the input.
  * Each distinct cluster scans the fonts up to the first exact match once. Each occurrence can also check its preceding font, so the work is bounded by the text length plus the total length of the distinct clusters times the number of fonts.
@@ -27,7 +27,7 @@ interface Coverage {
  * Throws InvalidArgumentError for a font `parseTrueTypeFont` did not return, or with reason text-marks for an invalid marks value. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text.
  */
 export const splitByFont = (text: string, fonts: ReadonlyArray<TrueTypeFont>, options?: TextOptions): ReadonlyArray<FontRun> => {
-  shouldPlaceMarks(options?.marks);
+  const placeMarks = shouldPlaceMarks(options?.marks);
   const candidates = fonts.map(font => {
     const internals = trueTypeInternalsOf(font);
     if (internals === undefined) {
@@ -62,7 +62,7 @@ export const splitByFont = (text: string, fonts: ReadonlyArray<TrueTypeFont>, op
   }
   const cache = new Map<string, Coverage>();
   let leading = '';
-  for (const cluster of fontCoverageClusters(text)) {
+  for (const cluster of fontCoverageClusters(text, !placeMarks)) {
     if (cluster.units.length === 0) {
       leading = cluster.text;
       continue;

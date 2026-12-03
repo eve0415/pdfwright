@@ -154,11 +154,11 @@ interface ClusterMapping {
 
 const hasAttachedMarks = (units: ReadonlyArray<SourceUnit>): boolean => units.some((unit, index) => index > 0 && markClass(unit.codePoint) > 1);
 
-/** Gives font selection one unit per nominal glyph, or the full cluster for attached nonspacing and enclosing marks. */
-export function* fontCoverageClusters(text: string): Generator<SourceCluster> {
+/** Gives font selection one unit per nominal glyph, or the full cluster when placing attached nonspacing and enclosing marks. */
+export function* fontCoverageClusters(text: string, perGlyph: boolean): Generator<SourceCluster> {
   for (const cluster of sourceClusters(text)) {
     const first = cluster.units[0];
-    if (first === undefined || cluster.units.length === 1 || hasAttachedMarks(cluster.units)) {
+    if (first === undefined || cluster.units.length === 1 || (!perGlyph && hasAttachedMarks(cluster.units))) {
       yield cluster;
       continue;
     }

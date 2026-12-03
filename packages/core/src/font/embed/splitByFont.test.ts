@@ -195,7 +195,85 @@ describe('splitByFont', () => {
   it('returns one run without a font when the base and its mark are covered separately', () => {
     const base = parseTrueTypeFont(syntheticTrueType({ name: 'Base-Only', glyphs: GLYPHS, characters: [[0x51, 1]] }));
     const mark = parseTrueTypeFont(syntheticTrueType({ name: 'Mark-Only', glyphs: GLYPHS, characters: [[0x3_01, 1]] }));
-    expect(splitByFont('Q\u0301', [base, mark])).toStrictEqual([{ font: undefined, text: 'Q\u0301' }]);
+    expect(splitByFont('Q\u0301', [base, mark], { marks: 'place' })).toStrictEqual([{ font: undefined, text: 'Q\u0301' }]);
+  });
+
+  it.each([
+    {
+      name: 'SplitOnlyAcute',
+      characters: [[0x3_01, 2]] as const,
+      expected: [
+        { font: 0, text: 'Q' },
+        { font: 1, text: '\u0301' },
+        { font: undefined, text: 'a' },
+      ],
+      hash: '275c43016be545ddc7f7e5117340bc254ee849cdb7d0091392eadfccfefec1b2',
+    },
+    {
+      name: 'SplitAcuteAndA',
+      characters: [
+        [0x3_01, 2],
+        [0x61, 3],
+      ] as const,
+      expected: [
+        { font: 0, text: 'Q' },
+        { font: 1, text: '\u0301a' },
+      ],
+      hash: '420737e1fa3a80ba699e72020c02a0c8807118cca5b7a2cb28c278a6e2962329',
+    },
+    {
+      name: 'SplitComplete',
+      characters: [
+        [0x51, 4],
+        [0x3_01, 2],
+        [0x61, 3],
+      ] as const,
+      expected: [
+        { font: 0, text: 'Q' },
+        { font: 1, text: '\u0301a' },
+      ],
+      hash: 'fee80f125e6d5feec928d95c0e882abd6e0302c6f9278e2ca81ffd7d4c21840e',
+    },
+  ])('splits and draws nominal advances per glyph with $name as fallback', async ({ name, characters, expected, hash }) => {
+    const base = parseTrueTypeFont(syntheticTrueType({ name: 'SplitOnlyQ', glyphs: GLYPHS, characters: [[0x51, 1]] }));
+    const fallback = parseTrueTypeFont(syntheticTrueType({ name, glyphs: GLYPHS, characters }));
+    const fonts = [base, fallback];
+    const options = { marks: 'leave' } as const;
+    const runs = splitByFont('Q\u0301a', fonts, options);
+    expect.soft(runs).toStrictEqual(expected);
+
+    const document = createDocument();
+    const handles = fonts.map(font => embedFont(document, font));
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.text(builder => {
+        for (const run of runs) {
+          const font = run.font === undefined ? undefined : handles[run.font];
+          if (font !== undefined) {
+            builder.font(font, 20);
+            builder.show(run.text, options);
+          }
+        }
+      });
+    });
+    expect(new Uint8Array(await crypto.subtle.digest('SHA-256', document.save().toBytes())).toHex()).toBe(hash);
+  });
+
+  it('splits a composable pair across fonts when leaving marks at their nominal advances', () => {
+    const base = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitComposable',
+        glyphs: GLYPHS,
+        characters: [
+          [0x65, 1],
+          [0xe9, 2],
+        ],
+      }),
+    );
+    const mark = parseTrueTypeFont(syntheticTrueType({ name: 'SplitOnlyAcute', glyphs: GLYPHS, characters: [[0x3_01, 2]] }));
+    expect(splitByFont('e\u0301', [base, mark], { marks: 'leave' })).toStrictEqual([
+      { font: 0, text: 'e' },
+      { font: 1, text: '\u0301' },
+    ]);
   });
 
   it('selects fonts per glyph for spacing marks and preserves their decomposed PDF bytes', async () => {
