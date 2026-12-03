@@ -1001,6 +1001,19 @@ describe('budget scopes', () => {
     expect(outcomes).toStrictEqual(['max-image-bytes', 'done', 'done', 'max-image-bytes']);
   });
 
+  it('leaves an image whose declared size was refused uncharged, so that reading it again in the same call is refused again', () => {
+    const image = {};
+    const outcomes = withOperation([first], imageLimit(100), () => [
+      outcomeOf(() => {
+        chargeImage(image, 192);
+      }),
+      outcomeOf(() => {
+        chargeImage(image, 192);
+      }),
+    ]);
+    expect(outcomes).toStrictEqual(['max-image-bytes', 'max-image-bytes']);
+  });
+
   it('restores the running operation after a scope that threw', () => {
     const used = withOperation([first], budget(100), () => {
       expect(
