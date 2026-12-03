@@ -1,5 +1,6 @@
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { HheaTable, Os2Table } from './fontMetrics.ts';
+import type { TextOptions } from './textOptions.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -8,6 +9,7 @@ import { readCmapTable } from '../trueType/cmapTable.ts';
 
 import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
 import { readFontTables } from './fontTables.ts';
+import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, mapCluster, sourceClusters } from './textUnits.ts';
 import { isVariationSelector, registerTrueTypeInternals } from './trueTypeInternals.ts';
 
@@ -94,13 +96,14 @@ export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   readonly advanceWidth: (glyphId: number) => number;
   /**
    * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, divided by unitsPerEm and then multiplied by fontSize, so a width that a double can hold is finite at any size.
-   * Measures a base and its following marks as `show` draws them. Uses NFC composition for clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0 when the composed glyphs exist. It preserves singleton mappings and explicit variation sequences. Attached nonspacing and enclosing marks left after composition have zero advance.
+   * Measures a base and its following marks as `show` draws them. Uses NFC composition for clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0 when the composed glyphs exist. It preserves singleton mappings and explicit variation sequences.
+   * Attached nonspacing and enclosing marks left after composition have zero advance with marks: 'place' (the default), or their nominal advance with marks: 'leave'.
    * An unmapped character that advances, including an unpaired surrogate, uses glyph 0 (.notdef).
    * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. For text shaped separately and drawn with `drawGlyphs`, measure the supplied advances.
    * A variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF, or a Mongolian free variation selector U+180B to U+180D or U+180F) adds nothing; when the font's format 14 subtable maps it and the code point before it to a glyph of their own, that glyph's advance replaces the advance of the code point before it.
-   * Throws InvalidArgumentError when fontSize is not a finite number of 0 or more, or ResourceLimitError with reason glyph-cluster-text for a combining cluster over 256 UTF-16 code units.
+   * Throws InvalidArgumentError when fontSize is not a finite number of 0 or more, or with reason text-marks for an invalid marks value. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text.
    */
-  readonly textWidth: (text: string, fontSize: number) => number;
+  readonly textWidth: (text: string, fontSize: number, options?: TextOptions) => number;
 }
 
 const DEFAULT_MAX_FONT_BYTES = 64 * 1024 * 1024;
@@ -234,7 +237,8 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
       }
       return advance(glyph);
     },
-    textWidth: (text: string, fontSize: number): number => {
+    textWidth: (text: string, fontSize: number, options?: TextOptions): number => {
+      const placeMarks = shouldPlaceMarks(options?.marks);
       if (!Number.isFinite(fontSize) || fontSize < 0) {
         throw new InvalidArgumentError('fontSize must be a finite number of 0 or more');
       }
@@ -242,7 +246,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
       if (hasMarkCodePoints(text)) {
         for (const cluster of sourceClusters(text)) {
           for (const glyph of mapCluster(cluster.units, font, internals).glyphs) {
-            if (!glyph.mark) {
+            if (!placeMarks || !glyph.mark) {
               units += advance(glyph.glyph);
             }
           }

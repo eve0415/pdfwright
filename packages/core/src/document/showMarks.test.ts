@@ -4,6 +4,7 @@ import type { TextBuilder } from './textObject.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { MissingGlyphError } from '../error/validationError.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
@@ -102,6 +103,69 @@ const sources = (page: PageText): string =>
     .join('');
 
 describe('combining marks in show', () => {
+  it.each([
+    ['aQ\u0301a', 5, 0, 54, 'f92628be4624a09f414c6bde4d01007687b3084130b4ddd1ec5cffd30126f006'],
+    ['Q\u0308\u0301\u0323a', 2, 1.5, 56.2, 'b532202d73f4ccd2c66816f3c684e95045fa6b145a66c7a9f525b386166ea8c2'],
+  ] as const)('writes %j with nominal marks and exact source text', async (input, fractionDigits, spacing, width, expectedHash) => {
+    const document = createDocument({ fractionDigits });
+    const font = embedFont(document, FONT);
+    const options = { marks: 'leave' } as const;
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 20);
+        text.matrix(1, 0, 0, 1, 20, 40);
+        text.characterSpacing(spacing);
+        text.show(input, options);
+      });
+    });
+    const bytes = document.save().toBytes();
+    expect(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex()).toBe(expectedHash);
+    expect(FONT.textWidth(input, 20, options)).toBe(width);
+    expect(sources(extractText(loadDocument(bytes), 0))).toBe(input);
+  });
+
+  it('composes a covered base in both modes and gives the residual mark its advance in leave mode', () => {
+    const input = 'S\u0301\u3099';
+    const widths = [];
+    for (const marks of ['place', 'leave'] as const) {
+      const document = createDocument();
+      const font = embedFont(document, FONT);
+      document.addPage(PAGE).draw(content => {
+        content.text(text => {
+          text.font(font, 20);
+          text.show(input, { marks });
+          text.show('a');
+        });
+      });
+      const page = extractText(loadDocument(document.save().toBytes()), 0);
+      const width = FONT.textWidth(input, 20, { marks });
+      expect(page.glyphs.map(glyph => glyph.gid)).toStrictEqual(marks === 'place' ? [3, 2, 5] : [2, 3, 5]);
+      expect(page.glyphs.at(-1)?.origin).toStrictEqual([expect.closeTo(width, 8), 0]);
+      expect(sources(page)).toBe(input + 'a');
+      expect(splitByFont(input, [FONT], { marks })).toStrictEqual([{ font: 0, text: input }]);
+      widths.push(width);
+    }
+    expect(widths).toStrictEqual([expect.closeTo(16.8, 8), expect.closeTo(36.8, 8)]);
+  });
+
+  it.each(['show', 'textWidth', 'splitByFont'] as const)('rejects an invalid mark mode in %s', operation => {
+    const options = { marks: 'leave' } as const;
+    Reflect.set(options, 'marks', 'other');
+    const run = (): void => {
+      if (operation === 'textWidth') {
+        FONT.textWidth('a', 20, options);
+      } else if (operation === 'splitByFont') {
+        splitByFont('a', [FONT], options);
+      } else {
+        show('', 20, text => {
+          text.show('', options);
+        });
+      }
+    };
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason: 'text-marks' }));
+  });
+
   it('uses the composed glyph width and retains the exact source for each CID', () => {
     const input = 'S\u0301Śaか\u3099神';
     const page = show(input);

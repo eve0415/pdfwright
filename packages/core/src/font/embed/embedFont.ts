@@ -121,8 +121,8 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
         commit: prepared.commit,
       };
     },
-    prepareText: text => {
-      const run = textRun(text, font, internals, (codePoint, index) => {
+    prepareText: (text, placeMarks) => {
+      const run = textRun(text, font, internals, placeMarks, (codePoint, index) => {
         throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(codePoint)} at index ${String(index)}`, codePoint, index);
       });
       return { ...prepare(run.units), spans: run.spans };

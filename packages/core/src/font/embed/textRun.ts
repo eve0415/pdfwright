@@ -34,7 +34,13 @@ export interface PreparedText {
   readonly commit: () => void;
 }
 
-export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInternals, missing: (codePoint: number, index: number) => never): TextRun => {
+export const textRun = (
+  text: string,
+  font: TrueTypeFont,
+  internals: TrueTypeInternals,
+  placeMarks: boolean,
+  missing: (codePoint: number, index: number) => never,
+): TextRun => {
   if (!hasMarkCodePoints(text)) {
     const units = textUnits(text, font);
     for (const unit of units) {
@@ -59,7 +65,7 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
         missing(glyph.codePoint, glyph.index);
       }
     }
-    if (!composed && glyphs.every(glyph => !glyph.mark)) {
+    if (!composed && (!placeMarks || glyphs.every(glyph => !glyph.mark))) {
       units.push(...glyphs);
       continue;
     }
@@ -70,23 +76,22 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
     }
     const start = units.length;
     const marks: Array<MarkPlacement> = [];
-    const baseWidth = font.advanceWidth(base.glyph) * scale;
     units.push({ glyph: base.glyph, text: '' });
     let placeMark: ReturnType<typeof markPlacer> | undefined;
     for (const glyph of glyphs) {
-      if (glyph.mark) {
+      if (placeMarks && glyph.mark) {
         const loca = internals.tables.get('loca');
         const glyf = internals.tables.get('glyf');
         if (bounds === undefined && loca !== undefined && glyf !== undefined) {
           bounds = glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
         }
-        placeMark ??= markPlacer(bounds?.(base.glyph), baseWidth);
+        placeMark ??= markPlacer(bounds?.(base.glyph), font.advanceWidth(base.glyph) * scale);
         marks.push(placeMark(bounds?.(glyph.glyph), font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
         units.push({ glyph: glyph.glyph, text: '', positioned: true });
       }
     }
     for (const glyph of glyphs.slice(1)) {
-      if (!glyph.mark) {
+      if (!placeMarks || !glyph.mark) {
         units.push({ glyph: glyph.glyph, text: '' });
       }
     }

@@ -1,14 +1,19 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
 import type { PreparedText } from '../font/embed/textRun.ts';
+import type { TextOptions } from '../font/fontFile/textOptions.ts';
 import type { ContentNumber, PaintOptions } from './contentBuilder.ts';
 import type { DrawGlyphsOptions } from './drawGlyphs.ts';
 import type { PdfFont } from './fontRecord.ts';
 
 import { ValidationError } from '../error/validationError.ts';
+import { shouldPlaceMarks } from '../font/fontFile/textOptions.ts';
 import { isVariationSelector } from '../font/fontFile/trueTypeInternals.ts';
 import { add, pt } from '../length/length.ts';
 
 import { actualTextStart, glyphCommands } from './drawGlyphs.ts';
+
+/** Paint and mark placement options for `show`. */
+export type ShowTextOptions = PaintOptions & TextOptions;
 
 /**
  * Writes the operators of one text object, between the BT and ET that `content.text` writes (ISO 32000-1:2008, 9.4).
@@ -34,14 +39,16 @@ export interface TextBuilder {
   /** Moves to the start of the next line, offset from the start of the current one, with Td (9.4.2). */
   move: (tx: ContentNumber, ty: ContentNumber) => void;
   /**
-   * Shows text with the same advances and canonical composition as `textWidth`. Uncomposed nonspacing and enclosing marks are centred on the base's ink with zero advance and no character spacing. Above and Below marks stack with a gap of 1/16 em when the glyphs have bounds. When the base has no bounds, the first mark with bounds anchors the stack.
+   * Shows text with the same advances and canonical composition as `textWidth`.
+   * With marks: 'place' (the default), uncomposed attached nonspacing and enclosing marks are centred on the base's ink with zero advance and no character spacing. Above and Below marks stack with a gap of 1/16 em when the glyphs have bounds. When the base has no bounds, the first mark with bounds anchors the stack. Plain-text extraction may insert a space before a positioned cluster that follows another glyph on its line.
+   * With marks: 'leave', these marks draw after the base at their nominal advances, preserving the source text without the space introduced by positioning. An invalid marks value throws InvalidArgumentError with reason text-marks.
    * NFC is confined to clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0. It preserves singleton mappings and explicit variation sequences. A variation selector with nothing before it is dropped.
    * Uses two-byte codes in strings of at most 32,767 bytes (Annex C, Table C.1) with Tj and TJ (9.4.3). Uses ActualText for clusters with positioned marks or multiple glyphs after composition, and ToUnicode for other glyphs.
    * A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text. Unmapped characters, including default-ignorable characters and unpaired surrogates, throw MissingGlyphError before `show` writes text or records glyphs.
    * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. Use `drawGlyphs` for fully shaped text.
    * White paint that overprint mode 1 would leave invisible throws ValidationError reason `invisible-overprint`, as `fill` does, unless acknowledged.
    */
-  show: (text: string, options?: PaintOptions) => void;
+  show: (text: string, options?: ShowTextOptions) => void;
   /** Sets the character spacing with Tc (9.3.2), in unscaled text space units. */
   characterSpacing: (spacing: ContentNumber) => void;
   /** Sets the horizontal scaling with Tz (9.3.4), in percent of the normal width. */
@@ -65,7 +72,7 @@ export interface TextObjectContext {
   /** The current text state knowledge, which the text object updates. */
   readonly state: () => TextStateKnowledge;
   readonly registerFont: (font: PdfFont) => string;
-  readonly prepareText: (font: PdfFont, text: string) => PreparedText;
+  readonly prepareText: (font: PdfFont, text: string, placeMarks: boolean) => PreparedText;
   readonly prepareGlyphs: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   /** Throws for a fill that is invisible white, and otherwise returns what records any requirement on inherited state, to call once the paint is written. */
   readonly checkFill: (options: PaintOptions | undefined) => () => void;
@@ -201,8 +208,9 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
       live();
       operator('Td', [tx, ty]);
     },
-    show: (text: string, options?: PaintOptions): void => {
+    show: (text: string, options?: ShowTextOptions): void => {
       live();
+      const placeMarks = shouldPlaceMarks(options?.marks);
       if (font === undefined) {
         throw new ValidationError('a text object shows text only after font sets one in it', 'text-object');
       }
@@ -212,7 +220,7 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
       }
       // Rendering mode 0 fills the glyphs (9.3.6, Table 106), so text is checked as a fill is, before anything is recorded, and the check is recorded only for text that paints.
       const record = context.checkFill(options);
-      const run = context.prepareText(font, text);
+      const run = context.prepareText(font, text, placeMarks);
       if (run.codes.length === 0) {
         return;
       }

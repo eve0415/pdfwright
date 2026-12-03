@@ -23,7 +23,7 @@ export interface FontRecord {
   /** Prepares validated glyph clusters without recording their CIDs until commit. */
   readonly prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   /** Prepares a string's codes and mark positions without recording the CIDs until commit. */
-  readonly prepareText: (text: string) => PreparedText;
+  readonly prepareText: (text: string, placeMarks: boolean) => PreparedText;
   /** The number of distinct units recorded so far, which is also the highest CID. */
   readonly unitCount: () => number;
   /** Forgets every unit recorded after the first `unitCount`, as when the content that recorded them is undone. */

@@ -50,7 +50,7 @@ export const writePrintPage = (): SavedPdf => {
 };
 ```
 
-To pack objects into object streams or reuse image data across saves, see [Writing documents](docs/writing.md).
+When drawing text, `show` places uncomposed marks over their base by default. Pass `{ marks: 'leave' }` to draw them after the base at their nominal advances and preserve exact extraction for those marks. See [Writing documents](docs/writing.md) for extraction, packing objects into streams and reusing image data across saves.
 
 ## Colorant names and overprint
 

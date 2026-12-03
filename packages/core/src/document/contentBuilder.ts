@@ -86,7 +86,7 @@ export interface ContentHooks {
   registerGroup?: (group: PdfGroup) => string;
   registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
   registerFont?: (font: PdfFont) => string;
-  prepareText?: (font: PdfFont, text: string) => PreparedText;
+  prepareText?: (font: PdfFont, text: string, placeMarks: boolean) => PreparedText;
   prepareGlyphs?: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
   blendingSpace?: BlendingSpace;
@@ -633,11 +633,11 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
               }
               return name;
             },
-            prepareText: (font, text) => {
+            prepareText: (font, text, placeMarks) => {
               if (hooks.prepareText === undefined) {
                 throw new ValidationError('this content has no document to encode text with');
               }
-              return hooks.prepareText(font, text);
+              return hooks.prepareText(font, text, placeMarks);
             },
             prepareGlyphs: (font, clusters) => {
               if (hooks.prepareGlyphs === undefined) {
