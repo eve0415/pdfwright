@@ -6,7 +6,6 @@ import {
   cmyk,
   convertToCmyk,
   createDocument,
-  deflateZlib,
   embedFont,
   gray,
   loadDocument,
@@ -29,7 +28,6 @@ import { assert, expect, it } from 'vitest';
 
 import { internalsOf } from './document/documentInternals.ts';
 import { imageJpeg } from './document/encodedImageFixture.ts';
-import { ligaturePair, positioned } from './document/glyphRunFixture.ts';
 import { iccProfileBytes } from './testing/iccProfileBytes.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 
@@ -50,6 +48,18 @@ const expected = {
 };
 
 const revisionMessage = 'Raise OUTPUT_REVISION and record the new hashes when a change to written bytes is intended.';
+const expectedInputs = {
+  fontProgram: 'bea310daa4da1fefb50d95291fd61fd2be3132d38e86f8ca437acc4bfdf2a9bc',
+  rgbJpeg: '4c060bc2a78897bd1f68a98ee5bbd683c73df80e34ec4453a8e3124bbdf763f1',
+  cmykJpeg: 'db5864c65ed574ecbdef3ce6160e908ed0fc6207ed498c0c5b985ac4f90ed124',
+  sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
+  outputProfile: '1db7efd75e78a909fa8db44b5d61787c6d29ea75b9790e8bc9b555b99e563c11',
+  placedSource: '692fe6f6df793b3b8759139143ad8e9273b71046d38e2360440aceac4d758ecd',
+  classicSource: 'c668789e7622339851a58bad15d1e0ea6575182ce2e4a7118247c330a35be488',
+  streamSource: 'ffcc3876ab8f62210c92463f852e3f7a04ead66c35f79932d33f0689bcbbb4b6',
+  cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
+  cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
+};
 const mediaBox = rect(pt(0), pt(0), pt(100), pt(80));
 const date = pdfDate({ year: 2026, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
 
@@ -102,10 +112,16 @@ const fontProgram = () =>
     ],
   });
 
-const createdDocument = () => {
+const positioned = (glyphId: number, xAdvance: number) => ({ glyphId, xAdvance, yAdvance: 0, xOffset: 0, yOffset: 0 });
+const ligaturePair = [
+  { text: 'fi', glyphs: [positioned(3, 650)] },
+  { text: 'A', glyphs: [positioned(4, 610)] },
+  { text: 'V', glyphs: [positioned(5, 680)] },
+];
+
+const createdDocument = (inputs: { readonly fontProgram: Uint8Array; readonly rgbJpeg: Uint8Array; readonly cmykJpeg: Uint8Array }) => {
   const document = createDocument({ info: { title: 'Café', modificationDate: date } });
-  const program = fontProgram();
-  const fonts = [embedFont(document, parseTrueTypeFont(program)), embedFont(document, parseTrueTypeFont(program))];
+  const fonts = [embedFont(document, parseTrueTypeFont(inputs.fontProgram)), embedFont(document, parseTrueTypeFont(inputs.fontProgram))];
   document.pieceInfo({ data: { Proof: { private: pdfInteger(42) } } });
   const spot = document.separation({ name: 'Varnish #1', alternate: cmyk(0.12, 0.37, 0.08, 0) });
   const rgbSpot = document.separation({ name: 'Gold', alternate: rgb(0.8, 0.5, 0.1) });
@@ -131,17 +147,18 @@ const createdDocument = () => {
       height: 1,
       components: 1,
       bitsPerComponent: 8,
-      data: deflateZlib(Uint8Array.of(1, 24, 167)),
+      // ISO 32000-1:2008, 7.4.4.4: PNG Sub stores a filter byte followed by differences from the samples to the left.
+      data: Uint8Array.fromHex('789c6394580e0000dd00c1'),
       decodeParms: { predictor: 15, columns: 2, colors: 1, bitsPerComponent: 8 },
     }),
     colorSpace: 'DeviceGray',
   });
   const jpeg = document.image({
-    source: prepareJpegImage({ width: 8, height: 8, components: 3, bitsPerComponent: 8, data: imageJpeg(3) }),
+    source: prepareJpegImage({ width: 8, height: 8, components: 3, bitsPerComponent: 8, data: inputs.rgbJpeg }),
     colorSpace: 'DeviceRGB',
   });
   const invertedJpeg = document.image({
-    source: prepareJpegImage({ width: 8, height: 8, components: 4, bitsPerComponent: 8, data: imageJpeg(4) }),
+    source: prepareJpegImage({ width: 8, height: 8, components: 4, bitsPerComponent: 8, data: inputs.cmykJpeg }),
     colorSpace: 'DeviceCMYK',
   });
   const group = document.group({ bbox: mediaBox }, content => {
@@ -186,26 +203,28 @@ const createdDocument = () => {
   return document;
 };
 
-const placedPage = () => {
+const placedSource = () => {
   const deepState = `${'['.repeat(256)}97 0 R${']'.repeat(256)}`;
-  const source = loadDocument(
-    sourcePage(
-      '/ExtGState<</T 5 0 R>>/ColorSpace<</FT[/Separation/Spot/DeviceCMYK 6 0 R]>>/Properties<</A 7 0 R/B 8 0 R>>',
-      '/T gs /FT cs 0.37 scn /OC /A BDC 3 4 16 9 re f EMC /OC /B BDC 4 5 12 8 re f EMC',
-      [
-        { number: 5, body: `<</Type/ExtGState/ca 0.65/DeepState${deepState}/Note(a\\(b\\)\\\\c\\r\\351)/X<</FT/Zz>>>>` },
-        { number: 6, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>' },
-        { number: 7, body: '<</Type/OCG/Name(A)/Usage<</Print<</PrintState/ON>>/View<</ViewState/ON>>>>>>' },
-        { number: 8, body: '<</Type/OCG/Name(B)/Usage<</Print<</PrintState/OFF>>/View<</ViewState/ON>>>>>>' },
-        { number: 97, body: '37' },
-      ],
-      {
-        catalog:
-          '/OCProperties<</OCGs[7 0 R 8 0 R]/D<</AS[<</Event/Print/Category[/Print/View]/OCGs[7 0 R]>><</Event/Print/Category[/View/Print]/OCGs[8 0 R]>>]>>>>',
-      },
-    ),
-    { maxNesting: 257 },
+  return sourcePage(
+    '/ExtGState<</T 5 0 R>>/ColorSpace<</FT[/Separation/Spot/DeviceCMYK 6 0 R]>>/Properties<</A 7 0 R/B 8 0 R>>',
+    '/T gs /FT cs 0.37 scn /OC /A BDC 3 4 16 9 re f EMC /OC /B BDC 4 5 12 8 re f EMC',
+    [
+      { number: 5, body: `<</Type/ExtGState/ca 0.65/DeepState${deepState}/Note(a\\(b\\)\\\\c\\r\\351)/X<</FT/Zz>>>>` },
+      { number: 6, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>' },
+      { number: 7, body: '<</Type/OCG/Name(A)/Usage<</Print<</PrintState/ON>>/View<</ViewState/ON>>>>>>' },
+      { number: 8, body: '<</Type/OCG/Name(B)/Usage<</Print<</PrintState/OFF>>/View<</ViewState/ON>>>>>>' },
+      { number: 97, body: '37' },
+    ],
+    {
+      catalog:
+        '/OCProperties<</OCGs[7 0 R 8 0 R]/D<</AS[<</Event/Print/Category[/Print/View]/OCGs[7 0 R]>><</Event/Print/Category[/View/Print]/OCGs[8 0 R]>>]>>>>',
+      trailer: fileId,
+    },
   );
+};
+
+const placedPage = (bytes: Uint8Array) => {
+  const source = loadDocument(bytes, { maxNesting: 257 });
   const target = createDocument();
   const form = placePage(target, source, 0);
   target.addPage({ mediaBox }).draw(content => {
@@ -296,54 +315,47 @@ const outputProfile = () => {
   });
 };
 
-const conversionOptions = () => ({
-  sourceRgbProfile: srgbProfileBytes(),
-  outputProfile: outputProfile(),
+const conversionOptions = (profiles: { readonly sourceRgbProfile: Uint8Array; readonly outputProfile: Uint8Array }) => ({
+  sourceRgbProfile: profiles.sourceRgbProfile,
+  outputProfile: profiles.outputProfile,
   outputIntent: { outputConditionIdentifier: 'Proof press', info: 'Synthetic CMYK' },
 });
 
-const convertedPdfX = () => {
+const cmykPdfXSource = () => {
   const resources =
     '/ColorSpace<</SP[/Separation/Gold/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.8 0.6 0.1]/N 1>>]/IX[/Indexed/DeviceRGB 1<FF50301080CC>]>>/XObject<</Im 5 0 R/Fm 7 0 R>>/Shading<</Sh 6 0 R>>/ExtGState<</GS<</SMask<</S/Luminosity/G 8 0 R>>>>>>';
   const content =
     '0.2 0.5 0.8 rg 0 0 20 10 re f /SP cs 0.4 scn 10 10 20 20 re f /IX cs 1 sc 30 30 10 10 re f q 10 0 0 10 50 50 cm /Im Do Q /Sh sh q /GS gs /Fm Do Q';
-  const document = loadDocument(
-    sourcePage(resources, content, [
-      {
-        number: 5,
-        body: streamBody(
-          '/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8',
-          latin1Text(Uint8Array.of(12, 83, 200, 90, 153, 66)),
-        ),
-      },
-      {
-        number: 6,
-        body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 43 19]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 2>>>>',
-      },
-      {
-        number: 7,
-        body: streamBody(
-          '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB/I true>>/Resources<<>>',
-          '0.7 0.1 0.3 rg 0 0 10 10 re f BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID 4DC325> EI',
-        ),
-      },
-      {
-        number: 8,
-        body: streamBody(
-          '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB/I true>>/Resources<<>>',
-          '0.8 0.4 0.2 rg 0 0 10 10 re f',
-        ),
-      },
-    ]),
-  );
-  convertToCmyk(document, {
-    ...conversionOptions(),
-    pdfx: { metadataDate: date, trapped: 'False', documentId: 'uuid:00000000-0000-0000-0000-000000000002' },
-  });
-  return document.save({ mode: 'full' });
+  return sourcePage(resources, content, [
+    {
+      number: 5,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8',
+        latin1Text(Uint8Array.of(12, 83, 200, 90, 153, 66)),
+      ),
+    },
+    {
+      number: 6,
+      body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 43 19]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 2>>>>',
+    },
+    {
+      number: 7,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB/I true>>/Resources<<>>',
+        '0.7 0.1 0.3 rg 0 0 10 10 re f BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID 4DC325> EI',
+      ),
+    },
+    {
+      number: 8,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB/I true>>/Resources<<>>',
+        '0.8 0.4 0.2 rg 0 0 10 10 re f',
+      ),
+    },
+  ]);
 };
 
-const convertedMesh = () => {
+const cmykMeshSource = () => {
   // ISO 32000-1:2008, 8.7.4.5.7: flag 0, twelve boundary points and four corner colours.
   const patch = Uint8Array.of(
     0,
@@ -385,33 +397,52 @@ const convertedMesh = () => {
     40,
   );
   const entries = '/ShadingType 6/ColorSpace/DeviceRGB/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/Decode[0 8 0 8 0 1 0 1 0 1]';
-  const document = loadDocument(sourcePage('/Shading<</Mesh 5 0 R>>', '/Mesh sh', [{ number: 5, body: streamBody(entries, latin1Text(patch)) }]));
-  convertToCmyk(document, conversionOptions());
-  return document.save({ mode: 'full' }).toBytes();
+  return sourcePage('/Shading<</Mesh 5 0 R>>', '/Mesh sh', [{ number: 5, body: streamBody(entries, latin1Text(patch)) }]);
 };
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
+const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
+  Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
 
 it('pins the core output revision and written PDF bytes', async () => {
   expect(OUTPUT_REVISION).toBe(expected.revision);
-  const document = createdDocument();
-  const classicSource = editedSource('classic');
-  const streamSource = editedSource('stream');
-  const edited = editedDocument(classicSource, 'remove');
+  const inputs = {
+    fontProgram: Uint8Array.from(fontProgram()),
+    rgbJpeg: Uint8Array.from(imageJpeg(3)),
+    cmykJpeg: Uint8Array.from(imageJpeg(4)),
+    sourceRgbProfile: Uint8Array.from(srgbProfileBytes()),
+    outputProfile: Uint8Array.from(outputProfile()),
+    placedSource: placedSource(),
+    classicSource: editedSource('classic'),
+    streamSource: editedSource('stream'),
+    cmykPdfXSource: cmykPdfXSource(),
+    cmykMeshSource: cmykMeshSource(),
+  };
   assert.deepEqual(
-    {
-      classic: await sha256(document.save({ objectStreams: 'preserve' }).toBytes()),
-      packed: await sha256(document.save({ objectStreams: 'generate' }).toBytes()),
-      placed: await sha256(placedPage()),
-      edited: await sha256(edited.save({ mode: 'full' }).toBytes()),
-      editedPacked: await sha256(edited.save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
-      preservedObjectStreams: await sha256(loadDocument(streamSource).save({ mode: 'full', objectStreams: 'preserve' }).toBytes()),
-      incrementalClassic: await sha256(await streamBytes(editedDocument(classicSource, 'keep').save({ mode: 'incremental' }).toStream())),
-      incrementalXrefStream: await sha256(await streamBytes(incrementalXrefStream(streamSource).toStream())),
-      cmykPdfX: await sha256(await streamBytes(convertedPdfX().toStream())),
-      cmykMesh: await sha256(convertedMesh()),
-    },
-    expected.hashes,
-    revisionMessage,
+    await hashBytes(inputs),
+    expectedInputs,
+    'An input fixture changed. Record its new hash and any resulting PDF hashes at the same OUTPUT_REVISION.',
   );
+  const document = createdDocument(inputs);
+  const edited = editedDocument(inputs.classicSource, 'remove');
+  const pdfx = loadDocument(inputs.cmykPdfXSource);
+  convertToCmyk(pdfx, {
+    ...conversionOptions(inputs),
+    pdfx: { metadataDate: date, trapped: 'False', documentId: 'uuid:00000000-0000-0000-0000-000000000002' },
+  });
+  const mesh = loadDocument(inputs.cmykMeshSource);
+  convertToCmyk(mesh, conversionOptions(inputs));
+  const outputs = {
+    classic: document.save({ objectStreams: 'preserve' }).toBytes(),
+    packed: document.save({ objectStreams: 'generate' }).toBytes(),
+    placed: placedPage(inputs.placedSource),
+    edited: edited.save({ mode: 'full' }).toBytes(),
+    editedPacked: edited.save({ mode: 'full', objectStreams: 'generate' }).toBytes(),
+    preservedObjectStreams: loadDocument(inputs.streamSource).save({ mode: 'full', objectStreams: 'preserve' }).toBytes(),
+    incrementalClassic: await streamBytes(editedDocument(inputs.classicSource, 'keep').save({ mode: 'incremental' }).toStream()),
+    incrementalXrefStream: await streamBytes(incrementalXrefStream(inputs.streamSource).toStream()),
+    cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
+    cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
+  };
+  assert.deepEqual(await hashBytes(outputs), expected.hashes, revisionMessage);
 });
