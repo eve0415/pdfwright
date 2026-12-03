@@ -111,6 +111,7 @@ describe('streamed saved PDFs', () => {
       warnings: [],
       maxProcessedBytes: Number.MAX_SAFE_INTEGER,
       maxImageBytes: Number.MAX_SAFE_INTEGER,
+      owner: {},
     });
     const reads = [saved.chunks, saved.byteLength, saved.toBytes(), saved.toBytes(), saved.measureByteLength()];
     expect([reads, counter.runs()]).toStrictEqual([
@@ -126,6 +127,7 @@ describe('streamed saved PDFs', () => {
       warnings,
       maxProcessedBytes: Number.MAX_SAFE_INTEGER,
       maxImageBytes: Number.MAX_SAFE_INTEGER,
+      owner: {},
     });
     warnings.push({ code: 'junk-dropped', detail: 'dropped' });
     expect([saved.kind, saved.mode, saved.warnings, Object.isFrozen(saved.warnings)]).toStrictEqual(['streamed', 'incremental', [warning], true]);
@@ -139,6 +141,7 @@ describe('streamed saved PDFs', () => {
       warnings: [],
       maxProcessedBytes: Number.MAX_SAFE_INTEGER,
       maxImageBytes: Number.MAX_SAFE_INTEGER,
+      owner: {},
     })
       .toStream()
       .getReader();
@@ -161,11 +164,11 @@ describe('processed bytes of streamed reads', () => {
   const exhausted: unknown = expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' });
 
   it('gives every read its own budget of the save limit: each fits at the bytes one generation charges and none at one byte less', async () => {
-    const fits = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6, maxImageBytes: Number.MAX_SAFE_INTEGER });
+    const fits = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6, maxImageBytes: Number.MAX_SAFE_INTEGER, owner: {} });
     const whole = Uint8Array.of(1, 2, 3, 4, 5, 6);
     const reads = [fits.toBytes(), fits.toBytes(), joined(fits.chunks), joined(await readAll(fits.toStream())), joined(await readAll(fits.toStream()))];
     expect([reads, fits.byteLength, fits.measureByteLength()]).toStrictEqual([[whole, whole, whole, whole, whole], 6, 6]);
-    const short = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 5, maxImageBytes: Number.MAX_SAFE_INTEGER });
+    const short = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 5, maxImageBytes: Number.MAX_SAFE_INTEGER, owner: {} });
     for (const read of [() => short.toBytes(), () => short.chunks, () => short.byteLength, () => short.measureByteLength()]) {
       expect(read).toThrow(exhausted);
     }
@@ -173,7 +176,9 @@ describe('processed bytes of streamed reads', () => {
   });
 
   it('keeps no meter installed between the chunks a stream reader pulls', async () => {
-    const reader = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6, maxImageBytes: Number.MAX_SAFE_INTEGER }).toStream().getReader();
+    const reader = streamedPdf(charging, { mode: 'full', warnings: [], maxProcessedBytes: 6, maxImageBytes: Number.MAX_SAFE_INTEGER, owner: {} })
+      .toStream()
+      .getReader();
     await reader.read();
     expect(() => currentMeter()).toThrow(OperationScopeError);
     await reader.cancel();
@@ -192,7 +197,7 @@ it('passes joined PDF bytes to an ArrayBuffer-backed byte consumer', () => {
       function* () {
         yield* chunks;
       },
-      { mode: 'full', warnings: [], maxProcessedBytes: 3, maxImageBytes: 3 },
+      { mode: 'full', warnings: [], maxProcessedBytes: 3, maxImageBytes: 3, owner: {} },
     ),
   ];
   for (const saved of saves) {

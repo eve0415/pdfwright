@@ -32,6 +32,7 @@ import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { loadDocument } from './loadDocument.ts';
 import {
+  chargeImage,
   currentMeter,
   defaultMaxImageBytes,
   defaultMaxProcessedBytes,
@@ -39,6 +40,7 @@ import {
   OperationScopeError,
   withBudgets,
   withOperation,
+  withScope,
 } from './operation.ts';
 import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
@@ -619,6 +621,8 @@ describe('every public entry point that takes a document', () => {
     'srgbColorSource',
     'srgbProfileBytes',
     'subtract',
+    // Takes a list of documents and runs other calls on them under one budget; tested in withBudget.test.ts.
+    'withBudget',
   ];
 
   const unread = pdfReference(20, 0);
@@ -748,5 +752,241 @@ describe('streamed saves', () => {
       byteLength: [SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH],
       measureByteLength: [SAVED_LENGTH, SAVED_LENGTH, SAVED_LENGTH],
     });
+  });
+});
+
+// Limits of an operation that bound the image bytes only.
+const imageLimit = (maxImageBytes: number): OperationLimits => ({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes });
+
+// Charges `steps` to the running operation's meter.
+const charging = (steps: number) => (): void => {
+  currentMeter().charge(steps);
+};
+
+describe('budget scopes', () => {
+  const first = {};
+  const second = {};
+
+  it('charges a scope from a call on its document made inside a call on another document, which a call outside any scope does not share', () => {
+    const nested = (): Array<number> =>
+      withOperation([first], budget(10), () => {
+        currentMeter().charge(6);
+        const inner = withOperation([second], budget(1000), () =>
+          withOperation([first], budget(1000), () => {
+            currentMeter().charge(7);
+            return currentMeter().used;
+          }),
+        );
+        return [inner, currentMeter().used];
+      });
+    // Outside a scope the innermost call decides: the call on first inside second's call has budgets of its own.
+    expect(nested()).toStrictEqual([7, 6]);
+    expect(outcomeOf(() => withScope([first], budget(12), nested))).toBe('max-processed-bytes');
+    expect(withScope([first], budget(13), () => [...nested(), currentMeter().used])).toStrictEqual([13, 13, 13]);
+  });
+
+  it('bounds a scope inside another by the smaller of its own limit and what the outer has left, charging the outer as it goes', () => {
+    const outcomes = withScope([first], budget(10), () => {
+      const outer = currentMeter();
+      outer.charge(2);
+      // The inner limit binds: 4 of the outer's 8.
+      const own = withScope([first], budget(4), () => {
+        const remaining = currentMeter().remaining;
+        currentMeter().charge(4);
+        return [remaining, outcomeOf(charging(1))];
+      });
+      const afterOwn = outer.used;
+      // The outer binds: 3 left of the 1,000 the inner asks for.
+      const left = withScope([first], budget(1000), () => {
+        const remaining = currentMeter().remaining;
+        currentMeter().charge(3);
+        return [remaining, outcomeOf(charging(1))];
+      });
+      return [own, afterOwn, left, outer.used];
+    });
+    // Each refused charge counts one step past the tightest limit against every budget, as refuse does.
+    expect(outcomes).toStrictEqual([[4, 'max-processed-bytes'], 7, [3, 'max-processed-bytes'], 11]);
+  });
+
+  it('counts the whole of a charge past the inner limit against the outer, since it stands for work done, and a refusal one step past', () => {
+    const used = withScope([first], budget(100), () => {
+      const outer = currentMeter();
+      const charged = outcomeOf(() => {
+        withScope([first], budget(4), charging(50));
+      });
+      const afterCharge = outer.used;
+      const refused = outcomeOf(() => {
+        withScope([first], budget(4), () => currentMeter().refuse());
+      });
+      return [charged, afterCharge, refused, outer.used];
+    });
+    expect(used).toStrictEqual(['max-processed-bytes', 50, 'max-processed-bytes', 55]);
+  });
+
+  it('keeps the outer total equal to the work done when each of several small inner scopes runs out and is caught', () => {
+    const outcomes = withScope([first], budget(30), () => {
+      const outer = currentMeter();
+      const attempts = [0, 1, 2].map(() =>
+        outcomeOf(() => {
+          withScope([first], budget(1), charging(10));
+        }),
+      );
+      const totals = outer.used;
+      return [attempts, totals, outcomeOf(charging(1))];
+    });
+    expect(outcomes).toStrictEqual([['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'], 30, 'max-processed-bytes']);
+  });
+
+  it('keeps an inner scope within an outer that a call on a document the inner does not list charges meanwhile', () => {
+    const outcomes = withScope([first, second], budget(10), () =>
+      withScope([first], budget(100), () => {
+        withOperation([second], budget(1000), () => {
+          currentMeter().charge(8);
+        });
+        const remaining = currentMeter().remaining;
+        return [
+          remaining,
+          outcomeOf(() => {
+            withOperation([first], budget(1000), charging(3));
+          }),
+        ];
+      }),
+    );
+    expect(outcomes).toStrictEqual([2, 'max-processed-bytes']);
+  });
+
+  it('gives a call that works on a scope document and an unlisted one a budget of its own limit inside the scope', () => {
+    const outcomes = withScope([first], budget(10), () => {
+      const scope = currentMeter();
+      withOperation([first, second], budget(1000), () => {
+        currentMeter().charge(6);
+      });
+      const tight = outcomeOf(() => {
+        withOperation([first, second], budget(3), charging(4));
+      });
+      // A call on the unlisted document alone does not touch the scope.
+      withOperation([second], budget(1000), () => {
+        currentMeter().charge(500);
+      });
+      return [scope.used, tight];
+    });
+    expect(outcomes).toStrictEqual([10, 'max-processed-bytes']);
+  });
+
+  it('charges a scope from a call whose documents the scope and another running call share between them', () => {
+    const used = withScope([first], budget(10), () => {
+      withOperation([second], budget(1000), () => {
+        withOperation([first, second], budget(1000), () => {
+          currentMeter().charge(6);
+        });
+      });
+      return currentMeter().used;
+    });
+    expect(used).toBe(6);
+  });
+
+  it('charges an image once within one call and again in each later call of the scope', () => {
+    const image = {};
+    const outcomes = withScope([first], imageLimit(10), () => {
+      const once = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage(image, 6);
+          chargeImage(image, 6);
+        });
+      });
+      const again = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage(image, 6);
+        });
+      });
+      return [once, again];
+    });
+    expect(outcomes).toStrictEqual(['done', 'max-image-bytes']);
+  });
+
+  it('bounds a scope opened inside a call on its document by what the call has left, charging the call', () => {
+    const outcomes = withOperation([first], budget(10), () => {
+      currentMeter().charge(4);
+      const inner = withScope([first], budget(1000), () => {
+        const remaining = currentMeter().remaining;
+        currentMeter().charge(5);
+        return [remaining, outcomeOf(charging(2))];
+      });
+      return [inner, currentMeter().used];
+    });
+    expect(outcomes).toStrictEqual([[6, 'max-processed-bytes'], 11]);
+  });
+
+  it('charges a scope once from a call whose budget lies inside it both directly and through an inner scope', () => {
+    const used = withScope([first, second], budget(100), () => {
+      const outer = currentMeter();
+      withScope([first], budget(100), () => {
+        withOperation([second], budget(1000), () => {
+          withOperation([first, second], budget(1000), charging(6));
+        });
+      });
+      return outer.used;
+    });
+    expect(used).toBe(6);
+  });
+
+  it('refuses a declared image size past an inner room as work that never started, counting one byte past it against the outer', () => {
+    const outcomes = withScope([first], imageLimit(300), () => {
+      const inner = outcomeOf(() => {
+        withScope([first], imageLimit(100), () => {
+          withOperation([first], imageLimit(1000), () => {
+            chargeImage({}, 192);
+          });
+        });
+      });
+      // The outer holds 101, so 199 more fit and one byte past them does not.
+      const fits = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage({}, 199);
+        });
+      });
+      const past = outcomeOf(() => {
+        withOperation([first], imageLimit(1000), () => {
+          chargeImage({}, 1);
+        });
+      });
+      return [inner, fits, past];
+    });
+    expect(outcomes).toStrictEqual(['max-image-bytes', 'done', 'max-image-bytes']);
+  });
+
+  it('refuses a call or scope inside a scope that has run out before it does any work', () => {
+    const outcomes = withScope([first], budget(10), () => {
+      const inner = outcomeOf(() => {
+        withScope([first], budget(1000), charging(11));
+      });
+      const started: Array<string> = [];
+      const scope = outcomeOf(() => {
+        withScope([first], budget(1000), () => {
+          started.push('scope');
+        });
+      });
+      const call = outcomeOf(() => {
+        withOperation([first], budget(1000), () => {
+          started.push('call');
+        });
+      });
+      return [inner, scope, call, started];
+    });
+    expect(outcomes).toStrictEqual(['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', []]);
+  });
+
+  it('restores the running operation after a scope that threw', () => {
+    const used = withOperation([first], budget(100), () => {
+      expect(
+        outcomeOf(() => {
+          withScope([second], budget(1), charging(2));
+        }),
+      ).toBe('max-processed-bytes');
+      currentMeter().charge(3);
+      return currentMeter().used;
+    });
+    expect(used).toBe(3);
+    expect(() => currentMeter()).toThrow(OperationScopeError);
   });
 });

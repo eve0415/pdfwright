@@ -152,6 +152,10 @@ Use `placePage` to copy a loaded page's artwork and resources into a form, then 
 
 The form inherits device settings such as stroke adjustment, smoothness, flatness, halftone and transfer from the caller.
 
+A placement reads only the chosen box, the MediaBox it is intersected with, and the boxes the chosen box defaults to: the CropBox for a box the page does not set itself, which defaults to the MediaBox (ISO 32000-1:2008, 7.7.3.3, Table 30). It also reads Rotate and UserUnit. A malformed box outside that set is not read and does not fail the placement, and `placement` reports no warning for it. A malformed box that is read throws `ParseError`.
+
+Resource names such as `/FT`, `/T` and `/Kids` are preserved in the category dictionaries of page, form XObject, tiling pattern and Type 3 font resources. Elsewhere, the copy leaves out dictionaries with `/FT` equal to `/Btn`, `/Tx`, `/Ch` or `/Sig`, and dictionaries without `/FT` that have a string `/T` and either `/Kids` or `/Parent`. An `/FT` entry that resolves to null counts as absent. The copy identifies those shapes from the dictionaries the artwork reaches.
+
 ```ts
 import { createDocument, loadDocument, placePage, pt, rect } from '@pdfwright/core';
 
@@ -399,11 +403,36 @@ Resolving a stream's `Length`, `Filter` or `DecodeParms` can parse objects and d
 
 Two limits bound the work of one operation on a document, each with its own reason: `maxProcessedBytes` (`max-processed-bytes`) bounds the bytes decoded and parsed, and `maxImageBytes` (`max-image-bytes`) bounds the decoded image bytes that colour conversion reads. Past either, the operation throws `ResourceLimitError` with that reason.
 
-Encoded image registration with `document.image` also runs as one operation and charges its validation work.
-
-An operation is `loadDocument` itself, or one later call that reads the document: a `LoadedDocument` or `LoadedPage` method, `save`, or a function that takes the document, such as `convertToCmyk`, `listFonts`, `extractText`, `readMetadata` or `checkPdfX4`. Each call starts with its whole budgets, not with what earlier calls left. Parsed objects and decoded object streams that an earlier call left in the document's caches cost nothing to read again, so a repeated call can cost less than the first, or as much again once the caches have dropped what it reads. A streamed save generates its converted images again on every read, so each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one stream from `toStream`) has budgets of its own.
+An operation is `loadDocument` itself, or one later call that reads the document: a `LoadedDocument` or `LoadedPage` method, `save`, or a function that takes the document, such as `convertToCmyk`, `listFonts`, `extractText`, `readMetadata` or `checkPdfX4`. Each call starts with its whole budgets, not with what earlier calls left. Parsed objects and decoded object streams that an earlier call left in the document's caches cost nothing to read again, so a repeated call can cost less than the first, or as much again once the caches have dropped what it reads. A streamed save generates its converted images again on every read, so each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one stream from `toStream`) has budgets of its own. To bound the total of several calls, run them in [one budget scope](#one-budget-across-several-calls).
 
 A call made inside another call shares the outer call's budgets only when it works on the same document, as `convertToCmyk` does when it writes its output intent. A call on another document, such as one made from a content callback (`appendContent`) or a `cmapProvider` of a call on a first document, or a `loadDocument` made there, runs under its own document's limits, and the outer call's budgets resume unchanged after it. `compareDocuments` reads both of its documents under one set of budgets, the smaller of their two limits.
+
+### One budget across several calls
+
+`withBudget(documents, options, run)` runs `run` with every call on the listed loaded documents charged to one set of budgets, so that a job of several calls, such as reading a page's resources, decoding its content and placing it, cannot process more than the caller allows in total:
+
+```ts
+import type { PdfDocument } from '@pdfwright/core';
+
+import { loadDocument, placePage, walkPaints, withBudget } from '@pdfwright/core';
+
+declare const bytes: Uint8Array;
+declare const sheet: PdfDocument;
+
+const source = loadDocument(bytes);
+const form = withBudget([source], { maxProcessedBytes: 64 * 1024 * 1024 }, () => {
+  walkPaints(source, 0, () => undefined);
+  return placePage(sheet, source, 0);
+});
+```
+
+- **What it charges.** Every call on a listed document made while `run` runs: `LoadedDocument` and `LoadedPage` methods, `save`, the functions that take a document, and the synchronous reads of a streamed save of one of them (`chunks`, `byteLength`, `toBytes`, `measureByteLength`). A call made from a callback of a call on another document, such as a content callback or a `cmapProvider`, is charged too. The list is read once when `withBudget` starts, so changing the array inside `run` changes nothing. Each call still returns its own warnings, and the call that runs a budget out throws `ResourceLimitError` with reason `max-processed-bytes` or `max-image-bytes`. The scope counts work, not calls, so a read the document's caches serve costs nothing. A function that takes no document but charges the running operation, such as `createPdfFunction` joining segmented sample data, counts against the scope when `run` calls it.
+- **Limits.** `maxProcessedBytes` and `maxImageBytes` each default to the smallest of the listed documents' own limits, and a larger value is silently capped at it, so a scope can never let a document process more than its own limit allows; the exhaustion message names the limit that applied. Each call inside the scope keeps its own set of images already charged, so an image converted again in another call, or in another read of a streamed save, counts again.
+- **Several documents.** All listed documents share the scope's budgets; list both documents of a placement into a loaded target. A call on a document that is not listed runs under its own budgets, as outside a scope. `loadDocument`, and anything that loads a document internally, is never charged to a scope, since the document it loads cannot be listed before it exists. `placePage(target, source)` runs one operation on each side: the source side charges a scope that lists the source, the target side one that lists a loaded target, and a side whose document is not listed runs under that document's own budgets; a created target's save runs under budgets of its own. `compareDocuments(a, b)` reads both documents in one operation, so with only one of them listed it runs under the smaller of the two documents' limits inside the scope and charges all of its work, both documents' reads included, to it.
+- **Nesting.** A scope opened inside a running call or scope on any of its documents lies inside it: every charge counts against both at once, so the inner scope can never spend more than the outer has left, and what it spent stays charged to the outer when it throws. Work already done counts in full against every budget even when it runs one out, so catching an inner scope's refusal and trying again in another inner scope cannot do more work than the outer allows; a size declared before any work starts, such as an image's decoded size, that does not fit is refused and counts one byte past the tightest limit. Once a scope or a budget it lies inside has run out, a later call or scope on its documents inside it is refused before it starts. Outside any scope, calls nest as described above.
+- **Work done before `run` returns.** The scope ends when `run` returns, so `run` must not return a value whose work runs when it is consumed: a promise or other thenable (calls after its first `await` would run outside the scope), an iterator such as a generator, or an async iterable such as an async generator or a stream. Such a result throws `InvalidArgumentError` with reason `budget-callback` after `run` returns, and TypeScript refuses such a callback. Work that any other returned value does later, such as a returned function called after the scope, is outside the scope. Only a native promise's rejection is absorbed: another thenable is never called, and a rejection of a dropped promise subclass or of a promise from another realm still surfaces as unhandled.
+- **Streamed saves after the scope.** Each read of a streamed save after `run` returns, and every stream from `toStream` wherever it is read, has budgets of its own of the document's limits: regenerating the converted bytes then is outside the scope. When the job's cap must cover writing the output, consume the save inside the scope with `toBytes` or `chunks`.
+- **Refusals.** An empty list or a value `loadDocument` did not return throws `InvalidArgumentError` with reason `budget-documents`; options that are not a plain object (one made by a literal or with a null prototype, so not an array, a date, a map or a class instance), or a limit that is not a non-negative safe integer, throw it with reason `budget-options`; a `run` that is not a function throws it with reason `budget-callback`.
 
 ### Processed bytes
 
@@ -436,7 +465,7 @@ A caller converting untrusted files in a runtime with little memory or time sets
 
 ### What stays unbounded
 
-Bytes are not time: one budget byte costs between about 0.5 and 11 ns, depending on what is parsed. Each call has its own budgets, so a caller that loops over streams sets any combined limit. `@pdfwright/illustrator` uses `maxFilterOutputBytes` and `filterOutputBytes` to cap the combined unfiltered block bytes and output from all filter and predictor stages across its private-data blocks at `maxNativeBytes` plus 1 MiB. Recovery lexes an unclosed token to the end of the file once per candidate object, which stays quadratic up to the budget. Heap is not counted directly: names take about 5 bytes per decoded byte and strings about 3 per source byte, bounded by `maxDecodedBytes` or the file's length, and recovery keeps one joined copy of a file held in segments. A reconstruction keeps neither the parsed copies of objects nor the decoded object streams beyond the one it is reading. Measured, it keeps 40 bytes for each readable copy of an object (about 42 MB at 1,000,000 copies) and about 140 bytes of heap for each object in the index it returns. While it compares copies with equal digests, it also keeps about 60 bytes of heap for each pair of copies compared, and the bytes of each such copy's span in an earlier object stream until the stream of the copy compared with it is decoded. Those bytes are at most the decoded bytes of the spans, and they peak when many streams share objects with streams found later.
+Bytes are not time: one budget byte costs between about 0.5 and 11 ns, depending on what is parsed. Each call has its own budgets, so a caller that loops over streams sets any combined limit with `withBudget`. `@pdfwright/illustrator` uses `maxFilterOutputBytes` and `filterOutputBytes` to cap the combined unfiltered block bytes and output from all filter and predictor stages across its private-data blocks at `maxNativeBytes` plus 1 MiB. Recovery lexes an unclosed token to the end of the file once per candidate object, which stays quadratic up to the budget. Heap is not counted directly: names take about 5 bytes per decoded byte and strings about 3 per source byte, bounded by `maxDecodedBytes` or the file's length, and recovery keeps one joined copy of a file held in segments. A reconstruction keeps neither the parsed copies of objects nor the decoded object streams beyond the one it is reading. Measured, it keeps 40 bytes for each readable copy of an object (about 42 MB at 1,000,000 copies) and about 140 bytes of heap for each object in the index it returns. While it compares copies with equal digests, it also keeps about 60 bytes of heap for each pair of copies compared, and the bytes of each such copy's span in an earlier object stream until the stream of the copy compared with it is decoded. Those bytes are at most the decoded bytes of the spans, and they peak when many streams share objects with streams found later.
 
 ### When a call is refused part way
 
@@ -733,7 +762,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `invalid-stream-data` — A byte input has an unsupported type, invalid spans or an invalid length.
 - `detached-input` — An input buffer was detached or resized below a retained byte range.
 - `invalid-rational` — A rational value has a denominator that is not positive.
-- `cyclic-object` — An array or dictionary to copy or write contains itself.
+- `cyclic-object` — An array or dictionary being copied, written, compared or digested contains itself.
 - `sparse-array` — An array to copy or write has a hole or an undefined item.
 - `stream-options` — A decoded stream read has invalid options.
 - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
@@ -741,6 +770,9 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `glyph-position` — A glyph position or derived text position is non-finite or out of range.
 - `glyph-source-text` — Cluster source text is not well-formed UTF-16.
 - `glyph-font` — A glyph run uses a font not embedded in this document.
+- `budget-documents` — A budget scope lists no document, or a value `loadDocument` did not return.
+- `budget-options` — A budget scope's options are not a plain object or name a limit that is not a non-negative safe integer.
+- `budget-callback` — A budget scope's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
 
 ### `InvalidProfileReason`
 

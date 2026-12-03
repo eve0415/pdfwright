@@ -2,7 +2,7 @@ import type { OperationLimits } from '../document/operation.ts';
 import type { SaveWarning } from '../save/saveWarning.ts';
 
 import { checkByteLength } from '../bytes/fixedBytes.ts';
-import { operationBudgets, withBudgets } from '../document/operation.ts';
+import { operationBudgets, withBudgets, withRead } from '../document/operation.ts';
 
 /**
  * A saved PDF held as ordered chunks with views of the source file, segmented stream spans, contiguous stream data of 16,384 bytes or more, and new buffers.
@@ -25,6 +25,7 @@ export interface BufferedSavedPdf {
 /**
  * A repeatable full save whose Flate image bytes are generated while `toStream` is read; `toBytes` and `chunks` materialize output, while no fixed output-size limit is imposed by this type under ISO 32000-1:2008, 7.5.
  * Each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one `toStream` stream) generates the output again under its own budget of the document's maxProcessedBytes.
+ * A read other than `toStream` made inside a `withBudget` scope on the document is charged to the scope instead.
  */
 export interface StreamedSavedPdf extends SaveDetails {
   readonly kind: 'streamed';
@@ -94,25 +95,35 @@ const metered = function* (produce: () => Generator<Uint8Array>, limits: Operati
   }
 };
 
+/** What a streamed save reads with: its document, whose budget scope a synchronous read charges, and the limits each read has outside one. */
+export interface StreamedReads extends OperationLimits {
+  readonly owner: object;
+}
+
 /** A repeatable save whose output is generated as the reader consumes it. */
-export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & OperationLimits): StreamedSavedPdf => {
-  const produce = (): Generator<Uint8Array> => metered(generate, details);
+export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & StreamedReads): StreamedSavedPdf => {
+  // A synchronous read generates the whole output in one step, charged to a budget scope on the document when one is running.
+  const read = <T>(consume: (chunks: Generator<Uint8Array>) => T): T => withRead([details.owner], details, () => consume(generate()));
+  const length = (): number =>
+    read(chunks => {
+      let total = 0;
+      for (const chunk of chunks) {
+        total += chunk.length;
+      }
+      return total;
+    });
   return {
     kind: 'streamed',
     mode: details.mode,
     warnings: Object.freeze([...details.warnings]),
     get chunks(): ReadonlyArray<Uint8Array> {
-      return [...produce()];
+      return read(chunks => [...chunks]);
     },
     get byteLength(): number {
-      let length = 0;
-      for (const chunk of produce()) {
-        length += chunk.length;
-      }
-      return length;
+      return length();
     },
     toBytes: (): Uint8Array<ArrayBuffer> => {
-      const chunks = [...produce()];
+      const chunks = read(generated => [...generated]);
       const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
       let offset = 0;
       for (const chunk of chunks) {
@@ -122,7 +133,7 @@ export const streamedPdf = (generate: () => Generator<Uint8Array>, details: Save
       return bytes;
     },
     toStream: (): ReadableStream<Uint8Array> => {
-      const iterator = produce();
+      const iterator = metered(generate, details);
       return new ReadableStream<Uint8Array>({
         pull: controller => {
           const next = iterator.next();
@@ -134,12 +145,6 @@ export const streamedPdf = (generate: () => Generator<Uint8Array>, details: Save
         },
       });
     },
-    measureByteLength: (): number => {
-      let length = 0;
-      for (const chunk of produce()) {
-        length += chunk.length;
-      }
-      return length;
-    },
+    measureByteLength: length,
   };
 };

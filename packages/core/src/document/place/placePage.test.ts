@@ -2,6 +2,7 @@ import type { Length, ObjectStreamMode, PdfForm, PlacePageOptions } from '../../
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
+import type { BoxName } from '../loadedPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -25,6 +26,7 @@ import {
   pt,
   rect,
   rgb,
+  walkPaints,
 } from '../../index.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
@@ -75,6 +77,8 @@ const drawn = (input: LoadedDocument, options?: PlacePageOptions): LoadedDocumen
   });
   return loadDocument(target.save().chunks);
 };
+
+const placeWith = (page: string, box: BoxName): PdfForm => placePage(createDocument(), loadDocument(makePdf(page)), 0, { box });
 
 const nestedArray = (depth: number, leaf: number): PdfDirectObject => {
   let value: PdfDirectObject = pdfInteger(leaf);
@@ -205,6 +209,60 @@ describe('placePage', () => {
     const input = loadDocument(makePdf('/CropBox[-5 9 100 88]/BleedBox[3 7 109 90]/TrimBox[10 15 91 76]/ArtBox[11 19 81 69]'));
     const form = placePage(createDocument(), input, 0, { box });
     expect([form.placement.box, form.placement.bbox, numbers(formEntry(drawn(input, { box }), 'BBox'))]).toStrictEqual([box, bbox, bbox]);
+  });
+
+  describe('page boxes that are not read', () => {
+    const boxes = '/CropBox[-5 9 100 88]/ArtBox[11 19 81 69]';
+    const malformations = ['[0 0 /x 10]', '[0 0 10]', '[0 0 10 10 10]', '(text)', '<</X 1>>'];
+    const placed = (box: BoxName): PdfForm['placement'] => placeWith(boxes, box).placement;
+
+    it.each(malformations)('places by every box that does not need a malformed TrimBox %s', malformed => {
+      for (const box of ['MediaBox', 'CropBox', 'ArtBox'] as const) {
+        expect(placeWith(`${boxes}/TrimBox${malformed}`, box).placement).toStrictEqual(placed(box));
+      }
+    });
+
+    it.each(malformations)('places by every box that does not need a malformed BleedBox %s', malformed => {
+      for (const box of ['MediaBox', 'CropBox', 'TrimBox', 'ArtBox'] as const) {
+        expect(placeWith(`${boxes}/TrimBox[10 15 91 76]/BleedBox${malformed}`, box).placement).toStrictEqual(
+          placeWith(`${boxes}/TrimBox[10 15 91 76]`, box).placement,
+        );
+      }
+    });
+
+    it.each(malformations)('refuses a malformed %s in the box the placement is by', malformed => {
+      for (const box of ['BleedBox', 'TrimBox', 'ArtBox'] as const) {
+        const call = () => placeWith(`/${box}${malformed}`, box);
+        expect(call).toThrow(ParseError);
+        expect(call).toThrow(new RegExp(box));
+      }
+    });
+
+    it.each(['TrimBox', 'ArtBox'] as const)('refuses a %s placement whose CropBox default is malformed', box => {
+      const call = () => placeWith('/CropBox[0 0 10]', box);
+      expect(call).toThrow(ParseError);
+      expect(call).toThrow(new RegExp('CropBox'));
+    });
+
+    it('does not read a malformed CropBox for a box the page sets or for the MediaBox', () => {
+      expect(placeWith('/CropBox[0 0 10]/ArtBox[11 19 81 69]', 'ArtBox').placement).toStrictEqual(placed('ArtBox'));
+      expect(placeWith('/CropBox[0 0 10]', 'MediaBox').placement.bbox).toStrictEqual([0, 0, 140, 100]);
+    });
+
+    it.each(['CropBox', 'ArtBox'] as const)('refuses a malformed MediaBox when placing by %s', box => {
+      const call = () => placeWith('/MediaBox[0 0 10]', box);
+      expect(call).toThrow(ParseError);
+      expect(call).toThrow(new RegExp('MediaBox'));
+    });
+
+    it.each([
+      ['Rotate', '/Rotate(x)'],
+      ['UserUnit', '/UserUnit(x)'],
+    ])('refuses a malformed %s whatever the box', (name, page) => {
+      const call = () => placeWith(`${boxes}${page}`, 'ArtBox');
+      expect(call).toThrow(ParseError);
+      expect(call).toThrow(new RegExp(name));
+    });
   });
 
   it.each(['preserve', 'generate'] as const)('saves resource values nested 100,000 levels deep with object streams set to %s', objectStreams => {
@@ -691,5 +749,40 @@ describe('placePage', () => {
     };
     expect(draw).toThrow(ValidationError);
     expect(draw).toThrow(expect.objectContaining({ reason: 'foreign-form' }));
+  });
+
+  it('draws the XObject named FT and leaves the widget appearance behind', () => {
+    const input = loadDocument(
+      makePdf(
+        '/Contents 4 0 R/Resources<</XObject<</FT 5 0 R>>>>/Annots[6 0 R]',
+        [
+          { number: 4, body: streamBody('', '/FT Do') },
+          { number: 5, body: streamBody('/Subtype/Form/BBox[0 0 50 50]/Resources<<>>', `0.25 g ${contents}`) },
+          { number: 6, body: '<</Subtype/Widget/Rect[50 50 60 60]/FT/Btn/T(button)/F 4/AP<</N 7 0 R>>>>' },
+          { number: 7, body: streamBody('/Subtype/Form/BBox[0 0 10 10]/Resources<<>>', '0.75 g 0 0 10 10 re f') },
+        ],
+        '/AcroForm<</Fields[6 0 R]>>',
+      ),
+    );
+    const paints = [input, drawn(input)].map(document => {
+      const result: Array<readonly [string, ReadonlyArray<number> | undefined]> = [];
+      walkPaints(
+        document,
+        0,
+        paint => {
+          result.push([paint.operation, paint.mark === 'colour' ? paint.colour.components : undefined]);
+          return undefined;
+        },
+        { annotations: 'all' },
+      );
+      return result;
+    });
+    expect(paints).toStrictEqual([
+      [
+        ['fill', [0.25]],
+        ['fill', [0.75]],
+      ],
+      [['fill', [0.25]]],
+    ]);
   });
 });
