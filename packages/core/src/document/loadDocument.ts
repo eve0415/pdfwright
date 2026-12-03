@@ -28,7 +28,7 @@ import { signatureProtection } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
 import { cloneDirect } from '../object/cloneObject.ts';
 import { cloneDictionaryShallow, parsedDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
-import { pdfInteger, pdfName, validateReferenceNumbers } from '../object/pdfObject.ts';
+import { pdfInteger, pdfName } from '../object/pdfObject.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { EndstreamIndex } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
@@ -133,6 +133,8 @@ const readSaveMode = (options: unknown): NonNullable<SaveOptions['mode']> => {
 export type ObjectLocation =
   | { readonly kind: 'file'; readonly offset: number }
   | { readonly kind: 'object-stream'; readonly stream: number; readonly index: number }
+  /** The object number is in use with the generation `generation`, which differs from the reference's; reading the reference throws a ParseError under the default `generationMismatch` policy and reads as null under 'null'. Object-stream members have generation 0. */
+  | { readonly kind: 'other-generation'; readonly generation: number }
   | { readonly kind: 'free' }
   | { readonly kind: 'absent' };
 
@@ -150,10 +152,11 @@ export interface LoadedDocument {
   /**
    * Queries the loaded cross-reference index, including any recovery, without reading objects, decoding streams or spending an operation's budget; works inside or outside an operation.
    * A file offset counts bytes from the start of the input; an object-stream location gives the containing stream's object number and the member's zero-based index.
-   * A mismatched in-use generation returns `absent`, regardless of generationMismatch; object-stream members have generation 0, and a free entry returns `free` regardless of generation.
+   * Any reference a parse can produce is accepted, whatever its numbers: object 0, numbers past 2,147,483,647, negative numbers and any generation are looked up like the rest and the answer matches what `get` of the reference does.
+   * An in-use object number asked with another generation returns `other-generation` with the generation in use, regardless of generationMismatch; object-stream members have generation 0, and a free entry returns `free` regardless of generation.
    * Edited and deleted objects keep their source locations; newly added objects return `absent`, even after saving, until the saved bytes are loaded again.
    * Locations describe the index, not whether an object is readable or already cached; querying leaves warnings and caches unchanged.
-   * A value that is not a PDF reference throws InvalidArgumentError.
+   * A value that is not a PDF reference, or whose object number or generation is not a safe integer, throws InvalidArgumentError.
    */
   objectLocation: (reference: PdfReference) => ObjectLocation;
   /**
@@ -456,18 +459,20 @@ class LoadedPdf implements LoadedDocument {
     if (typeof objectNumber !== 'number' || typeof generation !== 'number') {
       throw new InvalidArgumentError('the object number and generation must be numbers');
     }
-    validateReferenceNumbers(objectNumber, generation);
+    if (!Number.isSafeInteger(objectNumber) || !Number.isSafeInteger(generation)) {
+      throw new InvalidArgumentError('the object number and generation must be safe integers');
+    }
     const entry = this.objects.store.index.get(objectNumber);
     if (entry.type === FREE) {
       return { kind: 'free' };
     }
     // ISO 32000-1:2008, 7.5.8.3, Table 18: type 1 stores the file offset and generation; type 2 stores the containing stream number and member index.
-    if (entry.type === IN_FILE && entry.generation === generation) {
-      return { kind: 'file', offset: entry.location };
+    if (entry.type === IN_FILE) {
+      return entry.generation === generation ? { kind: 'file', offset: entry.location } : { kind: 'other-generation', generation: entry.generation };
     }
     // ISO 32000-1:2008, 7.5.7: compressed objects have generation 0.
-    if (entry.type === COMPRESSED && generation === 0) {
-      return { kind: 'object-stream', stream: entry.location, index: entry.generation };
+    if (entry.type === COMPRESSED) {
+      return generation === 0 ? { kind: 'object-stream', stream: entry.location, index: entry.generation } : { kind: 'other-generation', generation: 0 };
     }
     return { kind: 'absent' };
   }

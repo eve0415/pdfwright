@@ -322,16 +322,17 @@ Both decoders check their size limits against the headers before decoding any sa
 
 ## Locating loaded objects
 
-`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged. It throws `InvalidArgumentError` for a value that is not a PDF reference.
+`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged. It accepts every reference a parse can produce, whatever its numbers: object 0, object numbers past 2,147,483,647, negative numbers and any generation are looked up like the rest, and the answer matches what `get` of the reference does. It throws `InvalidArgumentError` for a value that is not a PDF reference, or whose object number or generation is not a safe integer.
 
-| Result                                     | Meaning                                                                                                              |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `{ kind: 'file', offset }`                 | Byte offset from the start of the input.                                                                             |
-| `{ kind: 'object-stream', stream, index }` | Object number of the containing stream and the member's zero-based index within it.                                  |
-| `{ kind: 'free' }`                         | The index marks the object number free, regardless of the reference's generation.                                    |
-| `{ kind: 'absent' }`                       | No entry, or an in-use entry whose generation does not match the reference. Object-stream members have generation 0. |
+| Result                                     | Meaning                                                                                                     |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `{ kind: 'file', offset }`                 | Byte offset from the start of the input.                                                                    |
+| `{ kind: 'object-stream', stream, index }` | Object number of the containing stream and the member's zero-based index within it.                         |
+| `{ kind: 'free' }`                         | The index marks the object number free, regardless of the reference's generation.                           |
+| `{ kind: 'other-generation', generation }` | The object number is in use with another generation, `generation`. Object-stream members have generation 0. |
+| `{ kind: 'absent' }`                       | The index has no entry for the object number.                                                               |
 
-Generation mismatches return `absent` under either `generationMismatch` policy. The query reports the newest cross-reference entries, or the reconstructed index after recovery of a damaged file, even if reading an indexed object would fail. It describes source storage rather than cache contents or pending edits: edited and deleted objects keep their original locations, and newly added objects return `absent`. Saving does not change these results; load the saved bytes to query their locations.
+A generation mismatch returns `other-generation` under either `generationMismatch` policy; reading that reference throws a `ParseError` named `GenerationMismatchError` under the default policy and reads as null under `'null'`. The query reports the newest cross-reference entries, or the reconstructed index after recovery of a damaged file, even if reading an indexed object would fail. It describes source storage rather than cache contents or pending edits: edited and deleted objects keep their original locations, and newly added objects return `absent`. Saving does not change these results; load the saved bytes to query their locations.
 
 ## Reading loaded streams
 
