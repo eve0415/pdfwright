@@ -65,7 +65,7 @@ export interface PlacePageOptions extends CopyPageOptions {
   readonly optionalContent?: 'merge' | 'refuse';
   /**
    * The report fields to fill that read source objects only the report needs, each true by default.
-   * A field set to false is absent from `placement`, and the call reads nothing for it.
+   * A field set to false is absent from `placement`, and the call reads nothing for it. A key that names no field throws InvalidArgumentError.
    */
   readonly report?: {
     /** Reads the catalog's OutputIntents array and each intent it lists. */
@@ -96,6 +96,7 @@ const present = <K extends string, V>(key: K, value: V | undefined): Partial<Rec
 };
 
 const reportSettings: ReadonlySet<unknown> = new Set([true, false, undefined]);
+const reportFieldNames: ReadonlySet<string> = new Set<keyof ReportFields>(['outputIntents', 'printableAnnotations', 'alternateConfigurations', 'resources']);
 
 const reportFields = (report: PlacePageOptions['report']): ReportFields => {
   // A caller without type checking can pass any value, and only undefined or an ordinary object, made by a literal or with a null prototype, selects fields, so an array, a Map or a class instance is refused rather than read for fields it may not hold.
@@ -103,6 +104,12 @@ const reportFields = (report: PlacePageOptions['report']): ReportFields => {
   const prototype: unknown = typeof given === 'object' && given !== null ? Object.getPrototypeOf(given) : undefined;
   if (given !== undefined && prototype !== Object.prototype && prototype !== null) {
     throw new InvalidArgumentError('placePage: report must be a plain object');
+  }
+  // A key that names no field, such as a misspelt one, would otherwise leave on the field it meant.
+  for (const name of typeof given === 'object' && given !== null ? Object.keys(given) : []) {
+    if (!reportFieldNames.has(name)) {
+      throw new InvalidArgumentError(`placePage: report.${name} is not a report field`);
+    }
   }
   const field = (name: keyof ReportFields): boolean => {
     const value = report?.[name];

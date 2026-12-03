@@ -974,6 +974,9 @@ describe('placePage reads outside the copy', () => {
       () => placeFresh(bytes, { report: [] }),
       // @ts-expect-error -- a caller without type checking can pass any value
       () => placeFresh(bytes, { report: { outputIntents: 0 } }),
+      // A misspelt field would otherwise leave the field it meant on.
+      // @ts-expect-error -- a caller without type checking can pass any value
+      () => placeFresh(bytes, { report: { outputIntent: false } }),
       // Only an ordinary object selects fields, whatever a Map or a class instance holds.
       // @ts-expect-error -- a caller without type checking can pass any value
       () => placeFresh(bytes, { report: new Map([['outputIntents', false]]) }),
