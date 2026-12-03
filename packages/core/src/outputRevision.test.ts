@@ -116,6 +116,7 @@ const combiningMarks = (): Uint8Array<ArrayBuffer> => {
         { advance: 683, box: [220, 800, 620, 1000] },
         { advance: 1100, box: [200, 1200, 600, 1400] },
         { advance: 0, box: [-560, 160, -320, 400] },
+        { advance: 600 },
       ],
       characters: [
         [0x51, 1],
@@ -123,6 +124,7 @@ const combiningMarks = (): Uint8Array<ArrayBuffer> => {
         [0x3_08, 3],
         [0x1_d1_27, 4],
         [0x61, 1],
+        [0x20, 5],
       ],
     }),
   );
@@ -132,7 +134,7 @@ const combiningMarks = (): Uint8Array<ArrayBuffer> => {
       text.font(font, 20);
       text.matrix(1, 0, 0, 1, 12, 30);
       text.characterSpacing(1.5);
-      text.show('Q\u{1D127}\u0301\u0308a');
+      text.show('Q\u{1D127}\u0301\u0308a \u0301\u{1D127}a');
     });
   });
   return document.save().toBytes();

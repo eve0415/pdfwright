@@ -55,9 +55,9 @@ const FONT = parseTrueTypeFont(
       [0x1_5a, 2],
       [0x3_01, 3],
       [0x3_23, 4],
+      [0x3_24, 9],
       [0x3_07, 3],
       [0x3_08, 9],
-      [0x3_19, 9],
       [0x1e_0b, 1],
       [0x1e_0d, 2],
       [0x61, 5],
@@ -234,53 +234,87 @@ describe('combining marks in show', () => {
     expect(sources(page)).toBe(input);
   });
 
-  it('stacks marks on each side of the base in source order', () => {
-    for (const [input, expected] of [
+  it('stacks Above and Below marks independently on inked and blank bases', () => {
+    const cases = [
       [
         'Q\u0308\u0301a',
         [
-          [1, 20, 40],
-          [3, 22.6, 48.9],
-          [5, 34.4, 40],
           [9, 22.8, 41.65],
+          [3, 22.6, 48.9],
+          [1, 20, 40],
+          [5, 34.4, 40],
         ],
       ],
       [
-        'Q\u0323\u0319a',
+        'Q\u0323\u0324a',
         [
-          [1, 20, 40],
           [4, 31.2, 32.75],
-          [5, 34.4, 40],
           [9, 22.8, 19.1],
+          [1, 20, 40],
+          [5, 34.4, 40],
         ],
       ],
       [
         'Q\u0301\u0323a',
         [
-          [1, 20, 40],
           [3, 22.6, 45.65],
           [4, 31.2, 32.75],
+          [1, 20, 40],
           [5, 34.4, 40],
         ],
       ],
-    ] as const) {
-      const glyphs = show(input).glyphs.toSorted((left, right) => (left.gid ?? 0) - (right.gid ?? 0));
-      expect(glyphs.map(glyph => [glyph.gid, ...glyph.origin.map(position => Number(position.toFixed(8)))])).toStrictEqual(expected);
-    }
-  });
-
-  it.each(['\u0020', '\u00a0'])('stacks marks above and below the first mark on a blank base %j', space => {
-    const input = space + '\u0301\u0301\u0323\u0319a';
-    const page = show(input);
-    expect(page.glyphs.map(glyph => [glyph.gid, ...glyph.origin.map(position => Number(position.toFixed(8)))])).toStrictEqual([
-      [3, 19, 40],
-      [3, 19, 43.25],
-      [4, 27.6, 42.75],
-      [9, 19.2, 29.1],
-      [10, 20, 40],
-      [5, 26.4, 40],
-    ]);
-    expect(sources(page)).toBe(input);
+      [
+        ' \u0308\u0301a',
+        [
+          [9, 19.2, 40],
+          [3, 19, 47.25],
+          [10, 20, 40],
+          [5, 26.4, 40],
+        ],
+      ],
+      [
+        ' \u0323\u0324a',
+        [
+          [4, 27.6, 40],
+          [9, 19.2, 26.35],
+          [10, 20, 40],
+          [5, 26.4, 40],
+        ],
+      ],
+      [
+        ' \u0301\u0323a',
+        [
+          [3, 19, 40],
+          [4, 27.6, 40],
+          [10, 20, 40],
+          [5, 26.4, 40],
+        ],
+      ],
+      [
+        '\u00a0\u0301\u0323a',
+        [
+          [3, 19, 40],
+          [4, 27.6, 40],
+          [10, 20, 40],
+          [5, 26.4, 40],
+        ],
+      ],
+      [
+        ' \u0323\u0301a',
+        [
+          [4, 27.6, 40],
+          [3, 19, 40],
+          [10, 20, 40],
+          [5, 26.4, 40],
+        ],
+      ],
+    ] as const;
+    const positions = cases.map(([input]) => {
+      const page = show(input);
+      expect(sources(page)).toBe(input);
+      return [input, page.glyphs.map(glyph => [glyph.gid, ...glyph.origin.map(position => Number(position.toFixed(8)))])];
+    });
+    expect(positions).toStrictEqual(cases);
   });
 
   it('retains the text matrix, line matrix, spacing, scaling and rise around fallback placement', () => {
