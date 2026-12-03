@@ -1,7 +1,6 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
-import type { EndstreamSearch } from '../parse/endstreamIndex.ts';
 import type { ParsedIndirectObject } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -12,7 +11,6 @@ import { currentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
-import { processedBytesBudget } from '../error/workBudget.ts';
 import { deepEqual } from '../object/deepEqual.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { valueDigest } from '../object/valueDigest.ts';
@@ -424,16 +422,14 @@ class Scanner {
   // Readable copies found so far.
   private recovered = 0;
 
-  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own. A reconstruction cannot resolve an indirect Length, so it reads its index uncharged, once at most, as it reads the whole buffer for headers and trailers.
-  private readonly findEndstream: EndstreamSearch;
+  // Where each stream whose Length does not hold ends, from an index of the reconstruction's own. A reconstruction cannot resolve an indirect Length, so it reads its index uncharged, each block at most once, as it reads the whole buffer for headers and trailers.
+  private readonly endstreams: EndstreamIndex;
 
   constructor(source: ByteSource, context: RecoveryContext) {
     // A reconstruction scans one contiguous buffer; a source held as several segments is joined for it.
     this.bytes = source.segments.length === 1 ? (source.segments[0] ?? new Uint8Array()) : source.copy(0, source.length).bytes;
     this.source = new ByteSource(this.bytes);
-    const endstreams = new EndstreamIndex(this.source);
-    const uncharged = processedBytesBudget(Number.POSITIVE_INFINITY);
-    this.findEndstream = dataStart => endstreams.search(dataStart, uncharged);
+    this.endstreams = new EndstreamIndex(this.source, 'uncharged');
     this.context = context;
   }
 
@@ -459,7 +455,7 @@ class Scanner {
             ...context,
             maxNesting: this.context.maxNesting,
             maxObjectValues: this.context.maxObjectValues,
-            findEndstream: this.findEndstream,
+            endstreams: this.endstreams,
           },
           currentMeter(),
         ),

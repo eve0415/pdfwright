@@ -1,7 +1,6 @@
 import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { SegmentedStreamBytes, StreamBytes } from '../object/streamBytes.ts';
 import type { ByteSource } from '../parse/byteSource.ts';
-import type { EndstreamSearch } from '../parse/endstreamIndex.ts';
 import type { FileSource } from '../parse/indirectObject.ts';
 import type { LexContext } from '../parse/lexer.ts';
 import type { LoadWarning } from '../parse/loadWarning.ts';
@@ -167,13 +166,13 @@ export class ObjectStore {
   private watcher: ((objectNumber: number) => void) | undefined = undefined;
   private readonly dangling = new Set<string>();
   // Where each stream whose Length does not hold ends: the load's index of the source when it has one, else one of the store's own.
-  private readonly findEndstream: EndstreamSearch;
+  private readonly endstreams: EndstreamIndex;
 
   constructor(source: ByteSource, index: ObjectIndex, context: StoreContext) {
     this.source = source;
     this.index = index;
     this.context = context;
-    this.findEndstream = context.findEndstream ?? new EndstreamIndex(source).search;
+    this.endstreams = context.endstreams ?? new EndstreamIndex(source);
   }
 
   /** Parsing limits retained from the load and reused when source syntax is parsed again. */
@@ -456,7 +455,7 @@ export class ObjectStore {
             maxNesting: this.context.maxNesting,
             maxObjectValues: this.context.maxObjectValues,
             resolveLength: (number, generation) => this.resolveLength(number, generation),
-            findEndstream: this.findEndstream,
+            endstreams: this.endstreams,
             source: this.source,
             data,
           },
@@ -575,7 +574,7 @@ export class ObjectStore {
             lengths.push(number);
             return lengthOf(number);
           },
-          findEndstream: this.findEndstream,
+          endstreams: this.endstreams,
           source: this.source,
           data,
         },

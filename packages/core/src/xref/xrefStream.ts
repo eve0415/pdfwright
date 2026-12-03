@@ -152,7 +152,7 @@ export const readXrefStream = (source: ByteSource, offset: number, context: Xref
         maxNesting: context.maxNesting,
         maxObjectValues: context.maxObjectValues,
         source,
-        ...(context.findEndstream === undefined ? undefined : { findEndstream: context.findEndstream }),
+        ...(context.endstreams === undefined ? undefined : { endstreams: context.endstreams }),
       },
       meter,
     ),
