@@ -1946,6 +1946,35 @@ describe('forms walked once for each state', () => {
     expect(greys).toStrictEqual([[0.25], [0.75], [0.75]]);
   });
 
+  it('walks at every draw a form whose run reads a stream set with an array, which the caller can change during the walk without an edit', () => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '/F Do /F Do /F Do', resources: '/XObject<</F 110 0 R>>' }],
+        objects: [formWith(110, '/XObject<</G 111 0 R>>', '/G Do'), form(111, FILL)],
+      }),
+    );
+    const placed = document.get(pdfReference(111, 0));
+    if (placed.kind !== 'stream') {
+      throw new Error('object 111 is not a stream');
+    }
+    const data = latin1Bytes(`0.25 g ${FILL}`);
+    document.set(pdfReference(111, 0), { kind: 'stream', dictionary: placed.dictionary, data });
+    const greys: Array<ReadonlyArray<number> | undefined> = [];
+    walkPaints(
+      document,
+      0,
+      paint => {
+        greys.push(paint.mark === 'colour' ? paint.colour.components : undefined);
+        if (greys.length === 1) {
+          data.set(latin1Bytes(`0.75 g ${FILL}`));
+        }
+        return undefined;
+      },
+      { forms: 'once-per-state' },
+    );
+    expect(greys).toStrictEqual([[0.25], [0.75], [0.75]]);
+  });
+
   it('refuses a forms mode outside its type', () => {
     expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
   });

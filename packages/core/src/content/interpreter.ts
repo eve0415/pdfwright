@@ -387,7 +387,7 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly optionalContent?: OptionalContent | 'ignore';
   /**
    * `every-draw`, the default, runs a form XObject each time Do draws it. `once-per-state` runs it once for each distinct state that can change what it paints, as `FormMemo` keys a draw, and skips a later draw in an equal state: the skipped draw makes no events and counts nothing past its own Do operation: no decode, no content bytes, operations or glyphs of the form.
-   * A form without a reference, one an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
+   * A form without a reference, one an edit set or added, one whose run read another stream an edit set or added, and one whose run made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it, are run each time. Refused together with a `select`, `text`, `cover`, `fontKey` or `glyph` handler, whose events depend on more than the key holds.
    */
   readonly forms?: 'every-draw' | 'once-per-state';
 }
@@ -918,10 +918,11 @@ class Interpreter {
   private decodedOnce = new Set<string>();
   private keptContent = new Map<string, KeptContent>();
   private keptRevision: number;
-  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; and the Type 3 glyph text paints made in a colour, which tell a run that made one.
+  // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; and the reads of streams an edit set or added, which tell a run that read one.
   private readonly memo: FormMemo | undefined;
   private activeStreams = 0;
   private colouredGlyphPaints = 0;
+  private editedReads = 0;
 
   constructor(document: DocumentInternals, options: InterpretOptions, fonts: FontCache) {
     this.document = document;
@@ -1514,7 +1515,7 @@ class Interpreter {
     const colour = base === undefined ? parent.parentColour : 'uncoloured-pattern';
     // A cell that a hidden paint would draw is hidden whole, and a reader need not run it.
     const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden !== false });
-    const data = this.decoded(stream, step.where);
+    const data = this.decoded(stream, step.where, undefined, reference);
     if (data !== undefined) {
       this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
     }
@@ -1560,7 +1561,11 @@ class Interpreter {
   }
 
   // `reference`, when given, is the indirect object `stream` was read from with no callback since, so that it still resolves to `stream`. A stream decoded a second time under a reference keeps its content for later draws, so a page that draws each form once holds and charges what it would without this. Kept content never exceeds maxContentBytes: each entry is run next, since only a stream already being drawn is refused, and `run` counts every run's bytes against that limit. A draw that reads kept content charges maxProcessedBytes what the decode that kept it charged for the stream's data and each filter's output, so that budget bounds the content interpreted across pages and calls as it does when every draw decodes; only the objects Filter and DecodeParms name are not read again, so where the document's cache is too small to keep them, neither they nor the objects it would drop to make room for them, such as the form's own dictionary, are parsed and charged again. Since those draws do not read them, the cache can also drop them sooner, and a later read of one then parses and charges it again.
-  private decoded(stream: PdfStream, where: string, reference?: PdfReference): StreamBytes | undefined {
+  // `origin` is the indirect object `stream` was read from, whether or not its content may be kept, so that a read of a stream an edit set or added is counted.
+  private decoded(stream: PdfStream, where: string, reference?: PdfReference, origin: PdfReference | undefined = reference): StreamBytes | undefined {
+    if (origin !== undefined && this.document.objects.changes.has(origin.objectNumber)) {
+      this.editedReads++;
+    }
     if (this.document.objects.objectRevision !== this.keptRevision) {
       this.keptRevision = this.document.objects.objectRevision;
       this.decodedOnce = new Set();
@@ -2140,7 +2145,10 @@ class Interpreter {
     const name = glyph.glyphName;
     const value = name === undefined ? undefined : font.type3?.charProcs?.get(Uint8Array.from(name, character => character.codePointAt(0) ?? 0));
     const stream = this.deref(value);
-    const data = name === undefined || stream?.kind !== 'stream' ? undefined : this.decoded(stream, step.where);
+    const data =
+      name === undefined || stream?.kind !== 'stream'
+        ? undefined
+        : this.decoded(stream, step.where, undefined, value?.kind === 'reference' ? value : undefined);
     const described = data === undefined ? undefined : this.described(data);
     // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator"; a d0 glyph's description sets its colour and paints it.
     const paint = this.sequence;
@@ -2681,7 +2689,7 @@ class Interpreter {
     return key;
   }
 
-  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it; otherwise draws, and stores the run unless the document was edited during it or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
+  // Skips a draw whose key a first run stored, counting that run's paints for the cells and glyph procedures around it; otherwise draws, and stores the run unless the document was edited during it, it read a stream an edit set or added, whose data the caller may change without an edit, or it made a Type 3 glyph's text paint in a colour, which a consumer pairs with the events after it.
   private memoised(key: string, revision: number, draw: () => void): void {
     const known = this.memo?.get(key);
     if (known !== undefined) {
@@ -2694,13 +2702,14 @@ class Interpreter {
     }
     const counter: PaintCount = { paints: 0, visible: 0, seen: 0 };
     const glyphPaints = this.colouredGlyphPaints;
+    const editedReads = this.editedReads;
     this.counters.push(counter);
     try {
       draw();
     } finally {
       this.counters.pop();
     }
-    if (this.document.objects.objectRevision === revision && this.colouredGlyphPaints === glyphPaints) {
+    if (this.document.objects.objectRevision === revision && this.colouredGlyphPaints === glyphPaints && this.editedReads === editedReads) {
       this.memo?.store(key, counter);
     }
   }
