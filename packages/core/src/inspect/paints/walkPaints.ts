@@ -79,7 +79,7 @@ export interface FormReuse {
   readonly skipped: number;
   /**
    * The draws walked in a state that would have been kept but that the page could not keep, because it had reached its bound of 4,096 states or of 1,048,576 characters (see `WalkPaintsOptions.forms`). Every draw in such a state counts, the first among them, and each is walked as in `every-draw`.
-   * The bounds are one reason among several that a draw is walked rather than skipped, and the others count in neither field: a state not walked before; a form without an indirect reference or one an edit set or added; a walk not kept because the document was edited during it, because it read a stream an edit set or added, because it showed Type 3 text whose glyph paints in the colour of the text or has no procedure, or because `visit` threw a ParseError or UnsupportedFeatureError or a font failed to load in it; a draw walked again while Type 3 text waits; and a state that differs only in a value compared by identity.
+   * The bounds are one reason among several that a draw is walked rather than skipped, and the others count in neither field: a new state that the page keeps; a form without an indirect reference or one an edit set or added; a walk not kept because the document was edited during it, because it read a stream an edit set or added, because it showed Type 3 text whose glyph paints in the colour of the text or has no procedure, or because `visit` threw a ParseError or UnsupportedFeatureError or a font failed to load in it; a draw walked again while Type 3 text waits; and a state that differs only in a value compared by identity, while the page has room for it.
    */
   readonly pastBounds: number;
 }

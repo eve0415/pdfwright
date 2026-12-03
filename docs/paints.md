@@ -158,11 +158,11 @@ It counts the draws of that one call:
 A walk whose `pastBounds` is above 0 met more states than a page keeps, and its repeated draws in the states past the bounds are walked as in `every-draw`.
 The bounds are not the only reason a draw is walked rather than skipped, and the others count in neither field:
 
-- a draw in a state not walked before
+- a draw in a new state that the page keeps
 - a draw of a form listed in [What is walked at every draw](#what-is-walked-at-every-draw)
 - a draw in a state whose walk was not kept, because the document was edited during it or for a reason listed there
 - a draw walked again while Type 3 text waits
-- a draw whose state differs only in a value compared by identity
+- a draw whose state differs only in a value compared by identity, while the page has room for its state
 
 ## Limits and costs
 
