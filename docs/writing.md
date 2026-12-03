@@ -41,6 +41,18 @@ The prepared source keeps only encoded bytes after the call returns. The returne
 
 See [writing images](../packages/core/README.md#writing-images) for component layouts, validation and buffer ownership.
 
+## Drawing a positioned run
+
+Use `glyphClustersFromShaping` to turn positioned glyphs from one run into clusters for `drawGlyphs`. Pass the original string and the parsed font whose original glyph IDs the run uses. Use UTF-16 offsets for `cluster` and the font's units per em as the positioning scale, with positive Y pointing up.
+
+For example, a run for `fi` with one ligature glyph has a single record `{ glyphId: fiGlyphId, cluster: 0, xAdvance: fiAdvance, yAdvance: 0, xOffset: 0, yOffset: 0 }`. Build its clusters with `glyphClustersFromShaping('fi', glyphs, face, 'ltr')` and embed the same face with `embedFont(document, face)`. Inside the page's text callback, pass the embedded font and clusters to `text.drawGlyphs(font, clusters, { size: 12, matrix: [1, 0, 0, 1, 36, 72] })`.
+
+Pass glyphs in run order. Distinct offsets increase for `ltr` and `ttb` and decrease for `rtl` and `btt`. Equal offsets group glyphs in painting order, including repositioned marks. Every offset must start at a code point, and the run must include offset zero for nonempty text. The helper slices the original text from each offset to the next one in source order, so the example's single ligature maps to both letters.
+
+For `ltr` or `ttb`, put the drawing matrix at the input run's starting pen. For `rtl` or `btt`, put it at the input run's final pen, typically the right edge for a horizontal right-to-left run. The helper changes advances and offsets on both axes to keep the glyph positions while listing the clusters in source order. Supply one run at a time after resolving direction and font.
+
+The helper accepts up to 65,535 glyphs and 1 MiB of source UTF-16 bytes per run, with up to 256 UTF-16 code units per cluster. Exceeding these limits throws `ResourceLimitError` with reason `glyph-run-glyphs`, `glyph-run-text` or `glyph-cluster-text`. Invalid inputs throw `InvalidArgumentError`, with reasons such as `glyph-cluster-boundary` for a split surrogate pair and `glyph-id-out-of-range` for an integer ID outside the font. See [drawing positioned text](../packages/core/README.md#drawing-text) for the glyph and drawing contracts.
+
 ## Extracting positioned text
 
 With `{ marks: 'place' }` (the default), `show` paints uncomposed attached marks over their base before it paints the base, inside the ActualText span. At 24 pt in DejaVu Sans, Liberation Sans and FreeSerif, MuPDF plain-text output and Poppler's default and raw text modes extract `aQ́a` as `a Q́a`. The space appears before the positioned cluster, even when the preceding letter was drawn in a separate `show` call. All three extract `Q́aa` exactly at the start of a line. IPAGothic extracts both examples exactly at that size. With a fallback acute glyph whose nominal advance is a full em, MuPDF plain-text output can insert a line break between the base and the acute, yielding `Q` on the first line and `́aa` on the second. Poppler returns one line in both modes for that case.

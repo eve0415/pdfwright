@@ -17,6 +17,7 @@ import {
   deflateZlib,
   embedFont,
   extractText,
+  glyphClustersFromShaping,
   inflateZlib,
   listColorants,
   loadDocument,
@@ -99,6 +100,7 @@ describe('public API', () => {
         'formatInteger',
         'formatLength',
         'formatNumber',
+        'glyphClustersFromShaping',
         'gray',
         'groupGlyphs',
         'inch',
@@ -496,6 +498,19 @@ describe('@pdfwright/core', () => {
       ['A', [10, 50]],
       ['A', [16, 50]],
     ]);
+  });
+
+  it('draws positioned glyphs with their original source text', () => {
+    const document = createDocument();
+    const face = syntheticFont(0);
+    const font = embedFont(document, face);
+    const clusters = glyphClustersFromShaping('AA', [{ glyphId: 1, cluster: 0, xAdvance: 600, yAdvance: 0, xOffset: 100, yOffset: 0 }], face, 'ltr');
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.text(text => {
+        text.drawGlyphs(font, clusters, { size: 10, matrix: [1, 0, 0, 1, 10, 50] });
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.origin])).toStrictEqual([['AA', [11, 50]]]);
   });
 
   it('reads back the content operations of a page it drew', () => {
