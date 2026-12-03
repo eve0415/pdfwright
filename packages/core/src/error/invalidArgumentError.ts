@@ -36,7 +36,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-cluster-index` — A cluster offset is outside the run range or is not an integer.
  * - `glyph-cluster-boundary` — A cluster offset or run range splits a surrogate pair.
  * - `glyph-cluster-order` — Cluster offsets are out of order for the run direction.
- * - `glyph-cluster-start` — Nonempty run text has no cluster at the start of its range.
+ * - `glyph-cluster-start` — A run with glyphs has no cluster at the start of its range.
  * - `glyph-run-range` — A positioned run has invalid range options.
  * - `glyph-direction` — A positioned run specifies an unknown direction.
  * - `glyph-id-out-of-range` — An integer glyph ID is outside the font.

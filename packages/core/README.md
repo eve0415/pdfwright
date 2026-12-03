@@ -685,7 +685,7 @@ Inside a text object only text methods, `fillColor`, `strokeColor` and `graphics
 
 Each `GlyphCluster` contains nonempty, well-formed UTF-16 `text` and a nonempty `glyphs` array. Each `PositionedGlyph` supplies `glyphId`, `xAdvance`, `yAdvance`, `xOffset` and `yOffset`. Advances and offsets are in the original font's units, with positive Y upward. `drawGlyphs` accepts glyph 0 (`.notdef`).
 
-Use `glyphClustersFromShaping(source, glyphs, face, direction, { range: { start, end } })` to build these clusters from positioned glyphs with UTF-16 cluster offsets into `source`. Omit the range for a run that spans the whole string. The helper validates the run, returns clusters in source order and keeps glyphs within each cluster in painting order. See [drawing a positioned run](../../docs/writing.md#drawing-a-positioned-run) for usage and placement in both directions.
+Use `glyphClustersFromShaping(source, glyphs, face, direction, { range: { start, end } })` to build these clusters from positioned glyphs with UTF-16 cluster offsets into `source`. Omit the range for a run that spans the whole string. The helper validates the run, returns clusters in source order and keeps glyphs within each cluster in painting order. A run without glyphs returns no clusters and contributes no text to extraction. See [drawing a positioned run](../../docs/writing.md#drawing-a-positioned-run) for usage and placement in both directions.
 
 Supply clusters in logical source order, including in right-to-left runs. For a horizontal right-to-left run with glyph origins at the left edges of their advances, start the matrix at the run's right edge and use a negative `xAdvance` with the same negative `xOffset` for each glyph. Keep glyphs whose painting order differs from their source order within one cluster and position them with advances and offsets. `extractText` follows the supplied cluster order, so applying the replacement text rules below returns the logical source text even when the glyph origins run right to left.
 
@@ -867,7 +867,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `glyph-cluster-index` — A cluster offset is outside the run range or is not an integer.
 - `glyph-cluster-boundary` — A cluster offset or run range splits a surrogate pair.
 - `glyph-cluster-order` — Cluster offsets are out of order for the run direction.
-- `glyph-cluster-start` — Nonempty run text has no cluster at the start of its range.
+- `glyph-cluster-start` — A run with glyphs has no cluster at the start of its range.
 - `glyph-run-range` — A positioned run has invalid range options.
 - `glyph-direction` — A positioned run specifies an unknown direction.
 - `glyph-id-out-of-range` — An integer glyph ID is outside the font.

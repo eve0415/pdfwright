@@ -90,7 +90,7 @@ function drawPositionedRun(
 }
 ```
 
-Pass glyphs in run order. Distinct offsets increase for `ltr` and `ttb` and decrease for `rtl` and `btt`. Equal offsets group glyphs in painting order, including repositioned marks. Every offset must start at a code point, and a nonempty run must include a cluster at the start of its range. The helper takes each cluster's text up to the next offset in source order or to the end of the range. For example, a single ligature glyph for `fi` maps to both letters.
+Pass glyphs in run order. Distinct offsets increase for `ltr` and `ttb` and decrease for `rtl` and `btt`. Equal offsets group glyphs in painting order, including repositioned marks. Every offset must start at a code point, and a run with glyphs must include a cluster at the start of its range. The helper takes each cluster's text up to the next offset in source order or to the end of the range. For example, a single ligature glyph for `fi` maps to both letters. A run with no glyphs returns an empty array, such as when shaping removes the run’s only default-ignorable character. The text of that run is absent from extraction.
 
 For `ltr` or `ttb`, put the drawing matrix at the input run's starting pen. For `rtl` or `btt`, put it at the input run's final pen, typically the right edge for a horizontal right-to-left run. The helper changes advances and offsets on both axes to keep the glyph positions while listing the clusters in source order.
 

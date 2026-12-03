@@ -63,6 +63,10 @@ describe('glyphClustersFromShaping', () => {
     expect(glyphClustersFromShaping('', [], font, 'ltr')).toStrictEqual([]);
   });
 
+  it('returns no clusters when a default-ignorable is removed from the run', () => {
+    expect(glyphClustersFromShaping('a\u200db', [], font, 'ltr', { range: { start: 1, end: 2 } })).toStrictEqual([]);
+  });
+
   it('ends a truncated run at the end of its range', () => {
     expect(glyphClustersFromShaping('ab אבג', [shaped(0), shaped(1), shaped(2)], font, 'ltr', { range: { start: 0, end: 3 } })).toStrictEqual([
       { text: 'a', glyphs: [glyph(0)] },
@@ -125,7 +129,6 @@ describe('glyphClustersFromShaping', () => {
   });
 
   it.each([
-    { label: 'no glyphs', text: 'AB', glyphs: [], direction: 'ltr', reason: 'glyph-cluster-start' },
     { label: 'missing initial text', text: 'AB', glyphs: [shaped(1)], direction: 'ltr', reason: 'glyph-cluster-start' },
     { label: 'missing initial text in a backward run', text: 'ABC', glyphs: [shaped(2), shaped(1)], direction: 'rtl', reason: 'glyph-cluster-start' },
     { label: 'a step backward in a forward run', text: 'ABC', glyphs: [shaped(0), shaped(2), shaped(1)], direction: 'ltr', reason: 'glyph-cluster-order' },

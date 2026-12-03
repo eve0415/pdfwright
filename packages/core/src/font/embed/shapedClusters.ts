@@ -115,6 +115,9 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
   if (!text.slice(start, end).isWellFormed()) {
     throw new InvalidArgumentError('source text must be well-formed UTF-16', 'glyph-source-text');
   }
+  if (glyphs.length === 0) {
+    return [];
+  }
 
   const backward = direction === 'rtl' || direction === 'btt';
   const groups: Array<GlyphGroup> = [];
@@ -143,8 +146,8 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
   if (backward) {
     groups.reverse();
   }
-  if (start !== end && groups[0]?.start !== start) {
-    throw new InvalidArgumentError('nonempty run text needs a cluster at the start of its range', 'glyph-cluster-start');
+  if (groups[0]?.start !== start) {
+    throw new InvalidArgumentError('a run with glyphs needs a cluster at the start of its range', 'glyph-cluster-start');
   }
   return groups.map(({ start: clusterStart, glyphs: positioned }, index) => {
     const clusterEnd = groups[index + 1]?.start ?? end;
@@ -159,7 +162,8 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
 /**
  * Groups an already-positioned run into source-ordered clusters for `drawGlyphs`, preserving glyph order within each cluster.
  * Cluster offsets index the supplied text and start at a code point within `options.range`, which defaults to the whole string.
- * Offsets increase for `ltr` and `ttb` or decrease for `rtl` and `btt`, with equal offsets allowed and a cluster at the start of the range for nonempty run text.
+ * Offsets increase for `ltr` and `ttb` or decrease for `rtl` and `btt`, with equal offsets allowed and a cluster at the start of the range when there are glyphs.
+ * A run with no glyphs returns no clusters, so its text is absent from extraction.
  * Supply positions in the font's units. For a backward run, put the drawing matrix at the input run's final pen, where the returned advances begin.
  * Each run accepts at most 65,535 glyphs and 1 MiB of UTF-16 source text, with at most 256 UTF-16 code units per cluster.
  */
