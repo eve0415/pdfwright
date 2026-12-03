@@ -71,7 +71,17 @@ export {
 } from './object/pdfObject.ts';
 export { contiguousStreamBytes } from './object/streamBytes.ts';
 export type { SegmentedStreamBytes, StreamBytes } from './object/streamBytes.ts';
-export type { InvalidObjectReason, PdfDirectObject, PdfName, PdfObject, PdfReference, PdfString } from './object/pdfObject.ts';
+export type {
+  InvalidObjectReason,
+  PdfDirectObject,
+  PdfName,
+  PdfObject,
+  PdfReference,
+  PdfString,
+  ReadonlyPdfDictionary,
+  ReadonlyPdfDirectObject,
+  ReadonlyPdfObject,
+} from './object/pdfObject.ts';
 export { serializeObject } from './serialize/serializeObject.ts';
 export { createDocument } from './document/pdfDocument.ts';
 export { placePage } from './document/place/placePage.ts';
