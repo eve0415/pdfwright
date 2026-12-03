@@ -310,6 +310,27 @@ const COLOUR: DcImage = { width: 8, height: 8, sampling: [0x11, 0x11, 0x11], dif
 const samplingJpeg = (components: ReadonlyArray<ReadonlyArray<number>>): Uint8Array =>
   jpeg([Q_ONE, DC_ZERO, AC_EOB, sof({ height: 8, width: 8, components }), sos(components.map(([id = 0]) => [id, 0x00]))], [0x3f]);
 
+// Three components in two scans, with `before` ahead of the tables and `between` after the first scan.
+const jfifJpeg = (before: ReadonlyArray<ReadonlyArray<number>>, between: ReadonlyArray<ReadonlyArray<number>>): Uint8Array =>
+  jpeg(
+    [
+      ...before,
+      Q_ONE,
+      DC_ZERO,
+      AC_EOB,
+      sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+      sos([[1, 0x00]]),
+      entropyBytes('00'),
+      ...between,
+      sos([
+        [2, 0x00],
+        [3, 0x00],
+      ]),
+      entropyBytes('0000'),
+    ],
+    [],
+  );
+
 const ROBUSTNESS_BASE: DcImage = { width: 32, height: 16, sampling: [0x22, 0x11, 0x11], differences: [3, -2, 5, 1, 7, -9, -4, 2, 0, 6, -1, 3], interval: 1 };
 
 // Decodes every row, and names a refusal by the library's own errors; any other error is rethrown and fails the test.
@@ -1254,30 +1275,24 @@ describe('jpeg frames coded in several scans', () => {
     expect(storedRows(bytes)).toStrictEqual(Array.from({ length: 8 }, () => Uint8Array.from(Array.from({ length: 8 }, () => [129, 131, 131]).flat())));
   });
 
-  it('lists the major version of every JFIF segment with its fixed fields, including one between scans', () => {
-    const bytes = jpeg(
-      [
-        app0('JFIF\0', 1),
-        app0('JFIF\0', 3, 13),
-        app0('JFIFX', 4),
-        app0('JFIF\0', 0),
-        Q_ONE,
-        DC_ZERO,
-        AC_EOB,
-        sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
-        sos([[1, 0x00]]),
-        entropyBytes('00'),
-        app0('JFIF\0', 7),
-        sos([
-          [2, 0x00],
-          [3, 0x00],
-        ]),
-        entropyBytes('0000'),
-      ],
-      [],
-    );
-    expect(decodeJpeg(bytes).jfifMajorVersions).toStrictEqual([1, 0, 7]);
-    expect(decodeJpeg(dcJpeg(COLOUR)).jfifMajorVersions).toStrictEqual([]);
+  describe('JFIF major version', () => {
+    it('reports the first major version other than 1, whichever segments follow it', () => {
+      const bytes = jfifJpeg([app0('JFIF\0', 1), app0('JFIF\0', 3, 13), app0('JFIFX', 4), app0('JFIF\0', 0)], [app0('JFIF\0', 7)]);
+      expect(decodeJpeg(bytes).unexpectedJfifMajorVersion).toBe(0);
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 2), app0('JFIF\0', 0)], [])).unexpectedJfifMajorVersion).toBe(2);
+    });
+
+    it('reports a major version other than 1 in a segment between scans', () => {
+      const bytes = jfifJpeg([app0('JFIF\0', 1), app0('JFIF\0', 1)], [app0('JFIF\0', 7), app0('JFIF\0', 9)]);
+      expect(decodeJpeg(bytes).unexpectedJfifMajorVersion).toBe(7);
+    });
+
+    it('reports undefined when every segment with its fixed fields has major version 1 or none is a JFIF segment', () => {
+      const unrelated = [app0('JFIF\0', 3, 13), app0('JFIFX', 4), app0('JFXX\0', 5)];
+      expect(decodeJpeg(jfifJpeg([app0('JFIF\0', 1), ...unrelated, app0('JFIF\0', 1)], [app0('JFIF\0', 1)])).unexpectedJfifMajorVersion).toBeUndefined();
+      expect(decodeJpeg(jfifJpeg(unrelated, [])).unexpectedJfifMajorVersion).toBeUndefined();
+      expect(decodeJpeg(dcJpeg(COLOUR)).unexpectedJfifMajorVersion).toBeUndefined();
+    });
   });
 
   it('dequantizes each component with the table installed when its scan starts', () => {
