@@ -258,13 +258,16 @@ export class FormMemo {
     return this.runs.get(key);
   }
 
-  /** Stores what a first run counted under its key, unless that passes the bounds; returns whether it was stored. */
-  store(key: string, run: FormRun): boolean {
-    if (this.runs.has(key) || this.runs.size >= this.limits.entries || this.characters + key.length > this.limits.characters) {
-      return false;
+  /** Stores what a first run counted under its key: `stored`, `known` for a key already stored, which is left as it is, or `full` when storing it would pass the bounds. */
+  store(key: string, run: FormRun): 'stored' | 'known' | 'full' {
+    if (this.runs.has(key)) {
+      return 'known';
+    }
+    if (this.runs.size >= this.limits.entries || this.characters + key.length > this.limits.characters) {
+      return 'full';
     }
     this.runs.set(key, run);
     this.characters += key.length;
-    return true;
+    return 'stored';
   }
 }
