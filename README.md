@@ -181,7 +181,7 @@ export const addVarnishPlate = (input: Uint8Array): VarnishEdit => {
 
 These functions read a loaded document without changing it. Damaged content never makes them throw: what cannot be read becomes a warning or a problem.
 
-- `listFonts` lists every font the pages reach, with its embedding, subset tag and encoding.
+- `listFonts` lists each font dictionary the pages reach, with its embedding, subset tag and encoding.
 - `listColorants` lists each page's colorants as painted, selected or only declared.
 - `walkPaints` calls back with each painting operation of a page and what it marks.
 - `extractText` returns the glyphs a page shows with their text, position and visibility.
@@ -290,7 +290,7 @@ See [Metadata](docs/metadata.md) for the read scopes, the edit rules and signed 
 
 ## Colour conversion and PDF/X-4 checks
 
-`convertToCmyk` converts RGB and calibrated colours with a caller-supplied RGB source profile and output-class CMYK profile, and with `pdfx` it also declares PDF/X-4 in the file. `checkPdfX4` then reports `passed`, `violation` or `not-checked` for each rule it implements; nothing here certifies PDF/X-4.
+`convertToCmyk` converts RGB and calibrated colours with a caller-supplied RGB source profile and output-class CMYK profile, and with `pdfx` it also declares PDF/X-4 in the file. `checkPdfX4` then reports `passed`, `violation` or `not-checked` for each rule; nothing here certifies PDF/X-4.
 
 ```ts
 import type { ConversionReport, PdfDate, PdfX4Report, SavedPdf } from '@pdfwright/core';

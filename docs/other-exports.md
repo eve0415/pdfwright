@@ -25,8 +25,8 @@
 
 Both `createPdfFunction` and `createPdfFunctionReader`:
 
-- Builds each indirect function object once however many stitching functions refer to it.
-- Reads a stitching function whose `Bounds` are not in increasing order inside its `Domain` (7.10.4, which also allows the last bound at the end of the `Domain`) as written, the first subfunction whose bound is past the input applying, as Poppler does.
+- Build each indirect function object once however many stitching functions refer to it.
+- Read a stitching function whose `Bounds` are not in increasing order inside its `Domain` (7.10.4, which also allows the last bound at the end of the `Domain`) as written, the first subfunction whose bound is past the input applying, as Poppler does.
 
 ### Resource limits
 

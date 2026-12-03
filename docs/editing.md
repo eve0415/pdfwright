@@ -10,10 +10,10 @@ The [README](../README.md#editing-an-existing-file) shows an edit that adds a pl
 
 A page whose `Resources` cannot be parsed or is not a dictionary still loads, and `page(index).resources()` throws `ParseError`. The other operations treat such a page as follows:
 
-- `appendContent` still adds content that needs no resources to it and leaves its `Resources` as it is.
+- `appendContent` still adds content that needs no resources to the page and leaves its `Resources` as it is.
 - `addResource` and drawn content that uses a resource throw `ParseError` before anything changes.
-- `listFonts`, `listColorants` and `extractText` report one that cannot be parsed or is neither a dictionary nor a stream on that page.
-- `compareDocuments` reports one that cannot be parsed as an `undecodable` difference, compares no resources on that page, and compares its fonts as if that page had none.
+- `listFonts`, `listColorants` and `extractText` report a `Resources` entry that cannot be parsed or is neither a dictionary nor a stream on that page.
+- `compareDocuments` reports a `Resources` entry that cannot be parsed as an `undecodable` difference, compares no resources on that page, and compares its fonts as if that page had none.
 
 ### Page tree depth
 
@@ -45,7 +45,7 @@ The low-level `delete(reference)` throws `InvalidArgumentError` when the referen
 
 ## Buffer ownership
 
-A save returns views of the input plus the new bytes, and the document borrows the byte arrays it is given. The sections below say what is borrowed, what is copied, and what changing a borrowed array changes.
+A save returns views of the input plus the new bytes, and the entry points listed below borrow the byte arrays they are given. The sections below say what is borrowed, what is copied, and what changing a borrowed array changes.
 
 ### What is borrowed and what is copied
 
@@ -94,7 +94,7 @@ Keep borrowed save chunks and image stream spans unchanged and do not transfer t
 
 ## Object streams
 
-A loaded save defaults to `objectStreams: 'preserve'`. Use `save({ objectStreams: 'generate' })` to force a full rewrite that packs eligible objects into new object streams, including eligible members of any object stream the rewrite had to unpack. Both modes copy untouched object streams. Three combinations are refused or need an acknowledgement:
+A loaded save defaults to `objectStreams: 'preserve'`. Use `save({ objectStreams: 'generate' })` to force a full rewrite that packs eligible objects into new object streams, including eligible members of any object stream the rewrite had to unpack. Both modes copy untouched object streams. Explicit modes and signed sources behave as follows:
 
 - An explicit `mode: 'incremental'` with `'generate'` throws `InvalidArgumentError` with reason `object-streams-incremental`.
 - Automatic object-stream generation from a signed source requires `invalidateSignatures: true`, otherwise the save throws `InvalidArgumentError` with reason `signed-document`.
@@ -162,7 +162,7 @@ Both reads refuse external-file streams and require a stream reference.
 | A free, absent, deleted or non-stream object            | `InvalidArgumentError`    | `not-a-stream`    |
 | Malformed filter names and parameter dictionary entries | `ParseError`              | `stream-filter`   |
 
-In `'stop'` mode the chain checks raise these errors:
+The chain checks raise these errors:
 
 | Condition                                                                                      | Error                     | Reason          |
 | ---------------------------------------------------------------------------------------------- | ------------------------- | --------------- |

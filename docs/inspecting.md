@@ -11,11 +11,11 @@ What cannot be read becomes a warning or a problem, and the page results of `lis
 
 They throw `InvalidArgumentError` for:
 
-- a page index that is not a page,
-- a mode, limit or page list outside its type.
+- a page index that is not a page
+- a mode, limit or page list outside its type
 
-`groupGlyphs` and `orderGlyphs` also throw `InvalidArgumentError`, for a layout outside `GlyphLayout`.
-All of them throw `ResourceLimitError` past their limits.
+They throw `ResourceLimitError` past their limits.
+`groupGlyphs` and `orderGlyphs` throw `InvalidArgumentError` for a layout outside `GlyphLayout`.
 
 ### Per-call options
 
@@ -93,13 +93,13 @@ A colorant is:
 
 The reasons a colorant is `declared` are that it is named:
 
-- in resources,
-- in a soft mask's group,
-- in a `d1` glyph procedure or an uncoloured pattern cell,
-- in annotations that do not print,
-- in content that optional content hides (`hidden-optional-content`),
-- in the `Colorants` dictionary of a DeviceN space's attributes (whatever its `Subtype`), for a colorant that is not a component of the space and, in an NChannel space, not named by that space's own `Process` dictionary,
-- in `SeparationInfo`.
+- in resources
+- in a soft mask's group
+- in a `d1` glyph procedure or an uncoloured pattern cell
+- in annotations that do not print
+- in content that optional content hides (`hidden-optional-content`)
+- in the `Colorants` dictionary of a DeviceN space's attributes (whatever its `Subtype`), for a colorant that is not a component of the space and, in an NChannel space, not named by that space's own `Process` dictionary
+- in `SeparationInfo`
 
 A painted or selected colorant also lists every such reason except `resources`.
 The resource inventory also lists colorants reachable through a shading pattern's `ExtGState`, including colorants declared in its soft-mask group.
@@ -159,12 +159,12 @@ Writing mode 1 follows `W2` and `DW2`.
 Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and `visible`.
 `visible` is false for:
 
-- optional content that hides it,
-- render modes 3 and 7 (for a Type 3 font only 3),
-- alpha 0 (for a `d1` Type 3 glyph the fill alpha, and for any other the alpha of every paint its description makes),
-- a soft mask's group,
-- a degenerate size,
-- an empty glyph.
+- optional content that hides it
+- render modes 3 and 7 (for a Type 3 font only 3)
+- alpha 0 (for a `d1` Type 3 glyph the fill alpha, and for any other the alpha of every paint its description makes)
+- a soft mask's group
+- a degenerate size
+- an empty glyph
 
 `covered`, `coreHidden` and `clip` say what the clip and later opaque fills of axis-aligned rectangles hide, and fills of other shapes, images and shadings are not considered.
 
@@ -173,9 +173,9 @@ Each glyph is flagged `notdef`, `empty` (a Type 3 glyph that paints nothing) and
 Optional content is read under the document's default configuration, as [ISO 32000-1:2008, 8.11.4.5](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf) has a printing application read it.
 A glyph has `invisibleBecause: 'optional-content'` when it is in:
 
-- an optional content group or membership dictionary that the configuration turns off,
-- a form or image whose `OC` entry does,
-- an annotation whose `OC` entry does.
+- an optional content group or membership dictionary that the configuration turns off
+- a form or image whose `OC` entry does
+- an annotation whose `OC` entry does
 
 A Type 3 glyph whose procedure paints only in such content has it too, and a fill there covers nothing.
 
@@ -202,16 +202,17 @@ A caller loads such files, for example from Adobe's `cmap-resources` and `mappin
 
 ### Grouping and ordering glyphs
 
-`groupGlyphs(glyphs, layout)` returns:
+`groupGlyphs(glyphs, layout)` returns, for each layout:
 
-- one group per row in `rows` (top to bottom, with glyphs left to right),
-- one group per column in `columns-rtl` (right to left, with glyphs top to bottom).
+- `rows`: one group per row (top to bottom, with glyphs left to right)
+- `columns-rtl`: one group per column (right to left, with glyphs top to bottom)
+- `content`: one group in the order the content stream draws the glyphs in
 
-`content` returns one group in the order the content stream draws the glyphs in, and empty input returns no groups for any layout.
+Empty input returns no groups for any layout.
 Use the groups to insert line breaks or spaces when joining text.
 
 `orderGlyphs(glyphs, layout)` returns the same glyphs in a flat array.
-It does not detect the layout.
+Neither function detects the layout.
 Mixed layouts on one page, rotated pages and bidirectional text are not handled, and ruby set beside its base text becomes a row or column of its own, so a caller selects the glyphs to order (by region, font or size) first.
 
 ## Checking the text of a proof
@@ -248,10 +249,10 @@ White space and variation selectors follow the `whitespace` and `variationSelect
 
 The status is `mismatch` when:
 
-- a glyph is `.notdef` or empty (`missing-glyph`),
-- a glyph has no text (`unmapped`),
-- the texts differ (`substituted`, `missing`, `extra`),
-- font evidence contradicts the glyph's text (`glyph-disagrees`, `encoding-disagrees`).
+- a glyph is `.notdef` or empty (`missing-glyph`)
+- a glyph has no text (`unmapped`)
+- the texts differ (`substituted`, `missing`, `extra`)
+- font evidence contradicts the glyph's text (`glyph-disagrees`, `encoding-disagrees`)
 
 The two font-evidence reasons mean:
 
@@ -283,8 +284,8 @@ Such a character set upright in a column does not disagree for being drawn with 
 
 It does not prove:
 
-- that the shapes are right where no embedded TrueType cmap confirms the glyph (Type 3 and simple fonts, `evidence: 'glyph-text-only'`) or where a substitution is invisible to the cmap,
-- that no fallback font was used (`fonts` lists them so a caller can require one).
+- that the shapes are right where no embedded TrueType cmap confirms the glyph (Type 3 and simple fonts, `evidence: 'glyph-text-only'`) or where a substitution is invisible to the cmap
+- that no fallback font was used (`fonts` lists them so a caller can require one)
 
 It also does not check sizes, positions, colours or covering by anything but opaque rectangles.
 

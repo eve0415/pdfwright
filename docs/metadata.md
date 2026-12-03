@@ -42,14 +42,14 @@ The default, `'all'`, reads everything above, which means parsing every object r
 
 A stream among these whose Length is wrong is recovered by finding its endstream keyword in the loaded document's index of them. The index reads backward from the end of the file for the last keyword once, without a charge, and forward from the stream's data to the keyword that decides it, never a block that an earlier search read. As in every read, the bytes it reads forward count against `maxProcessedBytes`.
 
-So its cost grows with those objects, the object streams that hold them and, when a Length is wrong, the length of the file, but not with the file's other objects.
+So the cost of a `'catalog'` read grows with those objects, the object streams that hold them and, when a Length is wrong, the length of the file, but not with the file's other objects.
 
 With `'catalog'`, `packets` is the string `'not-read'` rather than empty lists:
 
 - In TypeScript, `packets.orphans` and `packets?.orphans` do not compile until the string is ruled out.
 - Untyped JavaScript reads `undefined` from it, so `packets?.orphans ?? []` there turns not-read into an empty list.
 
-The `orphan-metadata` and `superseded-packets` findings, which only the walk and the scan report, are absent, so `findings` alone does not tell the scopes apart.
+With `'catalog'`, the `orphan-metadata` and `superseded-packets` findings, which only the walk and the scan report, are absent, so `findings` alone does not tell the scopes apart.
 
 ## Reading one XMP packet
 
@@ -102,7 +102,7 @@ Language escapes are removed and listed in `languages`, and `replaced` counts th
 ### Keys and dates
 
 - A key left out keeps the document's value, taken from the authoritative side where the two disagree and from Info where neither is.
-- `null`, or an empty string for a text key, removes it.
+- `null`, or an empty string for a text key, removes the key's value.
 - `modificationDate` is required and sets ModDate, `xmp:ModifyDate` and `xmp:MetadataDate`, which are never read from a clock.
 - Trapped `Unknown` has no XMP form, since `pdf:Trapped` is Boolean.
 
@@ -118,7 +118,7 @@ Dates are written to each side at its own precision.
 
 ### Repeating an edit
 
-An `rdf:Description` whose properties were all removed, and that holds nothing else such as a comment, an `rdf:ID` or an `xml:id`, is removed with the white space after it, so that repeating an edit before a save writes what one edit writes.
+When the packet is replaced in place, an `rdf:Description` whose properties were all removed, and that holds nothing else such as a comment, an `rdf:ID` or an `xml:id`, is removed with the white space after it, so that repeating an edit before a save writes what one edit writes.
 
 In a packet whose descriptions name different subjects, the one that names the subject the managed values take stays when removing it would leave another subject first.
 
@@ -126,7 +126,7 @@ A property kept as it is because the input leaves its key out, and that the earl
 
 ### Values the input leaves out
 
-For a key the input leaves out, these are left as they are:
+When the packet is replaced in place, for a key the input leaves out, these are left as they are:
 
 - a property that occurs once and agrees with the resolved value
 - a property in a form the mapping does not read, such as a qualified value
@@ -177,7 +177,7 @@ Its `findings` say what else a caller may need to know:
 - a packet re-encoded as UTF-8 (`xmp-transcoded`)
 - values left as they were stored (`info-value-kept`, `xmp-value-kept`, `opaque-property-kept`)
 
-### Cost of an edit
+## Cost of an edit
 
 The edit walks every object reachable from the trailer and reads every other object in use to find orphaned metadata. Parsed objects are cached up to `parsedObjectCacheBytes`, so objects that do not fit are parsed again on each pass.
 
