@@ -119,6 +119,7 @@ export type { ColorantUse, DeclaredOnlyReason, ListColorantsOptions, PageColoran
 export type { AlternateSummary, ColorantKind } from './inspect/colorants/colorSpaceColorants.ts';
 export { walkPaints } from './inspect/paints/walkPaints.ts';
 export type {
+  FormReuse,
   NoMarkReason,
   PagePaint,
   PaintColorSpace,

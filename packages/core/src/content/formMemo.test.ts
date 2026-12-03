@@ -185,29 +185,36 @@ describe('sources', () => {
 });
 
 describe('bounds', () => {
-  it('stores up to its entries and refuses one more, keeping what it stored', () => {
+  it('stores up to its entries and refuses one more as full, keeping what it stored and telling a key it holds from a full memo', () => {
     const memo = new FormMemo({ entries: 2, characters: FORM_MEMO_LIMITS.characters });
     const run = { paints: 1, visible: 1, seen: 1, shallowest: 2 };
-    expect([memo.store('a', run), memo.store('b', run), memo.store('c', run), memo.get('a'), memo.get('c'), memo.size]).toStrictEqual([
-      true,
-      true,
-      false,
+    const other = { paints: 2, visible: 0, seen: 2, shallowest: undefined };
+    expect([memo.store('a', run), memo.store('b', run), memo.store('c', run), memo.store('a', other), memo.get('a'), memo.get('c'), memo.size]).toStrictEqual([
+      'stored',
+      'stored',
+      'full',
+      'known',
       run,
       undefined,
       2,
     ]);
   });
 
-  it('stores keys up to its characters and refuses a key one character past them', () => {
+  it('stores keys up to its characters and refuses a key one character past them as full', () => {
     const run = { paints: 0, visible: 0, seen: 0, shallowest: undefined };
     const memo = new FormMemo({ entries: 10, characters: 10 });
-    expect([memo.store('abcde', run), memo.store('fghij', run), memo.store('k', run)]).toStrictEqual([true, true, false]);
+    expect([memo.store('abcde', run), memo.store('fghij', run), memo.store('k', run), memo.store('abcde', run)]).toStrictEqual([
+      'stored',
+      'stored',
+      'full',
+      'known',
+    ]);
   });
 
   it('numbers equal colours apart once descriptions would pass its characters, so that a later draw misses rather than matches wrongly', () => {
     const memo = new FormMemo({ entries: 10, characters: 0 });
     const [first, second] = [gray(0.5), gray(0.5)].map(use => memo.colour(use));
-    expect([first === second, memo.store('k', { paints: 0, visible: 0, seen: 0, shallowest: undefined })]).toStrictEqual([false, false]);
+    expect([first === second, memo.store('k', { paints: 0, visible: 0, seen: 0, shallowest: undefined })]).toStrictEqual([false, 'full']);
   });
 
   // A glyph of font `5.0` whose procedure is object 30, named with `length` characters, so that its font key and name come to `length` + 3 characters; past 1,024, neither numbering builds a description of it.
