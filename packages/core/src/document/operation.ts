@@ -1,6 +1,6 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 
-import { NestedBudget, imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
+import { imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
 
 /** Library code read the operation's meter outside any operation: an entry point is missing its scope. Internal; never a result of input. */
 export class OperationScopeError extends Error {
@@ -41,12 +41,15 @@ let active: Operation | undefined;
 // The processed-bytes caps running now, each on the documents it names, innermost last.
 const caps: Array<{ readonly owners: ReadonlyArray<object>; readonly meter: WorkBudget }> = [];
 
+// A meter with no limit of its own whose every charge also counts against `meter` and each of `others`; on a tie `meter` throws, as it comes first.
+const jointMeter = (meter: WorkBudget, others: ReadonlyArray<WorkBudget>): WorkBudget => processedBytesBudget(Number.POSITIVE_INFINITY, [meter, ...others]);
+
 // `meter`, made to count every charge also against each running cap on any of `owners` that it does not count against already.
 const capped = (owners: ReadonlyArray<object>, meter: WorkBudget): WorkBudget => {
   const reached = caps.flatMap(cap =>
     cap.owners.some(owner => owners.includes(owner)) && cap.meter !== meter && !meter.enclosing.includes(cap.meter) ? [cap.meter] : [],
   );
-  return reached.length === 0 ? meter : processedBytesBudget(Number.POSITIVE_INFINITY, [meter, ...reached]);
+  return reached.length === 0 ? meter : jointMeter(meter, reached);
 };
 
 const GIBIBYTE = 1024 * 1024 * 1024;
@@ -80,11 +83,7 @@ export const currentMeter = (): WorkBudget => running().budgets.meter;
  */
 export const withinBudget = <T>(budget: WorkBudget, run: () => T): T => {
   const { owners, budgets, kind } = running();
-  const meter = new NestedBudget(Number.POSITIVE_INFINITY, 'max-processed-bytes', 'unreachable: the joint meter has no limit of its own', [
-    budgets.meter,
-    budget,
-  ]);
-  return installed({ owners, budgets: { ...budgets, meter }, kind }, run);
+  return installed({ owners, budgets: { ...budgets, meter: jointMeter(budgets.meter, [budget]) }, kind }, run);
 };
 
 /** The running operation's meter, when a helper can also be called independently of a document. */
