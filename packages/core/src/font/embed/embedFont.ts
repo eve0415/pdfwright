@@ -16,7 +16,7 @@ import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 import { fontObjects } from './fontObjects.ts';
 import { createGlyphCheck } from './glyphClosure.ts';
 import { validateGlyphRun } from './glyphRun.ts';
-import { textUnits } from './textUnits.ts';
+import { textRun } from './textRun.ts';
 
 /** Settings for `embedFont`. */
 export interface EmbedFontOptions {
@@ -115,16 +115,11 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
         commit: prepared.commit,
       };
     },
-    encode: (text: string): Uint8Array => {
-      const units = textUnits(text, font);
-      for (const unit of units) {
-        if (unit.glyph === 0) {
-          throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(unit.codePoint)} at index ${String(unit.index)}`, unit.codePoint, unit.index);
-        }
-      }
-      const prepared = prepare(units);
-      prepared.commit();
-      return prepared.codes;
+    prepareText: text => {
+      const run = textRun(text, font, internals, (codePoint, index) => {
+        throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(codePoint)} at index ${String(index)}`, codePoint, index);
+      });
+      return { ...prepare(run.units), spans: run.spans };
     },
     unitCount: () => texts.length,
     restore: (unitCount: number): void => {

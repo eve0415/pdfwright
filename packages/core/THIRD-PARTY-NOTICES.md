@@ -118,7 +118,7 @@ This file and the 14 PostScript(R) AFM files it accompanies may be used, copied,
 This profile is made available by the International Color Consortium, and may be copied, distributed, embedded, made, used, and sold without restriction. Altered versions of this profile shall have the original identification and copyright information removed and shall not be misrepresented as the original profile.
 ```
 
-## Unicode Equivalent_Unified_Ideograph, Vertical_Orientation and East_Asian_Width data
+## Unicode character property data
 
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/EquivalentUnifiedIdeograph.txt>, Unicode 18.0.0 (sha256 `c86c80f6a0d1d47c9a5aadfbf1c26f1a732d662d9ccb0ed2d397919ecc47bf72`).
 - Use: the CJK radicals and strokes that text comparison reads as their equivalent unified ideographs, generated into `src/inspect/text/equivalentIdeographs.ts` by `scripts/generateEquivalentIdeographs.ts`, which keeps every mapping and drops the comment lines.
@@ -126,6 +126,8 @@ This profile is made available by the International Color Consortium, and may be
 - Use: the characters whose Vertical_Orientation is Tu or Tr, which text comparison expects to find drawn with vertical alternates, generated into `src/inspect/text/verticalOrientation.ts` by `scripts/generateVerticalOrientation.ts`, which keeps the Tu and Tr lines and drops their comments.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/EastAsianWidth.txt>, Unicode 18.0.0 (sha256 `a0cf29eacd00cfcaec4381c6b7c281685f18dbb4e7ff82b4076ccb342ca839aa`).
 - Use: the characters whose East_Asian_Width is F or W, whose glyphs text comparison expects to be one em wide, generated into `src/inspect/text/eastAsianWidth.ts` by `scripts/generateEastAsianWidth.ts`, which keeps the F and W ranges and drops the rest.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedCombiningClass.txt>, Unicode 18.0.0 (sha256 `ef6b2611cfb660dba3f6b458b9eb4b05f44ed2417302ee7749d7f0f348793121`).
+- Use: the ranges for Canonical_Combining_Class 220 and 230 in `src/font/embed/combiningClasses.ts`, for positioning marks below and above a base glyph.
 - Copyright: "© 2026 Unicode®, Inc.", as the header of each file states.
 - Licence: Unicode License v3, which each file points to through <https://www.unicode.org/terms_of_use.html>, the text of <https://www.unicode.org/license.txt> (sha256 `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96`):
 

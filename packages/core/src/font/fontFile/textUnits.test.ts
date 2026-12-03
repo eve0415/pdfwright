@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 
+import { parseTrueTypeFont } from './parseTrueTypeFont.ts';
 import { textUnits } from './textUnits.ts';
 
 // U+845B maps to glyph 1 and, with VS17, to glyph 2 of its own; U+8FBB keeps its glyph with VS17; U+20BB7 is astral; U+0020 and U+00A0 share glyph 4.

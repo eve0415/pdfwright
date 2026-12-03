@@ -1,0 +1,168 @@
+import type { TrueTypeFont } from './parseTrueTypeFont.ts';
+import type { TrueTypeInternals } from './trueTypeInternals.ts';
+
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+
+import { isVariationSelector, trueTypeInternalsOf } from './trueTypeInternals.ts';
+
+// ISO 32000-1:2008, 9.10.3: a ToUnicode destination holds at most 512 bytes of UTF-16BE.
+export const MAX_CLUSTER_CODE_UNITS = 256;
+
+/** One unit of text: a code point, or a code point and the variation selector after it, with the glyph that shows it, 0 when the font maps nothing to it. */
+export interface TextUnit {
+  readonly text: string;
+  readonly codePoint: number;
+  readonly glyph: number;
+  /** The UTF-16 offset of the code point in the text. */
+  readonly index: number;
+}
+
+const isSurrogate = (codePoint: number): boolean => codePoint >= 0xd8_00 && codePoint <= 0xdf_ff;
+
+/** The glyph of a character alone: what the Unicode subtable maps it to, and 0 for an unpaired surrogate, which is never a character. */
+export const baseGlyph = (font: TrueTypeFont, codePoint: number): number => (isSurrogate(codePoint) ? 0 : font.glyphId(codePoint));
+
+/**
+ * The glyph of a character and the variation selector after it, when the font's format 14 subtable lists the sequence (OpenType 1.9.1, cmap, format 14): the variant of a non-default entry, or the character's own glyph for a default one; undefined when the sequence is not listed or the character is an unpaired surrogate.
+ * A variant outside the font is ignored, as `textWidth` ignores it.
+ */
+const sequenceGlyph = (font: TrueTypeFont, internals: TrueTypeInternals, codePoint: number, selector: number): number | undefined => {
+  if (isSurrogate(codePoint)) {
+    return undefined;
+  }
+  const variant = internals.cmap.variant(codePoint, selector);
+  if (variant === undefined) {
+    return undefined;
+  }
+  return typeof variant === 'number' && variant > 0 && variant < font.glyphCount ? variant : font.glyphId(codePoint);
+};
+
+/**
+ * The units of a string, segmented as `textWidth` measures it: a variation selector joins the code point before it, and its glyph is the variant the font's format 14 subtable maps the sequence to, if any, else the code point's own; a selector with no code point before it, or after another selector, is dropped.
+ * An unpaired surrogate is never a character, so its glyph is 0 whatever the font maps.
+ */
+export const textUnits = (text: string, font: TrueTypeFont): Array<TextUnit> => {
+  const internals = trueTypeInternalsOf(font);
+  const units: Array<TextUnit> = [];
+  // Whether the last unit can still take a selector.
+  let open = false;
+  let index = 0;
+  for (const character of text) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    const at = index;
+    index += character.length;
+    if (isVariationSelector(codePoint)) {
+      const base = units.at(-1);
+      if (open && base !== undefined) {
+        const glyph = (internals === undefined ? undefined : sequenceGlyph(font, internals, base.codePoint, codePoint)) ?? base.glyph;
+        units[units.length - 1] = { ...base, text: base.text + character, glyph };
+      }
+      open = false;
+      continue;
+    }
+    units.push({ text: character, codePoint, glyph: baseGlyph(font, codePoint), index: at });
+    open = true;
+  }
+  return units;
+};
+
+interface SourceUnit {
+  readonly text: string;
+  readonly codePoint: number;
+  readonly index: number;
+  readonly selector: number | undefined;
+}
+
+interface SourceCluster {
+  readonly text: string;
+  readonly units: ReadonlyArray<SourceUnit>;
+}
+
+interface ClusterGlyph extends TextUnit {
+  readonly mark: boolean;
+}
+
+const mark = /\p{M}/u;
+const nonspacing = /[\p{Mn}\p{Me}]/u;
+export const hasMarkCodePoints = (text: string): boolean => mark.test(text);
+
+/** Groups a base and the marks that follow it, keeping each variation selector with its own character. */
+export function* sourceClusters(text: string): Generator<SourceCluster> {
+  let units: Array<SourceUnit> = [];
+  let start = 0;
+  let index = 0;
+  let hasBase = false;
+  let open = false;
+  let unitsLength = 0;
+  for (const character of text) {
+    const at = index;
+    index += character.length;
+    const codePoint = character.codePointAt(0) ?? 0;
+    if (units.length > 1 && unitsLength > MAX_CLUSTER_CODE_UNITS) {
+      throw new ResourceLimitError('glyph-cluster-text', 'a cluster exceeds 256 UTF-16 code units');
+    }
+    if (isVariationSelector(codePoint)) {
+      const unit = units.at(-1);
+      if (open && unit !== undefined) {
+        units[units.length - 1] = { ...unit, text: unit.text + character, selector: codePoint };
+        unitsLength += character.length;
+      }
+      open = false;
+      continue;
+    }
+    const isMark = mark.test(character);
+    if (!hasBase || !isMark) {
+      if (at > start) {
+        yield { text: text.slice(start, at), units };
+      }
+      units = [];
+      unitsLength = 0;
+      start = at;
+      hasBase = !isMark;
+    }
+    units.push({ text: character, codePoint, index: at, selector: undefined });
+    unitsLength += character.length;
+    open = true;
+  }
+  if (units.length > 1 && unitsLength > MAX_CLUSTER_CODE_UNITS) {
+    throw new ResourceLimitError('glyph-cluster-text', 'a cluster exceeds 256 UTF-16 code units');
+  }
+  if (index > start) {
+    yield { text: text.slice(start, index), units };
+  }
+}
+
+interface ClusterMapping {
+  readonly glyphs: ReadonlyArray<ClusterGlyph>;
+  readonly exact: boolean;
+}
+
+/** Maps a cluster using NFC composition when its composed glyphs are available, or the original characters and their variants. */
+export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont, internals: TrueTypeInternals): ClusterMapping => {
+  const base = units[0];
+  // Unicode Standard Annex #15, sections 1.3 and 5.1: compose a sequence, preserving characters with singleton decompositions and explicit variation sequences.
+  if (base !== undefined && units.length > 1 && units.every(unit => unit.selector === undefined && unit.text === unit.text.normalize('NFC'))) {
+    const normalized = Array.from(
+      units
+        .map(unit => unit.text)
+        .join('')
+        .normalize('NFC'),
+    );
+    if (normalized[0] !== base.text) {
+      const glyphs = normalized.map((text, index): ClusterGlyph => {
+        const codePoint = text.codePointAt(0) ?? 0;
+        return { text, codePoint, index: base.index, glyph: baseGlyph(font, codePoint), mark: index > 0 && nonspacing.test(text) };
+      });
+      if (glyphs.every(glyph => glyph.glyph !== 0)) {
+        return { glyphs, exact: true };
+      }
+    }
+  }
+  let exact = true;
+  const glyphs = units.map(({ text, codePoint, index, selector }, position): ClusterGlyph => {
+    const variant = selector === undefined ? undefined : sequenceGlyph(font, internals, codePoint, selector);
+    exact &&= selector === undefined || (variant !== undefined && variant !== 0);
+    return { text, codePoint, index, glyph: variant ?? baseGlyph(font, codePoint), mark: position > 0 && nonspacing.test(text) };
+  });
+  return { glyphs, exact };
+};

@@ -26,7 +26,7 @@ const invalidPosition = (): InvalidArgumentError =>
   new InvalidArgumentError('glyph placement must be finite and within ±2,147,483,647 text-space units', 'glyph-position');
 
 // ISO 32000-1:2008, 7.9.2.2 and 14.9.4: ActualText is a text string, with a BOM for UTF-16BE.
-const replacement = (text: string): string => {
+export const actualTextStart = (text: string): string => {
   let hex = 'FEFF';
   for (let index = 0; index < text.length; index++) {
     hex += text.charCodeAt(index).toString(16).toUpperCase().padStart(4, '0');
@@ -82,7 +82,7 @@ export const glyphCommands = (run: EncodedGlyphRun, options: DrawGlyphsOptions, 
   for (const cluster of run.clusters) {
     const actual = cluster.glyphs.length > 1;
     if (actual) {
-      commands.push(replacement(cluster.text));
+      commands.push(actualTextStart(cluster.text));
     }
     for (const [index, glyph] of cluster.glyphs.entries()) {
       commands.push(at(add(x, pt(glyph.xOffset)), add(y, pt(glyph.yOffset))));

@@ -1,16 +1,18 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
+import type { PreparedText } from '../font/embed/textRun.ts';
 import type { ContentNumber, PaintOptions } from './contentBuilder.ts';
 import type { DrawGlyphsOptions } from './drawGlyphs.ts';
 import type { PdfFont } from './fontRecord.ts';
 
 import { ValidationError } from '../error/validationError.ts';
 import { isVariationSelector } from '../font/fontFile/trueTypeInternals.ts';
+import { add, pt } from '../length/length.ts';
 
-import { glyphCommands } from './drawGlyphs.ts';
+import { actualTextStart, glyphCommands } from './drawGlyphs.ts';
 
 /**
  * Writes the operators of one text object, between the BT and ET that `content.text` writes (ISO 32000-1:2008, 9.4).
- * Text is filled with the current nonstroking colour, in text rendering mode 0, and `show` is not kerned: each glyph advances by its width as `textWidth` measures it, plus the character spacing, scaled by the horizontal scaling.
+ * Text is filled with the current nonstroking colour in text rendering mode 0. In `show`, each advancing glyph adds its measured width and the character spacing, scaled by the horizontal scaling.
  */
 export interface TextBuilder {
   /**
@@ -32,8 +34,10 @@ export interface TextBuilder {
   /** Moves to the start of the next line, offset from the start of the current one, with Td (9.4.2). */
   move: (tx: ContentNumber, ty: ContentNumber) => void;
   /**
-   * Shows a string with Tj (9.4.3), as two-byte codes in hexadecimal strings of at most 16,383 codes each (Annex C, Table C.1).
-   * Each character, or character and the variation selector after it, is drawn with the glyph `textWidth` measures; a variation selector with nothing before it is dropped. A code point the font does not map, including an unpaired surrogate, throws MissingGlyphError before anything is written or recorded.
+   * Shows text with the same advances and canonical composition as `textWidth`. Uncomposed nonspacing and enclosing marks are centred on the base's ink with zero advance and no character spacing. Above and Below combining classes clear the ink by 1/16 em when both glyphs have bounds.
+   * NFC is confined to base-and-mark clusters and preserves singleton mappings and explicit variation sequences. A variation selector with nothing before it is dropped.
+   * Uses two-byte codes with Tj and TJ (9.4.3), ToUnicode for single glyphs and ActualText for multi-glyph clusters. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text, and an unmapped character throws MissingGlyphError before any glyph is recorded.
+   * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. Use `drawGlyphs` for fully shaped text.
    * White paint that overprint mode 1 would leave invisible throws ValidationError reason `invisible-overprint`, as `fill` does, unless acknowledged.
    */
   show: (text: string, options?: PaintOptions) => void;
@@ -45,12 +49,12 @@ export interface TextBuilder {
   rise: (rise: ContentNumber) => void;
 }
 
-/** The text state parameters content may write (ISO 32000-1:2008, 9.3, Table 104): known once set or at their initial values, or inherited from the content that invokes a form or precedes an append. */
+/** The written text state values (ISO 32000-1:2008, 9.3, Table 104), or 'inherited' when a form or append starts with unknown values. */
 export interface TextStateKnowledge {
-  characterSpacing: 'known' | 'inherited';
-  horizontalScaling: 'known' | 'inherited';
-  rise: 'known' | 'inherited';
-  renderMode: 'known' | 'inherited';
+  characterSpacing: string;
+  horizontalScaling: string;
+  rise: string;
+  renderMode: string;
 }
 
 /** What a text object needs from the content builder that opens it. */
@@ -60,7 +64,7 @@ export interface TextObjectContext {
   /** The current text state knowledge, which the text object updates. */
   readonly state: () => TextStateKnowledge;
   readonly registerFont: (font: PdfFont) => string;
-  readonly encode: (font: PdfFont, text: string) => Uint8Array;
+  readonly prepareText: (font: PdfFont, text: string) => PreparedText;
   readonly prepareGlyphs: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   /** Throws for a fill that is invisible white, and otherwise returns what records any requirement on inherited state, to call once the paint is written. */
   readonly checkFill: (options: PaintOptions | undefined) => () => void;
@@ -68,13 +72,21 @@ export interface TextObjectContext {
 
 // ISO 32000-1:2008, Annex C, Table C.1 limits a string to 32,767 bytes, which holds 16,383 two-byte codes.
 const MAX_STRING_CODES = 16_383;
+const hasShowableText = (text: string): boolean => {
+  for (const character of text) {
+    if (!isVariationSelector(character.codePointAt(0) ?? 0)) {
+      return true;
+    }
+  }
+  return false;
+};
 
 // The initial value of each parameter (Table 104 and 9.3.6), written in the order the setters list them.
 const RESETS = [
-  ['characterSpacing', '0 Tc'],
-  ['horizontalScaling', '100 Tz'],
-  ['rise', '0 Ts'],
-  ['renderMode', '0 Tr'],
+  ['characterSpacing', '0', 'Tc'],
+  ['horizontalScaling', '100', 'Tz'],
+  ['rise', '0', 'Ts'],
+  ['renderMode', '0', 'Tr'],
 ] as const;
 
 const hexBytes = (bytes: Uint8Array): string => {
@@ -85,11 +97,56 @@ const hexBytes = (bytes: Uint8Array): string => {
   return text;
 };
 
+const showCommands = (run: PreparedText, spacing: string, rise: string, size: number, number: TextObjectContext['number']): Array<string> => {
+  const commands: Array<string> = [];
+  const showCodes = (from: number, to: number): void => {
+    for (let start = from; start < to; start += MAX_STRING_CODES) {
+      commands.push(`<${hexBytes(run.codes.subarray(2 * start, 2 * Math.min(start + MAX_STRING_CODES, to)))}> Tj\n`);
+    }
+  };
+  let next = 0;
+  for (const span of run.spans) {
+    showCodes(next, span.start);
+    commands.push(actualTextStart(span.text));
+    if (span.marks.length > 0) {
+      if (spacing !== '0') {
+        commands.push('0 Tc\n');
+      }
+      let currentRise = rise;
+      // ISO 32000-1:2008, 9.4.3–9.4.4: TJ moves the pen in thousandths of an em and Ts shifts the ink without moving the pen or line matrix.
+      // Paint the marks before the base so neither the base's advance nor its character spacing has to be undone.
+      for (const [index, mark] of span.marks.entries()) {
+        const raised = mark.y === 0 ? rise : number(Number(rise) + (mark.y / 1000) * size);
+        if (raised !== currentRise) {
+          commands.push(`${raised} Ts\n`);
+          currentRise = raised;
+        }
+        const x = number(mark.x);
+        const correction = number(add(pt(Number(x)), pt(Number(number(mark.width)))));
+        const start = 2 * (span.start + index);
+        commands.push(`[${number(-Number(x))} <${hexBytes(run.codes.subarray(start, start + 2))}> ${correction}] TJ\n`);
+      }
+      if (currentRise !== rise) {
+        commands.push(`${rise} Ts\n`);
+      }
+      if (spacing !== '0') {
+        commands.push(`${spacing} Tc\n`);
+      }
+    }
+    showCodes(span.start + span.marks.length, span.end);
+    commands.push('EMC\n');
+    next = span.end;
+  }
+  showCodes(next, run.codes.length / 2);
+  return commands;
+};
+
 /** Writes BT, runs `draw` with a text builder that is usable only while it runs, and writes ET. */
 export const writeTextObject = (context: TextObjectContext, draw: (text: TextBuilder) => void): void => {
   const { push, number } = context;
   let open = true;
   let font: PdfFont | undefined;
+  let fontSize = 0;
   const live = (): void => {
     if (!open) {
       throw new ValidationError('a text builder can be used only inside its text callback', 'text-object');
@@ -102,8 +159,9 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
     (key: keyof TextStateKnowledge, name: string) =>
     (value: ContentNumber): void => {
       live();
-      operator(name, [value]);
-      context.state()[key] = 'known';
+      const written = number(value);
+      push(`${written} ${name}\n`);
+      context.state()[key] = written;
     };
   const builder: TextBuilder = Object.freeze({
     drawGlyphs: (selected: PdfFont, clusters: ReadonlyArray<GlyphCluster>, options: DrawGlyphsOptions): void => {
@@ -119,16 +177,19 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
       record();
       push(`/${name} ${commands.size} Tf\n0 Tc\n100 Tz\n0 Ts\n0 Tr\n${commands.content}`);
       font = selected;
+      fontSize = Number(commands.size);
       const state = context.state();
-      for (const [key] of RESETS) {
-        state[key] = 'known';
+      for (const [key, value] of RESETS) {
+        state[key] = value;
       }
     },
     font: (selected: PdfFont, size: ContentNumber): void => {
       live();
       const name = context.registerFont(selected);
-      push(`/${name} ${number(size)} Tf\n`);
+      const written = number(size);
+      push(`/${name} ${written} Tf\n`);
       font = selected;
+      fontSize = Number(written);
     },
     matrix: (...matrix: [ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber, ContentNumber]): void => {
       live();
@@ -144,25 +205,33 @@ export const writeTextObject = (context: TextObjectContext, draw: (text: TextBui
         throw new ValidationError('a text object shows text only after font sets one in it', 'text-object');
       }
       // A string of variation selectors alone shows nothing (show drops a selector with nothing before it), so it is not checked as paint.
-      if (!Array.from(text).some(character => !isVariationSelector(character.codePointAt(0) ?? 0))) {
+      if (!hasShowableText(text)) {
         return;
       }
       // Rendering mode 0 fills the glyphs (9.3.6, Table 106), so text is checked as a fill is, before anything is recorded, and the check is recorded only for text that paints.
       const record = context.checkFill(options);
-      const codes = context.encode(font, text);
-      if (codes.length === 0) {
+      const run = context.prepareText(font, text);
+      if (run.codes.length === 0) {
         return;
       }
-      record();
       const state = context.state();
-      for (const [key, reset] of RESETS) {
+      const commands = showCommands(
+        run,
+        state.characterSpacing === 'inherited' ? '0' : state.characterSpacing,
+        state.rise === 'inherited' ? '0' : state.rise,
+        fontSize,
+        number,
+      );
+      run.commit();
+      record();
+      for (const [key, value, operator] of RESETS) {
         if (state[key] === 'inherited') {
-          push(`${reset}\n`);
-          state[key] = 'known';
+          push(`${value} ${operator}\n`);
+          state[key] = value;
         }
       }
-      for (let start = 0; start < codes.length; start += 2 * MAX_STRING_CODES) {
-        push(`<${hexBytes(codes.subarray(start, start + 2 * MAX_STRING_CODES))}> Tj\n`);
+      for (const command of commands) {
+        push(command);
       }
     },
     characterSpacing: setting('characterSpacing', 'Tc'),

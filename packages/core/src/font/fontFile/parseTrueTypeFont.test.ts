@@ -675,14 +675,12 @@ describe('properties', () => {
     );
   });
 
-  it('measures a string as the sum of the advances of its code points', () => {
+  it('measures unmarked text as the sum of its code point advances', () => {
     fc.assert(
       fc.property(font, fc.array(fc.integer({ min: 0, max: 0x10_ff_ff }), { maxLength: 30 }), ({ options, characters }, extra) => {
         const handle = parseTrueTypeFont(syntheticTrueType(options));
-        // Code points the font maps and others it does not, with no variation selectors or surrogates, which the sum does not cover.
         const codePoints = [...characters, ...extra].filter(
-          codePoint =>
-            (codePoint < 0xd8_00 || codePoint > 0xdf_ff) && (codePoint < 0xfe_00 || codePoint > 0xfe_0f) && (codePoint < 0xe_01_00 || codePoint > 0xe_01_ef),
+          codePoint => (codePoint < 0xd8_00 || codePoint > 0xdf_ff) && !/\p{M}/u.test(String.fromCodePoint(codePoint)),
         );
         const sum = codePoints.reduce((total, codePoint) => total + handle.advanceWidth(handle.glyphId(codePoint)), 0);
         expect(handle.textWidth(String.fromCodePoint(...codePoints), handle.unitsPerEm)).toBe(sum);

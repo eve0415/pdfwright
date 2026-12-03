@@ -1,0 +1,83 @@
+import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
+import type { MarkPlacement } from './markPlacement.ts';
+
+import { hasMarkCodePoints, mapCluster, sourceClusters, textUnits } from '../fontFile/textUnits.ts';
+import { glyphBoxes } from '../trueType/glyphBounds.ts';
+
+import { placeMark } from './markPlacement.ts';
+
+/** A contiguous run of CIDs under one ActualText span, with its attached marks first. */
+export interface TextSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+  readonly marks: ReadonlyArray<MarkPlacement>;
+}
+
+interface TextRun {
+  readonly units: ReadonlyArray<{ readonly glyph: number; readonly text: string }>;
+  readonly spans: ReadonlyArray<TextSpan>;
+}
+
+/** The CIDs and placement data for `show`. Records the CIDs only when committed. */
+export interface PreparedText {
+  readonly codes: Uint8Array;
+  readonly spans: ReadonlyArray<TextSpan>;
+  readonly commit: () => void;
+}
+
+export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInternals, missing: (codePoint: number, index: number) => never): TextRun => {
+  if (!hasMarkCodePoints(text)) {
+    const units = textUnits(text, font);
+    for (const unit of units) {
+      if (unit.glyph === 0) {
+        missing(unit.codePoint, unit.index);
+      }
+    }
+    return { units, spans: [] };
+  }
+  const units: Array<{ glyph: number; text: string }> = [];
+  const spans: Array<TextSpan> = [];
+  const scale = 1000 / font.unitsPerEm;
+  let bounds: TrueTypeGlyphBounds['bounds'] | undefined;
+  for (const cluster of sourceClusters(text)) {
+    const { glyphs } = mapCluster(cluster.units, font, internals);
+    const base = glyphs[0];
+    if (base === undefined) {
+      continue;
+    }
+    for (const glyph of glyphs) {
+      if (glyph.glyph === 0) {
+        missing(glyph.codePoint, glyph.index);
+      }
+    }
+    const source = cluster.units.map(unit => unit.text).join('');
+    if (glyphs.length === 1) {
+      units.push({ glyph: base.glyph, text: source });
+      continue;
+    }
+    const start = units.length;
+    const marks: Array<MarkPlacement> = [];
+    const baseWidth = font.advanceWidth(base.glyph) * scale;
+    for (const glyph of glyphs) {
+      if (glyph.mark) {
+        const loca = internals.tables.get('loca');
+        const glyf = internals.tables.get('glyf');
+        if (bounds === undefined && loca !== undefined && glyf !== undefined) {
+          bounds = glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
+        }
+        marks.push(placeMark(bounds?.(base.glyph), bounds?.(glyph.glyph), baseWidth, font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
+        units.push({ glyph: glyph.glyph, text: '' });
+      }
+    }
+    for (const glyph of glyphs) {
+      if (!glyph.mark) {
+        units.push({ glyph: glyph.glyph, text: '' });
+      }
+    }
+    spans.push({ start, end: units.length, text: source, marks });
+  }
+  return { units, spans };
+};

@@ -94,3 +94,43 @@ describe('content.text against Ghostscript, MuPDF, Poppler and pdftotext', () =>
     expect(text.split(/[\n\f]/u).filter(line => line.length > 0)).toStrictEqual(LINES.map(line => line.text));
   });
 });
+
+const rasterWidth = 210;
+const rasterHeight = 130;
+
+const accentRaster = async (input: string): Promise<Uint8Array> => {
+  const document = createDocument();
+  const font = embedFont(document, FONT, { embeddingRights: 'granted' });
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(rasterWidth), pt(rasterHeight)) }).draw(content => {
+    content.text(text => {
+      text.font(font, 96);
+      text.matrix(1, 0, 0, 1, 20, 30);
+      text.show(input);
+    });
+  });
+  return withFile(document.save().toBytes(), async file => {
+    const { stdout } = await runChecked('mutool', ['draw', '-q', '-r', '72', '-c', 'gray', '-F', 'pgm', '-o', '-', file]);
+    const header = /^P5\s+210\s+130\s+255\s/u.exec(new TextDecoder().decode(stdout.subarray(0, 32)))?.[0];
+    if (header === undefined || stdout.length !== header.length + rasterWidth * rasterHeight) {
+      throw new Error('unexpected grayscale raster dimensions');
+    }
+    return stdout.subarray(header.length);
+  });
+};
+
+it('draws acute ink within the base’s horizontal extent and keeps the following letter in place', async () => {
+  for (const base of ['S', 'Q']) {
+    const [alone, plain, accented] = await Promise.all([accentRaster(base), accentRaster(base + 'a'), accentRaster(base + '\u0301a')]);
+    const inkColumns = Array.from(alone.entries())
+      .filter(([, value]) => value < 200)
+      .map(([index]) => index % rasterWidth);
+    const left = Math.min(...inkColumns);
+    const right = Math.max(...inkColumns);
+    const extra = Array.from(accented.entries()).filter(([index, value]) => value < 200 && plain[index] === 255);
+    expect(extra.length).toBeGreaterThan(0);
+    expect(extra.map(([index]) => index % rasterWidth).every(x => x >= left && x <= right)).toBe(true);
+    expect(Array.from(accented).filter((_, index) => index % rasterWidth >= 68)).toStrictEqual(
+      Array.from(plain).filter((_, index) => index % rasterWidth >= 68),
+    );
+  }
+});

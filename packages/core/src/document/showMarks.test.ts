@@ -1,0 +1,187 @@
+import type { PageText } from '../inspect/text/extractText.ts';
+import type { TextBuilder } from './textObject.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { MissingGlyphError } from '../error/validationError.ts';
+import { embedFont } from '../font/embed/embedFont.ts';
+import { splitByFont } from '../font/embed/splitByFont.ts';
+import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { extractText } from '../inspect/text/extractText.ts';
+import { pt } from '../length/length.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
+
+import { loadDocument } from './loadDocument.ts';
+import { createDocument } from './pdfDocument.ts';
+import { rect } from './rect.ts';
+
+const FONT = parseTrueTypeFont(
+  syntheticTrueType({
+    name: 'Combining-Marks',
+    glyphs: [
+      { advance: 500 },
+      { advance: 720, box: [100, -100, 580, 620] },
+      { advance: 840, box: [80, 0, 680, 780] },
+      { advance: 1000, box: [110, 400, 310, 500] },
+      { advance: 0, box: [-280, 80, -160, 200] },
+      { advance: 490, box: [10, 0, 420, 430] },
+      { advance: 850, box: [40, 0, 700, 770] },
+      { advance: 1000, box: [40, 0, 900, 810] },
+      { advance: 910, box: [0, 0, 800, 840] },
+    ],
+    characters: [
+      [0x53, 1],
+      [0x51, 1],
+      [0x1_5a, 2],
+      [0x3_01, 3],
+      [0x3_23, 4],
+      [0x3_07, 3],
+      [0x1e_0b, 1],
+      [0x1e_0d, 2],
+      [0x61, 5],
+      [0xfa_19, 6],
+      [0x79_5e, 7],
+      [0x3_41, 3],
+      [0x9_15, 1],
+      [0x9_3c, 4],
+      [0x9_58, 8],
+      [0x30_99, 3],
+      [0x30_4b, 1],
+      [0x30_4c, 8],
+    ],
+    variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0x53, 8]] }],
+  }),
+);
+
+const show = (input: string, size = 20, setup?: (text: TextBuilder) => void, then?: (text: TextBuilder) => void): PageText => {
+  const document = createDocument();
+  const font = embedFont(document, FONT);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+    content.text(text => {
+      text.font(font, size);
+      text.matrix(1, 0, 0, 1, 20, 40);
+      setup?.(text);
+      text.show(input);
+      then?.(text);
+    });
+  });
+  return extractText(loadDocument(document.save().toBytes()), 0);
+};
+
+const sources = (page: PageText): string =>
+  page.glyphs
+    .map(glyph => {
+      const span = glyph.actualText === undefined ? undefined : page.actualText[glyph.actualText];
+      return span === undefined ? glyph.text : span.glyphs[0] === glyph.index ? span.text : '';
+    })
+    .join('');
+
+describe('combining marks in show', () => {
+  it('uses the composed glyph width and retains the exact source for each CID', () => {
+    const input = 'S\u0301Śaか\u3099神';
+    const page = show(input);
+    expect(page.glyphs.map(glyph => [glyph.gid, glyph.toUnicode])).toStrictEqual([
+      [2, 'S\u0301'],
+      [2, 'Ś'],
+      [5, 'a'],
+      [8, 'か\u3099'],
+      [6, '神'],
+    ]);
+    expect(sources(page)).toBe(input);
+    expect(FONT.textWidth(input, 20)).toBeCloseTo(78.6, 9);
+  });
+
+  it('centres spacing and left-bearing mark ink above and below the same base with zero advance', () => {
+    const input = 'Q\u0301\u0323a';
+    const page = show(input);
+    const glyphs = page.glyphs.toSorted((left, right) => (left.gid ?? 0) - (right.gid ?? 0));
+    expect(glyphs.map(glyph => [glyph.gid, glyph.origin])).toStrictEqual([
+      [1, [20, 40]],
+      [3, [22.6, 45.65]],
+      [4, [expect.closeTo(31.2, 8), 32.75]],
+      [5, [expect.closeTo(34.4, 8), 40]],
+    ]);
+    expect(page.actualText.map(span => span.text)).toStrictEqual(['Q\u0301\u0323']);
+    expect(sources(page)).toBe(input);
+  });
+
+  it('uses a composed base with residual marks and preserves composition exclusions, singleton mappings and explicit variants', () => {
+    const input = 'S\u0301\u3099क\u093c神\u0301S\u0341S\ufe0f\u0301ḋ\u0323';
+    const page = show(input);
+    expect(page.glyphs.map(glyph => glyph.gid)).toStrictEqual([3, 2, 4, 1, 3, 6, 3, 1, 3, 8, 3, 2]);
+    expect(sources(page)).toBe(input);
+  });
+
+  it('retains the text matrix, line matrix, spacing, scaling and rise around fallback placement', () => {
+    const page = show(
+      'Q\u0301a',
+      20,
+      text => {
+        text.matrix(0, 1, -1, 0, 60, 20);
+        text.characterSpacing(2);
+        text.horizontalScaling(50);
+        text.rise(4);
+      },
+      text => {
+        text.show('a');
+        text.move(3, -12);
+        text.show('a');
+      },
+    );
+    expect(page.glyphs.map(glyph => [glyph.gid, glyph.origin])).toStrictEqual([
+      [3, [expect.closeTo(50.35, 8), expect.closeTo(21.3, 8)]],
+      [1, [56, 20]],
+      [5, [56, expect.closeTo(28.2, 8)]],
+      [5, [56, expect.closeTo(34.1, 8)]],
+      [5, [68, 23]],
+    ]);
+    expect(sources(page)).toBe('Q\u0301aaa');
+  });
+
+  it('reports a missing mark at its original UTF-16 offset', () => {
+    const input = 'S\u{E0100}\u0308';
+    expect(() => show(input)).toThrow(MissingGlyphError);
+    expect(() => show(input)).toThrow(expect.objectContaining({ reason: 'glyph-missing', codePoint: 0x3_08, index: 3 }));
+    expect(FONT.textWidth(input, 20)).toBeCloseTo(14.4, 9);
+  });
+
+  it('accepts a cluster of 256 UTF-16 code units and checks the limit one past it', () => {
+    const atLimit = 'Q' + '\u0301'.repeat(255);
+    const past = atLimit + '\u0301';
+    expect(sources(show(atLimit))).toBe(atLimit);
+    expect(FONT.textWidth(atLimit, 20)).toBeCloseTo(14.4, 9);
+    expect(splitByFont(atLimit, [FONT])).toStrictEqual([{ font: 0, text: atLimit }]);
+    for (const run of [() => show(past), () => FONT.textWidth(past, 20), () => splitByFont(past, [FONT])]) {
+      expect(run).toThrow(ResourceLimitError);
+      expect(run).toThrow(expect.objectContaining({ reason: 'glyph-cluster-text' }));
+    }
+  });
+
+  describe('properties', () => {
+    it('measures the pen movement produced by show over composed, positioned and nominal glyphs', () => {
+      const clusters = [
+        { text: 'S\u0301', advance: 840 },
+        { text: 'S\u0301\u3099', advance: 840 },
+        { text: 'ḋ\u0323', advance: 840 },
+        { text: 'Q\u0301\u0323', advance: 720 },
+        { text: 'S\ufe0f\u0301', advance: 910 },
+        { text: '神', advance: 850 },
+        { text: 'a', advance: 490 },
+      ];
+      fc.assert(
+        fc.property(fc.array(fc.constantFrom(...clusters), { maxLength: 20 }), fc.integer({ min: 1, max: 72 }), (input, size) => {
+          const text = input.map(cluster => cluster.text).join('');
+          const page = show(text, size, undefined, builder => {
+            builder.show('a');
+          });
+          const width = FONT.textWidth(text, size);
+          expect(width).toBeCloseTo((input.reduce((total, cluster) => total + cluster.advance, 0) / 1000) * size, 9);
+          expect((page.glyphs.at(-1)?.origin[0] ?? 0) - 20).toBeCloseTo(width, 8);
+          expect(sources(page)).toBe(text + 'a');
+        }),
+      );
+    });
+  });
+});

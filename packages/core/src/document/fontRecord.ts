@@ -1,4 +1,5 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
+import type { PreparedText } from '../font/embed/textRun.ts';
 import type { TrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadedDocument } from './loadDocument.ts';
@@ -21,8 +22,8 @@ export interface FontRecord {
   readonly needsActualText: () => boolean;
   /** Prepares validated glyph clusters without recording their CIDs until commit. */
   readonly prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
-  /** The two-byte character codes of a string, recording each new unit of text for the subset; the whole string is checked before anything is recorded. */
-  readonly encode: (text: string) => Uint8Array;
+  /** Prepares a string's codes and mark positions without recording the CIDs until commit. */
+  readonly prepareText: (text: string) => PreparedText;
   /** The number of distinct units recorded so far, which is also the highest CID. */
   readonly unitCount: () => number;
   /** Forgets every unit recorded after the first `unitCount`, as when the content that recorded them is undone. */

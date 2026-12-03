@@ -86,6 +86,83 @@ describe('splitByFont', () => {
     expect(splitByFont('\u{D800}\u{FE0F}', [variantOnly])).toStrictEqual([{ font: undefined, text: '\u{D800}\u{FE0F}' }]);
   });
 
+  it('keeps each base and its marks together, with a preceding font preferred when it covers the entire cluster', () => {
+    const decomposed = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitDecomposed',
+        glyphs: GLYPHS,
+        characters: [
+          [0x53, 1],
+          [0x3_01, 2],
+          [0x51, 3],
+        ],
+      }),
+    );
+    const composed = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitComposed',
+        glyphs: GLYPHS,
+        characters: [
+          [0x1_5a, 1],
+          [0x43, 2],
+        ],
+      }),
+    );
+    const base = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitBase',
+        glyphs: GLYPHS,
+        characters: [
+          [0x53, 1],
+          [0x42, 2],
+          [0x51, 3],
+          [0x3_08, 4],
+        ],
+      }),
+    );
+    expect(splitByFont('BS\u0301CS\u0301Q\u0301S\u0301Q\u0301\u0308', [base, decomposed, composed])).toStrictEqual([
+      { font: 0, text: 'B' },
+      { font: 1, text: 'S\u0301' },
+      { font: 2, text: 'CS\u0301' },
+      { font: 1, text: 'Q\u0301S\u0301' },
+      { font: undefined, text: 'Q\u0301\u0308' },
+    ]);
+  });
+
+  it('prefers a complete variation sequence and its marks before falling back to an unvaried base', () => {
+    const fallback = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitPlainBase',
+        glyphs: GLYPHS,
+        characters: [
+          [0x53, 1],
+          [0x3_01, 2],
+          [0x42, 3],
+        ],
+      }),
+    );
+    const variant = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitVariantBase',
+        glyphs: GLYPHS,
+        characters: [[0x3_01, 2]],
+        variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0x53, 4]] }],
+      }),
+    );
+    const variantOnly = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitVariantOnly',
+        glyphs: GLYPHS,
+        characters: [[0x53, 1]],
+        variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0x53, 4]] }],
+      }),
+    );
+    expect(splitByFont('BS\ufe0f\u0301', [fallback, variantOnly, variant])).toStrictEqual([
+      { font: 0, text: 'B' },
+      { font: 2, text: 'S\ufe0f\u0301' },
+    ]);
+  });
+
   it('keeps a variation selector with nothing before it in the run that follows, losing no character', () => {
     expect(splitByFont('\u{E0100}A', [FIRST])).toStrictEqual([{ font: 0, text: '\u{E0100}A' }]);
     expect(splitByFont('A\u{E0100}\u{FE00}C', [FIRST, SECOND])).toStrictEqual([
@@ -112,9 +189,9 @@ describe('splitByFont', () => {
       }
       return font;
     });
-    // No font maps ?, so each of the two scans looks it up in all 40 fonts, once.
+    // No font maps ?, so the cluster is looked up in all 40 fonts, once.
     expect(splitByFont('?'.repeat(10_000), fonts)).toStrictEqual([{ font: undefined, text: '?'.repeat(10_000) }]);
-    expect(lookups).toBe(80);
+    expect(lookups).toBe(40);
   });
 
   it('refuses a font this library did not read', () => {
