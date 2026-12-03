@@ -1,3 +1,4 @@
+export { CHARGE_REVISION } from './chargeRevision.ts';
 export { OUTPUT_REVISION } from './outputRevision.ts';
 export { EncryptedDocumentError } from './error/encryptedDocumentError.ts';
 export { InvalidArgumentError } from './error/invalidArgumentError.ts';

@@ -73,6 +73,8 @@ Tests are colocated with the code they test, and the file suffix decides where a
 
 When identical input and options produce different written bytes, raise the `OUTPUT_REVISION` of each package whose written bytes change and re-record its pinned hashes, including when correcting output. A core change that moves an Illustrator hash raises both revisions.
 
+When identical input and options charge different processed bytes, raise `CHARGE_REVISION` in `@pdfwright/core` and re-record the charges its test pins, including when correcting an undercount or an overcharge.
+
 Inside the test suite the package names resolve to the source entries through each package's `exports`. The `publishConfig.exports` that npm consumers receive must name the same subpaths, which `scripts/packageManifest.ts` checks wherever a manifest is read, and only `check:packages` imports through it.
 
 Every new or changed test follows these rules.
