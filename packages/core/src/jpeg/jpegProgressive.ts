@@ -36,13 +36,9 @@ const INT16_MAX = 32_767;
 // A reconstructed value outside the stored range is refused rather than wrapped.
 const checked = (value: number): number => (value < INT16_MIN || value > INT16_MAX ? invalid(0, 'coefficient is out of range') : value);
 
-// ITU-T T.81 (1992), G.1.2.1 and F.2.2.1: a DC first scan codes the DC difference of the point-transformed value, which is stored shifted left by Al; returns the prediction for the next block. Table F.1: the difference categories of an 8-bit frame are 0 to 11.
+// ITU-T T.81 (1992), G.1.2.1 and F.2.2.1: a DC first scan codes the DC difference of the point-transformed value, which is stored shifted left by Al; returns the prediction for the next block. Table F.1: the difference categories of an 8-bit frame are 0 to 11, and the scan header refuses a DC table that lists a larger one.
 const dcFirst = (reader: EntropyReader, table: HuffmanTable, previous: number, coefficients: Int16Array, base: number, scale: number): number => {
-  const length = reader.huffman(table);
-  if (length > 11) {
-    return invalid(0, 'DC category is invalid');
-  }
-  const dc = previous + reader.signed(length);
+  const dc = previous + reader.signed(reader.huffman(table));
   coefficients[base] = checked(dc * scale);
   return dc;
 };

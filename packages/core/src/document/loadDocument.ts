@@ -184,7 +184,7 @@ export interface LoadedDocument {
   /** A Separation colour space for content appended to this document's pages. */
   separation: (options: SeparationOptions) => Separation;
   /**
-   * Flate-compresses raw samples and any soft mask at registration, even if the image is never drawn or the document is never saved.
+   * Flate-compresses raw samples and any raw soft mask at registration, even if the image is never drawn or the document is never saved. Encoded data throws InvalidArgumentError with reason `invalid-image-options`; prepare it with prepareFlateImage or prepareJpegImage and attach the source.
    * Attaching a prepared source shares its encoding and reuses the document's handle for that source and colour space. The image objects are written when content first draws the image.
    */
   image: (options: ImageOptions | ImageSourceOptions) => PdfImage;

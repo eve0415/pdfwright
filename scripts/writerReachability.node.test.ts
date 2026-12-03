@@ -158,9 +158,9 @@ describe('fixture builder reachability', () => {
   });
 });
 
-it('keeps JPEG decoding and additional writers out of loadDocument and its stream readers', async () => {
+it('keeps the JPEG reader and encoded image validation out of loadDocument', async () => {
   const { modules, code } = await bundled('loadDocument', ROOTS.loadDocument);
-  expect(modules.filter(file => file.startsWith(path.join(SOURCE, 'jpeg') + path.sep))).toStrictEqual([]);
+  expect(sourceModules(modules).filter(file => file.startsWith('jpeg/') || file === 'document/encodedImage.ts')).toStrictEqual([]);
   expect(
     modules
       .map(file => path.relative(SOURCE, file))
@@ -181,4 +181,23 @@ it('keeps JPEG decoding and additional writers out of loadDocument and its strea
   ]);
   expect(code).toMatch(/\bencodedStream\(reference\) \{/u);
   expect(code).toMatch(/\bdecodeStream\(reference, options/u);
+});
+
+it('keeps JPEG, inflate and predictor validation out of created documents', async () => {
+  const { modules } = await bundled('createDocument', ROOTS.createDocument);
+  expect(
+    sourceModules(modules).filter(
+      file => file.startsWith('jpeg/') || file === 'document/encodedImage.ts' || file === 'flate/inflate.ts' || file === 'filter/predictor.ts',
+    ),
+  ).toStrictEqual([]);
+});
+
+it('keeps JPEG decoding, inflate and predictor validation out of raw image preparation imported from the package entry', async () => {
+  // Messages that only the JPEG decoder, inflate, the predictor and encoded image validation throw, as markers of their code in a bundle.
+  const markers = ['JPEG decoding exceeds maxDecodeSteps', 'invalid backward distance', 'unknown PNG predictor tag', 'undefined image predictor'];
+  const raw = await bundled('prepareImage', 'index.ts');
+  expect(raw.code).toContain('image sample length does not match dimensions and colour space');
+  expect(markers.filter(marker => raw.code.includes(marker))).toStrictEqual([]);
+  const jpeg = await bundled('prepareJpegImage', 'index.ts');
+  expect(markers.filter(marker => jpeg.code.includes(marker))).toStrictEqual(markers);
 });

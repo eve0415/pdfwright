@@ -7,7 +7,17 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
  * - `color-conversion` — An incremental save cannot carry the colour conversion.
  * - `invalid-save-options` — The save options are not an object or name an invalid save mode.
- * - `invalid-image-options` — An image attachment supplies raw fields alongside a prepared source.
+ * - `invalid-image-options` — Image input mixes raw, encoded or prepared fields, names an invalid filter or supplies invalid limits.
+ * - `image-data-length` — Flate image data does not fill the declared row layout.
+ * - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
+ * - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
+ * - `image-jpeg-dimensions` — A JPEG frame is wider or taller than 65,500 pixels, the most libjpeg decodes.
+ * - `image-jpeg-dnl` — A JPEG uses DNL, which PDF pass-through does not support.
+ * - `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous, or a four-component JPEG has Adobe APP14 transform 1.
+ * - `image-jpeg-jfif-version` — A JFIF APP0 segment has a major version other than 1.
+ * - `image-jpeg-sampling` — A JPEG component's sampling factor does not divide the frame's largest factor in the same direction.
+ * - `image-jpeg-trailing-data` — Bytes follow the first JPEG end-of-image marker.
+ * - `invalid-image-data` — Encoded image data is malformed or uses an unsupported encoding.
  * - `invalid-form-matrix` — A placed form has a non-finite or singular matrix.
  * - `invalid-object-stream-mode` — The save options name an invalid object-stream mode.
  * - `object-streams-incremental` — An incremental save requests generation of object streams.
@@ -37,6 +47,16 @@ export type InvalidArgumentReason =
   | 'color-conversion'
   | 'invalid-save-options'
   | 'invalid-image-options'
+  | 'image-data-length'
+  | 'image-predictor-layout'
+  | 'image-jpeg-layout'
+  | 'image-jpeg-dimensions'
+  | 'image-jpeg-dnl'
+  | 'image-jpeg-color-transform'
+  | 'image-jpeg-jfif-version'
+  | 'image-jpeg-sampling'
+  | 'image-jpeg-trailing-data'
+  | 'invalid-image-data'
   | 'invalid-form-matrix'
   | 'invalid-object-stream-mode'
   | 'object-streams-incremental'

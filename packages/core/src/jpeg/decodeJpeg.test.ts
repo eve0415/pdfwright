@@ -300,6 +300,10 @@ const parseOffset = (run: () => void): number => {
 const adobe = (transform: number, identifier = 'Adobe'): Array<number> =>
   segment(0xee, [...Array.from(identifier, character => character.codePointAt(0) ?? 0), 0, 100, 0, 0, 0, 0, transform]);
 
+// JFIF 1.02: APP0 "JFIF\0", major and minor version, density units, X and Y density, thumbnail width and height: 14 bytes.
+const app0 = (identifier: string, major: number, length = 14): Array<number> =>
+  segment(0xe0, [...Array.from(identifier, character => character.codePointAt(0) ?? 0), major, 2, 0, 0, 1, 0, 1, 0, 0].slice(0, length));
+
 // A three-component 8 × 8 image whose Y, Cb and Cr data units are 129, 144 and 112, so that converting YCbCr to RGB changes every sample.
 const COLOUR: DcImage = { width: 8, height: 8, sampling: [0x11, 0x11, 0x11], differences: [1, 16, -16] };
 
@@ -653,6 +657,15 @@ describe('jpeg header segments', () => {
     expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [2], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
   });
 
+  it('refuses a selected DC table that lists a category above 11 even when the scan never codes it', () => {
+    // ITU-T T.81 (1992), F.1.2.1.1 and Table F.1: 8-bit samples code DC differences in categories 0 to 11. Codes 0 and 10 hold category 0 and the listed category, and the scan codes only category 0.
+    const listing = (category: number): Uint8Array => jpeg([Q_ONE, dht(0x00, [1, 1], [0, category]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]);
+    expect(decodedRows(listing(11))).toStrictEqual(filled(8, 8, 128));
+    expect(failure(() => decodeJpeg(listing(12)))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+    // The scan selects DC table 0, so the table at destination 1 is never used.
+    expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [1, 1], [0, 12]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
+  });
+
   it('refuses a repeated scan component of a three-component frame', () => {
     const components = [
       [1, 0x11, 0],
@@ -839,7 +852,6 @@ describe('jpeg entropy-coded data', () => {
     ['an undefined Huffman code', [Q_ONE, DC_ZERO, AC_EOB], [0x7f, 0xff, 0x00, 0xff, 0x00]],
     // ITU-T T.81 (1992), F.1.2.2.1: a zero size with a run other than 15 is end-of-block only for run 0.
     ['an AC run of 1 with size 0', [Q_ONE, DC_ZERO, dht(0x10, [1], [0x10])], [0x3f]],
-    ['a DC category of 17', [Q_ONE, dht(0x00, [1], [17]), AC_EOB], [0x3f]],
   ])('refuses %s while iterating rows', (_, tables, entropy) => {
     const image = decodeJpeg(jpeg([...tables, GRAY_FRAME, GRAY_SCAN], entropy));
     expect(failure(() => [...image.rows()])).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
@@ -1168,11 +1180,10 @@ const separately = (count: number): Array<ScanPlan> => Array.from({ length: coun
 // Decodes without converting colour, so that each component's samples can be read directly.
 const storedRows = (bytes: Uint8Array, options: DecodeJpegOptions = {}): Array<Uint8Array> => decodedRows(bytes, { ...options, colorTransform: 0 });
 
-// The code of a DC difference under a table of DC categories 15, 1 and 0 as 00, 01 and 10, followed by EOB as 0.
+// The code of a DC difference under DC_CATEGORIES, its category as four bits and then its magnitude bits, followed by EOB as 0.
 const code = (difference: number): string => {
-  const magnitude = Math.abs(difference);
-  const prefix = magnitude === 0 ? '10' : magnitude === 1 ? '01' : '00';
-  return `${prefix}${magnitude === 0 ? '' : magnitudeBits(difference, magnitude === 1 ? 1 : 15)}0`;
+  const category = difference === 0 ? 0 : Math.abs(difference).toString(2).length;
+  return `${category.toString(2).padStart(4, '0')}${category === 0 ? '' : magnitudeBits(difference, category)}0`;
 };
 // The Y samples of every pixel, decoded without colour conversion.
 const luma = (bytes: Uint8Array): Array<number> => storedRows(bytes).flatMap(row => [...row].filter((_, index) => index % 3 === 0));
@@ -1241,6 +1252,32 @@ describe('jpeg frames coded in several scans', () => {
       [],
     );
     expect(storedRows(bytes)).toStrictEqual(Array.from({ length: 8 }, () => Uint8Array.from(Array.from({ length: 8 }, () => [129, 131, 131]).flat())));
+  });
+
+  it('lists the major version of every JFIF segment with its fixed fields, including one between scans', () => {
+    const bytes = jpeg(
+      [
+        app0('JFIF\0', 1),
+        app0('JFIF\0', 3, 13),
+        app0('JFIFX', 4),
+        app0('JFIF\0', 0),
+        Q_ONE,
+        DC_ZERO,
+        AC_EOB,
+        sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+        sos([[1, 0x00]]),
+        entropyBytes('00'),
+        app0('JFIF\0', 7),
+        sos([
+          [2, 0x00],
+          [3, 0x00],
+        ]),
+        entropyBytes('0000'),
+      ],
+      [],
+    );
+    expect(decodeJpeg(bytes).jfifMajorVersions).toStrictEqual([1, 0, 7]);
+    expect(decodeJpeg(dcJpeg(COLOUR)).jfifMajorVersions).toStrictEqual([]);
   });
 
   it('dequantizes each component with the table installed when its scan starts', () => {
@@ -1369,28 +1406,30 @@ describe('jpeg frames coded in several scans', () => {
   });
 
   it('refuses a DC coefficient outside the 16-bit range of the coefficient buffer', () => {
-    // Each block's DC adds its difference to the previous block's.
-    const tables = [Q_ONE, dht(0x00, [0, 3], [15, 1, 0]), AC_EOB];
+    // Each block's DC adds its difference to the previous block's, and an 8-bit frame's largest difference is 2,047 (ITU-T T.81 (1992), Table F.1), so 16 such steps and one more reach each end of the range.
+    const tables = [Q_ONE, DC_CATEGORIES, AC_EOB];
     const lumaBlocks = (differences: ReadonlyArray<number>): Uint8Array =>
       jpeg(
         [
           ...tables,
-          sof({ height: 8, width: 24, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
+          sof({ height: 8, width: 8 * differences.length, components: [1, 2, 3].map(id => [id, 0x11, 0]) }),
           sos([[1, 0x00]]),
           entropyBytes(differences.map(difference => code(difference)).join('')),
           sos([[2, 0x00]]),
-          entropyBytes(code(0).repeat(3)),
+          entropyBytes(code(0).repeat(differences.length)),
           sos([[3, 0x00]]),
-          entropyBytes(code(0).repeat(3)),
+          entropyBytes(code(0).repeat(differences.length)),
         ],
         [],
       );
-    // 32,767 and −32,768 are stored; 128 + DC / 8 saturates to 255 and 0.
-    expect(luma(lumaBlocks([32_767, 0, 0]))).toStrictEqual(Array.from({ length: 8 * 24 }, () => 255));
-    expect(luma(lumaBlocks([-32_767, -1, 0]))).toStrictEqual(Array.from({ length: 8 * 24 }, () => 0));
+    const up = [...Array.from({ length: 16 }, () => 2047), 15];
+    const down = [...Array.from({ length: 16 }, () => -2047), -16];
+    // 32,767 and −32,768 are stored; 128 + DC / 8 saturates to 255 and 0 in every block, whose DCs are all at least 2,047 from 0.
+    expect(luma(lumaBlocks(up))).toStrictEqual(Array.from({ length: 8 * 8 * 17 }, () => 255));
+    expect(luma(lumaBlocks(down))).toStrictEqual(Array.from({ length: 8 * 8 * 17 }, () => 0));
     for (const differences of [
-      [32_767, 1, 0],
-      [-32_767, -1, -1],
+      [...up, 1],
+      [...down, -1],
     ]) {
       const image = decodeJpeg(lumaBlocks(differences));
       expect(failure(() => [...image.rows()])).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
@@ -1631,7 +1670,7 @@ describe('jpeg eighth-scale decoding', () => {
   ] as const)('checks %s at the limit and one past', (option, limit, reason) => {
     const bytes = scaledFixture(image, 'progressive', 0);
     expect(decodedRows(bytes, { ...EIGHTH, [option]: limit })).toStrictEqual(eighthRows(image));
-    const past = () => decodeJpeg(bytes, { ...EIGHTH, [option]: limit - 1 });
+    const past = () => decodedRows(bytes, { ...EIGHTH, [option]: limit - 1 });
     expect(past).toThrow(ResourceLimitError);
     expect(past).toThrow(expect.objectContaining({ reason }));
   });
@@ -1736,15 +1775,19 @@ describe('jpeg multi-scan limits', () => {
     expect(stepsFailure(() => decodeJpeg(BYTES, { maxScans: 2 }))).toBe('max-scans');
   });
 
-  it('refuses coefficients past maxCoefficientBytes before reading the entropy-coded data', () => {
-    expect(decodeJpeg(BYTES, { maxCoefficientBytes: 3 * 128 }).coefficientBytes).toBe(384);
-    expect(stepsFailure(() => decodeJpeg(BYTES, { maxCoefficientBytes: 3 * 128 - 1 }))).toBe('max-coefficient-bytes');
-    // A frame in one scan stores no coefficients.
-    expect(decodeJpeg(multiScanJpeg(IMAGE, [{ group: [0, 1, 2] }]), { maxCoefficientBytes: 1 }).coefficientBytes).toBe(0);
-    // A first scan of one component whose data never ends: reading it first would report truncation.
+  it('checks coefficients only when rows allocate their buffer', () => {
+    const header = decodeJpeg(BYTES, { maxCoefficientBytes: 383 });
+    expect(header.coefficientBytes).toBe(384);
+    const read = () => [...header.rows()];
+    expect(read).toThrow(ResourceLimitError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'max-coefficient-bytes' }));
+    expect(decodedRows(BYTES, { maxCoefficientBytes: 384 })).toStrictEqual(decodedRows(BYTES));
+    const single = multiScanJpeg(IMAGE, [{ group: [0, 1, 2] }], { quantization: [Q_EIGHT, Q1_EIGHT] });
+    expect(decodedRows(single, { maxCoefficientBytes: 1 })).toStrictEqual(decodedRows(BYTES));
     const unterminated = BYTES.subarray(0, BYTES.findIndex((value, index) => value === 0xda && BYTES[index - 1] === 0xff) + 12);
-    expect(failure(() => decodeJpeg(unterminated))).toStrictEqual({ type: 'parse', reason: 'image-truncated' });
-    expect(stepsFailure(() => decodeJpeg(unterminated, { maxCoefficientBytes: 383 }))).toBe('max-coefficient-bytes');
+    const truncated = () => decodeJpeg(unterminated, { maxCoefficientBytes: 383 });
+    expect(truncated).toThrow(ParseError);
+    expect(truncated).toThrow(expect.objectContaining({ reason: 'image-truncated' }));
   });
 
   it('counts segments, table definitions and entropy-coded bytes while reading the headers, and blocks, bytes and restart markers in rows', () => {
@@ -2672,6 +2715,8 @@ describe('jpeg DNL', () => {
         const options = { scale, colorTransform: 0 } as const;
         const expected = decodeJpeg(dcJpeg(picture), options);
         const actual = decodeJpeg(bytes, options);
+        expect([actual.hasDnl, expected.hasDnl, actual.byteLength]).toStrictEqual([true, false, bytes.length]);
+        expect(decodeJpeg(Uint8Array.from([...bytes, 7, 9]), options).byteLength).toBe(bytes.length);
         expect([actual.width, actual.height, actual.frameWidth, actual.frameHeight, actual.coefficientBytes]).toStrictEqual([
           expected.width,
           expected.height,

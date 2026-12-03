@@ -64,14 +64,8 @@ export const allocateCoefficients = (frame: Frame, coefficientsPerBlock: 1 | 64 
 const INT16_MIN = -32_768;
 const INT16_MAX = 32_767;
 
-/** Reads a sequential block's DC difference and adds it to the previous DC of its component (ITU-T T.81 (1992), F.1.1.5.1, F.2.1.3.1 and F.2.2.1). */
-export const readSequentialDc = (reader: EntropyReader, table: HuffmanTable, previous: number): number => {
-  const dcLength = reader.huffman(table);
-  if (dcLength > 16) {
-    return invalid(0, 'DC category is invalid');
-  }
-  return previous + reader.signed(dcLength);
-};
+/** Reads a sequential block's DC difference and adds it to the previous DC of its component (ITU-T T.81 (1992), F.1.1.5.1, F.2.1.3.1 and F.2.2.1). The scan header refuses a DC table that lists a category above 11, so the category read here is at most 11. */
+export const readSequentialDc = (reader: EntropyReader, table: HuffmanTable, previous: number): number => previous + reader.signed(reader.huffman(table));
 
 /** Reads a sequential block's AC run/size symbols (ITU-T T.81 (1992), F.2.2.2), optionally storing and dequantizing the values. */
 export const readSequentialAc = (
