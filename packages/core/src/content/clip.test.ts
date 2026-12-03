@@ -684,6 +684,18 @@ describe('clip work', () => {
   );
 
   it(
+    'counts the bands a quad reads with their entries, and walks every edge when the two together pass the edges of the path',
+    inOperationOf(() => {
+      // 16 edges in 16 bands: the quad's height, y 14 to 22, spans band 2, which lists 4 edges, and band 3, which lists 11, so it reads 2 bands and 15 entries, 17 in all, one more than the path's 16 edges.
+      const ys = [0, 70, 20, 20, 20, 70, 70, 45, 20, 100, 70, 70, 0, 0, 20, 70];
+      const clip = Clip.NONE.intersect(pathOf([ys.map((y, index) => [index * 10, y] as const)]), 'nonzero');
+      clip.classifyPoint(5, 50);
+      // 1 step for the path and 16 for the setup; the samples at x −5 and −2.5 lie outside the bounds, 1 step each, and those at (0, 14) and (0, 22) walk the 4 and 11 edges of their bands, 5 and 12 steps; then 2 for the bands read and 4 for each of the 16 edges make 103 steps.
+      expect(measured(() => clip.classifyQuad([-5, 14, 0, 14, 0, 22, -5, 22]))).toStrictEqual(['outside', 824]);
+    }),
+  );
+
+  it(
     'reads the bands a quad spans for a path of 16 edges, and walks every edge once they hold more entries than the path has edges',
     inOperationOf(() => {
       const comb = Clip.NONE.intersect(manyVertices(16), 'nonzero');
