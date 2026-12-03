@@ -454,6 +454,24 @@ describe('clip work', () => {
   );
 
   it(
+    'counts the points of subpaths of one point towards the 10,000 vertices past which a clip is not tested',
+    inOperationOf(() => {
+      // A triangle has 3 vertices, so 9,997 subpaths of one point make the limit and 9,998 pass it.
+      const clips = [9997, 9998].map(count => {
+        const path = triangle();
+        for (let index = 0; index < count; index++) {
+          path.moveTo(index % 97, index % 89);
+        }
+        return Clip.NONE.intersect(path, 'nonzero');
+      });
+      expect(clips.map(clip => [clip.vertices, clip.classifyPoint(50, 20)])).toStrictEqual([
+        [10_000, 'inside'],
+        [10_001, 'unknown'],
+      ]);
+    }),
+  );
+
+  it(
     'classifies every point and quad outside a clip made only of subpaths of one point, charging one step for each',
     inOperationOf(() => {
       const points = new PathBuilder(IDENTITY);
