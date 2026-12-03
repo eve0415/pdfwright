@@ -94,6 +94,37 @@ const refusedText = (content: ContentBuilder): void => {
 };
 
 describe('content.text', () => {
+  it('preserves the PDF bytes and per-glyph Unicode of text with only spacing marks', () => {
+    const face = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'Spacing-Mark',
+        glyphs: [{ advance: 500 }, { advance: 720 }, { advance: 290 }, { advance: 490 }],
+        characters: [
+          [0x9_15, 1],
+          [0x9_3f, 2],
+          [0x61, 3],
+        ],
+      }),
+    );
+    const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+    const font = embedFont(document, face);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 20);
+        text.show('किa');
+      });
+    });
+    const bytes = document.save().toBytes();
+    expect(digest(bytes)).toBe('fe5494d5f49549549383a92181726c0e');
+    const page = extractText(loadDocument(bytes), 0);
+    expect(page.actualText).toStrictEqual([]);
+    expect(page.glyphs.map(glyph => [glyph.gid, glyph.toUnicode])).toStrictEqual([
+      [1, 'क'],
+      [2, 'ि'],
+      [3, 'a'],
+    ]);
+  });
+
   it('writes the same content and font program for text without combining marks', () => {
     const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
     const font = embedFont(document, FONT);

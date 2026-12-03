@@ -108,8 +108,8 @@ const showCommands = (run: PreparedText, spacing: string, rise: string, size: nu
   for (const span of run.spans) {
     showCodes(next, span.start);
     commands.push(actualTextStart(span.text));
-    showCodes(span.start, span.start + 1);
     if (span.marks.length > 0) {
+      showCodes(span.start, span.start + 1);
       if (spacing !== '0') {
         commands.push('0 Tc\n');
       }
@@ -135,7 +135,7 @@ const showCommands = (run: PreparedText, spacing: string, rise: string, size: nu
         commands.push(`${spacing} Tc\n`);
       }
     }
-    showCodes(span.start + span.marks.length + 1, span.end);
+    showCodes(span.marks.length === 0 ? span.start : span.start + span.marks.length + 1, span.end);
     commands.push('EMC\n');
     next = span.end;
   }

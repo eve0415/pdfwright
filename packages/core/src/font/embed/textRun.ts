@@ -50,7 +50,7 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
   const scale = 1000 / font.unitsPerEm;
   let bounds: TrueTypeGlyphBounds['bounds'] | undefined;
   for (const cluster of sourceClusters(text)) {
-    const { glyphs } = mapCluster(cluster.units, font, internals);
+    const { glyphs, composed } = mapCluster(cluster.units, font, internals);
     const base = glyphs[0];
     if (base === undefined) {
       continue;
@@ -59,6 +59,10 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
       if (glyph.glyph === 0) {
         missing(glyph.codePoint, glyph.index);
       }
+    }
+    if (!composed && glyphs.every(glyph => !glyph.mark)) {
+      units.push(...glyphs);
+      continue;
     }
     const source = cluster.units.map(unit => unit.text).join('');
     if (glyphs.length === 1) {

@@ -134,6 +134,7 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
 interface ClusterMapping {
   readonly glyphs: ReadonlyArray<ClusterGlyph>;
   readonly exact: boolean;
+  readonly composed: boolean;
 }
 
 /** Maps a cluster using NFC composition when its composed glyphs are available, or the original characters and their variants. */
@@ -153,7 +154,7 @@ export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont,
         return { text, codePoint, index: base.index, glyph: baseGlyph(font, codePoint), mark: index > 0 && markClass(codePoint) > 1 };
       });
       if (glyphs.every(glyph => glyph.glyph !== 0)) {
-        return { glyphs, exact: true };
+        return { glyphs, exact: true, composed: true };
       }
     }
   }
@@ -163,5 +164,5 @@ export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont,
     exact &&= selector === undefined || (variant !== undefined && variant !== 0);
     return { text, codePoint, index, glyph: variant ?? baseGlyph(font, codePoint), mark: position > 0 && markClass(codePoint) > 1 };
   });
-  return { glyphs, exact };
+  return { glyphs, exact, composed: false };
 };
