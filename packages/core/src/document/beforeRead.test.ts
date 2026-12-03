@@ -295,6 +295,49 @@ describe('LoadOptions.beforeRead', () => {
     });
   });
 
+  it.each([
+    ['incremental', [member(20, 10, 0), inFile(10), decode(10), member(21, 10, 1)]],
+    // A full rewrite parses every object of the file again to copy it, then the members it copies verbatim.
+    [
+      'full',
+      [
+        inFile(10),
+        inFile(1),
+        inFile(2),
+        inFile(3),
+        inFile(4),
+        inFile(5),
+        member(22, 10, 2),
+        inFile(10),
+        decode(10),
+        inFile(6),
+        inFile(10),
+        inFile(11),
+        member(23, 10, 3),
+        member(20, 10, 0),
+        member(21, 10, 1),
+      ],
+    ],
+  ] as const)('reports each member an %s save reads to copy it verbatim when nothing parsed it, before the read', (mode, expected) => {
+    const { document, reads } = recorded(valid.bytes);
+    // Members 20 and 21 are replaced without being read, so that the save reads their source syntax first.
+    document.set(pdfReference(20, 0), { kind: 'name', bytes: latin1Bytes('FlateDecode') });
+    document.set(pdfReference(21, 0), { kind: 'null' });
+    expect(reads).toStrictEqual([]);
+    document.save({ mode }).toBytes();
+    expect(reads).toStrictEqual(expected);
+  });
+
+  it('reports no member a save copies verbatim from syntax whose parsed object the cache holds', () => {
+    const { document, reads } = recorded(valid.bytes);
+    document.get(pdfReference(20, 0));
+    expect(reads.splice(0)).toStrictEqual([member(20, 10, 0), inFile(10), decode(10)]);
+    document.set(pdfReference(20, 0), { kind: 'name', bytes: latin1Bytes('FlateDecode') });
+    document.set(pdfReference(21, 0), { kind: 'null' });
+    document.save({ mode: 'incremental' }).toBytes();
+    expect(reads).toStrictEqual([member(21, 10, 1)]);
+  });
+
   it.each([0, 1, 2, 3, 4, 5])('refuses load at its read %i without reconstructing the file', refused => {
     const cause = new Error('refused');
     const reads: Array<SourceRead> = [];

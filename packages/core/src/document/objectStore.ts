@@ -458,6 +458,24 @@ export class ObjectStore {
     }
   }
 
+  /**
+   * The syntax of object-stream member `objectNumber`, for reading it again to copy or compare it verbatim; undefined for an object no object stream holds, or a member its stream does not list.
+   * Unless the member's parsed object is cached, reading its syntax is reported to beforeRead as a parse of the member, before its object stream is decoded.
+   */
+  memberSyntax(objectNumber: number): Uint8Array | undefined {
+    this.enter();
+    const entry = this.index.get(objectNumber);
+    if (entry.type !== COMPRESSED) {
+      return undefined;
+    }
+    if (this.cachedObject(objectNumber) === undefined) {
+      this.announceObject(objectNumber);
+    }
+    const stream = this.objectStream(entry.location);
+    const member = stream.members[entry.generation];
+    return member === undefined ? undefined : stream.data.subarray(member.start, member.end);
+  }
+
   private parseCompressed(objectNumber: number, streamNumber: number, index: number, aside: Aside | undefined): StoredObject {
     const stream = aside === undefined ? this.objectStream(streamNumber) : aside(() => this.objectStream(streamNumber));
     let clean = true;
