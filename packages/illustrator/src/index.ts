@@ -1,3 +1,4 @@
+export { OUTPUT_REVISION } from './outputRevision.ts';
 export { writeIllustratorPdf } from './writeIllustratorPdf.ts';
 export type { WriteIllustratorPdfOptions } from './writeIllustratorPdf.ts';
 export { readIllustratorPdf } from './read/readIllustratorPdf.ts';

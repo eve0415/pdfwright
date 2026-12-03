@@ -1,5 +1,6 @@
 import type { CreatedSaveOptions, EncodedStream, ObjectStreamMode, PdfObject, SaveOptions, SegmentedStreamBytes, StreamBytes } from '@pdfwright/core';
 import type { DecodedPng, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
+import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
 import type { SpotColor } from '@pdfwright/illustrator';
 
 import {
@@ -21,12 +22,14 @@ import {
   parseTrueTypeFont,
   pdfDate,
   pdfName,
+  pdfLiteralString,
   pdfReference,
   pt,
   readContentOperations,
   splitByFont,
   rect,
   ResourceLimitError,
+  UnsupportedFeatureError,
   walkPaints,
   withBudget,
 } from '@pdfwright/core';
@@ -65,6 +68,7 @@ describe('public API', () => {
         'InvalidArgumentError',
         'InvalidProfileError',
         'MissingGlyphError',
+        'OUTPUT_REVISION',
         'ParseError',
         'PdfDictionaryEntries',
         'PdfwrightError',
@@ -150,15 +154,221 @@ describe('public API', () => {
         'writePdfX4Metadata',
       ],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
-      '@pdfwright/illustrator': ['IllustratorContainerError', 'readIllustratorPdf', 'writeIllustratorPdf'],
+      '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'writeIllustratorPdf'],
     });
   });
 });
 
 const integers = (...values: ReadonlyArray<number>) => values.map(value => ({ kind: 'integer', value }));
 
+const expectExhausted = (operation: () => void): void => {
+  expect(operation).toThrow(ResourceLimitError);
+  expect(operation).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+};
+
 const syntheticFont = (fsType: number) =>
   parseTrueTypeFont(syntheticTrueType({ name: 'PublicApi', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]], os2: { fsType } }));
+
+describe('borrowed loaded objects', () => {
+  const file = buildPdf([
+    {
+      xref: 'stream',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>>>' },
+        { number: 4, body: streamBody('/Filter/DCTDecode', 'J'.repeat(1024 * 1024)) },
+        { number: 5, body: streamBody('/Filter 7', 'filter bytes') },
+        { number: 6, body: streamBody('/F(x.dat)', 'external bytes') },
+        { number: 7, body: '<</Values[2 5]>>' },
+        { number: 8, body: '<< /Length 10 0 R /Filter /FlateDecode /DecodeParms 10 1 R >>\nstream\nabc\nendstream' },
+      ],
+      objectStreams: [
+        {
+          number: 9,
+          members: [
+            { number: 10, body: '3' },
+            { number: 11, body: '[13 29]' },
+          ],
+          encoding: 'flate',
+        },
+      ],
+      free: [{ number: 12, generation: 1 }],
+    },
+  ]);
+  const stream = pdfReference(4, 0);
+  const dictionary = pdfReference(7, 0);
+  const values = pdfName('Values').bytes;
+
+  it('returns the cached object while get returns a fresh copy', () => {
+    const document = loadDocument(file.bytes);
+    const borrowed = document.read(dictionary);
+    const copy = document.get(dictionary);
+    expect(document.read(dictionary)).toBe(borrowed);
+    expect(copy).toStrictEqual(borrowed);
+    expect(copy).not.toBe(borrowed);
+    if (copy.kind !== 'dictionary' || borrowed.kind !== 'dictionary') {
+      throw new Error('expected dictionaries');
+    }
+    expect(copy.entries.get(values)).not.toBe(borrowed.entries.get(values));
+  });
+
+  it('parses a distinct value after eviction and keeps the earlier value readable', () => {
+    const document = loadDocument(file.bytes, { parsedObjectCacheBytes: 0 });
+    const first = document.read(dictionary);
+    document.read(pdfReference(5, 0));
+    document.read(pdfReference(6, 0));
+    const next = document.read(dictionary);
+    expect(next).not.toBe(first);
+    if (first.kind !== 'dictionary' || next.kind !== 'dictionary') {
+      throw new Error('expected dictionaries');
+    }
+    expect([...first.entries.entries()]).toStrictEqual([[values, { kind: 'array', items: integers(2, 5) }]]);
+    expect([...next.entries.entries()]).toStrictEqual([...first.entries.entries()]);
+  });
+
+  it('borrows stored stream data from the input', () => {
+    const input = new Uint8Array(file.bytes.length + 19).subarray(19);
+    input.set(file.bytes);
+    const document = loadDocument(input);
+    const borrowed = document.read(stream);
+    const copy = document.get(stream);
+    if (borrowed.kind !== 'stream' || copy.kind !== 'stream') {
+      throw new Error('expected contiguous stream data');
+    }
+    const data = contiguousStreamBytes(borrowed.data);
+    const copiedData = contiguousStreamBytes(copy.data);
+    const start = file.text.indexOf('\nstream\n') + '\nstream\n'.length;
+    expect(data).toBe(borrowed.data);
+    expect(data).toStrictEqual(latin1Bytes('J'.repeat(1024 * 1024)));
+    expect(data.buffer).toBe(input.buffer);
+    expect(data.byteOffset).toBe(input.byteOffset + start);
+    expect(document.read(stream)).toBe(borrowed);
+    expect(copiedData).toStrictEqual(data);
+    expect(copiedData.buffer).not.toBe(input.buffer);
+  });
+
+  it('charges for parsing a stream and for copying its payload only on get', () => {
+    const parseBytes = 698;
+    const copyBytes = parseBytes + 1024 * 1024;
+    expectExhausted(() => {
+      const document = loadDocument(file.bytes);
+      return withBudget([document], { maxProcessedBytes: parseBytes - 1 }, () => document.read(stream));
+    });
+    const document = loadDocument(file.bytes);
+    const borrowed = withBudget([document], { maxProcessedBytes: parseBytes }, () => document.read(stream));
+    expect(borrowed.kind).toBe('stream');
+    expect(withBudget([document], { maxProcessedBytes: 0 }, () => document.read(stream))).toBe(borrowed);
+
+    expectExhausted(() => {
+      const fresh = loadDocument(file.bytes);
+      return withBudget([fresh], { maxProcessedBytes: copyBytes - 1 }, () => fresh.get(stream));
+    });
+    const fresh = loadDocument(file.bytes);
+    expect(withBudget([fresh], { maxProcessedBytes: copyBytes }, () => fresh.get(stream))).toStrictEqual(borrowed);
+  });
+
+  it.each([
+    { number: 5, name: 'Filter', value: { kind: 'integer', value: 7 }, data: 'filter bytes', error: ParseError, reason: 'stream-filter' },
+    { number: 6, name: 'F', value: pdfLiteralString('x.dat'), data: 'external bytes', error: UnsupportedFeatureError, reason: 'external-stream' },
+  ])('reads the stored bytes and /$name entry when encodedStream refuses the stream', ({ number, name, value, data, error, reason }) => {
+    const document = loadDocument(file.bytes);
+    const reference = pdfReference(number, 0);
+    const borrowed = document.read(reference);
+    if (borrowed.kind !== 'stream') {
+      throw new Error('expected a stream');
+    }
+    expect([...borrowed.dictionary.entries()]).toStrictEqual([
+      [pdfName(name).bytes, value],
+      [pdfName('Length').bytes, { kind: 'integer', value: data.length }],
+    ]);
+    expect(borrowed.data).toStrictEqual(latin1Bytes(data));
+    expect(() => document.encodedStream(reference)).toThrow(error);
+    expect(() => document.encodedStream(reference)).toThrow(expect.objectContaining({ reason }));
+  });
+
+  it('resolves a compressed Length without following DecodeParms', () => {
+    const document = loadDocument(file.bytes);
+    const reference = pdfReference(8, 0);
+    const borrowed = document.read(reference);
+    if (borrowed.kind !== 'stream') {
+      throw new Error('expected a stream');
+    }
+    expect([...borrowed.dictionary.entries()]).toStrictEqual([
+      [pdfName('Length').bytes, pdfReference(10, 0)],
+      [pdfName('Filter').bytes, pdfName('FlateDecode')],
+      [pdfName('DecodeParms').bytes, pdfReference(10, 1)],
+    ]);
+    expect(borrowed.data).toStrictEqual(latin1Bytes('abc'));
+    expect(document.warnings).toStrictEqual([]);
+    expect(() => document.encodedStream(reference)).toThrow(ParseError);
+    expect(() => document.encodedStream(reference)).toThrow(expect.objectContaining({ name: 'GenerationMismatchError', offset: 0 }));
+  });
+
+  it('reads absent, free and deleted references as null and borrows edits', () => {
+    const document = loadDocument(file.bytes);
+    for (const reference of [pdfReference(99, 0), pdfReference(12, 1)]) {
+      expect(document.read(reference)).toStrictEqual({ kind: 'null' });
+      expect(document.read(reference)).toStrictEqual(document.get(reference));
+    }
+    const edit: PdfObject = { kind: 'array', items: [pdfName('Updated'), { kind: 'integer', value: 5 }] };
+    document.set(dictionary, edit);
+    const borrowed = document.read(dictionary);
+    expect(borrowed).toStrictEqual(edit);
+    expect(borrowed).not.toBe(edit);
+    expect(document.read(dictionary)).toBe(borrowed);
+    document.delete(dictionary);
+    expect(document.read(dictionary)).toStrictEqual({ kind: 'null' });
+    expect(borrowed).toStrictEqual(edit);
+  });
+
+  it('reads a compressed object and applies the generation mismatch policy', () => {
+    const document = loadDocument(file.bytes);
+    const reference = pdfReference(11, 0);
+    const borrowed = document.read(reference);
+    expect(borrowed).toStrictEqual({ kind: 'array', items: integers(13, 29) });
+    expect(document.read(reference)).toBe(borrowed);
+    const wrong = pdfReference(11, 1);
+    expect(() => document.read(wrong)).toThrow(ParseError);
+    expect(() => document.read(wrong)).toThrow(expect.objectContaining({ name: 'GenerationMismatchError', offset: 0 }));
+    expect(loadDocument(file.bytes, { generationMismatch: 'null' }).read(wrong)).toStrictEqual({ kind: 'null' });
+  });
+
+  it('exposes read-only objects, dictionary entries, array items and scalar fields', () => {
+    const document = loadDocument(file.bytes);
+    const borrowed = document.read(dictionary);
+    expectTypeOf(borrowed).toEqualTypeOf<ReadonlyPdfObject>();
+    expectTypeOf<PdfObject>().toExtend<ReadonlyPdfObject>();
+    expectTypeOf<ReadonlyPdfObject>().not.toExtend<PdfObject>();
+    if (borrowed.kind !== 'dictionary') {
+      throw new Error('expected a dictionary');
+    }
+    expectTypeOf(borrowed.entries).toEqualTypeOf<ReadonlyPdfDictionary>();
+    expectTypeOf(borrowed.entries.get(values)).toEqualTypeOf<ReadonlyPdfDirectObject | undefined>();
+    expectTypeOf<'set'>().not.toExtend<keyof ReadonlyPdfDictionary>();
+    const array = borrowed.entries.get(values);
+    expect(array).toStrictEqual({ kind: 'array', items: integers(2, 5) });
+    const borrowedStream = document.read(stream);
+    if (borrowedStream.kind !== 'stream' || array?.kind !== 'array') {
+      throw new Error('expected a stream and an array');
+    }
+    const [integer] = array.items;
+    if (integer?.kind !== 'integer') {
+      throw new Error('expected an integer');
+    }
+    // @ts-expect-error Borrowed stream dictionaries do not expose set.
+    expectTypeOf<typeof borrowedStream.dictionary.set>().toExtend<unknown>();
+    // @ts-expect-error Borrowed arrays do not expose push.
+    expectTypeOf<typeof array.items.push>().toExtend<unknown>();
+    expectTypeOf(() => {
+      // @ts-expect-error Replacing an object requires a mutable PDF value.
+      document.set(dictionary, borrowed);
+      // @ts-expect-error Borrowed integer fields are read-only.
+      integer.value = 1;
+    }).toEqualTypeOf<() => void>();
+  });
+});
 
 describe('@pdfwright/core', () => {
   it('reads the encoded and decoded bytes of a loaded stream', () => {

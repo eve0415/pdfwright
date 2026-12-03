@@ -53,6 +53,30 @@ export type PdfObject = PdfDirectObject | { kind: 'stream'; dictionary: PdfDicti
 /** An object number and generation pair resolved under ISO 32000-1:2008, 7.3.10; `pdfReference` checks their numeric bounds. */
 export type PdfReference = Extract<PdfObject, { kind: 'reference' }>;
 
+/** A borrowed PDF dictionary. Leave its keys, values and their bytes unchanged. */
+export interface ReadonlyPdfDictionary {
+  get(nameBytes: Uint8Array): ReadonlyPdfDirectObject | undefined;
+  has(nameBytes: Uint8Array): boolean;
+  readonly size: number;
+  entries(): IterableIterator<readonly [Uint8Array, ReadonlyPdfDirectObject]>;
+}
+
+/** A borrowed direct PDF value. Leave its contents and byte arrays unchanged. */
+export type ReadonlyPdfDirectObject =
+  | { readonly kind: 'null' }
+  | { readonly kind: 'boolean'; readonly value: boolean }
+  | { readonly kind: 'integer'; readonly value: number }
+  | { readonly kind: 'real'; readonly value: number | Length }
+  | Readonly<PdfName>
+  | Readonly<PdfString>
+  | { readonly kind: 'array'; readonly items: ReadonlyArray<ReadonlyPdfDirectObject> }
+  | { readonly kind: 'dictionary'; readonly entries: ReadonlyPdfDictionary }
+  | Readonly<PdfReference>
+  | { readonly kind: 'invalid'; readonly bytes: Uint8Array; readonly reason: InvalidObjectReason };
+
+/** A borrowed PDF object. Keep its values and byte arrays unchanged and their buffers attached. */
+export type ReadonlyPdfObject = ReadonlyPdfDirectObject | { readonly kind: 'stream'; readonly dictionary: ReadonlyPdfDictionary; readonly data: StreamBytes };
+
 /**
  * Copies name bytes after enforcing the 127-byte and no-null limits in ISO 32000-1:2008, 7.3.5 and Annex C, Table C.1.
  * @param bytes The original PDF name bytes without a slash.
@@ -150,7 +174,7 @@ export const pdfDictionary = (entries: PdfDictionaryEntries = new PdfDictionaryE
 });
 
 // ISO 32000-1:2008, 7.3.10 and Annex C, Table C.1.
-export const validateReferenceNumbers = (objectNumber: number, generation: number): void => {
+const validateReferenceNumbers = (objectNumber: number, generation: number): void => {
   if (!Number.isSafeInteger(objectNumber) || objectNumber < 1 || objectNumber > 2_147_483_647) {
     throw new InvalidArgumentError('invalid object number');
   }

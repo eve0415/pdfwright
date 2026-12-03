@@ -71,6 +71,8 @@ Tests are colocated with the code they test, and the file suffix decides where a
 | Public API  | each package entry through its specifier only, and the names it exports                                   | `tests/publicApi.test.ts`                                | the five runtime projects           |
 | Package     | the packed tarballs, installed outside the repository and imported                                        | `scripts/checkPackages.ts`                               | Node, Bun and Deno, after the build |
 
+When identical input and options produce different written bytes, raise the `OUTPUT_REVISION` of each package whose written bytes change and re-record its pinned hashes, including when correcting output. A core change that moves an Illustrator hash raises both revisions.
+
 Inside the test suite the package names resolve to the source entries through each package's `exports`. The `publishConfig.exports` that npm consumers receive must name the same subpaths, which `scripts/packageManifest.ts` checks wherever a manifest is read, and only `check:packages` imports through it.
 
 Every new or changed test follows these rules.

@@ -32,6 +32,8 @@ Calling `save()` or `save(undefined)` defaults to `objectStreams: 'preserve'`, w
 
 Both modes use the same trailer `ID` when `fileIdentifier` is supplied or an XMP packet is written. The XMP identifier is derived from the objects before packing so it can be used in the packet and the trailer. In other cases the identifier hashes the serialized body and trailer fields, so it depends on the layout written. Repeated saves with the same options produce the same bytes. `toStream()` reads the saved chunks. Each span of segmented stream data is emitted as its own chunk, and a contiguous stream of 16,384 bytes or more remains a view of its stored array.
 
+`OUTPUT_REVISION` tracks changes to written bytes across releases. See [Output revisions](https://github.com/eve0415/pdfwright/blob/main/docs/writing.md#output-revisions) for the cross-runtime guarantee.
+
 ## Writing images
 
 `document.image(options)` accepts raw `ImageOptions`: positive integer `width` and `height`, `samples`, and either an 8-bit `colorSpace` (`'DeviceGray'`, `'DeviceRGB'`, `'DeviceCMYK'` or a Separation from this document) or `'ImageMask'` with `bitsPerComponent: 1`.
@@ -322,25 +324,33 @@ Both decoders check their size limits against the headers before decoding any sa
 
 ## Locating loaded objects
 
-`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged. It throws `InvalidArgumentError` for a value that is not a PDF reference.
+`LoadedDocument.objectLocation(reference): ObjectLocation` queries the loaded cross-reference index without reading any object or decoding any stream. It works inside and outside an operation, spends none of its budget, and leaves warnings and caches unchanged. It accepts every reference a parse can produce, whatever its numbers: object 0, object numbers past 2,147,483,647, negative numbers and any generation are looked up like the rest, and the answer matches what `get` of the reference does. It throws `InvalidArgumentError` for a value that is not a PDF reference, or whose object number or generation is not a safe integer.
 
-| Result                                     | Meaning                                                                                                              |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `{ kind: 'file', offset }`                 | Byte offset from the start of the input.                                                                             |
-| `{ kind: 'object-stream', stream, index }` | Object number of the containing stream and the member's zero-based index within it.                                  |
-| `{ kind: 'free' }`                         | The index marks the object number free, regardless of the reference's generation.                                    |
-| `{ kind: 'absent' }`                       | No entry, or an in-use entry whose generation does not match the reference. Object-stream members have generation 0. |
+| Result                                     | Meaning                                                                                                     |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `{ kind: 'file', offset }`                 | Byte offset from the start of the input.                                                                    |
+| `{ kind: 'object-stream', stream, index }` | Object number of the containing stream and the member's zero-based index within it.                         |
+| `{ kind: 'free' }`                         | The index marks the object number free, regardless of the reference's generation.                           |
+| `{ kind: 'other-generation', generation }` | The object number is in use with another generation, `generation`. Object-stream members have generation 0. |
+| `{ kind: 'absent' }`                       | The index has no entry for the object number.                                                               |
 
-Generation mismatches return `absent` under either `generationMismatch` policy. The query reports the newest cross-reference entries, or the reconstructed index after recovery of a damaged file, even if reading an indexed object would fail. It describes source storage rather than cache contents or pending edits: edited and deleted objects keep their original locations, and newly added objects return `absent`. Saving does not change these results; load the saved bytes to query their locations.
+A generation mismatch returns `other-generation` under either `generationMismatch` policy; reading that reference throws a `ParseError` named `GenerationMismatchError` under the default policy and reads as null under `'null'`. The query reports the newest cross-reference entries, or the reconstructed index after recovery of a damaged file, even if reading an indexed object would fail. It describes source storage rather than cache contents or pending edits: edited and deleted objects keep their original locations, and newly added objects return `absent`. Saving does not change these results; load the saved bytes to query their locations.
 
-## Reading loaded streams
+## Reading loaded objects and streams
+
+`LoadedDocument.read(reference)` borrows a `ReadonlyPdfObject` from the loaded document or its edits. The value stays valid while the document is in use. Leave the value, its contents and its byte arrays unchanged, and keep their buffers attached. Reading the same reference again reuses the parsed object while it is cached. After eviction the next read parses it again. Free, absent and deleted references read as null, and generation mismatches follow the same policy as `get`.
+
+Changing a cached value can make later reads and inspections silently wrong, even when a full save still copies the object's untouched source bytes.
+The read-only types allow some values taken from a borrowed object to be assigned to mutable types, so use `get(reference)` for a copy you can change.
+
+For streams, `read` returns the dictionary and stored bytes without interpreting `/F`, `/Filter` or `/DecodeParms`. It can return streams that `encodedStream` refuses because of those entries. Parsing still resolves an indirect `/Length`, which can require decoding an object stream. A converted image generates fresh stream bytes on each read.
 
 `decodeStream(reference).data` is a `Uint8Array<ArrayBuffer>` owned by the caller. `encodedStream(reference).data` can share the document’s backing buffers. `contiguousStreamBytes` preserves the backing type of a contiguous input and allocates an `ArrayBuffer` when joining spans.
 
 `LoadedDocument.encodedStream(reference)` returns the stream dictionary, stored bytes and filter chain. It follows references to the filter names and parameter dictionaries one step per entry. The returned dictionary and filter parameter dictionaries are copies. The dictionary holds the entries as written, including edits, so `Length` may differ from `data.byteLength`. Each read checks the retained spans before returning them, including when the stream is cached.
 For an appended image made from a prepared source, `data` shares the encoded bytes with later saves and with other documents that attach that source.
 
-`PdfObject` stream data and `EncodedStream.data` use `StreamBytes`. Data held by one span is a `Uint8Array`. `SegmentedStreamBytes` has a `byteLength` and at least two nonempty `spans` in stream order, which may share a backing buffer. A loaded stream can point directly into the input segments. Edited data may share its arrays with the document, and generated streams return fresh bytes. Leave these arrays intact and keep their buffers attached by avoiding transfers. An operation that reaches a borrowed buffer that was detached or resized below its retained byte range throws `InvalidArgumentError` with reason `detached-input`. `get(reference)` returns a fresh copy of the object, including a fresh array for each span. Use `contiguousStreamBytes(data)` when an API needs one array. It borrows a contiguous array and joins segmented data into a new one.
+`PdfObject` stream data, `ReadonlyPdfObject` stream data and `EncodedStream.data` use `StreamBytes`. Data held by one span is a `Uint8Array`. `SegmentedStreamBytes` has a `byteLength` and at least two nonempty `spans` in stream order, which may share a backing buffer. A loaded stream can point directly into the input segments. Edited data may share its arrays with the document, and generated streams return fresh bytes. Leave these arrays intact and keep their buffers attached by avoiding transfers. An operation that reaches a borrowed buffer that was detached or resized below its retained byte range throws `InvalidArgumentError` with reason `detached-input`. `get(reference)` returns a fresh copy of the object, including a fresh array for each span. Use `contiguousStreamBytes(data)` when an API needs one array. It borrows a contiguous array and joins segmented data into a new one.
 
 `createDocument().object(value)`, loaded-document object additions and replacements, and page resource additions take a snapshot of the span list and create a fixed-length view of each span over the same buffer, including shared or resizable buffers. Growing a buffer does not extend a retained span. A stream supplied as a single array in shared or resizable memory is copied. Segmented data without at least two nonempty `Uint8Array` spans or whose lengths do not add up to `byteLength` throws `InvalidArgumentError` with reason `invalid-stream-data`. `serializeObject` checks the same rules and returns contiguous PDF syntax and stream bytes.
 
