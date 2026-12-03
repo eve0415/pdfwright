@@ -227,3 +227,101 @@ describe('a processed-bytes cap on a paint walk', () => {
     ]);
   });
 });
+
+// Extracts the text with this cap, or with none, from the first paint's callback of an uncapped walk, and returns how the extraction and the walk ended and the bytes the extraction charged to the walk.
+const inWalk = (maxProcessedBytes?: number) => {
+  const document = load();
+  let inner = 'not run';
+  let charged = 0;
+  let first = true;
+  const walk = outcomeOf(() =>
+    walkPaints(document, 0, () => {
+      if (first) {
+        first = false;
+        const before = currentMeter().used;
+        inner = outcomeOf(() => extractText(document, 0, maxProcessedBytes === undefined ? {} : { maxProcessedBytes }));
+        charged = currentMeter().used - before;
+      }
+      return undefined;
+    }),
+  );
+  return { inner, walk, charged };
+};
+
+describe('a processed-bytes cap on a call made inside another call on the document', () => {
+  it('caps the inner call at the limit and one byte under it, charging the outer call what it spent, while the outer call goes on', () => {
+    const { charged } = inWalk();
+    expect([inWalk(charged), inWalk(charged - 1).inner, inWalk(charged - 1).walk]).toStrictEqual([
+      { inner: 'done', walk: 'done', charged },
+      'max-processed-bytes',
+      'done',
+    ]);
+  });
+});
+
+describe('a processed-bytes cap and image work', () => {
+  // A flat RGB image of 64 by 64 samples, which declares 12,288 decoded bytes.
+  const side = 64;
+  const declared = side * side * 3;
+  const created = createDocument();
+  const image = created.image({ width: side, height: side, colorSpace: 'DeviceRGB', bitsPerComponent: 8, samples: new Uint8Array(declared).fill(0x80) });
+  created.addPage({ mediaBox: rect(pt(0), pt(0), pt(side), pt(side)) }).draw(page => {
+    page.image(image, [side, 0, 0, side, 0, 0]);
+  });
+  const source = created.save().toBytes();
+  const options = { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' }, pdfx: false } as const;
+
+  // Walks a document whose image limit is the image's declared size, running `work` once from the first paint's callback, with no cap and with the largest cap.
+  const walked = (work: (document: LoadedDocument) => void): ReadonlyArray<string> =>
+    [{}, { maxProcessedBytes: Number.MAX_SAFE_INTEGER }].map(cap => {
+      const document = loadDocument(source, { parsedObjectCacheBytes: 0, maxImageBytes: declared });
+      let first = true;
+      const visit = (): undefined => {
+        if (first) {
+          first = false;
+          work(document);
+        }
+        return undefined;
+      };
+      return outcomeOf(() => walkPaints(document, 0, visit, cap));
+    });
+
+  it('leaves the image budget of each read of a streamed save made from a callback as it is without a cap', () => {
+    expect(
+      walked(document => {
+        convertToCmyk(document, options);
+        const saved = document.save();
+        saved.toBytes();
+        saved.toBytes();
+      }),
+    ).toStrictEqual(['done', 'done']);
+  });
+
+  it('lets a call on the document made from a callback share the images the call has already charged, as it does without a cap', () => {
+    expect(
+      walked(document => {
+        convertToCmyk(document, options);
+        document.save();
+      }),
+    ).toStrictEqual(['done', 'done']);
+  });
+});
+
+describe('options a caller without type checking passes', () => {
+  it('refuses a document loadDocument did not return before reading null options, as without the option', () => {
+    const copy = { ...load() };
+    const calls = [
+      // @ts-expect-error -- options must be an object
+      () => walkPaints(copy, 0, () => undefined, null),
+      // @ts-expect-error -- options must be an object
+      () => extractText(copy, 0, null),
+      // @ts-expect-error -- options must be an object
+      () => listFonts(copy, null),
+      // @ts-expect-error -- options must be an object
+      () => listColorants(copy, null),
+    ];
+    for (const call of calls) {
+      expect(call).toThrow(InvalidArgumentError);
+    }
+  });
+});

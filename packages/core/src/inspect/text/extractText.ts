@@ -173,7 +173,7 @@ export interface ExtractTextOptions {
   readonly maxContentBytes?: number;
   /**
    * The bytes the whole call may process, the objects and streams it parses and decodes, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
-   * The call runs under the smaller of this and the document's own limit, and inside a `withBudget` scope, or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`. Default: the document's limit, also when `null`.
+   * The call runs under the smaller of this and the document's own limit, and inside a `withBudget` scope, or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`. Only processed bytes are capped: image limits are as without the option. Default: the document's limit, also when `null`.
    */
   readonly maxProcessedBytes?: number;
   /**

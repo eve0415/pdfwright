@@ -38,6 +38,17 @@ interface Operation {
 // The library is synchronous, so one slot holds the operation running now.
 let active: Operation | undefined;
 
+// The processed-bytes caps running now, each on the documents it names, innermost last.
+const caps: Array<{ readonly owners: ReadonlyArray<object>; readonly meter: WorkBudget }> = [];
+
+// `meter`, made to count every charge also against each running cap on any of `owners` that it does not count against already.
+const capped = (owners: ReadonlyArray<object>, meter: WorkBudget): WorkBudget => {
+  const reached = caps.flatMap(cap =>
+    cap.owners.some(owner => owners.includes(owner)) && cap.meter !== meter && !meter.enclosing.includes(cap.meter) ? [cap.meter] : [],
+  );
+  return reached.length === 0 ? meter : processedBytesBudget(Number.POSITIVE_INFINITY, [meter, ...reached]);
+};
+
 const GIBIBYTE = 1024 * 1024 * 1024;
 
 /** The default processed-bytes budget of one operation on a source of `sourceLength` bytes: 1 GiB or 64 times the source, whichever is larger. */
@@ -84,9 +95,11 @@ export const chargeImage = (image: WeakKey, bytes: number): void => {
 };
 
 // Runs `run` with an operation of these parts as the running one, installed over whatever ran before, and puts that back afterwards.
+// Its meter also counts against every running cap on its documents.
 const installed = <T>(operation: Omit<Operation, 'outer'>, run: () => T): T => {
   const outer = active;
-  active = { ...operation, outer };
+  const { budgets } = operation;
+  active = { ...operation, budgets: { ...budgets, meter: capped(operation.owners, budgets.meter) }, outer };
   try {
     return run();
   } finally {
@@ -158,9 +171,23 @@ const withinScopes = <T>(owners: ReadonlyArray<object>, limits: OperationLimits,
 export const withOperation = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const outer = active;
   if (outer?.kind === 'call' && owners.every(owner => outer.owners.includes(owner))) {
-    return run();
+    // A cap opened inside the outer call since it started needs a meter that counts against it; everything else stays shared.
+    return capped(owners, outer.budgets.meter) === outer.budgets.meter ? run() : installed(outer, run);
   }
   return withinScopes(owners, limits, run);
+};
+
+/**
+ * Runs `run` with a cap of `limit` processed bytes on `owners`: the meter of the running operation, and of every operation on any of `owners` started while `run` is on the stack, also counts against the cap, so that their charges together cannot pass it.
+ * Only the processed bytes are capped: the operations' budgets, image budgets and images already charged are what they are without the cap.
+ */
+export const withCap = <T>(owners: ReadonlyArray<object>, limit: number, run: () => T): T => {
+  caps.push({ owners, meter: processedBytesBudget(limit) });
+  try {
+    return run();
+  } finally {
+    caps.pop();
+  }
 };
 
 /**

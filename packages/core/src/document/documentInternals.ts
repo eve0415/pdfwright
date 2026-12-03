@@ -3,7 +3,7 @@ import type { LoadedDocument } from './loadDocument.ts';
 import type { PageEntry } from './pageTree.ts';
 import type { DocumentStructure, SaveBase } from './readStructure.ts';
 
-import { withOperation, withScope } from './operation.ts';
+import { withCap, withOperation } from './operation.ts';
 
 /** What other parts of the library read from a loaded document; the public interface does not expose it. */
 export interface DocumentInternals {
@@ -43,19 +43,18 @@ export const internalsOf = (document: LoadedDocument): DocumentInternals | undef
 export const withDocumentOperation = <T>(document: LoadedDocument, run: () => T): T => withCappedDocumentOperation(document, undefined, run);
 
 /**
- * Runs a public operation on `document` as `withDocumentOperation` does, or, with `maxProcessedBytes`, as a budget scope on the document capped at the smaller of it and the document's own limit.
- * The capped scope lies inside any running call or scope on the document, so it never spends more than they have left and every byte it spends counts against them as well. Building the pending fonts, and every call on the document made while it runs, such as from a callback, are inside the cap.
+ * Runs a public operation on `document` as `withDocumentOperation` does, with, given `maxProcessedBytes`, a cap of the smaller of it and the document's own limit on the bytes it processes.
+ * The cap counts every byte the operation charges and every byte charged by an operation on the document started while it runs, such as from a callback, including building the pending fonts; the operation's budgets are otherwise those it has without the cap.
  */
 export const withCappedDocumentOperation = <T>(document: LoadedDocument, maxProcessedBytes: number | undefined, run: () => T): T => {
   const parts = internals.get(document);
   if (parts === undefined) {
     return run();
   }
-  const work = (): T => {
-    parts.materializeFonts();
-    return run();
-  };
-  return maxProcessedBytes === undefined
-    ? withOperation([document], parts, work)
-    : withScope([document], { maxProcessedBytes: Math.min(maxProcessedBytes, parts.maxProcessedBytes), maxImageBytes: parts.maxImageBytes }, work);
+  const operation = (): T =>
+    withOperation([document], parts, () => {
+      parts.materializeFonts();
+      return run();
+    });
+  return maxProcessedBytes === undefined ? operation() : withCap([document], Math.min(maxProcessedBytes, parts.maxProcessedBytes), operation);
 };
