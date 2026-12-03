@@ -31,6 +31,7 @@ const FONT = parseTrueTypeFont(
       { advance: 1000, box: [40, 0, 900, 810] },
       { advance: 910, box: [0, 0, 800, 840] },
       { advance: 600, box: [100, 600, 300, 700] },
+      { advance: 320 },
     ],
     characters: [
       [0x53, 1],
@@ -53,6 +54,8 @@ const FONT = parseTrueTypeFont(
       [0x30_99, 3],
       [0x30_4b, 1],
       [0x30_4c, 8],
+      [0x20_0b, 10],
+      [0x20_0d, 10],
     ],
     variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0x53, 8]] }],
   }),
@@ -148,7 +151,7 @@ describe('combining marks in show', () => {
       ],
     ] as const) {
       const glyphs = show(input).glyphs.toSorted((left, right) => (left.gid ?? 0) - (right.gid ?? 0));
-      expect(glyphs.map(glyph => [glyph.gid, ...glyph.origin])).toStrictEqual(expected.map(([gid, x, y]) => [gid, expect.closeTo(x, 8), expect.closeTo(y, 8)]));
+      expect(glyphs.map(glyph => [glyph.gid, ...glyph.origin.map(position => Number(position.toFixed(8)))])).toStrictEqual(expected);
     }
   });
 
@@ -176,6 +179,21 @@ describe('combining marks in show', () => {
       [5, [68, 23]],
     ]);
     expect(sources(page)).toBe('Q\u0301aaa');
+  });
+
+  it('attaches a mark to the base across default-ignorable characters and preserves their advances', () => {
+    const input = 'Q\u200d\u200b\u0301a';
+    const page = show(input);
+    expect(page.actualText.map(span => span.text)).toStrictEqual(['Q\u200d\u200b\u0301']);
+    expect(page.glyphs.map(glyph => [glyph.gid, ...glyph.origin])).toStrictEqual([
+      [1, 20, 40],
+      [3, expect.closeTo(22.6, 8), 45.65],
+      [10, expect.closeTo(34.4, 8), 40],
+      [10, expect.closeTo(40.8, 8), 40],
+      [5, expect.closeTo(47.2, 8), 40],
+    ]);
+    expect(sources(page)).toBe(input);
+    expect(FONT.textWidth(input, 20)).toBeCloseTo(47.2 - 20 + 9.8, 8);
   });
 
   it('reports a missing mark at its original UTF-16 offset', () => {

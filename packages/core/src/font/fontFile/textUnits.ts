@@ -3,7 +3,7 @@ import type { TrueTypeInternals } from './trueTypeInternals.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
-import { markClass, markPattern } from './markProperties.ts';
+import { isDefaultIgnorable, markClass, markPattern } from './markProperties.ts';
 import { isVariationSelector, trueTypeInternalsOf } from './trueTypeInternals.ts';
 
 // ISO 32000-1:2008, 9.10.3: a ToUnicode destination holds at most 512 bytes of UTF-16BE.
@@ -85,7 +85,7 @@ interface ClusterGlyph extends TextUnit {
 
 export const hasMarkCodePoints = (text: string): boolean => markPattern.test(text);
 
-/** Groups a base and the marks that follow it, keeping each variation selector with its own character. */
+/** Groups a base and the marks that follow it across default-ignorable characters, keeping each variation selector with its own character. */
 export function* sourceClusters(text: string): Generator<SourceCluster> {
   let units: Array<SourceUnit> = [];
   let start = 0;
@@ -93,6 +93,8 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
   let hasBase = false;
   let open = false;
   let unitsLength = 0;
+  let lookahead = 0;
+  let followedByMark = false;
   for (const character of text) {
     const at = index;
     index += character.length;
@@ -110,14 +112,27 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
       continue;
     }
     const isMark = markClass(codePoint) !== 0;
-    if (!hasBase || !isMark) {
+    const ignorable = isDefaultIgnorable(codePoint);
+    if (!isMark && ignorable && hasBase && at >= lookahead) {
+      // Skip each intervening ignorable once, even when several precede the next mark.
+      lookahead = index;
+      for (let next = text.codePointAt(lookahead); next !== undefined; next = text.codePointAt(lookahead)) {
+        if (!isDefaultIgnorable(next) || (markClass(next) !== 0 && !isVariationSelector(next))) {
+          break;
+        }
+        lookahead += next > 0xff_ff ? 2 : 1;
+      }
+      const next = text.codePointAt(lookahead);
+      followedByMark = next !== undefined && markClass(next) !== 0;
+    }
+    if (!hasBase || (!isMark && !(ignorable && followedByMark))) {
       if (at > start) {
         yield { text: text.slice(start, at), units };
       }
       units = [];
       unitsLength = 0;
       start = at;
-      hasBase = !isMark;
+      hasBase = !isMark && !ignorable;
     }
     units.push({ text: character, codePoint, index: at, selector: undefined });
     unitsLength += character.length;

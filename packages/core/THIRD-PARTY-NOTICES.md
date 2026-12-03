@@ -128,6 +128,8 @@ This profile is made available by the International Color Consortium, and may be
 - Use: the characters whose East_Asian_Width is F or W, whose glyphs text comparison expects to be one em wide, generated into `src/inspect/text/eastAsianWidth.ts` by `scripts/generateEastAsianWidth.ts`, which keeps the F and W ranges and drops the rest.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt>, Unicode 18.0.0 (sha256 `0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950`).
 - Use: `scripts/generateCombiningClasses.ts` keeps the Mn, Mc and Me code points and the Below and Above canonical combining classes for Mn and Me in `src/font/fontFile/combiningClasses.ts`.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt>, Unicode 18.0.0 (sha256 `09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9`).
+- Use: `scripts/generateCombiningClasses.ts` keeps the Default_Ignorable_Code_Point ranges in `src/font/fontFile/combiningClasses.ts`.
 - Copyright: "© 2026 Unicode®, Inc.".
 - Licence: Unicode License v3, which each file points to through <https://www.unicode.org/terms_of_use.html>, the text of <https://www.unicode.org/license.txt> (sha256 `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96`):
 

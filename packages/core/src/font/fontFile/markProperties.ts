@@ -1,10 +1,12 @@
-import { MARK_RANGES } from './combiningClasses.ts';
+import { IGNORABLE_RANGES, MARK_RANGES } from './combiningClasses.ts';
 
-const ranges = MARK_RANGES.split(/[;\n]/u).map(value => Number.parseInt(value, 16));
+const parseRanges = (data: string): ReadonlyArray<number> => data.split(/[;\n]/u).map(value => Number.parseInt(value, 16));
+const marks = parseRanges(MARK_RANGES);
+const ignorables = parseRanges(IGNORABLE_RANGES);
 const characters: Array<string> = [];
-for (let index = 0; index < ranges.length; index += 3) {
-  const start = ranges[index];
-  const end = ranges[index + 1];
+for (let index = 0; index < marks.length; index += 3) {
+  const start = marks[index];
+  const end = marks[index + 1];
   if (start !== undefined && end !== undefined) {
     characters.push(start === end ? String.fromCodePoint(start) : `${String.fromCodePoint(start)}-${String.fromCodePoint(end)}`);
   }
@@ -13,8 +15,7 @@ for (let index = 0; index < ranges.length; index += 3) {
 /** Finds a mark anywhere in a string, including variation selectors. */
 export const markPattern: RegExp = new RegExp(`[${characters.join('')}]`, 'u');
 
-/** Returns 0 for other characters, 1 for spacing marks, 2 for centred marks, and 220 or 230 for Below or Above. */
-export const markClass = (codePoint: number): number => {
+const rangeValue = (ranges: ReadonlyArray<number>, codePoint: number): number => {
   let start = 0;
   let end = ranges.length / 3;
   while (start < end) {
@@ -31,3 +32,9 @@ export const markClass = (codePoint: number): number => {
   }
   return 0;
 };
+
+/** Returns 0 for other characters, 1 for spacing marks, 2 for centred marks, and 220 or 230 for Below or Above. */
+export const markClass = (codePoint: number): number => rangeValue(marks, codePoint);
+
+/** Whether the code point has Unicode's Default_Ignorable_Code_Point property. */
+export const isDefaultIgnorable = (codePoint: number): boolean => rangeValue(ignorables, codePoint) !== 0;
