@@ -146,7 +146,7 @@ A borrowed stream holds its bytes as stored, including ordered spans when the da
 
 ### Reads of the source
 
-The `beforeRead` load option is called before every parse of an object and every decode of an object stream that the document makes, including the hidden ones, such as an indirect `/Length`, `/Filter` or `/DecodeParms` held in an object stream. Reads the caches serve are not reported. Throwing from it refuses the read before any of it runs, with `ResourceLimitError` reason `read-refused`, which inspections and conversions let through as they let an exhausted budget through. The callback must not read the document it observes. See [observing reads of the source](../packages/core/README.md#observing-reads-of-the-source).
+The `beforeRead` load option is called before every parse of an object and every decode of an object stream that the document makes, including the hidden ones, such as an indirect `/Length`, `/Filter` or `/DecodeParms` held in an object stream. Reads the caches serve are not reported. Throwing from it refuses the read before any of it runs, with `ResourceLimitError` reason `read-refused`, which inspections and conversions let through as they let an exhausted budget through. The callback must not read or change the document it observes. See [observing reads of the source](../packages/core/README.md#observing-reads-of-the-source).
 
 ### Encoded read
 
