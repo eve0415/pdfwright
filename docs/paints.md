@@ -205,6 +205,7 @@ Each counts 4,096 bytes, 3,072 for each function object it reads, and for each v
 These figures are measured against the memory a transform holds: for every function type and shape measured, from sampled tables and arrays of 10,000 entries to tens of thousands of empty strings and dictionaries and a dictionary of 40,000 keys, a transform holds at most about as much as it counts.
 A stream without filters counts its data although that data is a view of the file, so dropping its transform frees nothing of it.
 A transform that cannot be built holds nothing and stays kept.
+No transform counts less than 8,531 bytes, the count of a type 2 function with only FunctionType, Domain and N, so with a `maxDecodedBytes` below 2,133 bytes the bound keeps only the transform used last, and spaces drawn in turn build their transforms again at every draw.
 
 When a build takes the count past the bound, the transforms used least recently are dropped, with their evaluations, until the count is within the bound again or only the transform just built is left; the evaluations dropped leave room for other transforms to keep theirs.
 A transform is built again only when its space is drawn after it was dropped, and the colours it gives are the same.
