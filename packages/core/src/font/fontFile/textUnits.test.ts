@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
 import { parseTrueTypeFont } from './parseTrueTypeFont.ts';
-import { textUnits } from './textUnits.ts';
+import { sourceClusters, textUnits } from './textUnits.ts';
 
 // U+845B maps to glyph 1 and, with VS17, to glyph 2 of its own; U+8FBB keeps its glyph with VS17; U+20BB7 is astral; U+0020 and U+00A0 share glyph 4.
 const FONT = parseTrueTypeFont(
@@ -60,5 +61,19 @@ describe('textUnits', () => {
       { text: 'A', codePoint: 0x41, glyph: 0, index: 0 },
       { text: '\u{D800}', codePoint: 0xd8_00, glyph: 0, index: 1 },
     ]);
+  });
+});
+
+describe('sourceClusters', () => {
+  it('keeps each leading mark separate until there is a base', () => {
+    expect(Array.from(sourceClusters('\u0301\u0308A\u0301'), cluster => cluster.text)).toStrictEqual(['\u0301', '\u0308', 'A\u0301']);
+  });
+
+  it('checks the cluster limit before yielding a cluster followed by another base', () => {
+    const atLimit = 'Q' + '\u0301'.repeat(255);
+    expect(Array.from(sourceClusters(atLimit + 'a'), cluster => cluster.text)).toStrictEqual([atLimit, 'a']);
+    const past = () => sourceClusters(atLimit + '\u0301a').next();
+    expect(past).toThrow(ResourceLimitError);
+    expect(past).toThrow(expect.objectContaining({ reason: 'glyph-cluster-text' }));
   });
 });

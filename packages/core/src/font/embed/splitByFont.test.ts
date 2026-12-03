@@ -177,6 +177,12 @@ describe('splitByFont', () => {
     ]);
   });
 
+  it('returns one run without a font when the base and its mark are covered separately', () => {
+    const base = parseTrueTypeFont(syntheticTrueType({ name: 'Base-Only', glyphs: GLYPHS, characters: [[0x51, 1]] }));
+    const mark = parseTrueTypeFont(syntheticTrueType({ name: 'Mark-Only', glyphs: GLYPHS, characters: [[0x3_01, 1]] }));
+    expect(splitByFont('Q\u0301', [base, mark])).toStrictEqual([{ font: undefined, text: 'Q\u0301' }]);
+  });
+
   it('keeps a variation selector with nothing before it in the run that follows, losing no character', () => {
     expect(splitByFont('\u{E0100}A', [FIRST])).toStrictEqual([{ font: 0, text: '\u{E0100}A' }]);
     expect(splitByFont('A\u{E0100}\u{FE00}C', [FIRST, SECOND])).toStrictEqual([
