@@ -144,6 +144,10 @@ The read-only types allow some values taken from a borrowed object to be assigne
 
 A borrowed stream holds its bytes as stored, including ordered spans when the data crosses input segments. A converted image generates fresh bytes on each read. The read leaves `/F`, `/Filter` and `/DecodeParms` as written and returns streams even when those entries make `encodedStream` reject them. Parsing still resolves an indirect `/Length`, which can require decoding an object stream.
 
+### Reads of the source
+
+The `beforeRead` load option is called before every parse of an object and every decode of an object stream that the document makes, including the hidden ones, such as an indirect `/Length`, `/Filter` or `/DecodeParms` held in an object stream. Reads the caches serve are not reported. Throwing from it refuses the read before any of it runs, with `ResourceLimitError` reason `read-refused`, which inspections and conversions let through as they let an exhausted budget through. The callback must not read or change the document it observes. See [observing reads of the source](../packages/core/README.md#observing-reads-of-the-source).
+
 ### Encoded read
 
 `document.encodedStream(reference)` returns `{ dictionary, data, filters }` for a stream in a loaded document, including edits. The dictionary is a copy of the entries as written, including edits, so `Length` may differ from `data.byteLength`.

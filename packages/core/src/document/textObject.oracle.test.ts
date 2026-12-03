@@ -94,3 +94,112 @@ describe('content.text against Ghostscript, MuPDF, Poppler and pdftotext', () =>
     expect(text.split(/[\n\f]/u).filter(line => line.length > 0)).toStrictEqual(LINES.map(line => line.text));
   });
 });
+
+const rasterWidth = 210;
+const rasterHeight = 130;
+const accentSize = 96;
+const accentX = 20;
+
+it('extracts exact text for each mark mode at the start of a line and within a word', async () => {
+  const fonts = [
+    ['DejaVu Sans', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 'a Q\u0301a'],
+    ['Liberation Sans', '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf', 'a Q\u0301a'],
+    ['FreeSerif', '/usr/share/fonts/truetype/freefont/FreeSerif.ttf', 'a Q\u0301a'],
+    ['IPAGothic', '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf', 'aQ\u0301a'],
+  ] as const;
+  await Promise.all(
+    fonts.map(async ([name, file, placedMidWord]) => {
+      const face = parseTrueTypeFont(new Uint8Array(await readFile(file)));
+      expect([name, face.hasGlyph(0x51), face.hasGlyph(0x3_01), face.hasGlyph(0x61)]).toStrictEqual([name, true, true, true]);
+      const cases = [
+        { calls: ['aQ\u0301a'], place: placedMidWord, leave: 'aQ\u0301a' },
+        { calls: ['a', 'Q\u0301a'], place: placedMidWord, leave: 'aQ\u0301a' },
+        { calls: ['Q\u0301a', 'a'], place: 'Q\u0301aa', leave: 'Q\u0301aa' },
+      ];
+      for (const { calls, place, leave } of cases) {
+        for (const [marks, expected] of [
+          ['place', place],
+          ['leave', leave],
+        ] as const) {
+          const document = createDocument();
+          const font = embedFont(document, face, { embeddingRights: 'granted' });
+          document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+            content.text(text => {
+              text.font(font, 24);
+              text.matrix(1, 0, 0, 1, 20, 140);
+              for (const input of calls) {
+                text.show(input, { marks });
+              }
+            });
+          });
+          const extracted = await withFile(document.save().toBytes(), async pdf =>
+            Promise.all([runText('mutool', ['draw', '-q', '-F', 'txt', pdf]), runText('pdftotext', [pdf, '-']), runText('pdftotext', ['-raw', pdf, '-'])]),
+          );
+          expect([name, calls, marks, ...extracted]).toStrictEqual([name, calls, marks, `${expected}\n\n\f\n`, `${expected}\n\n\f`, `${expected}\n\f`]);
+        }
+      }
+    }),
+  );
+});
+
+const accentRaster = async (input: string, face = FONT): Promise<Uint8Array> => {
+  const document = createDocument();
+  const font = embedFont(document, face, { embeddingRights: 'granted' });
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(rasterWidth), pt(rasterHeight)) }).draw(content => {
+    content.text(text => {
+      text.font(font, accentSize);
+      text.matrix(1, 0, 0, 1, accentX, 30);
+      text.show(input);
+    });
+  });
+  return withFile(document.save().toBytes(), async file => {
+    const { stdout } = await runChecked('mutool', ['draw', '-q', '-r', '72', '-c', 'gray', '-F', 'pgm', '-o', '-', file]);
+    const header = /^P5\s+210\s+130\s+255\s/u.exec(new TextDecoder().decode(stdout.subarray(0, 32)))?.[0];
+    if (header === undefined || stdout.length !== header.length + rasterWidth * rasterHeight) {
+      throw new Error('unexpected grayscale raster dimensions');
+    }
+    return stdout.subarray(header.length);
+  });
+};
+
+it('draws acute ink within the base’s horizontal extent and keeps the following letter in place', async () => {
+  for (const base of ['S', 'Q']) {
+    const [alone, plain, accented] = await Promise.all([accentRaster(base), accentRaster(base + 'a'), accentRaster(base + '\u0301a')]);
+    const inkColumns = Array.from(alone.entries())
+      .filter(([, value]) => value < 200)
+      .map(([index]) => index % rasterWidth);
+    const left = Math.min(...inkColumns);
+    const right = Math.max(...inkColumns);
+    const extra = Array.from(accented.entries()).filter(([index, value]) => value < 200 && plain[index] === 255);
+    expect(extra.length).toBeGreaterThan(0);
+    expect(extra.map(([index]) => index % rasterWidth).every(x => x >= left && x <= right)).toBe(true);
+    expect(Array.from(accented).filter((_, index) => index % rasterWidth >= 68)).toStrictEqual(
+      Array.from(plain).filter((_, index) => index % rasterWidth >= 68),
+    );
+  }
+});
+
+it.each(['\u3099', '\u309a'])('draws the ink of %j at the upper right of the kana', async mark => {
+  const [base, accented] = await Promise.all([accentRaster('ア'), accentRaster('ア' + mark)]);
+  const baseInk = Array.from(base.entries()).filter(([, value]) => value < 200);
+  const columns = baseInk.map(([index]) => index % rasterWidth);
+  const rows = baseInk.map(([index]) => Math.floor(index / rasterWidth));
+  const left = Math.min(...columns);
+  const rightThird = left + (2 / 3) * (Math.max(...columns) - left);
+  const centreY = (Math.min(...rows) + Math.max(...rows)) / 2;
+  const cellEnd = accentX + FONT.textWidth('ア', accentSize);
+  const addedInk = Array.from(accented.entries()).filter(([index, value]) => value < 200 && base[index] === 255);
+  expect(addedInk.length).toBeGreaterThan(0);
+  expect(addedInk.every(([index]) => index % rasterWidth >= rightThird && index % rasterWidth < cellEnd && Math.floor(index / rasterWidth) < centreY)).toBe(
+    true,
+  );
+});
+
+it('keeps the ink of a voicing mark out of the following IPAPGothic kana cell', async () => {
+  const face = parseTrueTypeFont(new Uint8Array(await readFile('/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf')));
+  const [plain, accented] = await Promise.all([accentRaster('アア', face), accentRaster('ア\u3099ア', face)]);
+  const cellEnd = Math.ceil(accentX + face.textWidth('ア', accentSize));
+  const following = (_: number, index: number): boolean => index % rasterWidth >= cellEnd;
+  expect(accented.some((value, index) => value < 200 && plain[index] === 255 && index % rasterWidth < cellEnd)).toBe(true);
+  expect(accented.filter(following)).toStrictEqual(plain.filter(following));
+});

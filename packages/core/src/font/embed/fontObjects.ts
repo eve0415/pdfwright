@@ -9,7 +9,7 @@ import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal
 
 import { cidWidths } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
-import { glyphClosure, glyphLocations } from './glyphClosure.ts';
+import { createGlyphCheck, glyphClosure, glyphLocations } from './glyphClosure.ts';
 import { subsetProgram, wholeProgram } from './subsetProgram.ts';
 import { toUnicodeCMap } from './toUnicodeCMap.ts';
 
@@ -17,6 +17,15 @@ import { toUnicodeCMap } from './toUnicodeCMap.ts';
 export interface ShownUnits {
   readonly texts: ReadonlyArray<string>;
   readonly glyphs: Uint16Array;
+  readonly positionedMarks: boolean;
+}
+
+/** Validates a font's glyphs and builds its PDF objects. */
+export interface FontProgram {
+  /** The number of consecutive objects, including the Type 0 font at the first number. */
+  readonly objectCount: number;
+  readonly checkGlyphs: (glyphs: Iterable<number>) => void;
+  readonly build: (units: ShownUnits, firstNumber: number, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }
 
 // ISO 32000-1:2008, 9.8.2, Table 123: FixedPitch is bit 1, Symbolic bit 3 and Italic bit 7. Nonsymbolic needs "the standard names for those glyphs", and a subset program has no post table to name them, so the font is Symbolic; its codes are CIDs of the Adobe-Identity-0 collection in any case.
@@ -54,16 +63,19 @@ const stemV = (weightClass: number | undefined): number => (weightClass === unde
  * The six objects of a Type 0 font with Identity-H encoding and one CIDFontType2 descendant (ISO 32000-1:2008, 9.7), whose CID c shows units[c − 1]: the Type 0 font (Table 121), the CIDFont (Table 117) with Adobe-Identity-0 as its CIDSystemInfo (Table 116), the font descriptor (Tables 122 and 123), the TrueType program as FontFile2 (Tables 126 and 127), the ToUnicode CMap (9.10.3) and the CIDToGIDMap stream (9.7.4.2).
  * Metrics are in glyph space, 1000 units to the em. The program holds the glyph closure of the units under their original glyph IDs and carries a subset tag (9.6.4) that `taken` does not hold, unless the font's fsType forbids subsetting, when the whole font is embedded without its cmap and without a tag.
  */
-export const fontObjects = (
+const fontObjects = (
   font: TrueTypeFont,
   internals: TrueTypeInternals,
   units: ShownUnits,
-  numbers: readonly [number, number, number, number, number, number],
+  firstNumber: number,
   taken: ReadonlySet<string>,
   fractionDigits: number,
 ): FontObjects => {
-  // The first number is the Type 0 font's own, which content refers to.
-  const [, cidFontNumber, descriptorNumber, programNumber, toUnicodeNumber, mapNumber] = numbers;
+  const cidFontNumber = firstNumber + 1;
+  const descriptorNumber = firstNumber + 2;
+  const programNumber = firstNumber + 3;
+  const toUnicodeNumber = firstNumber + 4;
+  const mapNumber = firstNumber + 5;
   const whole = font.embedding?.noSubsetting === true;
   const program = whole ? wholeProgram(internals) : subsetProgram(internals, font.glyphCount, glyphClosure(internals, font.glyphCount, units.glyphs));
   const name = baseFontName(font.postScriptName, font.familyName);
@@ -74,6 +86,7 @@ export const fontObjects = (
   const { defaultWidth, widths } = cidWidths(
     Array.from(units.glyphs, glyph => font.advanceWidth(glyph) * scale),
     fractionDigits,
+    units.positionedMarks,
   );
   // ISO 32000-1:2008, 9.7.4.2, Table 117: a stream CIDToGIDMap holds the glyph index of CID c in bytes 2c and 2c + 1, high byte first; CID 0 maps to glyph 0.
   const map = new Uint8Array(2 * (units.glyphs.length + 1));
@@ -142,3 +155,9 @@ export const fontObjects = (
     ],
   };
 };
+
+export const trueTypeFontProgram = (font: TrueTypeFont, internals: TrueTypeInternals): FontProgram => ({
+  objectCount: 6,
+  checkGlyphs: createGlyphCheck(internals, font.glyphCount),
+  build: (units, firstNumber, taken, fractionDigits) => fontObjects(font, internals, units, firstNumber, taken, fractionDigits),
+});

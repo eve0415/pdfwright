@@ -138,7 +138,7 @@ export const imageBytesBudget = (limit: number, enclosing: ReadonlyArray<WorkBud
 export const structureBytesBudget = (limit: number): WorkBudget =>
   new WorkBudget(limit, 'max-structure-bytes', `the placement processes more than maxStructureBytes (${String(limit)} bytes) reading objects it does not copy`);
 
-/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, which every tolerant reader must let through. */
+/** Whether an error is one of an operation's budgets running out, a placement's structure budget included, or a read the document's `beforeRead` callback refused, which every tolerant reader must let through. */
 export const isExhausted = (error: unknown): error is ResourceLimitError =>
   error instanceof ResourceLimitError &&
-  (error.reason === 'max-processed-bytes' || error.reason === 'max-image-bytes' || error.reason === 'max-structure-bytes');
+  (error.reason === 'max-processed-bytes' || error.reason === 'max-image-bytes' || error.reason === 'max-structure-bytes' || error.reason === 'read-refused');

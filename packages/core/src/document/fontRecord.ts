@@ -1,4 +1,5 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
+import type { PreparedText } from '../font/embed/textRun.ts';
 import type { TrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadedDocument } from './loadDocument.ts';
@@ -9,26 +10,28 @@ export interface PdfFont {
   readonly kind: 'PdfFont';
 }
 
-/** The six objects of an embedded font, in the order Type 0 font, CIDFont, font descriptor, font program, ToUnicode CMap, CIDToGIDMap, and the subset tag its names carry. */
+/** The objects of an embedded font in number order, starting with its Type 0 font, and the subset tag its names carry. */
 export interface FontObjects {
   readonly tag: string | undefined;
-  readonly objects: readonly [PdfObject, PdfObject, PdfObject, PdfObject, PdfObject, PdfObject];
+  readonly objects: readonly [PdfObject, ...Array<PdfObject>];
 }
 
 /** An embedded font as a document holds it; the code that writes its objects lives with `embedFont`, so a document that embeds no font never loads it. */
 export interface FontRecord {
+  /** The number of consecutive objects this font writes. */
+  readonly objectCount: number;
   /** Whether recorded glyphs require PDF 1.4 replacement text. */
   readonly needsActualText: () => boolean;
   /** Prepares validated glyph clusters without recording their CIDs until commit. */
   readonly prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
-  /** The two-byte character codes of a string, recording each new unit of text for the subset; the whole string is checked before anything is recorded. */
-  readonly encode: (text: string) => Uint8Array;
+  /** Prepares a string's codes and mark positions without recording the CIDs until commit. */
+  readonly prepareText: (text: string, placeMarks: boolean) => PreparedText;
   /** The number of distinct units recorded so far, which is also the highest CID. */
   readonly unitCount: () => number;
   /** Forgets every unit recorded after the first `unitCount`, as when the content that recorded them is undone. */
   readonly restore: (unitCount: number) => void;
-  /** The font's objects, numbered with `numbers` in the order of FontObjects, with a subset tag no other font holds in `taken`. */
-  readonly build: (numbers: readonly [number, number, number, number, number, number], taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
+  /** Builds `objectCount` objects starting at `firstNumber`, with a subset tag no other font holds in `taken`. */
+  readonly build: (firstNumber: number, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }
 
 /** The fonts a document embeds: the records behind its handles, the records in embedding order, the handle already issued for each parsed font, and the subset tags a loaded document's own fonts hold. */

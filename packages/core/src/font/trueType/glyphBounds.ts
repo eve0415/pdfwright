@@ -28,6 +28,43 @@ export type GlyphBoundsReading =
 
 const signed = (value: number): number => (value >= 32_768 ? value - 65_536 : value);
 
+/** Looks up glyph bounds in ems using the font's outline and location tables. */
+export const glyphBoxes = (loca: Uint8Array, glyf: Uint8Array, long: boolean, count: number, unitsPerEm: number): TrueTypeGlyphBounds['bounds'] => {
+  const locations = sfntReader(loca);
+  const outlines = sfntReader(glyf);
+  const offset = (index: number): number => (long ? locations.u32(4 * index) : 2 * locations.u16(2 * index));
+  return (glyph): Rectangle | 'empty' | undefined => {
+    if (!Number.isInteger(glyph) || glyph < 0 || glyph >= count) {
+      return undefined;
+    }
+    try {
+      const [start, end] = [offset(glyph), offset(glyph + 1)];
+      if (start > glyf.length || end > glyf.length) {
+        return undefined;
+      }
+      if (end === start) {
+        return 'empty';
+      }
+      if (end < start || end > glyf.length || start + 10 > end) {
+        return undefined;
+      }
+      const [xMin, yMin, xMax, yMax] = [2, 4, 6, 8].map(field => signed(outlines.u16(start + field)) / unitsPerEm);
+      if (xMin === undefined || yMin === undefined || xMax === undefined || yMax === undefined) {
+        return undefined;
+      }
+      if (xMin > xMax || yMin > yMax || xMax - xMin > MAX_GLYPH_EMS || yMax - yMin > MAX_GLYPH_EMS) {
+        return undefined;
+      }
+      return [xMin, yMin, xMax, yMax];
+    } catch (error) {
+      if (error instanceof ParseError) {
+        return undefined;
+      }
+      throw error;
+    }
+  };
+};
+
 /**
  * Reads the glyph bounding boxes of a TrueType program: `absent` when it has no `glyf` outlines (the OpenType specification's `head`, `maxp`, `loca` and `glyf` chapters), `unreadable` with a reason when those tables are damaged.
  * Only the fixed fields and the requested entries are read, each checked against the bytes present, so a lookup costs constant work and a damaged entry gives no box instead of an exception.
@@ -51,39 +88,7 @@ export const readTrueTypeGlyphBounds = (program: Uint8Array): GlyphBoundsReading
     if (unitsPerEm < MIN_UNITS_PER_EM || unitsPerEm > MAX_UNITS_PER_EM) {
       return { kind: 'unreadable', reason: `unitsPerEm ${String(unitsPerEm)} is out of range` };
     }
-    const locations = sfntReader(loca);
-    const outlines = sfntReader(glyf);
-    const offset = (index: number): number => (long ? locations.u32(4 * index) : 2 * locations.u16(2 * index));
-    const bounds = (glyph: number): Rectangle | 'empty' | undefined => {
-      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= count) {
-        return undefined;
-      }
-      try {
-        const [start, end] = [offset(glyph), offset(glyph + 1)];
-        if (start > glyf.length || end > glyf.length) {
-          return undefined;
-        }
-        if (end === start) {
-          return 'empty';
-        }
-        if (end < start || end > glyf.length || start + 10 > end) {
-          return undefined;
-        }
-        const [xMin, yMin, xMax, yMax] = [2, 4, 6, 8].map(field => signed(outlines.u16(start + field)) / unitsPerEm);
-        if (xMin === undefined || yMin === undefined || xMax === undefined || yMax === undefined) {
-          return undefined;
-        }
-        if (xMin > xMax || yMin > yMax || xMax - xMin > MAX_GLYPH_EMS || yMax - yMin > MAX_GLYPH_EMS) {
-          return undefined;
-        }
-        return [xMin, yMin, xMax, yMax];
-      } catch (error) {
-        if (error instanceof ParseError) {
-          return undefined;
-        }
-        throw error;
-      }
-    };
+    const bounds = glyphBoxes(loca, glyf, long, count, unitsPerEm);
     return { kind: 'bounds', bounds: { unitsPerEm, bounds } };
   } catch (error) {
     if (error instanceof ParseError) {

@@ -3,6 +3,7 @@ import type { LoadedDocument } from './loadDocument.ts';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
+import { absorbRejection, deferred } from './deferredResult.ts';
 import { internalsOf } from './documentInternals.ts';
 import { operationBudgets, withScope } from './operation.ts';
 
@@ -63,31 +64,11 @@ const plain = (value: unknown): boolean => {
   return prototype === Object.prototype || prototype === null;
 };
 
-// A value whose work runs when it is consumed rather than when `run` returns: a promise or other thenable, an iterator such as a generator, or an async iterable such as an async generator or a stream.
-const deferred = (value: unknown): 'thenable' | 'iterator' | undefined => {
-  if ((typeof value !== 'object' || value === null) && typeof value !== 'function') {
-    return undefined;
-  }
-  if ('then' in value && typeof value.then === 'function') {
-    return 'thenable';
-  }
-  return ('next' in value && typeof value.next === 'function') || (Symbol.asyncIterator in value && typeof value[Symbol.asyncIterator] === 'function')
-    ? 'iterator'
-    : undefined;
-};
-
 // Throws for a result of `run` whose work would run after the entry.
 const refuseDeferred = (result: unknown): void => {
   const kind = deferred(result);
   if (kind === 'thenable') {
-    // A dropped native promise may still reject; handling that here keeps it from surfacing as an unhandled rejection. Any other thenable rejects only once its own then is called, which would run caller code after the entry, so it is left alone.
-    if (typeof result === 'object' && result !== null && Object.getPrototypeOf(result) === Promise.prototype) {
-      try {
-        void Promise.prototype.then.call(result, undefined, () => undefined);
-      } catch {
-        // A value that only claims the prototype, such as Object.create(Promise.prototype) or a proxy, is no promise and has no rejection to absorb.
-      }
-    }
+    absorbRejection(result);
     throw new InvalidArgumentError('budget.run: run returned a promise, and calls after its first await would run outside the entry', 'budget-callback');
   }
   if (kind === 'iterator') {

@@ -194,8 +194,26 @@ A transform of many inputs therefore counts much more for each distinct set of t
 A walk evaluates each tint transform once for each set of tints and keeps up to 4,096 of these evaluations, holding up to 65,536 numbers in all, so a colour that operators set again counts only its lookup: one byte for each tint, and four more for each when the tints differ from the last ones looked up in that transform.
 An evaluation past those limits is not kept and counts each time.
 
-An indirect colour space, or a space whose tint transform is indirect, is known by its object number, so a space parsed again because `parsedObjectCacheBytes` did not keep it finds what was kept.
+A tint transform that is indirect is known by its object number, so spaces that name the same function share its build, its evaluations and their charge; a direct tint transform in an indirect colour space is known by the space's object number. Either way a space parsed again because `parsedObjectCacheBytes` did not keep it finds what was kept.
 An edit of the document from the `visit` callback drops everything kept.
+
+### Kept transforms
+
+A walk keeps each tint transform it builds, with its evaluations, so that a space drawn again neither reads nor decodes its function again.
+The transforms kept are counted as holding at most four times the document's `maxDecodedBytes` in all, 64 MiB at the default limits, whatever `parsedObjectCacheBytes` is, and the one used last, which counts inside the bound, is kept even when it alone counts more than the bound.
+Each counts 4,096 bytes, 3,072 for each function object it reads, and for each value of the objects it reads, the entries of their arrays and dictionaries included, whether its functions use them or not, 352 bytes for a dictionary or a stream's dictionary, 256 for a string and 160 for any other value, 64 for each key, one for each byte of their strings, names and keys, the decoded data of each stream it reads, and 23 more for each byte of a calculator program, which it holds read into words twice.
+These figures are measured against the memory a transform holds: for every function type and shape measured, from sampled tables and arrays of 10,000 entries to tens of thousands of empty strings and dictionaries and a dictionary of 40,000 keys, a transform holds at most about as much as it counts, except that arrays nested hundreds of levels deep hold up to about 1.3 times their count, so the kept transforms can hold up to about 1.3 times the bound.
+A stream without filters counts its data although that data is a view of the file, so dropping its transform frees nothing of it.
+A transform that cannot be built holds nothing and stays kept.
+No transform counts less than 8,531 bytes, the count of a type 2 function with only FunctionType, Domain and N, so with a `maxDecodedBytes` below 4,266 bytes the bound, which the transform used last counts inside, has no room for a second transform: only the transform used last is kept, and spaces drawn in turn build their transforms again at every draw.
+
+When a build takes the count past the bound, the transforms used least recently are dropped, with their evaluations, until the count is within the bound again or only the transform just built is left; the evaluations dropped leave room for other transforms to keep theirs.
+A transform is built again only when a space that uses it is drawn after it was dropped, and the colours it gives are the same.
+A build again charges what any build charges: the decode of each stream it reads, which for a sampled table is at least its decoded size, the parse of each object it reads that `parsedObjectCacheBytes` did not keep, one byte for each function and `Functions` entry, and each evaluation it makes again.
+Since an object the cache kept is not parsed or charged again, a build again also charges one byte for each value of the objects it reads, which its functions read again; the first build of a transform does not, and each object is walked to count what it holds only the first time a transform reads it.
+A page whose tables all fit within the bound builds each transform once.
+A page that draws in turn from more table bytes than the bound builds a transform again at nearly every draw, and can reach `max-processed-bytes` at the default limits.
+For example, four spaces whose tables each decode to the 16 MiB that `maxDecodedBytes` allows by default count more than 64 MiB together, since each transform also counts its dictionaries and functions, so drawn in turn each draw from the fifth on decodes and charges at least 16 MiB again, and the default `maxProcessedBytes` of 1 GiB runs out after 64 such builds, at about the 64th draw.
 
 ## What the example reads as white
 

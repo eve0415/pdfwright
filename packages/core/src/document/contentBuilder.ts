@@ -1,4 +1,5 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
+import type { PreparedText } from '../font/embed/textRun.ts';
 import type { Length } from '../length/length.ts';
 import type { Rational } from '../number/decimal.ts';
 import type { DeviceColor } from './color.ts';
@@ -85,7 +86,7 @@ export interface ContentHooks {
   registerGroup?: (group: PdfGroup) => string;
   registerForm?: (form: PdfForm) => { readonly name: string; readonly reset: string };
   registerFont?: (font: PdfFont) => string;
-  encodeText?: (font: PdfFont, text: string) => Uint8Array;
+  prepareText?: (font: PdfFont, text: string, placeMarks: boolean) => PreparedText;
   prepareGlyphs?: (font: PdfFont, clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
   // The blending colour space paint is composited in; DeviceCMYK when omitted.
   blendingSpace?: BlendingSpace;
@@ -158,7 +159,7 @@ const EMPTY_SUMMARY: ContentSummary = { whiteRequirements: [], depth: 0 };
 const INHERITED_TEXT: TextStateKnowledge = { characterSpacing: 'inherited', horizontalScaling: 'inherited', rise: 'inherited', renderMode: 'inherited' };
 
 // ISO 32000-1:2008, 9.3.1, Table 104: character spacing 0, horizontal scaling 100, rise 0 and rendering mode 0 at the start of a page.
-const INITIAL_TEXT: TextStateKnowledge = { characterSpacing: 'known', horizontalScaling: 'known', rise: 'known', renderMode: 'known' };
+const INITIAL_TEXT: TextStateKnowledge = { characterSpacing: '0', horizontalScaling: '100', rise: '0', renderMode: '0' };
 
 const INHERITED_STATE: CurrentGraphicsState = {
   fillColor: 'inherited',
@@ -632,11 +633,11 @@ export const createContentBuilder = (fractionDigits: number, hooks: ContentHooks
               }
               return name;
             },
-            encode: (font, text) => {
-              if (hooks.encodeText === undefined) {
+            prepareText: (font, text, placeMarks) => {
+              if (hooks.prepareText === undefined) {
                 throw new ValidationError('this content has no document to encode text with');
               }
-              return hooks.encodeText(font, text);
+              return hooks.prepareText(font, text, placeMarks);
             },
             prepareGlyphs: (font, clusters) => {
               if (hooks.prepareGlyphs === undefined) {

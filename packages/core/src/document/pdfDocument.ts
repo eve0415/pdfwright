@@ -203,26 +203,22 @@ const allocateGroupNumbers = (groups: ReadonlyArray<GroupRecord>, firstNumber: n
 };
 
 // Fonts some page or group draws, in the order embedFont added them; a font no content draws is not written.
-const allocateFontNumbers = (
-  fonts: ReadonlyArray<FontRecord>,
-  users: ReadonlyArray<ResourceRecord>,
-  firstNumber: number,
-): Map<FontRecord, readonly [number, number, number, number, number, number]> => {
+const allocateFontNumbers = (fonts: ReadonlyArray<FontRecord>, users: ReadonlyArray<ResourceRecord>, firstNumber: number) => {
   const drawn = new Set<FontRecord>();
   for (const user of users) {
     for (const font of user.fonts.keys()) {
       drawn.add(font);
     }
   }
-  const numbers = new Map<FontRecord, readonly [number, number, number, number, number, number]>();
-  let next = firstNumber;
+  const numbers = new Map<FontRecord, number>();
+  let nextNumber = firstNumber;
   for (const font of fonts) {
     if (drawn.has(font)) {
-      numbers.set(font, [next, next + 1, next + 2, next + 3, next + 4, next + 5]);
-      next += 6;
+      numbers.set(font, nextNumber);
+      nextNumber += font.objectCount;
     }
   }
-  return numbers;
+  return { numbers, nextNumber };
 };
 
 const pageObject = (record: PageRecord, context: PageBuildContext): PdfDirectObject => {
@@ -402,10 +398,13 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       const imageAllocation = allocateImageNumbers(images, imageStart);
       const imageNumbers = imageAllocation.numbers;
       const groupNumbers = allocateGroupNumbers(groups, imageAllocation.nextNumber);
-      const fontNumbers = allocateFontNumbers(handles.fontHost.fonts, [...pages, ...groups], imageAllocation.nextNumber + groups.length);
+      const { numbers: fontNumbers, nextNumber: formStart } = allocateFontNumbers(
+        handles.fontHost.fonts,
+        [...pages, ...groups],
+        imageAllocation.nextNumber + groups.length,
+      );
       const resourceNumbers: ResourceNumbers = { imageNumbers, groupNumbers, fontNumbers, formNumbers: new Map(), copiedNumbers: new Map() };
       const formObjects: Array<PdfObject> = [];
-      const formStart = imageAllocation.nextNumber + groups.length + fontNumbers.size * 6;
       let nextFormNumber = formStart;
       const formWriter: FormObjects = {
         copies: resourceNumbers.copiedNumbers,
@@ -463,13 +462,13 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       }
       // Each font's subset tag is chosen apart from the tags of the fonts written before it, so the order fonts were embedded in decides any collision, and apart from the tags the document already holds, such as those of fonts copied into it.
       const taken = new Set<string>(handles.fontHost.existingTags);
-      for (const [font, numbers] of fontNumbers) {
-        const built = font.build(numbers, taken, fractionDigits);
+      for (const [font, firstNumber] of fontNumbers) {
+        const built = font.build(firstNumber, taken, fractionDigits);
         if (built.tag !== undefined) {
           taken.add(built.tag);
         }
         for (const [index, value] of built.objects.entries()) {
-          objects.push({ objectNumber: numbers[index] ?? 0, generation: 0, value });
+          objects.push({ objectNumber: firstNumber + index, generation: 0, value });
         }
       }
       for (const [index, value] of formObjects.entries()) {

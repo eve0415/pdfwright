@@ -62,8 +62,8 @@ export interface ResourceNumbers {
   groupNumbers: Map<GroupRecord, number>;
   formNumbers: Map<FormRecord, number>;
   copiedNumbers: Map<object, number>;
-  /** The six object numbers of each written font, its Type 0 font first. */
-  fontNumbers: Map<FontRecord, readonly [number, number, number, number, number, number]>;
+  /** The first object number of each written font, which holds its Type 0 font. */
+  fontNumbers: Map<FontRecord, number>;
 }
 
 export const graphicsStateDictionary = (options: GraphicsStateOptions): PdfDictionaryEntries => {
@@ -246,12 +246,15 @@ export const createContentHooks = (resources: ResourceRecord, records: DocumentR
         },
       };
     },
-    encodeText: (font, text) => {
-      const codes = fontRecord(records, font).encode(text);
-      if (codes.length > 0) {
-        records.fontCommits.uses++;
-      }
-      return codes;
+    prepareText: (font, text, placeMarks) => {
+      const run = fontRecord(records, font).prepareText(text, placeMarks);
+      return {
+        ...run,
+        commit: () => {
+          run.commit();
+          records.fontCommits.uses++;
+        },
+      };
     },
   };
 };
@@ -340,11 +343,11 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
     // ISO 32000-1:2008, 7.8.3, Table 33: Font, "A dictionary that maps resource names to font dictionaries".
     const fonts = new PdfDictionaryEntries();
     for (const [font, name] of record.fonts) {
-      const objectNumbers = numbers.fontNumbers.get(font);
-      if (objectNumbers === undefined) {
+      const number = numbers.fontNumbers.get(font);
+      if (number === undefined) {
         throw new ValidationError('font reference is missing');
       }
-      fonts.set(pdfName(name).bytes, pdfReference(objectNumbers[0], 0));
+      fonts.set(pdfName(name).bytes, pdfReference(number, 0));
     }
     resources.set(pdfName('Font').bytes, pdfDictionary(fonts));
   }
