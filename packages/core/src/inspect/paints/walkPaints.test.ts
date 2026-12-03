@@ -2003,7 +2003,7 @@ describe('forms walked once for each state', () => {
     },
   );
 
-  it('reports Type 3 text of a missing glyph that an earlier form left waiting where a skipped draw would have ended the wait', () => {
+  it('walks a draw that a skip would leave Type 3 text of a missing glyph waiting through, where its paints end the wait', () => {
     // Form 111 shows a glyph without a procedure at alpha 0.5, which waits for a paint of its procedure; the second draw of form 110 ends the wait, and form 113, drawn deeper through 112, shows another.
     const page = { content: '/F Do /H Do /F Do /K Do', resources: '/XObject<</F 110 0 R/H 111 0 R/K 112 0 R>>' };
     const objects = [
@@ -2013,13 +2013,59 @@ describe('forms walked once for each state', () => {
       formWith(112, '/XObject<</L 113 0 R>>', '/L Do'),
       formWith(113, '/Font<</T3 100 0 R>>', 'BT /T3 10 Tf (a) Tj ET'),
     ];
-    expect(new Set(once(page, objects).paints.map(paint => summary(paint)))).toStrictEqual(new Set(walk(page, objects).paints.map(paint => summary(paint))));
+    expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual(walk(page, objects).paints.map(paint => summary(paint)));
     expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual([
       'fill DeviceGray 0 alpha 1',
       'text-fill unknown colour-unresolved alpha 0.5',
+      'fill DeviceGray 0 alpha 1',
       'text-fill unknown colour-unresolved alpha 1',
     ]);
   });
+
+  // Form 105 shows glyph b, which has no procedure, so its text paint waits for the next paint at its depth or shallower: the first paint of the second draw of form 100, which then selects colour space 101. With `edit`, the callback replaces space 101, SpotA, with space 103, SpotB, at that text paint.
+  it.each([
+    ['an edit', 'the default cache', true, {}],
+    ['an edit', 'no cache of parsed objects', true, { parsedObjectCacheBytes: 0 }],
+    ['no edit', 'the default cache', false, {}],
+    ['no edit', 'no cache of parsed objects', false, { parsedObjectCacheBytes: 0 }],
+  ] as const)(
+    'walks a repeated draw whose first paint ends a wait, so that %s from the callback at the waiting paint reaches the rest of the draw as in every draw, with %s',
+    (_edit, _cache, edit, load) => {
+      const bytes = onceBytes({ content: '/T 10 Tf /F Do /A Do /F Do', resources: '/XObject<</F 100 0 R/A 105 0 R>>/Font<</T 102 0 R>>' }, [
+        formWith(100, '/ColorSpace<</C 101 0 R>>', `${FILL} /C cs 1 scn 0 0 5 5 re f`),
+        { number: 101, body: SPOT('SpotA') },
+        { ...TYPE3('/a 104 0 R'), number: 102 },
+        { number: 103, body: SPOT('SpotB') },
+        { number: 104, body: streamBody('', '1000 0 d0 0 0 1 1 re f') },
+        formWith(105, '/Font<</T 102 0 R>>', 'BT (b) Tj ET'),
+      ]);
+      const paints = (forms: Forms): ReadonlyArray<string> => {
+        const document = loadDocument(bytes, load);
+        const seen: Array<string> = [];
+        walkPaints(
+          document,
+          0,
+          paint => {
+            seen.push(describePaint(paint));
+            if (edit && paint.operation === 'text-fill') {
+              document.set(pdfReference(101, 0), document.get(pdfReference(103, 0)));
+            }
+            return undefined;
+          },
+          { forms },
+        );
+        return seen;
+      };
+      const expected = [
+        'fill DeviceGray 0',
+        'fill Separation(SpotA) 1 -> DeviceGray 0',
+        'text-fill unknown colour-unresolved',
+        'fill DeviceGray 0',
+        `fill Separation(${edit ? 'SpotB' : 'SpotA'}) 1 -> DeviceGray 0`,
+      ];
+      expect([paints('every-draw'), paints('once-per-state')]).toStrictEqual([expected, expected]);
+    },
+  );
 
   it('refuses a forms mode outside its type', () => {
     expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
