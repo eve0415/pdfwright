@@ -1,7 +1,7 @@
 import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { baseGlyph, hasMarkCodePoints, mapCluster, sourceClusters } from '../fontFile/textUnits.ts';
+import { baseGlyph, fontCoverageClusters, hasMarkCodePoints, mapCluster } from '../fontFile/textUnits.ts';
 import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
 /** A run of text and the index in the fonts given of the font that shows it, or undefined when no font maps it. */
@@ -16,7 +16,7 @@ interface Coverage {
 }
 
 /**
- * Splits text into runs that keep each base and its following marks in one font, with the same canonical composition and variation sequences as `show`.
+ * Splits text into runs that keep a base with its attached nonspacing or enclosing marks, with the same canonical composition and variation sequences as `show`. Clusters with only spacing marks select fonts per glyph.
  * A cluster stays in the preceding font if that font covers it, or takes the first font that does. A font that covers every explicit variation sequence takes precedence over one that falls back to a base glyph.
  * If no font covers a cluster, its run has an undefined font. Unattached variation selectors stay in the surrounding run so the run texts join back to the input.
  * Each distinct cluster scans the fonts up to the first exact match once. Each occurrence can also check its preceding font, so the work is bounded by the text length plus the total length of the distinct clusters times the number of fonts.
@@ -58,7 +58,7 @@ export const splitByFont = (text: string, fonts: ReadonlyArray<TrueTypeFont>): R
   }
   const cache = new Map<string, Coverage>();
   let leading = '';
-  for (const cluster of sourceClusters(text)) {
+  for (const cluster of fontCoverageClusters(text)) {
     if (cluster.units.length === 0) {
       leading = cluster.text;
       continue;

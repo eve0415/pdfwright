@@ -198,6 +198,46 @@ describe('splitByFont', () => {
     expect(splitByFont('Q\u0301', [base, mark])).toStrictEqual([{ font: undefined, text: 'Q\u0301' }]);
   });
 
+  it('selects fonts per glyph for spacing marks and preserves their decomposed PDF bytes', async () => {
+    const base = parseTrueTypeFont(syntheticTrueType({ name: 'SplitSpacingBase', glyphs: GLYPHS, characters: [[0x0b_92, 1]] }));
+    const mark = parseTrueTypeFont(syntheticTrueType({ name: 'SplitSpacingMark', glyphs: GLYPHS, characters: [[0x0b_d7, 2]] }));
+    const complete = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitSpacing',
+        glyphs: GLYPHS,
+        characters: [
+          [0x0b_92, 1],
+          [0x0b_d7, 2],
+          [0x0b_94, 3],
+        ],
+      }),
+    );
+    const input = '\u0b92\u0bd7';
+    expect(splitByFont(input, [base, mark])).toStrictEqual([
+      { font: 0, text: '\u0b92' },
+      { font: 1, text: '\u0bd7' },
+    ]);
+    expect(splitByFont('\u0b92\ufe0f\ufe0e\u0bd7', [base, mark])).toStrictEqual([
+      { font: 0, text: '\u0b92\ufe0f\ufe0e' },
+      { font: 1, text: '\u0bd7' },
+    ]);
+    const runs = splitByFont(input, [complete]);
+    expect(runs).toStrictEqual([{ font: 0, text: input }]);
+    const document = createDocument();
+    const font = embedFont(document, complete);
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
+      content.text(text => {
+        text.font(font, 20);
+        for (const run of runs) {
+          text.show(run.text);
+        }
+      });
+    });
+    const bytes = document.save().toBytes();
+    expect(complete.textWidth(input, 20)).toBe(26);
+    expect(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex()).toBe('898d3d19562c8e6e656747d57feb022f6133292800b2ab308346cb17020fb6ad');
+  });
+
   it('keeps a variation selector with nothing before it in the run that follows, losing no character', () => {
     expect(splitByFont('\u{E0100}A', [FIRST])).toStrictEqual([{ font: 0, text: '\u{E0100}A' }]);
     expect(splitByFont('A\u{E0100}\u{FE00}C', [FIRST, SECOND])).toStrictEqual([

@@ -152,6 +152,23 @@ interface ClusterMapping {
   readonly composed: boolean;
 }
 
+const hasAttachedMarks = (units: ReadonlyArray<SourceUnit>): boolean => units.some((unit, index) => index > 0 && markClass(unit.codePoint) > 1);
+
+/** Gives font selection one unit per nominal glyph, or the full cluster for attached nonspacing and enclosing marks. */
+export function* fontCoverageClusters(text: string): Generator<SourceCluster> {
+  for (const cluster of sourceClusters(text)) {
+    const first = cluster.units[0];
+    if (first === undefined || cluster.units.length === 1 || hasAttachedMarks(cluster.units)) {
+      yield cluster;
+      continue;
+    }
+    for (const [index, unit] of cluster.units.entries()) {
+      const next = cluster.units[index + 1]?.index ?? first.index + cluster.text.length;
+      yield { text: cluster.text.slice(unit.index - first.index, next - first.index), units: [unit] };
+    }
+  }
+}
+
 /** Maps a cluster using NFC composition when its composed glyphs are available, or the original characters and their variants. */
 export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont, internals: TrueTypeInternals): ClusterMapping => {
   const base = units[0];
@@ -159,7 +176,7 @@ export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont,
   // Section 3 guarantees the same NFC across versions once all code points in the sequence have been assigned.
   if (
     base !== undefined &&
-    units.some((unit, index) => index > 0 && markClass(unit.codePoint) > 1) &&
+    hasAttachedMarks(units) &&
     units.every(unit => unit.selector === undefined && hasStableNfc(unit.codePoint) && unit.text === unit.text.normalize('NFC'))
   ) {
     const normalized = Array.from(
