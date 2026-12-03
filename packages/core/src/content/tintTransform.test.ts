@@ -854,6 +854,24 @@ describe('tint transforms', () => {
       ]);
     });
 
+    it('keeps a second transform of the smallest count only from a maxDecodedBytes of 4,266, the transform used last counting inside the bound', () => {
+      // Two type 2 functions of FunctionType, Domain and N only, each counted 8,531 bytes: both fit four times 4,266 and not four times 4,265.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/A/DeviceGray 110 0 R]' },
+        { number: 101, body: '[/Separation/B/DeviceGray 111 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/N 1>>' },
+        { number: 111, body: '<</FunctionType 2/Domain[0 1]/N 2>>' },
+      ];
+      const draws = Array.from({ length: 6 }, (_, index) => [100 + (index % 2), 1] as const);
+      const kept = (maxDecodedBytes: number): ReadonlyArray<number> => keptDraws(undefined, draws, objects, { maxDecodedBytes }).map(([, bytes]) => bytes);
+      const T = BUILT + FUNCTION + DICTIONARY + 5 * VALUE + 3 * KEY + 19;
+      expect(T).toBe(8531);
+      expect([kept(4266), kept(4265)]).toStrictEqual([
+        [T, 2 * T, 2 * T, 2 * T, 2 * T, 2 * T],
+        [T, T, T, T, T, T],
+      ]);
+    });
+
     it('keeps two DeviceN transforms of 9,487,368 bytes of samples each drawn in turn at the default limits, building each once', () => {
       // Four colorants into DeviceCMYK, a grid of 33 points on each axis and 16-bit samples of four outputs: 9,487,368 bytes, nearly all 0x80, the first output of the first sample 0x1000 or 0x2000 and the fourth of the last 0xF000 or 0xE000.
       const samples = 33 ** 4 * 4 * 2;

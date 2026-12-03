@@ -200,12 +200,12 @@ An edit of the document from the `visit` callback drops everything kept.
 ### Kept transforms
 
 A walk keeps each tint transform it builds, with its evaluations, so that a space drawn again neither reads nor decodes its function again.
-The transforms kept are counted as holding at most four times the document's `maxDecodedBytes` in all, 64 MiB at the default limits, whatever `parsedObjectCacheBytes` is, besides the one used last, which is kept whatever its size.
+The transforms kept are counted as holding at most four times the document's `maxDecodedBytes` in all, 64 MiB at the default limits, whatever `parsedObjectCacheBytes` is, and the one used last, which counts inside the bound, is kept even when it alone counts more than the bound.
 Each counts 4,096 bytes, 3,072 for each function object it reads, and for each value of the objects it reads, the entries of their arrays and dictionaries included, whether its functions use them or not, 352 bytes for a dictionary or a stream's dictionary, 256 for a string and 160 for any other value, 64 for each key, one for each byte of their strings, names and keys, the decoded data of each stream it reads, and 23 more for each byte of a calculator program, which it holds read into words twice.
 These figures are measured against the memory a transform holds: for every function type and shape measured, from sampled tables and arrays of 10,000 entries to tens of thousands of empty strings and dictionaries and a dictionary of 40,000 keys, a transform holds at most about as much as it counts, except that arrays nested hundreds of levels deep hold up to about 1.3 times their count, so the kept transforms can hold up to about 1.3 times the bound.
 A stream without filters counts its data although that data is a view of the file, so dropping its transform frees nothing of it.
 A transform that cannot be built holds nothing and stays kept.
-No transform counts less than 8,531 bytes, the count of a type 2 function with only FunctionType, Domain and N, so with a `maxDecodedBytes` below 2,133 bytes the bound keeps only the transform used last, and spaces drawn in turn build their transforms again at every draw.
+No transform counts less than 8,531 bytes, the count of a type 2 function with only FunctionType, Domain and N, so with a `maxDecodedBytes` below 4,266 bytes the bound, which the transform used last counts inside, has no room for a second transform: only the transform used last is kept, and spaces drawn in turn build their transforms again at every draw.
 
 When a build takes the count past the bound, the transforms used least recently are dropped, with their evaluations, until the count is within the bound again or only the transform just built is left; the evaluations dropped leave room for other transforms to keep theirs.
 A transform is built again only when a space that uses it is drawn after it was dropped, and the colours it gives are the same.
