@@ -421,6 +421,36 @@ A full save puts trailer values in a cross-reference stream dictionary. The prob
 
 Resolving a stream's `Length`, `Filter` or `DecodeParms` can parse objects and decode object streams nested in one another, as when an object stream's `DecodeParms` names a member of another object stream. Past 32 such parses and decodes in progress, a read throws `ResourceLimitError` with reason `stream-resolution-depth`. The limit counts resolution in progress, not the length of a chain, so whether a read of a chain of more than 32 links stays within it depends on what the caches hold. A link whose member is still a cached parsed object, or whose object stream is among the four read last, ends the resolution there; a link whose object stream is only in the cache of decoded object streams does not, because reading a stream from that cache reads the same objects a decode reads, so that the cached objects and every error are those a decode would leave. A read that succeeded can therefore refuse later in the same document, once the parsed members of its chain leave their cache, and a chain read from its last link to its first can succeed where the same chain read from its first link refuses.
 
+### Observing reads of the source
+
+`LoadOptions.beforeRead(read: SourceRead)` is called before the document parses an object of the source and before it decodes an object stream, from the first read of the catalog during loading through every later call, however deep in a resolution: a stream's indirect `Length`, `Filter`, `DecodeParms` and decoder values, the object stream that holds a member, and the reads a walk or a save makes again to check how objects are written. A caller can count reads, or refuse them, before any of their work is done:
+
+```ts
+import type { SourceRead } from '@pdfwright/core';
+
+import { loadDocument } from '@pdfwright/core';
+
+const decodes = new Set<number>();
+const document = loadDocument(bytes, {
+  beforeRead: (read: SourceRead) => {
+    if (read.kind === 'object-stream' && decodes.add(read.objectNumber).size > 64) {
+      throw new Error('too many object streams');
+    }
+  },
+});
+```
+
+| `SourceRead`                                      | Reported before                                                                                                    |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `{ kind: 'object', objectNumber, location }`      | Parsing object `objectNumber`; `location` is its `file` or `object-stream` location, as `objectLocation` gives it. |
+| `{ kind: 'object-stream', objectNumber, offset }` | Decoding object stream `objectNumber`, whose stream object is at `offset` in the file.                             |
+
+A member read reports the member, then the object stream's own object when it is parsed, then the object stream's decode, so a refusal at the member comes before anything of the object stream is read. Reads the caches serve are not reported, so what a call reports depends on what the caches hold, as its charges do: a call repeated while the caches keep what it read reports nothing, except the parses that no cache keeps, such as the content streams a placement reads again without their data and the objects a full save parses again to copy them. Reading the cross-reference data and the scan that reconstructs a damaged file's index run before the index exists and are not reported; `maxRecoveredObjects` and `maxProcessedBytes` bound them.
+
+Throwing refuses the read before any of it is parsed or decoded: the call throws `ResourceLimitError` with reason `read-refused` and the thrown value as its `cause`. Every reader that tolerates damage lets a refusal through, as it lets an exhausted budget through, so an inspection such as `walkPaints` or `extractText` throws it instead of reporting an incomplete page, and `convertToCmyk` throws it instead of reporting an unreadable resource. The callback bounds the number and kind of reads, not their size, which `maxProcessedBytes` bounds.
+
+The callback must not read the document it observes. A read of its objects from inside the callback, whether a cache would serve it or not, and including one made by `compareDocuments` or a streamed save, throws `InvalidArgumentError` with reason `read-observer-reentry`; that error leaving the callback refuses the read as any other throw does. `objectLocation`, which reads only the index, may be called. A `beforeRead` that is not a function throws `InvalidArgumentError` from `loadDocument`. Without a callback, a parse or decode checks for one and allocates nothing for it.
+
 ## Work per operation
 
 Two limits bound the work of one operation on a document, each with its own reason: `maxProcessedBytes` (`max-processed-bytes`) bounds the bytes decoded and parsed, and `maxImageBytes` (`max-image-bytes`) bounds the decoded image bytes that colour conversion reads. Past either, the operation throws `ResourceLimitError` with that reason.
