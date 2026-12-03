@@ -1,0 +1,33 @@
+import { MARK_RANGES } from './combiningClasses.ts';
+
+const ranges = MARK_RANGES.split(/[;\n]/u).map(value => Number.parseInt(value, 16));
+const characters: Array<string> = [];
+for (let index = 0; index < ranges.length; index += 3) {
+  const start = ranges[index];
+  const end = ranges[index + 1];
+  if (start !== undefined && end !== undefined) {
+    characters.push(start === end ? String.fromCodePoint(start) : `${String.fromCodePoint(start)}-${String.fromCodePoint(end)}`);
+  }
+}
+
+/** Finds a mark anywhere in a string, including variation selectors. */
+export const markPattern: RegExp = new RegExp(`[${characters.join('')}]`, 'u');
+
+/** Returns 0 for other characters, 1 for spacing marks, 2 for centred marks, and 220 or 230 for Below or Above. */
+export const markClass = (codePoint: number): number => {
+  let start = 0;
+  let end = ranges.length / 3;
+  while (start < end) {
+    const middle = (start + end) >>> 1;
+    const min = ranges[3 * middle] ?? 0;
+    const max = ranges[3 * middle + 1] ?? 0;
+    if (codePoint < min) {
+      end = middle;
+    } else if (codePoint > max) {
+      start = middle + 1;
+    } else {
+      return ranges[3 * middle + 2] ?? 0;
+    }
+  }
+  return 0;
+};

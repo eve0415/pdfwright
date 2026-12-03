@@ -1,6 +1,6 @@
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 
-import { CLASS_220, CLASS_230 } from './combiningClasses.ts';
+import { markClass } from '../fontFile/markProperties.ts';
 
 /** Position and nominal width of a mark in PDF glyph space (1000 units to the em). */
 export interface MarkPlacement {
@@ -8,28 +8,6 @@ export interface MarkPlacement {
   readonly y: number;
   readonly width: number;
 }
-
-const parseRanges = (data: string): ReadonlyArray<number> => data.split(/[;\n]/u).map(value => Number.parseInt(value, 16));
-const below = parseRanges(CLASS_220);
-const above = parseRanges(CLASS_230);
-
-const inRanges = (codePoint: number, ranges: ReadonlyArray<number>): boolean => {
-  let start = 0;
-  let end = ranges.length / 2;
-  while (start < end) {
-    const middle = (start + end) >>> 1;
-    const min = ranges[2 * middle] ?? 0;
-    const max = ranges[2 * middle + 1] ?? 0;
-    if (codePoint < min) {
-      end = middle;
-    } else if (codePoint > max) {
-      start = middle + 1;
-    } else {
-      return true;
-    }
-  }
-  return false;
-};
 
 const GAP_EM = 1 / 16;
 
@@ -48,10 +26,11 @@ export const markPlacer = (base: GlyphBox, baseWidth: number): PlaceMark => {
     let y = 0;
     if (markBox !== undefined) {
       // Unicode Standard Annex #44, 5.7.4: 220 is Below and 230 is Above.
-      if (bottom !== undefined && inRanges(codePoint, below)) {
+      const kind = markClass(codePoint);
+      if (bottom !== undefined && kind === 220) {
         y = bottom - GAP_EM - markBox[3];
         bottom = y + markBox[1];
-      } else if (top !== undefined && inRanges(codePoint, above)) {
+      } else if (top !== undefined && kind === 230) {
         y = top + GAP_EM - markBox[1];
         top = y + markBox[3];
       }

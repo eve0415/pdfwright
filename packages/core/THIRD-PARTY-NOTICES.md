@@ -126,9 +126,9 @@ This profile is made available by the International Color Consortium, and may be
 - Use: the characters whose Vertical_Orientation is Tu or Tr, which text comparison expects to find drawn with vertical alternates, generated into `src/inspect/text/verticalOrientation.ts` by `scripts/generateVerticalOrientation.ts`, which keeps the Tu and Tr lines and drops their comments.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/EastAsianWidth.txt>, Unicode 18.0.0 (sha256 `a0cf29eacd00cfcaec4381c6b7c281685f18dbb4e7ff82b4076ccb342ca839aa`).
 - Use: the characters whose East_Asian_Width is F or W, whose glyphs text comparison expects to be one em wide, generated into `src/inspect/text/eastAsianWidth.ts` by `scripts/generateEastAsianWidth.ts`, which keeps the F and W ranges and drops the rest.
-- Source: <https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedCombiningClass.txt>, Unicode 18.0.0 (sha256 `ef6b2611cfb660dba3f6b458b9eb4b05f44ed2417302ee7749d7f0f348793121`).
-- Use: the ranges for Canonical_Combining_Class 220 and 230 in `src/font/embed/combiningClasses.ts`, for positioning marks below and above a base glyph.
-- Copyright: "© 2026 Unicode®, Inc.", as the header of each file states.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt>, Unicode 18.0.0 (sha256 `0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950`).
+- Use: `scripts/generateCombiningClasses.ts` keeps the Mn, Mc and Me code points and the Below and Above canonical combining classes for Mn and Me in `src/font/fontFile/combiningClasses.ts`.
+- Copyright: "© 2026 Unicode®, Inc.".
 - Licence: Unicode License v3, which each file points to through <https://www.unicode.org/terms_of_use.html>, the text of <https://www.unicode.org/license.txt> (sha256 `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96`):
 
 ```text

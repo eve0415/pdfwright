@@ -3,6 +3,7 @@ import type { TrueTypeInternals } from './trueTypeInternals.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
+import { markClass, markPattern } from './markProperties.ts';
 import { isVariationSelector, trueTypeInternalsOf } from './trueTypeInternals.ts';
 
 // ISO 32000-1:2008, 9.10.3: a ToUnicode destination holds at most 512 bytes of UTF-16BE.
@@ -82,9 +83,7 @@ interface ClusterGlyph extends TextUnit {
   readonly mark: boolean;
 }
 
-const mark = /\p{M}/u;
-const nonspacing = /[\p{Mn}\p{Me}]/u;
-export const hasMarkCodePoints = (text: string): boolean => mark.test(text);
+export const hasMarkCodePoints = (text: string): boolean => markPattern.test(text);
 
 /** Groups a base and the marks that follow it, keeping each variation selector with its own character. */
 export function* sourceClusters(text: string): Generator<SourceCluster> {
@@ -110,7 +109,7 @@ export function* sourceClusters(text: string): Generator<SourceCluster> {
       open = false;
       continue;
     }
-    const isMark = mark.test(character);
+    const isMark = markClass(codePoint) !== 0;
     if (!hasBase || !isMark) {
       if (at > start) {
         yield { text: text.slice(start, at), units };
@@ -151,7 +150,7 @@ export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont,
     if (normalized[0] !== base.text) {
       const glyphs = normalized.map((text, index): ClusterGlyph => {
         const codePoint = text.codePointAt(0) ?? 0;
-        return { text, codePoint, index: base.index, glyph: baseGlyph(font, codePoint), mark: index > 0 && nonspacing.test(text) };
+        return { text, codePoint, index: base.index, glyph: baseGlyph(font, codePoint), mark: index > 0 && markClass(codePoint) > 1 };
       });
       if (glyphs.every(glyph => glyph.glyph !== 0)) {
         return { glyphs, exact: true };
@@ -162,7 +161,7 @@ export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont,
   const glyphs = units.map(({ text, codePoint, index, selector }, position): ClusterGlyph => {
     const variant = selector === undefined ? undefined : sequenceGlyph(font, internals, codePoint, selector);
     exact &&= selector === undefined || (variant !== undefined && variant !== 0);
-    return { text, codePoint, index, glyph: variant ?? baseGlyph(font, codePoint), mark: position > 0 && nonspacing.test(text) };
+    return { text, codePoint, index, glyph: variant ?? baseGlyph(font, codePoint), mark: position > 0 && markClass(codePoint) > 1 };
   });
   return { glyphs, exact };
 };
