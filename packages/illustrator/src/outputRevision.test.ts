@@ -87,7 +87,7 @@ const artwork: IllustratorDocument = {
 };
 
 const rawFrame = (bytes: Uint8Array): Uint8Array => {
-  // RFC 8878, 3.1.1: one raw block in a single-segment frame with a two-byte content size.
+  // The single-segment frame has one raw block and a two-byte content size (RFC 8878, 3.1.1).
   const size = bytes.length - 256;
   const block = (bytes.length << 3) | 1;
   assert.isAtLeast(size, 0);
@@ -101,7 +101,7 @@ const rawFrame = (bytes: Uint8Array): Uint8Array => {
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
 it('pins the Illustrator output revision and written PDF bytes', async () => {
-  expect(OUTPUT_REVISION).toBe(expected.revision);
+  expect(OUTPUT_REVISION, 'Set expected.revision to OUTPUT_REVISION and record the hashes for it.').toBe(expected.revision);
   assert.deepEqual(
     {
       layered: await sha256(writeIllustratorPdf(artwork, { info: { title: 'Layered proof' } })),

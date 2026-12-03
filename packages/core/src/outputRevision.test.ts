@@ -132,7 +132,7 @@ const createdDocument = (inputs: { readonly fontProgram: Uint8Array; readonly rg
       height: 1,
       components: 1,
       bitsPerComponent: 8,
-      // ISO 32000-1:2008, 7.4.4.4: PNG Sub stores a filter byte followed by differences from the samples to the left.
+      // PNG Sub stores a filter byte followed by differences from the samples to the left (ISO 32000-1:2008, 7.4.4.4).
       data: Uint8Array.fromHex('789c6394580e0000dd00c1'),
       decodeParms: { predictor: 15, columns: 2, colors: 1, bitsPerComponent: 8 },
     }),
@@ -242,7 +242,7 @@ const incrementalXrefStream = (source: Uint8Array) => {
   document.delete(pdfReference(5, 2));
   const internals = internalsOf(document);
   assert.isDefined(internals);
-  // ISO 32000-1:2008, 7.3.10: a produced stream can be written with an indirect Length.
+  // A produced stream can be written with an indirect Length (ISO 32000-1:2008, 7.3.10).
   internals.objects.setProduced(pdfReference(4, 0), new PdfDictionaryEntries(), function* () {
     yield new TextEncoder().encode('0.3 g ');
     yield new TextEncoder().encode('2 4 5 7 re f');
@@ -390,7 +390,7 @@ const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
 
 it('pins the core output revision and written PDF bytes', async () => {
-  expect(OUTPUT_REVISION).toBe(expected.revision);
+  expect(OUTPUT_REVISION, 'Set expected.revision to OUTPUT_REVISION and record the hashes for it.').toBe(expected.revision);
   const inputs = {
     fontProgram: Uint8Array.from(fontProgram()),
     rgbJpeg: Uint8Array.from(imageJpeg(3)),
