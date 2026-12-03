@@ -4,6 +4,7 @@ import type { PdfDocument } from '../../document/pdfDocument.ts';
 import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
 import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
 import type { GlyphCluster } from './glyphRun.ts';
+import type { EncodedTextUnit } from './textRun.ts';
 
 import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { fontHostOf } from '../../document/fontRecord.ts';
@@ -39,24 +40,26 @@ interface PreparedCodes {
   readonly commit: () => void;
 }
 
-// Source text is well-formed UTF-16, so an initial lone low surrogate reserves keys for additional glyphs of the same text.
+// Source text is well-formed UTF-16, so initial lone low surrogates reserve keys for alternate glyphs and positioned mark codes.
 const alternateKey = (text: string, glyph: number): string => '\udc00' + String.fromCharCode(glyph) + text;
+const markKey = (glyph: number): string => '\udc01' + String.fromCharCode(glyph);
 
 const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): FontRecord => {
   const cids = new Map<string, number>();
   const texts: Array<string> = [];
+  const positioned = new Set<number>();
   let glyphs = new Uint16Array();
   let unicodeBytes = 0;
   const check = createGlyphCheck(internals, font.glyphCount);
   // Stage pairs in first-use order; validation and content formatting may still refuse the call.
-  const prepare = (units: ReadonlyArray<{ readonly text: string; readonly glyph: number }>): PreparedCodes => {
+  const prepare = (units: ReadonlyArray<EncodedTextUnit>): PreparedCodes => {
     const fresh = new Map<string, number>();
-    const additions: Array<{ readonly text: string; readonly glyph: number }> = [];
+    const additions: Array<EncodedTextUnit> = [];
     let bytes = unicodeBytes;
     const codes = new Uint8Array(2 * units.length);
     for (const [index, unit] of units.entries()) {
-      // The first glyph for a source uses the source string itself as its key.
-      let key = unit.text;
+      // The first glyph for a source uses the source string itself as its key unless the code is for a positioned mark.
+      let key = unit.positioned === true ? markKey(unit.glyph) : unit.text;
       let cid = cids.get(key) ?? fresh.get(key);
       if (cid !== undefined && (cid <= texts.length ? glyphs[cid - 1] : additions[cid - texts.length - 1]?.glyph) !== unit.glyph) {
         key = alternateKey(unit.text, unit.glyph);
@@ -92,6 +95,9 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
         }
         for (const unit of additions) {
           glyphs[texts.length] = unit.glyph;
+          if (unit.positioned === true) {
+            positioned.add(texts.length + 1);
+          }
           texts.push(unit.text);
         }
         unicodeBytes = bytes;
@@ -126,7 +132,8 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
       for (let index = unitCount; index < texts.length; index++) {
         const text = texts[index] ?? '';
         const glyph = glyphs[index] ?? 0;
-        cids.delete(cids.get(text) === index + 1 ? text : alternateKey(text, glyph));
+        const key = positioned.delete(index + 1) ? markKey(glyph) : cids.get(text) === index + 1 ? text : alternateKey(text, glyph);
+        cids.delete(key);
         unicodeBytes -= 2 * text.length;
       }
       if (unitCount < texts.length && unitCount <= glyphs.length / 4) {
@@ -135,13 +142,13 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals): Fon
       texts.length = unitCount;
     },
     build: (numbers, taken, fractionDigits) =>
-      fontObjects(font, internals, { texts, glyphs: glyphs.subarray(0, texts.length) }, numbers, taken, fractionDigits),
+      fontObjects(font, internals, { texts, glyphs: glyphs.subarray(0, texts.length), positionedMarks: positioned.size > 0 }, numbers, taken, fractionDigits),
   };
 };
 
 /**
  * Embeds a TrueType font in a document as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
- * The font's objects are written once content shows text with it, and its program holds only the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs; a font whose fsType forbids subsetting is embedded whole. Each distinct pair of original glyph ID and source text gets the next CID from 1, so the ToUnicode CMap retains distinct sources for a shared glyph; multi-glyph clusters use ActualText in content.
+ * The font's objects are written once content shows text with it, and its program holds only the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs; a font whose fsType forbids subsetting is embedded whole. Each distinct pair of original glyph ID and source text gets the next CID from 1, so the ToUnicode CMap retains distinct sources for a shared glyph; multi-glyph clusters use ActualText in content, and marks positioned by `show` have their own codes.
  * Embedding the same font in the same document again returns the same handle. In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2) with a catalog Version of 1.4 and the warning `version-raised`.
  * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
  * Throws InvalidArgumentError for a document or font this library did not create or read, and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes.

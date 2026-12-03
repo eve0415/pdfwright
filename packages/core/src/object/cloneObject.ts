@@ -26,7 +26,7 @@ const copyScalar = (value: Leaf): PdfDirectObject => {
   }
   if (value.kind === 'real' && typeof value.value !== 'number') {
     const { numerator, denominator } = value.value;
-    return { kind: 'real', value: { numerator, denominator } };
+    return { ...value, value: { numerator, denominator } };
   }
   return { ...value };
 };

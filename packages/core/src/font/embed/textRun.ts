@@ -16,8 +16,14 @@ export interface TextSpan {
   readonly marks: ReadonlyArray<MarkPlacement>;
 }
 
+export interface EncodedTextUnit {
+  readonly glyph: number;
+  readonly text: string;
+  readonly positioned?: true;
+}
+
 interface TextRun {
-  readonly units: ReadonlyArray<{ readonly glyph: number; readonly text: string }>;
+  readonly units: ReadonlyArray<EncodedTextUnit>;
   readonly spans: ReadonlyArray<TextSpan>;
 }
 
@@ -38,7 +44,7 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
     }
     return { units, spans: [] };
   }
-  const units: Array<{ glyph: number; text: string }> = [];
+  const units: Array<EncodedTextUnit> = [];
   const spans: Array<TextSpan> = [];
   const scale = 1000 / font.unitsPerEm;
   let bounds: TrueTypeGlyphBounds['bounds'] | undefined;
@@ -69,7 +75,7 @@ export const textRun = (text: string, font: TrueTypeFont, internals: TrueTypeInt
           bounds = glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
         }
         marks.push(placeMark(bounds?.(base.glyph), bounds?.(glyph.glyph), baseWidth, font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
-        units.push({ glyph: glyph.glyph, text: '' });
+        units.push({ glyph: glyph.glyph, text: '', positioned: true });
       }
     }
     for (const glyph of glyphs) {

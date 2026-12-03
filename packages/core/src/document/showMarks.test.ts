@@ -159,6 +159,38 @@ describe('combining marks in show', () => {
     }
   });
 
+  it('cancels mark advances when a loaded document saves at a different precision', () => {
+    const face = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'Fractional-Marks',
+        unitsPerEm: 2048,
+        glyphs: [{ advance: 500 }, { advance: 1024, box: [0, 0, 800, 1000] }, { advance: 683, box: [100, 300, 200, 600] }],
+        characters: [
+          [0x51, 1],
+          [0x3_01, 2],
+          [0x61, 1],
+        ],
+      }),
+    );
+    const initial = createDocument();
+    initial.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) });
+    const document = loadDocument(initial.save().toBytes());
+    const font = embedFont(document, face);
+    const input = 'Q' + '\u0301'.repeat(100);
+    document.page(0).appendContent(content => {
+      content.text(text => {
+        text.font(font, 20);
+        text.show(input);
+        text.show('a');
+      });
+    });
+    for (const fractionDigits of [0, 5, 10]) {
+      const page = extractText(loadDocument(document.save({ fractionDigits }).toBytes()), 0);
+      expect(sources(page)).toBe(input + 'a');
+      expect(page.glyphs.at(-1)?.origin).toStrictEqual([expect.closeTo(face.textWidth(input, 20), 8), 0]);
+    }
+  });
+
   describe('properties', () => {
     it('measures the pen movement produced by show over composed, positioned and nominal glyphs', () => {
       const clusters = [
