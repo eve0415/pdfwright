@@ -432,13 +432,13 @@ describe('clip work', () => {
     'indexes a path of 16 edges or more once, then walks only the edges listed in the band of the point',
     inOperationOf(() => {
       const comb = Clip.NONE.intersect(manyVertices(100), 'nonzero');
-      // The first test builds the index, 1,692 steps, and walks 2 edges; at y 50 the band holds the left and right sides, and at y 0 also the 97 edges of the bottom side.
+      // The first test builds the index, 896 steps, and walks 2 edges; at y 50 the band holds the left and right sides, and at y 0 also the 97 edges of the bottom side.
       expect([
         measured(() => comb.classifyPoint(50, 50)),
         measured(() => comb.classifyPoint(50, 50)),
         measured(() => comb.classifyPoint(50, -1e-7)),
       ]).toStrictEqual([
-        ['inside', 13_560],
+        ['inside', 7192],
         ['inside', 24],
         ['inside', 800],
       ]);
@@ -446,7 +446,7 @@ describe('clip work', () => {
   );
 
   it(
-    'tests an axis-aligned quad against the edges listed where its sides lie, and any other quad against every edge',
+    'tests an axis-aligned quad against the edges listed in the bands its height spans, and any other quad against every edge',
     inOperationOf(() => {
       const comb = Clip.NONE.intersect(manyVertices(100), 'nonzero');
       comb.classifyPoint(50, 50);
@@ -456,7 +456,7 @@ describe('clip work', () => {
         measured(() => comb.classifyQuad([40, 40, 61, 41, 60, 60, 39, 59])),
         measured(() => comb.classifyQuad(quad([40, -5, 60, 5]))),
       ]).toStrictEqual([
-        ['inside', 1024],
+        ['inside', 800],
         ['inside', 3456],
         ['partial', 1000],
       ]);
@@ -490,7 +490,7 @@ describe('clip work', () => {
       saw.close();
       const clip = Clip.NONE.intersect(saw, 'nonzero');
       expect([measured(() => clip.classifyPoint(5, 300)), measured(() => clip.classifyPoint(5, 300))]).toStrictEqual([
-        ['inside', 99_376],
+        ['inside', 73_744],
         ['inside', 3208],
       ]);
     }),

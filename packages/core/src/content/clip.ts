@@ -48,8 +48,6 @@ interface EdgeIndex {
   readonly edges: ReadonlyArray<readonly [Point, Point]>;
   /** Edges by the horizontal bands their y spans, widened by the margin, meet. */
   readonly rows: Bands;
-  /** Edges by the vertical bands their x spans, widened by the margin, meet. */
-  readonly columns: Bands;
   /** For each edge, the last query that listed it, so that a quad test takes each edge once. */
   readonly seen: Int32Array;
   query: number;
@@ -84,10 +82,10 @@ const edgeCount = (polygons: ReadonlyArray<ReadonlyArray<Point>>): number =>
 
 // A path of fewer edges is walked whole: its walk costs no more than a lookup in an index.
 const INDEXED_EDGES = 16;
-// The entries an index of a path of E edges may hold on each axis, as a multiple of E: past it the bands are halved, so that edges spanning many bands cannot make the index quadratic in E.
+// The entries an index of a path of E edges may hold, as a multiple of E: past it the bands are halved, so that edges spanning many bands cannot make the index quadratic in E.
 const ENTRIES_PER_EDGE = 8;
 
-// The edges of a path listed by band, or null when the path has too few edges, a coordinate past RECTANGLE_LIMIT or not finite, or edges that no division into two bands or more separates.
+// The edges of a path listed by horizontal band, or null when the path has too few edges or a coordinate past RECTANGLE_LIMIT or not finite.
 // The margin around each edge's spans covers how far onSegment's nearest point can land outside them by rounding, about 6 × 2^-53 times the largest coordinate, and how far rounding moves hypot and the differences it takes, with room to spare.
 const buildIndex = (path: ClipPath): EdgeIndex | null => {
   if (path.edges < INDEXED_EDGES) {
@@ -104,19 +102,14 @@ const buildIndex = (path: ClipPath): EdgeIndex | null => {
     return null;
   }
   const margin = ON_EDGE * (1 + 2 ** -40) + 2 ** -44 * largest;
-  const spans = (axis: 0 | 1): Intervals => ({
-    lows: Float64Array.from(edges, ([a, b]) => Math.min(a[axis], b[axis]) - margin),
-    highs: Float64Array.from(edges, ([a, b]) => Math.max(a[axis], b[axis]) + margin),
-  });
+  const spans: Intervals = {
+    lows: Float64Array.from(edges, ([a, b]) => Math.min(a[1], b[1]) - margin),
+    highs: Float64Array.from(edges, ([a, b]) => Math.max(a[1], b[1]) + margin),
+  };
   const { bounds } = path;
-  const maxEntries = ENTRIES_PER_EDGE * edges.length;
-  const rows = Bands.build(spans(1), [bounds.bottom - margin, bounds.top + margin], maxEntries);
-  const columns = Bands.build(spans(0), [bounds.left - margin, bounds.right + margin], maxEntries);
-  charge(edges.length + rows.steps + columns.steps);
-  if (rows.bands === undefined || columns.bands === undefined) {
-    return null;
-  }
-  return { edges, rows: rows.bands, columns: columns.bands, seen: new Int32Array(edges.length), query: 0 };
+  const rows = Bands.build(spans, [bounds.bottom - margin, bounds.top + margin], ENTRIES_PER_EDGE * edges.length);
+  charge(edges.length + rows.steps);
+  return rows.bands === undefined ? null : { edges, rows: rows.bands, seen: new Int32Array(edges.length), query: 0 };
 };
 
 const listedEdges = (index: EdgeIndex, items: Int32Array): Array<readonly [Point, Point]> => {
@@ -235,7 +228,9 @@ interface Candidates {
 
 /**
  * The only edges that can make the loop of classifyAgainst find the boundary in a quad whose sides are horizontal and vertical, or undefined to walk them all: the path is not indexed, the quad is not such a rectangle within RECTANGLE_LIMIT, or finding them would read more band entries than the path has edges.
- * Each side of such a quad has two ends of equal y or of equal x, so one product of each turn against it is exactly zero and the turn has the sign of the other product, or none when that product underflows. Then crosses needs the edge's y span to hold a horizontal side's y strictly inside it, or its x span a vertical side's x, and strictlyInsideQuad needs the point's y strictly between the quad's, which a vertex or midpoint of an edge has only when the edge's y span meets the quad's. The edges listed in the rows the quad's y range meets and in the columns of its two x values include all of those.
+ * Each side of such a quad has two ends of equal y or of equal x, so one product of each turn of an edge's ends against it is exactly zero and the turn has the sign of the other product, or none when that product underflows. Then crosses against a horizontal side needs the edge's y span to hold the side's y strictly inside it, and strictlyInsideQuad needs a point's y strictly between the quad's, which a vertex or midpoint of an edge has only when the edge's y span meets the quad's.
+ * Against a vertical side at x, crosses also needs the side's ends on either side of the edge's line. When the edge's y span, widened by the margin, misses the quad's, both ends lie farther than the margin from where the edge crosses x, so each turn of an end against the edge exceeds the rounding of its computation, under 2^-49 times the edge's width and the largest coordinate, and has its exact sign, which is the same for both ends.
+ * So the edges listed in the rows the quad's y range meets include every edge that can find the boundary.
  */
 const boxCandidates = (path: ClipPath, corners: ReadonlyArray<Point>): Candidates | undefined => {
   const box = rectangleOf(corners);
@@ -246,14 +241,10 @@ const boxCandidates = (path: ClipPath, corners: ReadonlyArray<Point>): Candidate
   if (index === null) {
     return undefined;
   }
-  const [left, bottom, right, top] = box;
-  const { rows, columns, seen } = index;
+  const [, bottom, , top] = box;
+  const { rows, seen } = index;
   const query = ++index.query;
-  const lists = [
-    ...Array.from({ length: rows.band(top) - rows.band(bottom) + 1 }, (_, offset) => rows.itemsOf(rows.band(bottom) + offset)),
-    columns.itemsOf(columns.band(left)),
-    columns.itemsOf(columns.band(right)),
-  ];
+  const lists = Array.from({ length: rows.band(top) - rows.band(bottom) + 1 }, (_, offset) => rows.itemsOf(rows.band(bottom) + offset));
   const scanned = lists.reduce((total, list) => total + list.length, lists.length);
   if (scanned > path.edges) {
     charge(lists.length);
