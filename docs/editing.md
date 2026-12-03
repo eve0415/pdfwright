@@ -197,4 +197,4 @@ PNG predictors count the sample bytes after stripping row tags. Flate or LZW out
 
 A raised limit is bounded only by that operation budget, and the read can allocate buffers up to the requested limit plus space for row tags and decoder work.
 
-Each method is one [document operation](../packages/core/README.md#work-per-operation), and [`withBudget`](../packages/core/README.md#one-budget-across-several-calls) runs several under one budget. The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.
+Each method is one [document operation](../packages/core/README.md#work-per-operation), and a budget from [`createBudget`](../packages/core/README.md#one-budget-across-several-calls) charges several to one allowance. The decoded read charges the stream to `maxProcessedBytes` and the encoded read charges the work of resolving objects. Both reads run any pending conversion that produces the stream.

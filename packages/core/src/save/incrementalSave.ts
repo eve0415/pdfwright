@@ -45,7 +45,7 @@ export interface SaveInput {
   readonly maxProcessedBytes: number;
   /** The image-bytes budget of each read of a streamed result. */
   readonly maxImageBytes: number;
-  /** The document saved, whose budget scope a synchronous read of a streamed result charges. */
+  /** The document saved, whose running budget entry a synchronous read of a streamed result charges. */
   readonly owner: object;
 }
 
