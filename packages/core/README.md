@@ -542,7 +542,7 @@ const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unit
 | `advanceWidth(glyphId)`               | The `hmtx` advance width; glyphs at or past numberOfHMetrics take the last one listed.                                                                                                                                                                                                                                                                                                 |
 | `textWidth(text, fontSize)`           | The sum of the advance widths of the string's glyphs, divided by `unitsPerEm` and multiplied by `fontSize`.                                                                                                                                                                                                                                                                            |
 
-`textWidth` measures base-and-mark clusters as `show` draws them, including canonical composition where the composed glyphs exist and zero advance for attached nonspacing and enclosing marks. An unmapped character that advances adds the width of glyph 0 (.notdef). A variation selector adds no advance and can substitute a format 14 variant for the preceding glyph. See [combining marks in text](../../docs/writing.md#combining-marks-in-text).
+`textWidth` measures base-and-mark clusters as `show` draws them, including canonical composition where the composed glyphs exist and zero advance for attached nonspacing and enclosing marks. An unmapped character that advances adds the width of glyph 0 (.notdef). Variation selectors U+FE00–U+FE0F, U+E0100–U+E01EF and Mongolian free variation selectors U+180B–U+180D and U+180F add no advance and can substitute a format 14 variant for the preceding glyph. See [combining marks](#combining-marks).
 
 The `ascent` rule follows the OpenType `OS/2` chapter: its fsSelection entry recommends the typo values when USE_TYPO_METRICS is set, and its version notes say to ignore that bit before version 4. The fallbacks when `hhea` holds zeros are the ones FreeType applies. FreeType also honours the bit in an `OS/2` table older than version 4; this reader follows the specification there.
 
@@ -630,16 +630,16 @@ document.addPage({ mediaBox }).draw(content => {
 
 `content.text(draw)` writes a text object, `BT` and `ET` around what `draw` writes (ISO 32000-1:2008, 9.4). Its `TextBuilder` writes one operator per line:
 
-| Method                                | Operator                             | Notes                                                                                                                                     |
-| ------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `font(font, size)`                    | `Tf`                                 | A `PdfFont` this document embedded; needed in every text object before its first `show`.                                                  |
-| `matrix(a, b, c, d, e, f)`            | `Tm`                                 | Sets the text matrix and the text line matrix.                                                                                            |
-| `move(tx, ty)`                        | `Td`                                 | Moves to the next line, offset from the start of the current one.                                                                         |
-| `drawGlyphs(font, clusters, options)` | `Tm`, `Tj`, `BDC`, `EMC`             | Caller-supplied glyphs and positions; see the contract below.                                                                             |
-| `show(text, options?)`                | `Tj`, `TJ`, `Tc`, `Ts`, `BDC`, `EMC` | Two-byte codes in hexadecimal strings of at most 16,383 codes each, with relative mark placement and ActualText for multi-glyph clusters. |
-| `characterSpacing(spacing)`           | `Tc`                                 |                                                                                                                                           |
-| `horizontalScaling(percent)`          | `Tz`                                 |                                                                                                                                           |
-| `rise(rise)`                          | `Ts`                                 |                                                                                                                                           |
+| Method                                | Operator                             | Notes                                                                                                      |
+| ------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `font(font, size)`                    | `Tf`                                 | A `PdfFont` this document embedded; needed in every text object before its first `show`.                   |
+| `matrix(a, b, c, d, e, f)`            | `Tm`                                 | Sets the text matrix and the text line matrix.                                                             |
+| `move(tx, ty)`                        | `Td`                                 | Moves to the next line, offset from the start of the current one.                                          |
+| `drawGlyphs(font, clusters, options)` | `Tm`, `Tj`, `BDC`, `EMC`             | Caller-supplied glyphs and positions; see the contract below.                                              |
+| `show(text, options?)`                | `Tj`, `TJ`, `Tc`, `Ts`, `BDC`, `EMC` | Two-byte codes in hexadecimal strings of at most 16,383 codes each, from the 32,767-byte limit in Annex C. |
+| `characterSpacing(spacing)`           | `Tc`                                 |                                                                                                            |
+| `horizontalScaling(percent)`          | `Tz`                                 |                                                                                                            |
+| `rise(rise)`                          | `Ts`                                 |                                                                                                            |
 
 Text is filled with the current nonstroking colour in rendering mode 0, so `show` runs the same `invisible-overprint` check `fill` does. Each advancing glyph adds its width plus character spacing, scaled by horizontal scaling. Attached nonspacing and enclosing marks add neither width nor spacing. Word spacing (`Tw`) applies only to the single-byte code 32 (9.3.3), which these fonts never show.
 
@@ -691,11 +691,21 @@ The fixed limits below apply before recording the run. Work and temporary storag
 
 All four glyph measurements, matrix components and emitted text positions must be finite with magnitude at most 2,147,483,647; the size must also remain positive at the written precision. Invalid values throw `InvalidArgumentError` with reason `glyph-position`; IDs outside the font use `glyph-id`, empty or malformed clusters use `glyph-cluster`, and unpaired surrogates use `glyph-source-text`. A font handle from another document throws `InvalidArgumentError` with reason `glyph-font`. Composite glyph validation and white-overprint checks are the same as for `show`.
 
-`show` uses the same clusters and advances as `textWidth`. It composes base-and-mark sequences where the font covers the NFC result, preserves singleton mappings and explicit variation sequences, and positions remaining nonspacing and enclosing marks with zero advance. A variation selector with nothing before it is dropped. An unmapped character or an unpaired surrogate throws `MissingGlyphError` with reason `glyph-missing`, `codePoint` and `index`, the UTF-16 offset in the string. A combining cluster over 256 UTF-16 code units throws `ResourceLimitError` with reason `glyph-cluster-text`.
+`show` uses the same clusters and advances as `textWidth`. A variation selector with nothing before it is dropped. Default-ignorable characters such as U+200B and U+00AD are drawn when the font maps them and refused when it does not. An unmapped character or an unpaired surrogate throws `MissingGlyphError` with reason `glyph-missing`, `codePoint` and `index`, the UTF-16 offset in the string. A failed `show` writes no text and records no glyphs. Content whose draw callback throws records nothing on its fonts.
 
-`splitByFont(text, fonts)` keeps a cluster in the preceding font if it covers the cluster, or picks the first font that covers it. A font with all explicit variation sequences takes precedence over one that falls back to base glyphs. A cluster that no font covers has an undefined font. The run texts join back to the input.
+`splitByFont(text, fonts)` keeps a cluster in the preceding font if it covers the cluster, or picks the first font that covers it. A font with all explicit variation sequences takes precedence over one that falls back to base glyphs. A cluster that no font covers has an undefined font. The run texts join back to the input. Each distinct cluster scans the fonts up to the first exact match once, and each occurrence can also check its preceding font. The work is bounded by the text length plus the total length of the distinct clusters times the number of fonts.
 
 Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text operators are checked as before: with isolation they start from the initial graphics state and are accepted, and without it `Tj`, `TJ`, `'` and `"` are refused with `raw-content-unchecked`, like every other paint operator, because the state they inherit is unknown.
+
+### Combining marks
+
+`show` and `textWidth` group a base with the combining marks that follow it, including marks separated from the base by default-ignorable characters. They use canonical composition (NFC) when the font has the resulting glyphs, preserving singleton mappings such as U+FA19 and explicit variation sequences.
+
+`show` centres uncomposed nonspacing and enclosing marks on the base's ink bounds. Marks in combining class 230 (Above) or 220 (Below) stack on their respective sides with a gap of 1/16 em when the glyphs have ink bounds. These marks add zero advance and receive no character spacing. Spacing marks and marks without a preceding base keep their nominal advance.
+
+Text drawn with one glyph uses ToUnicode. Clusters that use multiple glyphs after composition or include a positioned mark carry the original text in ActualText. Spacing marks drawn at their nominal advances keep their individual ToUnicode mappings. A combining cluster over 256 UTF-16 code units throws `ResourceLimitError` with reason `glyph-cluster-text`.
+
+These APIs apply no kerning or ligatures and do not read GSUB, GPOS or GDEF. Use `drawGlyphs` to draw fully shaped glyphs with explicit advances and offsets.
 
 ## Resource limit errors
 

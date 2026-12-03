@@ -2,17 +2,27 @@
 
 This page covers saving a document made with `createDocument`. The [README](../README.md#writing-a-print-page) shows a complete print page.
 
-## Combining marks in text
+## Output revisions
 
-`show` and `textWidth` group a base character with the combining marks that follow it. They use canonical composition (NFC) when the font has the resulting glyphs, while preserving singleton mappings such as U+FA19 and explicit variation sequences. `splitByFont` keeps the cluster in one font and prefers a font that covers its explicit variation sequences.
+`@pdfwright/core` and `@pdfwright/illustrator` each export a positive integer `OUTPUT_REVISION`, starting at 1. For the documents listed below, identical input and options produce identical PDF bytes in Node, Chromium, Cloudflare Workers, Bun and Deno while that package's revision stays the same.
 
-`show` centres uncomposed nonspacing and enclosing marks on the base’s ink bounds. Marks in combining class 230 (Above) or 220 (Below) clear the base by 1/16 em when both glyphs have ink bounds. These marks add zero advance and receive no character spacing. Spacing marks and marks without a preceding base keep their nominal advance. Measurements use font units, and written PDF positions and widths are subject to the document’s numeric precision.
+| Package                  | Pinned PDF               | What it exercises                                                                                                                                                                                                                                                                                                             |
+| ------------------------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@pdfwright/core`        | `classic`                | A new page with font subset-tag collision handling, text and positioned glyphs, strokes and clipping, CMYK, RGB and gray spot alternates, shared image masks, a Flate predictor and RGB and inverted CMYK JPEGs, multiple content streams, Info and document and group PieceInfo, saved with a classic cross-reference table. |
+| `@pdfwright/core`        | `packed`                 | The same new page saved with generated object streams.                                                                                                                                                                                                                                                                        |
+| `@pdfwright/core`        | `placed`                 | Page placement with an FT resource name, a non-field FT value, a deeply nested reference, an escaped literal string and merged optional content.                                                                                                                                                                              |
+| `@pdfwright/core`        | `edited`                 | A full rewrite of PDF 1.4 with metadata and content edits, a derived file ID and a classic cross-reference table.                                                                                                                                                                                                             |
+| `@pdfwright/core`        | `editedPacked`           | The same edits with generated object streams and a raised PDF version.                                                                                                                                                                                                                                                        |
+| `@pdfwright/core`        | `preservedObjectStreams` | A full rewrite preserving an existing object stream.                                                                                                                                                                                                                                                                          |
+| `@pdfwright/core`        | `incrementalClassic`     | An incremental metadata and content edit after a classic cross-reference table, with a derived file ID.                                                                                                                                                                                                                       |
+| `@pdfwright/core`        | `incrementalXrefStream`  | An incremental edit after a cross-reference stream, with a produced stream, a freed object and a derived file ID.                                                                                                                                                                                                             |
+| `@pdfwright/core`        | `cmykPdfX`               | A streamed PDF/X-4 full save after CMYK conversion of fills, Separation and Indexed colours, XObject and inline images, forms, transparency groups, a luminosity mask and axial shading.                                                                                                                                      |
+| `@pdfwright/core`        | `cmykMesh`               | A full save after CMYK conversion of Coons patch shading.                                                                                                                                                                                                                                                                     |
+| `@pdfwright/illustrator` | `layered`                | Layered artwork with clipping, an isolated group, layer opacity and locking, fill-only, stroke-only and fill-and-stroke paths, spot rounding, and CMYK and spot rasters, using built-in Zstandard compression.                                                                                                                |
+| `@pdfwright/illustrator` | `layeredRawBlocks`       | The same artwork using raw Zstandard blocks and an artboard top-left origin.                                                                                                                                                                                                                                                  |
+| `@pdfwright/illustrator` | `layeredExternalFrame`   | The same artwork using a supplied single-segment Zstandard frame, with its header normalized.                                                                                                                                                                                                                                 |
 
-The original text is recorded in ToUnicode for a single glyph or ActualText for a cluster drawn with multiple glyphs. A combining cluster can contain up to 256 UTF-16 code units. Longer clusters throw `ResourceLimitError` with reason `glyph-cluster-text`.
-
-The base is painted before its attached marks inside the ActualText span. Extraction in paint order can insert a line break between a raised mark and the following letter.
-
-These APIs apply no kerning or ligatures and do not read GSUB, GPOS or GDEF. Use [`drawGlyphs`](../packages/core/README.md#drawing-text) to draw fully shaped glyphs with explicit advances and offsets.
+Each package raises its revision whenever identical input and options produce different bytes, including when a fix corrects the output. A core change that moves an Illustrator hash raises both revisions.
 
 ## Object streams
 
@@ -29,3 +39,7 @@ Use `prepareImage({ width, height, components, bitsPerComponent, samples, softMa
 The prepared source keeps only encoded bytes after the call returns. The returned `PdfImage` belongs to its document, and attaching the same source and colour space again reuses that handle.
 
 See [writing images](../packages/core/README.md#writing-images) for component layouts, validation and buffer ownership.
+
+## Extracting positioned text
+
+`show` paints a base before its attached marks inside the ActualText span. Extraction in paint order can insert a line break between a raised mark and the following letter. See [combining marks](../packages/core/README.md#combining-marks) for how the cluster is positioned.
