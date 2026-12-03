@@ -2,14 +2,18 @@ import type { Bounded } from '../function/boundedFunction.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { internalsOf } from '../document/documentInternals.ts';
+import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
 import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
-import { textPdf } from '../testing/textPdf.ts';
+import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
 import { agrees, TintTransforms } from './tintTransform.ts';
 
@@ -104,6 +108,116 @@ const firstCharge = (objects: ReadonlyArray<TestObject>, budget: number): number
 
 // 20 DeviceN tints: the first given and 0.5 for the others.
 const twentyTints = (first: number): ReadonlyArray<number> => [first, ...Array.from({ length: 19 }, () => 0.5)];
+
+// Spaces 100, 101 and 102: Separations whose sampled transforms of 64, 128 and 192 one-byte samples run from 0x10, 0x20 and 0x30 to 0xC0, 0xB0 and 0xA0. Space 103 is direct, with a direct stitching transform over the function of space 100, which gives no colour but builds and holds that function's 64 samples. Space 104 is direct too, with a direct type 2 transform from 0.2 to 0.6.
+const SAMPLED_SIZES = [64, 128, 192];
+const SAMPLED: ReadonlyArray<TestObject> = [
+  ...SAMPLED_SIZES.flatMap((size, index) => [
+    { number: 100 + index, body: `[/Separation/S${String(index)}/DeviceGray ${String(110 + index)} 0 R]` },
+    {
+      number: 110 + index,
+      body: streamBody(
+        `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8`,
+        String.fromCharCode(16 * (index + 1)) + '\u0080'.repeat(size - 2) + String.fromCharCode(0xc0 - 16 * index),
+      ),
+    },
+  ]),
+  {
+    number: 120,
+    body: '<</D[/Separation/D/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[110 0 R]/Bounds[]/Encode[0 1]>>]/E[/Separation/E/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0.2]/C1[0.6]/N 1>>]>>',
+  },
+];
+
+// What a built transform is counted as holding besides its streams' data: 4,096 bytes, 3,072 for each function object, and for each value of the objects it reads 352 bytes for a dictionary, 256 for a string and 160 for any other, and 64 for each key.
+const BUILT = 4096;
+const FUNCTION = 3072;
+const DICTIONARY = 352;
+const STRING = 256;
+const VALUE = 160;
+const KEY = 64;
+// The dictionary of a sampled transform of SAMPLED: the stream, the 11 values of FunctionType, Domain, Range, Size, BitsPerSample and Length, and their six keys of 46 bytes.
+const SAMPLED_DICTIONARY = DICTIONARY + 11 * VALUE + 6 * KEY + 46;
+
+// Spaces 100 to 104, in the alternate space given, each with its own stitching function over object 130, a type 2 function from 0 to 0.5 with 1,000 values it does not use.
+const sharedJunk = (alternate: string): ReadonlyArray<TestObject> => [
+  ...Array.from({ length: 5 }, (_, index) => [
+    { number: 100 + index, body: `[/Separation/S${String(index)}/${alternate} ${String(110 + index)} 0 R]` },
+    { number: 110 + index, body: '<</FunctionType 3/Domain[0 1]/Functions[130 0 R]/Bounds[]/Encode[0 1]>>' },
+  ]).flat(),
+  { number: 130, body: `<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.5]/N 1/Junk[${'0 '.repeat(1000)}]>>` },
+];
+
+// Spaces 100 to 104 of sharedJunk twice in turn: the bytes each draw charges and the values the instance walks to count what it holds.
+const rounds = (maxKeptBytes: number | undefined, alternate: string): ReadonlyArray<readonly [number, number]> =>
+  inOperation(() => {
+    const document = textPdf({ pages: [{ content: '' }], objects: sharedJunk(alternate) });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const transforms = new TintTransforms(document, read, maxKeptBytes);
+    return Array.from({ length: 10 }, (_, index) => {
+      const [used, walked] = [currentMeter().used, transforms.walkedValues];
+      transforms.alternate(read(pdfReference(100 + (index % 5), 0)), [0.5]);
+      return [currentMeter().used - used, transforms.walkedValues - walked] as const;
+    });
+  });
+
+// Indirect Separation spaces 1000 onwards, each drawn with its reference in turn for 20 rounds, naming object 130, a Flate sampled function of `size` 8-bit samples from 0x33 to 0xCC: the bytes each draw charges and those kept after it.
+const sharedTableTurns = (spaces: number, size: number): ReadonlyArray<readonly [number, number]> => {
+  const samples = new Uint8Array(size).fill(0x80);
+  samples.set([0x33], 0);
+  samples.set([0xcc], size - 1);
+  const objects: ReadonlyArray<TestObject> = [
+    ...Array.from({ length: spaces }, (_, index) => ({ number: 1000 + index, body: `[/Separation/S${String(index)}/DeviceGray 130 0 R]` })),
+    {
+      number: 130,
+      body: streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8/Filter/FlateDecode`, latin1Text(deflateZlib(samples))),
+    },
+  ];
+  return inOperation(() => {
+    const document = textPdf({ pages: [{ content: '' }], objects });
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const transforms = new TintTransforms(document, read);
+    return Array.from({ length: 20 * spaces }, (_, index) => {
+      const reference = pdfReference(1000 + (index % spaces), 0);
+      const space = read(reference);
+      const before = currentMeter().used;
+      const colour = transforms.alternate(space, [1], reference);
+      expect(colour?.components).toStrictEqual([0xcc / 0xff]);
+      return [currentMeter().used - before, transforms.keptBytes] as const;
+    });
+  });
+};
+
+// For each draw of a space at a tint, under a bound of `maxKeptBytes` on the bytes kept: the bytes it charges, the bytes the transforms kept are counted as holding after it, and its alternate colour. Spaces 103 and 104 are read from object 120 without a reference, as direct spaces.
+// `colorants` tints, each the tint given, are drawn in each space, of a document loaded with the `maxDecodedBytes` given or the default.
+const keptDraws = (
+  maxKeptBytes: number | undefined,
+  draws: ReadonlyArray<readonly [number, number]>,
+  objects: ReadonlyArray<TestObject> = SAMPLED,
+  { colorants = 1, maxDecodedBytes }: { readonly colorants?: number; readonly maxDecodedBytes?: number } = {},
+): ReadonlyArray<readonly [number, number, ReadonlyArray<number> | undefined]> =>
+  inOperation(() => {
+    const document = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects }), maxDecodedBytes === undefined ? {} : { maxDecodedBytes }));
+    if (document === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+    const transforms = new TintTransforms(document, read, maxKeptBytes);
+    const direct = read(pdfReference(120, 0));
+    const space = (number: number): PdfObject | undefined =>
+      number >= 103
+        ? direct?.kind === 'dictionary'
+          ? direct.entries.get(pdfName(number === 103 ? 'D' : 'E').bytes)
+          : undefined
+        : read(pdfReference(number, 0));
+    return draws.map(([number, tint]) => {
+      const before = currentMeter().used;
+      const colour = transforms.alternate(
+        space(number),
+        Array.from({ length: colorants }, () => tint),
+      );
+      return [currentMeter().used - before, transforms.keptBytes, colour?.components] as const;
+    });
+  });
 
 describe('tint transforms', () => {
   it('evaluates the tint transform of a Separation or DeviceN space in its alternate space', () => {
@@ -678,6 +792,426 @@ describe('tint transforms', () => {
       ];
       // 320,410 for reading the objects, 66 for the functions walked and 128 for the entries of the two Functions arrays, read once each, and the evaluation: 192, 16 and 320 for each of the two levels, 96 for the type 2 function, and three functions on bounds, and five for the lookup.
       expect(firstCharge(objects, 400_000)).toBe(320_410 + 66 + 128 + 192 + 2 * (16 + 320) + 96 + 3 + 5);
+    });
+  });
+  describe('built transforms kept', () => {
+    // Spaces 100, 101 and 102 drawn at tint 1 in the order A, B, A, C, A, B.
+    const ORDER: ReadonlyArray<readonly [number, number]> = [
+      [100, 1],
+      [101, 1],
+      [100, 1],
+      [102, 1],
+      [100, 1],
+      [101, 1],
+    ];
+    // The last samples of A, B and C, in the order drawn.
+    const COLOURS = [[0xc0 / 255], [0xb0 / 255], [0xc0 / 255], [0xa0 / 255], [0xc0 / 255], [0xb0 / 255]];
+    // A build of A or B again, its objects parsed already: its 64 or 128 samples decoded, its one function walked and the 12 values of its dictionary read again, then 192 and 64 + 3 × 2 × (8 + 1) for the evaluation, one byte for the function on bounds and five for the lookup.
+    const REBUILT_A = 64 + 1 + 12 + 192 + 118 + 1 + 5;
+    const REBUILT_B = 128 + 1 + 12 + 192 + 118 + 1 + 5;
+    // What the transforms of A, B and C are counted as holding: one function object each and its samples.
+    // The bytes kept after each draw of ORDER under the default bound, in a document of the maxDecodedBytes given.
+    const order = (maxDecodedBytes: number): ReadonlyArray<number> => keptDraws(undefined, ORDER, SAMPLED, { maxDecodedBytes }).map(([, bytes]) => bytes);
+    const [A = 0, B = 0, C = 0] = SAMPLED_SIZES.map(size => BUILT + FUNCTION + SAMPLED_DICTIONARY + size);
+
+    it('keeps built transforms while the bytes they are counted as holding are within the bound, and drops the least recently used past it', () => {
+      const unbounded = keptDraws(undefined, ORDER);
+      const [a = 0, b = 0, , c = 0] = unbounded.map(([charge]) => charge);
+      expect(unbounded).toStrictEqual([
+        [a, A, COLOURS[0]],
+        [b, A + B, COLOURS[1]],
+        [1, A + B, COLOURS[2]],
+        [c, A + B + C, COLOURS[3]],
+        [1, A + B + C, COLOURS[4]],
+        [1, A + B + C, COLOURS[5]],
+      ]);
+      // A and C at the bound: C drops B, used before A, and B drops C.
+      expect(keptDraws(A + C, ORDER)).toStrictEqual([
+        [a, A, COLOURS[0]],
+        [b, A + B, COLOURS[1]],
+        [1, A + B, COLOURS[2]],
+        [c, A + C, COLOURS[3]],
+        [1, A + C, COLOURS[4]],
+        [REBUILT_B, A + B, COLOURS[5]],
+      ]);
+      // One byte less: C drops B and then A, and A, built again, drops C.
+      expect(keptDraws(A + C - 1, ORDER)).toStrictEqual([
+        [a, A, COLOURS[0]],
+        [b, A + B, COLOURS[1]],
+        [1, A + B, COLOURS[2]],
+        [c, C, COLOURS[3]],
+        [REBUILT_A, A, COLOURS[4]],
+        [REBUILT_B, A + B, COLOURS[5]],
+      ]);
+    });
+
+    it("keeps transforms counted as holding up to four times the document's maxDecodedBytes by default", () => {
+      // A + C is 19,676 bytes, four times 4,919: the default bound holds A and C at that limit, and at one byte less only C.
+      expect(A + C).toBe(4 * 4919);
+      expect([order(4919), order(4918)]).toStrictEqual([
+        [A, A + B, A + B, A + C, A + C, A + B],
+        [A, A + B, A + B, C, A, A + B],
+      ]);
+    });
+
+    it('keeps a second transform of the smallest count only from a maxDecodedBytes of 4,266, the transform used last counting inside the bound', () => {
+      // Two type 2 functions of FunctionType, Domain and N only, each counted 8,531 bytes: both fit four times 4,266 and not four times 4,265.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/A/DeviceGray 110 0 R]' },
+        { number: 101, body: '[/Separation/B/DeviceGray 111 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/N 1>>' },
+        { number: 111, body: '<</FunctionType 2/Domain[0 1]/N 2>>' },
+      ];
+      const draws = Array.from({ length: 6 }, (_, index) => [100 + (index % 2), 1] as const);
+      const kept = (maxDecodedBytes: number): ReadonlyArray<number> => keptDraws(undefined, draws, objects, { maxDecodedBytes }).map(([, bytes]) => bytes);
+      const T = BUILT + FUNCTION + DICTIONARY + 5 * VALUE + 3 * KEY + 19;
+      expect(T).toBe(8531);
+      expect([kept(4266), kept(4265)]).toStrictEqual([
+        [T, 2 * T, 2 * T, 2 * T, 2 * T, 2 * T],
+        [T, T, T, T, T, T],
+      ]);
+    });
+
+    it('keeps two DeviceN transforms of 9,487,368 bytes of samples each drawn in turn at the default limits, building each once', () => {
+      // Four colorants into DeviceCMYK, a grid of 33 points on each axis and 16-bit samples of four outputs: 9,487,368 bytes, nearly all 0x80, the first output of the first sample 0x1000 or 0x2000 and the fourth of the last 0xF000 or 0xE000.
+      const samples = 33 ** 4 * 4 * 2;
+      const table = (index: number): string => {
+        const data = new Uint8Array(samples).fill(0x80);
+        data.set([0x10 * (index + 1), 0, 0, 0, 0, 0, 0, 0], 0);
+        data.set([0, 0, 0, 0, 0, 0, 0xf0 - 0x10 * index, 0], samples - 8);
+        return latin1Text(deflateZlib(data));
+      };
+      const objects: ReadonlyArray<TestObject> = [0, 1].flatMap(index => [
+        { number: 100 + index, body: `[/DeviceN[/A/B/C/D]/DeviceCMYK ${String(110 + index)} 0 R]` },
+        {
+          number: 110 + index,
+          body: streamBody(
+            '/FunctionType 0/Domain[0 1 0 1 0 1 0 1]/Range[0 1 0 1 0 1 0 1]/Size[33 33 33 33]/BitsPerSample 16/Filter/FlateDecode',
+            table(index),
+          ),
+        },
+      ]);
+      const draws = Array.from({ length: 20 }, (_, index) => [100 + (index % 2), 1] as const);
+      const result = keptDraws(undefined, draws, objects, { colorants: 4 });
+      const [first = 0, second = 0] = result.map(([charge]) => charge);
+      // After each is built, a draw compares its four tints with the last ones asked for, one byte each.
+      expect(result.map(([charge]) => charge)).toStrictEqual([first, second, ...Array.from({ length: 18 }, () => 4)]);
+      expect(result.at(-1)?.[2]).toStrictEqual([0, 0, 0, 0xe0_00 / 0xff_ff]);
+    });
+
+    it('counts each transform as 4,096 bytes, 3,072 for each function object, the data of its streams and 23 more for each byte of a calculator program', () => {
+      // An indirect type 2 transform, a calculator transform of a program of 20 bytes, and a direct stitching transform over the type 2 one and a direct type 2 function.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/E/DeviceGray 110 0 R]' },
+        { number: 101, body: '[/Separation/P/DeviceGray 111 0 R]' },
+        {
+          number: 102,
+          body: '[/Separation/S/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[110 0 R <</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/Bounds[0.5]/Encode[0 1 0 1]>>]',
+        },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+        { number: 111, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 exch sub 0 add }') },
+      ];
+      const draws: ReadonlyArray<readonly [number, number]> = [
+        [100, 0.25],
+        [101, 0.25],
+        [102, 0.25],
+      ];
+      // Object 110: the dictionary, the nine values of FunctionType, Domain, C0, C1 and N, and their five keys of 23 bytes.
+      const TYPE_2 = DICTIONARY + 9 * VALUE + 5 * KEY + 23;
+      const E = BUILT + FUNCTION + TYPE_2;
+      // Object 111: the program, the stream, the eight values of FunctionType, Domain, Range and Length, and their four keys of 29 bytes.
+      const P = BUILT + FUNCTION + 20 + 23 * 20 + DICTIONARY + 8 * VALUE + 4 * KEY + 29;
+      // The direct stitching function: its dictionary, the 13 values of FunctionType, Domain, Functions, Bounds and Encode besides its direct type 2 function, which counts as object 110 does, and five keys of 39 bytes; and object 110.
+      const S = BUILT + 3 * FUNCTION + DICTIONARY + 13 * VALUE + 5 * KEY + 39 + 2 * TYPE_2;
+      const kept = (maxKeptBytes: number | undefined): ReadonlyArray<number> => keptDraws(maxKeptBytes, draws, objects).map(([, bytes]) => bytes);
+      expect([kept(undefined), kept(E + P + S), kept(E + P + S - 1), kept(P + S - 1)]).toStrictEqual([
+        [E, E + P, E + P + S],
+        [E, E + P, E + P + S],
+        [E, E + P, P + S],
+        [E, E + P, S],
+      ]);
+    });
+
+    it('counts 352 bytes for each dictionary in the objects a transform reads, 256 for each string, 160 for each other value and 64 for each key, and one for each byte of their strings, names and keys, read by its functions or not', () => {
+      // A type 2 function whose C0 is an indirect array, with an array, a string, a name and a dictionary of an empty dictionary and an empty string its functions do not read.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/J/DeviceGray 110 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0 120 0 R/C1[1]/N 1/Junk[0 0 0 0 0 0 0 0 0 0]/Note(abcdefgh)/Kind/Spot/Sub<</a<<>>/b()>>>>' },
+        { number: 120, body: '[0.25]' },
+      ];
+      // Object 110: the dictionary, the string, the 20 values of FunctionType, Domain, C0, C1, N, Junk and Kind, nine keys of 38 bytes and 12 bytes of the string and the name; Sub: two dictionaries, a string, and two keys of 2 bytes; object 120: the array and its entry.
+      const J = BUILT + FUNCTION + DICTIONARY + STRING + 20 * VALUE + 9 * KEY + 38 + 12 + 2 * DICTIONARY + STRING + 2 * KEY + 2 + 2 * VALUE;
+      expect(keptDraws(undefined, [[100, 0.5]], objects)).toStrictEqual([[expect.any(Number), J, [0.625]]]);
+    });
+
+    it('drops transforms that share large indirect arrays, counting the arrays for each', () => {
+      // Spaces 80 to 91, whose type 2 functions name the same two indirect arrays of 1,000 entries, under a bound that holds three of them.
+      const objects: ReadonlyArray<TestObject> = [
+        ...Array.from({ length: 12 }, (_, index) => [
+          { number: 80 + index, body: `[/Separation/S${String(index)}/DeviceGray ${String(300 + index)} 0 R]` },
+          { number: 300 + index, body: `<</FunctionType 2/Domain[0 1]/C0 400 0 R/C1 401 0 R/N ${String(index + 1)}>>` },
+        ]).flat(),
+        { number: 400, body: `[${'0 '.repeat(1000)}]` },
+        { number: 401, body: `[${'1 '.repeat(1000)}]` },
+      ];
+      // The dictionary, the seven values of FunctionType, Domain, C0, C1 and N, their five keys of 23 bytes, and each array with its entries.
+      const T = BUILT + FUNCTION + DICTIONARY + 7 * VALUE + 5 * KEY + 23 + 2 * 1001 * VALUE;
+      const draws = Array.from({ length: 12 }, (_, index) => [80 + index, 1] as const);
+      expect(keptDraws(3 * T, draws, objects).map(([, bytes]) => bytes)).toStrictEqual([T, 2 * T, ...Array.from({ length: 10 }, () => 3 * T)]);
+    });
+
+    it('drops the transform used least recently, however often the others were used in turn', () => {
+      // A, B, A, B, then C under a bound that holds B and C but not A, B and C: C drops A, used before B.
+      const kept = keptDraws(B + C, [
+        [100, 1],
+        [101, 1],
+        [100, 1],
+        [101, 1],
+        [102, 1],
+      ]).map(([, bytes]) => bytes);
+      expect(kept).toStrictEqual([A, A + B, A + B, A + B, B + C]);
+    });
+
+    it('frees the numbers the evaluations of a transform it drops hold for the others to keep', () => {
+      // 2,048 evaluations of 20 tints and four outputs with their bounds hold the 65,536 numbers kept at most; under a bound of 0, the next transform built drops them, and keeps its own evaluations.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: `[/DeviceN[${Array.from({ length: 20 }, (_, index) => `/C${String(index)}`).join('')}]/DeviceCMYK 110 0 R]` },
+        { number: 110, body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(20)}]/Range[0 1 0 1 0 1 0 1]`, `{ ${'pop '.repeat(16)}}`) },
+        { number: 101, body: '[/Separation/Spot/DeviceGray 111 0 R]' },
+        { number: 111, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+      ];
+      const charged = (maxKeptBytes: number | undefined): ReadonlyArray<number> =>
+        inOperation(() => {
+          const document = textPdf({ pages: [{ content: '' }], objects });
+          const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+          const transforms = new TintTransforms(document, read, maxKeptBytes);
+          for (let index = 0; index < 2048; index++) {
+            transforms.alternate(read(pdfReference(100, 0)), twentyTints(index / 4096));
+          }
+          return [[0.25], [0.5], [0.25]].map(tints => {
+            const before = currentMeter().used;
+            transforms.alternate(read(pdfReference(101, 0)), tints);
+            return currentMeter().used - before;
+          });
+        });
+      const [miss = 0] = charged(undefined).slice(1);
+      expect(miss).toBeGreaterThan(5);
+      // Unbounded, the 65,536 numbers stay and the repeat is evaluated again; under a bound of 0, it compares and spells its tint.
+      expect([charged(undefined).slice(1), charged(0).slice(1)]).toStrictEqual([
+        [miss, miss],
+        [miss, 5],
+      ]);
+    });
+
+    it('counts only the transforms built after an edit drops those kept', () => {
+      // Under a bound of 0, B drops A; an edit of object 130 drops B; C is then all that is kept, and the bound drops nothing more.
+      const objects: ReadonlyArray<TestObject> = [...SAMPLED, { number: 130, body: 'null' }];
+      const kept = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read, 0);
+        const draw = (number: number): number => {
+          transforms.alternate(read(pdfReference(number, 0)), [1]);
+          return transforms.keptBytes;
+        };
+        const before = [draw(100), draw(101)];
+        document.objects.set(pdfReference(130, 0), { kind: 'integer', value: 1 });
+        return [...before, draw(102), draw(100)];
+      });
+      expect(kept).toStrictEqual([A, B, C, A]);
+    });
+
+    describe('built again', () => {
+      // A stitching function: its dictionary, 10 values and five keys of 39 bytes; object 130: its dictionary, 1,010 values and six keys of 27 bytes; and the two function objects.
+      const T = BUILT + 2 * FUNCTION + 2 * DICTIONARY + (10 + 1010) * VALUE + 11 * KEY + 39 + 27;
+      // The first walks the stitching function and object 130, the others their own stitching function only, and no draw walks an object counted before.
+      const WALKED = [1022, 11, 11, 11, 11, 0, 0, 0, 0, 0];
+
+      it('walks each object once, and charges a transform built again one byte for each value its objects hold', () => {
+        const unbounded = rounds(undefined, 'DeviceGray');
+        const first = unbounded.slice(0, 5).map(([charge]) => charge);
+        // Its objects read from the document's cache: the two functions and the Functions entry walked, the 1,022 values read again, and the evaluation: 192, 16 and 5 for the stitching function and 96 for the type 2 one, two functions on bounds and five for the lookup.
+        const rebuilt = 3 + 1022 + 192 + 16 + 5 + 96 + 2 + 5;
+        expect([unbounded, rounds(4 * T, 'DeviceGray')]).toStrictEqual([
+          WALKED.map((walked, index) => [first[index] ?? 1, walked]),
+          WALKED.map((walked, index) => [first[index] ?? rebuilt, walked]),
+        ]);
+      });
+
+      it('does not walk again a stream it decodes again, knowing it by its dictionary', () => {
+        // Under a bound of 0, B drops A and A drops B; each decode of A's sampled function makes a new stream over the same dictionary of 12 values.
+        const walked = inOperation(() => {
+          const document = textPdf({ pages: [{ content: '' }], objects: SAMPLED });
+          const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+          const transforms = new TintTransforms(document, read, 0);
+          return [100, 101, 100, 101].map(number => {
+            const before = transforms.walkedValues;
+            transforms.alternate(read(pdfReference(number, 0)), [1]);
+            return transforms.walkedValues - before;
+          });
+        });
+        expect(walked).toStrictEqual([12, 12, 0, 0]);
+      });
+
+      it('charges a transform built again for the values it reads when no evaluation follows', () => {
+        // An alternate space that cannot be read gives no colour, after the transform is built.
+        const bounded = rounds(4 * T, 'Bogus');
+        const first = rounds(undefined, 'Bogus')
+          .slice(0, 5)
+          .map(([charge]) => charge);
+        expect(bounded).toStrictEqual(WALKED.map((walked, index) => [first[index] ?? 3 + 1022, walked]));
+      });
+    });
+
+    it('builds the transform of a direct space again after an edit of an object it reads', () => {
+      // A direct space whose direct stitching function names object 130, a type 2 function from 0 to 0.2, which the edit replaces with object 131, from 0 to 0.8.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 120, body: '<</D[/Separation/X/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[130 0 R]/Bounds[]/Encode[0 1]>>]>>' },
+        { number: 130, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.2]/N 1>>' },
+        { number: 131, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.8]/N 1>>' },
+      ];
+      const colours = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        const resources = read(pdfReference(120, 0));
+        const space = resources?.kind === 'dictionary' ? resources.entries.get(pdfName('D').bytes) : undefined;
+        const first = transforms.alternate(space, [0.5])?.components;
+        const replacement = read(pdfReference(131, 0));
+        if (replacement !== undefined) {
+          document.objects.set(pdfReference(130, 0), replacement);
+        }
+        return [first, transforms.alternate(space, [0.5])?.components, transforms.alternate(space, [0.5])?.components];
+      });
+      expect(colours).toStrictEqual([[0.1], [0.4], [0.4]]);
+    });
+
+    describe('spaces that name one indirect function', () => {
+      it.each([
+        [70, 1_048_576],
+        [200, 330_000],
+      ])('builds and keeps one transform for %i spaces over %i samples drawn in turn', (spaces, size) => {
+        const draws = sharedTableTurns(spaces, size);
+        const [first, kept] = draws[0] ?? [0, 0];
+        // The first draw decodes the table; every later draw, of any space, compares its tint with the last one asked for.
+        expect(first).toBeGreaterThan(size);
+        expect(draws).toStrictEqual([[first, kept], ...Array.from({ length: 20 * spaces - 1 }, () => [1, kept])]);
+        // The function object: its stream dictionary, the 12 values of FunctionType, Domain, Range, Size, BitsPerSample, Filter and Length, their seven keys of 52 bytes and the 11 of FlateDecode, and its samples.
+        expect(kept).toBe(BUILT + FUNCTION + DICTIONARY + 12 * VALUE + 7 * KEY + 52 + 11 + size);
+      });
+
+      it('gives each space the colour of its own alternate space', () => {
+        // Object 130 gives 0.5, 0.25 and 0.75 at tint 1, which DeviceRGB and a Lab space ranging over 100 in a and b take, a Lab space ranging over 0.5 does not, and DeviceGray, of one component, does not either.
+        const objects: ReadonlyArray<TestObject> = [
+          { number: 100, body: '[/Separation/A/DeviceRGB 130 0 R]' },
+          { number: 101, body: '[/Separation/B[/Lab<</WhitePoint[0.9505 1 1.089]/Range[-100 100 -100 100]>>]130 0 R]' },
+          { number: 102, body: '[/Separation/C[/Lab<</WhitePoint[0.9505 1 1.089]/Range[-0.5 0.5 -0.5 0.5]>>]130 0 R]' },
+          { number: 103, body: '[/Separation/D/DeviceGray 130 0 R]' },
+          { number: 130, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[0.5 0.25 0.75]/N 1>>' },
+        ];
+        const results = inOperation(() => {
+          const document = textPdf({ pages: [{ content: '' }], objects });
+          const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+          const transforms = new TintTransforms(document, read);
+          return [100, 101, 102, 103, 100].map(number => {
+            const reference = pdfReference(number, 0);
+            const space = read(reference);
+            const before = currentMeter().used;
+            const colour = transforms.alternate(space, [1], reference);
+            const alternate = colour?.space?.kind === 'name' ? latin1Text(colour.space.bytes) : colour?.space?.kind;
+            return [alternate, colour?.components, currentMeter().used - before] as const;
+          });
+        });
+        const first = results[0]?.[2] ?? 0;
+        expect(results).toStrictEqual([
+          ['DeviceRGB', [0.5, 0.25, 0.75], first],
+          ['array', [0.5, 0.25, 0.75], 1],
+          [undefined, undefined, 1],
+          [undefined, undefined, 1],
+          ['DeviceRGB', [0.5, 0.25, 0.75], 1],
+        ]);
+      });
+    });
+
+    it('keeps the transform used last whatever its size, building a dropped one again on its next use', () => {
+      const draws: ReadonlyArray<readonly [number, number]> = [
+        [100, 1],
+        [100, 1],
+        [101, 1],
+        [100, 1],
+        [100, 1],
+      ];
+      const [a = 0, , b = 0] = keptDraws(undefined, draws).map(([charge]) => charge);
+      const expected = [
+        [a, A, COLOURS[0]],
+        [1, A, COLOURS[0]],
+        [b, B, COLOURS[1]],
+        [REBUILT_A, A, COLOURS[0]],
+        [1, A, COLOURS[0]],
+      ];
+      expect([keptDraws(0, draws), keptDraws(A - 1, draws)]).toStrictEqual([expected, expected]);
+    });
+
+    it('bounds the transforms of direct spaces too', () => {
+      // The direct space at a tint inside its one subdomain, which gives no colour, then B, and the direct space twice.
+      const draws: ReadonlyArray<readonly [number, number]> = [
+        [103, 0.5],
+        [101, 1],
+        [103, 0.5],
+        [103, 0.5],
+      ];
+      const [d = 0, b = 0] = keptDraws(undefined, draws).map(([charge]) => charge);
+      // The build again: the 64 samples decoded, the stitching function, its Functions entry and the sampled function walked, and the 11 values of the direct stitching function and 12 of the sampled one read again; the evaluation: 192, 16 and 5 for the stitching function and 118 for the sampled one, two functions on bounds and five for the lookup.
+      const rebuilt = 64 + 3 + 11 + 12 + 192 + 16 + 5 + 118 + 2 + 5;
+      // Two function objects: the direct stitching function, its dictionary, 10 values and five keys of 39 bytes, and the sampled function of space 100 with its 64 samples.
+      const D = BUILT + 2 * FUNCTION + DICTIONARY + 10 * VALUE + 5 * KEY + 39 + SAMPLED_DICTIONARY + 64;
+      expect([keptDraws(undefined, draws), keptDraws(0, draws)]).toStrictEqual([
+        [
+          [d, D, undefined],
+          [b, D + B, COLOURS[1]],
+          [1, D + B, undefined],
+          [1, D + B, undefined],
+        ],
+        [
+          [d, D, undefined],
+          [b, B, COLOURS[1]],
+          [rebuilt, D, undefined],
+          [1, D, undefined],
+        ],
+      ]);
+    });
+
+    it('frees the evaluations of a transform it drops for the others to keep', () => {
+      // 4,096 evaluations of A, then B at 0.25, 0.5 and 0.25: under a bound that holds A or B but not both, B drops A and its evaluations, and keeps its own.
+      const draws: ReadonlyArray<readonly [number, number]> = [
+        ...Array.from({ length: 4096 }, (_, index) => [100, index / 8192] as const),
+        [101, 0.25],
+        [101, 0.5],
+        [101, 0.25],
+      ];
+      const charged = (maxKeptBytes: number | undefined): ReadonlyArray<number> =>
+        keptDraws(maxKeptBytes, draws)
+          .slice(4097)
+          .map(([charge]) => charge);
+      const [miss = 0] = charged(undefined);
+      expect(miss).toBeGreaterThan(5);
+      expect([charged(undefined), charged(A + B - 1)]).toStrictEqual([
+        [miss, miss],
+        [miss, 5],
+      ]);
+    });
+
+    describe('properties', () => {
+      it('gives the colours of an unbounded instance under any bound', () => {
+        const draws = fc.array(fc.tuple(fc.constantFrom(100, 101, 102, 103, 104), fc.constantFrom(0, 0.5, 1)), { maxLength: 24 });
+        fc.assert(
+          fc.property(draws, fc.constantFrom(0, 7300, 14_600, 22_000), (sequence, maxKeptBytes) => {
+            const colours = (bound: number | undefined): ReadonlyArray<ReadonlyArray<number> | undefined> =>
+              keptDraws(bound, sequence).map(([, , colour]) => colour);
+            expect(colours(maxKeptBytes)).toStrictEqual(colours(undefined));
+          }),
+        );
+      });
     });
   });
 });
