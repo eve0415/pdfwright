@@ -1095,6 +1095,15 @@ const subtypeThroughStructure = (values: number): Uint8Array =>
     ],
     '/Extra 9 0 R',
   );
+// A form XObject and a graphics state written with `spaces` spaces around their values, which the file holds and the copies do not.
+const paddedObjects = (spaces: number): Uint8Array => {
+  const gap = ' '.repeat(spaces);
+  return makePdf('/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>/ExtGState<</G 6 0 R>>>>', [
+    { number: 4, body: streamBody('', contents) },
+    { number: 5, body: `<</Type/XObject/Subtype/Form/BBox[0 0 1 1]/Length 0>>${gap}\nstream\n\nendstream${gap}` },
+    { number: 6, body: `${gap}<</CA 0.5>>${gap}` },
+  ]);
+};
 // A page with a subset font, whose tag a placement into the same document checks against every font of the document, and a second page whose font holds `values` integers.
 const fontListingSource = (values: number): Uint8Array =>
   twoPageSource('<</Font<</F 7 0 R>>>>', [
@@ -1142,6 +1151,14 @@ describe('placePage counts every read of an object it does not copy', () => {
   ])('counts every read of a Subtype held in document structure with %s', (_, load: LoadOptions) => {
     const { outcomes, charged, counted } = growth(subtypeThroughStructure(1), subtypeThroughStructure(20_000), load);
     expect([outcomes, counted, charged > 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
+  });
+
+  it('counts the bytes around the value of each object it copies', () => {
+    const [small, large] = [paddedObjects(1), paddedObjects(20_000)];
+    const { outcomes, charged, counted } = growth(small, large);
+    expect([outcomes, counted, charged > 3 * 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
+    const caps = capsOf(small, 4096);
+    expect([probe(small, caps).outcome, probe(large, caps).outcome]).toStrictEqual(['placed', 'ResourceLimitError max-structure-bytes']);
   });
 
   it("counts listing the document's fonts when the target is the source", () => {

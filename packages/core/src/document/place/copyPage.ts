@@ -634,8 +634,15 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
         return NO_COPY;
       }
       ({ value } = stored);
-      bytes = heapEstimate(syntaxLength(stored.source));
+      const syntax = syntaxLength(stored.source);
+      bytes = heapEstimate(syntax);
       const stream = stored.source.kind === 'file' ? stored.source.stream : undefined;
+      if (uncopied !== undefined && stored.source.kind === 'file') {
+        // The copy holds the value alone, so what parsing the bytes around it cost, such as whitespace and comments before and after it, counts here; a read from the cache costs nothing.
+        const { objectStart, objectEnd } = stored.source;
+        const around = objectEnd - objectStart - syntax - (stream === undefined ? 0 : stream.dataEnd - stream.dataStart);
+        uncopied.charge(Math.max(0, Math.min(around, meter.used - before - (uncopied.used - counted))));
+      }
       if (value.kind === 'stream' && stream !== undefined) {
         span = { start: stream.dataStart, end: stream.dataEnd };
       }
@@ -933,7 +940,7 @@ export const readPlacementBoxes =
 /**
  * Prepares a caller's placement from the staged copies before committing them to the target.
  * `readBoxes` reads the page's boxes, before any object is copied, so a caller reads only the boxes it uses and a malformed box it does not read cannot fail the call.
- * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source.
+ * With `uncopied`, every source read the copy makes outside the objects it copies counts against that budget: the boxes, the page and the ancestors it inherits Resources from, an indirect Contents array, the trailer, the catalog, the page list, each object the walk reads and finds to be document structure, each read made to look through a reference, the bytes around the value of each object it copies, the indirect Length of each stream the walk reads and the object stream holding each object it reads, and a listing of the target's fonts when the target is the source.
  */
 export const preparePageCopy = <Boxes, T>(
   target: PdfDocument | LoadedDocument,
