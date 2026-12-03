@@ -1857,7 +1857,7 @@ describe('forms walked once for each state', () => {
   });
 
   it('counts no draw past the bound on a page whose states fill exactly 1,048,576 characters, and each draw in a state one character past it, walked and charged as every draw is', () => {
-    // Each state costs about 262 characters of key and colour description, so the characters run out at the 4,008th state, before the 4,096 states do. The last state's shorter rise and character spacing make its description and key exactly the characters left; a rise one digit longer passes them by one.
+    // Each state costs about 262 characters of key and colour description, so the characters run out at the 4,008th state, before the 4,096 states do. The last state's shorter rise and character spacing make its description and key exactly the characters left; a rise one digit longer passes them by one. These lengths follow the text `FormMemo` writes for keys and colour descriptions, so a change to that text moves the bound and needs the state count and the last state's rise and character spacing tuned again.
     const {
       kept: [kept],
       past,
