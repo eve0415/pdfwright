@@ -98,41 +98,46 @@ describe('content.text against Ghostscript, MuPDF, Poppler and pdftotext', () =>
 const rasterWidth = 210;
 const rasterHeight = 130;
 
-it('extracts the base, positioned mark and following letters on one line across fonts', async () => {
+it('extracts exact text for each mark mode at the start of a line and within a word', async () => {
   const fonts = [
-    ['DejaVu Sans', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'],
-    ['Liberation Sans', '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf'],
-    ['FreeSerif', '/usr/share/fonts/truetype/freefont/FreeSerif.ttf'],
-    ['IPAGothic', '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf'],
+    ['DejaVu Sans', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 'a Q\u0301a'],
+    ['Liberation Sans', '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf', 'a Q\u0301a'],
+    ['FreeSerif', '/usr/share/fonts/truetype/freefont/FreeSerif.ttf', 'a Q\u0301a'],
+    ['IPAGothic', '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf', 'aQ\u0301a'],
   ] as const;
-  const extracted = await Promise.all(
-    fonts.map(async ([name, file]) => {
+  await Promise.all(
+    fonts.map(async ([name, file, placedMidWord]) => {
       const face = parseTrueTypeFont(new Uint8Array(await readFile(file)));
       expect([name, face.hasGlyph(0x51), face.hasGlyph(0x3_01), face.hasGlyph(0x61)]).toStrictEqual([name, true, true, true]);
-      const document = createDocument();
-      const font = embedFont(document, face, { embeddingRights: 'granted' });
-      document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
-        content.text(text => {
-          text.font(font, 24);
-          text.matrix(1, 0, 0, 1, 20, 40);
-          text.show('Q\u0301a');
-          text.show('a');
-        });
-      });
-      return withFile(document.save().toBytes(), async pdf => [
-        name,
-        await runText('mutool', ['draw', '-q', '-F', 'txt', pdf]),
-        await runText('pdftotext', [pdf, '-']),
-        await runText('pdftotext', ['-raw', pdf, '-']),
-      ]);
+      const cases = [
+        { calls: ['aQ\u0301a'], place: placedMidWord, leave: 'aQ\u0301a' },
+        { calls: ['a', 'Q\u0301a'], place: placedMidWord, leave: 'aQ\u0301a' },
+        { calls: ['Q\u0301a', 'a'], place: 'Q\u0301aa', leave: 'Q\u0301aa' },
+      ];
+      for (const { calls, place, leave } of cases) {
+        for (const [marks, expected] of [
+          ['place', place],
+          ['leave', leave],
+        ] as const) {
+          const document = createDocument();
+          const font = embedFont(document, face, { embeddingRights: 'granted' });
+          document.addPage({ mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) }).draw(content => {
+            content.text(text => {
+              text.font(font, 24);
+              text.matrix(1, 0, 0, 1, 20, 140);
+              for (const input of calls) {
+                text.show(input, { marks });
+              }
+            });
+          });
+          const extracted = await withFile(document.save().toBytes(), async pdf =>
+            Promise.all([runText('mutool', ['draw', '-q', '-F', 'txt', pdf]), runText('pdftotext', [pdf, '-']), runText('pdftotext', ['-raw', pdf, '-'])]),
+          );
+          expect([name, calls, marks, ...extracted]).toStrictEqual([name, calls, marks, `${expected}\n\n\f\n`, `${expected}\n\n\f`, `${expected}\n\f`]);
+        }
+      }
     }),
   );
-  expect(extracted).toStrictEqual([
-    ['DejaVu Sans', 'Q\u0301aa\n\n\f\n', 'Q\u0301aa\n\n\f', 'Q\u0301aa\n\f'],
-    ['Liberation Sans', 'Q\u0301aa\n\n\f\n', 'Q\u0301aa\n\n\f', 'Q\u0301aa\n\f'],
-    ['FreeSerif', 'Q\u0301aa\n\n\f\n', 'Q\u0301aa\n\n\f', 'Q\u0301aa\n\f'],
-    ['IPAGothic', 'Q\u0301aa\n\n\f\n', 'Q\u0301aa\n\n\f', 'Q\u0301aa\n\f'],
-  ]);
 });
 
 const accentRaster = async (input: string): Promise<Uint8Array> => {
