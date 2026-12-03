@@ -13,7 +13,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
  * - `image-jpeg-dimensions` — A JPEG frame is wider or taller than 65,500 pixels, the most libjpeg decodes.
  * - `image-jpeg-dnl` — A JPEG uses DNL, which PDF pass-through does not support.
- * - `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous.
+ * - `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous, or a four-component JPEG has Adobe APP14 transform 1.
  * - `image-jpeg-sampling` — A JPEG component's sampling factor does not divide the frame's largest factor in the same direction.
  * - `image-jpeg-trailing-data` — Bytes follow the first JPEG end-of-image marker.
  * - `invalid-image-data` — Encoded image data is malformed or uses an unsupported encoding.

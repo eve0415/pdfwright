@@ -213,6 +213,10 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
     ) {
       throw new InvalidArgumentError('RGB component labels without Adobe APP14 have an ambiguous colour transform', 'image-jpeg-color-transform');
     }
+    // libjpeg reads the Adobe APP14 transform of a four-component frame as 0, CMYK, or 2, YCCK, and warns on any other; the decoder accepts 1 there and refuses values above 2.
+    if (jpeg.frameComponents.length === 4 && jpeg.adobeColorTransform === 1) {
+      throw new InvalidArgumentError('Adobe APP14 transform 1 is not defined for four components', 'image-jpeg-color-transform');
+    }
     // ITU-T T.81 (1992), A.1.1 allows any sampling factors from 1 to 4, but libjpeg upsamples a component only by a whole ratio of the largest factor in each direction.
     const maxHorizontal = Math.max(...jpeg.frameComponents.map(component => component.horizontal));
     const maxVertical = Math.max(...jpeg.frameComponents.map(component => component.vertical));

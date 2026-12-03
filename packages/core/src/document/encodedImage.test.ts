@@ -15,7 +15,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { createDocumentHandles } from './documentHandles.ts';
 import { prepareFlateImage, prepareJpegImage } from './encodedImage.ts';
-import { blankImageJpeg, damagedImageJpeg, dnlImageJpeg, imageJpeg, rgbImageJpeg } from './encodedImageFixture.ts';
+import { adobeSegment, blankImageJpeg, damagedImageJpeg, dnlImageJpeg, imageJpeg, rgbImageJpeg } from './encodedImageFixture.ts';
 import { imageObject, prepareImage, softMaskObject } from './image.ts';
 import { entry, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -534,6 +534,22 @@ describe('JPEG pass-through validation', () => {
       expect(run).toThrow(InvalidArgumentError);
       expect(run).toThrow(expect.objectContaining({ reason }));
     }
+  });
+
+  it('refuses Adobe transform 1, YCbCr, on four components, the only flag libjpeg warns about that the decoder accepts', () => {
+    const four = [0x11, 0x11, 0x11, 0x11];
+    for (const [data, components] of [
+      [blankImageJpeg({ width: 8, height: 8, sampling: four, before: [adobeSegment(0)] }), 4],
+      [blankImageJpeg({ width: 8, height: 8, sampling: four, before: [adobeSegment(2)] }), 4],
+      // The flag of the last APP14 segment before the first scan decides.
+      [blankImageJpeg({ width: 8, height: 8, sampling: four, before: [adobeSegment(1), adobeSegment(2)] }), 4],
+      [blankImageJpeg({ width: 8, height: 8, sampling: four, before: [adobeSegment(0)], between: [adobeSegment(1)] }), 4],
+      [blankImageJpeg({ width: 8, height: 8, sampling: [0x11, 0x11, 0x11], before: [adobeSegment(1)] }), 3],
+    ] as const) {
+      expect(passedThrough(data, components)).toStrictEqual(data);
+    }
+    refusal(blankImageJpeg({ width: 8, height: 8, sampling: four, before: [adobeSegment(1)] }), 4, 'image-jpeg-color-transform');
+    refusal(blankImageJpeg({ width: 8, height: 8, sampling: four, before: [adobeSegment(2), adobeSegment(1)] }), 4, 'image-jpeg-color-transform');
   });
 
   it('refuses sampling factors that do not divide the largest factor of their direction', () => {

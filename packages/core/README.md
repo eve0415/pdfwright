@@ -109,6 +109,7 @@ A JPEG cannot be a 1-bit stencil.
 Four-component JPEGs with Adobe APP14 get `/Decode [1 0 1 0 1 0 1 0]`, following the reader's `invertedCmyk` hint; other JPEGs keep their normal decode range.
 DNL segments are refused with `image-jpeg-dnl`, including a DNL that replaces a nonzero SOF height, because PDF readers do not consistently support them.
 Three-component JPEGs labelled R, G, B without Adobe APP14 are refused with `image-jpeg-color-transform`: PDF readers disagree on their colour transform even with an explicit `/ColorTransform`.
+Four-component JPEGs whose Adobe APP14 transform is 1, the three-component YCbCr transform, are refused with `image-jpeg-color-transform`, because libjpeg warns about it and `qpdf --check` reports the warning as damaged data; transforms 0 and 2 (YCCK) are accepted.
 Re-encode these JPEGs, or supply decoded samples with the intended colour transform instead.
 Frames wider or taller than 65,500 pixels are refused with `image-jpeg-dimensions`: T.81 allows 65,535, but libjpeg, which many PDF readers use, decodes at most 65,500.
 Sampling factors that do not divide the frame's largest factor in the same direction, such as 3 × 1, 2 × 1 and 1 × 1, are refused with `image-jpeg-sampling`, because libjpeg upsamples only by whole ratios.
@@ -118,7 +119,7 @@ EXIF orientation and embedded ICC profiles are ignored when writing a JPEG image
 APP segments are retained and count against the processed-bytes budget.
 
 For JPEGs from a trusted source, `prepareJpegImage(options, { validateJpeg: false })` skips the scan decode; the default is `true`.
-Headers, layout, dimensions, DNL, component labels, sampling factors and trailing bytes are still checked.
+Headers, layout, dimensions, DNL, component labels, colour transforms, sampling factors and trailing bytes are still checked.
 With validation disabled, damaged entropy data can produce a PDF that readers cannot decode correctly.
 
 `prepareFlateImage(options, limits)` and `prepareJpegImage(options, limits)` set validation limits independently of the document that later attaches the source.
@@ -754,7 +755,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
 - `image-jpeg-dimensions` — A JPEG frame is wider or taller than 65,500 pixels, the most libjpeg decodes.
 - `image-jpeg-dnl` — A JPEG uses DNL, which PDF pass-through does not support.
-- `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous.
+- `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous, or a four-component JPEG has Adobe APP14 transform 1.
 - `image-jpeg-sampling` — A JPEG component's sampling factor does not divide the frame's largest factor in the same direction.
 - `image-jpeg-trailing-data` — Bytes follow the first JPEG end-of-image marker.
 - `invalid-image-data` — Encoded image data is malformed or uses an unsupported encoding.

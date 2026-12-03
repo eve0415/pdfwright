@@ -93,6 +93,9 @@ export const blankImageJpeg = (input: {
   ]);
 };
 
+/** An Adobe APP14 segment (Adobe Technical Note #5116) with the given transform flag. */
+export const adobeSegment = (transform: number): Array<number> => segment(0xee, [65, 100, 111, 98, 101, 0, 100, 0, 0, 0, 0, transform]);
+
 /** A JPEG with DNL defining or replacing its SOF height. */
 export const dnlImageJpeg = (height: number): Uint8Array => {
   const data = imageJpeg(3);
