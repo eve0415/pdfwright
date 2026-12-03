@@ -1,8 +1,9 @@
-import { IGNORABLE_RANGES, MARK_RANGES } from './combiningClasses.ts';
+import { IGNORABLE_RANGES, MARK_RANGES, NFC_RANGES } from './combiningClasses.ts';
 
 const parseRanges = (data: string): ReadonlyArray<number> => data.split(/[;\n]/u).map(value => Number.parseInt(value, 16));
 const marks = parseRanges(MARK_RANGES);
 const ignorables = parseRanges(IGNORABLE_RANGES);
+const nfc = parseRanges(NFC_RANGES);
 const characters: Array<string> = [];
 for (let index = 0; index < marks.length; index += 3) {
   const start = marks[index];
@@ -38,3 +39,6 @@ export const markClass = (codePoint: number): number => rangeValue(marks, codePo
 
 /** Whether the code point has Unicode's Default_Ignorable_Code_Point property. */
 export const isDefaultIgnorable = (codePoint: number): boolean => rangeValue(ignorables, codePoint) !== 0;
+
+/** Whether the code point was assigned by the shared Unicode version for NFC. */
+export const hasStableNfc = (codePoint: number): boolean => rangeValue(nfc, codePoint) !== 0;

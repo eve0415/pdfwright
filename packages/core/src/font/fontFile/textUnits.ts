@@ -3,7 +3,7 @@ import type { TrueTypeInternals } from './trueTypeInternals.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
-import { isDefaultIgnorable, markClass, markPattern } from './markProperties.ts';
+import { hasStableNfc, isDefaultIgnorable, markClass, markPattern } from './markProperties.ts';
 import { isVariationSelector, trueTypeInternalsOf } from './trueTypeInternals.ts';
 
 // ISO 32000-1:2008, 9.10.3: a ToUnicode destination holds at most 512 bytes of UTF-16BE.
@@ -156,10 +156,11 @@ interface ClusterMapping {
 export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont, internals: TrueTypeInternals): ClusterMapping => {
   const base = units[0];
   // Unicode Standard Annex #15, sections 1.3 and 5.1: compose a sequence, preserving characters with singleton decompositions and explicit variation sequences.
+  // Section 3 guarantees the same NFC across versions once all code points in the sequence have been assigned.
   if (
     base !== undefined &&
     units.some((unit, index) => index > 0 && markClass(unit.codePoint) > 1) &&
-    units.every(unit => unit.selector === undefined && unit.text === unit.text.normalize('NFC'))
+    units.every(unit => unit.selector === undefined && hasStableNfc(unit.codePoint) && unit.text === unit.text.normalize('NFC'))
   ) {
     const normalized = Array.from(
       units

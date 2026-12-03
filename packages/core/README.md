@@ -699,7 +699,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 
 ### Combining marks
 
-`show` and `textWidth` group a base with the combining marks that follow it, including marks separated from the base by default-ignorable characters. They use canonical composition (NFC) for clusters with attached nonspacing or enclosing marks when the font has the resulting glyphs, preserving singleton mappings such as U+FA19 and explicit variation sequences.
+`show` and `textWidth` group a base with the combining marks that follow it, including marks separated from the base by default-ignorable characters. They use canonical composition (NFC) when the cluster has an attached nonspacing or enclosing mark, every code point was assigned by Unicode 16.0, and the font has the resulting glyphs. They preserve singleton mappings such as U+FA19 and explicit variation sequences.
 
 `show` centres uncomposed nonspacing and enclosing marks on the base's ink bounds. Marks in combining class 230 (Above) or 220 (Below) stack on their respective sides with a gap of 1/16 em when the glyphs have ink bounds. These marks add zero advance and receive no character spacing. Spacing marks and marks without a preceding base keep their nominal advance.
 

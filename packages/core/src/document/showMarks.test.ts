@@ -114,6 +114,39 @@ describe('combining marks in show', () => {
     expect(FONT.textWidth(input, 20)).toBeCloseTo(78.6, 9);
   });
 
+  it('measures and writes a cluster containing a newer mark without composing its base', async () => {
+    const face = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'Composition-Age',
+        glyphs: [
+          { advance: 500 },
+          { advance: 500, box: [100, 0, 400, 500] },
+          { advance: 700, box: [100, -100, 600, 500] },
+          { advance: 0, box: [-200, 600, -100, 700] },
+          { advance: 0, box: [-200, -200, -100, -100] },
+        ],
+        characters: [
+          [0x61, 1],
+          [0x1e_a1, 2],
+          [0x1a_cf, 3],
+          [0x3_23, 4],
+        ],
+      }),
+    );
+    const input = 'a\u1acf\u0323a';
+    const document = createDocument();
+    const font = embedFont(document, face);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 20);
+        text.show(input);
+      });
+    });
+    const bytes = document.save().toBytes();
+    expect(face.textWidth(input, 20)).toBe(20);
+    expect(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex()).toBe('bf7590cf8430190ec77673e1cb3ffe2221c77cea3e49b6f0594597dcfb31832b');
+  });
+
   it('centres spacing and left-bearing mark ink above and below the same base with zero advance', () => {
     const input = 'Q\u0301\u0323a';
     const page = show(input);

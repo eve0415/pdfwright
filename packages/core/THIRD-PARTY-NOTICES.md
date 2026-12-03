@@ -130,6 +130,8 @@ This profile is made available by the International Color Consortium, and may be
 - Use: `scripts/generateCombiningClasses.ts` keeps the Mn, Mc and Me code points and the Below and Above canonical combining classes for Mn and Me in `src/font/fontFile/combiningClasses.ts`.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt>, Unicode 18.0.0 (sha256 `09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9`).
 - Use: `scripts/generateCombiningClasses.ts` keeps the Default_Ignorable_Code_Point ranges in `src/font/fontFile/combiningClasses.ts`.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/DerivedAge.txt>, Unicode 18.0.0 (sha256 `58b04334e3a31f9612694bbc3f6bff4a302b7d424565bca9c47e30aa74f8dbac`).
+- Use: `scripts/generateCombiningClasses.ts` keeps the ranges assigned by Unicode 16.0 in `src/font/fontFile/combiningClasses.ts` for canonical composition.
 - Copyright: "© 2026 Unicode®, Inc.".
 - Licence: Unicode License v3, which each file points to through <https://www.unicode.org/terms_of_use.html>, the text of <https://www.unicode.org/license.txt> (sha256 `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96`):
 
