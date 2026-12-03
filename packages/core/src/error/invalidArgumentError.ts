@@ -11,6 +11,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `image-data-length` — Flate image data does not fill the declared row layout.
  * - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
  * - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
+ * - `image-jpeg-dimensions` — A JPEG frame is wider or taller than 65,500 pixels, the most libjpeg decodes.
  * - `image-jpeg-dnl` — A JPEG uses DNL, which PDF pass-through does not support.
  * - `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous.
  * - `image-jpeg-trailing-data` — Bytes follow the first JPEG end-of-image marker.
@@ -47,6 +48,7 @@ export type InvalidArgumentReason =
   | 'image-data-length'
   | 'image-predictor-layout'
   | 'image-jpeg-layout'
+  | 'image-jpeg-dimensions'
   | 'image-jpeg-dnl'
   | 'image-jpeg-color-transform'
   | 'image-jpeg-trailing-data'

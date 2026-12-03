@@ -110,12 +110,14 @@ Four-component JPEGs with Adobe APP14 get `/Decode [1 0 1 0 1 0 1 0]`, following
 DNL segments are refused with `image-jpeg-dnl`, including a DNL that replaces a nonzero SOF height, because PDF readers do not consistently support them.
 Three-component JPEGs labelled R, G, B without Adobe APP14 are refused with `image-jpeg-color-transform`: PDF readers disagree on their colour transform even with an explicit `/ColorTransform`.
 Re-encode these JPEGs, or supply decoded samples with the intended colour transform instead.
+Frames wider or taller than 65,500 pixels are refused with `image-jpeg-dimensions`: T.81 allows 65,535, but libjpeg, which many PDF readers use, decodes at most 65,500.
+`decodeJpeg` still decodes the JPEGs refused here, so decoded samples remain an option.
 Bytes after the first EOI marker, including a second JPEG, are refused with `image-jpeg-trailing-data`.
 EXIF orientation and embedded ICC profiles are ignored when writing a JPEG image: apply orientation and colour conversion before preparation if needed.
 APP segments are retained and count against the processed-bytes budget.
 
 For JPEGs from a trusted source, `prepareJpegImage(options, { validateJpeg: false })` skips the scan decode; the default is `true`.
-Headers, layout, DNL, component labels and trailing bytes are still checked.
+Headers, layout, dimensions, DNL, component labels and trailing bytes are still checked.
 With validation disabled, damaged entropy data can produce a PDF that readers cannot decode correctly.
 
 `prepareFlateImage(options, limits)` and `prepareJpegImage(options, limits)` set validation limits independently of the document that later attaches the source.
@@ -749,6 +751,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `image-data-length` — Flate image data does not fill the declared row layout.
 - `image-predictor-layout` — Flate predictor parameters disagree with the image layout.
 - `image-jpeg-layout` — A JPEG frame disagrees with the declared image layout.
+- `image-jpeg-dimensions` — A JPEG frame is wider or taller than 65,500 pixels, the most libjpeg decodes.
 - `image-jpeg-dnl` — A JPEG uses DNL, which PDF pass-through does not support.
 - `image-jpeg-color-transform` — RGB component labels without Adobe APP14 leave the JPEG colour transform ambiguous.
 - `image-jpeg-trailing-data` — Bytes follow the first JPEG end-of-image marker.

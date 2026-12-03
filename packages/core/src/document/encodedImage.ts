@@ -196,6 +196,10 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
     ) {
       throw new InvalidArgumentError('JPEG frame does not match the declared image layout', 'image-jpeg-layout');
     }
+    // ITU-T T.81 (1992), B.2.2 and B.2.5 allow 65,535 lines and samples per line, but libjpeg refuses either dimension above its JPEG_MAX_DIMENSION of 65,500. The height is the one DNL resolves.
+    if (jpeg.frameWidth > 65_500 || jpeg.frameHeight > 65_500) {
+      throw new InvalidArgumentError('JPEG frame is wider or taller than 65,500 pixels', 'image-jpeg-dimensions');
+    }
     if (jpeg.hasDnl) {
       throw new InvalidArgumentError('JPEG DNL is not supported for PDF pass-through', 'image-jpeg-dnl');
     }

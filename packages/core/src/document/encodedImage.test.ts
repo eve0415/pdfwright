@@ -15,7 +15,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { createDocumentHandles } from './documentHandles.ts';
 import { prepareFlateImage, prepareJpegImage } from './encodedImage.ts';
-import { damagedImageJpeg, dnlImageJpeg, imageJpeg, rgbImageJpeg } from './encodedImageFixture.ts';
+import { blankImageJpeg, damagedImageJpeg, dnlImageJpeg, imageJpeg, rgbImageJpeg } from './encodedImageFixture.ts';
 import { imageObject, prepareImage, softMaskObject } from './image.ts';
 import { entry, pageResource, reload } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
@@ -37,6 +37,23 @@ const save = (options: ImageOptions | ImageSourceOptions) => {
   return document.save();
 };
 const attach = (options: PrepareFlateImageOptions): ImageSourceOptions => ({ source: prepareFlateImage(options), colorSpace: 'DeviceGray' });
+// The saved image stream, which must be the JPEG unchanged.
+const passedThrough = (data: Uint8Array, components: 1 | 3 | 4, width = 8, height = 8): Uint8Array => {
+  const source = prepareJpegImage({ width, height, components, bitsPerComponent: 8, data });
+  const colorSpace = components === 1 ? 'DeviceGray' : components === 3 ? 'DeviceRGB' : 'DeviceCMYK';
+  const image = pageResource(reload(save({ source, colorSpace })), 0, 'XObject', 'Im1');
+  if (image.kind !== 'stream') {
+    throw new Error('missing image');
+  }
+  return contiguousStreamBytes(image.data);
+};
+const refusal = (data: Uint8Array, components: 1 | 3 | 4, reason: string, width = 8, height = 8): void => {
+  for (const validateJpeg of [true, false]) {
+    const run = () => prepareJpegImage({ width, height, components, bitsPerComponent: 8, data }, { validateJpeg });
+    expect(run).toThrow(InvalidArgumentError);
+    expect(run).toThrow(expect.objectContaining({ reason }));
+  }
+};
 
 describe('encoded image', () => {
   it('writes the same complete PDF from raw and Flate samples, including an encoded soft mask', () => {
@@ -487,6 +504,35 @@ describe('JPEG pass-through validation', () => {
       const run = () => prepareJpegImage({ ...options, data }, { validateJpeg });
       expect(run).toThrow(InvalidArgumentError);
       expect(run).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+    }
+  });
+
+  it('refuses a frame wider or taller than 65,500 pixels, the largest libjpeg decodes', () => {
+    // 65,500 and 65,501 samples both take 8,188 data units, so each pair differs only in its SOF.
+    for (const [width, height] of [
+      [65_500, 1],
+      [1, 65_500],
+    ] as const) {
+      const data = blankImageJpeg({ width, height, sampling: [0x11] });
+      expect(passedThrough(data, 1, width, height)).toStrictEqual(data);
+    }
+    for (const [width, height] of [
+      [65_501, 1],
+      [1, 65_501],
+    ] as const) {
+      refusal(blankImageJpeg({ width, height, sampling: [0x11] }), 1, 'image-jpeg-dimensions', width, height);
+    }
+  });
+
+  it.each([
+    [65_501, 'image-jpeg-dimensions'],
+    [65_500, 'image-jpeg-dnl'],
+  ] as const)('measures a DNL height of %s against 65,500 pixels before refusing DNL', (height, reason) => {
+    for (const validateJpeg of [true, false]) {
+      const data = blankImageJpeg({ width: 8, height, sampling: [0x11], dnl: true });
+      const run = () => prepareJpegImage({ width: 8, height, components: 1, bitsPerComponent: 8, data }, { validateJpeg });
+      expect(run).toThrow(InvalidArgumentError);
+      expect(run).toThrow(expect.objectContaining({ reason }));
     }
   });
 
