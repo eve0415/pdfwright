@@ -443,10 +443,10 @@ describe('tint transforms', () => {
         { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
         { number: 110, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop pop }') },
       ];
-      const [miss = 0, again] = charges(objects, 100, [[0.25], [0.5], [0.5]]).slice(1);
+      const [miss = 0, again, other, later] = charges(objects, 100, [[0.25], [0.5], [0.5], [0.25], [0.5]]).slice(1);
       expect(miss).toBeGreaterThan(0);
-      // Only comparing the tint with the last one asked for.
-      expect(again).toBe(1);
+      // Only comparing the tint with the last one asked for, and after another tint, comparing and spelling it.
+      expect([again, other, later]).toStrictEqual([1, 5, 5]);
     });
 
     it('gives a failed evaluation again, not the evaluation before it, in a space that succeeds at other tints', () => {
@@ -463,6 +463,47 @@ describe('tint transforms', () => {
         return [[0.5], [0], [0], [0.5], [0]].map(tints => transforms.alternate(space, tints)?.components);
       });
       expect(results).toStrictEqual([[0.5], undefined, undefined, [0.5], undefined]);
+    });
+
+    it('keeps the evaluations of spaces of different colorant counts that share a transform apart', () => {
+      // The one-input function evaluated at the first of two DeviceN tints would give a colour; the two tints give none.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
+        { number: 101, body: '[/DeviceN[/A/B]/DeviceGray 110 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+      ];
+      const results = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        return [transforms.alternate(read(pdfReference(100, 0)), [0.5])?.components, transforms.alternate(read(pdfReference(101, 0)), [0.5, 0.25])?.components];
+      });
+      expect(results).toStrictEqual([[0.5], undefined]);
+    });
+
+    it('keeps new evaluations again after an edit drops the 4,096 kept', () => {
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 100, body: '[/Separation/Spot/DeviceGray 110 0 R]' },
+        { number: 110, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+        { number: 111, body: 'null' },
+      ];
+      const used = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        const space = read(pdfReference(100, 0));
+        for (let index = 0; index < 4096; index++) {
+          transforms.alternate(space, [index / 8192]);
+        }
+        document.objects.set(pdfReference(111, 0), { kind: 'integer', value: 1 });
+        return [[0.75], [0.875], [0.75]].map(tints => {
+          const before = currentMeter().used;
+          transforms.alternate(space, tints);
+          return currentMeter().used - before;
+        });
+      });
+      // The first builds again; the second is a new evaluation; the third finds the kept first, comparing and spelling its tint.
+      expect(used.slice(1)).toStrictEqual([192 + 96 + 1 + 5, 5]);
     });
 
     it('keeps 4,096 evaluations and evaluates the next each time', () => {
@@ -507,13 +548,13 @@ describe('tint transforms', () => {
       });
       // The first call to each space also builds its transform.
       const miss = used[1] ?? 0;
-      const failure = used[4099] ?? 0;
-      expect([miss > 0, failure > 0]).toStrictEqual([true, true]);
+      expect(miss).toBeGreaterThan(0);
       // Each lookup of a kept evaluation charges five bytes for each of its 20 tints.
       expect(used.slice(2048, 4096).every(value => value === 100)).toBe(true);
       expect(used.slice(4096, 4098)).toStrictEqual([miss, miss]);
       // At 65,536 numbers, the one more of the failed evaluation is not kept either.
-      expect(used.slice(4099)).toStrictEqual([failure, failure]);
+      // 192, three for each of the program's 11 bytes, 32 for its input and output, 512 for the failure and 5 for the lookup.
+      expect(used.slice(4099)).toStrictEqual([774, 774]);
     });
   });
 
@@ -580,6 +621,14 @@ describe('tint transforms', () => {
         [[streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ cvi 1 or 1 xor 1 and pop 0.5 }')]],
         [0.25],
         192 + 3 * 32 + 3 * 24 + 8 + 32,
+      ],
+      // Three for each of 41 bytes, 8 for exp and 24 for xor inside the procedure that if may run, and 16 for the input and the output; outside the class evaluated on bounds.
+      [
+        'the operators of a calculator procedure',
+        '[/Separation/Spot/DeviceGray 110 0 R]',
+        [[streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop true { 2 2 exp 1 xor pop } if 0.5 }')]],
+        [0.25],
+        192 + 3 * 41 + 8 + 24 + 32,
       ],
     ])('charges %s', (_name, space, functions, tints, expected) => {
       const objects: ReadonlyArray<TestObject> = [{ number: 100, body: space }, ...functions.map(([body = ''], index) => ({ number: 110 + index, body }))];
