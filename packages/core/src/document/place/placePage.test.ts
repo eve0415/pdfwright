@@ -1174,6 +1174,38 @@ const fillerBeforeTwoRoles = (filler: string): Uint8Array =>
   );
 const spaceFiller = ' '.repeat(10_000);
 const commentFiller = `%${'c'.repeat(9998)}\n`;
+// A form XObject holding `data`, which the copy keeps as a view and never parses.
+const formWithData = (data: string): Uint8Array =>
+  makePdf('/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>', [
+    { number: 4, body: streamBody('', contents) },
+    { number: 5, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', data) },
+  ]);
+// A direct dictionary whose Type is `type`, which the copy leaves behind when the type is document structure.
+const directProperty = (type: string): Uint8Array =>
+  makePdf(`/Contents 4 0 R/Resources<</Properties<</P<</Type/${type}>>>>>>`, [{ number: 4, body: streamBody('', contents) }]);
+// A form XObject whose Subtype and PatternType are references to objects the catalog lists; reading the PatternType between two reads of the Subtype takes its place in a cache that keeps one object.
+const subtypeAndPatternType = (values: number): Uint8Array =>
+  makePdf(
+    '/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>',
+    [
+      { number: 4, body: streamBody('', contents) },
+      { number: 5, body: streamBody('/Type/XObject/Subtype 9 0 R/PatternType 10 0 R/BBox[0 0 1 1]', '') },
+      { number: 9, body: pad(values) },
+      { number: 10, body: '[2]' },
+    ],
+    '/Extra 9 0 R/Extra2 10 0 R',
+  );
+// A direct font dictionary whose Subtype is a reference to an object of `values` integers that the catalog lists, which the copy reads to find the font's name entry and never copies.
+const directFontSubtype = (values: number): Uint8Array =>
+  makePdf(
+    '/Contents 4 0 R/Resources<</Font<</F<</Subtype 9 0 R/BaseFont/ABCDEF+Body>>>>>>',
+    [
+      { number: 4, body: streamBody('', contents) },
+      { number: 9, body: pad(values) },
+    ],
+    '/Extra 9 0 R',
+  );
+
 describe('placePage counts every read of an object it does not copy', () => {
   it('counts each read through a reference whose object the copy leaves behind, and refuses within the first past the cap', () => {
     const [small, large] = [typedByAnnotations(1), typedByAnnotations(5000)];
@@ -1251,6 +1283,28 @@ describe('placePage counts every read of an object it does not copy', () => {
       'placed',
       'ResourceLimitError max-structure-bytes',
     ]);
+  });
+
+  it('counts none of the data of a copied stream, which the copy does not parse', () => {
+    const [short, long] = [probe(formWithData('0 0 1 1 re f')), probe(formWithData('0 0 1 1 re f\n'.repeat(1000)))];
+    expect([short.outcome, long.outcome, long.structureBytes - short.structureBytes]).toStrictEqual(['placed', 'placed', 0]);
+  });
+
+  it('counts the visit of a direct dictionary it leaves behind as document structure', () => {
+    // The two names have the same length, so the files cost the same to parse; only the visit of the dictionary left behind counts.
+    const [left, copied] = [probe(directProperty('Annot')), probe(directProperty('Xnnot'))];
+    expect([left.outcome, copied.outcome, left.structureBytes - copied.structureBytes]).toStrictEqual(['placed', 'placed', 128]);
+  });
+
+  it("counts each read of a stream's Subtype through a reference with no cache", () => {
+    const { outcomes, charged, counted } = growth(subtypeAndPatternType(1), subtypeAndPatternType(20_000), { parsedObjectCacheBytes: 0 });
+    // Two parses of the 20,000 integers, each charged at least 128 bytes per value.
+    expect([outcomes, counted, charged > 2 * 128 * 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
+  });
+
+  it('counts reading the Subtype of a direct font dictionary through a reference', () => {
+    const { outcomes, charged, counted } = growth(directFontSubtype(1), directFontSubtype(20_000));
+    expect([outcomes, counted, charged > 128 * 20_000]).toStrictEqual([['placed', 'placed'], charged, true]);
   });
 
   it("counts listing the document's fonts when the target is the source", () => {
