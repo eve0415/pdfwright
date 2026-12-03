@@ -741,6 +741,7 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
 - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
 - `max-scans` — Scans read from a JPEG, bounded by maxScans.
+- `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
 - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
 - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
 - `max-xmp-bytes` — Bytes of an XMP packet `readXmp` reads, bounded by maxXmpBytes.

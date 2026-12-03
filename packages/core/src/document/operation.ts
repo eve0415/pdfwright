@@ -1,6 +1,6 @@
 import type { WorkBudget } from '../error/workBudget.ts';
 
-import { imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
+import { NestedBudget, imageBytesBudget, isExhausted, processedBytesBudget } from '../error/workBudget.ts';
 
 /** Library code read the operation's meter outside any operation: an entry point is missing its scope. Internal; never a result of input. */
 export class OperationScopeError extends Error {
@@ -73,6 +73,19 @@ const running = (): Operation => {
 
 /** The meter of the running operation; throws OperationScopeError outside one, so a path without a scope fails rather than going uncharged. */
 export const currentMeter = (): WorkBudget => running().budgets.meter;
+
+/**
+ * Runs `run` with every charge to the running operation's meter counted against `budget` as well, so that the work `run` does stops at whichever runs out first.
+ * The joint meter has no limit of its own, and on a tie the operation's meter throws, so `budget` refuses only work the operation's meter has room for.
+ */
+export const withinBudget = <T>(budget: WorkBudget, run: () => T): T => {
+  const { owners, budgets, kind } = running();
+  const meter = new NestedBudget(Number.POSITIVE_INFINITY, 'max-processed-bytes', 'unreachable: the joint meter has no limit of its own', [
+    budgets.meter,
+    budget,
+  ]);
+  return installed({ owners, budgets: { ...budgets, meter }, kind }, run);
+};
 
 /** The running operation's meter, when a helper can also be called independently of a document. */
 export const optionalCurrentMeter = (): WorkBudget | undefined => active?.budgets.meter;
