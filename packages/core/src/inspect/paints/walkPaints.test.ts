@@ -2067,6 +2067,27 @@ describe('forms walked once for each state', () => {
     },
   );
 
+  it('walks again an outer form whose first walk skipped an inner draw that would end a wait, as the inner draw is walked', () => {
+    // Form 101 sets its own colour and draws form 110, so that its draws under red and under blue differ while the draws of form 110 inside them do not, and the one under blue skips it. Form 111 has form 112 leave text of a glyph without a procedure waiting three streams deep at alpha 0.5, which the third draw of form 101 ends; through 113 and 114, form 112 then leaves text waiting four streams deep, which would replace the waiting text at alpha 0.5.
+    const page = { content: '1 0 0 rg /O Do 0 0 1 rg /O Do /H Do /O Do /D Do', resources: '/XObject<</O 101 0 R/H 111 0 R/D 113 0 R>>' };
+    const objects = [
+      TYPE3(''),
+      form(110, FILL),
+      formWith(101, '/XObject<</G 110 0 R>>', '0 g /G Do'),
+      formWith(111, '/XObject<</K 112 0 R>>/ExtGState<</A<</ca 0.5>>>>', '/A gs /K Do'),
+      formWith(112, '/Font<</T3 100 0 R>>', 'BT /T3 10 Tf (a) Tj ET'),
+      formWith(113, '/XObject<</E 114 0 R>>', '/E Do'),
+      formWith(114, '/XObject<</K 112 0 R>>', '/K Do'),
+    ];
+    expect(new Set(once(page, objects).paints.map(paint => summary(paint)))).toStrictEqual(new Set(walk(page, objects).paints.map(paint => summary(paint))));
+    expect(once(page, objects).paints.map(paint => summary(paint))).toStrictEqual([
+      'fill DeviceGray 0 alpha 1',
+      'text-fill unknown colour-unresolved alpha 0.5',
+      'fill DeviceGray 0 alpha 1',
+      'text-fill unknown colour-unresolved alpha 1',
+    ]);
+  });
+
   it('refuses a forms mode outside its type', () => {
     expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
   });
