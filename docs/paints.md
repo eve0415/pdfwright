@@ -84,8 +84,9 @@ A skipped draw reports nothing: no paints, no warnings, and so no transform, sou
 Its `Do` operation counts against `maxOperations` and its bytes in the content that draws it against `maxContentBytes`.
 Nothing of the form counts, neither its decode nor its content nor its glyphs.
 
-A draw that is walked, in a state not walked before or for any reason below, counts as in `every-draw`.
-It may read the form's content decoded earlier on the page rather than decoding it again, but it charges `maxProcessedBytes` what that decode charged, so its charge is that of `every-draw`.
+A draw that is walked, in a state not walked before or for any reason below, counts against `maxOperations`, `maxContentBytes` and `maxGlyphs` as in `every-draw`.
+It may read the form's content decoded earlier on the page rather than decoding it again, and then charges `maxProcessedBytes` what that decode charged for the stream's data and each filter's output.
+Since a skipped draw decodes nothing, a walked draw can decode the form where the same draw in `every-draw` reads kept content, and with a parsed-object cache too small to keep the objects that the form's Filter and DecodeParms name, that decode parses and charges them again, as the processed-bytes list in the [core package README](../packages/core/README.md) describes, so the draw can charge more than it does in `every-draw`.
 
 ### What stays equal to `every-draw`
 
@@ -154,7 +155,7 @@ It counts the draws of that one call:
 - `skipped`, the draws skipped because the form was walked before in an equal state
 - `pastBounds`, the draws walked in a state the page could not keep because it had reached one of the bounds above, each draw in that state, the first among them
 
-A walk whose `pastBounds` is above 0 met more states than a page keeps, and its repeated draws in the states past the bounds cost what they cost in `every-draw`.
+A walk whose `pastBounds` is above 0 met more states than a page keeps, and its repeated draws in the states past the bounds are walked as in `every-draw`.
 The bounds are not the only reason a draw is walked rather than skipped, and the others count in neither field:
 
 - a draw in a state not walked before
