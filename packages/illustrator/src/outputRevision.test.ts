@@ -1,4 +1,4 @@
-import type { IllustratorDocument, PathGeometry } from '@pdfwright/illustrator';
+import type { IllustratorDocument, PathGeometry, SpotColor } from '@pdfwright/illustrator';
 
 import { pdfDate } from '@pdfwright/core';
 import { OUTPUT_REVISION, writeIllustratorPdf } from '@pdfwright/illustrator';
@@ -7,8 +7,9 @@ import { assert, expect, it } from 'vitest';
 const expected = {
   revision: 1,
   hashes: {
-    layered: '4e8b53506dfe5f214cad01584a9349683c9963353bf7eed2f5c09b59d67c7346',
-    layeredRawBlocks: 'b0a098461f4a2d03014ddfea451e4e172e92faeac11d73a9e92cc032383c380f',
+    layered: 'c7966463b4c03537891a28401081cd7f89827f18d291a11cd7f9d903e8bec4c2',
+    layeredRawBlocks: 'c632c7fb59852560e67b55fa730d7a0f4212cdc28700f917e07dd0e8b2de9305',
+    layeredExternalFrame: '1a7fdbbd8fabf139f9ec2aea3c60a3aa39af3f162c94648bc247058e09af122c',
   },
 };
 
@@ -26,6 +27,7 @@ const geometry: PathGeometry = {
     },
   ],
 };
+const varnish: SpotColor = { name: 'Varnish #1', alternate: { space: 'cmyk', components: [0.12345678901234, 0, 0.27, 0.01] } };
 const artwork: IllustratorDocument = {
   artboards: [{ name: 'Front', width: 40, height: 35 }],
   bleed: 2,
@@ -64,13 +66,42 @@ const artwork: IllustratorDocument = {
           kind: 'path',
           geometry,
           fill: {
-            paint: { kind: 'spot', spot: { name: 'Varnish #1', alternate: { space: 'cmyk', components: [0.12345678901234, 0, 0.27, 0.01] } }, tint: 0.64 },
+            paint: { kind: 'spot', spot: varnish, tint: 0.64 },
           },
           stroke: { paint: { kind: 'process', cmyk: [0, 0, 0, 0.8] }, width: 1.3 },
         },
       ],
     },
+    {
+      name: 'Foil',
+      opacity: 0.71,
+      locked: true,
+      items: [
+        { kind: 'path', geometry, fill: { paint: { kind: 'process', cmyk: [0, 0.24, 0.65, 0.1] } } },
+        { kind: 'path', geometry, stroke: { paint: { kind: 'process', cmyk: [0.1, 0, 0.4, 0.5] }, width: 0.6 } },
+        {
+          kind: 'raster',
+          width: 2,
+          height: 1,
+          bounds: { x: 12, y: 11, width: 6, height: 3 },
+          color: { space: 'spot', spot: varnish, samples: Uint8Array.of(41, 203) },
+          alpha: Uint8Array.of(255, 77),
+        },
+      ],
+    },
   ],
+};
+
+const rawFrame = (bytes: Uint8Array): Uint8Array => {
+  // RFC 8878, 3.1.1: one raw block in a single-segment frame with a two-byte content size.
+  const size = bytes.length - 256;
+  const block = (bytes.length << 3) | 1;
+  assert.isAtLeast(size, 0);
+  assert.isAtMost(size, 65_535);
+  const frame = new Uint8Array(10 + bytes.length);
+  frame.set([0x28, 0xb5, 0x2f, 0xfd, 0x60, size & 255, size >>> 8, block & 255, (block >>> 8) & 255, block >>> 16]);
+  frame.set(bytes, 10);
+  return frame;
 };
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
@@ -81,6 +112,7 @@ it('pins the Illustrator output revision and written PDF bytes', async () => {
     {
       layered: await sha256(writeIllustratorPdf(artwork, { info: { title: 'Layered proof' } })),
       layeredRawBlocks: await sha256(writeIllustratorPdf(artwork, { compression: 'zstandard-raw-blocks', nativeOrigin: 'artboard-top-left' })),
+      layeredExternalFrame: await sha256(writeIllustratorPdf(artwork, { compression: { zstandard: rawFrame } })),
     },
     expected.hashes,
     revisionMessage,
