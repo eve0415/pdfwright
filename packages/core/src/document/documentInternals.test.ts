@@ -375,3 +375,52 @@ describe('options a caller without type checking passes', () => {
     }
   });
 });
+
+describe('a processed-bytes cap across the pages of one call', () => {
+  // Two pages that each fill 2,000 paths in a Separation of their own and show text in a font of their own.
+  const page = (index: number): string =>
+    `/S${String(index)} cs 1 sc ${Array.from({ length: 2000 }, (_, path) => `${String(path)} 0 m ${String(path)} 1 l f\n`).join('')}BT /F${String(index)} 10 Tf (Page) Tj ET`;
+  const twoPages = buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>' },
+        ...[3, 4].map(number => ({
+          number,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</ColorSpace<</S${String(number)}[/Separation/Spot${String(number)}/DeviceGray 7 0 R]>>/Font<</F${String(number)} ${String(number + 5)} 0 R>>>>/Contents ${String(number + 2)} 0 R>>`,
+        })),
+        { number: 5, body: streamBody('/Filter/FlateDecode', flated(page(3))) },
+        { number: 6, body: streamBody('/Filter/FlateDecode', flated(page(4))) },
+        { number: 7, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 exch sub }') },
+        { number: 8, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+        { number: 9, body: '<</Type/Font/Subtype/Type1/BaseFont/Courier>>' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+  const loadTwo = (): LoadedDocument => loadDocument(twoPages, { parsedObjectCacheBytes: 0 });
+  const costIn = (run: (document: LoadedDocument) => void): number => {
+    const document = loadTwo();
+    return withBudget([document], {}, () => {
+      run(document);
+      return currentMeter().used;
+    });
+  };
+
+  for (const [name, call] of [
+    ['listFonts', (document: LoadedDocument, options: CapOptions) => listFonts(document, options)],
+    ['listColorants', (document: LoadedDocument, options: CapOptions) => listColorants(document, options)],
+  ] as const) {
+    it(`caps ${name} over both pages rather than on each, at the limit and one byte under it`, () => {
+      const cost = costIn(document => call(document, {}));
+      // Reading either page's colorants alone costs less than one byte under the whole call, so with pages this alike a cap that applied to each page would let the call pass there.
+      const pageCosts = [[0], [1]].map(pages => costIn(document => listColorants(document, { pages })));
+      expect([
+        pageCosts.every(pageCost => pageCost < cost - 1),
+        outcomeOf(() => call(loadTwo(), { maxProcessedBytes: cost })),
+        outcomeOf(() => call(loadTwo(), { maxProcessedBytes: cost - 1 })),
+      ]).toStrictEqual([true, 'done', 'max-processed-bytes']);
+    });
+  }
+});
