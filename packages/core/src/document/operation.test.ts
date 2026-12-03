@@ -1206,6 +1206,24 @@ const hop = (steps: number): Array<unknown> => {
   return [inner, started];
 };
 
+// A capped walk of the stroked page whose visitor reads the array in an entry of a budget of 1,000, which refuses the parse after counting it in full, and catches that refusal.
+const walkedInBudget = (maxProcessedBytes: number): Array<string> => {
+  const document = loadDocument(strokedPage);
+  let read = '';
+  const walk = outcomeOf(() => {
+    walkPaints(
+      document,
+      0,
+      () => {
+        read = outcomeOf(() => createBudget([document], { maxProcessedBytes: 1000 }).run(() => document.get(largeArray)));
+        return 'stop';
+      },
+      { maxProcessedBytes },
+    );
+  });
+  return [read, walk];
+};
+
 describe('a call nested in a call on the same document', () => {
   it('is refused before it starts once a budget entry or a cap the outer call charges has run out, and runs while that budget is at its limit', () => {
     expect([nestedOutcomes(0), nestedOutcomes(1)]).toStrictEqual([
@@ -1231,6 +1249,14 @@ describe('a call nested in a call on the same document', () => {
     expect([hop(10), hop(11)]).toStrictEqual([
       [['done', 'done'], ['capped']],
       [['max-processed-bytes', 'max-processed-bytes'], []],
+    ]);
+  });
+
+  it('throws the cap refusal from a capped walk whose visitor caught another budget refusal for work past the cap, and returns at the cap', () => {
+    const cost = strokedCosts.walk + strokedCosts.array;
+    expect([walkedInBudget(cost), walkedInBudget(cost - 1)]).toStrictEqual([
+      ['max-processed-bytes', 'done'],
+      ['max-processed-bytes', 'max-processed-bytes'],
     ]);
   });
 
