@@ -8,7 +8,7 @@ import { readCmapTable } from '../trueType/cmapTable.ts';
 
 import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
 import { readFontTables } from './fontTables.ts';
-import { hasMarkCodePoints, mapCluster, sourceClusters } from './textUnits.ts';
+import { baseGlyph, hasMarkCodePoints, mapCluster, sourceClusters } from './textUnits.ts';
 import { isVariationSelector, registerTrueTypeInternals } from './trueTypeInternals.ts';
 
 /** Limits and input handling for `parseTrueTypeFont`. */
@@ -263,7 +263,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
           base = -1;
           continue;
         }
-        baseAdvance = advance(glyphId(codePoint));
+        baseAdvance = advance(baseGlyph(font, codePoint));
         units += baseAdvance;
         base = codePoint;
       }

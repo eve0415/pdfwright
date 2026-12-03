@@ -288,6 +288,19 @@ describe('TrueType font handles', () => {
     }
   });
 
+  it('measures an unpaired surrogate using glyph zero even when the font maps it', () => {
+    const font = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'Surrogate-Width',
+        glyphs: [{ advance: 500 }, { advance: 700 }, { advance: 900 }],
+        characters: [[0xd8_00, 1]],
+        variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0xd8_00, 2]] }],
+      }),
+    );
+    expect(font.glyphId(0xd8_00)).toBe(1);
+    expect([font.textWidth('\uD800', 1000), font.textWidth('\uD800\uFE0F', 1000)]).toStrictEqual([500, 500]);
+  });
+
   it('measures a variation sequence by the glyph format 14 gives it', () => {
     const font = parseTrueTypeFont(FONT);
     // A + VS1 is listed with glyph 4 (1700); B + VS1 is a default sequence and keeps glyph 2 (900); a selector the font does not list, or one with no base, adds nothing.
