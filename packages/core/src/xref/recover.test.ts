@@ -319,7 +319,7 @@ describe('cross-reference reconstruction', () => {
     expect([reconstruct(long).reconstruction.objects, chargedBy(long) - chargedBy(short)]).toStrictEqual([2, 0]);
   });
 
-  it('charges the white space after a searched endstream on each parse of the object, as the lexer did', () => {
+  it('charges the white space after a searched endstream on each parse of the object', () => {
     expect(chargedBy(searchedObjectStream(5000)) - chargedBy(searchedObjectStream(0))).toBe(2 * 5000);
   });
 

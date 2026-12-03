@@ -128,18 +128,15 @@ export class EndstreamIndex {
     }
   }
 
-  /**
-   * The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), and the bytes to charge for it; each offset is read once.
-   * Charged, only the first read from an offset reports its bytes. Uncharged, every read reports them, as a parse that reads what follows endstream through the lexer charges them each time.
-   */
+  /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read; each offset is read once. */
   commentEnd(offset: number): BlankReach {
     const known = this.commentEnds.get(offset);
     if (known !== undefined) {
-      return { end: known, read: this.reads === 'charged' ? 0 : known - offset };
+      return { end: known, read: 0 };
     }
     const end = this.source.blankEnd(offset, true);
     this.commentEnds.set(offset, end);
-    return { end, read: end - offset };
+    return this.reach(end, end - offset);
   }
 
   private lastKeyword(): number {

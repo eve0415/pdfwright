@@ -141,8 +141,6 @@ interface StreamExtent {
   dataStart: number;
   dataEnd: number;
   endstreamEnd: number;
-  // Whether the end was found by a search for endstream rather than from the Length.
-  searched: boolean;
 }
 
 const ENDOBJ = [0x65, 0x6e, 0x64, 0x6f, 0x62, 0x6a];
@@ -219,7 +217,7 @@ const streamExtent = (
   if (length !== undefined) {
     const endstream = endstreamAfterData(lexer, dataStart + length, context.endstreams);
     if (endstream.found) {
-      return { dataStart, dataEnd: dataStart + length, endstreamEnd: endstream.position + ENDSTREAM.length, searched: false };
+      return { dataStart, dataEnd: dataStart + length, endstreamEnd: endstream.position + ENDSTREAM.length };
     }
     // The white space read where the Length points, which does not end the data there, is charged; with an index, only what no earlier read had read, so that many Lengths pointing into one run of it read and charge it once.
     meter.charge(endstream.read);
@@ -227,7 +225,7 @@ const streamExtent = (
   const found = searchEndstream(lexer, dataStart, context, meter);
   const dataEnd = dataEndBefore(offset => lexer.bytes[offset], dataStart, found);
   warnRecovered(lexer, length, dataStart, dataEnd - dataStart);
-  return { dataStart, dataEnd, endstreamEnd: found + ENDSTREAM.length, searched: true };
+  return { dataStart, dataEnd, endstreamEnd: found + ENDSTREAM.length };
 };
 
 // Readers accept an object whose endobj is missing when the next thing is another object, a cross-reference section, a trailer or the end of the file.
@@ -414,8 +412,6 @@ const parseFrom = (
   let value: PdfObject = direct;
   let valueEnd = lexer.position;
   let stream: FileSource['stream'];
-  // Where the object ends, absolute, when what follows a searched endstream was read through the index.
-  let closed: number | undefined;
   const afterValue = lexer.peek();
   const { base } = lexer;
   if (isKeyword(afterValue, 'stream')) {
@@ -479,18 +475,14 @@ const parseFrom = (
     stream = { dictionaryEnd: base + valueEnd, dataStart: base + extent.dataStart, dataEnd: base + extent.dataEnd };
     lexer.seek(extent.endstreamEnd);
     valueEnd = extent.endstreamEnd;
-    // A keyword a search found can end many streams, so what follows it is read through the index, once for the document.
-    if (extent.searched && endstreams !== undefined) {
-      closed = endingAfter(endstreams.source, window, base + extent.endstreamEnd, { context: lexer.context, meter, endstreams }).objectEnd;
-    }
   }
-  const objectEnd = closed ?? base + closeObject(lexer, valueEnd);
+  const objectEnd = closeObject(lexer, valueEnd);
   const extent = {
     kind: 'file',
     objectStart: base + objectStart,
     valueStart: base + valueStart,
     valueEnd: base + valueEnd,
-    objectEnd,
+    objectEnd: base + objectEnd,
   } as const;
   const { clean } = state;
   const source: FileSource = stream === undefined ? { ...extent, clean } : { ...extent, stream, clean };
