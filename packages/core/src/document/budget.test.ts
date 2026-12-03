@@ -594,6 +594,9 @@ describe('createBudget', () => {
         void createBudget([document], {}).run(0);
       }),
     ).toBe('InvalidArgumentError budget-callback');
+    // An object whose async-iterator property is not a method is no async iterable, so it is returned as it is.
+    const notIterable = { [Symbol.asyncIterator]: undefined };
+    expect(createBudget([document]).run(() => notIterable)).toBe(notIterable);
     // An array is iterable but not an iterator, so it is returned as it is.
     expect(createBudget([document], {}).run(() => [1, 2])).toStrictEqual([1, 2]);
     expect(started).toBe(0);

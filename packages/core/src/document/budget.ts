@@ -71,7 +71,9 @@ const deferred = (value: unknown): 'thenable' | 'iterator' | undefined => {
   if ('then' in value && typeof value.then === 'function') {
     return 'thenable';
   }
-  return ('next' in value && typeof value.next === 'function') || Symbol.asyncIterator in value ? 'iterator' : undefined;
+  return ('next' in value && typeof value.next === 'function') || (Symbol.asyncIterator in value && typeof value[Symbol.asyncIterator] === 'function')
+    ? 'iterator'
+    : undefined;
 };
 
 // Throws for a result of `run` whose work would run after the entry.
