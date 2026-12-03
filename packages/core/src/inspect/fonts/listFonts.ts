@@ -10,9 +10,9 @@ import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts'
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { Type3Reading, Type3Summary } from './type3Glyphs.ts';
 
-import { interpretPage, interpreterLimits } from '../../content/interpreter.ts';
+import { interpretPage, interpreterLimits, processedBytesCap } from '../../content/interpreter.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
@@ -127,6 +127,11 @@ export interface ListFontsOptions {
   readonly maxOperations?: number;
   /** The decoded content bytes a page may lex when `shownOn` interprets it, summed over its content streams and counting a form's stream each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB), also when `null`. */
   readonly maxContentBytes?: number;
+  /**
+   * The bytes the whole call may process, over every page it reads rather than for each page, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
+   * The call runs under the smaller of this and the document's own limit, and inside a `withBudget` scope, or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback or a `cmapProvider`. Default: the document's limit, also when `null`.
+   */
+  readonly maxProcessedBytes?: number;
 }
 
 interface Reached {
@@ -502,10 +507,10 @@ const showPage = (listing: Listing, index: number): void => {
 
 /**
  * Lists every font dictionary the document's pages reach through their resources, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
- * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations` or `maxContentBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throw ResourceLimitError.
+ * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations`, `maxContentBytes` or `maxProcessedBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits or `maxProcessedBytes` and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throw ResourceLimitError.
  */
 export const listFonts = (document: LoadedDocument, options: ListFontsOptions = {}): FontInventory =>
-  withDocumentOperation(document, () => {
+  withCappedDocumentOperation(document, processedBytesCap('listFonts', options), () => {
     const parts = internals(document);
     // A value outside the type, as a caller without type checking can pass, is refused rather than read as true.
     if (options.shownOn !== undefined && typeof options.shownOn !== 'boolean') {

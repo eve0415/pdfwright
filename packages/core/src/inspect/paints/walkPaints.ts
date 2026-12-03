@@ -16,11 +16,11 @@ import type { IrregularToken } from '../../parse/lexer.ts';
 import type { DecodedObjectStream } from '../../xref/objectStream.ts';
 
 import { colorSpaceFamily, componentRanges, DefaultColorSpaces, IndexedPalettes } from '../../content/defaultColorSpace.ts';
-import { FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, STROKING_MODES } from '../../content/interpreter.ts';
+import { FILLING_MODES, interpretPage, interpreterLimits, paintAlpha, processedBytesCap, STROKING_MODES } from '../../content/interpreter.ts';
 import { OptionalContent } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
-import { internalsOf, withDocumentOperation } from '../../document/documentInternals.ts';
+import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache } from '../../font/loadFont.ts';
@@ -56,6 +56,11 @@ export interface WalkPaintsOptions {
   readonly maxContentBytes?: number;
   /** The glyphs the page's text may show; past it ResourceLimitError is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
+  /**
+   * The bytes the whole call may process, the objects and streams it parses and decodes and the tint transforms it evaluates, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.
+   * The call runs under the smaller of this and the document's own limit, and inside a `withBudget` scope, or a call on the same document, it also stops where that has no bytes left. Building the fonts appended content shows is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs, such as from a callback: a paint callback's own reads of the document count against the walk's cap. Default: the document's limit, also when `null`.
+   */
+  readonly maxProcessedBytes?: number;
   /** Supplies predefined CMaps other than Identity-H and Identity-V for splitting text into glyphs. */
   readonly cmapProvider?: CMapProvider;
 }
@@ -808,7 +813,7 @@ class PaintWalker {
  * Walks the paints of a zero-based page in content order, then those of the chosen annotations, calling `visit` with each until it returns `'stop'`: every fill, stroke, glyph fill or stroke, image, image mask and shading, in forms, tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, and each chosen annotation whose appearance is missing.
  * A fill and stroke (`B`) and text that fills and strokes give two paints, fill first. A tiling pattern's paint and a Type 3 glyph's text are not paints of their own: their cell's or procedure's paints follow. Paths that only clip and text in render modes that paint nothing are not paints.
  * Each paint says what it marks (`mark`): `none` with the reason it leaves no mark, `colour` with the colour it deposits, or `unknown` with the reason the walk cannot say, which a caller deciding what the page shows treats as anything.
- * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits throws ResourceLimitError. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
+ * The objects given to `visit` are frozen or its own, and share no state with the document or with later calls. Damaged content never throws: it becomes warnings and `complete: false`. A page index that is not a page, a `visit` that is not a function, or an option outside its type throws InvalidArgumentError, and content past the limits, `maxProcessedBytes` among them, throws ResourceLimitError. The end check for inline image data past maxDecodedBytes reports an inline-image-decode-limit warning and leaves the walk incomplete.
  */
 export const walkPaints = (
   document: LoadedDocument,
@@ -816,7 +821,7 @@ export const walkPaints = (
   visit: (paint: PagePaint) => 'stop' | undefined,
   options: WalkPaintsOptions = {},
 ): PaintWalk =>
-  withDocumentOperation(document, () => {
+  withCappedDocumentOperation(document, processedBytesCap('walkPaints', options), () => {
     const parts = internalsOf(document);
     if (parts === undefined) {
       throw new InvalidArgumentError('the document was not loaded by loadDocument');

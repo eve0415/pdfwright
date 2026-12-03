@@ -163,14 +163,14 @@ export const withOperation = <T>(owners: ReadonlyArray<object>, limits: Operatio
 };
 
 /**
- * Runs `run` as a budget scope over `owners` with budgets of `limits` (or, with kind `'call'`, as one public call capped at them).
+ * Runs `run` as a budget scope over `owners` with budgets of `limits`.
  * Inside running operations on any of its documents, its budgets lie inside the budgets of the nearest such operation on each document, so every charge counts against those as well and the scope can never spend more than they have left; otherwise its budgets are fresh.
  * A public call on its documents made while `run` is on the stack charges the scope, even from a callback of a call on another document.
  */
-export const withScope = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T, kind: Operation['kind'] = 'scope'): T => {
+export const withScope = <T>(owners: ReadonlyArray<object>, limits: OperationLimits, run: () => T): T => {
   const enclosing = nearestOwners(owners, () => true);
   refuseExhausted(enclosing);
-  return installed({ owners, budgets: enclosing.length === 0 ? operationBudgets(limits) : nestedBudgets(limits, enclosing), kind }, run);
+  return installed({ owners, budgets: enclosing.length === 0 ? operationBudgets(limits) : nestedBudgets(limits, enclosing), kind: 'scope' }, run);
 };
 
 /** Runs one read of deferred work on `owners`, such as a read of a streamed save: inside a budget scope on its documents it charges the scope, and anywhere else it has fresh budgets of `limits`, even inside a call on the same documents. */

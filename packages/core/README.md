@@ -414,6 +414,24 @@ An operation is `loadDocument` itself, or one later call that reads the document
 
 A call made inside another call shares the outer call's budgets only when it works on the same document, as `convertToCmyk` does when it writes its output intent. A call on another document, such as one made from a content callback (`appendContent`) or a `cmapProvider` of a call on a first document, or a `loadDocument` made there, runs under its own document's limits, and the outer call's budgets resume unchanged after it. `compareDocuments` reads both of its documents under one set of budgets, the smaller of their two limits.
 
+### A cap on one call
+
+`walkPaints`, `extractText`, `listFonts` and `listColorants` take `maxProcessedBytes`, a non-negative safe integer that caps the bytes the whole call processes, counted as the document's `maxProcessedBytes` counts them. An absent or `null` option leaves the call under the document's budget as before. A walk can then run as a cheap, tightly capped check on a document that is placed and saved under a larger budget, without loading a second copy:
+
+```ts
+import { loadDocument, walkPaints } from '@pdfwright/core';
+
+declare const bytes: Uint8Array;
+
+const document = loadDocument(bytes, { maxProcessedBytes: 512 * 1024 * 1024 });
+const walk = walkPaints(document, 0, () => undefined, { maxProcessedBytes: 16 * 1024 * 1024 });
+```
+
+- **Limit.** The call runs under the smaller of the option and the document's own limit, so a larger cap never raises the document's budget. Past it the call throws `ResourceLimitError` with reason `max-processed-bytes`. Unlike `maxOperations` and `maxContentBytes`, which apply to each page, the cap applies to the whole call, across every page `listFonts` and `listColorants` read.
+- **What it covers.** The call runs as a [budget scope](#one-budget-across-several-calls) on the document capped at that limit. Building the fonts appended content shows, which every call does first, is inside the cap, and so is every call on the document, or synchronous read of a streamed save of it, made while the call runs: a paint callback's or a `cmapProvider`'s own reads of the document count against the call's cap, including those made through a call on another document.
+- **Inside a scope.** Inside a `withBudget` scope on the document, or a call on it, the capped call also stops where that has no bytes left, and every byte it spends counts against that scope as well, once.
+- **Refusals.** A value that is not a non-negative safe integer throws `InvalidArgumentError` before the call does any work.
+
 ### One budget across several calls
 
 `withBudget(documents, options, run)` runs `run` with every call on the listed loaded documents charged to one set of budgets, so that a job of several calls, such as reading a page's resources, decoding its content and placing it, cannot process more than the caller allows in total:

@@ -1,0 +1,229 @@
+import type { LoadedDocument } from './loadDocument.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import fograBytes from '../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
+import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { deflateZlib } from '../flate/deflate.ts';
+import { listColorants } from '../inspect/colorants/listColorants.ts';
+import { listFonts } from '../inspect/fonts/listFonts.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { extractText } from '../inspect/text/extractText.ts';
+import { pt } from '../length/length.ts';
+import { pdfReference } from '../object/pdfObject.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+
+import { loadDocument } from './loadDocument.ts';
+import { currentMeter } from './operation.ts';
+import { createDocument } from './pdfDocument.ts';
+import { rect } from './rect.ts';
+import { withBudget } from './withBudget.ts';
+
+// How a call ended: done, or the reason of the budget error it threw.
+const outcomeOf = (run: () => void): string => {
+  try {
+    run();
+    return 'done';
+  } catch (error: unknown) {
+    return error instanceof ResourceLimitError ? error.reason : String(error);
+  }
+};
+
+const flated = (text: string): string => latin1Text(deflateZlib(latin1Bytes(text)));
+
+// A page that fills and strokes 2,000 paths of distinct lengths in a Separation, shows text in Helvetica, and a stream no call reads, which a callback reads.
+const content = `/S cs 1 sc ${Array.from({ length: 2000 }, (_, index) => `${String(index)} 0 m ${String(index)} 1 l B\n`).join('')}BT /F1 10 Tf (Budget) Tj ET`;
+const bytes = buildPdf([
+  {
+    xref: 'classic',
+    objects: [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+      {
+        number: 3,
+        body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</ColorSpace<</S[/Separation/Spot/DeviceGray 6 0 R]>>/Font<</F1 7 0 R>>>>/Contents 4 0 R>>',
+      },
+      { number: 4, body: streamBody('/Filter/FlateDecode', flated(content)) },
+      { number: 5, body: streamBody('/Filter/FlateDecode', flated('0 0 m 1 1 l S\n'.repeat(4000))) },
+      { number: 6, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 exch sub }') },
+      { number: 7, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ],
+    trailer: '/Root 1 0 R',
+  },
+]).bytes;
+
+const unread = pdfReference(5, 0);
+
+// With no parsed-object cache every run parses and decodes afresh, so each run on a fresh document costs the same.
+const load = (maxProcessedBytes?: number): LoadedDocument =>
+  loadDocument(bytes, maxProcessedBytes === undefined ? { parsedObjectCacheBytes: 0 } : { parsedObjectCacheBytes: 0, maxProcessedBytes });
+
+interface CapOptions {
+  readonly maxProcessedBytes?: number;
+}
+
+const calls = {
+  walkPaints: (document: LoadedDocument, options: CapOptions) => walkPaints(document, 0, () => undefined, options),
+  extractText: (document: LoadedDocument, options: CapOptions) => extractText(document, 0, options),
+  listFonts: (document: LoadedDocument, options: CapOptions) => listFonts(document, options),
+  listColorants: (document: LoadedDocument, options: CapOptions) => listColorants(document, options),
+} as const;
+
+// The bytes a run of `call` charges on a fresh document, measured inside a scope it does not reach.
+const costOf = (run: (document: LoadedDocument) => void): number => {
+  const document = load();
+  return withBudget([document], {}, () => {
+    run(document);
+    return currentMeter().used;
+  });
+};
+
+describe('a processed-bytes cap on one inspection call', () => {
+  for (const [name, call] of Object.entries(calls)) {
+    const cost = costOf(document => call(document, {}));
+
+    it(`lets ${name} process exactly its cap and refuses it one byte less, on a document whose own limit allows both`, () => {
+      expect([outcomeOf(() => call(load(), { maxProcessedBytes: cost })), outcomeOf(() => call(load(), { maxProcessedBytes: cost - 1 }))]).toStrictEqual([
+        'done',
+        'max-processed-bytes',
+      ]);
+      expect(call(load(), { maxProcessedBytes: cost })).toStrictEqual(call(load(), {}));
+    });
+
+    it(`never lets a cap on ${name} raise the document's own limit`, () => {
+      expect([
+        outcomeOf(() => call(load(cost), { maxProcessedBytes: 10 * cost })),
+        outcomeOf(() => call(load(cost - 1), { maxProcessedBytes: 10 * cost })),
+      ]).toStrictEqual(['done', 'max-processed-bytes']);
+    });
+
+    it(`caps ${name} inside a budget scope at the limit and one byte under it, charging the scope exactly what the call spent`, () => {
+      const scoped = (maxProcessedBytes: number): ReadonlyArray<string | number> => {
+        const document = load();
+        return withBudget([document], { maxProcessedBytes: 10 * cost }, () => [outcomeOf(() => call(document, { maxProcessedBytes })), currentMeter().used]);
+      };
+      const [refused] = scoped(cost - 1);
+      expect([scoped(cost), refused]).toStrictEqual([['done', cost], 'max-processed-bytes']);
+    });
+
+    it(`bounds a larger cap on ${name} by what the enclosing scope has left`, () => {
+      const scoped = (maxProcessedBytes: number): string => {
+        const document = load();
+        return withBudget([document], { maxProcessedBytes }, () => outcomeOf(() => call(document, { maxProcessedBytes: 10 * cost })));
+      };
+      expect([scoped(cost), scoped(cost - 1)]).toStrictEqual(['done', 'max-processed-bytes']);
+    });
+
+    it(`refuses a cap on ${name} that is not a non-negative safe integer, and reads null as no cap`, () => {
+      for (const value of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '10']) {
+        const options: CapOptions = {};
+        Reflect.set(options, 'maxProcessedBytes', value);
+        expect(() => call(load(), options)).toThrow(InvalidArgumentError);
+        expect(() => call(load(), options)).toThrow(/maxProcessedBytes/);
+      }
+      const unset: CapOptions = {};
+      Reflect.set(unset, 'maxProcessedBytes', null);
+      expect([outcomeOf(() => call(load(cost), unset)), outcomeOf(() => call(load(cost - 1), unset))]).toStrictEqual(['done', 'max-processed-bytes']);
+    });
+  }
+});
+
+// Walks the page with this cap, or with none, reading through `read` once from the first paint's callback.
+const walkReading =
+  (read: (document: LoadedDocument) => void) =>
+  (document: LoadedDocument, maxProcessedBytes?: number): void => {
+    let first = true;
+    const visit = (): undefined => {
+      if (first) {
+        first = false;
+        read(document);
+      }
+      return undefined;
+    };
+    walkPaints(document, 0, visit, maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
+  };
+
+describe('a processed-bytes cap on a paint walk', () => {
+  const walkCost = costOf(document => calls.walkPaints(document, {}));
+
+  // The walk with that read costs more than the walk alone; capped at its cost it succeeds, and one byte under it, or at the walk's own cost, it runs out.
+  const capped = (walk: (document: LoadedDocument, maxProcessedBytes?: number) => void): ReadonlyArray<boolean | string> => {
+    const cost = costOf(document => {
+      walk(document);
+    });
+    return [
+      cost > walkCost,
+      ...[cost, cost - 1, walkCost].map(cap =>
+        outcomeOf(() => {
+          walk(load(), cap);
+        }),
+      ),
+    ];
+  };
+
+  it("counts the callback's own reads of the document against the walk's cap", () => {
+    const direct = walkReading(document => {
+      document.decodeStream(unread);
+    });
+    expect(capped(direct)).toStrictEqual([true, 'done', 'max-processed-bytes', 'max-processed-bytes']);
+  });
+
+  it("counts a read of the document from a callback of a call on another document against the walk's cap", () => {
+    const blank = createDocument();
+    blank.addPage({ mediaBox: rect(pt(0), pt(0), pt(10), pt(10)) });
+    const other = loadDocument(blank.save().toBytes());
+    const hop = walkReading(document => {
+      other.page(0).appendContent(() => {
+        document.decodeStream(unread);
+      });
+    });
+    expect(capped(hop)).toStrictEqual([true, 'done', 'max-processed-bytes', 'max-processed-bytes']);
+  });
+
+  it("counts a read of the document's streamed save from the callback against the walk's cap", () => {
+    // A flat RGB image, whose conversion a streamed save generates again on every read.
+    const side = 64;
+    const created = createDocument();
+    const image = created.image({
+      width: side,
+      height: side,
+      colorSpace: 'DeviceRGB',
+      bitsPerComponent: 8,
+      samples: new Uint8Array(side * side * 3).fill(0x80),
+    });
+    created.addPage({ mediaBox: rect(pt(0), pt(0), pt(side), pt(side)) }).draw(page => {
+      page.image(image, [side, 0, 0, side, 0, 0]);
+    });
+    const source = created.save().toBytes();
+    const converted = () => {
+      const document = loadDocument(source, { parsedObjectCacheBytes: 0 });
+      convertToCmyk(document, { sourceRgbProfile: srgbBytes, outputProfile: fograBytes, outputIntent: { outputConditionIdentifier: 'FOGRA28' }, pdfx: false });
+      return { document, saved: document.save() };
+    };
+    // The outcome of a walk with this cap, or with none, that reads the save once from each paint's callback when `reading`, and the bytes it charged to a scope around it.
+    const walked = (maxProcessedBytes: number | undefined, reading: boolean): { readonly outcome: string; readonly used: number } => {
+      const { document, saved } = converted();
+      const visit = (): undefined => {
+        if (reading) {
+          saved.toBytes();
+        }
+        return undefined;
+      };
+      return withBudget([document], {}, () => ({
+        outcome: outcomeOf(() => walkPaints(document, 0, visit, maxProcessedBytes === undefined ? {} : { maxProcessedBytes })),
+        used: currentMeter().used,
+      }));
+    };
+    const alone = walked(undefined, false).used;
+    const withRead = walked(undefined, true).used;
+    expect([withRead > alone, walked(withRead, true), walked(withRead - 1, true).outcome, walked(alone, true).outcome]).toStrictEqual([
+      true,
+      { outcome: 'done', used: withRead },
+      'max-processed-bytes',
+      'max-processed-bytes',
+    ]);
+  });
+});
