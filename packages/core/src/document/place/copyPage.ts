@@ -639,8 +639,9 @@ const walkClosure = (context: WalkContext, roots: ReadonlyArray<CopyRoot>): Walk
       const stream = stored.source.kind === 'file' ? stored.source.stream : undefined;
       if (uncopied !== undefined && stored.source.kind === 'file') {
         // The copy holds the value alone, so what parsing the bytes around it cost, such as whitespace and comments before and after it, counts here; a read from the cache costs nothing.
-        const { objectStart, objectEnd } = stored.source;
-        const around = objectEnd - objectStart - syntax - (stream === undefined ? 0 : stream.dataEnd - stream.dataStart);
+        // The parse starts at the cross-reference offset, before any white space and comments ahead of the header, which objectStart leaves out.
+        const around =
+          stored.source.objectEnd - edited.store.index.get(objectNumber).location - syntax - (stream === undefined ? 0 : stream.dataEnd - stream.dataStart);
         uncopied.charge(Math.max(0, Math.min(around, meter.used - before - (uncopied.used - counted))));
       }
       if (value.kind === 'stream' && stream !== undefined) {
