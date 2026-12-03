@@ -1100,8 +1100,8 @@ describe('forms', () => {
       expect([two - one, three - two, thousand - three]).toStrictEqual([DECODE, DECODE, 997 * DECODE]);
     });
 
-    it('charges a draw of kept content nothing for the filter object its decode read', () => {
-      // Form 110 names its filter through object 111, and the document keeps no parsed objects but the one read last, so each decode reads object 111 again. From the fourth draw on, a draw reads the kept content and object 110 is the one read last.
+    it('charges a draw of kept content nothing for the filter object its decode read, nor for the form the cache dropped to read it', () => {
+      // Form 110 names its filter through object 111, and the document keeps no parsed objects but the one read last, so each decode reads object 111 again and the next draw parses object 110 again. From the fourth draw on, a draw reads the kept content, so object 110 stays the one read last.
       const content = '/Fm1 Do\n'.repeat(1000);
       const used = (draws: number): number => {
         const bytes = textPdfBytes({
