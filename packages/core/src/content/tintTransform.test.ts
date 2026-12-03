@@ -1003,6 +1003,29 @@ describe('tint transforms', () => {
       });
     });
 
+    it('builds the transform of a direct space again after an edit of an object it reads', () => {
+      // A direct space whose direct stitching function names object 130, a type 2 function from 0 to 0.2, which the edit replaces with object 131, from 0 to 0.8.
+      const objects: ReadonlyArray<TestObject> = [
+        { number: 120, body: '<</D[/Separation/X/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[130 0 R]/Bounds[]/Encode[0 1]>>]>>' },
+        { number: 130, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.2]/N 1>>' },
+        { number: 131, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[0.8]/N 1>>' },
+      ];
+      const colours = inOperation(() => {
+        const document = textPdf({ pages: [{ content: '' }], objects });
+        const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : document.objects.deref(value));
+        const transforms = new TintTransforms(document, read);
+        const resources = read(pdfReference(120, 0));
+        const space = resources?.kind === 'dictionary' ? resources.entries.get(pdfName('D').bytes) : undefined;
+        const first = transforms.alternate(space, [0.5])?.components;
+        const replacement = read(pdfReference(131, 0));
+        if (replacement !== undefined) {
+          document.objects.set(pdfReference(130, 0), replacement);
+        }
+        return [first, transforms.alternate(space, [0.5])?.components, transforms.alternate(space, [0.5])?.components];
+      });
+      expect(colours).toStrictEqual([[0.1], [0.4], [0.4]]);
+    });
+
     it('keeps the transform used last whatever its size, building a dropped one again on its next use', () => {
       const draws: ReadonlyArray<readonly [number, number]> = [
         [100, 1],
