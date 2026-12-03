@@ -699,11 +699,11 @@ Raw content bytes given to `appendContent` cannot name a `PdfFont`. Their text o
 
 ### Combining marks
 
-`show` and `textWidth` group a base with the combining marks that follow it, including marks separated from the base by default-ignorable characters. They use canonical composition (NFC) when the font has the resulting glyphs, preserving singleton mappings such as U+FA19 and explicit variation sequences.
+`show` and `textWidth` group a base with the combining marks that follow it, including marks separated from the base by default-ignorable characters. They use canonical composition (NFC) for clusters with attached nonspacing or enclosing marks when the font has the resulting glyphs, preserving singleton mappings such as U+FA19 and explicit variation sequences.
 
 `show` centres uncomposed nonspacing and enclosing marks on the base's ink bounds. Marks in combining class 230 (Above) or 220 (Below) stack on their respective sides with a gap of 1/16 em when the glyphs have ink bounds. These marks add zero advance and receive no character spacing. Spacing marks and marks without a preceding base keep their nominal advance.
 
-Text drawn with one glyph uses ToUnicode. Clusters that use multiple glyphs after composition or include a positioned mark carry the original text in ActualText. Spacing marks drawn at their nominal advances keep their individual ToUnicode mappings. A combining cluster over 256 UTF-16 code units throws `ResourceLimitError` with reason `glyph-cluster-text`.
+Text drawn with one glyph uses ToUnicode. Clusters that use multiple glyphs after composition or include a positioned mark carry the original text in ActualText. Clusters with only spacing marks keep their individual ToUnicode mappings and nominal advances. A combining cluster over 256 UTF-16 code units throws `ResourceLimitError` with reason `glyph-cluster-text`.
 
 These APIs apply no kerning or ligatures and do not read GSUB, GPOS or GDEF. Use `drawGlyphs` to draw fully shaped glyphs with explicit advances and offsets.
 

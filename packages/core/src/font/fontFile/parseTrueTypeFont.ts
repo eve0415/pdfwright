@@ -94,7 +94,7 @@ export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   readonly advanceWidth: (glyphId: number) => number;
   /**
    * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, divided by unitsPerEm and then multiplied by fontSize, so a width that a double can hold is finite at any size.
-   * Measures a base and its following marks as `show` draws them. Uses NFC composition when the composed glyphs exist and preserves singleton mappings and explicit variation sequences. Attached nonspacing and enclosing marks left after composition have zero advance.
+   * Measures a base and its following marks as `show` draws them. Uses NFC composition for clusters with attached nonspacing or enclosing marks when the composed glyphs exist and preserves singleton mappings and explicit variation sequences. Attached nonspacing and enclosing marks left after composition have zero advance.
    * An unmapped character that advances, including an unpaired surrogate, uses glyph 0 (.notdef).
    * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. For text shaped separately and drawn with `drawGlyphs`, measure the supplied advances.
    * A variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF, or a Mongolian free variation selector U+180B to U+180D or U+180F) adds nothing; when the font's format 14 subtable maps it and the code point before it to a glyph of their own, that glyph's advance replaces the advance of the code point before it.

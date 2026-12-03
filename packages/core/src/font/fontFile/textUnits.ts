@@ -156,7 +156,11 @@ interface ClusterMapping {
 export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont, internals: TrueTypeInternals): ClusterMapping => {
   const base = units[0];
   // Unicode Standard Annex #15, sections 1.3 and 5.1: compose a sequence, preserving characters with singleton decompositions and explicit variation sequences.
-  if (base !== undefined && units.length > 1 && units.every(unit => unit.selector === undefined && unit.text === unit.text.normalize('NFC'))) {
+  if (
+    base !== undefined &&
+    units.some((unit, index) => index > 0 && markClass(unit.codePoint) > 1) &&
+    units.every(unit => unit.selector === undefined && unit.text === unit.text.normalize('NFC'))
+  ) {
     const normalized = Array.from(
       units
         .map(unit => unit.text)

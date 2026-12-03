@@ -125,6 +125,40 @@ describe('content.text', () => {
     ]);
   });
 
+  it('keeps a spacing mark separate even when the font covers the composed glyph', () => {
+    const face = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'Spacing-NFC',
+        glyphs: [{ advance: 500 }, { advance: 600 }, { advance: 250 }, { advance: 920 }, { advance: 490 }],
+        characters: [
+          [0xb_92, 1],
+          [0xb_d7, 2],
+          [0xb_94, 3],
+          [0x61, 4],
+        ],
+      }),
+    );
+    const input = '\u0b92\u0bd7a';
+    const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
+    const font = embedFont(document, face);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 20);
+        text.show(input);
+      });
+    });
+    const bytes = document.save().toBytes();
+    expect(digest(bytes)).toBe('c18834886eeb15de5b3ec2a70075c655');
+    const page = extractText(loadDocument(bytes), 0);
+    expect(page.actualText).toStrictEqual([]);
+    expect(page.glyphs.map(glyph => [glyph.gid, glyph.toUnicode])).toStrictEqual([
+      [1, '\u0b92'],
+      [2, '\u0bd7'],
+      [4, 'a'],
+    ]);
+    expect(face.textWidth(input, 1000)).toBe(1340);
+  });
+
   it('writes the same content and font program for text without combining marks', () => {
     const document = createDocument({ fileIdentifier: [Uint8Array.of(1), Uint8Array.of(2)] });
     const font = embedFont(document, FONT);
