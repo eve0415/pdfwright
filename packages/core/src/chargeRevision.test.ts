@@ -39,6 +39,7 @@ const expectedInputs = {
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
+  tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
   compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
@@ -367,6 +368,17 @@ const compareSource = (language: string, fill: string, parts: readonly [string, 
 // An image of 4 by 3 grey samples, each row led by PNG filter type 2, Up (ISO 32000-1:2008, 7.4.4.4).
 const pngRows = Uint8Array.of(2, 10, 20, 30, 40, 2, 5, 0, 250, 1, 2, 0, 7, 3, 9);
 
+// A page that selects two Separation spaces in turn, four times each, whose tint transforms are indirect Type 2 functions; loaded with a small maxDecodedBytes, the walk keeps too few bytes of built transforms to hold both, so it builds each again.
+const tintsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/ColorSpace<</A[/Separation/Gold/DeviceCMYK 10 0 R]/B[/Separation/Silver/DeviceCMYK 11 0 R]>>',
+    Array.from({ length: 4 }, () => `/A cs 0.5 scn ${FILL} /B cs 0.5 scn ${FILL}`).join(' '),
+    [
+      { number: 10, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.2 0.8 0.1]/N 1>>' },
+      { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.1 0.1 0.1 0.3]/N 1>>' },
+    ],
+  );
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -482,6 +494,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     objectsSource: objectsSource(),
     filtersSource: filtersSource(),
     wrongLengthSource: wrongLengthSource(),
+    tintsSource: tintsSource(),
     xrefLengthSource: xrefLengthSource(),
     recoverySource: recoverySource(),
     inlineSource: inlineSource(),
@@ -566,6 +579,15 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     }),
     'walkPaints.everyDraw': charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.tintsRebuilt': chargedOn(() => {
+      const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });
+      return {
+        documents: [document],
+        call: () => {
+          walkPaints(document, 0, () => undefined);
+        },
+      };
+    }),
     'walkPaints.wrongLength': charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.inlineFilter': charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': charged(text, document => extractText(document, 0)),
