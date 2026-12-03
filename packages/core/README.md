@@ -121,7 +121,7 @@ APP segments are retained and count against the processed-bytes budget.
 
 For JPEGs from a trusted source, `prepareJpegImage(options, { validateJpeg: false })` skips the scan decode; the default is `true`.
 Headers, layout, dimensions, DNL, component labels, colour transforms, JFIF versions, sampling factors and trailing bytes are still checked.
-With validation disabled, damaged entropy data can produce a PDF that readers cannot decode correctly.
+With validation disabled, entropy data that does not match its tables can produce a PDF that readers cannot decode correctly.
 
 `prepareFlateImage(options, limits)` and `prepareJpegImage(options, limits)` set validation limits independently of the document that later attaches the source.
 `maxDecodedBytes` defaults to 16 MiB per encoded image or mask, measured at the declared full size; raise it for larger images, as in the A4 300 dpi CMYK example above (34,799,360 decoded bytes).
