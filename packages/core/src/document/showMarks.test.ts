@@ -244,6 +244,17 @@ describe('combining marks in show', () => {
     expect(FONT.textWidth(input, 20)).toBeCloseTo(47.2 - 20 + 9.8, 8);
   });
 
+  it('draws a mark after a leading ignorable at its nominal advance', () => {
+    const input = '\u200d\u0301a';
+    const page = show(input);
+    expect(page.glyphs.map(glyph => [glyph.gid, ...glyph.origin])).toStrictEqual([
+      [10, 20, 40],
+      [3, expect.closeTo(26.4, 8), 40],
+      [5, expect.closeTo(46.4, 8), 40],
+    ]);
+    expect(sources(page)).toBe(input);
+  });
+
   it('reports a missing mark at its original UTF-16 offset', () => {
     const input = 'S\u{E0100}\u0302';
     expect(() => show(input)).toThrow(MissingGlyphError);
@@ -332,8 +343,10 @@ describe('combining marks in show', () => {
     expect(() => {
       recovered.append('Q\u0301', true);
     }).toThrow(RangeError);
-    clean.append('a', false);
-    recovered.append('a', false);
+    for (const input of ['a', '\u0301', 'Q\u0301']) {
+      clean.append(input, false);
+      recovered.append(input, false);
+    }
     expect(recovered.document.save({ fractionDigits: 0 }).toBytes()).toStrictEqual(clean.document.save({ fractionDigits: 0 }).toBytes());
   });
 

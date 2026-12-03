@@ -65,6 +65,10 @@ describe('textUnits', () => {
 });
 
 describe('sourceClusters', () => {
+  it('ignores selectors in lookahead for an attached mark', () => {
+    expect(Array.from(sourceClusters('Q\u200d\ufe0fb'), cluster => cluster.text)).toStrictEqual(['Q', '\u200d\ufe0f', 'b']);
+  });
+
   it('keeps each leading mark separate until there is a base', () => {
     expect(Array.from(sourceClusters('\u0301\u0308A\u0301'), cluster => cluster.text)).toStrictEqual(['\u0301', '\u0308', 'A\u0301']);
   });

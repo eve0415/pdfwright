@@ -80,6 +80,21 @@ describe('splitByFont', () => {
     expect(splitByFont('\u{845B}\u{845B}\u{E0101}', [FIRST, SECOND])).toStrictEqual([{ font: 0, text: '\u{845B}\u{845B}\u{E0101}' }]);
   });
 
+  it('leaves the preceding font when another font maps the exact variation sequence', () => {
+    const exact = parseTrueTypeFont(
+      syntheticTrueType({
+        name: 'SplitExact',
+        glyphs: GLYPHS,
+        characters: [[0x41, 1]],
+        variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0x41, 2]] }],
+      }),
+    );
+    expect(splitByFont('BA\ufe0f', [exact, FIRST])).toStrictEqual([
+      { font: 1, text: 'B' },
+      { font: 0, text: 'A\ufe0f' },
+    ]);
+  });
+
   it('takes a font whose format 14 subtable alone maps a variation sequence, as show draws it, and no font for an unpaired surrogate with a selector', () => {
     // U+6821 is in no Unicode subtable of this font, but its sequence with VS17 maps to glyph 2.
     const variantOnly = parseTrueTypeFont(
