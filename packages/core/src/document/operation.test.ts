@@ -1250,6 +1250,30 @@ describe('a call nested in a call on the same document', () => {
       ['max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes', 'max-processed-bytes'],
     ]);
   });
+
+  it('after a callback catches a refusal, still reads cached objects and edits on a document with no budget or cap of its own while one runs on another document', () => {
+    const limit = strokedCosts.walk + strokedCosts.array - 1;
+    const inBudget = loadDocument(strokedPage, { maxProcessedBytes: limit });
+    const underCap = loadDocument(strokedPage, { maxProcessedBytes: limit });
+    const other = loadDocument(strokedPage);
+    expect([
+      visitAfterRefusal(inBudget, visit => createBudget([other]).run(() => walkPaints(inBudget, 0, visit))),
+      visitAfterRefusal(underCap, visit =>
+        walkPaints(
+          other,
+          0,
+          () => {
+            walkPaints(underCap, 0, visit);
+            return 'stop';
+          },
+          { maxProcessedBytes: Number.MAX_SAFE_INTEGER },
+        ),
+      ),
+    ]).toStrictEqual([
+      ['done', 'max-processed-bytes', 'done', 'done', 'done'],
+      ['done', 'max-processed-bytes', 'done', 'done', 'done'],
+    ]);
+  });
 });
 
 describe('a cap inside a call on two documents', () => {
