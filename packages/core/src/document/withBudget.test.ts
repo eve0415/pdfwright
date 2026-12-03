@@ -1,3 +1,4 @@
+import type { PdfReference } from '../object/pdfObject.ts';
 import type { SavedPdf, StreamedSavedPdf } from '../write/savedPdf.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { BudgetOptions } from './withBudget.ts';
@@ -11,6 +12,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { createPdfFunction } from '../function/pdfFunction.ts';
+import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReal, pdfReference } from '../object/pdfObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -557,6 +559,16 @@ describe('withBudget and streamed saves', () => {
   });
 });
 
+// The content stream of the first page, which decoding reads without converting an image.
+const contentsOf = (document: LoadedDocument): PdfReference => {
+  const page = document.get(document.page(0).reference);
+  const contents = page.kind === 'dictionary' ? page.entries.get(pdfName('Contents').bytes) : undefined;
+  if (contents?.kind !== 'reference') {
+    throw new Error('the fixture page has no indirect Contents');
+  }
+  return contents;
+};
+
 describe('withBudget and declared image sizes', () => {
   // An 8 by 8 RGB image, which declares 192 decoded bytes.
   const side = 8;
@@ -581,6 +593,25 @@ describe('withBudget and declared image sizes', () => {
       }),
     ]);
   };
+
+  it('refuses only image work in a scope whose image budget a refused conversion ran out, not a later call that converts no image', () => {
+    const document = loadDocument(source);
+    const outcomes = withBudget([document], { maxImageBytes: 100 }, () => [
+      refusal(() => {
+        convertToCmyk(document, options);
+      }),
+      refusal(() => {
+        extractText(document, 0);
+      }),
+      refusal(() => {
+        document.decodeStream(contentsOf(document));
+      }),
+      refusal(() => {
+        convertToCmyk(document, options);
+      }),
+    ]);
+    expect(outcomes).toStrictEqual(['ResourceLimitError max-image-bytes', 'done', 'done', 'ResourceLimitError max-image-bytes']);
+  });
 
   it('counts a declared size an inner scope refuses one byte past the inner limit against the outer, not in full', () => {
     // The refusal leaves 101 on the outer, so the second conversion's 192 fit in 293 and not in 292.

@@ -123,10 +123,11 @@ const nestedBudgets = (limits: OperationLimits, enclosing: ReadonlyArray<Operati
   charged: new WeakSet(),
 });
 
-// Throws the error of the first budget of `enclosing`, or one it lies inside, that has already run out, so that work under it is refused before it starts rather than after its first charge.
+// Throws the error of the first processed-bytes budget of `enclosing`, or one it lies inside, that has already run out, so that work under it is refused before it starts rather than after its first charge.
+// An image budget that has run out is left to refuse the next image charge itself, so a call that converts no image still runs.
 const refuseExhausted = (enclosing: ReadonlyArray<Operation>): void => {
   for (const { budgets } of enclosing) {
-    for (const budget of [budgets.meter, ...budgets.meter.enclosing, budgets.images, ...budgets.images.enclosing]) {
+    for (const budget of [budgets.meter, ...budgets.meter.enclosing]) {
       if (budget.used > budget.limit) {
         throw budget.error();
       }
