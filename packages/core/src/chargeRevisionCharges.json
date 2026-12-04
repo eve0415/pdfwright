@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
@@ -36,7 +36,7 @@
     "listColorants.paints": 19469,
     "listFonts.text": 14228,
     "placePage.paints": 72444,
-    "placePage.structureBytes": 1510,
+    "placePage.structureBytes": 1089,
     "placePage.parts": 23632,
     "placePage.partsStructureBytes": 10268,
     "placePage.segments": 74144,
