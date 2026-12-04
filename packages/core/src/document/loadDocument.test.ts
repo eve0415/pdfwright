@@ -22,6 +22,7 @@ import { searchedBytes } from '../testing/searchedBytes.ts';
 import { seededBytes } from '../testing/seededBytes.ts';
 import { segmentReads } from '../testing/segmentReads.ts';
 
+import { createBudget } from './budget.ts';
 import { internalsOf } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { currentMeter, withOperation } from './operation.ts';
@@ -710,7 +711,82 @@ const farApart = (size: number): Uint8Array =>
     },
   ]).bytes;
 
+// A stream whose Length is `length` and whose data, abc, is followed by endstream and then 65,536 spaces before endobj.
+const spacesAfterEndstream = (length: number): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [catalog, pages, { number: 3, body: `<</Length ${String(length)}>>\nstream\nabc\nendstream${' '.repeat(65_536)}` }],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+
+// Each try at getting object 3 under a budget of `budget` bytes, until one succeeds or `tries` have been refused: how it ended, what it charged, and how many segments of 64 bytes it looked at.
+const triesUnder = (bytes: Uint8Array, budget: number, tries: number): Array<readonly [string, number, number]> => {
+  const segments = segmentsOf(bytes);
+  const document = loadDocument(segments);
+  const results: Array<readonly [string, number, number]> = [];
+  while (results.length < tries && results.at(-1)?.[0] !== 'read') {
+    const scope = createBudget([document], { maxProcessedBytes: budget });
+    let outcome = 'read';
+    const looked = segmentReads(segments, () => {
+      try {
+        scope.run(() => document.get(pdfReference(3, 0)));
+      } catch (error: unknown) {
+        outcome = error instanceof ResourceLimitError ? error.reason : 'other';
+      }
+    }).filter(count => count > 0).length;
+    results.push([outcome, scope.processedBytes.spent, looked]);
+  }
+  return results;
+};
+
+// A cross-reference row for an object at `offset`.
+const row = (offset: number): string => `${String(offset).padStart(10, '0')} 00000 n\r\n`;
+// A file whose object 3, after its end-of-file marker, is a stream whose Length is wrong and whose endstream is followed by `spaces` spaces to the end of the file.
+const spacesToTheEnd = (spaces: number): Uint8Array => {
+  const head = `%PDF-1.7\n1 0 obj\n${catalog.body}\nendobj\n`;
+  const second = `2 0 obj\n${pages.body}\nendobj\n`;
+  const trailer = (third: number): string =>
+    `xref\n0 4\n0000000000 65535 f\r\n${row(head.length)}${row(head.length + second.length)}${row(third)}trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n${String(head.length + second.length)}\n%%EOF\n`;
+  const third = head.length + second.length + trailer(0).length;
+  return latin1Bytes(`${head}${second}${trailer(third)}3 0 obj <</Length 1>>stream\nabc\nendstream${' '.repeat(spaces)}`);
+};
+
+// How many tries at getting object 3 under a budget of `budget` bytes, each on a budget of its own, it takes to read it; undefined when `tries` are all refused.
+const triesToRead = (bytes: Uint8Array, budget: number, tries: number): number | undefined => {
+  const document = loadDocument(bytes);
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    try {
+      createBudget([document], { maxProcessedBytes: budget }).run(() => document.get(pdfReference(3, 0)));
+      return attempt;
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError)) {
+        throw error;
+      }
+    }
+  }
+  return undefined;
+};
+
 describe('streams whose Lengths do not hold, under a budget smaller than the file', () => {
+  it('reads on under the same budget past white space after a found endstream that runs to the end of the file', () => {
+    // At these sizes a refused read of the spaces ends exactly at the end of the file; the next try reads on from there.
+    expect([2978, 4979].map(spaces => triesToRead(spacesToTheEnd(spaces), 2000, 60))).toStrictEqual([3, 4]);
+  });
+
+  it('reads on under the same budget past white space after a found endstream that one call cannot charge', () => {
+    const bytes = spacesAfterEndstream(1);
+    const tries = triesUnder(bytes, 8192, 20);
+    // Eight tries are refused, each charged the budget and the rest of the object's parse, which is counted when it ends; each reads on where the last stopped, and the ninth reads the object.
+    expect(tries.map(([outcome, charged]) => [outcome, charged])).toStrictEqual([
+      ...Array.from({ length: 8 }, () => ['max-processed-bytes', 8605]),
+      ['read', 5092],
+    ]);
+    // The first try also reads backward from the end of the file to the last keyword, once and without a charge, and so looks at every segment; each later try looks at no more segments than hold the bytes it charges and the window of 4,096 bytes the parse copies.
+    expect([tries[0]?.[2], tries.slice(1).every(([, , looked]) => looked <= Math.ceil(8605 / 64) + 4096 / 64)]).toStrictEqual([segmentsOf(bytes).length, true]);
+  });
+
   it('reads each at about the cost of its own data, whatever was searched before', () => {
     const document = loadDocument(farApart(1024 * 1024), { maxProcessedBytes: 256 * 1024 });
     expect([streamText(document.get(pdfReference(4, 0))), streamText(document.get(pdfReference(6, 0)))]).toStrictEqual(['x', 'y']);

@@ -979,18 +979,18 @@ export const preparePageCopy = <Boxes, T>(
   const outside = <R>(read: () => R): R => (uncopied === undefined ? read() : withinBudget(uncopied, read));
 
   const staged = withDocumentOperation(source, () => {
-    const { boxes, page, foundResources, contents, catalog, structure } = outside(() => {
+    const { boxes, page, foundResources, catalog, structure } = outside(() => {
       const boxes = readBoxes(edited, entry);
       const page = edited.resolve(entry.reference.objectNumber, entry.reference.generation);
       if (page.kind !== 'dictionary') {
         throw new ParseError(`page ${String(entry.reference.objectNumber)} ${String(entry.reference.generation)} R is not a dictionary`, 0);
       }
       const foundResources = inherited(edited, entry, { key: RESOURCES });
-      const contents = contentStreams(edited, page.entries.get(CONTENTS));
       const trailer = edited.trailer(internals.structure.trailer);
       const catalog = copyCatalog(edited, trailer);
-      return { boxes, page, foundResources, contents, catalog, structure: structureNumbers(catalog, internals.pages, trailer) };
+      return { boxes, page, foundResources, catalog, structure: structureNumbers(catalog, internals.pages, trailer) };
     });
+    const contents = contentStreams(edited, page.entries.get(CONTENTS), { uncopied, aside: uncopied === undefined ? undefined : outside });
     const resources = foundResources?.value;
     const group = page.entries.get(GROUP);
     const roots: Array<CopyRoot> = [];
@@ -1144,7 +1144,12 @@ export const preparePageCopy = <Boxes, T>(
 };
 
 // ISO 32000-1:2008, Table 30, Contents: "a single stream or an array of streams". An indirect array is read through, as appending content reads it; its members are the roots, not the array object.
-const contentStreams = (edited: EditedObjects, contents: PdfDirectObject | undefined): ReadonlyArray<PdfDirectObject> => {
+// Reading an indirect array, which the copy does not copy, counts against `uncopied`. Reading a stream counts there only as the walk counts every stream it copies, so finding where a stream whose Length is wrong ends counts only against the operation, whether Contents names the stream or an array names it.
+const contentStreams = (
+  edited: EditedObjects,
+  contents: PdfDirectObject | undefined,
+  { uncopied, aside }: { readonly uncopied: WorkBudget | undefined; readonly aside: Aside | undefined },
+): ReadonlyArray<PdfDirectObject> => {
   if (contents === undefined || contents.kind === 'null') {
     return [];
   }
@@ -1152,10 +1157,21 @@ const contentStreams = (edited: EditedObjects, contents: PdfDirectObject | undef
     if (!current(edited, contents)) {
       return [];
     }
-    // Read without a stream's data, which the walk takes as views later, so that a content stream split across segments is not copied to tell it from an array.
     const change = edited.changes.get(contents.objectNumber);
-    const value = change === undefined ? edited.store.loadWithoutData(contents.objectNumber)?.value : 'value' in change ? change.value : undefined;
-    return value?.kind === 'array' ? value.items : [contents];
+    if (change !== undefined) {
+      return 'value' in change && change.value.kind === 'array' ? change.value.items : [contents];
+    }
+    const meter = currentMeter();
+    const before = meter.used;
+    const counted = uncopied?.used ?? 0;
+    // Read without a stream's data, which the walk takes as views later, so that a content stream split across segments is not copied to tell it from an array.
+    const value = edited.store.loadWithoutData(contents.objectNumber, aside)?.value;
+    if (value?.kind !== 'array') {
+      return [contents];
+    }
+    // What reads in `aside` counted against `uncopied` is not counted twice.
+    uncopied?.charge(meter.used - before - (uncopied.used - counted));
+    return value.items;
   }
   if (contents.kind === 'array') {
     return contents.items;

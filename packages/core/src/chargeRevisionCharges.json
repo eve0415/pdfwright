@@ -1,5 +1,5 @@
 {
-  "revision": 2,
+  "revision": 3,
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
@@ -24,6 +24,8 @@
     "decodeStream.chain": 2908,
     "decodeStream.crypt": 3364,
     "decodeStream.wrongLength": 12606,
+    "decodeStream.blankRun": 8258,
+    "decodeStream.paddedLength": 3435,
     "decodeStream.segments": 2383,
     "decodeStream.converted": 835,
     "walkPaints.everyDraw": 36008,
@@ -36,9 +38,10 @@
     "listColorants.paints": 19469,
     "listFonts.text": 14228,
     "placePage.paints": 72444,
-    "placePage.structureBytes": 1510,
+    "placePage.structureBytes": 1089,
     "placePage.parts": 23632,
     "placePage.partsStructureBytes": 10268,
+    "placePage.arrayStructureBytes": 1079,
     "placePage.segments": 74144,
     "placePage.loadedTarget": 28056,
     "convertToCmyk.paints": 3713612,

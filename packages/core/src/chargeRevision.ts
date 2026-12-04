@@ -5,4 +5,4 @@
  *
  * The revision is raised whenever identical input and options are charged differently, including to correct an undercount or an overcharge; a change to a charge that no pinned figure reaches adds a figure with it.
  */
-export const CHARGE_REVISION: number = 2;
+export const CHARGE_REVISION: number = 3;
