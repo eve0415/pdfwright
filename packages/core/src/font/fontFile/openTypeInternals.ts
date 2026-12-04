@@ -1,8 +1,8 @@
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
-import type { TrueTypeFont } from './parseTrueTypeFont.ts';
+import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
-/** What other parts of the library read from a font `parseTrueTypeFont` returned; the public handle does not expose it. */
-export interface TrueTypeInternals {
+/** What other parts of the library read from a font `parseOpenTypeFont` returned; the public handle does not expose it. */
+export interface OpenTypeInternals {
   /** The font's tables by tag, as read: these are not copies, and nothing may change them. */
   readonly tables: ReadonlyMap<string, Uint8Array>;
   readonly cmap: TrueTypeCmap;
@@ -12,14 +12,14 @@ export interface TrueTypeInternals {
   readonly longMetrics: number;
 }
 
-const internals = new WeakMap<TrueTypeFont, TrueTypeInternals>();
+const internals = new WeakMap<OpenTypeFont, OpenTypeInternals>();
 
-export const registerTrueTypeInternals = (font: TrueTypeFont, parts: TrueTypeInternals): void => {
+export const registerOpenTypeInternals = (font: OpenTypeFont, parts: OpenTypeInternals): void => {
   internals.set(font, parts);
 };
 
 /** The internals of a font this library read, or undefined for any other value. */
-export const trueTypeInternalsOf = (font: TrueTypeFont): TrueTypeInternals | undefined => internals.get(font);
+export const openTypeInternalsOf = (font: OpenTypeFont): OpenTypeInternals | undefined => internals.get(font);
 
 /** Unicode's variation selectors VS1 to VS256 and the Mongolian free variation selectors FVS1 to FVS4, the selectors StandardizedVariants.txt pairs with base characters. */
 export const isVariationSelector = (codePoint: number): boolean =>

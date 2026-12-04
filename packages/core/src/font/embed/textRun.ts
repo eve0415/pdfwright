@@ -1,5 +1,5 @@
-import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
-import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 import type { MarkPlacement } from './markPlacement.ts';
 
@@ -36,8 +36,8 @@ export interface PreparedText {
 
 export const textRun = (
   text: string,
-  font: TrueTypeFont,
-  internals: TrueTypeInternals,
+  font: OpenTypeFont,
+  internals: OpenTypeInternals,
   placeMarks: boolean,
   missing: (codePoint: number, index: number) => never,
 ): TextRun => {

@@ -1,4 +1,4 @@
-import type { TrueTypeFont } from './parseTrueTypeFont.ts';
+import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
 import { listFontFaces } from './listFontFaces.ts';
-import { parseTrueTypeFont } from './parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 import { woffFile } from './woffFile.ts';
 
 // The devcontainer and the CI oracle job install fonts-ipafont-gothic and fonts-noto-cjk.
@@ -84,7 +84,7 @@ const freeType = async (file: string, codePoints: ReadonlyArray<number> = []): P
   return parsed;
 };
 
-const ours = (font: TrueTypeFont, codePoints: ReadonlyArray<number>): FreeTypeFace => ({
+const ours = (font: OpenTypeFont, codePoints: ReadonlyArray<number>): FreeTypeFace => ({
   unitsPerEm: font.unitsPerEm,
   ascender: font.ascent,
   descender: font.descent,
@@ -108,7 +108,7 @@ const withTemporary = async <T>(bytes: Uint8Array, name: string, use: (file: str
 describe('TrueType font files against FreeType', () => {
   it.each([IPA_GOTHIC, IPA_P_GOTHIC])('reads the metrics and glyph mapping of %s', async file => {
     const bytes = new Uint8Array(await readFile(file));
-    const font = parseTrueTypeFont(bytes);
+    const font = parseOpenTypeFont(bytes);
     const reference = await freeType(file, CODE_POINTS);
     expect(ours(font, CODE_POINTS)).toStrictEqual(reference);
     // The sample maps astral code points and gives glyphs of different advances, so neither a BMP-only nor a fixed-pitch reading passes.
@@ -119,7 +119,7 @@ describe('TrueType font files against FreeType', () => {
   it('reads IPAPGothic wrapped as WOFF 1.0 as FreeType reads the WOFF file', async () => {
     const bytes = new Uint8Array(await readFile(IPA_P_GOTHIC));
     const woff = woffFile(bytes);
-    const font = parseTrueTypeFont(woff);
+    const font = parseOpenTypeFont(woff);
     const reference = await withTemporary(woff, 'ipagp.woff', async file => freeType(file, CODE_POINTS));
     expect([font.format, ours(font, CODE_POINTS)]).toStrictEqual(['woff', reference]);
   });
@@ -142,7 +142,7 @@ describe('TrueType font files against FreeType', () => {
     for (const options of cases) {
       const bytes = syntheticTrueType(options);
       const reference = await withTemporary(bytes, 'metrics.ttf', async file => freeType(file, [0x41]));
-      expect(ours(parseTrueTypeFont(bytes), [0x41])).toStrictEqual(reference);
+      expect(ours(parseOpenTypeFont(bytes), [0x41])).toStrictEqual(reference);
     }
   });
 
@@ -152,9 +152,9 @@ describe('TrueType font files against FreeType', () => {
     const faces = listFontFaces(bytes);
     expect([faces.length, new Set(faces.map(face => face.outlines))]).toStrictEqual([reference.numFaces, new Set(['cff'])]);
     expect(reference.numFaces).toBeGreaterThan(1);
-    expect(() => parseTrueTypeFont(bytes)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face-required' }));
+    expect(() => parseOpenTypeFont(bytes)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face-required' }));
     for (const face of [0, faces.at(-1)?.postScriptName ?? '']) {
-      expect(() => parseTrueTypeFont(bytes, { face })).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff' }));
+      expect(() => parseOpenTypeFont(bytes, { face })).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff' }));
     }
   });
 });

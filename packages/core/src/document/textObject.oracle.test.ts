@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import { runChecked, runText } from '../../../../scripts/readerOracle.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
-import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 
@@ -16,7 +16,7 @@ import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
 // The devcontainer and the CI oracle job install fonts-ipafont-gothic.
-const FONT = parseTrueTypeFont(new Uint8Array(await readFile('/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf')));
+const FONT = parseOpenTypeFont(new Uint8Array(await readFile('/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf')));
 
 // Proportional ASCII, kana, kanji and fullwidth forms, and a line with character spacing and horizontal scaling.
 const LINES = [
@@ -109,7 +109,7 @@ it('extracts exact text for each mark mode at the start of a line and within a w
   ] as const;
   await Promise.all(
     fonts.map(async ([name, file, placedMidWord]) => {
-      const face = parseTrueTypeFont(new Uint8Array(await readFile(file)));
+      const face = parseOpenTypeFont(new Uint8Array(await readFile(file)));
       expect([name, face.hasGlyph(0x51), face.hasGlyph(0x3_01), face.hasGlyph(0x61)]).toStrictEqual([name, true, true, true]);
       const cases = [
         { calls: ['aQ\u0301a'], place: placedMidWord, leave: 'aQ\u0301a' },
@@ -196,7 +196,7 @@ it.each(['\u3099', '\u309a'])('draws the ink of %j at the upper right of the kan
 });
 
 it('keeps the ink of a voicing mark out of the following IPAPGothic kana cell', async () => {
-  const face = parseTrueTypeFont(new Uint8Array(await readFile('/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf')));
+  const face = parseOpenTypeFont(new Uint8Array(await readFile('/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf')));
   const [plain, accented] = await Promise.all([accentRaster('アア', face), accentRaster('ア\u3099ア', face)]);
   const cellEnd = Math.ceil(accentX + face.textWidth('ア', accentSize));
   const following = (_: number, index: number): boolean => index % rasterWidth >= cellEnd;

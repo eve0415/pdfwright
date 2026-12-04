@@ -19,7 +19,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { deflateZlib } from '../../flate/deflate.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
 import { nextTag } from '../../font/embed/fontNames.ts';
-import { parseTrueTypeFont } from '../../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { pt } from '../../length/length.ts';
 import { setMetadata } from '../../metadata/setMetadata.ts';
@@ -209,7 +209,7 @@ const chargedForCopiedData = (length: number): number => {
 const tagsOf = (target: PdfDocument | LoadedDocument): ReadonlyArray<string> =>
   copiesOf(target).flatMap(copy => [...(/\/([A-Z]{6}\+\w+)/u.exec(copy) ?? [])].slice(1));
 
-const FONT_FILE = parseTrueTypeFont(
+const FONT_FILE = parseOpenTypeFont(
   syntheticTrueType({ name: 'Copied-Regular', glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] }),
 );
 

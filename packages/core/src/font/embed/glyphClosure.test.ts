@@ -5,16 +5,16 @@ import { describe, expect, it } from 'vitest';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
-import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
+import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
+import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { glyphClosure, MAX_COMPONENT_DEPTH } from './glyphClosure.ts';
 
 const box = (advance: number): SyntheticGlyph => ({ advance, box: [10, 0, advance - 10, 700] });
 
 const read = (glyphs: ReadonlyArray<SyntheticGlyph>) => {
-  const font = parseTrueTypeFont(syntheticTrueType({ name: 'ClosureTest', glyphs, characters: [[0x41, 1]] }));
-  const internals = trueTypeInternalsOf(font);
+  const font = parseOpenTypeFont(syntheticTrueType({ name: 'ClosureTest', glyphs, characters: [[0x41, 1]] }));
+  const internals = openTypeInternalsOf(font);
   if (internals === undefined) {
     throw new Error('the font has no internals');
   }

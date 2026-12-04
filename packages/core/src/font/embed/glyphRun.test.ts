@@ -14,7 +14,7 @@ import { pdfArray, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { embedFont } from './embedFont.ts';
@@ -23,7 +23,7 @@ const glyph = (glyphId = 2): PositionedGlyph => ({ glyphId, xAdvance: 650, yAdva
 const cluster = (text = 'fi', glyphId = 2): GlyphCluster => ({ text, glyphs: [glyph(glyphId)] });
 const record = (broken = false, fsType = 0): FontRecord => {
   const document = createDocument();
-  const font = parseTrueTypeFont(
+  const font = parseOpenTypeFont(
     syntheticTrueType({
       name: 'GlyphRun-Regular',
       unitsPerEm: 1000,

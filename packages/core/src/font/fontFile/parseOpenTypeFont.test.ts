@@ -10,7 +10,7 @@ import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
-import { parseTrueTypeFont } from './parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 import { woffFile } from './woffFile.ts';
 
 // Glyph advances that differ from glyph to glyph, so that a lookup off by one glyph or a sum that drops one gives another width.
@@ -125,13 +125,13 @@ const nameTable = (records: ReadonlyArray<readonly [number, number, number, numb
 
 // The font-wide values of OPTIONS with these OS/2 fields changed.
 const os2Fields = (os2: SyntheticFontOptions['os2']) => {
-  const font = parseTrueTypeFont(syntheticTrueType({ ...OPTIONS, os2: { ...OPTIONS.os2, ...os2 } }));
+  const font = parseOpenTypeFont(syntheticTrueType({ ...OPTIONS, os2: { ...OPTIONS.os2, ...os2 } }));
   return [font.lineMetrics.typo, font.lineMetrics.win, font.xHeight, font.capHeight, font.weightClass];
 };
 
-const embeddingOf = (fsType: number, version = 4) => parseTrueTypeFont(syntheticTrueType({ ...OPTIONS, os2: { ...OPTIONS.os2, fsType, version } })).embedding;
+const embeddingOf = (fsType: number, version = 4) => parseOpenTypeFont(syntheticTrueType({ ...OPTIONS, os2: { ...OPTIONS.os2, fsType, version } })).embedding;
 
-const unitsPerEmOf = (value: number): number => parseTrueTypeFont(withField(FONT, 'head', 18, value)).unitsPerEm;
+const unitsPerEmOf = (value: number): number => parseOpenTypeFont(withField(FONT, 'head', 18, value)).unitsPerEm;
 
 // Bytes whose slice returns a view of the same memory, as a Node.js Buffer's does.
 class AliasingBytes extends Uint8Array {
@@ -181,7 +181,7 @@ const countReads = (input: Uint8Array) => {
 
 describe('TrueType font handles', () => {
   it('reports the font-wide values of each table', () => {
-    const font = parseTrueTypeFont(FONT);
+    const font = parseOpenTypeFont(FONT);
     expect({
       format: font.format,
       unitsPerEm: font.unitsPerEm,
@@ -234,7 +234,7 @@ describe('TrueType font handles', () => {
   });
 
   it('maps code points through the Unicode cmap, astral ones included', () => {
-    const font = parseTrueTypeFont(FONT);
+    const font = parseOpenTypeFont(FONT);
     const codePoints = [0x41, 0x42, 0x20, 0x6f_22, 0x2_0b_9f, 0x43, 0xb_0b_9f, 0x1_f6_00, -1, 0.5, 0x11_00_00];
     expect(codePoints.map(codePoint => [font.glyphId(codePoint), font.hasGlyph(codePoint)])).toStrictEqual([
       [1, true],
@@ -253,7 +253,7 @@ describe('TrueType font handles', () => {
 
   it('maps a code point the cmap sends past numGlyphs to glyph 0', () => {
     // maxp lowered to 5 glyphs leaves glyph 5, which two characters map to, outside the font.
-    const font = parseTrueTypeFont(
+    const font = parseOpenTypeFont(
       withField(
         syntheticTrueType({ ...OPTIONS, longMetrics: 5, glyphs: OPTIONS.glyphs.map((glyph, index) => (index === 5 ? { ...glyph, advance: 1700 } : glyph)) }),
         'maxp',
@@ -266,16 +266,16 @@ describe('TrueType font handles', () => {
 
   it('gives each glyph its advance, and glyphs past numberOfHMetrics the last one listed', () => {
     const glyphs = [{ advance: 700 }, { advance: 300 }, { advance: 900 }, { advance: 900 }, { advance: 900 }];
-    const font = parseTrueTypeFont(syntheticTrueType({ name: 'Metrics', glyphs, characters: [[0x41, 1]], longMetrics: 3 }));
+    const font = parseOpenTypeFont(syntheticTrueType({ name: 'Metrics', glyphs, characters: [[0x41, 1]], longMetrics: 3 }));
     expect([0, 1, 2, 3, 4].map(glyph => font.advanceWidth(glyph))).toStrictEqual([700, 300, 900, 900, 900]);
-    expect(Array.from({ length: 6 }, (_, glyph) => parseTrueTypeFont(FONT).advanceWidth(glyph))).toStrictEqual([1000, 1200, 900, 500, 1700, 1300]);
+    expect(Array.from({ length: 6 }, (_, glyph) => parseOpenTypeFont(FONT).advanceWidth(glyph))).toStrictEqual([1000, 1200, 900, 500, 1700, 1300]);
     for (const glyph of [-1, 5, 1.5, Number.NaN]) {
       expect(() => font.advanceWidth(glyph)).toThrow(InvalidArgumentError);
     }
   });
 
   it('measures a string by code point at a font size', () => {
-    const font = parseTrueTypeFont(FONT);
+    const font = parseOpenTypeFont(FONT);
     // U+20B9F is two UTF-16 code units and one glyph of advance 1300; U+0043 is unmapped and takes .notdef's 1000.
     expect(font.textWidth('A\u{20B9F}C 漢', 2048)).toBe(1200 + 1300 + 1000 + 500 + 1700);
     expect(font.textWidth('A\u{20B9F}', 10)).toBe(((1200 + 1300) / 2048) * 10);
@@ -290,7 +290,7 @@ describe('TrueType font handles', () => {
   });
 
   it('measures an unpaired surrogate using glyph zero even when the font maps it', () => {
-    const font = parseTrueTypeFont(
+    const font = parseOpenTypeFont(
       syntheticTrueType({
         name: 'Surrogate-Width',
         glyphs: [{ advance: 500 }, { advance: 700 }, { advance: 900 }],
@@ -303,7 +303,7 @@ describe('TrueType font handles', () => {
   });
 
   it('measures a variation sequence by the glyph format 14 gives it', () => {
-    const font = parseTrueTypeFont(FONT);
+    const font = parseOpenTypeFont(FONT);
     // A + VS1 is listed with glyph 4 (1700); B + VS1 is a default sequence and keeps glyph 2 (900); a selector the font does not list, or one with no base, adds nothing.
     expect([
       font.textWidth('A︀', 2048),
@@ -317,7 +317,7 @@ describe('TrueType font handles', () => {
 
   it('treats the Mongolian free variation selectors as variation selectors', () => {
     // U+1820 is glyph 2 (900); with FVS1 it is glyph 1 (1200). FVS1 itself maps to glyph 3 (500) and still adds nothing.
-    const font = parseTrueTypeFont(
+    const font = parseOpenTypeFont(
       syntheticTrueType({
         ...OPTIONS,
         characters: [...OPTIONS.characters, [0x18_20, 2], [0x18_0b, 3]],
@@ -334,7 +334,7 @@ describe('TrueType font handles', () => {
 
   it('chooses the line metrics the OS/2 table selects', () => {
     const metrics = (options: Partial<SyntheticFontOptions>): readonly [number, number, number, string] => {
-      const font = parseTrueTypeFont(syntheticTrueType({ ...OPTIONS, ...options }));
+      const font = parseOpenTypeFont(syntheticTrueType({ ...OPTIONS, ...options }));
       return [font.ascent, font.descent, font.lineGap, font.lineMetrics.source];
     };
     const os2 = OPTIONS.os2 ?? {};
@@ -402,13 +402,13 @@ describe('TrueType font handles', () => {
 
   it('reads xHeight and capHeight only from a version 2 or later OS/2 table', () => {
     // A version 2 table relabelled version 1 still holds the fields, which version 1 does not define.
-    const font = parseTrueTypeFont(withField(syntheticTrueType({ ...OPTIONS, os2: { ...OPTIONS.os2, version: 2 } }), 'OS/2', 0, 1));
+    const font = parseOpenTypeFont(withField(syntheticTrueType({ ...OPTIONS, os2: { ...OPTIONS.os2, version: 2 } }), 'OS/2', 0, 1));
     expect([font.xHeight, font.capHeight, font.weightClass]).toStrictEqual([undefined, undefined, 700]);
   });
 
   it('prefers the Windows English name record, then any UTF-16 Windows record, then Unicode, then ASCII Macintosh Roman', () => {
     const names = (records: Parameters<typeof nameTable>[0]) => {
-      const font = parseTrueTypeFont(withTable(FONT, 'name', nameTable(records)));
+      const font = parseOpenTypeFont(withTable(FONT, 'name', nameTable(records)));
       return [font.familyName, font.postScriptName];
     };
     const mac = [1, 0, 0, 1, ascii('Mac Family')] as const;
@@ -449,8 +449,8 @@ describe('TrueType font handles', () => {
       [undefined, undefined],
     ]);
     const cut = nameTable([[3, 1, 0x4_09, 1, utf16('Cut')]]).slice(0, -1);
-    expect(parseFailure(() => parseTrueTypeFont(withTable(FONT, 'name', cut)))).toStrictEqual(['font-truncated', 16]);
-    expect(parseFailure(() => parseTrueTypeFont(withTable(FONT, 'name', nameTable([english]).slice(0, 17))))).toStrictEqual(['font-truncated', 17]);
+    expect(parseFailure(() => parseOpenTypeFont(withTable(FONT, 'name', cut)))).toStrictEqual(['font-truncated', 16]);
+    expect(parseFailure(() => parseOpenTypeFont(withTable(FONT, 'name', nameTable([english]).slice(0, 17))))).toStrictEqual(['font-truncated', 17]);
   });
 
   it('decodes at most one name record of each preference, so repeated unreadable records cost no more than the table', () => {
@@ -459,7 +459,7 @@ describe('TrueType font handles', () => {
     const records = Array.from({ length: 1000 }, () => words(1, 0, 0, 1, string.length, 0)).flat();
     const font = withTable(FONT, 'name', [...words(0, 1000, 6 + 12 * 1000), ...records, ...string]);
     const counted = countReads(font);
-    const handle = parseTrueTypeFont(counted.data, { copyInput: false });
+    const handle = parseOpenTypeFont(counted.data, { copyInput: false });
     expect(handle.familyName).toBeUndefined();
     expect(counted.reads()).toBeLessThanOrEqual(2 * font.length);
   });
@@ -489,7 +489,7 @@ describe('TrueType font handles', () => {
   });
 
   it('leaves the values of an absent optional table undefined', () => {
-    const font = parseTrueTypeFont(syntheticTrueType({ ...OPTIONS, omit: ['OS/2', 'post', 'name'] }));
+    const font = parseOpenTypeFont(syntheticTrueType({ ...OPTIONS, omit: ['OS/2', 'post', 'name'] }));
     expect([
       font.embedding,
       font.weightClass,
@@ -511,12 +511,12 @@ describe('TrueType font handles', () => {
       undefined,
       ['cmap', 'glyf', 'head', 'hhea', 'hmtx', 'loca', 'maxp', 'vhea', 'vmtx'],
     ]);
-    expect(parseTrueTypeFont(syntheticTrueType({ ...OPTIONS, post: { fixedPitch: true } })).isFixedPitch).toBe(true);
+    expect(parseOpenTypeFont(syntheticTrueType({ ...OPTIONS, post: { fixedPitch: true } })).isFixedPitch).toBe(true);
   });
 
   it('names each required table a font lacks', () => {
     for (const tag of ['cmap', 'glyf', 'head', 'hhea', 'hmtx', 'loca', 'maxp'] as const) {
-      expect(parseFailure(() => parseTrueTypeFont(syntheticTrueType({ ...OPTIONS, omit: [tag] })))[0]).toBe(`font-missing-${tag}`);
+      expect(parseFailure(() => parseOpenTypeFont(syntheticTrueType({ ...OPTIONS, omit: [tag] })))[0]).toBe(`font-missing-${tag}`);
     }
   });
 
@@ -524,18 +524,18 @@ describe('TrueType font handles', () => {
     expect([unitsPerEmOf(16), unitsPerEmOf(16_384)]).toStrictEqual([16, 16_384]);
     expect(parseFailure(() => unitsPerEmOf(15))).toStrictEqual(['font-invalid', 18]);
     expect(parseFailure(() => unitsPerEmOf(16_385))).toStrictEqual(['font-invalid', 18]);
-    expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'head', 12, 0x5f_0f_3c_f4, 4)))).toStrictEqual(['font-invalid', 12]);
-    expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'head', 50, 2)))).toStrictEqual(['font-invalid', 50]);
-    expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'head', 53)))).toStrictEqual(['font-truncated', 53]);
-    expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'maxp', 4, 0)))).toStrictEqual(['font-invalid', 4]);
-    expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'hhea', 34, 0)))).toStrictEqual(['font-invalid', 34]);
-    expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'hhea', 34, 7)))).toStrictEqual(['font-invalid', 34]);
-    expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'hhea', 35)))).toStrictEqual(['font-truncated', 35]);
+    expect(parseFailure(() => parseOpenTypeFont(withField(FONT, 'head', 12, 0x5f_0f_3c_f4, 4)))).toStrictEqual(['font-invalid', 12]);
+    expect(parseFailure(() => parseOpenTypeFont(withField(FONT, 'head', 50, 2)))).toStrictEqual(['font-invalid', 50]);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(FONT, 'head', 53)))).toStrictEqual(['font-truncated', 53]);
+    expect(parseFailure(() => parseOpenTypeFont(withField(FONT, 'maxp', 4, 0)))).toStrictEqual(['font-invalid', 4]);
+    expect(parseFailure(() => parseOpenTypeFont(withField(FONT, 'hhea', 34, 0)))).toStrictEqual(['font-invalid', 34]);
+    expect(parseFailure(() => parseOpenTypeFont(withField(FONT, 'hhea', 34, 7)))).toStrictEqual(['font-invalid', 34]);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(FONT, 'hhea', 35)))).toStrictEqual(['font-truncated', 35]);
     // A TrueType font has a version 1.0 maxp of 32 bytes; version 0.5, six bytes long, belongs to CFF fonts.
-    expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'maxp', 31)))).toStrictEqual(['font-truncated', 31]);
-    expect(parseFailure(() => parseTrueTypeFont(withLength(withField(FONT, 'maxp', 0, 0x50_00, 4), 'maxp', 6)))).toStrictEqual(['font-invalid', 0]);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(FONT, 'maxp', 31)))).toStrictEqual(['font-truncated', 31]);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(withField(FONT, 'maxp', 0, 0x50_00, 4), 'maxp', 6)))).toStrictEqual(['font-invalid', 0]);
     // Every version of the post header is 32 bytes.
-    expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'post', 31)))).toStrictEqual(['font-truncated', 31]);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(FONT, 'post', 31)))).toStrictEqual(['font-truncated', 31]);
   });
 
   it('requires hmtx to hold every metric and loca to fit glyf', () => {
@@ -545,13 +545,13 @@ describe('TrueType font handles', () => {
       glyphs: OPTIONS.glyphs.map((glyph, index) => (index === 5 ? { ...glyph, advance: 1700 } : glyph)),
     });
     // Five longHorMetric records and one leftSideBearing: 22 bytes.
-    expect(parseTrueTypeFont(withLength(short, 'hmtx', 22)).advanceWidth(5)).toBe(1700);
-    expect(parseFailure(() => parseTrueTypeFont(withLength(short, 'hmtx', 21)))).toStrictEqual(['font-truncated', 21]);
+    expect(parseOpenTypeFont(withLength(short, 'hmtx', 22)).advanceWidth(5)).toBe(1700);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(short, 'hmtx', 21)))).toStrictEqual(['font-truncated', 21]);
     // loca holds 7 long offsets; its last one is the glyf length.
     const glyf = (findTable(FONT, 'glyf') ?? new Uint8Array()).length;
-    expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'loca', 27)))).toStrictEqual(['font-truncated', 27]);
-    expect(parseFailure(() => parseTrueTypeFont(withLength(FONT, 'glyf', glyf - 1)))).toStrictEqual(['font-invalid', 24]);
-    expect(parseFailure(() => parseTrueTypeFont(withField(FONT, 'loca', 8, 1000, 4)))).toStrictEqual(['font-invalid', 12]);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(FONT, 'loca', 27)))).toStrictEqual(['font-truncated', 27]);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(FONT, 'glyf', glyf - 1)))).toStrictEqual(['font-invalid', 24]);
+    expect(parseFailure(() => parseOpenTypeFont(withField(FONT, 'loca', 8, 1000, 4)))).toStrictEqual(['font-invalid', 12]);
   });
 
   it('reads short loca offsets as half the byte offset', () => {
@@ -560,22 +560,22 @@ describe('TrueType font handles', () => {
     const shortFont = (last: number): Uint8Array =>
       withTable(withField(FONT, 'head', 50, 0), 'loca', words(...offsets.slice(0, -1).map(offset => offset / 2), last / 2));
     const glyf = offsets.at(-1) ?? 0;
-    expect(parseTrueTypeFont(shortFont(glyf)).glyphCount).toBe(6);
+    expect(parseOpenTypeFont(shortFont(glyf)).glyphCount).toBe(6);
     // Two bytes past the glyf table is one short offset unit too far.
-    expect(parseFailure(() => parseTrueTypeFont(shortFont(glyf + 2)))).toStrictEqual(['font-invalid', 12]);
+    expect(parseFailure(() => parseOpenTypeFont(shortFont(glyf + 2)))).toStrictEqual(['font-invalid', 12]);
   });
 
   it('refuses a cmap with no Unicode subtable and a damaged one', () => {
     // A font of BMP characters has one cmap subtable, Windows Unicode BMP (3, 1); relabelled Windows Symbol (3, 0), it leaves no Unicode subtable.
     const bmp = syntheticTrueType({ name: 'Bmp', glyphs: OPTIONS.glyphs, characters: [[0x41, 1]] });
-    expect(parseTrueTypeFont(bmp).glyphId(0x41)).toBe(1);
-    expect(() => parseTrueTypeFont(withField(bmp, 'cmap', 6, 0))).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cmap' }));
-    expect(parseFailure(() => parseTrueTypeFont(withField(bmp, 'cmap', 8, 0xff_ff, 4)))[0]).toBe('font-invalid');
+    expect(parseOpenTypeFont(bmp).glyphId(0x41)).toBe(1);
+    expect(() => parseOpenTypeFont(withField(bmp, 'cmap', 6, 0))).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cmap' }));
+    expect(parseFailure(() => parseOpenTypeFont(withField(bmp, 'cmap', 8, 0xff_ff, 4)))[0]).toBe('font-invalid');
   });
 
   it('returns a copy of each table and keeps a copy of the input', () => {
     const input = FONT.slice();
-    const font = parseTrueTypeFont(input);
+    const font = parseOpenTypeFont(input);
     const head = font.table('head');
     head?.fill(0);
     input.fill(0);
@@ -584,16 +584,16 @@ describe('TrueType font handles', () => {
 
   it('keeps its own copy when the slice of its input returns a view', () => {
     const input = new AliasingBytes(FONT);
-    const font = parseTrueTypeFont(input);
+    const font = parseOpenTypeFont(input);
     font.table('head')?.fill(0);
     input.fill(0);
     expect([font.table('head'), font.glyphId(0x41), font.unitsPerEm]).toStrictEqual([findTable(FONT, 'head'), 1, 2048]);
     const woff = new AliasingBytes(woffFile(FONT, { compress: [] }));
-    const wrapped = parseTrueTypeFont(woff);
+    const wrapped = parseOpenTypeFont(woff);
     woff.fill(0);
     expect([wrapped.table('head'), wrapped.glyphId(0x41)]).toStrictEqual([findTable(FONT, 'head'), 1]);
     // Without a copy of the input, the handle reads the caller's bytes, but a table it returns is still a copy.
-    const shared = parseTrueTypeFont(new AliasingBytes(FONT), { copyInput: false });
+    const shared = parseOpenTypeFont(new AliasingBytes(FONT), { copyInput: false });
     shared.table('head')?.fill(0);
     expect(shared.table('head')).toStrictEqual(findTable(FONT, 'head'));
   });
@@ -609,17 +609,17 @@ describe('TrueType font handles', () => {
       ],
     });
     const collection = syntheticCollection([FONT, alternate]);
-    const faces = [parseTrueTypeFont(collection, { face: 0 }), parseTrueTypeFont(collection, { face: 'PdfwrightTest-Alternate' })];
+    const faces = [parseOpenTypeFont(collection, { face: 0 }), parseOpenTypeFont(collection, { face: 'PdfwrightTest-Alternate' })];
     expect(faces.map(font => [font.format, font.postScriptName, font.familyName, font.glyphId(0x41), font.textWidth('A', 2048)])).toStrictEqual([
       ['collection', 'PdfwrightTest-Bold', 'Pdfwright Test', 1, 1200],
       ['collection', 'PdfwrightTest-Alternate', 'Pdfwright Alternate', 2, 900],
     ]);
-    expect(() => parseTrueTypeFont(collection)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face-required' }));
-    expect(() => parseTrueTypeFont(collection, { face: 2 })).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face' }));
-    expect(() => parseTrueTypeFont(collection, { face: 1, maxFontFaces: 1 })).toThrow(
+    expect(() => parseOpenTypeFont(collection)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face-required' }));
+    expect(() => parseOpenTypeFont(collection, { face: 2 })).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face' }));
+    expect(() => parseOpenTypeFont(collection, { face: 1, maxFontFaces: 1 })).toThrow(
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-faces' }),
     );
-    expect(parseTrueTypeFont(FONT, { face: 'PdfwrightTest-Bold' }).format).toBe('sfnt');
+    expect(parseOpenTypeFont(FONT, { face: 'PdfwrightTest-Bold' }).format).toBe('sfnt');
   });
 
   it('refuses limits that are not positive integers', () => {
@@ -632,13 +632,13 @@ describe('TrueType font handles', () => {
       { maxFontFaces: 2.5 },
       { maxFontNameRecords: 0 },
     ]) {
-      expect(() => parseTrueTypeFont(FONT, options)).toThrow(InvalidArgumentError);
+      expect(() => parseOpenTypeFont(FONT, options)).toThrow(InvalidArgumentError);
     }
   });
 
   it('decodes the tables once at load, so lookups do not read the font again', () => {
     const counted = countReads(FONT);
-    const font = parseTrueTypeFont(counted.data, { copyInput: false });
+    const font = parseOpenTypeFont(counted.data, { copyInput: false });
     const loaded = counted.reads();
     expect(loaded).toBeLessThanOrEqual(2 * FONT.length);
     for (let index = 0; index < 1000; index++) {
@@ -654,7 +654,7 @@ describe('TrueType font handles', () => {
     const format4 = [...words(4, 38, 0, 4, 4, 1, 0), ...words(0x43, 0xff_ff, 0), ...words(0x41, 0xff_ff), ...words(0, 1), ...words(4, 0), ...words(1, 2, 4)];
     const font = withTable(FONT, 'cmap', [...words(0, 1, 3, 1), ...u32(12), ...format4]);
     const counted = countReads(font);
-    const handle = parseTrueTypeFont(counted.data, { copyInput: false });
+    const handle = parseOpenTypeFont(counted.data, { copyInput: false });
     expect([0x41, 0x42, 0x43, 0x44].map(codePoint => handle.glyphId(codePoint))).toStrictEqual([1, 2, 4, 0]);
     const loaded = counted.reads();
     for (let index = 0; index < 1000; index++) {
@@ -702,8 +702,8 @@ describe('properties', () => {
     fc.assert(
       fc.property(font, ({ options, characters, compress }) => {
         const sfnt = syntheticTrueType(options);
-        const raw = parseTrueTypeFont(sfnt);
-        const wrapped = parseTrueTypeFont(woffFile(sfnt, { compress }));
+        const raw = parseOpenTypeFont(sfnt);
+        const wrapped = parseOpenTypeFont(woffFile(sfnt, { compress }));
         const summary = (handle: typeof raw) => [
           handle.unitsPerEm,
           handle.glyphCount,
@@ -724,7 +724,7 @@ describe('properties', () => {
   it('measures unmarked text as the sum of its code point advances', () => {
     fc.assert(
       fc.property(font, fc.array(fc.integer({ min: 0, max: 0x10_ff_ff }), { maxLength: 30 }), ({ options, characters }, extra) => {
-        const handle = parseTrueTypeFont(syntheticTrueType(options));
+        const handle = parseOpenTypeFont(syntheticTrueType(options));
         const codePoints = [...characters, ...extra].filter(
           codePoint => (codePoint < 0xd8_00 || codePoint > 0xdf_ff) && !/\p{M}/u.test(String.fromCodePoint(codePoint)),
         );

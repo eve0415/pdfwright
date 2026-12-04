@@ -100,7 +100,7 @@ describe('listFontFaces', () => {
     expect([Object.isFrozen(faces), faces.every(face => Object.isFrozen(face))]).toStrictEqual([true, true]);
   });
 
-  it('applies the limits of parseTrueTypeFont', () => {
+  it('applies the limits of parseOpenTypeFont', () => {
     expect(listFontFaces(COLLECTION, { maxFontFaces: 5, maxFontTables: 12, maxFontBytes: COLLECTION.length })).toHaveLength(5);
     expect(() => listFontFaces(COLLECTION, { maxFontFaces: 4 })).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-faces' }));
     expect(() => listFontFaces(COLLECTION, { maxFontTables: 11 })).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-tables' }));

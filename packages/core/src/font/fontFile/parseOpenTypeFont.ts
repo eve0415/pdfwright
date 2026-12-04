@@ -9,12 +9,12 @@ import { readCmapTable } from '../trueType/cmapTable.ts';
 
 import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
 import { fontFileLimits, readFontTables } from './fontTables.ts';
+import { isVariationSelector, registerOpenTypeInternals } from './openTypeInternals.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, mapCluster, sourceClusters } from './textUnits.ts';
-import { isVariationSelector, registerTrueTypeInternals } from './trueTypeInternals.ts';
 
-/** Face selection, limits and input handling for `parseTrueTypeFont`. */
-export interface ParseTrueTypeFontOptions {
+/** Face selection, limits and input handling for `parseOpenTypeFont`. */
+export interface ParseOpenTypeFontOptions {
   /**
    * The face to read: an index from 0, or a PostScript name (`name` ID 6) compared exactly, which selects the first face that has it. A font collection needs one; a single font is face 0.
    * Selecting by name reads every face's table directory and `name` table, as `listFontFaces` does, which is at most maxFontFaces × maxFontTables directory records and maxFontNameRecords name records; selecting by index reads only that face's directory.
@@ -33,7 +33,7 @@ export interface ParseTrueTypeFontOptions {
 }
 
 /** The vertical metrics a font declares, in font units, as `hhea` and `OS/2` store them; descenders are negative below the baseline. */
-export interface TrueTypeLineMetrics {
+export interface OpenTypeLineMetrics {
   /** The table `ascent`, `descent` and `lineGap` were taken from. */
   readonly source: 'hhea' | 'typo' | 'win';
   readonly hhea: { readonly ascender: number; readonly descender: number; readonly lineGap: number };
@@ -50,7 +50,7 @@ export interface TrueTypeLineMetrics {
  * `permission` is the usage permission of bits 0 to 3: `installable` when none is set, otherwise the least restrictive one set, as the specification says some applications assume when more than one is.
  * `noSubsetting` (bit 8) and `bitmapOnly` (bit 9) are false in a version 0 or 1 table, whose readers must ignore bits 4 to 15.
  */
-export interface TrueTypeEmbedding {
+export interface OpenTypeEmbedding {
   readonly fsType: number;
   readonly permission: 'installable' | 'restricted' | 'preview-and-print' | 'editable';
   readonly noSubsetting: boolean;
@@ -58,7 +58,7 @@ export interface TrueTypeEmbedding {
 }
 
 /** A TrueType font read from an sfnt, a WOFF 1.0 file or one face of a font collection. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
-export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike> {
+export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike> {
   /** The container the font was read from. */
   readonly format: 'sfnt' | 'woff' | 'collection';
   /** `head` unitsPerEm, from 16 to 16384. */
@@ -76,7 +76,7 @@ export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   readonly descent: number;
   /** See `ascent`. */
   readonly lineGap: number;
-  readonly lineMetrics: TrueTypeLineMetrics;
+  readonly lineMetrics: OpenTypeLineMetrics;
   /** `head` xMin, yMin, xMax and yMax: the bounding box of all glyphs. */
   readonly bbox: readonly [number, number, number, number];
   /** `post` italicAngle in degrees counter-clockwise from the vertical, or undefined without a `post` table. */
@@ -92,7 +92,7 @@ export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   readonly postScriptName: string | undefined;
   readonly familyName: string | undefined;
   /** The `OS/2` fsType embedding rights, or undefined without an `OS/2` table. */
-  readonly embedding: TrueTypeEmbedding | undefined;
+  readonly embedding: OpenTypeEmbedding | undefined;
   /** The tags of the font's tables, sorted. */
   readonly tableTags: ReadonlyArray<string>;
   /** A copy of the bytes of the table with this tag, inflated for a WOFF file, or undefined when the font has no such table. */
@@ -116,14 +116,14 @@ export interface TrueTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
 }
 
 // OpenType 1.9.1, OS/2, fsType: bits 0 to 3 hold one usage permission, bit 8 forbids subsetting and bit 9 allows only bitmaps to be embedded.
-const embeddingOf = (os2: Os2Table): TrueTypeEmbedding => {
+const embeddingOf = (os2: Os2Table): OpenTypeEmbedding => {
   const { fsType } = os2;
   const permission = (fsType & 0x8) !== 0 ? 'editable' : (fsType & 0x4) !== 0 ? 'preview-and-print' : (fsType & 0x2) !== 0 ? 'restricted' : 'installable';
   const later = os2.version >= 2;
   return Object.freeze({ fsType, permission, noSubsetting: later && (fsType & 0x1_00) !== 0, bitmapOnly: later && (fsType & 0x2_00) !== 0 });
 };
 
-const lineMetricsOf = (hhea: HheaTable, os2: Os2Table | undefined): TrueTypeLineMetrics => {
+const lineMetricsOf = (hhea: HheaTable, os2: Os2Table | undefined): OpenTypeLineMetrics => {
   const typo = os2?.typo;
   const win = os2?.win;
   const useTypoMetrics = os2?.useTypoMetrics ?? false;
@@ -143,7 +143,7 @@ const lineMetricsOf = (hhea: HheaTable, os2: Os2Table | undefined): TrueTypeLine
   });
 };
 
-const lineValues = (metrics: TrueTypeLineMetrics): readonly [number, number, number] => {
+const lineValues = (metrics: OpenTypeLineMetrics): readonly [number, number, number] => {
   if (metrics.source === 'typo' && metrics.typo !== undefined) {
     return [metrics.typo.ascender, metrics.typo.descender, metrics.typo.lineGap];
   }
@@ -174,7 +174,7 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
  * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
  * Malformed files throw ParseError with a `font-*` reason; CFF outlines, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
-export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOptions = {}): TrueTypeFont<ArrayBuffer> => {
+export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOptions = {}): OpenTypeFont<ArrayBuffer> => {
   const { format, tables } = readFontTables(data, fontFileLimits(options), options.face);
   const headValues = readHead(requiredTable(tables, 'head'));
   const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'));
@@ -200,7 +200,7 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
     return glyph < glyphCount ? glyph : 0;
   };
   const internals = { tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics };
-  const font: TrueTypeFont<ArrayBuffer> = Object.freeze({
+  const font: OpenTypeFont<ArrayBuffer> = Object.freeze({
     format,
     unitsPerEm: headValues.unitsPerEm,
     glyphCount,
@@ -269,6 +269,6 @@ export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOp
       return (units / headValues.unitsPerEm) * fontSize;
     },
   });
-  registerTrueTypeInternals(font, internals);
+  registerOpenTypeInternals(font, internals);
   return font;
 };

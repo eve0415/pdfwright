@@ -533,7 +533,7 @@ What does not count, and what bounds it instead:
 - Content that the interpreter reads, for text extraction, colorant listing and conversion, apart from the clip tests above, is bounded per page by `maxOperations` and `maxContentBytes`; the decode that precedes it counts, and so does each draw of a form whose decoded content the page keeps, by what decoding its data charged.
 - Building paths and clipping paths: flattening each curve into up to 4,096 chords, and collecting the bounds of each clipping path, are bounded only by `maxOperations` and `maxContentBytes`.
 - Content that `checkPdfX4` and `preparePdfX4Pages` lex outside the interpreter, and CMap programs, are lexed without the per-value charge; decoding them counts.
-- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseTrueTypeFont`, `readXmp`, `createPdfFunction` and `readContentOperations` called directly are bounded by their own caps. Decompressing the Illustrator native payload after joining the private-data blocks is bounded by `maxNativeBytes`. `readContentOperations` reads no document: its `maxOperations` counts the operations it reads, where the interpreter's counts the operations a page executes, counting a form's again each time it is drawn, and it has no byte cap, since the caller holds the bytes and the work is linear in them.
+- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseOpenTypeFont`, `readXmp`, `createPdfFunction` and `readContentOperations` called directly are bounded by their own caps. Decompressing the Illustrator native payload after joining the private-data blocks is bounded by `maxNativeBytes`. `readContentOperations` reads no document: its `maxOperations` counts the operations it reads, where the interpreter's counts the operations a page executes, counting a form's again each time it is drawn, and it has no byte cap, since the caller holds the bytes and the work is linear in them.
 - Writing a save's output is not counted; the objects it parses and the streams it decodes are.
 - Borrowed payload bytes returned by `encodedStream` are uncharged. Resolving the dictionary and filters and running a converted image's producer still use the operation's budgets.
 - Building an embedded font's objects (`embedFont`) is not counted, since it reads the font, not the document: `maxFontBytes` bounds the font, and each build is linear in it. The first `embedFont` in a loaded document lists the file's fonts as `listFonts` does, and that counts; the append that shows the font reads the page as any append does, and the font's streams count like any other once a later call decodes them.
@@ -625,14 +625,14 @@ A refused call leaves the document as it was: `setMetadata`, `writeGtsPdfxOutput
 ## Reading font files
 
 ```ts
-import { parseTrueTypeFont } from '@pdfwright/core';
+import { parseOpenTypeFont } from '@pdfwright/core';
 
-const font = parseTrueTypeFont(bytes, { maxFontBytes: 32 * 1024 * 1024 });
+const font = parseOpenTypeFont(bytes, { maxFontBytes: 32 * 1024 * 1024 });
 const width = font.textWidth('Proof 校正', 9);
 const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unitsPerEm;
 ```
 
-`parseTrueTypeFont(data: Uint8Array, options?: ParseTrueTypeFontOptions): TrueTypeFont` reads a font with TrueType outlines from a raw sfnt (`.ttf`), a WOFF 1.0 file (W3C WOFF File Format 1.0), or one face of a font collection (`.ttc`), inflating compressed WOFF tables with this package's own inflater. It decodes every table it uses once at load and never scans one again: `glyphId` is a binary search over the decoded `cmap` ranges, plus one two-byte read for a format 4 segment that uses glyphIdArray, and `advanceWidth` reads a decoded array. The handle and its metadata are immutable; `table(tag)` returns a mutable copy of a table's bytes. Every length is in font units unless stated otherwise.
+`parseOpenTypeFont(data: Uint8Array, options?: ParseOpenTypeFontOptions): OpenTypeFont` reads a font with TrueType outlines from a raw sfnt (`.ttf`), a WOFF 1.0 file (W3C WOFF File Format 1.0), or one face of a font collection (`.ttc`), inflating compressed WOFF tables with this package's own inflater. It decodes every table it uses once at load and never scans one again: `glyphId` is a binary search over the decoded `cmap` ranges, plus one two-byte read for a format 4 segment that uses glyphIdArray, and `advanceWidth` reads a decoded array. The handle and its metadata are immutable; `table(tag)` returns a mutable copy of a table's bytes. Every length is in font units unless stated otherwise.
 
 | Member                                | Contents                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -683,26 +683,26 @@ A WOFF file's sizes are checked against `maxFontBytes` before any table is infla
 ### Font collections
 
 ```ts
-import { listFontFaces, parseTrueTypeFont } from '@pdfwright/core';
+import { listFontFaces, parseOpenTypeFont } from '@pdfwright/core';
 
 const faces = listFontFaces(bytes);
-const mono = parseTrueTypeFont(bytes, { face: 'WenQuanYiZenHeiMono' });
+const mono = parseOpenTypeFont(bytes, { face: 'WenQuanYiZenHeiMono' });
 ```
 
-A font collection (the OpenType font file chapter, TTC Header, versions 1.0 and 2.0) holds several fonts that may share tables. `parseTrueTypeFont` reads the one the `face` option selects: an index from 0, or a PostScript name (`name` ID 6) compared exactly, which takes the first face that has it. A collection read without `face` throws `InvalidArgumentError` with reason `font-face-required` rather than taking face 0, because which regional or stylistic variant comes first differs between families. A single font is face 0, so `face: 0` or its own PostScript name reads it, and any other `face` throws with reason `font-face`. Selecting by index reads the header and that face's table directory; selecting by name reads every face's directory and `name` table first. Faces may list one `name` table at exactly one offset and length, which is read once; two faces' `name` tables that overlap otherwise throw `ParseError` with reason `font-name-overlap` before either is read. Only faces with TrueType outlines are read; a face with CFF outlines throws `UnsupportedFeatureError` with reason `font-cff`. A face of a collection embeds as the same font read alone would.
+A font collection (the OpenType font file chapter, TTC Header, versions 1.0 and 2.0) holds several fonts that may share tables. `parseOpenTypeFont` reads the one the `face` option selects: an index from 0, or a PostScript name (`name` ID 6) compared exactly, which takes the first face that has it. A collection read without `face` throws `InvalidArgumentError` with reason `font-face-required` rather than taking face 0, because which regional or stylistic variant comes first differs between families. A single font is face 0, so `face: 0` or its own PostScript name reads it, and any other `face` throws with reason `font-face`. Selecting by index reads the header and that face's table directory; selecting by name reads every face's directory and `name` table first. Faces may list one `name` table at exactly one offset and length, which is read once; two faces' `name` tables that overlap otherwise throw `ParseError` with reason `font-name-overlap` before either is read. Only faces with TrueType outlines are read; a face with CFF outlines throws `UnsupportedFeatureError` with reason `font-cff`. A face of a collection embeds as the same font read alone would.
 
 `listFontFaces(data: Uint8Array, options?: ListFontFacesOptions): ReadonlyArray<FontFileFace>` lists the faces of a collection in header order, or the one face of an sfnt or WOFF 1.0 file, as frozen `{ index, postScriptName, familyName, outlines }` entries, where `outlines` is `'truetype'`, `'cff'` or `'cff2'` and the names are `undefined` when a face has none readable. It reads each face's table directory and `name` table, and a `name` table that several faces list at the same offset and length once (a WOFF 1.0 file has all its tables inflated); it takes the `maxFontBytes`, `maxFontTables`, `maxFontFaces` and `maxFontNameRecords` limits above and throws the same errors for a malformed container. Listing, like selecting by name, reads at most `maxFontFaces` × `maxFontTables` directory records and `maxFontNameRecords` name records, whatever the file declares.
 
 ## Embedding fonts
 
 ```ts
-import { createDocument, embedFont, parseTrueTypeFont } from '@pdfwright/core';
+import { createDocument, embedFont, parseOpenTypeFont } from '@pdfwright/core';
 
 const document = createDocument();
-const font = embedFont(document, parseTrueTypeFont(bytes));
+const font = embedFont(document, parseOpenTypeFont(bytes));
 ```
 
-`embedFont(document: PdfDocument | LoadedDocument, font: TrueTypeFont, options?: EmbedFontOptions): PdfFont` embeds a font read by `parseTrueTypeFont` as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7). The handle is opaque and belongs to that document; embedding the same font in the same document again returns the same handle. The font's objects are written once content shows text with it, and a font no content shows is not written.
+`embedFont(document: PdfDocument | LoadedDocument, font: OpenTypeFont, options?: EmbedFontOptions): PdfFont` embeds a font read by `parseOpenTypeFont` as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7). The handle is opaque and belongs to that document; embedding the same font in the same document again returns the same handle. The font's objects are written once content shows text with it, and a font no content shows is not written.
 
 Each distinct pair of original glyph ID and source text gets the next CID from 1 as text is recorded, and content shows it as a two-byte code that Identity-H maps to the equal CID. The ToUnicode CMap retains distinct sources for a shared glyph, including precomposed and decomposed spellings of the same character. Clusters drawn with multiple glyphs use ActualText. Marks positioned by `show` have dedicated CIDs.
 
@@ -733,10 +733,10 @@ Each build is linear in the font's `loca`, `hmtx` and kept glyph data plus the c
 ## Drawing text
 
 ```ts
-import { createDocument, embedFont, parseTrueTypeFont, splitByFont } from '@pdfwright/core';
+import { createDocument, embedFont, parseOpenTypeFont, splitByFont } from '@pdfwright/core';
 
 const document = createDocument();
-const fonts = slices.map(bytes => parseTrueTypeFont(bytes));
+const fonts = slices.map(bytes => parseOpenTypeFont(bytes));
 const handles = fonts.map(font => embedFont(document, font));
 const runs = splitByFont('校正 Proof', fonts);
 document.addPage({ mediaBox }).draw(content => {
@@ -785,10 +785,10 @@ A one-glyph cluster maps its source text through `ToUnicode` (ISO 32000-1:2008, 
 For example, these records describe a font with 1,000 units per em, glyph 3 as an `fi` ligature, glyph 4 as `A`, and glyph 5 as `V`. The caller supplies an A advance of 610 instead of its nominal 700 to kern the pair:
 
 ```ts
-import { createDocument, embedFont, parseTrueTypeFont } from '@pdfwright/core';
+import { createDocument, embedFont, parseOpenTypeFont } from '@pdfwright/core';
 
 const document = createDocument();
-const font = embedFont(document, parseTrueTypeFont(bytes));
+const font = embedFont(document, parseOpenTypeFont(bytes));
 document.addPage({ mediaBox }).draw(content => {
   content.text(text => {
     text.drawGlyphs(

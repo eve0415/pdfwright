@@ -1,8 +1,8 @@
 import type { FontRecord, PdfFont } from '../../document/fontRecord.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfDocument } from '../../document/pdfDocument.ts';
-import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
-import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { FontProgram } from './fontObjects.ts';
 import type { GlyphCluster } from './glyphRun.ts';
 import type { EncodedTextUnit } from './textRun.ts';
@@ -14,7 +14,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
 import { MissingGlyphError, ValidationError } from '../../error/validationError.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
-import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
+import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 
 import { trueTypeFontProgram } from './fontObjects.ts';
 import { validateGlyphRun } from './glyphRun.ts';
@@ -45,7 +45,7 @@ interface PreparedCodes {
 const alternateKey = (text: string, glyph: number): string => '\udc00' + String.fromCharCode(glyph) + text;
 const markKey = (glyph: number): string => '\udc01' + String.fromCharCode(glyph);
 
-const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals, program: FontProgram): FontRecord => {
+const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, program: FontProgram): FontRecord => {
   const cids = new Map<string, number>();
   const texts: Array<string> = [];
   const positioned = new Set<number>();
@@ -154,14 +154,14 @@ const createFontRecord = (font: TrueTypeFont, internals: TrueTypeInternals, prog
  * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
  * Throws InvalidArgumentError for a document or font this library did not create or read, and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes.
  */
-export const embedFont = (document: PdfDocument | LoadedDocument, font: TrueTypeFont, options: EmbedFontOptions = {}): PdfFont => {
+export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenTypeFont, options: EmbedFontOptions = {}): PdfFont => {
   const host = fontHostOf(document);
   if (host === undefined) {
     throw new InvalidArgumentError('the document was not made by createDocument or loadDocument');
   }
-  const internals = trueTypeInternalsOf(font);
+  const internals = openTypeInternalsOf(font);
   if (internals === undefined) {
-    throw new InvalidArgumentError('the font was not read by parseTrueTypeFont');
+    throw new InvalidArgumentError('the font was not read by parseOpenTypeFont');
   }
   const rights = options.embeddingRights ?? 'from-font';
   // A caller without type checking can pass any value.
