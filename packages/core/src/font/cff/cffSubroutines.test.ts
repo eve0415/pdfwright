@@ -91,6 +91,12 @@ const charstrings = (table: Uint8Array, index: CffLayout['globalSubrs']): Array<
 
 const start = [139, 139, RMOVETO];
 
+// Adobe Technical Note #5177, 3.2: an integer written in the 16.16 fixed form, 255 and four bytes.
+const fixedNumber = (value: number): Array<number> => {
+  const bits = (value * 65_536) >>> 0;
+  return [255, bits >>> 24, (bits >>> 16) & 0xff, (bits >>> 8) & 0xff, bits & 0xff];
+};
+
 // `count` horizontal stems of zero width at 0.
 const stems = (count: number): Array<number> => [...Array.from({ length: 2 * count }, () => 139), HSTEMHM];
 
@@ -217,6 +223,18 @@ describe('planSubroutines', () => {
       expect(walks[1]?.[0].events).toStrictEqual(['M 0 0', 'L 1 0']);
     });
 
+    it('keeps them when a subroutine number is written in the 16.16 fixed form, which a reader may refuse where it takes an integer', () => {
+      // 255 FF 9C 00 00 is −100.0, which names global 7 of 10 under the bias of 107; the glyph's charstring and all ten subroutines are written as the font has them.
+      const bars = Array.from({ length: 10 }, (_, index) => line(index + 1));
+      const glyph = [...start, 255, 0xff, 0x9c, 0x00, 0x00, CALLGSUBR, ENDCHAR];
+      const font = fontOf([{ data: glyph }], bars);
+      const plan = planSubroutines(font.table, font.layout, [1]);
+      expect([plan.renumbered, plan.globals]).toStrictEqual([false, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]);
+      const { subset, layout, walks } = subsetOf(font, [1]);
+      expect([charstrings(subset.bytes, layout.charStrings), charstrings(subset.bytes, layout.globalSubrs)]).toStrictEqual([[[ENDCHAR], glyph], bars]);
+      expect(walks[1]?.[0].events).toStrictEqual(['M 0 0', 'L 8 0']);
+    });
+
     it('keeps them when the glyphs that call one subroutine give its hint mask different lengths', () => {
       // Global 0 is a hint mask and return: one mask byte after eight stems, two after nine, the second the return byte, followed by another.
       const masked = fontOf(
@@ -259,8 +277,12 @@ describe('planSubroutines', () => {
   });
 
   describe('properties', () => {
-    // A generated font: up to four global subroutines and three local ones in each of two Font DICTs, each drawing a line and calling only subroutines after it in the order global 0, local 0, global 1, local 1 and so on, so that no call recurses and calls nest at most seven deep; global subroutines call only global ones. Glyphs declare stems, then draw and call subroutines of their own Font DICT.
-    const piece = fc.tuple(fc.integer({ min: -500, max: 500 }), fc.option(fc.integer({ min: 0, max: 7 }), { nil: undefined }));
+    // A generated font: up to four global subroutines and three local ones in each of two Font DICTs, each drawing a line and calling only subroutines after it in the order global 0, local 0, global 1, local 1 and so on, so that no call recurses and calls nest at most seven deep; global subroutines call only global ones. Glyphs declare stems, then draw and call subroutines of their own Font DICT. About one call in ten writes its subroutine number in the 16.16 fixed form.
+    const piece = fc.tuple(
+      fc.integer({ min: -500, max: 500 }),
+      fc.option(fc.integer({ min: 0, max: 7 }), { nil: undefined }),
+      fc.integer({ min: 0, max: 9 }).map(roll => roll === 0),
+    );
     const generated = fc
       .record({
         globals: fc.array(fc.array(piece, { maxLength: 3 }), { maxLength: 4 }),
@@ -287,10 +309,10 @@ describe('planSubroutines', () => {
           }
           return callable[pick % Math.max(1, callable.length)];
         };
-        const body = (pieces: ReadonlyArray<readonly [number, number | undefined]>, from: number, fd: 0 | 1, globalOnly: boolean): Array<number> =>
-          pieces.flatMap(([length, pick]) => {
+        const body = (pieces: ReadonlyArray<readonly [number, number | undefined, boolean]>, from: number, fd: 0 | 1, globalOnly: boolean): Array<number> =>
+          pieces.flatMap(([length, pick, fixed]) => {
             const call = pick === undefined ? undefined : target(from, pick, fd, globalOnly);
-            return [...integer(length), HLINETO, ...(call === undefined ? [] : [...integer(call[1] - 107), call[0]])];
+            return [...integer(length), HLINETO, ...(call === undefined ? [] : [...(fixed ? fixedNumber(call[1] - 107) : integer(call[1] - 107)), call[0]])];
           });
         return {
           globals: globals.map((pieces, index) => [...body(pieces, 2 * index, 0, true), RETURN]),
@@ -321,17 +343,20 @@ describe('planSubroutines', () => {
             const { subset, layout, walks } = subsetOf(font, shown);
             expect(walks.map(([written]) => written)).toStrictEqual(walks.map(([, source]) => source));
             const reached = new Set<number>();
+            let fixed = false;
             for (const glyph of [0, ...shown]) {
               walkGlyph(font.table, font.layout, glyph, {
                 lineTo: () => undefined,
                 call: call => {
+                  fixed ||= call.operand === undefined || font.table[call.operand[0]] === 255;
                   if (call.kind === 'global') {
                     reached.add(call.index);
                   }
                 },
               });
             }
-            expect([subset.renumbered, layout.globalSubrs.count]).toStrictEqual([true, reached.size]);
+            // A call whose number is written as a Fixed keeps every subroutine under its own number.
+            expect([subset.renumbered, layout.globalSubrs.count]).toStrictEqual(fixed ? [false, globals.length] : [true, reached.size]);
           },
         ),
       );

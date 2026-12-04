@@ -40,7 +40,7 @@ export type CharstringOwner =
   | { readonly kind: 'global'; readonly index: number }
   | { readonly kind: 'local'; readonly subrs: CffIndex; readonly index: number };
 
-/** A callsubr or callgsubr operator the walk executed: the charstring it is in, its offset, the bytes of the number pushed just before it in the same charstring that gave the subroutine number, or undefined when the number came from elsewhere, and the subroutine called. */
+/** A callsubr or callgsubr operator the walk executed: the charstring it is in, its offset, the bytes of the integer pushed just before it in the same charstring that gave the subroutine number, or undefined when the number was computed, came from elsewhere or was written in the 16.16 fixed form (Adobe Technical Note #5177, 3.2), and the subroutine called. */
 export interface SubroutineCall {
   readonly owner: CharstringOwner;
   readonly at: number;
@@ -779,7 +779,8 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     } else if (byte === 255) {
       need(5);
       const value = (((table[at + 1] ?? 0) << 24) | ((table[at + 2] ?? 0) << 16) | ((table[at + 3] ?? 0) << 8) | (table[at + 4] ?? 0)) / 65_536;
-      push(value, at, at, at + 5, frame.serial);
+      // A Fixed is not written as a subroutine number: FreeType refuses a call whose number is one, so rewriting it as an integer would draw what the source does not.
+      push(value, at);
       frame.at = at + 5;
     } else if (byte === 12) {
       need(2);
