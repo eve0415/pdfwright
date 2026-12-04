@@ -132,7 +132,7 @@ describe('cffSubset', () => {
       operatorBytes(SOURCE_TABLE, SOURCE_LAYOUT.topDict).filter(([key]) => kept.has(key)),
     );
     expect([...layout.topDict.keys()].toSorted((left, right) => left - right)).toStrictEqual([5, 15, 17, 1202, 1207, 1230, 1234, 1236, 1237]);
-    expect(subset.stdVW).toBe(88);
+    expect(subset.fontDicts).toStrictEqual([1, 2]);
   });
 
   it('leaves out Subrs where the source Subr INDEX holds nothing, and writes a Private DICT that two Font DICTs share once', () => {
@@ -166,12 +166,6 @@ describe('cffSubset', () => {
     const { subset, layout } = written([]);
     expect([layout.charStrings.count, operand(layout, 1234), subset.bytes[operand(layout, 15)]]).toStrictEqual([1, 1, 0]);
     expect(charstring(subset.bytes, layout, 0)).toStrictEqual(charstring(SOURCE_TABLE, SOURCE_LAYOUT, 0));
-  });
-
-  it('takes StdVW from the first Font DICT written that has one', () => {
-    const table = syntheticCffTable({ ...SOURCE, extraDict: { private: [] } }).bytes;
-    const layout = checkCffTable(table, SOURCE.glyphs.length);
-    expect(cffSubset(table, layout, 'X', Uint16Array.of(1)).stdVW).toBeUndefined();
   });
 
   describe('properties', () => {

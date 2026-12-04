@@ -29,7 +29,7 @@ import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
-import { syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { cffSubset } from '../cff/cffSubset.ts';
@@ -958,6 +958,11 @@ const drawCff = (document: PdfDocument, handle: PdfFont, draw: (writer: TextBuil
   });
 };
 
+// A font whose every Private DICT holds this StdVW in place of 88, at 2,048 units to the em and usWeightClass 700, whose estimate is StemV 166.
+const withStdVW = (stdVW: number): OpenTypeFont => cffFontOf({ extraDict: { private: [...dictNumber(stdVW), 11] } });
+
+const stemVOf = (font: OpenTypeFont): string => written(cffObjectsOf(drawn('A', font))[2] ?? { kind: 'null' }).replace(/^.*\/StemV (\S+?)\/.*$/su, '$1');
+
 describe('embedFont with CFF outlines', () => {
   it('writes the Type 0 font, a CIDFontType0 without CIDToGIDMap, the descriptor, the CFF program as FontFile3 and the ToUnicode CMap as objects 5 to 9', () => {
     const document = drawn('ABA', CFF_FONT);
@@ -1044,6 +1049,53 @@ describe('embedFont with CFF outlines', () => {
 
     it('embeds a CFF font whose fsType forbids subsetting only from version 2 of OS/2, where bit 8 is defined', () => {
       expect(baseFont(drawn('A', cffFontOf({ os2: { fsType: 0x1_00, version: 1 } })))).toMatch(/^[A-Z]{6}\+EmbedCff-Regular-Identity-H$/u);
+    });
+  });
+
+  describe('values taken from the CFF table', () => {
+    it.each([
+      // StemV runs from 0 to 1,000 glyph-space units: 0 and 2,048 / 2,048 em are the bounds, and −3 and 2,050 round to one past them.
+      [0, '0'],
+      [-3, '166'],
+      [2048, '1000'],
+      [2050, '166'],
+      [1e30, '166'],
+      [2_147_483_647, '166'],
+    ] as const)('writes StemV from StdVW %d only within 0 to 1,000 units, else the weight estimate', (stdVW, stemV) => {
+      expect(stemVOf(withStdVW(stdVW))).toBe(stemV);
+    });
+
+    describe('properties', () => {
+      // Operand values from the edges of each DICT number form and of a double: an operator taking such a value is copied as bytes or checked when the font is embedded.
+      const extreme = fc.constantFrom(0, -1, 107, 108, 1131, 1132, 32_767, -32_768, 2_147_483_647, -2_147_483_648, 0.5, 1e-30, 1e30, -1e30, 1e300, -1e300);
+      const operator = (key: ReadonlyArray<number>, count: number) =>
+        fc.array(extreme, { minLength: count, maxLength: count }).map(values => [...values.flatMap(dictNumber), ...key]);
+      // Top DICT: ItalicAngle, UnderlinePosition, StrokeWidth and FontBBox; Font DICT: PaintType; Private DICT: StdVW, StdHW, BlueValues, BlueScale, defaultWidthX and nominalWidthX.
+      const dicts = fc.record({
+        top: fc.tuple(operator([12, 2], 1), operator([12, 3], 1), operator([12, 8], 1), operator([5], 4)).map(parts => parts.flat()),
+        font: operator([12, 5], 1),
+        private: fc
+          .tuple(operator([11], 1), operator([10], 1), operator([6], 2), operator([12, 9], 1), operator([20], 1), operator([21], 1))
+          .map(parts => parts.flat()),
+      });
+
+      it('saves every document in which embedding a font and showing text with it succeeded', () => {
+        fc.assert(
+          fc.property(dicts, extraDict => {
+            const document = createDocument();
+            try {
+              const handle = embedFont(document, cffFontOf({ extraDict }));
+              drawCff(document, handle, writer => {
+                writer.show('AB');
+              });
+            } catch {
+              return;
+            }
+            const saved = loadDocument(document.save().toBytes());
+            expect(extractText(saved, 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A', 'B']);
+          }),
+        );
+      });
     });
   });
 

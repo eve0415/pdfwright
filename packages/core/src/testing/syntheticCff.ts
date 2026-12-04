@@ -26,6 +26,8 @@ interface SyntheticCffWidths {
 /** One FDArray entry with its own Private DICT and optional FontMatrix. */
 interface SyntheticCffFontDict extends SyntheticCffWidths {
   readonly fontMatrix?: readonly [number, number, number, number, number, number];
+  /** DICT bytes appended to this Private DICT after any `extraDict.private` bytes, before its Subrs operator. */
+  readonly privateBytes?: ReadonlyArray<number>;
   /** The local subroutines of this Private DICT in place of the generated ones: an INDEX of these, which may be empty, or `none` for no Subrs operator. */
   readonly localSubrs?: ReadonlyArray<ReadonlyArray<number>> | 'none';
 }
@@ -145,8 +147,9 @@ const dictLong = (value: number): Array<number> => {
   return [29, ...u32(value)];
 };
 
-const dictNumber = (value: number): Array<number> => {
-  if (Number.isInteger(value)) {
+/** A CFF DICT operand: the shortest integer form, a 32-bit integer, or a real number in nibbles (Adobe Technical Note #5176, §4). */
+export const dictNumber = (value: number): Array<number> => {
+  if (Number.isInteger(value) && value >= -0x80_00_00_00 && value <= 0x7f_ff_ff_ff) {
     return value >= -32_768 && value <= 32_767 ? type2Integer(value) : dictLong(value);
   }
   if (!Number.isFinite(value)) {
@@ -378,12 +381,13 @@ export const syntheticCffTable = (options: SyntheticCffOptions): SyntheticCffTab
   const names = index(malformed === 'two-names' ? [tag(options.name), tag(options.name)] : [tag(options.name)], minimum);
   const stringIndex = index(strings, minimum);
   const globalIndex = globalSubrs(globals, hasLocals, minimum);
-  const values = (widths: SyntheticCffWidths): Array<number> => [
+  const values = (widths: SyntheticCffWidths & { readonly privateBytes?: ReadonlyArray<number> }): Array<number> => [
     ...dictNumber(widths.defaultWidthX ?? 0),
     20,
     ...dictNumber(widths.nominalWidthX ?? 0),
     21,
     ...(extraDict.private ?? []),
+    ...(widths.privateBytes ?? []),
   ];
   // Adobe Technical Note #5176, §15 and §16: Subrs is relative to the start of the Private DICT and points just past its last byte.
   const locals = fontDicts.map(fd => {

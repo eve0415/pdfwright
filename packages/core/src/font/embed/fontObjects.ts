@@ -65,6 +65,22 @@ const glyphTop = (internals: TrueTypeOutlineInternals, glyph: number): number | 
 // ISO 32000-1:2008, Table 122 requires StemV, which TrueType does not store: from usWeightClass as dvipdfmx and ReportLab estimate it, 88 at weight 400, or 80 without OS/2.
 const stemV = (weightClass: number | undefined): number => (weightClass === undefined ? 80 : Math.round(50 + (weightClass / 65) ** 2));
 
+// The widest StemV taken from a font, in glyph space: a vertical stem no wider than the em. The weight estimate above stays under 300 for every usWeightClass up to 1,000.
+const MAX_STEM_V = 1000;
+
+const STD_VW = 11;
+
+/**
+ * The StemV each Font DICT's StdVW gives (Adobe Technical Note #5176, Table 23), in glyph space, or undefined where the Private DICT has none or it rounds to a value outside 0 to MAX_STEM_V, such as a negative width or one past the range of a PDF integer, which the weight estimate replaces.
+ * A Private DICT's numbers are read as doubles, so this is checked when the font is embedded, and a build has nothing left to refuse.
+ */
+const stemVs = (internals: CffOutlineInternals, unitsPerEm: number): ReadonlyArray<number | undefined> =>
+  internals.cff.fontDicts.map(dict => {
+    const stdVW = dict.privateDict.operators.get(STD_VW)?.operands[0];
+    const scaled = stdVW === undefined ? Number.NaN : Math.round((stdVW * 1000) / unitsPerEm);
+    return scaled >= 0 && scaled <= MAX_STEM_V ? scaled + 0 : undefined;
+  });
+
 /** What distinguishes the descendant of one outline format: its subtype, the program's name, tag and stream, the descriptor's key for it, CapHeight and StemV, and any entries after `W`. */
 interface Descendant {
   readonly subtype: 'CIDFontType0' | 'CIDFontType2';
@@ -200,11 +216,13 @@ export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutli
 /**
  * The program of a font with CID-keyed CFF outlines, written as five objects: those compositeObjects writes, with a CIDFontType0 descendant, which has no CIDToGIDMap (Table 117), and the program as FontFile3 with Subtype CIDFontType0C (9.9, Tables 126 and 127).
  * The program is the CFF subset of cffSubset, whose glyph c is CID c, so a glyph shown by several CIDs is copied once for each; those copies, .notdef's included, may take at most the source `CFF ` table's length, so a subset never outgrows its font.
- * It carries a subset tag (9.6.4) that `taken` does not hold, computed from the finished program, and BaseFont is its CFF name with that tag (Table 117). StemV is the first used Private DICT's StdVW, else the estimate from usWeightClass; CapHeight is `OS/2` sCapHeight, else the ascent.
+ * It carries a subset tag (9.6.4) that `taken` does not hold, computed from the finished program, and BaseFont is its CFF name with that tag (Table 117). StemV is the StdVW of the first Font DICT written whose StdVW gives a StemV from 0 to 1,000, else the estimate from usWeightClass; CapHeight is `OS/2` sCapHeight, else the ascent.
+ * Every other number the descriptor and widths hold comes from an sfnt table field of 16 bits or a 16.16 fixed value, and every number the program holds is copied as the source's bytes or written by cffSubset from counts and offsets, so a build has no number to refuse.
  */
 export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternals): FontProgram => {
   const table = internals.tables.get('CFF ') ?? new Uint8Array();
   const { cff } = internals;
+  const stems = stemVs(internals, font.unitsPerEm);
   return {
     objectCount: 5,
     maxCodes: MAX_CFF_SUBSET_CODES,
@@ -226,7 +244,7 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
         programKey: 'FontFile3',
         program: flateStream(subset.bytes, [['Subtype', pdfName('CIDFontType0C')]]),
         capHeight: font.capHeight ?? font.ascent,
-        stemV: subset.stdVW === undefined ? stemV(font.weightClass) : Math.round((subset.stdVW * 1000) / font.unitsPerEm),
+        stemV: subset.fontDicts.map(fd => stems[fd]).find(value => value !== undefined) ?? stemV(font.weightClass),
         entries: [],
         objects: [],
       });

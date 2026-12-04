@@ -29,15 +29,13 @@ const PRIVATE_OPERATORS = new Set([
   21,
 ]);
 
-const STD_VW = 11;
-
 /** The most glyphs a subset holds: a CharStrings INDEX counts its objects in a Card16 (Adobe Technical Note #5176, 5), and glyph 0 is .notdef, so CIDs 1 to 65,534 are left. */
 export const MAX_CFF_SUBSET_CODES = 65_534;
 
-/** A CFF subset and the StdVW of its first Private DICT that has one, in font units. */
+/** A CFF subset and the source Font DICTs it holds, in the order it writes them. */
 export interface CffSubset {
   readonly bytes: Uint8Array;
-  readonly stdVW: number | undefined;
+  readonly fontDicts: ReadonlyArray<number>;
 }
 
 // Adobe Technical Note #5176, 4, Table 3: an integer operand in the shortest of the encodings 32 to 254 and 28, else 29.
@@ -254,6 +252,5 @@ export const cffSubset = (table: Uint8Array, layout: CffLayout, name: string, gl
   for (const subrs of subrIndexes) {
     writer.copy(...indexBytes(subrs));
   }
-  const stdVW = privates.find(privateDict => privateDict.operators.has(STD_VW))?.operators.get(STD_VW)?.operands[0];
-  return { bytes: writer.bytes, stdVW };
+  return { bytes: writer.bytes, fontDicts: used };
 };
