@@ -34,8 +34,8 @@ const FONT_MATRIX = escaped(7);
 // Adobe Technical Note #5176, Table 9: FontMatrix is [0.001 0 0 0.001 0 0] by default.
 const DEFAULT_FONT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const;
 
-// How far a FontMatrix may stray from the scale `head` unitsPerEm gives, as a fraction of that scale: a hundred-thousandth, which covers a scale such as 1 / 2,048 written to nine decimals and moves an outline by less than a hundredth of a glyph-space unit across the em.
-const SCALE_TOLERANCE = 1e-5;
+// How far a FontMatrix may stray from the scale `head` unitsPerEm gives, as a fraction of that scale: a thousandth, which moves an outline by at most one glyph-space unit across the em and covers a scale written with few significant digits, such as 0.000488 for 1 / 2,048, which FreeType, Ghostscript, MuPDF and Poppler all draw at the intended size, while still refusing a scale off by a factor.
+const SCALE_TOLERANCE = 1e-3;
 
 type FontMatrix = readonly [number, number, number, number, number, number];
 

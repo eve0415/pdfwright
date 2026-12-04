@@ -1091,6 +1091,9 @@ describe('embedFont with CFF outlines', () => {
     it.each([
       ['a Top DICT FontMatrix of 1 / 2,048 at 2,048 units to the em', {}],
       ['a Top DICT FontMatrix written to nine decimals', { extraDict: { top: fontMatrix(0.000488281) } }],
+      // The scale may stray from 1 / unitsPerEm by a thousandth of itself: 0.000488 is 5.8 ten-thousandths under 1 / 2,048, and 1.0009 / 2,048 just inside the bound.
+      ['a Top DICT FontMatrix written to three significant digits', { extraDict: { top: fontMatrix(0.000488) } }],
+      ['a Top DICT FontMatrix nine ten-thousandths larger than 1 / 2,048', { extraDict: { top: fontMatrix(1.0009 / 2048) } }],
       ['no FontMatrix at 1,000 units to the em', { unitsPerEm: 1000, keying: { kind: 'cid', fontDicts: [{}, {}] } }],
       // Unifont's shape: 64 units to the em, no Top DICT FontMatrix, and 1 / 64 in each Font DICT.
       [
@@ -1107,7 +1110,9 @@ describe('embedFont with CFF outlines', () => {
 
     it.each([
       ['a Top DICT FontMatrix of 2 / 2,048 at 2,048 units to the em', { extraDict: { top: fontMatrix(2 / 2048) } }],
-      ['a Top DICT FontMatrix a hundred-thousandth larger than 1 / 2,048', { extraDict: { top: fontMatrix(1.00002 / 2048) } }],
+      ['a Top DICT FontMatrix eleven ten-thousandths larger than 1 / 2,048', { extraDict: { top: fontMatrix(1.0011 / 2048) } }],
+      ['a Top DICT FontMatrix twice as tall as it is wide', { extraDict: { top: matrixBytes([1 / 2048, 0, 0, 2 / 2048, 0, 0]) } }],
+      ['a Top DICT FontMatrix sheared in its second entry', { extraDict: { top: matrixBytes([1 / 2048, 0.1 / 2048, 0, 1 / 2048, 0, 0]) } }],
       [
         'a Font DICT FontMatrix of 0.0005 at 1,000 units to the em',
         { unitsPerEm: 1000, keying: { kind: 'cid', fontDicts: [{}, { fontMatrix: [0.0005, 0, 0, 0.0005, 0, 0] }] } },
