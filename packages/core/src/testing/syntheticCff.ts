@@ -74,6 +74,8 @@ export interface SyntheticCffOptions extends Pick<SyntheticFontOptions, 'name' |
   readonly charsetFormat?: 0 | 1 | 2;
   /** Subroutine calls nested beneath a generated outline, 0 by default (Type 2 permits at most 10), with a local subroutine at the end of chains of at least two calls. */
   readonly subroutineDepth?: number;
+  /** The global subroutines in place of the generated ones: an INDEX of these, which may be empty. */
+  readonly globalSubrs?: ReadonlyArray<ReadonlyArray<number>>;
   /** One malformed structure, affecting the last glyph for the FDSelect and charstring variants. */
   readonly malformed?: SyntheticCffDamage;
   /** hdrSize, 4 by default; a larger header is padded with zero bytes. */
@@ -382,7 +384,7 @@ export const syntheticCffTable = (options: SyntheticCffOptions): SyntheticCffTab
   const charsetBytes = charset(ids, options.charsetFormat ?? 0);
   const names = index(malformed === 'two-names' ? [tag(options.name), tag(options.name)] : [tag(options.name)], minimum);
   const stringIndex = index(strings, minimum);
-  const globalIndex = globalSubrs(globals, hasLocals, minimum);
+  const globalIndex = options.globalSubrs === undefined ? globalSubrs(globals, hasLocals, minimum) : index(options.globalSubrs, minimum);
   const values = (widths: SyntheticCffWidths & { readonly privateBytes?: ReadonlyArray<number> }): Array<number> => [
     ...dictNumber(widths.defaultWidthX ?? 0),
     20,
