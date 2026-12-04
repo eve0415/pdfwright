@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { charstringAt, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { charstringAt, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -673,6 +673,9 @@ describe('TrueType font handles', () => {
   });
 });
 
+// A FontMatrix's operands as a CFF DICT writes them, followed by the operator 12 7.
+const matrixBytes = (matrix: ReadonlyArray<number>): Array<number> => [...matrix.flatMap(dictNumber), 12, 7];
+
 const allVerticalMetrics = (bytes: Uint8Array, face?: number): ReadonlyArray<OpenTypeVerticalMetrics | undefined> => {
   const font = parseOpenTypeFont(bytes, face === undefined ? {} : { face });
   return Array.from({ length: font.glyphCount }, (_, glyph) => font.verticalMetrics(glyph));
@@ -896,6 +899,75 @@ describe('vertical glyph metrics', () => {
     expect(allVerticalMetrics(syntheticCff({ ...options, unitsPerEm: 500, glyphs: overflowing, vertical: true }))).toStrictEqual([
       { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
       { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it('uses a CFF box under a FontMatrix that shears within a thousandth of 1 / unitsPerEm, raising its top by the shear, and falls back past it', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyph = { advance: 500, box: [0, 0, 500, 700], vertical } as const;
+    // Font DICT 0 shears x by y within the tolerance of 10^−6, which moves no y, and Font DICT 1 one past it.
+    const thousand = syntheticCff({
+      ...options,
+      glyphs: [
+        { advance: 500, vertical },
+        { ...glyph, fd: 0 },
+        { ...glyph, fd: 1 },
+      ],
+      vertical: true,
+      keying: { kind: 'cid', fontDicts: [{ fontMatrix: [0.001, 0, 1e-9, 0.001, 0, 0] }, { fontMatrix: [0.001, 0, 1.1e-6, 0.001, 0, 0] }] },
+    });
+    expect(allVerticalMetrics(thousand)).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 800 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+    // At 1,024 units to the em the tolerance is about 9.77 × 10^−7: Font DICTs 0 and 1 shear y by x by 2^−20 up and down, which raises the top by the shear times the right or the left edge, and Font DICT 2 by 9.8 × 10^−7.
+    const box = { advance: 500, box: [-512, 0, 1024, 512], vertical } as const;
+    const scale = 2 ** -10;
+    const sheared = syntheticCff({
+      ...options,
+      unitsPerEm: 1024,
+      topFontMatrix: false,
+      glyphs: [
+        { advance: 500, vertical },
+        { ...box, fd: 0 },
+        { ...box, fd: 1 },
+        { ...box, fd: 2 },
+      ],
+      vertical: true,
+      keying: {
+        kind: 'cid',
+        fontDicts: [
+          { fontMatrix: [scale, 2 ** -20, 0, scale, 0, 0] },
+          { fontMatrix: [scale, -(2 ** -20), 0, scale, 0, 0] },
+          { fontMatrix: [scale, 9.8e-7, 0, scale, 0, 0] },
+        ],
+      },
+    });
+    expect(allVerticalMetrics(sheared)).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 613 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 612.5 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it('applies a CID-keyed font’s Font DICT FontMatrix before its Top DICT FontMatrix', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    // In that order the product is [0.001 0 10^−9 0.001], within the shear tolerance; in the other it is [0.001 0 0.001 0.001].
+    const bytes = syntheticCff({
+      ...options,
+      glyphs: [
+        { advance: 500, vertical },
+        { advance: 500, box: [0, 0, 500, 700], vertical },
+      ],
+      vertical: true,
+      keying: { kind: 'cid', fontDicts: [{ fontMatrix: [1e6, 0, 0, 1, 0, 0] }] },
+      extraDict: { top: matrixBytes([1e-9, 0, 1e-9, 0.001, 0, 0]) },
+    });
+    expect(allVerticalMetrics(bytes)).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 800 },
     ]);
   });
 

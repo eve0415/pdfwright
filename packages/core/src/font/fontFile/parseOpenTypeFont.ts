@@ -132,8 +132,8 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    * For TrueType, the origin is the glyph’s `glyf` yMax plus its top side bearing, using zero for yMax when the glyph has no outline data.
    * For composite glyphs with `USE_MY_METRICS`, the values still come from the composite’s own `vmtx` metrics and `glyf` bounds.
    * OpenType 1.9.1, `glyf`, Composite Glyph Description, limits the flag to horizontal metrics, so a rasteriser that applies it vertically can report different values.
-   * For CFF, the origin comes from `VORG` when present, otherwise from the charstring’s yMax scaled to font units by its FontMatrix plus its top side bearing, using zero for yMax when the outline is empty.
-   * The origin falls back to the `OS/2` typographic ascender (sTypoAscender), then the `hhea` ascender, for a refused charstring walk, a charstring that uses `random`, a scaled box wider or taller than 16 ems or whose top lies more than 16 ems above or below the baseline, or a FontMatrix other than positive axis scales without translation.
+   * For CFF, the origin comes from `VORG` when present, otherwise from the top of the charstring’s box after its FontMatrix, in font units, plus its top side bearing, using zero for an empty outline; a tolerated shear of y by x raises that top by the shear times the box’s left or right edge, whichever is higher.
+   * The origin falls back to the `OS/2` typographic ascender (sTypoAscender), then the `hhea` ascender, for a refused charstring walk, a charstring that uses `random`, a scaled box wider or taller than 16 ems, a top more than 16 ems above or below the baseline, or a FontMatrix that translates, has an axis scale that is not positive, or shears by more than a thousandth of 1 / unitsPerEm, the tolerance `embedFont` admits.
    * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1, or ParseError with reason `font-truncated` for a nonempty TrueType glyph with an incomplete header.
    */
   readonly verticalMetrics: (glyphId: number) => OpenTypeVerticalMetrics | undefined;

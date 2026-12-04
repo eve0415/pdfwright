@@ -39,13 +39,18 @@ export const cffFontMatrixReader = (layout: CffLayout): ((index: number) => Font
   };
 };
 
+// A FontMatrix entry within a thousandth of 1 / unitsPerEm of the value expected, so that a FontMatrix written with few digits passes.
+const near = (value: number, expected: number, unitsPerEm: number): boolean => Math.abs(value - expected) <= 1e-3 * (1 / unitsPerEm);
+
+/** Whether a FontMatrix's b and c, which shear the outline, are each within a thousandth of 1 / unitsPerEm of zero. */
+export const shearsWithinTolerance = (matrix: FontMatrix, unitsPerEm: number): boolean => near(matrix[1], 0, unitsPerEm) && near(matrix[2], 0, unitsPerEm);
+
 /** Whether each effective FontMatrix scales the outline by 1 / unitsPerEm within a thousandth and neither matrix translates it. */
 export const hasUnitsPerEmScale = (layout: CffLayout, unitsPerEm: number): boolean => {
   const scale = 1 / unitsPerEm;
-  const near = (value: number, expected: number): boolean => Math.abs(value - expected) <= 1e-3 * scale;
   const matrixFor = cffFontMatrixReader(layout);
   return layout.fontDicts.every((_dict, index) => {
     const matrix = matrixFor(index);
-    return matrix !== undefined && near(matrix[0], scale) && near(matrix[1], 0) && near(matrix[2], 0) && near(matrix[3], scale);
+    return matrix !== undefined && near(matrix[0], scale, unitsPerEm) && near(matrix[3], scale, unitsPerEm) && shearsWithinTolerance(matrix, unitsPerEm);
   });
 };

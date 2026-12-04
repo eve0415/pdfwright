@@ -206,6 +206,21 @@ describe('vertical show', () => {
     expect(pageContent(document, 0)).toContain('1 0 0 1 103 208 Tm\n<0001> Tj\n1 0 0 1 104 197 Tm\n<0002> Tj\n1 0 0 1 100 180 Tm\n');
   });
 
+  it('uses CFF glyph bounds for the written origins under a FontMatrix that shears x by y within the tolerance embedFont admits', () => {
+    const cff = parseOpenTypeFont(syntheticCff({ ...verticalCffOptions, keying: { kind: 'cid', fontDicts: [{ fontMatrix: [0.001, 0, 1e-9, 0.001, 0, 0] }] } }));
+    const document = saved(
+      (text, _horizontal, vertical) => {
+        text.font(vertical, 10);
+        text.show('AB');
+      },
+      undefined,
+      cff,
+    );
+    const cidFont = descendant(document, pageResource(document, 0, 'Font', 'F1'));
+    expect(objectText(entry(document, cidFont, 'DW2'))).toBe('[600 -1000]');
+    expect(objectText(entry(document, cidFont, 'W2'))).toBe('[2 [-1000 400 700]]');
+  });
+
   it('writes an Identity-V Type 0 font whose CIDFont gives DW2 and W2, and advances by them', () => {
     const document = saved((text, _horizontal, vertical) => {
       text.font(vertical, 10);
