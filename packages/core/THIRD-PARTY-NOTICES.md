@@ -132,6 +132,8 @@ This profile is made available by the International Color Consortium, and may be
 - Use: `scripts/generateCombiningClasses.ts` keeps the Default_Ignorable_Code_Point ranges in `src/font/fontFile/combiningClasses.ts`.
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/DerivedAge.txt>, Unicode 18.0.0 (sha256 `58b04334e3a31f9612694bbc3f6bff4a302b7d424565bca9c47e30aa74f8dbac`).
 - Use: `scripts/generateCombiningClasses.ts` keeps the ranges assigned by Unicode 16.0 in `src/font/fontFile/combiningClasses.ts` for canonical composition.
+- Source: <https://www.unicode.org/Public/18.0.0/ucd/Scripts.txt>, Unicode 18.0.0 (sha256 `0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a`).
+- Use: the Unicode Script of each character that vertical text chooses OpenType `vert` substitutions by, generated into `src/font/embed/unicodeScripts.ts` by `scripts/generateUnicodeScripts.ts`, which keeps the Common, Inherited, Latin, Greek, Cyrillic, Han, Hiragana, Katakana, Hangul and Bopomofo ranges and drops the rest.
 - Copyright: "© 2026 Unicode®, Inc.".
 - Licence: Unicode License v3, which each file points to through <https://www.unicode.org/terms_of_use.html>, the text of <https://www.unicode.org/license.txt> (sha256 `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96`):
 
