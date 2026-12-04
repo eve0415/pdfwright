@@ -5,4 +5,4 @@
  *
  * The revision is raised when a change moves a figure that the charge revision test pins, including when it corrects an undercount or an overcharge.
  */
-export const CHARGE_REVISION: number = 1;
+export const CHARGE_REVISION: number = 2;
