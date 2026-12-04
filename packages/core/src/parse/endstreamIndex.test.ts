@@ -133,6 +133,11 @@ describe('endstream index', () => {
     ]);
   });
 
+  it('reads nothing after the last keyword, which no second keyword follows', () => {
+    // The only keyword, followed by 3,000 spaces, is found in the first block without reading what follows it.
+    expect(searches(new ByteSource(encode(`x endstream${' '.repeat(3000)}y`)), [0])).toStrictEqual([[2, BLOCK_BYTES]]);
+  });
+
   it('finds nothing in a source without the keyword, without a forward read', () => {
     expect(searches(new ByteSource(encode('endstrea endobj')), [0, 3])).toStrictEqual([
       [undefined, 0],
