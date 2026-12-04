@@ -2356,6 +2356,128 @@ describe('forms walked once for each state', () => {
     },
   );
 
+  // Glyph a of font 100 draws form 110 in a d1 procedure, so the form's paint is in the colour of the text: the fill colour, and where the text is stroked, the stroke colour too. Text shows the glyph twice with the colour named in an Indexed space whose lookup, object 112, is set with an array of a grey of 1, which the callback changes to a grey of 0 at the first paint without an edit.
+  it.each([
+    [
+      'the stroke colour of stroked text, set beside a fill of grey 1',
+      '1 g /I CS 0 SC BT /T 10 Tf 1 Tr (a) Tj ET /I CS 0 SC BT (a) Tj ET',
+      FILL,
+      ['fill DeviceGray 1', 'fill unknown colour-unresolved'],
+    ],
+    [
+      'the fill colour, for a form that strokes',
+      '/I cs 0 sc BT /T 10 Tf (a) Tj ET /I cs 0 sc BT (a) Tj ET',
+      '0 0 10 10 re S',
+      ['stroke DeviceGray 1', 'stroke DeviceGray 0'],
+    ],
+  ] as const)(
+    'walks at every draw a form in a d1 glyph procedure whose paint reads a lookup set with an array through %s',
+    (_name, content, painted, expected) => {
+      const paints = (forms: Forms): ReadonlyArray<string> => {
+        const document = loadDocument(
+          textPdfBytes({
+            pages: [{ content, resources: '/ColorSpace<</I[/Indexed/DeviceGray 0 112 0 R]>>/Font<</T 100 0 R>>' }],
+            objects: [
+              {
+                number: 100,
+                body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 101 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</XObject<</F 110 0 R>>>>>>',
+              },
+              { number: 101, body: streamBody('', '1000 0 0 0 750 750 d1 /F Do') },
+              form(110, painted),
+              { number: 112, body: streamBody('', '\u0000') },
+            ],
+          }),
+        );
+        const lookup = document.get(pdfReference(112, 0));
+        if (lookup.kind !== 'stream') {
+          throw new Error('object 112 is not a stream');
+        }
+        const data = Uint8Array.of(255);
+        document.set(pdfReference(112, 0), { kind: 'stream', dictionary: lookup.dictionary, data });
+        const seen: Array<string> = [];
+        walkPaints(
+          document,
+          0,
+          paint => {
+            seen.push(describePaint(paint));
+            data[0] = 0;
+            return undefined;
+          },
+          { forms },
+        );
+        return seen;
+      };
+      expect(paints('once-per-state')).toStrictEqual(paints('every-draw'));
+      expect(paints('every-draw')).toStrictEqual(expected);
+    },
+  );
+
+  it('walks at every draw a form whose paint is in a spot space whose tint transform is a stream set with an array, which a transform built again past the bound on kept transforms reads', () => {
+    // Form 110 paints in Gold, whose transform, object 120, gives 0.25 and is set with an array that the callback changes at the first paint to give 0.75, and then in Silver; under a maxDecodedBytes of 4,096 the walk keeps only the transform used last, so it builds Gold's again at each draw.
+    const bytes = textPdfBytes({
+      pages: [{ content: '/F Do /F Do /F Do', resources: '/XObject<</F 110 0 R>>' }],
+      objects: [
+        formWith(110, '/ColorSpace<</A 121 0 R/B 122 0 R>>', `/A cs 0.5 scn ${FILL} /B cs 0.5 scn ${FILL}`),
+        { number: 120, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop 0.25 }') },
+        { number: 121, body: '[/Separation/Gold/DeviceGray 120 0 R]' },
+        { number: 122, body: '[/Separation/Silver/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]' },
+      ],
+    });
+    const golds = (forms: Forms): ReadonlyArray<ReadonlyArray<number> | undefined> => {
+      const document = loadDocument(bytes, { maxDecodedBytes: 4096 });
+      const transform = document.get(pdfReference(120, 0));
+      if (transform.kind !== 'stream') {
+        throw new Error('object 120 is not a stream');
+      }
+      const data = latin1Bytes('{ pop 0.25 }');
+      document.set(pdfReference(120, 0), { kind: 'stream', dictionary: transform.dictionary, data });
+      const seen: Array<ReadonlyArray<number> | undefined> = [];
+      walkPaints(
+        document,
+        0,
+        paint => {
+          if (paint.mark === 'colour' && paint.colour.space.family === 'Separation' && paint.colour.space.colorant === 'Gold') {
+            seen.push(paint.colour.alternate?.components);
+          }
+          data.set(latin1Bytes('{ pop 0.75 }'));
+          return undefined;
+        },
+        { forms },
+      );
+      return seen;
+    };
+    expect(golds('once-per-state')).toStrictEqual(golds('every-draw'));
+    expect(golds('every-draw')).toStrictEqual([[0.25], [0.75], [0.75]]);
+  });
+
+  it('warns of nothing every draw does not where the colour space of an image names a missing object as its family and a stream an edit set as its fourth entry', () => {
+    // Object 999 is not in the file, and no renderer reads it to paint the image; counting a read of object 111, which an edit sets, reads the fourth entry alone.
+    const bytes = textPdfBytes({
+      pages: [{ content: '/I Do', resources: '/XObject<</I 110 0 R>>' }],
+      objects: [
+        { number: 110, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[999 0 R/DeviceGray 0 111 0 R]', '\u0000') },
+        { number: 111, body: streamBody('', '\u0000') },
+      ],
+    });
+    const walked = (forms: Forms): readonly [ReadonlyArray<string>, boolean, ReadonlyArray<string>] => {
+      const document = loadDocument(bytes);
+      document.set(pdfReference(111, 0), document.get(pdfReference(111, 0)));
+      const seen: Array<string> = [];
+      const result = walkPaints(
+        document,
+        0,
+        paint => {
+          seen.push(describePaint(paint));
+          return undefined;
+        },
+        { forms },
+      );
+      return [seen, result.complete, result.warnings.map(warning => warning.code)];
+    };
+    expect(walked('once-per-state')).toStrictEqual(walked('every-draw'));
+    expect(walked('every-draw')).toStrictEqual([['image unknown image-samples'], true, []]);
+  });
+
   it('walks a draw that a skip would leave Type 3 text of a missing glyph waiting through, where its paints end the wait', () => {
     // Form 111 shows a glyph without a procedure at alpha 0.5, which waits for a paint of its procedure; the second draw of form 110 ends the wait, and form 113, drawn deeper through 112, shows another.
     const page = { content: '/F Do /H Do /F Do /K Do', resources: '/XObject<</F 110 0 R/H 111 0 R/K 112 0 R>>' };
