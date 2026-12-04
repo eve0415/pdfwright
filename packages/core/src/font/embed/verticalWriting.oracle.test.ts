@@ -14,6 +14,7 @@ import { entry, objectText, pageContent, pageResource, resolved } from '../../do
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
+import { VerticalTextError } from '../../error/unsupportedFeatureError.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
 import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -34,10 +35,10 @@ const fontNamed = async (postScriptName: string): Promise<OpenTypeFont> => {
   return parseOpenTypeFont(new Uint8Array(await readFile(file)), { face: postScriptName, copyInput: false });
 };
 
-// Kanji, kana, small kana, the punctuation, brackets and long vowel mark that take vertical forms, and Latin letters and digits, half-width and fullwidth, which stay upright. Noto Sans CJK JP's text also has the two-em kana repeat mark 〱, whose advance and vertical origin differ from every other glyph's, early in the column so that its advance moves the glyphs after it; IPAGothic maps no glyph to it.
+// Kanji, kana, small kana, the punctuation, brackets and long vowel mark that take vertical forms, Latin letters and digits, half-width and fullwidth, which stay upright, and the fullwidth ！ and ？, which UAX #50 gives Vertical_Orientation Tu and neither font gives a vertical alternate, so their ordinary glyphs are drawn upright. Noto Sans CJK JP's text also has the two-em kana repeat mark 〱, whose advance and vertical origin differ from every other glyph's, early in the column so that its advance moves the glyphs after it; IPAGothic maps no glyph to it.
 const FACES = [
-  { name: 'IPAGothic', text: '「縦書き」のテスト、ァゃー（PDF2026）。Ｑ２ｇas漢字' },
-  { name: 'NotoSansCJKjp-Regular', text: '「縦書き」とき〱テスト、ァゃー（PDF2026）。Ｑ２ｇas漢字' },
+  { name: 'IPAGothic', text: '「縦書き」のテスト、ァゃー（PDF2026）。Ｑ２ｇas漢字！？' },
+  { name: 'NotoSansCJKjp-Regular', text: '「縦書き」とき〱テスト、ァゃー（PDF2026）。Ｑ２ｇas漢字！？' },
 ] as const;
 
 const fonts = await Promise.all(FACES.map(async face => fontNamed(face.name)));
@@ -395,6 +396,35 @@ describe('vertical show in IPAGothic', () => {
       '（',
       '）',
       '。',
+    ]);
+  });
+});
+
+describe('vertical show in WenQuanYi Zen Hei', () => {
+  it('refuses 、 and 。, whose Vertical_Orientation is Tu, since the font has vertical metrics and no vert feature', async () => {
+    const font = await fontNamed('WenQuanYiZenHei');
+    const document = createDocument();
+    const vertical = embedFont(document, font, { writingMode: 'vertical' });
+    document.addPage({ mediaBox: MEDIA_BOX }).draw(content => {
+      content.text(text => {
+        text.font(vertical, SIZE);
+        for (const [shown, codePoint] of [
+          ['縦、', 0x30_01],
+          ['縦。', 0x30_02],
+        ] as const) {
+          expect(() => {
+            text.show(shown);
+          }).toThrow(VerticalTextError);
+          expect(() => {
+            text.show(shown);
+          }).toThrow(expect.objectContaining({ reason: 'vertical-text-form', codePoint, index: 1 }));
+        }
+        text.show('縦書');
+      });
+    });
+    expect(extractText(loadDocument(document.save().toBytes()), 0).glyphs.map(glyph => [glyph.text, glyph.writingMode])).toStrictEqual([
+      ['縦', 1],
+      ['書', 1],
     ]);
   });
 });
