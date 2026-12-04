@@ -119,9 +119,12 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   /** The advance width of a glyph from `hmtx`; a glyph at or past numberOfHMetrics takes the last advance width the table lists. Throws InvalidArgumentError for an ID that is not from 0 to glyphCount − 1. */
   readonly advanceWidth: (glyphId: number) => number;
   /**
-   * A glyph’s vertical advance height, signed top side bearing and Y origin in font units, or undefined when the font has neither `vhea` nor `vmtx`.
+   * A glyph’s vertical advance height, signed top side bearing and Y origin in font units, returned as an immutable object, or undefined when the font has neither `vhea` nor `vmtx`.
    * For TrueType, the origin is the glyph’s `glyf` yMax plus its top side bearing, using zero for yMax when the glyph has no outline data.
-   * For CFF, the origin comes from `VORG` when present, or falls back to `OS/2` sTypoAscender. It is undefined when neither value is available. The glyph’s charstring is left unread.
+   * For composite glyphs with `USE_MY_METRICS`, the values still come from the composite’s own `vmtx` metrics and `glyf` bounds.
+   * OpenType 1.9.1, `glyf`, Composite Glyph Description, limits the flag to horizontal metrics, so a rasteriser that applies it vertically can report different values.
+   * For CFF, the origin comes from `VORG` when present. Without `VORG`, the origin falls back to the `OS/2` typographic ascender (sTypoAscender), or is undefined when that field is unavailable.
+   * The fallback leaves the glyph’s charstring unread and can differ from the glyph’s top edge plus its top side bearing. The result does not identify the origin’s source.
    * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1, or ParseError with reason `font-truncated` for a nonempty TrueType glyph with an incomplete header.
    */
   readonly verticalMetrics: (glyphId: number) => OpenTypeVerticalMetrics | undefined;
