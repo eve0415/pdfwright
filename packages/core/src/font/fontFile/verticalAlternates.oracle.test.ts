@@ -1,4 +1,5 @@
 import type { SyntheticGsub } from '../../testing/syntheticGsub.ts';
+import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
@@ -9,12 +10,13 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { runText } from '../../../../../scripts/readerOracle.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { syntheticGsub } from '../../testing/syntheticGsub.ts';
-import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 
-// The devcontainer and the CI oracle job install fonts-noto-cjk and fonts-ipafont-gothic, which have vert features; the test reads every installed font that has one.
+// The devcontainer and the CI oracle job install fonts-noto-cjk and fonts-ipafont-gothic, which have vert features; the test reads every installed font that has one, apart from the faces the library refuses by design, which HarfBuzz may still shape.
 const REQUIRED = ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf'];
 
 /** One selection of a face as HarfBuzz shapes it: a script and language system tag the face lists, or no script, and every glyph that shaping top to bottom changes, with the glyph it gives. */
@@ -206,24 +208,36 @@ const CRAFTED: ReadonlyArray<readonly [string, SyntheticGsub['scripts']]> = [
   ['required-only', [{ tag: 'DFLT', defaultLangSys: { required: 3, features: [] } }]],
 ];
 
-const craftedFont = (scripts: SyntheticGsub['scripts']): Uint8Array =>
-  syntheticTrueType({
-    name: 'PdfwrightCraftedVertical',
-    glyphs: Array.from({ length: 10 }, () => ({ advance: 1000 })),
-    characters: [[0x41, 1]],
-    gsub: syntheticGsub({
-      scripts,
-      features: [0, 1, 2, 3].map(index => ({ tag: 'vert', lookups: [index] })),
-      lookups: (
-        [
-          [5, 8],
-          [5, 6],
-          [5, 7],
-          [4, 3],
-        ] as const
-      ).map(([glyph, substitute]) => ({ subtables: [{ format: 2, coverage: { format: 1, glyphs: [glyph] }, substitutes: [substitute] }] })),
-    }),
-  });
+const craftedOptions = (scripts: SyntheticGsub['scripts']): SyntheticFontOptions => ({
+  name: 'PdfwrightCraftedVertical',
+  glyphs: Array.from({ length: 10 }, () => ({ advance: 1000 })),
+  characters: [[0x41, 1]],
+  gsub: syntheticGsub({
+    scripts,
+    features: [0, 1, 2, 3].map(index => ({ tag: 'vert', lookups: [index] })),
+    lookups: (
+      [
+        [5, 8],
+        [5, 6],
+        [5, 7],
+        [4, 3],
+      ] as const
+    ).map(([glyph, substitute]) => ({ subtables: [{ format: 2, coverage: { format: 1, glyphs: [glyph] }, substitutes: [substitute] }] })),
+  }),
+});
+
+const craftedFont = (scripts: SyntheticGsub['scripts']): Uint8Array => syntheticTrueType(craftedOptions(scripts));
+
+// A face whose outlines are a CFF2 table, which the library refuses by design and HarfBuzz shapes: version 2.0, a 5-byte header and an empty Top DICT, with a maxp table of version 0.5.
+const cff2Font = (): Uint8Array =>
+  syntheticSfnt(
+    [
+      ...syntheticFontTables(craftedOptions([{ tag: 'DFLT', defaultLangSys: { features: [1] } }]), 'cff', false),
+      ['CFF2', [2, 0, 5, ...u16(0)]],
+      ['maxp', [...u32(0x00_00_50_00), ...u16(10)]],
+    ],
+    'cff',
+  );
 
 // Small kana and the punctuation, brackets and long vowel mark Japanese vertical text sets upright in their vertical forms, and Latin letters, which it rotates instead.
 const JAPANESE = [
@@ -269,22 +283,24 @@ describe('verticalAlternate against HarfBuzz', async () => {
   const fonts = new Map<string, Uint8Array>();
   // HarfBuzz reads the crafted fonts from a temporary directory, and the reader from the bytes kept here.
   const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-vert-'));
+  const cff2File = path.join(directory, 'cff2.otf');
   let crafted: ReadonlyArray<HarfBuzzFace>;
+  let cff2: ReadonlyArray<HarfBuzzFace>;
   try {
     const craftedFiles = await Promise.all(
-      CRAFTED.map(async ([name, scripts]) => {
-        const file = path.join(directory, `${name}.ttf`);
-        const bytes = craftedFont(scripts);
+      [...CRAFTED.map(([name, scripts]) => [`${name}.ttf`, craftedFont(scripts)] as const), ['cff2.otf', cff2Font()] as const].map(async ([name, bytes]) => {
+        const file = path.join(directory, name);
         await writeFile(file, bytes);
         fonts.set(file, bytes);
         return file;
       }),
     );
-    crafted = await harfBuzz(craftedFiles);
+    const shaped = await harfBuzz(craftedFiles);
+    crafted = shaped.filter(entry => entry.file !== cff2File);
+    cff2 = shaped.filter(entry => entry.file === cff2File);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-  const faces = [...(await harfBuzz(files)), ...crafted];
   const fontOf = async (entry: HarfBuzzFace): Promise<OpenTypeFont> => {
     let bytes = fonts.get(entry.file);
     if (bytes === undefined) {
@@ -293,9 +309,35 @@ describe('verticalAlternate against HarfBuzz', async () => {
     }
     return parseOpenTypeFont(bytes, { face: entry.face, copyInput: false });
   };
+  // A face the library refuses by design, such as one with CFF2 outlines, is left out with the reason; a face that fails to parse for any other reason is compared, so that its test fails.
+  const faces: Array<HarfBuzzFace> = [];
+  const skipped: Array<string> = [];
+  for (const entry of [...(await harfBuzz(files)), ...crafted, ...cff2]) {
+    try {
+      await fontOf(entry);
+      faces.push(entry);
+    } catch (error) {
+      if (!(error instanceof UnsupportedFeatureError)) {
+        faces.push(entry);
+        continue;
+      }
+      skipped.push(`${entry.file} face ${String(entry.face)}: ${String(error.reason)}`);
+    }
+  }
 
-  it('finds the installed fonts with vertical alternates', () => {
+  it('finds the installed fonts with vertical alternates, and leaves out none of them', () => {
     expect(REQUIRED.filter(file => !faces.some(entry => entry.file === file))).toStrictEqual([]);
+    expect(skipped.filter(line => REQUIRED.some(file => line.startsWith(`${file} `)))).toStrictEqual([]);
+  });
+
+  it('leaves out only the faces the library refuses by design, such as one with CFF2 outlines, which HarfBuzz shapes', () => {
+    expect(cff2.map(entry => entry.selections.map(selection => [nameOf(selection), selection.glyphs.filter(([glyph]) => glyph === 5)]))).toStrictEqual([
+      [
+        ['null/null', [[5, 6]]],
+        ['DFLT/null', [[5, 6]]],
+      ],
+    ]);
+    expect(skipped.filter(line => line.startsWith(`${cff2File} `))).toStrictEqual([`${cff2File} face 0: font-cff2`]);
   });
 
   // Each selection of each crafted font, as HarfBuzz shapes glyphs 4 and 5; the reader is compared with it on every glyph below.
