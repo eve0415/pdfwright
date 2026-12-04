@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { syntheticCff } from '../../testing/syntheticCff.ts';
+import { syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -712,19 +712,16 @@ describe('CFF font handles', () => {
   });
 
   it('reads a CFF font from a WOFF 1.0 file and from a collection by index and by PostScript name', () => {
-    const alone = surface(parseOpenTypeFont(CID_KEYED));
-    const collection = syntheticCollection([FONT, CID_KEYED]);
-    const fonts = [
-      parseOpenTypeFont(woffFile(CID_KEYED)),
-      parseOpenTypeFont(collection, { face: 1 }),
-      parseOpenTypeFont(collection, { face: 'PdfwrightTest-Bold', maxFontFaces: 2 }),
-    ];
+    const named = syntheticCff({ ...SHARED, name: 'PdfwrightCff', keying: { kind: 'cid', fontDicts: [{}] } });
+    const alone = surface(parseOpenTypeFont(named));
+    const collection = syntheticCollection([FONT, named]);
+    const fonts = [parseOpenTypeFont(woffFile(named)), parseOpenTypeFont(collection, { face: 1 }), parseOpenTypeFont(collection, { face: 'PdfwrightCff' })];
     expect(fonts.map(font => [font.format, font.outlines, surface(font)])).toStrictEqual([
       ['woff', 'cff', alone],
       ['collection', 'cff', alone],
-      // Both faces carry the PostScript name, and the first one, with TrueType outlines, is the one selected.
-      ['collection', 'truetype', surface(parseOpenTypeFont(FONT))],
+      ['collection', 'cff', alone],
     ]);
+    expect(alone.names).toStrictEqual(['PdfwrightCff', 'PdfwrightCff']);
   });
 
   it('requires a CFF table and a maxp table of version 0.5', () => {
@@ -737,10 +734,9 @@ describe('CFF font handles', () => {
 
   it('checks the CFF table and refuses CFF2 data by kind', () => {
     const { glyphs, characters } = SHARED;
-    const damaged = syntheticCff({ ...SHARED, malformed: 'index-offsize-zero' });
-    const charStrings = parseFailure(() => parseOpenTypeFont(damaged));
-    expect(charStrings[0]).toBe('font-invalid');
-    expect(findTable(damaged, 'CFF ')?.[charStrings[1]]).toBe(0);
+    const damaged = { ...SHARED, malformed: 'index-offsize-zero' } as const;
+    // The offset is the CharStrings INDEX's offSize field, in the CFF table.
+    expect(parseFailure(() => parseOpenTypeFont(syntheticCff(damaged)))).toStrictEqual(['font-invalid', syntheticCffTable(damaged).layout.charStrings + 2]);
     const cff2Header = withField(NAME_KEYED, 'CFF ', 0, 2, 1);
     const cff2Table = syntheticSfnt([...syntheticFontTables({ name: 'Cff2', glyphs, characters }, 'cff', false), ['CFF2', [2, 0, 5, 0, 0]]], 'cff');
     for (const bytes of [cff2Header, cff2Table]) {

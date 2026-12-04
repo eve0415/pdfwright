@@ -21,6 +21,7 @@ const ESCAPE = 12;
 const escaped = (operator: number): number => 1200 + operator;
 
 const CHARSET = 15;
+const ENCODING = 16;
 const CHAR_STRINGS = 17;
 const PRIVATE = 18;
 const SUBRS = 19;
@@ -131,7 +132,7 @@ const readReal = (table: Uint8Array, at: number, end: number, what: string): rea
     for (const nibble of [byte >> 4, byte & 0xf]) {
       if (nibble === 0xf) {
         const value = Number(text);
-        if (Number.isNaN(value)) {
+        if (text === '' || Number.isNaN(value)) {
           throw invalid(`a real number of the ${what} does not spell a number`, at);
         }
         return [value, offset + 1];
@@ -148,7 +149,7 @@ const readReal = (table: Uint8Array, at: number, end: number, what: string): rea
 
 /**
  * The operators of the DICT from `start` to `end` (Adobe Technical Note #5176, 4, Tables 3 and 4), each with its operands; when an operator appears twice, the later one is kept.
- * Bytes 0 to 27 are operators, 12 escaping a second byte, and 28 to 30 and 32 to 254 begin operands; 31 and 255 are reserved. An operator that takes a fixed number of operands must have exactly that many, no operator may have more than MAX_DICT_OPERANDS, and the DICT must end with an operator.
+ * Bytes 0 to 21 are operators, 12 escaping a second byte, and 28 to 30 and 32 to 254 begin operands; 22 to 27, 31 and 255 are reserved. An operator that takes a fixed number of operands must have exactly that many, no operator may have more than MAX_DICT_OPERANDS, and the DICT must end with an operator.
  */
 const readDict = (table: Uint8Array, start: number, end: number, what: string): ReadonlyMap<number, DictEntry> => {
   const entries = new Map<number, DictEntry>();
@@ -167,7 +168,7 @@ const readDict = (table: Uint8Array, start: number, end: number, what: string): 
   let at = start;
   while (at < end) {
     const byte = byteAt(table, at);
-    if (byte <= 27) {
+    if (byte <= 21) {
       let key = byte;
       if (byte === ESCAPE) {
         if (at + 2 > end) {
@@ -253,7 +254,7 @@ const privateRange = (entries: ReadonlyMap<number, DictEntry>, what: string, len
   return { size, offset, at: entry.at };
 };
 
-// Ranges that coincide are read once; ranges that overlap otherwise are refused, so that every byte is read at most once however many Font DICTs name it.
+// Ranges that coincide are read once and ranges that overlap otherwise are refused, so that however many Font DICTs name them, the bytes they cover are read at most once.
 const checkDisjoint = (ranges: ReadonlyArray<readonly [number, number, number]>, what: string): void => {
   let end = 0;
   let previous: readonly [number, number, number] | undefined;
@@ -310,11 +311,14 @@ const checkPrivates = (table: Uint8Array, ranges: ReadonlyArray<PrivateRange>): 
 };
 
 /**
- * Checks a charset (Adobe Technical Note #5176, 13): offsets 0 to 2 name a predefined charset, which must name every glyph; otherwise format 0 lists an identifier for each glyph after .notdef, and formats 1 and 2 cover them with ranges of a first identifier and a Card8 or Card16 count of those that follow, which must end at the last glyph.
+ * Checks a charset (Adobe Technical Note #5176, 13): offsets 0 to 2 name a predefined charset, which must name every glyph and which "CID fonts must not use"; otherwise format 0 lists an identifier for each glyph after .notdef, and formats 1 and 2 cover them with ranges of a first identifier and a Card8 or Card16 count of those that follow, read "until all glyphs in the font are covered", so that only the identifiers of glyphs the font has are checked.
  * A name-keyed font's identifiers are SIDs, which must name a standard string or one of the String INDEX; a CID-keyed font's are CIDs.
  */
 const checkCharset = (table: Uint8Array, offset: number, glyphCount: number, sids: number | undefined, at: number): void => {
   const predefined = PREDEFINED_CHARSET_GLYPHS[offset];
+  if (predefined !== undefined && sids === undefined) {
+    throw invalid(`a CID-keyed font names the predefined charset ${String(offset)}`, at);
+  }
   if (predefined !== undefined) {
     if (glyphCount > predefined) {
       throw invalid(`the predefined charset ${String(offset)} names ${String(predefined)} glyphs, fewer than the font's ${String(glyphCount)}`, at);
@@ -348,15 +352,13 @@ const checkCharset = (table: Uint8Array, offset: number, glyphCount: number, sid
       throw truncated('the charset', field);
     }
     const first = card16(table, field);
-    const left = offsetAt(table, field + 2, width);
-    if (first + left > 0xff_ff) {
+    // A last range may run past the last glyph; only the identifiers of glyphs the font has count.
+    const used = Math.min(offsetAt(table, field + 2, width), glyphs - covered - 1);
+    if (first + used > 0xff_ff) {
       throw invalid(`a charset range from ${String(first)} runs past identifier 65535`, field);
     }
-    checkId(first + left, field);
-    covered += left + 1;
-    if (covered > glyphs) {
-      throw invalid(`the charset ranges cover ${String(covered)} glyphs after .notdef, more than the font's ${String(glyphs)}`, field);
-    }
+    checkId(first + used, field);
+    covered += used + 1;
     field += 2 + width;
   }
 };
@@ -417,7 +419,7 @@ const checkFdSelect = (table: Uint8Array, offset: number, glyphCount: number, fo
 
 /**
  * Checks the CFF table of an OpenType font with CFF outlines and `glyphCount` glyphs, reading no charstring: the header (major version 1, hdrSize of at least 4, an offSize from 1 to 4), a Name INDEX and a Top DICT INDEX of one entry each as the OpenType CFF chapter requires, the String and Global Subr INDEXes, the Top DICT, a CharStrings INDEX of one charstring per glyph, the charset, and either the Private DICT of a name-keyed font or the FDArray, FDSelect and each Font DICT's Private DICT of a CID-keyed one, with every local Subr INDEX.
- * The work is linear in the table: every INDEX offset, DICT byte, charset entry and FDSelect entry is read once, since Private DICTs and local Subr INDEXes named more than once are read once and ones that overlap without coinciding are refused.
+ * The work is linear in the table, since Private DICTs and local Subr INDEXes named more than once are read once and ones that overlap without coinciding are refused.
  * A malformed table throws ParseError with reason `font-invalid` or `font-truncated` and the offset in the table; a CFF2 header throws UnsupportedFeatureError with reason `font-cff2`, and a synthetic font (SyntheticBase) with reason `font-cff-synthetic`.
  */
 export const checkCffTable = (table: Uint8Array, glyphCount: number): void => {
@@ -435,6 +437,9 @@ export const checkCffTable = (table: Uint8Array, glyphCount: number): void => {
   const headerSize = byteAt(table, 2);
   if (headerSize < 4) {
     throw invalid(`the CFF hdrSize ${String(headerSize)} is less than 4`, 2);
+  }
+  if (headerSize > table.length) {
+    throw truncated('the CFF header', table.length);
   }
   const offSize = byteAt(table, 3);
   if (offSize < 1 || offSize > 4) {
@@ -481,6 +486,8 @@ export const checkCffTable = (table: Uint8Array, glyphCount: number): void => {
     charset?.at ?? topStart,
   );
   if (!cidKeyed) {
+    // Adobe Technical Note #5176, 12: Encoding offsets 0 and 1 name the predefined Standard and Expert encodings, and any other lies inside the table.
+    offsetOperand(top, ENCODING, 'Encoding', table.length);
     checkPrivates(table, [privateRange(top, 'Top DICT', table.length, topStart)]);
     return;
   }

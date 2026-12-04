@@ -168,9 +168,8 @@ describe('checkCffTable', () => {
       expect(failure(bytes.subarray(0, 3))).toStrictEqual(['font-truncated', 3]);
     });
 
-    it('reads the Name INDEX at hdrSize rather than after four bytes', () => {
-      const { bytes: padded } = tableOf({ ...NAME, headerSize: 5 });
-      expect(failure(patched(padded, 2, [4]))).toStrictEqual(['font-invalid', 4]);
+    it('refuses a hdrSize past the end of the table', () => {
+      expect(failure(patched(bytes, 2, [bytes.length + 1]))).toStrictEqual(['font-truncated', bytes.length]);
     });
   });
 
@@ -216,7 +215,10 @@ describe('checkCffTable', () => {
       ['a real number that does not end', [30, 0x1a], 2],
       ['a real number with the reserved nibble d', [30, 0x1d, 0xff, 12, 8], 4],
       ['a real number that spells no number', [30, 0xee, 0x1f, 12, 8], 5],
-      ['an escape byte that ends it', [12], 1],
+      ['an escape byte that ends it', [139, 12], 1],
+      ['the reserved byte 22', [22], 1],
+      ['the reserved byte 27', [27], 1],
+      ['an empty real number', [30, 0xff, 14], 3],
       ['the reserved byte 31', [31], 1],
       ['the reserved byte 255', [255], 1],
       ['a shortint that does not end', [28, 1], 2],
@@ -283,6 +285,8 @@ describe('checkCffTable', () => {
       expect(failure(patched(bytes, field, int32(bytes.length - 1)))).toStrictEqual(['font-truncated', bytes.length - 1]);
       const real = tableOf({ ...NAME, omitOperators: [17], extraDict: { top: [30, 0x1a, 0x5f, 17] } });
       expect(failure(real.bytes)).toStrictEqual(['font-invalid', real.layout.topDict[1] - 1]);
+      const encoding = need(layout.topOffsets.get(16));
+      expect(failure(patched(bytes, encoding, int32(bytes.length)))).toStrictEqual(['font-invalid', encoding + 4]);
       const negative = tableOf({ ...NAME, omitOperators: [15], extraDict: { top: [138, 15] } });
       expect(failure(negative.bytes)).toStrictEqual(['font-invalid', negative.layout.topDict[1] - 1]);
     });
@@ -301,6 +305,13 @@ describe('checkCffTable', () => {
       expect(failure(bytes, count + 1)).toStrictEqual(['font-invalid', charset.length === 0 ? layout.topDict[0] : layout.topDict[1] - 1]);
     });
 
+    it('refuses a predefined charset in a CID-keyed font', () => {
+      const absent = tableOf({ ...CID, omitOperators: [15] });
+      expect(failure(absent.bytes)).toStrictEqual(['font-invalid', absent.layout.topDict[0]]);
+      const expert = tableOf({ ...CID, omitOperators: [15], extraDict: { top: [140, 15] } });
+      expect(failure(expert.bytes)).toStrictEqual(['font-invalid', expert.layout.topDict[1] - 1]);
+    });
+
     it('refuses charset format 3', () => {
       const { bytes, layout } = tableOf(NAME);
       expect(failure(patched(bytes, layout.charset, [3]))).toStrictEqual(['font-invalid', layout.charset]);
@@ -317,11 +328,17 @@ describe('checkCffTable', () => {
       expect(failure(patched(ranges.bytes, ranges.layout.charset + 1, [1, 136]))).toStrictEqual(['font-invalid', ranges.layout.charset + 1]);
     });
 
-    it('refuses ranges that cover more glyphs than the font has or run past identifier 65535', () => {
+    it('reads ranges until every glyph is covered, and refuses a used identifier past 65535', () => {
+      // The one range of SIDs 391 to 393 may run on past the last glyph, to SIDs the String INDEX does not hold, and so may the CID font's second range.
       const name = tableOf({ ...NAME, charsetFormat: 2 });
-      expect(failure(patched(name.bytes, name.layout.charset + 3, [0, 3]))).toStrictEqual(['font-invalid', name.layout.charset + 1]);
+      expect(() => {
+        checkCffTable(patched(name.bytes, name.layout.charset + 3, [0, 200]), GLYPHS);
+      }).not.toThrow();
       // The first range holds two CIDs, so starting it at 65534 ends it at 65535, and starting it at 65535 runs past.
       const cid = tableOf(CID);
+      expect(() => {
+        checkCffTable(patched(cid.bytes, cid.layout.charset + 5, [0xff, 0xff, 0xff, 0xff]), GLYPHS);
+      }).not.toThrow();
       expect(failure(patched(cid.bytes, cid.layout.charset + 1, [0xff, 0xff]))).toStrictEqual(['font-invalid', cid.layout.charset + 1]);
       expect(() => {
         checkCffTable(patched(cid.bytes, cid.layout.charset + 1, [0xff, 0xfe]), GLYPHS);
@@ -329,7 +346,7 @@ describe('checkCffTable', () => {
     });
 
     it.each([
-      ['format 0', [0, 1, 0x87, 1, 0x88], 0],
+      ['format 0', [0, 1, 0x87, 1, 0x88, 1], 0],
       ['format 1', [1, 1, 0x87, 1, 1, 0x89], 4],
       ['format 2', [2, 1, 0x87, 0], 1],
     ] as const)('refuses a %s charset cut short', (_, charset, offset) => {
@@ -346,6 +363,26 @@ describe('checkCffTable', () => {
       expect(failure(patched(bytes, field, int32(bytes.length - (end - start) + 1)))).toStrictEqual(['font-truncated', field + 4]);
       const real = tableOf({ ...NAME, omitOperators: [18], extraDict: { top: [30, 0x1a, 0x5f, 139, 18] } });
       expect(failure(real.bytes)).toStrictEqual(['font-invalid', real.layout.topDict[1] - 1]);
+    });
+
+    it.each([
+      ['a shortint', [28, 0xff, 0xff]],
+      ['a longint', [29, 0xff, 0xff, 0xff, 0xff]],
+      ['a two-byte negative integer', [251, 0]],
+    ] as const)('reads %s as negative, refusing it as a Private size where read unsigned it would run past the table', (_, size) => {
+      // The Top DICT's own Private operator is replaced by one with this size, whose offset is then set to the Private DICT's.
+      const { bytes, layout } = tableOf({ ...NAME, omitOperators: [18], extraDict: { top: [...size, 29, 0, 0, 0, 0, 18] } });
+      const end = layout.topDict[1];
+      const table = patched(bytes, end - 5, int32(layout.privateDicts[0]?.[0] ?? 0));
+      expect(failure(table)).toStrictEqual(['font-invalid', end - 1]);
+    });
+
+    it('refuses a Private offset past the end of the table and a Subrs offset that is not an integer', () => {
+      const { bytes, layout } = tableOf(NAME);
+      const field = need(layout.topOffsets.get(18));
+      expect(failure(patched(bytes, field, int32(bytes.length + 1)))).toStrictEqual(['font-invalid', field + 4]);
+      const real = tableOf({ ...NAME, subroutineDepth: 0, extraDict: { private: [30, 0x1a, 0x5f, 19] } });
+      expect(failure(real.bytes)).toStrictEqual(['font-invalid', (real.layout.privateDicts[0]?.[1] ?? 0) - 1]);
     });
 
     it('refuses a Font DICT without a Private DICT', () => {
@@ -441,7 +478,7 @@ describe('checkCffTable', () => {
 
     it.each([
       ['format 0', [0, 0, 1, 1]],
-      ['format 3', [3, 0, 1, 0, 0, 0]],
+      ['format 3', [3, 0, 1, 0, 0, 0, 0]],
     ] as const)('refuses an FDSelect in %s cut short', (_, appended) => {
       expect(failure(relocated(bytes, need(layout.topOffsets.get(1237)), appended))).toStrictEqual(['font-truncated', bytes.length]);
     });
