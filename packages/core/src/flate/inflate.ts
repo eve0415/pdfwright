@@ -61,7 +61,7 @@ const maxOutputBytes = (options?: InflateOptions): number => {
   return limit;
 };
 
-/** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `length` to the meter. */
+/** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `uncharged` to the meter once the inflate returns or throws, and a refusal by the meter charges the bytes inflated before it refuses. */
 export class InflateOutput {
   private readonly bytes = new ByteWriter();
   private readonly limit: number;
