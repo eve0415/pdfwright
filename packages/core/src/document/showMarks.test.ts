@@ -12,6 +12,7 @@ import { splitByFont } from '../font/embed/splitByFont.ts';
 import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
+import { syntheticCff } from '../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { loadDocument } from './loadDocument.ts';
@@ -491,5 +492,89 @@ describe('combining marks in show', () => {
         }),
       );
     });
+  });
+});
+
+describe('combining marks in show with a CFF font', () => {
+  // No glyph bounds are read from charstrings, so the boxes below reach only the charstrings, never placement. The font maps á (U+00E1) and not が (U+304C).
+  const CFF = parseOpenTypeFont(
+    syntheticCff({
+      name: 'Cff-Marks',
+      glyphs: [
+        { advance: 500 },
+        { advance: 720, box: [100, -100, 580, 620] },
+        { advance: 1000, box: [110, 400, 310, 500] },
+        { advance: 0, box: [-280, -200, -160, -80] },
+        { advance: 1000, box: [40, 0, 900, 810] },
+        { advance: 0, box: [800, 600, 950, 750] },
+        { advance: 300, box: [0, 600, 250, 750] },
+        { advance: 490, box: [10, 0, 420, 430] },
+        { advance: 490, box: [10, 0, 420, 700] },
+      ],
+      characters: [
+        [0x51, 1],
+        [0x3_01, 2],
+        [0x3_23, 3],
+        [0x30_4b, 4],
+        [0x30_99, 5],
+        [0x30_9a, 6],
+        [0x61, 7],
+        [0xe1, 8],
+      ],
+      keying: { kind: 'cid', fontDicts: [{}] },
+    }),
+  );
+
+  const showCff = (input: string): PageText => {
+    const document = createDocument();
+    const font = embedFont(document, CFF);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(font, 20);
+        text.matrix(1, 0, 0, 1, 20, 40);
+        text.show(input);
+      });
+    });
+    return extractText(loadDocument(document.save().toBytes()), 0);
+  };
+
+  it.each([
+    // Positioned marks are drawn before their base. Q is 720 units wide: the acute (1,000 wide) and the dot below (0 wide) are centred on its advance, at the font's own height, with no stacking gap.
+    [
+      'Q\u0301\u0323a',
+      [
+        [17.2, 40],
+        [27.2, 40],
+        [20, 40],
+        [34.4, 40],
+      ],
+    ],
+    // A kana voicing mark starts at the base's origin, or at the end of its advance when it has none, and moves left by as much as its advance passes the base's.
+    [
+      '\u304B\u3099',
+      [
+        [40, 40],
+        [20, 40],
+      ],
+    ],
+    [
+      '\u304B\u309A',
+      [
+        [20, 40],
+        [20, 40],
+      ],
+    ],
+    // A cluster the font has a composed glyph for draws that glyph.
+    [
+      'a\u0301a',
+      [
+        [20, 40],
+        [29.8, 40],
+      ],
+    ],
+  ] as const)('places the marks of %s with zero advance from the glyph advances alone', (input, origins) => {
+    const page = showCff(input);
+    expect(page.glyphs.map(glyph => glyph.origin.map(position => Number(position.toFixed(8))))).toStrictEqual(origins);
+    expect(sources(page)).toBe(input);
   });
 });
