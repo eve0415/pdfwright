@@ -48,7 +48,8 @@ export interface SyntheticGsub {
   /** The FeatureVariations offset of a version 1.1 header, 0 by default. */
   readonly featureVariations?: number;
   readonly scripts: ReadonlyArray<SyntheticScript>;
-  readonly features: ReadonlyArray<{ readonly tag: string; readonly lookups: ReadonlyArray<number> }>;
+  /** With `shares`, the record names the Feature table of that earlier feature, and its own `lookups` are not written. */
+  readonly features: ReadonlyArray<{ readonly tag: string; readonly lookups: ReadonlyArray<number>; readonly shares?: number }>;
   readonly lookups: ReadonlyArray<SyntheticLookup>;
 }
 
@@ -124,16 +125,21 @@ const scriptBytes = (script: SyntheticScript): Array<number> => {
   return [...u16(defaultOffset, languages.length), ...records, ...bodies];
 };
 
-// A list table of a count and records of a tag and an Offset16, followed by the tables the records name; `tags` is undefined for the LookupList, whose records are offsets alone.
-const listBytes = (tags: ReadonlyArray<string> | undefined, tables: ReadonlyArray<ReadonlyArray<number>>): Array<number> => {
+// A list table of a count and records of a tag and an Offset16, followed by the tables the records name; `tags` is undefined for the LookupList, whose records are offsets alone, and a table given as a number is the earlier table of that index, named again.
+const listBytes = (tags: ReadonlyArray<string> | undefined, tables: ReadonlyArray<ReadonlyArray<number> | number>): Array<number> => {
   const width = tags === undefined ? 2 : 6;
   const header = 2 + width * tables.length;
   const records: Array<number> = [];
   const bodies: Array<number> = [];
+  const offsets: Array<number> = [];
   for (const [index, table] of tables.entries()) {
     const name = tags?.[index];
-    records.push(...(name === undefined ? [] : tag(name)), ...u16(header + bodies.length));
-    bodies.push(...table);
+    const offset = typeof table === 'number' ? (offsets[table] ?? 0) : header + bodies.length;
+    offsets.push(offset);
+    records.push(...(name === undefined ? [] : tag(name)), ...u16(offset));
+    if (typeof table !== 'number') {
+      bodies.push(...table);
+    }
   }
   return [...u16(tables.length), ...records, ...bodies];
 };
@@ -148,7 +154,7 @@ export const syntheticGsub = (gsub: SyntheticGsub): Array<number> => {
   );
   const featureList = listBytes(
     gsub.features.map(feature => feature.tag),
-    gsub.features.map(feature => [...u16(0, feature.lookups.length), ...u16(...feature.lookups)]),
+    gsub.features.map(feature => feature.shares ?? [...u16(0, feature.lookups.length), ...u16(...feature.lookups)]),
   );
   const lookupList = listBytes(
     undefined,

@@ -4,7 +4,7 @@ import type { OpenTypeFont, ParseOpenTypeFontOptions } from './parseOpenTypeFont
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -528,6 +528,35 @@ describe('verticalAlternate limits', () => {
     for (const options of [{ maxVerticalLookups: 0 }, { maxCoverageRecords: 1.5 }, { maxVerticalSubstitutions: -1 }]) {
       expect(() => trueType(undefined, options)).toThrow(InvalidArgumentError);
     }
+  });
+});
+
+// The Set additions one call makes when its language system names `records` FeatureRecords that all point at one Feature table of 16 lookups, the layout read beforehand.
+const additionsForSharedFeature = (records: number): number => {
+  const lookups = Array.from({ length: 16 }, (_, index) => lookup([0x1_00 + index, 0x2_00 + index]));
+  const font = trueType({
+    scripts: [
+      { tag: 'DFLT', defaultLangSys: { features: [] } },
+      { tag: 'kana', defaultLangSys: { features: Array.from({ length: records }, (_, index) => index) } },
+    ],
+    features: Array.from({ length: records }, (_, index) =>
+      index === 0 ? { tag: 'vert', lookups: lookups.map((_, lookup) => lookup) } : { tag: 'vert', lookups: [], shares: 0 },
+    ),
+    lookups,
+  });
+  expect(font.verticalAlternate(0x1_00)).toBe(0x1_00);
+  const additions = vi.spyOn(Set.prototype, 'add');
+  try {
+    expect(font.verticalAlternate(0x1_00, { script: 'kana' })).toBe(0x2_00);
+    return additions.mock.calls.length;
+  } finally {
+    additions.mockRestore();
+  }
+};
+
+describe('verticalAlternate work', () => {
+  it('adds the lookups of a Feature table once, however many of the records a language system names point at it', () => {
+    expect(additionsForSharedFeature(500)).toBe(additionsForSharedFeature(1));
   });
 });
 

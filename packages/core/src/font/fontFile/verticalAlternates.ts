@@ -412,15 +412,15 @@ const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: numbe
     indices.push([read.u16(field), field]);
   }
   const wanted = new Set<number>();
-  // A feature listed twice adds nothing the first listing did not, so its lookups are added once.
-  const seen = new Set<number>();
+  // Records that name one Feature table share its lookups array, so a table that several listed features name adds its lookups once, and the work is linear in the LangSys and Feature tables.
+  const seen = new Set<ReadonlyArray<number>>();
   for (const [index, field] of indices) {
     if (index >= layout.featureCount) {
       throw invalid(`a language system names feature ${String(index)} of ${String(layout.featureCount)}`, field);
     }
     const lookups = layout.lookupsOf.get(index);
-    if (lookups !== undefined && !seen.has(index)) {
-      seen.add(index);
+    if (lookups !== undefined && !seen.has(lookups)) {
+      seen.add(lookups);
       for (const lookup of lookups) {
         wanted.add(lookup);
       }
