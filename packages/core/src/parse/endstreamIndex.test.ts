@@ -138,6 +138,24 @@ describe('endstream index', () => {
     expect(budgeted(new EndstreamIndex(source), [0, 0, 0], 2 * BLOCK_BYTES + 10)).toStrictEqual(['max-processed-bytes', 'max-processed-bytes', 5121]);
   });
 
+  it('looks for endobj after the second keyword only when endobj does not follow the first', () => {
+    // Endobj follows the first keyword, and the second only after 3,000 spaces, which the search need not read.
+    const first = new ByteSource(encode(`a endstream endobj b endstream${' '.repeat(3000)}endobj`));
+    // Endobj follows only the second keyword, after 3,000 spaces: 1 byte of the first block, the second block and 976 bytes of the third.
+    const second = new ByteSource(encode(`a endstream b endstream${' '.repeat(3000)}endobj`));
+    const secondCharge = BLOCK_BYTES + 1 + BLOCK_BYTES + 976;
+    expect([...searches(first, [0]), ...searches(second, [0])]).toStrictEqual([
+      [2, BLOCK_BYTES],
+      [14, secondCharge],
+    ]);
+    expect([
+      budgeted(new EndstreamIndex(first), [0], BLOCK_BYTES),
+      budgeted(new EndstreamIndex(first), [0], BLOCK_BYTES - 1),
+      budgeted(new EndstreamIndex(second), [0], secondCharge),
+      budgeted(new EndstreamIndex(second), [0], secondCharge - 1),
+    ]).toStrictEqual([[2], ['max-processed-bytes'], [14], ['max-processed-bytes']]);
+  });
+
   it('reads backward to the last keyword without a charge, so that a long end of the file after it refuses no search', () => {
     // The only keyword is followed by 5,000 bytes, more than the budget, and the search reads only the first block.
     const index = new EndstreamIndex(new ByteSource(encode(`endstream${'x'.repeat(5000)}`)));
@@ -150,9 +168,9 @@ describe('endstream index', () => {
     const [found, fresh] = searches(source, [0]).flat();
     const index = new EndstreamIndex(source);
     expect(() => index.search(0, processedBytesBudget(BLOCK_BYTES + 10))).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    // A fresh search reads the three blocks for keywords and the white space: 1 byte of the first block, the second block and 964 bytes of the third. The retry reads only the blocks for keywords.
+    // A fresh search reads the three blocks for keywords and the white space: 1 byte of the first block, the second block and 964 bytes of the third. The refused search read the first block for keywords and the white space, so the retry reads only the second and third blocks for keywords.
     const [again, retried] = searches(source, [0], index).flat();
-    expect([found, fresh, again, retried]).toStrictEqual([2, 3022 + 1 + BLOCK_BYTES + 964, 2, 3022]);
+    expect([found, fresh, again, retried]).toStrictEqual([2, 3022 + 1 + BLOCK_BYTES + 964, 2, 3022 - BLOCK_BYTES]);
   });
 
   it('reads a run of white space once however many reads start in it, and ends it where a read of the whole text does', () => {

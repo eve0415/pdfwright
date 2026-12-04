@@ -13,6 +13,19 @@ const BLOCK = BLOCK_BYTES;
 // White space read directly, without the blocks, before a read of white space turns to them; ordinary files rarely have more before endstream.
 const PLAIN = 64;
 
+// What a search has found after a keyword, kept in the keyword's entry.
+const UNREAD = 0;
+const NO_ENDOBJ = 1;
+const ENDOBJ_FOLLOWS = 2;
+
+// A keyword as the entry at `index` of the entries of its block.
+interface Keyword {
+  readonly entries: Array<number>;
+  readonly index: number;
+}
+
+const offsetOf = ({ entries, index }: Keyword): number => Math.floor((entries[index] ?? 0) / 3);
+
 /** Where a read of white space ends, and how many bytes of the source it read that no earlier read of the index had. */
 export interface BlankReach {
   readonly end: number;
@@ -38,7 +51,7 @@ export const follow = (blocks: Int32Array, start: number): number => {
 
 /**
  * The endstream keywords and the runs of white space of one source, for every stream of a document whose Length does not hold.
- * A search for the keyword that ends a stream reads the source forward in blocks, from the block that holds the stream's data to the block that holds the keyword that decides it, with the white space after each keyword in the blocks it reads. A read of white space reads the run to its end in blocks, and reads again directly only the part of a block at each end of the run. Each block is read at most once for keywords and once for white space whatever the order of the searches, so that the work over all streams is linear in the length of the source and a search costs about the bytes from its data to its keyword.
+ * A search for the keyword that ends a stream reads the source forward in blocks, from the block that holds the stream's data to the block that holds the keyword that decides it, and the white space after the first keyword it finds, and after the second only when endobj does not follow the first and the first is not the last keyword of the source; what it finds after a keyword is kept in the keyword's entry. A read of white space reads the run to its end in blocks, and reads again directly only the part of a block at each end of the run. Each block is read at most once for keywords and once for white space whatever the order of the searches, so that the work over all streams is linear in the length of the source and a search costs about the bytes from its data to its keyword.
  * The first search also reads backward from the end of the source to the last keyword, once and without a charge, so that a stream that starts after it fails without a forward read and no forward read passes it.
  * A charged index charges each read to the meter of the search that makes it, the blocks and the white space it reads that no earlier read had; the part of a block re-read at the ends of a run is not charged. A block is charged before it is read, and a block whose reading is refused is not kept and is read and charged again by the next search that needs it, while the blocks read before it stay read; so a search retried under the same budget reads on as long as that budget leaves at least a block, 1,024 bytes, for it. A stream whose Length holds is charged what a parse charges without the index.
  * It keeps 1 byte for every 128 bytes of the source once a search or a long run of white space needs it, about 11 bytes for each keyword in a block read, about 200 for each such block that holds a keyword, and 30 to 55 bytes for each offset whose white space and comments it has read after a keyword that ends a stream, one for each such keyword or three when endobj does not follow it, for the life of the document; that is about 1.2 bytes for each byte of a source of nothing but keywords, and about 3.4 for a source of nothing but minimal streams with neither a Length nor endobj.
@@ -50,7 +63,7 @@ export class EndstreamIndex {
   private last: number | undefined;
   // For each block, once read for keywords: 0 when not read, -1 when it holds keywords, which `keywords` lists, and otherwise a later block to look at next.
   private keywordBlocks: Int32Array | undefined;
-  // The keywords of each block that holds some, in order, each as twice its offset plus 1 when endobj follows it after white space.
+  // The keywords of each block that holds some, in order, each as three times its offset plus what a search found after it: 0 before a search looks, 1 when endobj does not follow it after white space, 2 when endobj does.
   private readonly keywords = new Map<number, Array<number>>();
   // For each block, once read for white space: 0 when not read, -1 when a byte of it is not white space, and otherwise a later block to look at next.
   private blankBlocks: Int32Array | undefined;
@@ -89,12 +102,13 @@ export class EndstreamIndex {
     if (first === undefined) {
       return undefined;
     }
-    const offset = Math.floor(first / 2);
-    if (first % 2 === 1 || offset >= last) {
+    const offset = offsetOf(first);
+    // What follows a keyword is read only when the search needs it: not after the last keyword, which no second follows, and after the second only when endobj does not follow the first.
+    if (offset >= last || this.endobjAfter(first, charged)) {
       return offset;
     }
     const second = this.keywordFrom(offset + 1, charged);
-    return second !== undefined && second % 2 === 1 ? Math.floor(second / 2) : offset;
+    return second !== undefined && this.endobjAfter(second, charged) ? offsetOf(second) : offset;
   }
 
   /** The first byte from `offset` on that is not white space, or the length of the source (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read; a run of white space is read once however many reads start in it. */
@@ -144,8 +158,21 @@ export class EndstreamIndex {
     return this.last;
   }
 
-  // The first keyword at or after `from`, as `keywords` holds it, reading the blocks from the one that holds `from` as far as it needs.
-  private keywordFrom(from: number, meter: WorkMeter): number | undefined {
+  // Whether endobj follows a keyword after white space, read once for the document.
+  private endobjAfter({ entries, index }: Keyword, meter: WorkMeter): boolean {
+    const entry = entries[index] ?? 0;
+    if (entry % 3 !== UNREAD) {
+      return entry % 3 === ENDOBJ_FOLLOWS;
+    }
+    const after = this.blankEnd(offsetOf({ entries, index }) + ENDSTREAM.length);
+    meter.charge(after.read);
+    const endobj = ENDOBJ.every((byte, offset) => this.source.byteAt(after.end + offset) === byte);
+    entries[index] = entry + (endobj ? ENDOBJ_FOLLOWS : NO_ENDOBJ);
+    return endobj;
+  }
+
+  // The first keyword at or after `from`, reading the blocks from the one that holds `from` as far as it needs.
+  private keywordFrom(from: number, meter: WorkMeter): Keyword | undefined {
     const blocks = (this.keywordBlocks ??= new Int32Array(this.blocks));
     for (let block = Math.floor(from / BLOCK); ;) {
       block = follow(blocks, block);
@@ -156,25 +183,23 @@ export class EndstreamIndex {
         this.readKeywords(blocks, block, meter);
         continue;
       }
-      const found = this.keywords.get(block)?.find(entry => entry >= 2 * from);
-      if (found !== undefined) {
-        return found;
+      const entries = this.keywords.get(block) ?? [];
+      const index = entries.findIndex(entry => entry >= 3 * from);
+      if (index !== -1) {
+        return { entries, index };
       }
       block++;
     }
   }
 
-  // Reads one block for the keywords that start in it, and the white space after each; the block is charged before it is read, and nothing of it is kept when the white space after one of its keywords cannot be charged, though that white space stays read.
+  // Reads one block for the keywords that start in it, charged before it is read.
   private readKeywords(blocks: Int32Array, block: number, meter: WorkMeter): void {
     const start = block * BLOCK;
     const end = Math.min(start + BLOCK, this.source.length);
     meter.charge(end - start);
     const entries: Array<number> = [];
     for (let position = this.source.indexOf(ENDSTREAM, start, end); position !== -1; position = this.source.indexOf(ENDSTREAM, position + 1, end)) {
-      const after = this.blankEnd(position + ENDSTREAM.length);
-      meter.charge(after.read);
-      const endobj = ENDOBJ.every((byte, offset) => this.source.byteAt(after.end + offset) === byte);
-      entries.push(2 * position + (endobj ? 1 : 0));
+      entries.push(3 * position + UNREAD);
     }
     if (entries.length > 0) {
       this.keywords.set(block, entries);
