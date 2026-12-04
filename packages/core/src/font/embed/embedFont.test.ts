@@ -925,7 +925,6 @@ const SOURCE_CHARSTRINGS = charstringsOf(SOURCE_CFF, CFF_OPTIONS.glyphs.length);
 // The characters U+4E00 + from onward.
 const kanji = (count: number, from = 0): string => String.fromCodePoint(...Array.from({ length: count }, (_, index) => 0x4e_00 + from + index));
 
-// .notdef and glyph 1 take 1,000 bytes each, and a glyph no character maps pads the table to a multiple of 1,000 bytes, T; the charstrings of .notdef and of T / 1,000 − 1 codes then take exactly T.
 // A font whose .notdef and glyph 1 take 1,000 bytes each, with a last glyph no character maps of `padding` bytes and 200 kanji on glyph 1.
 const budgetOptions = (padding: number): SyntheticCffOptions => ({
   ...CFF_OPTIONS,
@@ -957,6 +956,9 @@ const drawCff = (document: PdfDocument, handle: PdfFont, draw: (writer: TextBuil
     });
   });
 };
+
+// FontMatrix operands as a CFF DICT writes them, followed by the operator 12 7.
+const fontMatrix = (scale: number): Array<number> => [...[scale, 0, 0, scale, 0, 0].flatMap(dictNumber), 12, 7];
 
 // A font whose every Private DICT holds this StdVW in place of 88, at 2,048 units to the em and usWeightClass 700, whose estimate is StemV 166.
 const withStdVW = (stdVW: number): OpenTypeFont => cffFontOf({ extraDict: { private: [...dictNumber(stdVW), 11] } });
@@ -1044,6 +1046,43 @@ describe('embedFont with CFF outlines', () => {
         expect(() => embedFont(document, font, options)).toThrow(UnsupportedFeatureError);
         expect(() => embedFont(document, font, options)).toThrow(expect.objectContaining({ reason }));
       }
+      expect([fontHostOf(document)?.fonts.length, document.save().toBytes()]).toStrictEqual([0, createDocument().save().toBytes()]);
+    });
+
+    it.each([
+      ['a Top DICT FontMatrix of 1 / 2,048 at 2,048 units to the em', {}],
+      ['a Top DICT FontMatrix written to nine decimals', { extraDict: { top: fontMatrix(0.000488281) } }],
+      ['no FontMatrix at 1,000 units to the em', { unitsPerEm: 1000, keying: { kind: 'cid', fontDicts: [{}, {}] } }],
+      // Unifont's shape: 64 units to the em, no Top DICT FontMatrix, and 1 / 64 in each Font DICT.
+      [
+        'no Top DICT FontMatrix and 1 / 64 in each Font DICT at 64 units to the em',
+        {
+          unitsPerEm: 64,
+          topFontMatrix: false,
+          keying: { kind: 'cid', fontDicts: [{ fontMatrix: [1 / 64, 0, 0, 1 / 64, 0, 0] }, { fontMatrix: [1 / 64, 0, 0, 1 / 64, 0, 0] }] },
+        },
+      ],
+    ] as const)('embeds a font with %s', (_, options) => {
+      expect(baseFont(drawn('A', cffFontOf(options)))).toMatch(/^[A-Z]{6}\+EmbedCff-Regular-Identity-H$/u);
+    });
+
+    it.each([
+      ['a Top DICT FontMatrix of 2 / 2,048 at 2,048 units to the em', { extraDict: { top: fontMatrix(2 / 2048) } }],
+      ['a Top DICT FontMatrix a hundred-thousandth larger than 1 / 2,048', { extraDict: { top: fontMatrix(1.00002 / 2048) } }],
+      [
+        'a Font DICT FontMatrix of 0.0005 at 1,000 units to the em',
+        { unitsPerEm: 1000, keying: { kind: 'cid', fontDicts: [{}, { fontMatrix: [0.0005, 0, 0, 0.0005, 0, 0] }] } },
+      ],
+      [
+        'a Font DICT FontMatrix of 0.5 under a Top DICT FontMatrix of 1 / 2,048',
+        { keying: { kind: 'cid', fontDicts: [{}, { fontMatrix: [0.5, 0, 0, 0.5, 0, 0] }] } },
+      ],
+      ['a skewed Top DICT FontMatrix', { extraDict: { top: [...[1 / 2048, 0, 0.0002, 1 / 2048, 0, 0].flatMap(dictNumber), 12, 7] } }],
+    ] as const)('refuses a font with %s, whose outlines would not scale as its widths, and records nothing', (_, options) => {
+      const font = cffFontOf(options);
+      const document = createDocument();
+      expect(() => embedFont(document, font)).toThrow(UnsupportedFeatureError);
+      expect(() => embedFont(document, font)).toThrow(expect.objectContaining({ reason: 'font-cff-font-matrix' }));
       expect([fontHostOf(document)?.fonts.length, document.save().toBytes()]).toStrictEqual([0, createDocument().save().toBytes()]);
     });
 

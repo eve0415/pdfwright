@@ -733,16 +733,17 @@ The program is a subset that keeps the glyphs shown and every glyph their compos
 
 A created document numbers each font's objects after its groups, in the order the fonts were embedded, and builds them on each save; two saves give the same bytes. In a loaded document the first append that shows a font adds it to the page's `Font` resources and reserves its objects, and appending content only records the characters it shows, directly or through a group. A font whose characters changed is built when the next call that may read the document starts, inside that call's operation: `get`, `extractText`, `listFonts`, `setMetadata`, `save` and every other call on the document except `appendContent`. So N appends with no read between them cost one build, and a read after each append costs one build each, which is the caller's choice; nothing ever reads a reserved, unbuilt object. CIDs only grow, so earlier content stays valid. Since Table 28 makes the catalog Version entry PDF 1.4, a save raises a file below PDF 1.3, the version a TrueType program for a CIDFontType2 font and a CFF program for a CIDFontType0 font need (Table 126), with a catalog Version of 1.4 and the warning `version-raised`. The subset tag comes from the MD5 of the subset program and the name, and moves to the next free tag in base-26 order when another font of this writer, or a font the loaded file already held when the first font was embedded, holds it.
 
-| Condition                                                                                                    | Error                     | Reason                                          |
-| ------------------------------------------------------------------------------------------------------------ | ------------------------- | ----------------------------------------------- |
-| More than 65,535 distinct glyph-and-text pairs in one embedded font, or 65,534 with CFF outlines             | `ResourceLimitError`      | `'font-character-codes'`                        |
-| Charstrings of a CFF font's program, one per pair and one for `.notdef`, past the font's `CFF ` table length | `ResourceLimitError`      | `'font-program-bytes'`                          |
-| Name-keyed CFF outlines, or CFF outlines whose fsType forbids subsetting                                     | `UnsupportedFeatureError` | `'font-cff-name-keyed'`, `'font-no-subsetting'` |
-| More than 1 MiB of UTF-16 mapping text retained in one embedded font                                         | `ResourceLimitError`      | `'font-unicode-bytes'`                          |
-| Composite glyphs nested more than 32 deep                                                                    | `ResourceLimitError`      | `'glyph-component-depth'`                       |
-| A component record or composite instructions past the glyph's data, a component ID past numGlyphs, a cycle   | `ParseError`              | `'font-invalid'`                                |
-| Restricted or bitmap-only fsType without `'granted'`                                                         | `ValidationError`         | `'font-embedding-restricted'`                   |
-| A document or font this library did not make, or another `embeddingRights`                                   | `InvalidArgumentError`    |                                                 |
+| Condition                                                                                                       | Error                     | Reason                                          |
+| --------------------------------------------------------------------------------------------------------------- | ------------------------- | ----------------------------------------------- |
+| More than 65,535 distinct glyph-and-text pairs in one embedded font, or 65,534 with CFF outlines                | `ResourceLimitError`      | `'font-character-codes'`                        |
+| Charstrings of a CFF font's program, one per pair and one for `.notdef`, past the font's `CFF ` table length    | `ResourceLimitError`      | `'font-program-bytes'`                          |
+| Name-keyed CFF outlines, or CFF outlines whose fsType forbids subsetting                                        | `UnsupportedFeatureError` | `'font-cff-name-keyed'`, `'font-no-subsetting'` |
+| A CFF FontMatrix, of the Top DICT and a Font DICT together, other than 1/unitsPerEm within a hundred-thousandth | `UnsupportedFeatureError` | `'font-cff-font-matrix'`                        |
+| More than 1 MiB of UTF-16 mapping text retained in one embedded font                                            | `ResourceLimitError`      | `'font-unicode-bytes'`                          |
+| Composite glyphs nested more than 32 deep                                                                       | `ResourceLimitError`      | `'glyph-component-depth'`                       |
+| A component record or composite instructions past the glyph's data, a component ID past numGlyphs, a cycle      | `ParseError`              | `'font-invalid'`                                |
+| Restricted or bitmap-only fsType without `'granted'`                                                            | `ValidationError`         | `'font-embedding-restricted'`                   |
+| A document or font this library did not make, or another `embeddingRights`                                      | `InvalidArgumentError`    |                                                 |
 
 Each build is linear in the font's `loca`, `hmtx` and kept glyph data plus the characters shown, and `maxFontBytes` already bounds the font. A CFF font's program holds its charstrings, bounded by `font-program-bytes`, plus at most the font's subroutines and Private DICTs once each, since `parseOpenTypeFont` refuses local Subr INDEXes that overlap. A glyph's composite description is checked when text first shows it, so a malformed glyph refuses that text and a build never fails on it. An append that fails undoes the objects it reserved for a font and the characters it recorded, so the handle stays usable, unless a group made during the append, which outlives it, shows them. The descriptor's `Ascent` and `Descent` are the font's line metrics, as most writers give them, rather than the glyph extremes Table 122 describes, which `FontBBox` gives; without `post`, `ItalicAngle` is 0.
 
@@ -1052,6 +1053,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `device-n-components` — A DeviceN space has more than four colourants.
 - `device-n-stitching` — Colour conversion cannot process a DeviceN stitching function.
 - `external-stream` — The stream's data is in an external file (ISO 32000-1:2008, 7.3.8.2, Table 5, F).
+- `font-cff-font-matrix` — A CFF font's FontMatrix scales its outlines otherwise than its `head` unitsPerEm, which its widths use.
 - `font-cff-name-keyed` — Embedding a font with name-keyed CFF outlines is not supported; CID-keyed ones are embedded.
 - `font-cff-synthetic` — A CFF font is a synthetic font built on another font (SyntheticBase).
 - `font-cff2` — The font has CFF2 outlines.

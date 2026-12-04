@@ -80,6 +80,8 @@ export interface SyntheticCffOptions extends Pick<SyntheticFontOptions, 'name' |
   readonly headerSize?: number;
   /** The smallest OffSize of every INDEX that holds objects, 1 by default, so that offsets can be wider than the data needs. */
   readonly offSize?: 1 | 2 | 3 | 4;
+  /** Whether a unitsPerEm other than 1,000 is written as a Top DICT FontMatrix; true by default. */
+  readonly topFontMatrix?: boolean;
   /** Operators left out of the Top DICT and the Font DICTs, by key: the operator byte, or 1200 plus the second byte of an escaped operator. */
   readonly omitOperators?: ReadonlyArray<number>;
   readonly extraDict?: SyntheticCffDictBytes;
@@ -423,7 +425,7 @@ export const syntheticCffTable = (options: SyntheticCffOptions): SyntheticCffTab
       [
         ...(cid ? [part(escape(30), [...dictNumber(391), ...dictNumber(392), ...dictNumber(supplement)], [12, 30])] : []),
         part(escape(6), [141], [12, 6]),
-        ...(unitsPerEm === 1000 ? [] : [part(escape(7), fontMatrix([1 / unitsPerEm, 0, 0, 1 / unitsPerEm, 0, 0]), [])]),
+        ...(unitsPerEm === 1000 || options.topFontMatrix === false ? [] : [part(escape(7), fontMatrix([1 / unitsPerEm, 0, 0, 1 / unitsPerEm, 0, 0]), [])]),
         part(5, malformed === 'dict-operand-underflow' ? [] : syntheticFontBox(glyphs).flatMap(dictNumber), [5]),
         offsetPart(15, [], charsetAt, [15]),
         offsetPart(17, [], charstringsAt, [17]),
