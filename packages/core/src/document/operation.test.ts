@@ -634,6 +634,7 @@ describe('every public entry point that takes a document', () => {
     'formatInteger',
     'formatLength',
     'formatNumber',
+    'glyphClustersFromShaping',
     'gray',
     'groupGlyphs',
     'inch',

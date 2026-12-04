@@ -1270,13 +1270,15 @@ export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}):
     throw new InvalidArgumentError('JPEG scale must be full or eighth');
   }
   const scale = requestedScale ?? 'full';
+  // Null takes the default, as it does for the other limits.
+  const requestedSteps = options.maxDecodeSteps ?? undefined;
   const limits: Limits = {
     blockSize: scale === 'eighth' ? 1 : 8,
     maxRowBytes: positiveInteger(options.maxRowBytes, 4 * 1024 * 1024, 'maxRowBytes'),
     maxDecodedBytes: positiveInteger(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes'),
     maxCoefficientBytes: positiveInteger(options.maxCoefficientBytes, 32 * 1024 * 1024, 'maxCoefficientBytes'),
     maxScans: positiveInteger(options.maxScans, 500, 'maxScans'),
-    maxDecodeSteps: options.maxDecodeSteps === undefined ? undefined : positiveInteger(options.maxDecodeSteps, 0, 'maxDecodeSteps'),
+    maxDecodeSteps: requestedSteps === undefined ? undefined : positiveInteger(requestedSteps, 0, 'maxDecodeSteps'),
   };
   const requestedTransform: unknown = options.colorTransform;
   if (requestedTransform !== undefined && requestedTransform !== 0 && requestedTransform !== 1) {

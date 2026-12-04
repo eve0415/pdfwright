@@ -24,6 +24,7 @@ import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { shownValue } from '../error/shownValue.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { signatureProtection } from '../metadata/signatures.ts';
 import { DEFAULT_FRACTION_DIGITS } from '../number/formatNumber.ts';
@@ -434,9 +435,10 @@ class LoadedPdf implements LoadedDocument {
   }
 
   page(index: number): LoadedPage {
-    const entry = this.pages[index];
-    if (!Number.isSafeInteger(index) || entry === undefined) {
-      throw new InvalidArgumentError(`page index ${String(index)} is outside 0 to ${String(this.pages.length - 1)}`);
+    // A value that is not an integer is checked before it indexes the pages, which would convert it to a key.
+    const entry = Number.isSafeInteger(index) ? this.pages[index] : undefined;
+    if (entry === undefined) {
+      throw new InvalidArgumentError(`page index ${shownValue(index)} is outside 0 to ${String(this.pages.length - 1)}`);
     }
     const page = createLoadedPage(
       {

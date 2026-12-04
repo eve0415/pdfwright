@@ -11,6 +11,7 @@ import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { fontHostOf } from '../../document/fontRecord.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { MissingGlyphError, ValidationError } from '../../error/validationError.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
@@ -165,7 +166,7 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: TrueType
   const rights = options.embeddingRights ?? 'from-font';
   // A caller without type checking can pass any value.
   if (!RIGHTS.has(rights)) {
-    throw new InvalidArgumentError(`embeddingRights ${JSON.stringify(rights)} is neither 'from-font' nor 'granted'`);
+    throw new InvalidArgumentError(`embeddingRights ${shownValue(rights)} is neither 'from-font' nor 'granted'`);
   }
   // OpenType 1.9.1, OS/2, fsType: bit 1 is Restricted License embedding, which needs "explicit permission from the legal owner", and bit 9 allows only bitmaps to be embedded.
   const { embedding } = font;

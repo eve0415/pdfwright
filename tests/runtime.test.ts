@@ -35,6 +35,13 @@ describe('runtime', () => {
     expect(detectRuntime()).toBe(inject('runtime'));
   });
 
+  // The oldest compatibility date the library supports on Cloudflare Workers, from which workerd defines WeakRef.
+  it('runs workerd no earlier than 2025-05-05, and has WeakRef in every runtime', () => {
+    const date = inject('compatibilityDate');
+    const workerd = date === undefined ? 'not workerd' : date >= '2025-05-05' ? 'workerd from 2025-05-05' : 'workerd before 2025-05-05';
+    expect([workerd, typeof WeakRef]).toStrictEqual([inject('runtime') === 'workers' ? 'workerd from 2025-05-05' : 'not workerd', 'function']);
+  });
+
   it('loads the property-test setup, which sets a seed and a run count', () => {
     // fast-check draws a fresh seed and runs 100 times unless the setup file configured it.
     const { seed, numRuns } = readConfigureGlobal();

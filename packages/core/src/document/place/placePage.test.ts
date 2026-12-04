@@ -964,6 +964,8 @@ describe('placePage reads outside the copy', () => {
       () => placeFresh(bytes, { maxStructureBytes: 1.5 }),
       () => placeFresh(bytes, { maxStructureBytes: Number.POSITIVE_INFINITY }),
       () => placeFresh(bytes, { maxStructureBytes: Number.NaN }),
+      // @ts-expect-error -- a caller without type checking can pass an object with no prototype, which String cannot convert.
+      () => placeFresh(bytes, { maxStructureBytes: { __proto__: null } }),
       // @ts-expect-error -- a caller without type checking can pass any value
       () => placeFresh(bytes, { report: 'none' }),
       // @ts-expect-error -- a caller without type checking can pass any value

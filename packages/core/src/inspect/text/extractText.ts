@@ -17,6 +17,7 @@ import { internalsOf, withCappedDocumentOperation } from '../../document/documen
 import { createInheritedCache, effectiveBoxes } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { numberOf } from '../../font/fontValues.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -542,14 +543,13 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
     const maxGlyphs = options.maxGlyphs ?? MAX_GLYPHS;
     // A limit that is not a count is refused rather than compared: no glyph count is ever past NaN.
     if (!Number.isSafeInteger(maxGlyphs) || maxGlyphs < 0) {
-      const shown = typeof maxGlyphs === 'number' ? String(maxGlyphs) : JSON.stringify(maxGlyphs);
-      throw new InvalidArgumentError(`extractText: maxGlyphs ${shown} is not a non-negative safe integer`);
+      throw new InvalidArgumentError(`extractText: maxGlyphs ${shownValue(maxGlyphs)} is not a non-negative safe integer`);
     }
     const limits = interpreterLimits('extractText', options);
     const optionalContent = options.optionalContent ?? 'default';
     // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
     if (!OPTIONAL_CONTENT_MODES.has(optionalContent)) {
-      throw new InvalidArgumentError(`extractText: optionalContent ${JSON.stringify(optionalContent)} is not one of default, ignore`);
+      throw new InvalidArgumentError(`extractText: optionalContent ${shownValue(optionalContent)} is not one of default, ignore`);
     }
     const collector = new TextCollector(parts, maxGlyphs);
     const covers: Array<CoverEvent> = [];

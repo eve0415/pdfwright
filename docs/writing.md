@@ -41,6 +41,61 @@ The prepared source keeps only encoded bytes after the call returns. The returne
 
 See [writing images](../packages/core/README.md#writing-images) for component layouts, validation and buffer ownership.
 
+## Drawing a positioned run
+
+Use `glyphClustersFromShaping` to turn positioned glyphs from one run into clusters for `drawGlyphs`. Resolve direction and font first, then pass one run at a time with its range. The range starts at `start` and ends just before `end`, both UTF-16 code-unit offsets into the source string. Omit the range if the run spans the whole string.
+
+With harfbuzzjs, fill the buffer with `addText(source, start, end - start)` before shaping so clusters are UTF-16 code-unit offsets into `source`. If your clusters are UTF-8 byte offsets, walk the original string by code point and map each code point's starting byte offset to its starting UTF-16 offset. Convert every cluster through that map, keeping the range in UTF-16 too. Use cluster level 0 (monotone graphemes, the default) or 1 (monotone characters) to keep the offsets monotone in the run direction.
+
+The example accepts records from harfbuzzjs 1.x `getGlyphInfosAndPositions()` or 0.x `json()`. Use the same font bytes for shaping and embedding, and shape at the font's units per em, the default scale in harfbuzzjs. Y measurements are positive upward.
+
+```ts
+import type { ShapedGlyph, ShapingDirection } from '@pdfwright/core';
+
+import { createDocument, embedFont, glyphClustersFromShaping, parseTrueTypeFont, pt, rect } from '@pdfwright/core';
+
+type GlyphRecord =
+  | { g: number; cl: number; ax: number; ay: number; dx: number; dy: number }
+  | { codepoint: number; cluster: number; xAdvance?: number; yAdvance?: number; xOffset?: number; yOffset?: number };
+
+function drawPositionedRun(
+  fontBytes: Uint8Array,
+  source: string,
+  range: { start: number; end: number },
+  direction: ShapingDirection,
+  records: ReadonlyArray<GlyphRecord>,
+): Uint8Array {
+  const glyphs = records.map((record): ShapedGlyph => {
+    if ('g' in record) {
+      const { g, cl, ax, ay, dx, dy } = record;
+      return { glyphId: g, cluster: cl, xAdvance: ax, yAdvance: ay, xOffset: dx, yOffset: dy };
+    }
+    const { codepoint, cluster, xAdvance, yAdvance, xOffset, yOffset } = record;
+    if (xAdvance === undefined || yAdvance === undefined || xOffset === undefined || yOffset === undefined) {
+      throw new Error('Expected advances and offsets for every positioned glyph');
+    }
+    return { glyphId: codepoint, cluster, xAdvance, yAdvance, xOffset, yOffset };
+  });
+
+  const document = createDocument();
+  const face = parseTrueTypeFont(fontBytes);
+  const font = embedFont(document, face);
+  const clusters = glyphClustersFromShaping(source, glyphs, face, direction, { range });
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(612), pt(792)) }).draw(content => {
+    content.text(text => {
+      text.drawGlyphs(font, clusters, { size: 12, matrix: [1, 0, 0, 1, 36, 72] });
+    });
+  });
+  return document.save().toBytes();
+}
+```
+
+Pass glyphs in run order. Distinct offsets increase for `ltr` and `ttb` and decrease for `rtl` and `btt`. Equal offsets group glyphs in painting order, including repositioned marks. Every offset must start at a code point, and a run with glyphs must include a cluster at the start of its range. The helper takes each cluster's text up to the next offset in source order or to the end of the range. For example, a single ligature glyph for `fi` maps to both letters. A run with no glyphs returns an empty array, such as when shaping removes the run’s only default-ignorable character. The text of that run is absent from extraction.
+
+For `ltr` or `ttb`, put the drawing matrix at the input run's starting pen. For `rtl` or `btt`, put it at the input run's final pen, typically the right edge for a horizontal right-to-left run. The helper changes advances and offsets on both axes to keep the glyph positions while listing the clusters in source order.
+
+The helper accepts up to 65,535 glyphs and 1 MiB of source UTF-16 bytes per run, with up to 256 UTF-16 code units per cluster. Exceeding these limits throws `ResourceLimitError` with reason `glyph-run-glyphs`, `glyph-run-text` or `glyph-cluster-text`. Invalid inputs throw `InvalidArgumentError`, with reasons such as `glyph-cluster-boundary` for a split surrogate pair and `glyph-id` for an integer ID outside the font. See [drawing positioned text](../packages/core/README.md#drawing-text) for the glyph and drawing contracts.
+
 ## Extracting positioned text
 
 With `{ marks: 'place' }` (the default), `show` paints uncomposed attached marks over their base before it paints the base, inside the ActualText span. At 24 pt in DejaVu Sans, Liberation Sans and FreeSerif, MuPDF plain-text output and Poppler's default and raw text modes extract `aQ́a` as `a Q́a`. The space appears before the positioned cluster, even when the preceding letter was drawn in a separate `show` call. All three extract `Q́aa` exactly at the start of a line. IPAGothic extracts both examples exactly at that size. With a fallback acute glyph whose nominal advance is a full em, MuPDF plain-text output can insert a line break between the base and the acute, yielding `Q` on the first line and `́aa` on the second. Poppler returns one line in both modes for that case.

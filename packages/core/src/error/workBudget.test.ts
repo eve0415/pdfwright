@@ -61,6 +61,19 @@ describe('WorkBudget', () => {
   });
 });
 
+// The ResourceLimitError `run` throws, caught once, since each refusal charges the budgets again; anything else it throws is thrown on.
+const thrown = (run: () => void): ResourceLimitError | undefined => {
+  try {
+    run();
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return error;
+    }
+    throw error;
+  }
+  return undefined;
+};
+
 // A budget of 10 for a nested budget to lie inside.
 const outerBudget = (): WorkBudget => new WorkBudget(10, 'max-operations', 'outer budget exhausted');
 
@@ -87,9 +100,11 @@ describe('NestedBudget', () => {
     const inner = new NestedBudget(4, 'max-decode-steps', 'inner budget exhausted', [outer]);
     inner.charge(3);
     expect([inner.used, outer.used, inner.remaining]).toStrictEqual([3, 10, 0]);
-    expect(() => {
+    const refused = thrown(() => {
       inner.charge(1);
-    }).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    });
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused).toMatchObject({ reason: 'max-operations' });
     expect([inner.used, outer.used]).toStrictEqual([4, 11]);
   });
 
@@ -97,11 +112,19 @@ describe('NestedBudget', () => {
     const outer = outerBudget();
     outer.charge(8);
     const inner = new NestedBudget(4, 'max-decode-steps', 'inner budget exhausted', [outer]);
-    expect(() => inner.refuse()).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+    const refused = thrown(() => {
+      inner.refuse();
+    });
+    expect(refused).toBeInstanceOf(ResourceLimitError);
+    expect(refused).toMatchObject({ reason: 'max-operations' });
     expect([inner.used, outer.used]).toStrictEqual([3, 11]);
     const roomy = outerBudget();
     const tight = new NestedBudget(1, 'max-decode-steps', 'inner budget exhausted', [roomy]);
-    expect(() => tight.refuse()).toThrow(expect.objectContaining({ reason: 'max-decode-steps' }));
+    const tightRefused = thrown(() => {
+      tight.refuse();
+    });
+    expect(tightRefused).toBeInstanceOf(ResourceLimitError);
+    expect(tightRefused).toMatchObject({ reason: 'max-decode-steps' });
     expect([tight.used, roomy.used]).toStrictEqual([2, 2]);
   });
 

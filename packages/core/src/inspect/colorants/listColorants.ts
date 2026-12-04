@@ -14,6 +14,7 @@ import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache, pageResourcesOwner } from '../../font/loadFont.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -618,12 +619,11 @@ const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => 
     return [...document.pages.keys()];
   }
   if (!isList(pages)) {
-    throw new InvalidArgumentError(`listColorants: pages ${JSON.stringify(pages)} is not an array of page indexes`);
+    throw new InvalidArgumentError(`listColorants: pages ${shownValue(pages)} is not an array of page indexes`);
   }
   return pages.map(index => {
     if (typeof index !== 'number' || !Number.isInteger(index) || document.pages[index] === undefined) {
-      const shown = typeof index === 'number' ? String(index) : JSON.stringify(index);
-      throw new InvalidArgumentError(`page index ${shown} is not a page of this document, which has ${String(document.pages.length)}`);
+      throw new InvalidArgumentError(`page index ${shownValue(index)} is not a page of this document, which has ${String(document.pages.length)}`);
     }
     return index;
   });
@@ -645,7 +645,7 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
     const mode = options.optionalContent ?? 'default';
     // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
     if (!OPTIONAL_CONTENT_MODES.has(mode)) {
-      throw new InvalidArgumentError(`listColorants: optionalContent ${JSON.stringify(mode)} is not one of default, ignore`);
+      throw new InvalidArgumentError(`listColorants: optionalContent ${shownValue(mode)} is not one of default, ignore`);
     }
     const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts);
     const context: Scan = { document: parts, fonts: new FontCache(parts, undefined), cache: createInheritedCache(), limits, optionalContent };
