@@ -154,6 +154,9 @@ describe('sfnt font files', () => {
     expect(parseFailure(() => readFontTables(patched(FONT, 12 + 32 + 8, head + 1), LIMITS))).toStrictEqual(['font-invalid', 12 + 32 + 8]);
     // glyf moved onto head: sorted by offset with ties in directory order, head is the table that overlaps the one before it.
     expect(parseFailure(() => readFontTables(patched(FONT, 12 + 32 + 8, head), LIMITS))).toStrictEqual(['font-invalid', 12 + 48 + 8]);
+    // head holds 54 bytes and two of padding, so one byte later it overlaps nothing and is refused only for its alignment.
+    expect([read32(FONT, 12 + 48 + 12), read32(FONT, 12 + 64 + 8)]).toStrictEqual([54, head + 56]);
+    expect(parseFailure(() => readFontTables(patched(FONT, 12 + 48 + 8, head + 1), LIMITS))).toStrictEqual(['font-invalid', 12 + 48 + 8]);
     // An empty table overlaps nothing.
     const empty = withExtraTable('zzzz');
     expect(tablesOf(patched(empty, 12 + 16 * 12 + 8, head))).toStrictEqual({ ...sfntTables(), zzzz: new Uint8Array() });

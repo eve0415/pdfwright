@@ -24,6 +24,33 @@ const CFF2 = syntheticSfnt(
   'cff',
 );
 
+// An OpenType font that holds both a CFF table and a CFF2 table.
+const BOTH = syntheticSfnt(
+  [
+    ...syntheticFontTables({ name: 'ListBoth', glyphs: GLYPHS, characters: [[0x41, 1]] }, 'cff', false),
+    ['CFF ', [1, 0, 4, 1]],
+    ['CFF2', [2, 0, 5, ...u16(0)]],
+    ['maxp', [...u32(0x00_00_50_00), ...u16(GLYPHS.length)]],
+  ],
+  'cff',
+);
+
+// A collection of `count` faces whose offsets all point at one table directory of no tables after the header.
+const headerOnly = (count: number): Uint8Array => {
+  const end = 12 + 4 * count;
+  return Uint8Array.from([
+    0x74,
+    0x74,
+    0x63,
+    0x66,
+    ...u16(1, 0),
+    ...u32(count),
+    ...Array.from({ length: count }, () => u32(end)).flat(),
+    ...u32(0x00_01_00_00),
+    ...u16(0, 0, 0, 0),
+  ]);
+};
+
 const COLLECTION = syntheticCollection([SANS, CFF, MONO, CFF2, UNNAMED]);
 
 describe('listFontFaces', () => {
@@ -35,6 +62,15 @@ describe('listFontFaces', () => {
       { index: 3, postScriptName: 'ListCff2', familyName: 'ListCff2', outlines: 'cff2' },
       { index: 4, postScriptName: undefined, familyName: undefined, outlines: 'truetype' },
     ]);
+  });
+
+  it('lists a font that holds both CFF and CFF2 tables as CFF', () => {
+    expect(listFontFaces(BOTH)).toStrictEqual([{ index: 0, postScriptName: 'ListBoth', familyName: 'ListBoth', outlines: 'cff' }]);
+  });
+
+  it('accepts 256 faces and refuses 257 by default', () => {
+    expect(listFontFaces(headerOnly(256)).map(face => face.index)).toStrictEqual(Array.from({ length: 256 }, (_, index) => index));
+    expect(() => listFontFaces(headerOnly(257))).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-faces' }));
   });
 
   it('lists a single font as face 0, in an sfnt or a WOFF 1.0 file', () => {
