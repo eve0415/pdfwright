@@ -81,25 +81,27 @@ export const validateGlyphRun = (clusters: unknown, glyphCount: number): void =>
       throw new ResourceLimitError('glyph-run-text', 'a glyph run exceeds 1 MiB of source UTF-16 bytes');
     }
     for (const glyph of cluster.glyphs) {
-      if (
-        typeof glyph !== 'object' ||
-        glyph === null ||
-        !('glyphId' in glyph) ||
-        typeof glyph.glyphId !== 'number' ||
-        !Number.isInteger(glyph.glyphId) ||
-        glyph.glyphId < 0 ||
-        glyph.glyphId >= glyphCount
-      ) {
-        throw new InvalidArgumentError('glyph ID is outside the font', 'glyph-id');
-      }
-      if (!('xAdvance' in glyph) || !('yAdvance' in glyph) || !('xOffset' in glyph) || !('yOffset' in glyph)) {
-        throw new InvalidArgumentError('glyph positions require both advances and offsets', 'glyph-position');
-      }
-      for (const value of [glyph.xAdvance, glyph.yAdvance, glyph.xOffset, glyph.yOffset]) {
-        if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > MAX_GLYPH_NUMBER) {
-          throw new InvalidArgumentError('glyph positions must be finite and within ±2,147,483,647 font units', 'glyph-position');
-        }
-      }
+      validatePositionedGlyph(glyph, glyphCount);
     }
   }
 };
+
+export function validatePositionedGlyph(glyph: unknown, glyphCount: number): asserts glyph is PositionedGlyph {
+  if (typeof glyph !== 'object' || glyph === null || !('glyphId' in glyph)) {
+    throw new InvalidArgumentError('positioned glyph requires a glyphId field', 'glyph-id');
+  }
+  if (typeof glyph.glyphId !== 'number' || !Number.isInteger(glyph.glyphId)) {
+    throw new InvalidArgumentError('glyphId must be an integer', 'glyph-id');
+  }
+  if (glyph.glyphId < 0 || glyph.glyphId >= glyphCount) {
+    throw new InvalidArgumentError('glyph ID is outside the font', 'glyph-id');
+  }
+  if (!('xAdvance' in glyph) || !('yAdvance' in glyph) || !('xOffset' in glyph) || !('yOffset' in glyph)) {
+    throw new InvalidArgumentError('glyph positions require both advances and offsets', 'glyph-position');
+  }
+  for (const value of [glyph.xAdvance, glyph.yAdvance, glyph.xOffset, glyph.yOffset]) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > MAX_GLYPH_NUMBER) {
+      throw new InvalidArgumentError('glyph positions must be finite and within ±2,147,483,647 font units', 'glyph-position');
+    }
+  }
+}

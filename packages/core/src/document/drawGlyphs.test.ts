@@ -1,6 +1,17 @@
 import type { GlyphCluster, TextBuilder } from '@pdfwright/core';
 
-import { InvalidArgumentError, ValidationError, cmyk, createDocument, embedFont, extractText, loadDocument, pt, rect } from '@pdfwright/core';
+import {
+  InvalidArgumentError,
+  ValidationError,
+  cmyk,
+  createDocument,
+  embedFont,
+  extractText,
+  glyphClustersFromShaping,
+  loadDocument,
+  pt,
+  rect,
+} from '@pdfwright/core';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -19,6 +30,27 @@ const sources = (bytes: Uint8Array): string => {
 };
 
 describe('drawGlyphs', () => {
+  it('extracts the source once when positioned runs share a paragraph', () => {
+    const source = 'ab אבג';
+    const document = createDocument();
+    const font = embedFont(document, glyphFont);
+    const forward = [0, 1, 2].map((cluster, index) => ({ cluster, ...positioned(index + 1, 500) }));
+    const backward = [5, 4, 3].map((cluster, index) => ({ cluster, ...positioned(index + 3, 500) }));
+    document.addPage(pageBox).draw(content => {
+      content.text(text => {
+        text.drawGlyphs(font, glyphClustersFromShaping(source, forward, glyphFont, 'ltr', { range: { start: 0, end: 3 } }), {
+          size: 20,
+          matrix: [1, 0, 0, 1, 10, 60],
+        });
+        text.drawGlyphs(font, glyphClustersFromShaping(source, backward, glyphFont, 'rtl', { range: { start: 3, end: 6 } }), {
+          size: 20,
+          matrix: [1, 0, 0, 1, 70, 60],
+        });
+      });
+    });
+    expect(sources(document.save().toBytes())).toBe(source);
+  });
+
   it('draws a ligature and a kerned pair through the public entry and leaves show at the final pen', () => {
     const document = createDocument();
     const font = embedFont(document, glyphFont);
