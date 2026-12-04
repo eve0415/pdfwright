@@ -330,7 +330,7 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
 
 // Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
 // Each Script and LangSys table is checked and counted once, and a table that fails is refused by the calls that select it and by no other, so that a call is never refused over a table it does not read.
-// On the first call, whatever it selects, the distinct Script tables are counted in increasing offset order and then the distinct LangSys tables they name, in increasing offset order. A table that would take the sum past the length of GSUB is refused and not counted, so which of several overlapping tables is refused depends on their offsets alone, not on the order of the records or of the calls.
+// On the first call, whatever it selects, the distinct Script tables are counted in increasing offset order and then the distinct LangSys tables they name, in increasing offset order. A table that would take the sum past the length of GSUB is refused and not counted, so the table refused is the first in that order that the tables counted before it leave too few bytes for, whether or not it overlaps another itself, and which tables are refused does not depend on the order of the records or of the calls.
 
 // The table a reader returns, or the ParseError that refuses it.
 const verdict = <T>(reader: () => T): T | ParseError => {
@@ -344,7 +344,7 @@ const verdict = <T>(reader: () => T): T | ParseError => {
   }
 };
 
-// Records the field that names the table at `offset`, keeping the lowest field of a table that several fields name, so that the field an error gives does not depend on the order of the records either.
+// Records the field that names the table at `offset`, keeping the lowest field of a table that several fields name, so that an error about such a table gives the lowest field whatever the order of the records. A table that one field names gives that field, which moves with its record.
 const nameTable = (named: Map<number, number>, offset: number, field: number): void => {
   const known = named.get(offset);
   if (known === undefined || field < known) {
