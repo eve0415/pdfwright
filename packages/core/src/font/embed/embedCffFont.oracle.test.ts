@@ -19,6 +19,7 @@ import { pt } from '../../length/length.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
@@ -409,6 +410,29 @@ describe('every installed CFF face', () => {
   it('includes the CID-keyed Noto CJK faces and the name-keyed URW base35 faces', async () => {
     expect(await keyings('/NotoSansCJK-Regular.ttc')).toStrictEqual(Array.from({ length: 10 }, () => 'cid'));
     expect(await keyings('/NimbusSans-Regular.otf')).toStrictEqual(['name']);
+  });
+
+  // A name-keyed font of 2,048 units to the em, whose FontMatrix of 1 / 2,048 the converted program keeps in its Top DICT alone: no installed face the oracle job has takes that shape.
+  it('renders a name-keyed font with a Top DICT FontMatrix of 1 / 2,048 as its whole CFF table', async () => {
+    const font = parseOpenTypeFont(
+      syntheticCff({
+        name: 'Converted-Regular',
+        unitsPerEm: 2048,
+        glyphs: [
+          { advance: 1024, box: [100, 0, 900, 1400] },
+          ...Array.from({ length: 30 }, (_, index) => ({
+            advance: 1200 + 20 * index,
+            box: [60 + 10 * index, -200, 1000 + 25 * index, 1500 - 10 * index] as const,
+          })),
+        ],
+        characters: [[0x41, 1]],
+        subroutineDepth: 3,
+      }),
+    );
+    const page = glyphPage(font);
+    const [drawn, whole] = await Promise.all([renders(page.bytes, 100), renders(wholeFontPage(page, font), 100)]);
+    expect([drawn.ghostscriptProblems, whole.ghostscriptProblems]).toStrictEqual([[], []]);
+    expect(drawn.rasters).toStrictEqual(whole.rasters);
   });
 
   // Tolerance: none; every raster must equal the reference's byte for byte. A page of Japanese and one of Latin are drawn where the face maps every character of them.
