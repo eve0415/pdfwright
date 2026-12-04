@@ -1396,6 +1396,19 @@ const drawnBytes = (draws: number): Uint8Array =>
     objects: [{ number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter/ASCIIHexDecode', hex(`0 g ${FILL}`)) }],
   });
 
+// The message of the InvalidArgumentError `call` throws; anything else it throws is thrown on.
+const refusalMessage = (call: () => void): string => {
+  try {
+    call();
+  } catch (error: unknown) {
+    if (error instanceof InvalidArgumentError) {
+      return error.message;
+    }
+    throw error;
+  }
+  return 'accepted';
+};
+
 describe('options and limits', () => {
   it('refuses a page that is not a page, a callback that is not a function and options outside their types', () => {
     const loaded = twoFills();
@@ -2505,6 +2518,17 @@ describe('forms walked once for each state', () => {
       expect(walk).toThrow(ResourceLimitError);
       expect(walk).toThrow(exhausted);
     }
+  });
+
+  it('shows a page index that is not a page the same way when walking paints and when listing colorants', () => {
+    const loaded = twoFills();
+    const walked = refusalMessage(() => {
+      walkPaints(loaded, 7, none);
+    });
+    const listed = refusalMessage(() => {
+      listColorants(loaded, { pages: [7] });
+    });
+    expect([walked, listed]).toStrictEqual(['page index 7 is not a page of this document, which has 1', walked]);
   });
 
   it('refuses a forms mode outside its type', () => {
