@@ -285,6 +285,41 @@ describe('vertical show', () => {
     });
     expect(glyphs(loadDocument(document.save().toBytes())).map(glyph => [glyph.gid, glyph.text])).toStrictEqual([[VERTICAL_GLYPHS.ga, 'か\u3099']]);
   });
+
+  it.each([
+    ['A\u0301\u0300', 0x00_c1, 0x03_00, 2],
+    ['\u{11099}\u{110ba}\u0300', 0x01_10_9a, 0x03_00, 4],
+    ['A\u0301\u0327', 0x00_c1, 0x03_27, 2],
+    ['A\u0327\u0301', 0x00_c1, 0x03_27, 1],
+    ['A\u0301\u0301', 0x00_c1, 0x03_01, 2],
+  ] as const)('reports the source index of a mark left after composing %s and records no glyphs', (shown, composed, codePoint, index) => {
+    const font = parseOpenTypeFont(
+      syntheticTrueType({
+        ...verticalFontOptions,
+        characters: [
+          [composed, VERTICAL_GLYPHS.latinA],
+          [codePoint, VERTICAL_GLYPHS.voicedMark],
+          [0x6f_22, VERTICAL_GLYPHS.kan],
+        ],
+      }),
+    );
+    const document = createDocument();
+    const vertical = embedFont(document, font, { writingMode: 'vertical' });
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(vertical, 10);
+        const show = (): void => {
+          text.show(shown);
+        };
+        expect(show).toThrow(VerticalTextError);
+        expect(show).toThrow(expect.objectContaining({ reason: 'vertical-text-mark', codePoint, index }));
+        text.show('漢');
+      });
+    });
+    const reloaded = loadDocument(document.save().toBytes());
+    expect(pageContent(reloaded, 0)).toContain('<0001> Tj\n');
+    expect(glyphs(reloaded).map(glyph => [glyph.gid, glyph.text])).toStrictEqual([[VERTICAL_GLYPHS.kan, '漢']]);
+  });
 });
 
 describe('vertical drawGlyphs', () => {
