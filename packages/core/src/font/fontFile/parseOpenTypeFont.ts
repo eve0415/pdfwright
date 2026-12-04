@@ -1,5 +1,5 @@
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
-import type { HheaTable, Os2Table } from './fontMetrics.ts';
+import type { HheaTable, OpenTypeVerticalMetrics, Os2Table } from './fontMetrics.ts';
 import type { OpenTypeInternals } from './openTypeInternals.ts';
 import type { TextOptions } from './textOptions.ts';
 
@@ -9,7 +9,18 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { checkCffTable } from '../cff/cffTable.ts';
 import { readCmapTable } from '../trueType/cmapTable.ts';
 
-import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
+import {
+  checkGlyphLocations,
+  readAdvances,
+  readGlyphCount,
+  readHead,
+  readHhea,
+  readName,
+  readOs2,
+  readPost,
+  readVerticalMetrics,
+  requiredTable,
+} from './fontMetrics.ts';
 import { fontFileLimits, readFontTables } from './fontTables.ts';
 import { isVariationSelector, registerOpenTypeInternals } from './openTypeInternals.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
@@ -108,6 +119,16 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
   /** The advance width of a glyph from `hmtx`; a glyph at or past numberOfHMetrics takes the last advance width the table lists. Throws InvalidArgumentError for an ID that is not from 0 to glyphCount − 1. */
   readonly advanceWidth: (glyphId: number) => number;
   /**
+   * A glyph’s vertical advance height, signed top side bearing and Y origin in font units, returned as an immutable object, or undefined when the font has neither `vhea` nor `vmtx`.
+   * For TrueType, the origin is the glyph’s `glyf` yMax plus its top side bearing, using zero for yMax when the glyph has no outline data.
+   * For composite glyphs with `USE_MY_METRICS`, the values still come from the composite’s own `vmtx` metrics and `glyf` bounds.
+   * OpenType 1.9.1, `glyf`, Composite Glyph Description, limits the flag to horizontal metrics, so a rasteriser that applies it vertically can report different values.
+   * For CFF, the origin comes from `VORG` when present. Without `VORG`, the origin falls back to the `OS/2` typographic ascender (sTypoAscender), or is undefined when that field is unavailable.
+   * The fallback leaves the glyph’s charstring unread and can differ from the glyph’s top edge plus its top side bearing. The result does not identify the origin’s source.
+   * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1, or ParseError with reason `font-truncated` for a nonempty TrueType glyph with an incomplete header.
+   */
+  readonly verticalMetrics: (glyphId: number) => OpenTypeVerticalMetrics | undefined;
+  /**
    * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, divided by unitsPerEm and then multiplied by fontSize, so a width that a double can hold is finite at any size.
    * Measures a base and its following marks as `show` draws them. Uses NFC composition for clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0 when the composed glyphs exist. It preserves singleton mappings and explicit variation sequences.
    * Attached nonspacing and enclosing marks left after composition have zero advance with marks: 'place' (the default), or their nominal advance with marks: 'leave'.
@@ -175,7 +196,8 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
 
 /**
  * Reads an OpenType font file with TrueType or CFF outlines, a raw sfnt, a W3C WOFF File Format 1.0 file or one face of a font collection (`ttcf`) that `face` selects, and returns a handle for measuring text with it.
- * The font needs the `head`, `hhea`, `hmtx`, `maxp` and `cmap` tables, `loca` and `glyf` for TrueType outlines and `CFF ` for CFF outlines, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
+ * The font needs the `head`, `hhea`, `hmtx`, `maxp` and `cmap` tables, `loca` and `glyf` for TrueType outlines and `CFF ` for CFF outlines, and reads `OS/2`, `post` and `name` when present. Glyph lookup searches the decoded `cmap` ranges and reads one additional field for format 4 glyphIdArray entries, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
+ * Vertical metrics use `vhea` and `vmtx` together, plus `VORG` when present for CFF outlines. The number of long metrics and the number of origin overrides are each bounded by `maxp` numGlyphs.
  * The `CFF ` table's header, INDEXes, DICTs, charset, FDArray, FDSelect, Private DICTs and subroutine INDEXes are checked without reading any charstring, and advance widths come from `hmtx` for both outline formats.
  * Malformed files throw ParseError with a `font-*` reason; CFF2 outlines (`font-cff2`), a synthetic CFF font (`font-cff-synthetic`), WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
@@ -192,6 +214,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
   const cmap = readCmap(requiredTable(tables, 'cmap'));
   const os2Table = tables.get('OS/2');
   const os2 = os2Table === undefined ? undefined : readOs2(os2Table);
+  const verticalMetrics = readVerticalMetrics(tables, glyphCount, outlines, headValues.longOffsets, os2?.typo?.ascender);
   const postTable = tables.get('post');
   const post = postTable === undefined ? undefined : readPost(postTable);
   const nameTable = tables.get('name');
@@ -242,6 +265,12 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
         throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`);
       }
       return advance(glyph);
+    },
+    verticalMetrics: (glyph: number): OpenTypeVerticalMetrics | undefined => {
+      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
+        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
+      }
+      return verticalMetrics?.(glyph);
     },
     textWidth: (text: string, fontSize: number, options?: TextOptions): number => {
       const placeMarks = shouldPlaceMarks(options?.marks);

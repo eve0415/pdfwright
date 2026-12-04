@@ -1,5 +1,6 @@
 import type { ParseReason } from '../../error/parseError.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
+import type { OpenTypeVerticalMetrics } from './fontMetrics.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
 import fc from 'fast-check';
@@ -10,7 +11,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
-import { syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
@@ -258,7 +259,12 @@ describe('TrueType font handles', () => {
     // maxp lowered to 5 glyphs leaves glyph 5, which two characters map to, outside the font.
     const font = parseOpenTypeFont(
       withField(
-        syntheticTrueType({ ...OPTIONS, longMetrics: 5, glyphs: OPTIONS.glyphs.map((glyph, index) => (index === 5 ? { ...glyph, advance: 1700 } : glyph)) }),
+        syntheticTrueType({
+          ...OPTIONS,
+          longMetrics: 5,
+          glyphs: OPTIONS.glyphs.map((glyph, index) => (index === 5 ? { ...glyph, advance: 1700 } : glyph)),
+          omit: ['vhea', 'vmtx'],
+        }),
         'maxp',
         4,
         5,
@@ -664,6 +670,179 @@ describe('TrueType font handles', () => {
       handle.glyphId(0x41 + (index % 3));
     }
     expect(counted.reads() - loaded).toBe(2 * 1000);
+  });
+});
+
+const allVerticalMetrics = (bytes: Uint8Array, face?: number): ReadonlyArray<OpenTypeVerticalMetrics | undefined> => {
+  const font = parseOpenTypeFont(bytes, face === undefined ? {} : { face });
+  return Array.from({ length: font.glyphCount }, (_, glyph) => font.verticalMetrics(glyph));
+};
+
+describe('vertical glyph metrics', () => {
+  const options = {
+    name: 'VerticalMetrics',
+    characters: [[0x41, 1]],
+    ascender: 920,
+    os2: { typoAscender: 790 },
+    glyphs: [
+      { advance: 350, vertical: { advance: 40_000, topSideBearing: 21 } },
+      { advance: 500, box: [5, -90, 400, 560], vertical: { advance: 1100, topSideBearing: -30 } },
+      { advance: 600, box: [0, -500, 480, -30], vertical: { advance: 1100, topSideBearing: 46 } },
+      { advance: 750, box: [15, 20, 500, 410], vertical: { advance: 1450, topSideBearing: -12 } },
+    ],
+  } as const satisfies SyntheticFontOptions;
+  const trueType = syntheticTrueType(options);
+  const cff = syntheticCff({
+    ...options,
+    vertical: {
+      defaultOriginY: 880,
+      origins: [
+        [1, -85],
+        [3, 0],
+      ],
+    },
+  });
+
+  it('uses a TrueType glyph’s yMax and signed top side bearing for its origin', () => {
+    const expected = [
+      { advanceHeight: 40_000, topSideBearing: 21, originY: 21 },
+      { advanceHeight: 1100, topSideBearing: -30, originY: 530 },
+      { advanceHeight: 1100, topSideBearing: 46, originY: 16 },
+      { advanceHeight: 1450, topSideBearing: -12, originY: 398 },
+    ];
+    expect(allVerticalMetrics(trueType)).toStrictEqual(expected);
+    const shortLoca = syntheticTrueType({ ...options, shortLoca: true });
+    expect(allVerticalMetrics(woffFile(withField(shortLoca, 'vhea', 0, 0x00_01_00_00, 4), { compress: ['vhea', 'vmtx'] }))).toStrictEqual(expected);
+  });
+
+  it('returns frozen vertical metrics', () => {
+    const metrics = parseOpenTypeFont(trueType).verticalMetrics(1);
+    expect(metrics).toStrictEqual({ advanceHeight: 1100, topSideBearing: -30, originY: 530 });
+    expect(Object.isFrozen(metrics)).toBe(true);
+  });
+
+  it.each([
+    [1, [40_000, 40_000, 40_000, 40_000], [...words(40_000, 21), ...i16(-30, 46, -12)]],
+    [2, [40_000, 1100, 1100, 1100], [...words(40_000, 21, 1100), ...i16(-30, 46, -12)]],
+  ] as const)('reuses the last advance height after %i long metrics', (count, heights, entries) => {
+    const bytes = withTable(withField(trueType, 'vhea', 34, count), 'vmtx', entries);
+    expect(allVerticalMetrics(bytes)).toStrictEqual([
+      { advanceHeight: heights[0], topSideBearing: 21, originY: 21 },
+      { advanceHeight: heights[1], topSideBearing: -30, originY: 530 },
+      { advanceHeight: heights[2], topSideBearing: 46, originY: 16 },
+      { advanceHeight: heights[3], topSideBearing: -12, originY: 398 },
+    ]);
+  });
+
+  it('reads the vertical tables of each selected collection face', () => {
+    const collection = syntheticCollection([trueType, cff], { alignment: 'odd' });
+    expect(allVerticalMetrics(collection, 0)).toStrictEqual(allVerticalMetrics(trueType));
+    expect(allVerticalMetrics(collection, 1)).toStrictEqual([
+      { advanceHeight: 40_000, topSideBearing: 21, originY: 880 },
+      { advanceHeight: 1100, topSideBearing: -30, originY: -85 },
+      { advanceHeight: 1100, topSideBearing: 46, originY: 880 },
+      { advanceHeight: 1450, topSideBearing: -12, originY: 0 },
+    ]);
+  });
+
+  it('reads VORG 1.1 with the same fields as 1.0', () => {
+    expect(allVerticalMetrics(withField(cff, 'VORG', 2, 1))).toStrictEqual(allVerticalMetrics(cff));
+  });
+
+  it('accepts VORG records from zero overrides up to one per glyph', () => {
+    const defaults = syntheticCff({ ...options, vertical: { defaultOriginY: -42 } });
+    expect(allVerticalMetrics(defaults)).toStrictEqual([
+      { advanceHeight: 40_000, topSideBearing: 21, originY: -42 },
+      { advanceHeight: 1100, topSideBearing: -30, originY: -42 },
+      { advanceHeight: 1100, topSideBearing: 46, originY: -42 },
+      { advanceHeight: 1450, topSideBearing: -12, originY: -42 },
+    ]);
+    const overrides = syntheticCff({
+      ...options,
+      vertical: {
+        defaultOriginY: 880,
+        origins: [
+          [0, 12],
+          [1, 34],
+          [2, 56],
+          [3, 78],
+        ],
+      },
+    });
+    expect(allVerticalMetrics(overrides)).toStrictEqual([
+      { advanceHeight: 40_000, topSideBearing: 21, originY: 12 },
+      { advanceHeight: 1100, topSideBearing: -30, originY: 34 },
+      { advanceHeight: 1100, topSideBearing: 46, originY: 56 },
+      { advanceHeight: 1450, topSideBearing: -12, originY: 78 },
+    ]);
+  });
+
+  it('ignores VORG in a font with TrueType outlines', () => {
+    const bytes = syntheticTrueType({ ...options, extraTables: [['VORG', [0]]] });
+    expect(allVerticalMetrics(bytes)).toStrictEqual(allVerticalMetrics(trueType));
+  });
+
+  it('requires a complete 10-byte TrueType glyph header to read its origin', () => {
+    const glyph = { advance: 350, vertical: { advance: 1200, topSideBearing: 40 } };
+    const header = words(0, 0, 0, 0, 600);
+    const read = (data: ReadonlyArray<number>): OpenTypeVerticalMetrics | undefined =>
+      parseOpenTypeFont(syntheticTrueType({ ...options, glyphs: [{ ...glyph, data }, ...options.glyphs.slice(1)] })).verticalMetrics(0);
+    expect(() => read(header.slice(0, 9))).toThrow(ParseError);
+    expect(() => read(header.slice(0, 9))).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 9 }));
+    expect(read(header)).toStrictEqual({ advanceHeight: 1200, topSideBearing: 40, originY: 640 });
+  });
+
+  it('uses the CFF font’s sTypoAscender without VORG and leaves the origin absent without that field', () => {
+    const bytes = syntheticCff({ ...options, vertical: true });
+    expect(allVerticalMetrics(bytes)).toStrictEqual([
+      { advanceHeight: 40_000, topSideBearing: 21, originY: 790 },
+      { advanceHeight: 1100, topSideBearing: -30, originY: 790 },
+      { advanceHeight: 1100, topSideBearing: 46, originY: 790 },
+      { advanceHeight: 1450, topSideBearing: -12, originY: 790 },
+    ]);
+    const withoutTypo = syntheticCff({ ...options, vertical: true, os2: { version: 0, length: 68 } });
+    expect(allVerticalMetrics(withoutTypo)).toStrictEqual([
+      { advanceHeight: 40_000, topSideBearing: 21, originY: undefined },
+      { advanceHeight: 1100, topSideBearing: -30, originY: undefined },
+      { advanceHeight: 1100, topSideBearing: 46, originY: undefined },
+      { advanceHeight: 1450, topSideBearing: -12, originY: undefined },
+    ]);
+  });
+
+  it.each([
+    ['TrueType', syntheticTrueType({ ...options, omit: ['vhea', 'vmtx'] })],
+    ['CFF', syntheticCff(options)],
+  ] as const)('reports absent vertical metrics for %s', (_outlines, bytes) => {
+    expect(allVerticalMetrics(bytes)).toStrictEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it.each([-1, 0.5, 4, Number.NaN])('refuses glyph ID %s', glyph => {
+    const font = parseOpenTypeFont(trueType);
+    const read = (): OpenTypeVerticalMetrics | undefined => font.verticalMetrics(glyph);
+    expect(read).toThrow(InvalidArgumentError);
+    expect(read).toThrow(expect.objectContaining({ reason: 'glyph-id' }));
+  });
+
+  it.each([
+    ['missing vhea', syntheticTrueType({ ...options, omit: ['vhea'] }), 'font-invalid', 0],
+    ['missing vmtx', syntheticTrueType({ ...options, omit: ['vmtx'] }), 'font-invalid', 0],
+    ['short vhea', withLength(trueType, 'vhea', 35), 'font-truncated', 35],
+    ['unknown vhea version', withField(trueType, 'vhea', 0, 0x00_01_00_01, 4), 'font-invalid', 0],
+    ['zero long metrics', withField(trueType, 'vhea', 34, 0), 'font-invalid', 34],
+    ['more long metrics than glyphs', withField(trueType, 'vhea', 34, 5), 'font-invalid', 34],
+    ['short vmtx long metric', withLength(trueType, 'vmtx', 15), 'font-truncated', 15],
+    ['short vmtx bearing array', withLength(withField(trueType, 'vhea', 34, 2), 'vmtx', 11), 'font-truncated', 11],
+    ['short VORG header', withLength(cff, 'VORG', 7), 'font-truncated', 7],
+    ['short VORG record', withLength(cff, 'VORG', 15), 'font-truncated', 15],
+    ['VORG 2.0', withField(cff, 'VORG', 0, 2), 'font-invalid', 0],
+    ['descending VORG glyph IDs', withField(cff, 'VORG', 12, 0), 'font-invalid', 12],
+    ['duplicate VORG glyph IDs', withField(cff, 'VORG', 12, 1), 'font-invalid', 12],
+    ['VORG glyph ID equal to glyph count', withField(cff, 'VORG', 12, 4), 'font-invalid', 12],
+    ['more VORG records than glyphs', withField(cff, 'VORG', 6, 5), 'font-invalid', 6],
+  ] as const)('refuses %s', (_shape, bytes, reason, offset) => {
+    const parse = (): OpenTypeFont => parseOpenTypeFont(bytes);
+    expect(parse).toThrow(ParseError);
+    expect(parse).toThrow(expect.objectContaining({ reason, offset }));
   });
 });
 
