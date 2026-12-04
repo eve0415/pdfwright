@@ -59,7 +59,7 @@ const BITS_PER_SAMPLE = pdfName('BitsPerSample').bytes;
 const C0 = pdfName('C0').bytes;
 const FUNCTIONS = pdfName('Functions').bytes;
 const DOMAIN = pdfName('Domain').bytes;
-// The processed bytes an evaluation charges, measured to follow the time it takes whatever the functions' types: for the work of an evaluation besides its functions; for an evaluation that fails, which builds an error; for each output of a sampled function, which it also reads on bounds, and each of the 2^m samples it interpolates for it and each bit and input of each; for each output of an exponential function; for a stitching function, and for each of its subfunctions, whose Bounds it searches on bounds too; for each byte of a calculator program, for each of its inputs and outputs, which it clips and copies, and for each operator in it that does more than one step of arithmetic.
+// The processed bytes an evaluation charges, measured to follow the time it takes whatever the functions' types: for the work of an evaluation besides its functions; for an evaluation that fails, which builds an error; for each output of a sampled function, which it also reads on bounds, and each of the 2^m samples it interpolates for it and each bit and input of each; for each output of an exponential function; for a stitching function, for each of its subfunctions, whose Bounds it searches on bounds too, and for each output of its Range, which it clips and checks on bounds; for each byte of a calculator program, for each of its inputs and outputs, which it clips and copies, and for each operator in it that does more than one step of arithmetic.
 const EVALUATION_BYTES = 192;
 const FAILED_EVALUATION_BYTES = 512;
 const SAMPLE_BYTES = 3;
@@ -67,6 +67,7 @@ const SAMPLED_OUTPUT_BYTES = 64;
 const EXPONENTIAL_OUTPUT_BYTES = 96;
 const STITCHING_BYTES = 16;
 const SUBFUNCTION_BYTES = 5;
+const STITCHING_RANGE_BYTES = 16;
 const PROGRAM_BYTES = 3;
 const PROGRAM_VALUE_BYTES = 16;
 // roll moves up to the 100 values a stack holds; and, or and xor on integers run a loop over 32 bits; an arithmetic operator computes its result and its bounds, each rounded.
@@ -147,7 +148,7 @@ const operatorCost = (words: ReadonlyArray<CalculatorWord>): number =>
   words.reduce((sum, word) => sum + (typeof word === 'string' ? (OPERATOR_BYTES.get(word) ?? 0) : operatorCost(word.words)), 0);
 
 /**
- * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: each of the n outputs of a sampled function of m inputs and its 2^m × (BitsPerSample + m) sample bits and inputs (ISO 32000-1:2008, 7.10.2), each output of an exponential function, its C0 or one where C0 is absent or null (7.10.3), a stitching function and each of its subfunctions plus its costliest subfunction, the one an evaluation evaluates (7.10.4), and each byte, input and output and costly operator of a calculator program, `streams` giving each stream's decoded data (7.10.5).
+ * The processed bytes one evaluation of a function that a function reader has built charges, besides EVALUATION_BYTES: each of the n outputs of a sampled function of m inputs and its 2^m × (BitsPerSample + m) sample bits and inputs (ISO 32000-1:2008, 7.10.2), each output of an exponential function, its C0 or one where C0 is absent or null (7.10.3), a stitching function, each of its subfunctions and each output of its Range plus its costliest subfunction, the one an evaluation evaluates (7.10.4, and 7.10.1, Table 38, for the Range that clips every function's outputs), and each byte, input and output and costly operator of a calculator program, `streams` giving each stream's decoded data (7.10.5).
  * Each object, and each Functions array however many stitching functions share it, is costed once, one processed byte for each object and each array entry walked, so that the walk is linear in the graph.
  * `kept` gains the bytes each function object and each calculator program are counted as holding (`KEPT_FUNCTION_BYTES`, `KEPT_PROGRAM_BYTES`).
  */
@@ -193,7 +194,7 @@ const evaluationCost = (
       costliest = subfunctions.reduce((most, item) => Math.max(most, evaluationCost(item, resolve, streams, known, kept)), 0);
       known.set(functions, costliest);
     }
-    cost = STITCHING_BYTES + SUBFUNCTION_BYTES * subfunctions.length + (costliest ?? 0);
+    cost = STITCHING_BYTES + SUBFUNCTION_BYTES * subfunctions.length + (STITCHING_RANGE_BYTES * items(RANGE).length) / 2 + (costliest ?? 0);
   } else if (type === 4) {
     const program = streams.get(object);
     kept.bytes += KEPT_PROGRAM_BYTES * (program?.length ?? 0);
