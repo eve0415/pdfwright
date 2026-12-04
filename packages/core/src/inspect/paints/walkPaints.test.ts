@@ -1526,6 +1526,35 @@ describe('options and limits', () => {
     expect(walkPaints(document, 0, none).paints).toBe(1000);
   });
 
+  it('evaluates the indirect space of an uncoloured tiling pattern once for 100 fills that each parse it again, with a direct tint transform that refers to the program', () => {
+    // With no cache of parsed objects, each fill reads the Pattern space's underlying space 101 again as a new object. The walk charges about 160,000 bytes for the first fill, which evaluates the program of 27,514 bytes for about 100,000, and about 5,500 for each further fill, so it fits a budget of 40 programs; evaluating the program at each fill would not. The cell paints in the colour the tint gives, 1 minus 0.25.
+    const program = `{ ${'1 exch sub '.repeat(2500)}1 exch sub }`;
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            content: `/P cs ${Array.from({ length: 100 }, () => `0.25 /T scn ${FILL}`).join(' ')}`,
+            resources: '/ColorSpace<</P[/Pattern 101 0 R]>>/Pattern<</T 102 0 R>>',
+          },
+        ],
+        objects: [
+          { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) },
+          { number: 101, body: '[/Separation/Spot/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[100 0 R]/Bounds[]/Encode[0 1]>>]' },
+          { number: 102, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 0 5 5 re f') },
+        ],
+      }),
+      { parsedObjectCacheBytes: 0, maxProcessedBytes: program.length * 40 },
+    );
+    const alternates = new Set<string>();
+    const walked = walkPaints(document, 0, paint => {
+      if (paint.mark === 'colour' && paint.colour.alternate !== undefined) {
+        alternates.add(paint.colour.alternate.components.join(' '));
+      }
+      return undefined;
+    });
+    expect([walked.paints, [...alternates]]).toStrictEqual([100, ['0.75']]);
+  });
+
   // Space 101 gives the tint through function 100 or a direct function, and is edited after the first paint to give 1 minus the tint; a paint under a selection made before the edit uses the space as it read it then, and a selection after the edit reads the edited space.
   it.each([
     [0, 'an indirect', '100 0 R', '102 0 R', `/S cs 0.25 sc ${FILL} 0.5 sc ${FILL} /S cs 0.25 sc ${FILL}`, [[0.25], [0.5], [0.75]]],

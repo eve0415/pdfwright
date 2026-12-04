@@ -1504,7 +1504,12 @@ class Interpreter {
     }
     const uncoloured = numberOf(paintType) === 2;
     const underlying = use.space?.kind === 'array' ? use.space.items[1] : undefined;
-    const base: ColorSpaceUse | undefined = uncoloured ? { ...this.imageUse(underlying), components: use.components } : undefined;
+    // An underlying space that is an indirect object keeps its reference, as a ColorSpace resource does, so that what is kept for the space is found again when it is parsed again.
+    const base: ColorSpaceUse | undefined = !uncoloured
+      ? undefined
+      : underlying?.kind === 'reference'
+        ? { ...this.imageUse(underlying), components: use.components, reference: underlying, revision: this.document.objects.objectRevision }
+        : { ...this.imageUse(underlying), components: use.components };
     const parent = use.pattern;
     if (parent !== undefined) {
       cells.push(paint => {
