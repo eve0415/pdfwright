@@ -113,7 +113,6 @@ interface ScriptTable {
 /** The structure of the font's `GSUB` table, read once: the Script tables by tag, the lookups of every `vert` feature by feature index, each such feature's distinct lookup indices in increasing order, and the substitutions of each lookup. */
 interface VerticalLayout {
   readonly scripts: ReadonlyMap<number, ScriptTable>;
-  readonly featureCount: number;
   readonly lookupsOf: ReadonlyMap<number, ReadonlyArray<number>>;
   readonly lookups: ReadonlyMap<number, LookupMap>;
 }
@@ -295,10 +294,11 @@ const checkLangSys = (read: GsubReader, langSys: number, at: number, featureCoun
   read.need(langSys, 6, 'LangSys table', at);
   const count = read.u16(langSys + 4);
   read.structure(langSys, 6 + 2 * count, 'LangSys table', langSys + 4);
-  for (let position = -1; position < count; position++) {
-    const field = position < 0 ? langSys + 2 : langSys + 6 + 2 * position;
+  // A requiredFeatureIndex past the FeatureList is read as no required feature, as HarfBuzz reads it: GNU Unifont's DFLT and thai language systems give 0 with an empty FeatureList.
+  for (let position = 0; position < count; position++) {
+    const field = langSys + 6 + 2 * position;
     const index = read.u16(field);
-    if (index >= featureCount && !(position < 0 && index === NO_REQUIRED_FEATURE)) {
+    if (index >= featureCount) {
       throw invalid(`a language system names feature ${String(index)} of ${String(featureCount)}`, field);
     }
   }
@@ -429,7 +429,7 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
     }
     lookups.set(lookup, map);
   }
-  return { scripts: readScripts(read, scriptList, featureCount), featureCount, lookupsOf, lookups };
+  return { scripts: readScripts(read, scriptList, featureCount), lookupsOf, lookups };
 };
 
 // GSUB, Lookup table: lookups are applied in LookupList order, each once.

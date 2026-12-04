@@ -176,6 +176,16 @@ const overlappingLookups = (count: number): Array<number> => [
   ...u16(...Array.from({ length: count + 6 }, () => 4)),
 ];
 
+// A DFLT default language system that requires the feature at `index` and lists feature 0, of two vert features whose lookups map glyph 1 to 2 and 2 to 3.
+const requiredFeature = (index: number): SyntheticGsub => ({
+  scripts: [{ tag: 'DFLT', defaultLangSys: { required: index, features: [0] } }],
+  features: [
+    { tag: 'vert', lookups: [0] },
+    { tag: 'vert', lookups: [1] },
+  ],
+  lookups: [lookup([1, 2]), lookup([2, 3])],
+});
+
 // What a call returns, or the reason and offset of the ParseError it throws.
 const outcome = (call: () => number): number | string => {
   try {
@@ -592,6 +602,15 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     expect(outcomesInOrder(8, forward.toReversed())).toStrictEqual(refused);
   });
 
+  it('reads a required feature index past the FeatureList as no required feature', () => {
+    // As GNU Unifont's language systems give 0 with an empty FeatureList.
+    expect([
+      reading(requiredFeature(1))(),
+      reading(requiredFeature(2))(),
+      reading({ scripts: [{ tag: 'DFLT', defaultLangSys: { required: 0, features: [] } }], features: [], lookups: [] })(),
+    ]).toStrictEqual([3, 2, 1]);
+  });
+
   it('refuses a feature that names a lookup the LookupList lacks and a language system that names a feature the FeatureList lacks', () => {
     const twoLookups = [lookup([1, 2]), lookup([2, 3])];
     expect(reading(layout([{ tag: 'vert', lookups: [1] }], twoLookups))()).toBe(1);
@@ -612,7 +631,7 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     const otherScript = syntheticGsub({
       scripts: [
         { tag: 'DFLT', defaultLangSys: { features: [0] } },
-        { tag: 'kana', defaultLangSys: { required: 0x1_93, features: [0] } },
+        { tag: 'kana', defaultLangSys: { features: [0, 0x1_93] } },
       ],
       features: [{ tag: 'vert', lookups: [0] }],
       lookups: [lookup([1, 2])],
