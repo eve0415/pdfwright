@@ -1231,6 +1231,8 @@ describe('the limits of one copy', () => {
       () => copyPage(target, source, 0, { maxCopiedObjects: 1.5 }),
       () => copyPage(target, source, 0, { maxCopiedBytes: 0 }),
       () => copyPage(target, source, 0, { maxCopiedBytes: Number.POSITIVE_INFINITY }),
+      // @ts-expect-error -- a caller without type checking can pass an object with no prototype, which String cannot convert.
+      () => copyPage(target, source, 0, { maxCopiedObjects: { __proto__: null } }),
     ];
     expect(
       calls.map(call => {

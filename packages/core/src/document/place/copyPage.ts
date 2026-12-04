@@ -384,7 +384,7 @@ const ownBoxes = (boxes: EffectiveBoxes): EffectiveBoxes => ({
 const positiveCount = (value: number | undefined, fallback: number, name: string): number => {
   const result = value ?? fallback;
   if (!Number.isSafeInteger(result) || result <= 0) {
-    throw new InvalidArgumentError(`copyPage: ${name} ${String(result)} is not a positive safe integer`);
+    throw new InvalidArgumentError(`copyPage: ${name} ${shownValue(result)} is not a positive safe integer`);
   }
   return result;
 };
