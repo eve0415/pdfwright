@@ -21,6 +21,7 @@ import { OptionalContent } from '../../content/optionalContent.ts';
 import { TintTransforms } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
+import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache } from '../../font/loadFont.ts';
@@ -28,9 +29,14 @@ import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { REGULAR_NUMBER_LENGTH } from '../../parse/numberSpelling.ts';
 
+import { KeptResolutions } from './keptResolutions.ts';
+
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const MAX_GLYPHS = 1_000_000;
+// The colours a walk keeps resolved by value, and the most components a colour kept has, so that the keys they hold stay small.
+const MAX_KEPT_RESOLUTIONS = 4096;
+const MAX_KEYED_COMPONENTS = 32;
 const PAINT_TYPE = pdfName('PaintType').bytes;
 const MCID = pdfName('MCID').bytes;
 const COLORANT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -344,6 +350,12 @@ class PaintWalker {
   private readonly markedSnapshots = new WeakMap<ReadonlyArray<MarkedContent>, ReadonlyArray<PaintMarkedContent>>();
   private readonly transforms = new WeakMap<PaintEvent['state']['ctm'], PaintCommon['transform']>();
   private readonly resolutions = new WeakMap<ColorSpaceUse, Map<ResourceChain, Outcome | typeof CELLS>>();
+  // Resolutions by the space, a family name by its spelling, then the resource chain, then the live reference and the components; see `resolveByValue`.
+  private readonly kept = new KeptResolutions<PdfObject, ResourceChain, Outcome>(MAX_KEPT_RESOLUTIONS);
+  // The object revision the kept resolutions were made at; an edit can change what a kept resolution read without a counted read, such as a tint transform's function, so an edit drops them.
+  private keptRevision = 0;
+  // The indirect objects the walk has read, each of which the parsed-object cache may have dropped and a later read parses again.
+  private indirectReads = 0;
   private readonly blended = new WeakMap<Outcome, Outcome>();
   private readonly transferred = new WeakMap<Outcome, Outcome>();
   private readonly contested = new WeakMap<Outcome, Outcome>();
@@ -357,6 +369,9 @@ class PaintWalker {
 
   constructor(parts: NonNullable<ReturnType<typeof internalsOf>>, visit: (paint: PagePaint) => 'stop' | undefined) {
     this.read = value => {
+      if (value?.kind === 'reference') {
+        this.indirectReads++;
+      }
       try {
         return value?.kind === 'stream' ? value : parts.objects.deref(value);
       } catch (error: unknown) {
@@ -548,6 +563,49 @@ class PaintWalker {
     if (known !== undefined) {
       return known;
     }
+    const resolution = this.resolveByValue(use, chain);
+    if (byResources === undefined) {
+      byResources = new Map();
+      this.resolutions.set(use, byResources);
+    }
+    byResources.set(chain, resolution);
+    return resolution;
+  }
+
+  // The outcome of a use, kept by its value for the walk, so that a colour operator that selects a colour again in the same space and resources resolves nothing again.
+  // Only a resolution that read no indirect object and charged nothing is kept, so that it gives what resolving again would: a read of an indirect object can parse it again, charging and warning, once the parsed-object cache has dropped it, and a tint lookup charges each time. A use in a Pattern space with a pattern, in an Indexed space whose lookup is a stream, or of more than MAX_KEYED_COMPONENTS components, is not kept, nor any past the first MAX_KEPT_RESOLUTIONS.
+  private resolveByValue(use: ColorSpaceUse, chain: ResourceChain): Outcome | typeof CELLS {
+    // An Indexed lookup held in a stream can be an array that an edit set and the caller changes during the walk without another edit, which the palette reads at each selection without a counted read (see `WalkPaintsOptions.forms`).
+    const streamLookup = use.space?.kind === 'array' && use.space.items[3]?.kind === 'reference' && colorSpaceFamily(this.read, use.space) === 'Indexed';
+    if (use.pattern !== undefined || use.components.length > MAX_KEYED_COMPONENTS || streamLookup) {
+      return this.resolveUse(use, chain);
+    }
+    // A family name is the same space however often the content spells it. The reference a space was read from is one `colourIn` hands the tint transforms while no edit has changed it.
+    const space = use.space?.kind === 'name' ? latin1(use.space.bytes) : use.space;
+    const live =
+      use.reference !== undefined && use.revision === this.objects.objectRevision
+        ? `${String(use.reference.objectNumber)} ${String(use.reference.generation)}`
+        : '';
+    const key = `${live}/${use.components.join(' ')}`;
+    if (this.keptRevision !== this.objects.objectRevision) {
+      this.keptRevision = this.objects.objectRevision;
+      this.kept.clear();
+    }
+    const known = this.kept.get(space, chain, key);
+    if (known !== undefined) {
+      return known;
+    }
+    const meter = currentMeter();
+    const used = meter.used;
+    const reads = this.indirectReads;
+    const resolution = this.resolveUse(use, chain);
+    if (resolution !== CELLS && meter.used === used && this.indirectReads === reads) {
+      this.kept.set(space, chain, key, resolution);
+    }
+    return resolution;
+  }
+
+  private resolveUse(use: ColorSpaceUse, chain: ResourceChain): Outcome | typeof CELLS {
     let resolution: Outcome | typeof CELLS = UNRESOLVED;
     const family = colorSpaceFamily(this.read, use.space);
     if (family === 'Pattern') {
@@ -564,11 +622,6 @@ class PaintWalker {
       // A space read before an edit of the document may no longer be what its reference resolves to, so it is not known by the reference.
       resolution = this.colourIn(use.space, use.components, chain, false, use.revision === this.objects.objectRevision ? use.reference : undefined);
     }
-    if (byResources === undefined) {
-      byResources = new Map();
-      this.resolutions.set(use, byResources);
-    }
-    byResources.set(chain, resolution);
     return resolution;
   }
 

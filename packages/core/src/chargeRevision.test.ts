@@ -1,0 +1,649 @@
+import type { LoadOptions, LoadedDocument } from '@pdfwright/core';
+import type { TestObject } from '@pdfwright/core/testing';
+
+import {
+  CHARGE_REVISION,
+  PdfDictionaryEntries,
+  ResourceLimitError,
+  checkPdfX4,
+  compareDocuments,
+  convertToCmyk,
+  createBudget,
+  createDocument,
+  deflateZlib,
+  extractText,
+  listColorants,
+  listFonts,
+  loadDocument,
+  pdfReference,
+  placePage,
+  prepareFlateImage,
+  prepareJpegImage,
+  pt,
+  rect,
+  srgbProfileBytes,
+  walkPaints,
+} from '@pdfwright/core';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { assert, expect, it } from 'vitest';
+
+import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
+
+import expected from './chargeRevisionCharges.json';
+import { imageJpeg } from './document/encodedImageFixture.ts';
+
+const revisionMessage = 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.';
+const expectedInputs = {
+  paintsSource: '6c91e1623913408840822babfb384a5b84937a29a0af1006d5a7d68ddc37d8bd',
+  textSource: 'e0f14616bf13cc67a923ada6e8193d79341b6af53f21c40b12d179583e70eeea',
+  objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
+  filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
+  wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
+  tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
+  sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
+  outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
+  compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
+  compareSourceB: 'f7ab18264584e49c3b6998061b91e2776f0ac43f21eb6f878532fd9c05ca4573',
+  inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
+  jpeg: '4c060bc2a78897bd1f68a98ee5bbd683c73df80e34ec4453a8e3124bbdf763f1',
+  placeSource: 'f19045baab1042fe2d9381779e101d700f93765142979e73e82f30fbc46e4ba9',
+  pngRows: 'abd8690376e389eb5e1d5e334fa75779a82b543d435f47a4856870dd57ff73ef',
+  recoverySource: '4fdba72f25a20b7cef8672debbcbc626707ea09ac8f7bcde412cee2a8ef5f0ac',
+  xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
+  targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
+  imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
+};
+
+// A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
+const onePage = (
+  resources: string,
+  content: string,
+  objects: ReadonlyArray<TestObject>,
+  xref: 'classic' | 'stream' = 'classic',
+  members: ReadonlyArray<TestObject> = [],
+) =>
+  buildPdf([
+    {
+      xref,
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', content) },
+        ...objects,
+      ],
+      objectStreams: members.length === 0 ? [] : [{ number: 90, members }],
+    },
+  ]).bytes;
+
+const flate = (dictionary: string, data: Uint8Array): string => streamBody(`${dictionary}/Filter/FlateDecode`, latin1Text(deflateZlib(data)));
+
+// A clip of four Bézier curves around the middle of the page, which flattening turns into more than 16 edges.
+const CURVE_CLIP = '100 20 m 144 20 180 56 180 100 c 180 144 144 180 100 180 c 56 180 20 144 20 100 c 20 56 56 20 100 20 c h W n';
+const FILL = '0 0 10 10 re f';
+
+const paintsSource = (): Uint8Array<ArrayBuffer> => {
+  const resources = [
+    '/ColorSpace<</IX[/Indexed/DeviceRGB 2 10 0 R]/IC[/ICCBased 11 0 R]/S0[/Separation/Sampled/DeviceCMYK 12 0 R]',
+    '/S2[/Separation/Exponential/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.2 0.9 0.1 0]/N 1>>]',
+    '/S3[/Separation/Stitched/DeviceCMYK<</FunctionType 3/Domain[0 1]/Functions[<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>><</FunctionType 2/Domain[0 1]/C0[1 0 0 0]/C1[1 1 0 0]/N 2>>]/Bounds[0.4]/Encode[0 1 0 1]>>]',
+    '/S4[/DeviceN[/Cyan/Varnish]/DeviceCMYK 13 0 R]>>',
+    '/Shading<</Sh<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 50 30]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 1>>>>>>',
+    '/XObject<</Fm 14 0 R/Im 15 0 R>>/Font<</T3 16 0 R>>',
+  ].join('');
+  const content = [
+    `q 10 10 m 190 10 l 190 190 l 10 190 l h W n /IX cs 1 sc ${FILL} 2 sc ${FILL} 1 sc ${FILL} /IC cs 0.2 0.4 0.6 sc ${FILL}`,
+    `/S0 cs 0.25 scn ${FILL} 0.75 scn ${FILL} 0.25 scn ${FILL} /S2 cs 0.3 scn ${FILL} 0.6 scn ${FILL}`,
+    `/S3 cs 0.2 scn ${FILL} 0.7 scn ${FILL} /S4 cs 0.3 0.6 scn ${FILL} 0.9 0.1 scn ${FILL} /Sh sh Q`,
+    `q ${CURVE_CLIP} /Fm Do /Fm Do 1 0 0 rg /Fm Do /Fm Do q 20 0 0 10 40 40 cm /Im Do Q`,
+    'q 8 0 0 4 60 60 cm BI /W 2 /H 1 /CS /G /BPC 8 ID \u0010ð EI Q 0 0 1 rg BT /T3 12 Tf 30 120 Td (abba) Tj ET Q',
+  ].join(' ');
+  const glyphA = '1000 0 d0 0.2 0.5 0.1 rg 0 0 600 700 re f';
+  const glyphB = '1000 0 0 0 800 700 d1 0 0 800 700 re f';
+  return onePage(resources, content, [
+    { number: 10, body: flate('', Uint8Array.of(255, 0, 0, 0, 128, 255, 20, 40, 60)) },
+    { number: 11, body: flate('/N 3', srgbProfileBytes()) },
+    {
+      number: 12,
+      body: streamBody(
+        '/FunctionType 0/Domain[0 1]/Range[0 1 0 1 0 1 0 1]/Size[3]/BitsPerSample 8',
+        latin1Text(Uint8Array.of(0, 0, 0, 0, 200, 40, 10, 0, 255, 120, 0, 30)),
+      ),
+    },
+    { number: 13, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1 0 1]', '{ 2 copy add 2 div exch 0.5 mul }') },
+    {
+      number: 14,
+      body: flate('/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>', latin1Bytes('0 0 30 30 re f 0.4 g 5 5 20 20 re f 2 w 10 10 m 40 40 l S')),
+    },
+    {
+      number: 15,
+      body: flate('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.of(12, 83, 200, 90, 153, 66)),
+    },
+    {
+      number: 16,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 17 0 R/b 18 0 R>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[1000 1000]/Resources<<>>>>',
+    },
+    { number: 17, body: streamBody('', glyphA) },
+    { number: 18, body: streamBody('', glyphB) },
+  ]);
+};
+
+const textSource = (): Uint8Array<ArrayBuffer> => {
+  const resources =
+    '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[65/A/B/C 97/a/b]>>>>/T3 10 0 R>>';
+  const content = [
+    'q 30 30 140 140 re W n BT /F1 10 Tf 40 150 Td (ABC inside) Tj 0 -110 Td (and the corner) Tj ET Q',
+    `q ${CURVE_CLIP} BT /F1 9 Tf 25 100 Td (left edge text) Tj 60 0 Td (middle) Tj 0 70 Td (top right corner) Tj ET`,
+    '0.8 g 90 95 40 15 re f BT /T3 14 Tf 60 60 Td (ab) Tj ET Q',
+  ].join(' ');
+  return onePage(resources, content, [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 11 0 R/b 12 0 R>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[1000 1000]/Resources<<>>/ToUnicode 13 0 R>>',
+    },
+    { number: 11, body: streamBody('', '1000 0 0 0 800 700 d1 0 0 800 700 re f') },
+    { number: 12, body: streamBody('', '1000 0 0 0 600 700 d1 0 0 m 600 0 l 300 700 l f') },
+    {
+      number: 13,
+      body: streamBody(
+        '',
+        '/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T3 def 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <61> <0078> <62> <0079> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end',
+      ),
+    },
+  ]);
+};
+
+// A file with a cross-reference stream whose object stream 90 holds objects 20 and 21, beside a stream object 22.
+const objectsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [{ number: 22, body: flate('/Kind/Data', latin1Bytes('stream data '.repeat(40))) }], 'stream', [
+    { number: 20, body: `<</Kind/Member/Values[${Array.from({ length: 40 }, (_, index) => String(index * 3)).join(' ')}]/Name(member twenty)>>` },
+    { number: 21, body: '<</Kind/Other/Next 20 0 R>>' },
+  ]);
+
+// ISO 32000-1:2008, 7.4.4: LZW codes of 9 bits, one literal per byte after a clear code, ended by EOD.
+const lzwLiterals = (bytes: Uint8Array): Uint8Array => {
+  const codes = [256, ...bytes, 257];
+  const bits = codes.map(code => code.toString(2).padStart(9, '0')).join('');
+  return Uint8Array.from({ length: Math.ceil(bits.length / 8) }, (_, index) => Number.parseInt(bits.slice(index * 8, index * 8 + 8).padEnd(8, '0'), 2));
+};
+
+// ISO 32000-1:2008, 7.4.3: each group of four bytes as five base-85 digits, `z` for four zeros, a partial last group, and the end marker.
+const ascii85 = (bytes: Uint8Array): string => {
+  let text = '';
+  for (let offset = 0; offset < bytes.length; offset += 4) {
+    const group = bytes.subarray(offset, offset + 4);
+    const padded = [...group, 0, 0, 0].slice(0, 4);
+    let value = padded.reduce((sum, byte) => sum * 256 + byte, 0);
+    if (group.length === 4 && value === 0) {
+      text += 'z';
+      continue;
+    }
+    const digits = Array.from({ length: 5 }, () => {
+      const digit = value % 85;
+      value = Math.floor(value / 85);
+      return String.fromCodePoint(digit + 33);
+    }).toReversed();
+    text += digits.slice(0, group.length + 1).join('');
+  }
+  return `${text}~>`;
+};
+
+// ISO 32000-1:2008, 7.4.5: a literal run of the first bytes, a repeat run, and EOD.
+const runLength = (literal: Uint8Array, repeated: number, count: number): Uint8Array =>
+  Uint8Array.of(literal.length - 1, ...literal, 257 - count, repeated, 128);
+
+const PAYLOAD = latin1Bytes(Array.from({ length: 60 }, (_, index) => `line ${String(index)} of the payload; `).join(''));
+
+// Rows of four bytes, each led by PNG filter type 2, Up (ISO 32000-1:2008, 7.4.4.4).
+const upRows = Uint8Array.from({ length: 40 }, (_, index) => (index % 5 === 0 ? 2 : index % 7));
+
+const FILTERS = {
+  none: 10,
+  flate: 11,
+  flatePng: 12,
+  lzw: 13,
+  lzwTiff: 14,
+  asciiHex: 15,
+  ascii85: 16,
+  runLength: 17,
+  chain: 18,
+  crypt: 19,
+} as const satisfies Record<string, number>;
+
+const filtersSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', FILL, [
+    { number: FILTERS.none, body: streamBody('', latin1Text(PAYLOAD)) },
+    { number: FILTERS.flate, body: flate('', PAYLOAD) },
+    { number: FILTERS.flatePng, body: flate('/DecodeParms<</Predictor 12/Columns 4>>', upRows) },
+    { number: FILTERS.lzw, body: streamBody('/Filter/LZWDecode', latin1Text(lzwLiterals(PAYLOAD.subarray(0, 200)))) },
+    { number: FILTERS.lzwTiff, body: streamBody('/Filter/LZWDecode/DecodeParms<</Predictor 2/Columns 4>>', latin1Text(lzwLiterals(PAYLOAD.subarray(0, 64)))) },
+    { number: FILTERS.asciiHex, body: streamBody('/Filter/ASCIIHexDecode', `${PAYLOAD.toHex()}>`) },
+    { number: FILTERS.ascii85, body: streamBody('/Filter/ASCII85Decode', ascii85(PAYLOAD)) },
+    { number: FILTERS.runLength, body: streamBody('/Filter/RunLengthDecode', latin1Text(runLength(PAYLOAD.subarray(0, 100), 0x2a, 120))) },
+    { number: FILTERS.chain, body: streamBody('/Filter[/ASCIIHexDecode/FlateDecode]', `${deflateZlib(PAYLOAD).toHex()}>`) },
+    // ISO 32000-1:2008, 7.4.10: the Identity crypt filter passes the data through unchanged.
+    { number: FILTERS.crypt, body: streamBody('/Filter[/Crypt/FlateDecode]/DecodeParms[<</Name/Identity>>null]', latin1Text(deflateZlib(PAYLOAD))) },
+  ]);
+
+// A page whose content stream says it is 5 bytes long, where its data runs past several blocks of 1,024 bytes to its endstream.
+const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
+  const content = `0 0 1 rg ${'0 0 1 1 re f\n'.repeat(300)}`;
+  return onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n${content}\nendstream` }]);
+};
+
+// `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
+const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
+  const text = latin1Text(objectsSource());
+  const at = text.lastIndexOf('/Length ') + '/Length '.length;
+  const digits = /^\d+/u.exec(text.slice(at))?.[0] ?? '';
+  return latin1Bytes(`${text.slice(0, at)}${'1'.padEnd(digits.length, '0')}${text.slice(at + digits.length)}`);
+};
+
+// The bytes cut into segments at one offset for each of `marks`: the end of the first occurrence of its text after the previous mark's text, plus its distance.
+const segmentsAt = (bytes: Uint8Array, marks: ReadonlyArray<readonly [string, number]>): Array<Uint8Array> => {
+  const text = latin1Text(bytes);
+  const cuts: Array<number> = [];
+  let from = 0;
+  for (const [mark, distance] of marks) {
+    from = text.indexOf(mark, from) + mark.length;
+    cuts.push(from + distance);
+  }
+  return [0, ...cuts].map((start, index, starts) => bytes.slice(start, starts[index + 1] ?? bytes.length));
+};
+
+// A file whose startxref points past its end, so that loading reconstructs its cross-reference data from the objects it finds.
+// It holds two copies each of objects 30 and 31 with the same length and their keys in the opposite order, which are equal values, with 31 nested 300 levels deep.
+// It also holds stream 32, whose Length points at white space that endstream does not follow, and object stream 40, whose members 50 and 51 share one dictionary with a repeated key.
+const RECOVERY_DEPTH = 300;
+const recoverySource = (): Uint8Array<ArrayBuffer> => {
+  const nested = `${'<</K '.repeat(RECOVERY_DEPTH)}0${'>>'.repeat(RECOVERY_DEPTH)}`;
+  const { text } = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', FILL) },
+        { number: 30, body: '<</First 1/Second(two)>>' },
+        { number: 31, body: `<</A 1/Deep ${nested}>>` },
+        { number: 32, body: '<</Length 3>>\nstream\nabc   def\nendstream' },
+        { number: 40, body: streamBody('/Type/ObjStm/N 2/First 10', '50 0 51 0 <</Kind 1/Kind 2>>') },
+        { number: 30, body: '<</Second(two)/First 1>>' },
+        { number: 31, body: `<</Deep ${nested}/A 1>>` },
+      ],
+    },
+  ]);
+  const at = text.lastIndexOf('startxref\n') + 'startxref\n'.length;
+  const digits = /^\d+/u.exec(text.slice(at))?.[0] ?? '';
+  return latin1Bytes(`${text.slice(0, at)}${'9'.repeat(digits.length)}${text.slice(at + digits.length)}`);
+};
+const recoveryOptions = { maxNesting: RECOVERY_DEPTH + 10 } as const satisfies LoadOptions;
+
+// A page that shows an inline image whose ASCIIHexDecode filter decides where its data ends (ISO 32000-1:2008, 8.9.7).
+const inlineSource = (): Uint8Array<ArrayBuffer> => onePage('', 'q 8 0 0 4 60 60 cm BI /W 2 /H 1 /CS /G /BPC 8 /F /AHx ID 10f0> EI Q', []);
+
+// A page that paints an RGB image of 4 by 4 samples, which conversion replaces with data it generates when the image is read.
+const imageSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/XObject<</Im 10 0 R>>', 'q 40 0 0 40 10 10 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 4/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8',
+        Uint8Array.from({ length: 48 }, (_, index) => (index * 37 + 11) % 256),
+      ),
+    },
+  ]);
+
+// A page to place with every part placement reads outside its content: an output intent the catalog lists directly, a structure tree, an optional content configuration and two groups, a page group, a printable and a hidden annotation, Resources a second page inherits, two subset fonts with one tag, an annotation reached from the resources, and content in two streams.
+const placeSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        {
+          number: 1,
+          body: '<</Type/Catalog/Pages 2 0 R/OutputIntents[9 0 R]/StructTreeRoot 10 0 R/OCProperties<</OCGs[20 0 R 21 0 R]/D<</OFF[21 0 R]/Order[20 0 R 21 0 R]>>>>>>',
+        },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 11 0 R]/Count 2/MediaBox[0 0 140 100]/Resources 5 0 R>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/Resources 5 0 R/Contents[4 0 R 6 0 R]/Group<</S/Transparency/CS/DeviceRGB/K true>>/Annots[7 0 R 8 0 R]/StructParents 0>>',
+        },
+        { number: 4, body: streamBody('', '/OC /A BDC BT /F1 10 Tf 15 15 Td (A) Tj ET EMC') },
+        { number: 5, body: '<</Font<</F1 12 0 R/F2 13 0 R>>/Properties<</A 20 0 R/B 21 0 R/N 14 0 R>>>>' },
+        { number: 6, body: flate('', latin1Bytes('/OC /B BDC BT /F2 10 Tf 40 15 Td (B) Tj ET EMC /P <</MCID 0>> BDC 0 0 5 5 re f EMC')) },
+        { number: 7, body: '<</Type/Annot/Subtype/Square/Rect[0 0 9 9]/F 4>>' },
+        { number: 8, body: '<</Type/Annot/Subtype/Square/Rect[0 0 9 9]/F 6>>' },
+        { number: 9, body: '<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier(FOGRA39)>>' },
+        { number: 10, body: '<</Type/StructTreeRoot/K[15 0 R]/ParentTree<</Nums[0[15 0 R]]>>>>' },
+        { number: 11, body: '<</Type/Page/Parent 2 0 R>>' },
+        { number: 12, body: '<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Helvetica/Encoding/WinAnsiEncoding>>' },
+        { number: 13, body: '<</Type/Font/Subtype/Type1/BaseFont/ABCDEF+Times-Roman/Encoding/WinAnsiEncoding>>' },
+        { number: 14, body: '<</Type/Annot/Subtype/Text/Rect[0 0 1 1]/Contents(note)>>' },
+        { number: 15, body: '<</Type/StructElem/S/P/P 10 0 R/Pg 3 0 R/K 0>>' },
+        { number: 20, body: '<</Type/OCG/Name(A)>>' },
+        { number: 21, body: '<</Type/OCG/Name(B)>>' },
+      ],
+    },
+  ]).bytes;
+
+// A page with an optional content group of its own, listed in its catalog's configuration, to place a page into.
+const targetSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R]/D<</ON[5 0 R]/Order[5 0 R]>>>>>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Resources<</Properties<</T 5 0 R>>>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', `/OC /T BDC ${FILL} EMC`) },
+        { number: 5, body: '<</Type/OCG/Name(T)>>' },
+      ],
+    },
+  ]).bytes;
+
+// Two pages: the first draws content from two streams that the files divide at different line feeds, which joined with a line feed between them are the same (ISO 32000-1:2008, 7.7.3.3, Table 30), and the second and the catalog's Lang differ between them.
+const compareSource = (language: string, fill: string, parts: readonly [string, string]): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R/Lang(${language})>>` },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2/MediaBox[0 0 100 100]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Contents[4 0 R 5 0 R]>>' },
+        { number: 4, body: streamBody('', parts[0]) },
+        { number: 5, body: streamBody('', parts[1]) },
+        { number: 6, body: '<</Type/Page/Parent 2 0 R/Contents 7 0 R>>' },
+        { number: 7, body: streamBody('', `${fill} 0 0 40 40 re f`) },
+      ],
+    },
+  ]).bytes;
+
+// An image of 4 by 3 grey samples, each row led by PNG filter type 2, Up (ISO 32000-1:2008, 7.4.4.4).
+const pngRows = Uint8Array.of(2, 10, 20, 30, 40, 2, 5, 0, 250, 1, 2, 0, 7, 3, 9);
+
+// A page that selects two Separation spaces in turn, four times each, whose tint transforms are indirect Type 2 functions; loaded with a small maxDecodedBytes, the walk keeps too few bytes of built transforms to hold both, so it builds each again.
+const tintsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage(
+    '/ColorSpace<</A[/Separation/Gold/DeviceCMYK 10 0 R]/B[/Separation/Silver/DeviceCMYK 11 0 R]>>',
+    Array.from({ length: 4 }, () => `/A cs 0.5 scn ${FILL} /B cs 0.5 scn ${FILL}`).join(' '),
+    [
+      { number: 10, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.2 0.8 0.1]/N 1>>' },
+      { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.1 0.1 0.1 0.3]/N 1>>' },
+    ],
+  );
+
+const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
+const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
+  Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
+
+const refusedForBytes = (run: () => void): boolean => {
+  try {
+    run();
+    return false;
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError && error.reason === 'max-processed-bytes') {
+      return true;
+    }
+    throw error;
+  }
+};
+
+// The smallest maxProcessedBytes `run` is not refused under, by bisection.
+const smallestLimit = (run: (maxProcessedBytes: number) => void): number => {
+  let low = 0;
+  let high = 1 << 24;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (
+      refusedForBytes(() => {
+        run(middle);
+      })
+    ) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+};
+
+type Input = Uint8Array | ReadonlyArray<Uint8Array>;
+
+// The smallest maxProcessedBytes `input` loads under; loading charges no budget.
+const loadCharge = (input: Input, options: LoadOptions = {}): number =>
+  smallestLimit(maxProcessedBytes => loadDocument(input, { ...options, maxProcessedBytes }));
+
+// Documents opened afresh for one measurement, and the call to measure on them.
+interface Opened {
+  readonly documents: ReadonlyArray<LoadedDocument>;
+  readonly call: () => void;
+}
+
+// The processed bytes a call charges a budget that lists the documents it was opened with, after checking that a budget of exactly that many bytes lets it run and one byte fewer refuses it.
+const chargedOn = (open: () => Opened): number => {
+  const run = (maxProcessedBytes?: number) => {
+    const { documents, call } = open();
+    const budget = createBudget(documents, maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
+    budget.run(() => {
+      call();
+      return undefined;
+    });
+    return budget.processedBytes.spent;
+  };
+  const spent = run();
+  expect(
+    [refusedForBytes(() => run(spent)), refusedForBytes(() => run(spent - 1))],
+    'A budget of the charge must run the call and one byte fewer refuse it.',
+  ).toStrictEqual([false, true]);
+  return spent;
+};
+
+// The processed bytes `call` charges a budget on a freshly loaded document.
+const charged = (input: Input, call: (document: LoadedDocument) => void): number =>
+  chargedOn(() => {
+    const document = loadDocument(input);
+    return {
+      documents: [document],
+      call: () => {
+        call(document);
+      },
+    };
+  });
+
+// The processed bytes of placing the first page of `source` into a loaded `target` and drawing it on the target's first page, which writes the placed objects into the target, charged to a budget that lists both.
+const drawnPlacement = (source: Input, target: Input): number =>
+  chargedOn(() => {
+    const from = loadDocument(source);
+    const into = loadDocument(target);
+    return {
+      documents: [from, into],
+      call: () => {
+        const form = placePage(into, from, 0);
+        into.page(0).appendContent(content => {
+          content.form(form, [1, 0, 0, 1, 0, 0]);
+        });
+      },
+    };
+  });
+
+// The document with its content stream replaced and its page given another MediaBox.
+const edited = (document: LoadedDocument): LoadedDocument => {
+  document.replaceStreamData(pdfReference(4, 0), latin1Bytes('0.5 g 0 0 20 20 re f'), { filter: 'FlateDecode' });
+  document.page(0).setBox('MediaBox', rect(pt(0), pt(0), pt(210), pt(210)));
+  return document;
+};
+
+const conversionOptions = {
+  sourceRgbProfile: srgbProfileBytes(),
+  outputProfile: outputProfileBytes,
+  outputIntent: { outputConditionIdentifier: 'Proof press', info: 'Synthetic CMYK' },
+};
+
+it('pins the charge revision and the processed bytes of fixed inspections', async () => {
+  expect(CHARGE_REVISION, 'Set expected.revision to CHARGE_REVISION and record the charges for it.').toBe(expected.revision);
+  const inputs = {
+    paintsSource: paintsSource(),
+    textSource: textSource(),
+    objectsSource: objectsSource(),
+    filtersSource: filtersSource(),
+    wrongLengthSource: wrongLengthSource(),
+    tintsSource: tintsSource(),
+    xrefLengthSource: xrefLengthSource(),
+    recoverySource: recoverySource(),
+    inlineSource: inlineSource(),
+    imageSource: imageSource(),
+    placeSource: placeSource(),
+    targetSource: targetSource(),
+    compareSourceA: compareSource('en', '0.5 g', ['0 0 1 rg\n10 10 30 30 re f', '1 0 0 rg 50 50 20 20 re f']),
+    compareSourceB: compareSource('de', '0.25 g', ['0 0 1 rg', '10 10 30 30 re f\n1 0 0 rg 50 50 20 20 re f']),
+    pngRows: Uint8Array.from(pngRows),
+    jpeg: Uint8Array.from(imageJpeg(3)),
+    sourceRgbProfile: Uint8Array.from(conversionOptions.sourceRgbProfile),
+    outputProfile: Uint8Array.from(conversionOptions.outputProfile),
+  };
+  assert.deepEqual(
+    await hashBytes(inputs),
+    expectedInputs,
+    'An input fixture changed. Record its new hash and any resulting charges at the same CHARGE_REVISION.',
+  );
+  const paints = inputs.paintsSource;
+  // The objects file cut inside its page's content stream and inside the dictionary and the data of stream 22, object stream 90 and its cross-reference stream, and the paints file cut inside its content stream.
+  const segments = segmentsAt(inputs.objectsSource, [
+    ['0 0 10 10 re f', -9],
+    ['/Kind/Data', 0],
+    ['stream\n', 5],
+    ['/Type/ObjStm', 0],
+    ['stream\n', 3],
+    ['/Type/XRef', 0],
+    ['stream\n', 5],
+  ]);
+  const paintsSegments = segmentsAt(paints, [['/S0 cs', 0]]);
+  const text = inputs.textSource;
+  const placed = { structureBytes: 0, partsStructureBytes: 0 };
+  const twoEntries = (() => {
+    const document = loadDocument(paints);
+    const budget = createBudget([document]);
+    budget.run(() => walkPaints(document, 0, () => undefined));
+    const first = budget.processedBytes.spent;
+    budget.run(() => extractText(document, 0));
+    return [first, budget.processedBytes.spent];
+  })();
+  const charges = {
+    'loadDocument.paints': loadCharge(paints),
+    'loadDocument.objectStreams': loadCharge(inputs.objectsSource),
+    'loadDocument.wrongLength': loadCharge(inputs.xrefLengthSource),
+    'loadDocument.recovered': loadCharge(inputs.recoverySource, recoveryOptions),
+    'loadDocument.segments': loadCharge(segments),
+    'get.stream': charged(inputs.objectsSource, document => document.get(pdfReference(22, 0))),
+    'get.compressed': charged(inputs.objectsSource, document => document.get(pdfReference(20, 0))),
+    'read.stream': charged(inputs.objectsSource, document => document.read(pdfReference(22, 0))),
+    'get.segments': charged(segments, document => document.get(pdfReference(22, 0))),
+    'get.compressedSegments': charged(segments, document => document.get(pdfReference(20, 0))),
+    'set.segments': charged(inputs.objectsSource, document => {
+      document.set(pdfReference(22, 0), {
+        kind: 'stream',
+        dictionary: new PdfDictionaryEntries(),
+        data: { byteLength: 7, spans: [latin1Bytes('0 g '), latin1Bytes('0 G')] },
+      });
+    }),
+    'set.resizable': charged(inputs.objectsSource, document => {
+      // An array in a resizable buffer is copied into one of fixed length when the stream is set, since the caller can shrink it.
+      const data = new Uint8Array(new ArrayBuffer(1000, { maxByteLength: 2000 }));
+      data.fill(0x20);
+      document.set(pdfReference(22, 0), { kind: 'stream', dictionary: new PdfDictionaryEntries(), data });
+    }),
+    ...Object.fromEntries(
+      Object.entries(FILTERS).map(([name, number]) => [
+        `decodeStream.${name}`,
+        charged(inputs.filtersSource, document => document.decodeStream(pdfReference(number, 0))),
+      ]),
+    ),
+    'decodeStream.wrongLength': charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.segments': charged(segments, document => document.decodeStream(pdfReference(22, 0))),
+    'decodeStream.converted': chargedOn(() => {
+      const document = loadDocument(inputs.imageSource);
+      convertToCmyk(document, conversionOptions);
+      return {
+        documents: [document],
+        call: () => {
+          document.decodeStream(pdfReference(10, 0));
+        },
+      };
+    }),
+    'walkPaints.everyDraw': charged(paints, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.oncePerState': charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.tintsRebuilt': chargedOn(() => {
+      const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });
+      return {
+        documents: [document],
+        call: () => {
+          walkPaints(document, 0, () => undefined);
+        },
+      };
+    }),
+    'walkPaints.wrongLength': charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
+    'walkPaints.inlineFilter': charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
+    'extractText.clips': charged(text, document => extractText(document, 0)),
+    'listColorants.paints': charged(paints, document => listColorants(document)),
+    'listFonts.text': charged(text, document => listFonts(document)),
+    'placePage.paints': charged(paints, document => {
+      placed.structureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
+    }),
+    'placePage.structureBytes': 0,
+    'placePage.parts': charged(inputs.placeSource, document => {
+      placed.partsStructureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
+    }),
+    'placePage.partsStructureBytes': 0,
+    'placePage.segments': drawnPlacement(paintsSegments, inputs.objectsSource),
+    'placePage.loadedTarget': drawnPlacement(inputs.placeSource, inputs.targetSource),
+    'convertToCmyk.paints': charged(paints, document => convertToCmyk(document, conversionOptions)),
+    'convertToCmyk.imageBytes': (() => {
+      const document = loadDocument(paints);
+      const budget = createBudget([document]);
+      budget.run(() => convertToCmyk(document, conversionOptions));
+      return budget.imageBytes.spent;
+    })(),
+    'save.full': charged(paints, document => edited(document).save({ mode: 'full' }).toBytes()),
+    'save.fullPacked': charged(paints, document => edited(document).save({ mode: 'full', objectStreams: 'generate' }).toBytes()),
+    'save.incremental': charged(paints, document => edited(document).save({ mode: 'incremental' }).toBytes()),
+    'checkPdfX4.paints': charged(paints, document => checkPdfX4(document)),
+    'compareDocuments.pages': chargedOn(() => {
+      const a = loadDocument(inputs.compareSourceA);
+      const b = loadDocument(inputs.compareSourceB);
+      return {
+        documents: [a, b],
+        call: () => {
+          compareDocuments(a, b);
+        },
+      };
+    }),
+    'prepareFlateImage.png': smallestLimit(maxProcessedBytes =>
+      prepareFlateImage(
+        {
+          width: 4,
+          height: 3,
+          components: 1,
+          bitsPerComponent: 8,
+          data: deflateZlib(inputs.pngRows),
+          decodeParms: { predictor: 12, columns: 4, colors: 1, bitsPerComponent: 8 },
+        },
+        { maxProcessedBytes },
+      ),
+    ),
+    'prepareJpegImage.rgb': smallestLimit(maxProcessedBytes =>
+      prepareJpegImage({ width: 8, height: 8, components: 3, bitsPerComponent: 8, data: inputs.jpeg }, { maxProcessedBytes }),
+    ),
+    'budget.firstEntry': twoEntries[0],
+    'budget.bothEntries': twoEntries[1],
+  };
+  charges['placePage.structureBytes'] = placed.structureBytes;
+  charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
+  assert.deepStrictEqual(charges, expected.charges, revisionMessage);
+});
