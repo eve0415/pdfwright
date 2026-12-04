@@ -103,14 +103,14 @@ const dataStartAfter = (lexer: Lexer, keywordEnd: number): number => {
 };
 
 // ISO 32000-1:2008, 7.3.8.2, Table 5, Length: "The number of bytes from the beginning of the line following the keyword stream to the last byte just before the keyword endstream. (There may be an additional EOL marker, preceding endstream, that is not included in the count".
-// Where the white space after the data ends, whether endstream starts there, and the bytes of white space read to find out that no earlier read had.
+// Where the white space after the data ends, whether endstream starts there, and the bytes of white space read to find out that are left to charge: none with an index, which charges what it reads.
 interface DataEnding {
   readonly position: number;
   readonly found: boolean;
   readonly read: number;
 }
 
-const endstreamAfterData = (lexer: Lexer, dataEnd: number, endstreams: EndstreamIndex | undefined): DataEnding => {
+const endstreamAfterData = (lexer: Lexer, dataEnd: number, endstreams: EndstreamIndex | undefined, meter: WorkBudget): DataEnding => {
   let position = dataEnd;
   if (!lexer.atEnd(position) && lexer.bytes[position] === 0x0d) {
     position++;
@@ -119,9 +119,8 @@ const endstreamAfterData = (lexer: Lexer, dataEnd: number, endstreams: Endstream
     position++;
   }
   if (endstreams !== undefined) {
-    const reach = endstreams.blankEnd(lexer.base + position);
-    const end = reach.end - lexer.base;
-    return { position: end, found: matchesAt(lexer, end, ENDSTREAM), read: reach.read };
+    const end = endstreams.blankEnd(lexer.base + position, meter).end - lexer.base;
+    return { position: end, found: matchesAt(lexer, end, ENDSTREAM), read: 0 };
   }
   while (!lexer.atEnd(position) && isWhitespace(lexer.bytes[position] ?? 0)) {
     position++;
@@ -215,11 +214,11 @@ const streamExtent = (
   meter: WorkBudget,
 ): StreamExtent => {
   if (length !== undefined) {
-    const endstream = endstreamAfterData(lexer, dataStart + length, context.endstreams);
+    const endstream = endstreamAfterData(lexer, dataStart + length, context.endstreams, meter);
     if (endstream.found) {
       return { dataStart, dataEnd: dataStart + length, endstreamEnd: endstream.position + ENDSTREAM.length };
     }
-    // The white space read where the Length points, which does not end the data there, is charged; with an index, only what no earlier read had read, so that many Lengths pointing into one run of it read and charge it once.
+    // The white space read where the Length points, which does not end the data there, is charged; an index charges it as it reads it, only what no earlier read had read, so that many Lengths pointing into one run of it read and charge it once.
     meter.charge(endstream.read);
   }
   const found = searchEndstream(lexer, dataStart, context, meter);
@@ -310,7 +309,7 @@ const blankEnd = (source: ByteSource, offset: number, meter: WorkBudget): number
 
 /**
  * Reads the ending of stream data that ends at `dataEnd` in `window` from the source, scanning each byte once across segments, so that no window has to hold the ending; undefined when endstream does not follow the data there.
- * It reads what a parse of one window reads and charges what that parse charges, and charges as well the white space after the end-of-line marker before endstream; when endstream does not follow it, only the white space that no earlier read of `endstreams` had read is charged.
+ * It reads what a parse of one window reads and charges what that parse charges, and charges as well the white space after the end-of-line marker before endstream; `endstreams` charges the blocks of a long run of it as it reads them, and when endstream does not follow it, only those are charged.
  */
 const endingInSource = (
   source: ByteSource,
@@ -326,13 +325,16 @@ const endingInSource = (
   if (source.byteAt(position) === 0x0a) {
     position++;
   }
-  const reach = endstreams?.blankEnd(position);
+  const reach = endstreams?.blankEnd(position, meter);
   const keyword = reach?.end ?? source.blankEnd(position, false);
-  if (!ENDSTREAM.every((byte, index) => source.byteAt(keyword + index) === byte)) {
-    meter.charge(reach?.read ?? keyword - position);
+  const found = ENDSTREAM.every((byte, index) => source.byteAt(keyword + index) === byte);
+  if (reach === undefined || found) {
+    // A Length that holds is charged its white space as a parse without the index charges it, less what the index charged for it.
+    meter.charge(Math.max(0, keyword - position - (reach?.read ?? 0)));
+  }
+  if (!found) {
     return undefined;
   }
-  meter.charge(keyword - position);
   return endingAfter(source, window, keyword + ENDSTREAM.length, { context, meter, endstreams: undefined });
 };
 
@@ -350,9 +352,7 @@ const endingAfter = (
     if (endstreams === undefined) {
       return blankEnd(source, offset, meter);
     }
-    const reach = endstreams.commentEnd(offset);
-    meter.charge(reach.read);
-    return reach.end;
+    return endstreams.commentEnd(offset, meter).end;
   };
   // ISO 32000-1:2008, 7.3.10: endobj closes the object, and a missing one is repaired where the next structure starts.
   const closing = tokenAt(source, window, blank(endstreamEnd), context, meter);

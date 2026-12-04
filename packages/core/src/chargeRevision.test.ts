@@ -39,6 +39,8 @@ const expectedInputs = {
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
+  blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
+  paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   rangeSource: 'f72f08e5801884aee414f0906e74530941491718d54d33aaf67d4b23241b6f7a',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
@@ -48,6 +50,7 @@ const expectedInputs = {
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
   jpeg: '4c060bc2a78897bd1f68a98ee5bbd683c73df80e34ec4453a8e3124bbdf763f1',
   placeSource: 'f19045baab1042fe2d9381779e101d700f93765142979e73e82f30fbc46e4ba9',
+  indirectContentsSource: '8285e8384e78e353f1e242a27d13bf20a163dc961df8275d12ef5a75c21e0228',
   pngRows: 'abd8690376e389eb5e1d5e334fa75779a82b543d435f47a4856870dd57ff73ef',
   recoverySource: '4fdba72f25a20b7cef8672debbcbc626707ea09ac8f7bcde412cee2a8ef5f0ac',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
@@ -233,6 +236,10 @@ const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
   return onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n${content}\nendstream` }]);
 };
 
+// A page whose content stream says it is 5 bytes long, where its data holds an endstream keyword in a comment followed by 2,000 spaces, which the search reads to see whether endobj follows, before the endstream that ends it.
+const blankRunSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n0 0 1 rg % endstream${' '.repeat(2000)}\n0 0 1 1 re f\nendstream` }]);
+
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
   const text = latin1Text(objectsSource());
@@ -328,6 +335,25 @@ const placeSource = (): Uint8Array<ArrayBuffer> =>
         { number: 15, body: '<</Type/StructElem/S/P/P 10 0 R/Pg 3 0 R/K 0>>' },
         { number: 20, body: '<</Type/OCG/Name(A)>>' },
         { number: 21, body: '<</Type/OCG/Name(B)>>' },
+      ],
+    },
+  ]).bytes;
+
+// A page whose content stream's Length holds, with 3,000 spaces between its data and its endstream, which the index reads partly in blocks.
+const paddedLengthSource = (): Uint8Array<ArrayBuffer> => onePage('', '', [{ number: 4, body: `<</Length 8>>\nstream\n0 0 1 rg${' '.repeat(3000)}endstream` }]);
+
+// A page whose Contents is an array of its content stream held in an object of its own.
+const indirectContentsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Contents 9 0 R>>' },
+        { number: 4, body: streamBody('', '0 0 1 rg 0 0 10 10 re f') },
+        { number: 9, body: '[4 0 R]' },
       ],
     },
   ]).bytes;
@@ -503,6 +529,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     objectsSource: objectsSource(),
     filtersSource: filtersSource(),
     wrongLengthSource: wrongLengthSource(),
+    blankRunSource: blankRunSource(),
+    paddedLengthSource: paddedLengthSource(),
     tintsSource: tintsSource(),
     rangeSource: rangeSource(),
     xrefLengthSource: xrefLengthSource(),
@@ -510,6 +538,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     inlineSource: inlineSource(),
     imageSource: imageSource(),
     placeSource: placeSource(),
+    indirectContentsSource: indirectContentsSource(),
     targetSource: targetSource(),
     compareSourceA: compareSource('en', '0.5 g', ['0 0 1 rg\n10 10 30 30 re f', '1 0 0 rg 50 50 20 20 re f']),
     compareSourceB: compareSource('de', '0.25 g', ['0 0 1 rg', '10 10 30 30 re f\n1 0 0 rg 50 50 20 20 re f']),
@@ -576,6 +605,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       ]),
     ),
     'decodeStream.wrongLength': charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.blankRun': charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.paddedLength': charged(inputs.paddedLengthSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.segments': charged(segments, document => document.decodeStream(pdfReference(22, 0))),
     'decodeStream.converted': chargedOn(() => {
       const document = loadDocument(inputs.imageSource);
@@ -612,6 +643,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       placed.partsStructureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
     }),
     'placePage.partsStructureBytes': 0,
+    'placePage.arrayStructureBytes': placePage(createDocument(), loadDocument(inputs.indirectContentsSource), 0).placement.structureBytes,
     'placePage.segments': drawnPlacement(paintsSegments, inputs.objectsSource),
     'placePage.loadedTarget': drawnPlacement(inputs.placeSource, inputs.targetSource),
     'convertToCmyk.paints': charged(paints, document => convertToCmyk(document, conversionOptions)),
