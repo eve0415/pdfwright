@@ -3,6 +3,7 @@ import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 import type { MarkPlacement } from './markPlacement.ts';
 
+import { cffGlyphBoxes } from '../cff/charstring.ts';
 import { hasMarkCodePoints, mapCluster, sourceClusters, textUnits } from '../fontFile/textUnits.ts';
 import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
@@ -34,6 +35,17 @@ export interface PreparedText {
   readonly commit: () => void;
 }
 
+// The ink bounds of a font's glyphs: TrueType's from their `glyf` headers, CFF's from their charstrings.
+const boundsOf = (font: OpenTypeFont, internals: OpenTypeInternals): TrueTypeGlyphBounds['bounds'] | undefined => {
+  if (internals.outlines === 'cff') {
+    const table = internals.tables.get('CFF ');
+    return table === undefined ? undefined : cffGlyphBoxes(table, internals.cff, font.unitsPerEm);
+  }
+  const loca = internals.tables.get('loca');
+  const glyf = internals.tables.get('glyf');
+  return loca === undefined || glyf === undefined ? undefined : glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
+};
+
 export const textRun = (
   text: string,
   font: OpenTypeFont,
@@ -53,7 +65,7 @@ export const textRun = (
   const units: Array<EncodedTextUnit> = [];
   const spans: Array<TextSpan> = [];
   const scale = 1000 / font.unitsPerEm;
-  let bounds: TrueTypeGlyphBounds['bounds'] | undefined;
+  let bounds: TrueTypeGlyphBounds['bounds'] | 'none' | undefined;
   for (const cluster of sourceClusters(text)) {
     const { glyphs, composed } = mapCluster(cluster.units, font, internals);
     const base = glyphs[0];
@@ -80,13 +92,10 @@ export const textRun = (
     let placeMark: ReturnType<typeof markPlacer> | undefined;
     for (const glyph of glyphs) {
       if (placeMarks && glyph.mark) {
-        const loca = internals.tables.get('loca');
-        const glyf = internals.tables.get('glyf');
-        if (bounds === undefined && internals.outlines === 'truetype' && loca !== undefined && glyf !== undefined) {
-          bounds = glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
-        }
-        placeMark ??= markPlacer(bounds?.(base.glyph), font.advanceWidth(base.glyph) * scale);
-        marks.push(placeMark(bounds?.(glyph.glyph), font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
+        bounds ??= boundsOf(font, internals) ?? 'none';
+        const boxOf = bounds === 'none' ? undefined : bounds;
+        placeMark ??= markPlacer(boxOf?.(base.glyph), font.advanceWidth(base.glyph) * scale);
+        marks.push(placeMark(boxOf?.(glyph.glyph), font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
         units.push({ glyph: glyph.glyph, text: '', positioned: true });
       }
     }
