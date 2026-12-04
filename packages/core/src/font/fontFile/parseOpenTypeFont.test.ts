@@ -715,6 +715,12 @@ describe('vertical glyph metrics', () => {
     expect(allVerticalMetrics(woffFile(withField(shortLoca, 'vhea', 0, 0x00_01_00_00, 4), { compress: ['vhea', 'vmtx'] }))).toStrictEqual(expected);
   });
 
+  it('returns frozen vertical metrics', () => {
+    const metrics = parseOpenTypeFont(trueType).verticalMetrics(1);
+    expect(metrics).toStrictEqual({ advanceHeight: 1100, topSideBearing: -30, originY: 530 });
+    expect(Object.isFrozen(metrics)).toBe(true);
+  });
+
   it.each([
     [1, [40_000, 40_000, 40_000, 40_000], [...words(40_000, 21), ...i16(-30, 46, -12)]],
     [2, [40_000, 1100, 1100, 1100], [...words(40_000, 21, 1100), ...i16(-30, 46, -12)]],
