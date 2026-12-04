@@ -22,6 +22,7 @@ This page covers saving a document made with `createDocument`. The [README](../R
 | `@pdfwright/core`        | `cmykPdfX`               | A streamed PDF/X-4 full save after CMYK conversion of fills, Separation and Indexed colours, XObject and inline images, forms, transparency groups, a luminosity mask and axial shading.                                                                                                                                      |
 | `@pdfwright/core`        | `cmykMesh`               | A full save after CMYK conversion of Coons patch shading.                                                                                                                                                                                                                                                                     |
 | `@pdfwright/core`        | `cffFont`                | A CID-keyed CFF font embedded as CIDFontType0C, with text shown and positioned glyphs that copy a glyph under a second CID.                                                                                                                                                                                                   |
+| `@pdfwright/core`        | `verticalText`           | Text shown with the horizontal and vertical handles of one TrueType font, whose Type 0 fonts share a CIDFont with DW2 and W2, and vertical text shown and positioned with a CFF font whose vertical metrics are fractions in glyph space.                                                                                     |
 | `@pdfwright/illustrator` | `layered`                | Layered artwork with clipping, an isolated group, layer opacity and locking, fill-only, stroke-only and fill-and-stroke paths, spot rounding, and CMYK and spot rasters, using built-in Zstandard compression.                                                                                                                |
 | `@pdfwright/illustrator` | `layeredRawBlocks`       | The same artwork using raw Zstandard blocks and an artboard top-left origin.                                                                                                                                                                                                                                                  |
 | `@pdfwright/illustrator` | `layeredExternalFrame`   | The same artwork using a supplied single-segment Zstandard frame, with its header normalized.                                                                                                                                                                                                                                 |
@@ -54,6 +55,23 @@ See [writing images](../packages/core/README.md#writing-images) for component la
 | Name-keyed | Refused when content first shows it, or first shows the font for its `.notdef`: `ParseError` `'font-invalid'`, or `ResourceLimitError` `'font-charstring-steps'` past the step budget | Refused in the same way: `UnsupportedFeatureError` `'font-cff-seac'`                          |
 
 A name-keyed font is refused there because its program becomes CID-keyed, where a seac form composes whichever glyphs hold its StandardEncoding codes as CIDs, and a walk that stops cannot tell whether one follows. A refused show records nothing, so the document saves as if it had not been tried. [Embedding fonts](../packages/core/README.md#embedding-fonts) lists every condition.
+
+## Vertical writing
+
+`embedFont(document, font, { writingMode: 'vertical' })` returns a second handle for a font, whose Type 0 font has Identity-V encoding, so a reader sets its glyphs top to bottom. It shares the CIDFont, program and ToUnicode CMap of the font's horizontal handle, so both handles draw from one subset under one set of limits. The [README](../README.md#writing-vertical-text) shows a vertical line.
+
+| Task                                      | Draw with                                                                                                                                                      |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Japanese, Chinese or Korean text, upright | `show` with the vertical handle, which draws each character's `vert` alternate under the OpenType script tag of its Unicode Script                             |
+| Latin letters and digits, upright         | `show` with the vertical handle: nothing is rotated, so they are drawn upright, one under another                                                              |
+| Latin set sideways                        | `show` with the horizontal handle, under a text matrix rotated a quarter turn clockwise                                                                        |
+| Characters `show` refuses                 | `drawGlyphs` with the vertical handle, which substitutes nothing and places the glyph IDs the caller passes, each position being the glyph's horizontal origin |
+
+A vertical `show` throws `VerticalTextError`, with the character's `codePoint` and `index`, rather than print a character in the wrong form: reason `vertical-text-form` for a character whose Unicode Vertical_Orientation is Tu or Tr when the font gives it no vertical alternate, and `vertical-text-mark` for a combining mark that stays attached to its base after composition. Widely used fonts leave some common characters without an alternate: Noto Sans CJK JP has none for fullwidth ！？；, IPAGothic none for ！：；？, and WenQuanYi Zen Hei, which has vertical metrics but no `vert` feature, none for any character, 、。 and ー included.
+
+Only a font with `vhea` and `vmtx` and a vertical origin for its glyphs makes a vertical handle. DejaVu, Liberation, the URW base35 fonts and WenQuanYi Zen Hei Mono have no vertical metrics, and `embedFont` refuses them with `UnsupportedFeatureError` reason `font-no-vertical-metrics`.
+
+[Vertical writing](../packages/core/README.md#vertical-writing) in the core README gives the advances, the position vectors `drawGlyphs` adds and the objects written.
 
 ## Drawing a positioned run
 
