@@ -168,6 +168,34 @@ describe('cffSubset', () => {
     expect(charstring(subset.bytes, layout, 0)).toStrictEqual(charstring(SOURCE_TABLE, SOURCE_LAYOUT, 0));
   });
 
+  it.each([107, 108, 1131, 1132])('writes CIDCount %i, at and past the bounds of the one- and two-byte DICT integers', count => {
+    const { layout } = written(Array.from({ length: count - 1 }, (_, index) => (index % 5) + 1));
+    expect(operand(layout, 1234)).toBe(count);
+  });
+
+  it('covers one CID with a format 2 charset range of no glyphs after the first', () => {
+    const { subset, layout } = written([4]);
+    expect(bytesOf(subset.bytes, operand(layout, 15), operand(layout, 15) + 5)).toStrictEqual([2, 0, 1, 0, 0]);
+  });
+
+  it('writes a local Subr INDEX that two Private DICTs name once', () => {
+    // Two Font DICTs with Private DICTs of their own, the first patched so that its Subrs names the second's Subr INDEX.
+    const twin = syntheticCffTable({
+      ...SOURCE,
+      keying: { kind: 'cid', fontDicts: [{}, {}] },
+      glyphs: SOURCE.glyphs.map((glyph, index) => ({ ...glyph, fd: index % 2 })),
+    });
+    const table = twin.bytes.slice();
+    const [first = 0] = twin.layout.privateDicts[0] ?? [];
+    new DataView(table.buffer).setInt32(twin.layout.subrsOffsets[0] ?? 0, (twin.layout.localSubrs[1] ?? 0) - first);
+    const shared = written([1, 2], table, checkCffTable(table, SOURCE.glyphs.length));
+    const [one, other] = shared.layout.fontDicts;
+    expect(one?.privateDict).not.toBe(other?.privateDict);
+    expect(one?.privateDict.subrs?.start).toBe(other?.privateDict.subrs?.start);
+    // The second Private DICT, then the one Subr INDEX, end the program.
+    expect([other?.privateDict.end, other?.privateDict.subrs?.end]).toStrictEqual([other?.privateDict.subrs?.start, shared.subset.bytes.length]);
+  });
+
   describe('properties', () => {
     it('writes a program the checker reads, whose every glyph is the charstring and Font DICT of the glyph its CID shows', () => {
       fc.assert(

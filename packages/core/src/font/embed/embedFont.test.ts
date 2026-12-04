@@ -1035,6 +1035,44 @@ describe('embedFont with CFF outlines', () => {
     expect(extractText(saved, 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A', 'B']);
   });
 
+  it('numbers the five objects of each of two CFF fonts in one document apart', () => {
+    const document = createDocument();
+    const first = embedFont(document, CFF_FONT);
+    const second = embedFont(document, cffFontOf({ name: 'EmbedCffOther-Bold' }));
+    drawCff(document, first, writer => {
+      writer.show('AB');
+      writer.font(second, 12);
+      writer.show('BA');
+    });
+    const saved = loadDocument(document.save().toBytes());
+    const fonts = listFonts(saved).fonts;
+    expect(fonts.map(font => [ascii(font.name ?? new Uint8Array()).slice(7), font.embedding.state, font.problems])).toStrictEqual([
+      ['EmbedCff-Regular-Identity-H', 'embedded', []],
+      ['EmbedCffOther-Bold-Identity-H', 'embedded', []],
+    ]);
+    expect(extractText(saved, 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A', 'B', 'B', 'A']);
+  });
+
+  it.each([
+    // .notdef and B are in FD 1, A in FD 0: showing B writes FD 1 alone, and showing A writes FD 0 before FD 1.
+    ['B', 88, 100, '49'],
+    ['A', 88, 100, '43'],
+    // FD 0's StdVW gives no StemV from 0 to 1,000, so FD 1's is taken.
+    ['A', 1e30, 100, '49'],
+  ] as const)('takes StemV for %s from the first Font DICT written whose StdVW FD 0 %d and FD 1 %d give one', (text, first, second, stemV) => {
+    const font = cffFontOf({
+      extraDict: {},
+      keying: {
+        kind: 'cid',
+        fontDicts: [
+          { localSubrs: [[139, 11]], privateBytes: [...dictNumber(first), 11] },
+          { fontMatrix: [1, 0, 0, 1, 0, 0], localSubrs: [[140, 11]], privateBytes: [...dictNumber(second), 11] },
+        ],
+      },
+    });
+    expect(written(cffObjectsOf(drawn(text, font))[2] ?? { kind: 'null' }).replace(/^.*\/StemV (\S+?)\/.*$/su, '$1')).toBe(stemV);
+  });
+
   describe('refusals', () => {
     it.each([
       // The generator reads no CID or FD of a name-keyed font's glyphs.
@@ -1084,6 +1122,14 @@ describe('embedFont with CFF outlines', () => {
       expect(() => embedFont(document, font)).toThrow(UnsupportedFeatureError);
       expect(() => embedFont(document, font)).toThrow(expect.objectContaining({ reason: 'font-cff-font-matrix' }));
       expect([fontHostOf(document)?.fonts.length, document.save().toBytes()]).toStrictEqual([0, createDocument().save().toBytes()]);
+    });
+
+    it('refuses a CFF font whose fsType forbids subsetting before it checks embeddingRights or the other fsType bits', () => {
+      const unsubsettable = cffFontOf({ os2: { fsType: 0x1_00 } });
+      // @ts-expect-error A caller without type checking can pass any value.
+      expect(() => embedFont(createDocument(), unsubsettable, { embeddingRights: 'yes' })).toThrow(expect.objectContaining({ reason: 'font-no-subsetting' }));
+      // Bit 1, Restricted License embedding, with bit 8.
+      expect(() => embedFont(createDocument(), cffFontOf({ os2: { fsType: 0x1_02 } }))).toThrow(expect.objectContaining({ reason: 'font-no-subsetting' }));
     });
 
     it('embeds a CFF font whose fsType forbids subsetting only from version 2 of OS/2, where bit 8 is defined', () => {
@@ -1211,6 +1257,35 @@ describe('embedFont with CFF outlines', () => {
       expect(fontHostOf(document)?.fonts[0]?.unitCount()).toBe(codes);
       const program = streamData(cffObjectsOf(loadDocument(document.save().toBytes()))[3] ?? { kind: 'null' });
       expect(charstringsOf(program, codes + 1).reduce((sum, bytes) => sum + bytes.length, 0)).toBe(1000 * (codes + 1));
+    });
+
+    it("holds charstrings that take the source CFF table's length to the byte, and refuses one byte more", () => {
+      // .notdef and glyph 1 take 1 byte, glyph 2 1,000: A shows glyph 2, and the kanji glyph 1.
+      const options: SyntheticCffOptions = {
+        ...CFF_OPTIONS,
+        glyphs: [
+          { advance: 500, data: [14] },
+          { advance: 1000, data: [14] },
+          { advance: 1000, data: [...Array.from({ length: 999 }, () => 139), 14] },
+        ],
+        characters: [[0x41, 2], ...Array.from({ length: 400 }, (_, index) => [0x4e_00 + index, 1] as const)],
+        subroutineDepth: 0,
+        keying: { kind: 'cid', fontDicts: [{}] },
+      };
+      const codes = syntheticCffTable(options).bytes.length - 1 - 1000;
+      expect(codes).toBeGreaterThan(0);
+      expect(codes).toBeLessThan(400);
+      const document = createDocument();
+      const handle = embedFont(document, parseOpenTypeFont(syntheticCff(options)));
+      drawCff(document, handle, writer => {
+        writer.show(`A${kanji(codes)}`);
+      });
+      expect(() => {
+        drawCff(document, handle, writer => {
+          writer.show(kanji(1, codes));
+        });
+      }).toThrow(expect.objectContaining({ reason: 'font-program-bytes' }));
+      expect(fontHostOf(document)?.fonts[0]?.unitCount()).toBe(codes + 1);
     });
 
     it('gives back the budget of codes content that failed recorded, so another code fits', () => {
