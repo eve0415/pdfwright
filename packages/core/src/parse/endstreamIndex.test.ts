@@ -70,6 +70,13 @@ const budgeted = (index: EndstreamIndex, starts: ReadonlyArray<number>, budget: 
 // A keyword followed by endobj at `keyword`, and another at 2,000, in the second block.
 const keywordsAt = (keyword: number): ByteSource => new ByteSource(encode(`${`${'x'.repeat(keyword)}endstream endobj`.padEnd(2000, 'x')}endstream endobj`));
 
+// A keyword and spaces to 16 bytes into the second block, spaces to the end of the tenth block in a segment of their own, and the last keyword in a third segment; endobj follows neither keyword.
+const blankRun = (): [Uint8Array, Uint8Array<ArrayBuffer>, Uint8Array] => [
+  encode(`a endstream${' '.repeat(BLOCK_BYTES + 16 - 11)}`),
+  new Uint8Array(9 * BLOCK_BYTES - 16).fill(0x20),
+  encode(' b endstream'),
+];
+
 describe('endstream index', () => {
   it('prefers the second of two keywords when endobj follows only it, and else takes the first', () => {
     // Keywords at 2, 15, 33 and 43, and endobj after the second only.
@@ -156,30 +163,45 @@ describe('endstream index', () => {
     ]).toStrictEqual([[2], ['max-processed-bytes'], [14], ['max-processed-bytes']]);
   });
 
+  it('reads white space no further than the budget charges, so that a refused search stops in the block it was refused on', () => {
+    // The first block for keywords, then the spaces after the first keyword: 1 byte of the first block, nine blocks and 2 bytes of the last; then the nine blocks and 12 bytes after the first block for keywords.
+    const charge = BLOCK_BYTES + (1 + 9 * BLOCK_BYTES + 2) + (9 * BLOCK_BYTES + 12);
+    expect(searches(new ByteSource(blankRun()), [0])).toStrictEqual([[2, charge]]);
+    expect([
+      budgeted(new EndstreamIndex(new ByteSource(blankRun())), [0], charge),
+      budgeted(new EndstreamIndex(new ByteSource(blankRun())), [0], charge - 1),
+    ]).toStrictEqual([[2], ['max-processed-bytes']]);
+    // The budget leaves 9 bytes for the second block after the first block and 1 byte of it for white space. With the segment of spaces detached, a search that read past the first 16 bytes of the second block would throw for the detached input rather than for the budget.
+    const [head, run, tail] = blankRun();
+    const index = new EndstreamIndex(new ByteSource([head, run, tail]));
+    run.buffer.transfer();
+    expect(budgeted(index, [0], BLOCK_BYTES + 10)).toStrictEqual(['max-processed-bytes']);
+  });
+
   it('reads backward to the last keyword without a charge, so that a long end of the file after it refuses no search', () => {
     // The only keyword is followed by 5,000 bytes, more than the budget, and the search reads only the first block.
     const index = new EndstreamIndex(new ByteSource(encode(`endstream${'x'.repeat(5000)}`)));
     expect(budgeted(index, [0], BLOCK_BYTES)).toStrictEqual([0]);
   });
 
-  it('keeps the white space after a keyword read when its charge is refused, so that a retry is not charged for it again', () => {
+  it('keeps the blocks a refused search read and charged, so that a retry is not charged for them again', () => {
     // Keywords at 2 and 3,013 in 3,022 bytes, the first followed by 3,000 spaces.
     const source = new ByteSource(encode(`a endstream${' '.repeat(3000)}b endstream`));
     const [found, fresh] = searches(source, [0]).flat();
     const index = new EndstreamIndex(source);
     expect(() => index.search(0, processedBytesBudget(BLOCK_BYTES + 10))).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    // A fresh search reads the three blocks for keywords and the white space: 1 byte of the first block, the second block and 964 bytes of the third. The refused search read the first block for keywords and the white space, so the retry reads only the second and third blocks for keywords.
+    // A fresh search reads the three blocks for keywords and the white space: 1 byte of the first block, the second block and 964 bytes of the third. The refused search read the first block for keywords and 1 byte of it for white space and was refused on the second block, so the retry reads all but those.
     const [again, retried] = searches(source, [0], index).flat();
-    expect([found, fresh, again, retried]).toStrictEqual([2, 3022 + 1 + BLOCK_BYTES + 964, 2, 3022 - BLOCK_BYTES]);
+    expect([found, fresh, again, retried]).toStrictEqual([2, 3022 + 1 + BLOCK_BYTES + 964, 2, 3022 + 1 + BLOCK_BYTES + 964 - BLOCK_BYTES - 1]);
   });
 
   it('reads a run of white space once however many reads start in it, and ends it where a read of the whole text does', () => {
     const text = `x${' '.repeat(5000)}y`;
     const index = new EndstreamIndex(new ByteSource(encode(text)));
-    const reads = [4000, 100, 2500, 4900, 10].map(offset => index.blankEnd(offset));
+    const reads = [4000, 100, 2500, 4900, 10].map(offset => index.blankEnd(offset, unlimited()));
     expect(reads.map(({ end }) => end)).toStrictEqual([5001, 5001, 5001, 5001, 5001]);
     expect(reads.reduce((sum, { read }) => sum + read, 0)).toBeLessThanOrEqual(text.length);
-    expect([4000, 100, 2500, 4900, 10].map(offset => index.blankEnd(offset).read)).toStrictEqual([0, 0, 0, 0, 0]);
+    expect([4000, 100, 2500, 4900, 10].map(offset => index.blankEnd(offset, unlimited()).read)).toStrictEqual([0, 0, 0, 0, 0]);
   });
 
   it('reads white space and comments from an offset once, charging the bytes read the first time', () => {
@@ -194,7 +216,7 @@ describe('endstream index', () => {
     const source = new ByteSource(encode(`a endstream${' '.repeat(3000)}b endstream`));
     const index = new EndstreamIndex(source, 'uncharged');
     const meter = unlimited();
-    expect([index.search(0, meter), meter.used, index.blankEnd(100), index.commentEnd(11)]).toStrictEqual([
+    expect([index.search(0, meter), meter.used, index.blankEnd(100, meter), index.commentEnd(11)]).toStrictEqual([
       2,
       0,
       { end: 3011, read: 0 },
@@ -268,7 +290,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(input, ({ text, segments, starts }) => {
         const index = new EndstreamIndex(new ByteSource(segments));
-        expect(starts.map(start => [index.blankEnd(start).end, index.commentEnd(start).end])).toStrictEqual(
+        expect(starts.map(start => [index.blankEnd(start, unlimited()).end, index.commentEnd(start).end])).toStrictEqual(
           starts.map(start => [expectedBlankEnd(text, start, false), expectedBlankEnd(text, start, true)]),
         );
       }),
@@ -281,13 +303,13 @@ describe('properties', () => {
         const index = new EndstreamIndex(new ByteSource(segments));
         searches(index.source, starts, index);
         for (const start of starts) {
-          index.blankEnd(start);
+          index.blankEnd(start, unlimited());
           index.commentEnd(start);
         }
         const again = [...starts].toReversed();
         expect([
           searches(index.source, again, index).map(([, charged]) => charged),
-          again.map(start => index.blankEnd(start).read + index.commentEnd(start).read),
+          again.map(start => index.blankEnd(start, unlimited()).read + index.commentEnd(start).read),
         ]).toStrictEqual([again.map(() => 0), again.map(() => 0)]);
       }),
     );

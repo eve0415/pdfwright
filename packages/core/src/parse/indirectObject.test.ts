@@ -558,7 +558,7 @@ describe('processed bytes', () => {
     // The Length points at 59, inside 3,000 spaces that a letter ends; the stream's own endstream is at 33.
     const text = `1 0 obj <</Length 30>> stream\nabc\nendstream\nendobj\n${' '.repeat(3000)}x\n`;
     const warm = new EndstreamIndex(new ByteSource(encode(text)));
-    const { read } = warm.blankEnd(59);
+    const { read } = warm.blankEnd(59, unlimited());
     expect([read > 0, chargedFor(text, reading) - chargedFor(text, reading, warm)]).toStrictEqual([true, read]);
   });
 
