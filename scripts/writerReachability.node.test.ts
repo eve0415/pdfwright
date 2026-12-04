@@ -18,7 +18,7 @@ const ROOTS = {
   createDocument: 'document/pdfDocument.ts',
   extractText: 'inspect/text/extractText.ts',
   listFonts: 'inspect/fonts/listFonts.ts',
-  parseTrueTypeFont: 'font/fontFile/parseTrueTypeFont.ts',
+  parseOpenTypeFont: 'font/fontFile/parseOpenTypeFont.ts',
 } as const;
 
 // The CMap name only the font writer emits, as a marker of its code in a bundle.

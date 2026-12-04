@@ -49,7 +49,16 @@ type SyntheticCffDamage =
   | 'index-offsize-five'
   | 'dict-operand-underflow'
   | 'missing-fd'
-  | 'unterminated-charstring';
+  | 'unterminated-charstring'
+  | 'two-names'
+  | 'two-top-dicts';
+
+/** DICT bytes appended to the Top DICT, to each Font DICT, and to each Private DICT before its Subrs operator. */
+interface SyntheticCffDictBytes {
+  readonly top?: ReadonlyArray<number>;
+  readonly font?: ReadonlyArray<number>;
+  readonly private?: ReadonlyArray<number>;
+}
 
 /** The OpenType metrics and CFF structures of a synthetic font. */
 export interface SyntheticCffOptions extends Pick<SyntheticFontOptions, 'name' | 'characters' | 'unitsPerEm' | 'ascender' | 'descender'> {
@@ -63,6 +72,13 @@ export interface SyntheticCffOptions extends Pick<SyntheticFontOptions, 'name' |
   readonly subroutineDepth?: number;
   /** One malformed structure, affecting the last glyph for the FDSelect and charstring variants. */
   readonly malformed?: SyntheticCffDamage;
+  /** hdrSize, 4 by default; a larger header is padded with zero bytes. */
+  readonly headerSize?: number;
+  /** The smallest OffSize of every INDEX that holds objects, 1 by default, so that offsets can be wider than the data needs. */
+  readonly offSize?: 1 | 2 | 3 | 4;
+  /** Operators left out of the Top DICT and the Font DICTs, by key: the operator byte, or 1200 plus the second byte of an escaped operator. */
+  readonly omitOperators?: ReadonlyArray<number>;
+  readonly extraDict?: SyntheticCffDictBytes;
   /** Includes vhea and vmtx, and adds VORG when a default origin is supplied. */
   readonly vertical?:
     | true
@@ -87,7 +103,7 @@ const card16 = (value: number): Array<number> => {
 };
 
 // Adobe Technical Note #5176, §5: an INDEX with no objects is just a zero count, otherwise it has one-based offsets and an end offset.
-const index = (objects: ReadonlyArray<ReadonlyArray<number>>): Array<number> => {
+const index = (objects: ReadonlyArray<ReadonlyArray<number>>, minimum = 1): Array<number> => {
   if (objects.length === 0) {
     return [0, 0];
   }
@@ -97,9 +113,12 @@ const index = (objects: ReadonlyArray<ReadonlyArray<number>>): Array<number> => 
     end += object.length;
     offsets.push(end);
   }
-  const offSize = end <= 0xff ? 1 : end <= 0xff_ff ? 2 : end <= 0xff_ff_ff ? 3 : 4;
+  const offSize = Math.max(minimum, end <= 0xff ? 1 : end <= 0xff_ff ? 2 : end <= 0xff_ff_ff ? 3 : 4);
   return [...u16(objects.length), offSize, ...offsets.flatMap(offset => bytesOf(offset, offSize)), ...objects.flat()];
 };
+
+// The bytes before the data of a non-empty INDEX: count, offSize and the offset array.
+const indexHeader = (count: number, offSize: number): number => 3 + (count + 1) * offSize;
 
 // Adobe Technical Note #5177, §3: Type 2 integer operands, including the shortint form shared with CFF DICTs.
 const type2Integer = (value: number): Array<number> => {
@@ -172,16 +191,10 @@ const select = (fds: ReadonlyArray<number>, format: 0 | 3): Array<number> => {
   return [format, ...u16(ranges.length / 3), ...ranges, ...u16(fds.length)];
 };
 
-// Adobe Technical Note #5176, §15 and §16: Subrs is relative to the start of the Private DICT and points just past its last byte.
-const privateDict = (widths: SyntheticCffWidths, hasLocals: boolean): Array<number> => {
-  const values = [...dictNumber(widths.defaultWidthX ?? 0), 20, ...dictNumber(widths.nominalWidthX ?? 0), 21];
-  return hasLocals ? [...values, ...dictLong(values.length + 6), 19] : values;
-};
-
 // Adobe Technical Note #5176, §16 and Adobe Technical Note #5177, §2.3 and §4.7: operands for callsubr and callgsubr are relative to the INDEX bias.
 const subrBias = (count: number): number => (count < 1240 ? 107 : count < 33_900 ? 1131 : 32_768);
 
-const globalSubrs = (count: number, hasLocals: boolean): Array<number> =>
+const globalSubrs = (count: number, hasLocals: boolean, minimum: number): Array<number> =>
   index(
     Array.from({ length: count }, (_, i) => {
       if (i + 1 < count) {
@@ -189,6 +202,7 @@ const globalSubrs = (count: number, hasLocals: boolean): Array<number> =>
       }
       return hasLocals ? [...type2Integer(-subrBias(1)), 10, 11] : [5, 11];
     }),
+    minimum,
   );
 
 // Adobe Technical Note #5177, §4.1 and §4.2: a width different from defaultWidthX is written as a delta from nominalWidthX before rmoveto or endchar.
@@ -232,16 +246,104 @@ const glyphIdentifiers = (glyphs: ReadonlyArray<SyntheticCffGlyph>, cid: boolean
   });
 };
 
+/** Where the structures of a synthetic CFF table start, as offsets in the table. */
+export interface SyntheticCffLayout {
+  /** The Top DICT's data, from its first byte to the byte after its last. */
+  readonly topDict: readonly [number, number];
+  readonly charset: number;
+  readonly charStrings: number;
+  /** The Encoding of a name-keyed font or the FDSelect of a CID-keyed one. */
+  readonly auxiliary: number;
+  /** The FDArray INDEX of a CID-keyed font, or undefined. */
+  readonly fdArray: number | undefined;
+  /** Each Font DICT's data, from its first byte to the byte after its last; empty for a name-keyed font. */
+  readonly fontDicts: ReadonlyArray<readonly [number, number]>;
+  /** Each Private DICT's data, from its first byte to the byte after its last, in FDArray order. */
+  readonly privateDicts: ReadonlyArray<readonly [number, number]>;
+  /** The first byte of each Private DICT's local Subr INDEX, or an empty array without local subroutines. */
+  readonly localSubrs: ReadonlyArray<number>;
+  /** The four value bytes of each Top DICT offset written as a 32-bit integer: charset (15), CharStrings (17), Encoding (16), the Private offset (18), FDArray (1236) and FDSelect (1237). */
+  readonly topOffsets: ReadonlyMap<number, number>;
+  /** The four value bytes of the Private offset in each Font DICT, and of the Subrs offset in each Private DICT that has one. */
+  readonly fontPrivateOffsets: ReadonlyArray<number>;
+  readonly subrsOffsets: ReadonlyArray<number>;
+}
+
+/** A synthetic CFF table and its layout. */
+export interface SyntheticCffTable {
+  readonly bytes: Uint8Array;
+  readonly layout: SyntheticCffLayout;
+}
+
+const escape = (operator: number): number => 1200 + operator;
+
+/** An operator of a DICT under construction: its key, as `omit` names it, its operand and operator bytes, and where in them the value of an offset written as a 32-bit integer starts. */
+interface DictPart {
+  readonly key: number;
+  readonly bytes: ReadonlyArray<number>;
+  readonly long?: number;
+}
+
+const part = (key: number, operands: ReadonlyArray<number>, operator: ReadonlyArray<number>): DictPart => ({ key, bytes: [...operands, ...operator] });
+
+// An operator whose last operand is an offset, written at a fixed width.
+const offsetPart = (key: number, operands: ReadonlyArray<number>, offset: number, operator: ReadonlyArray<number>): DictPart => ({
+  key,
+  bytes: [...operands, ...dictLong(offset), ...operator],
+  long: operands.length + 1,
+});
+
+interface FdArrayBytes {
+  readonly bytes: Array<number>;
+  readonly dicts: ReadonlyArray<DictBytes>;
+}
+
+interface DictBytes {
+  readonly bytes: Array<number>;
+  /** The offset in the DICT of each 32-bit offset value, by operator key. */
+  readonly longs: ReadonlyMap<number, number>;
+}
+
+const dictOf = (parts: ReadonlyArray<DictPart>, omit: ReadonlySet<number>, extra: ReadonlyArray<number>): DictBytes => {
+  const bytes: Array<number> = [];
+  const longs = new Map<number, number>();
+  for (const { key, bytes: partBytes, long } of parts) {
+    if (omit.has(key)) {
+      continue;
+    }
+    if (long !== undefined) {
+      longs.set(key, bytes.length + long);
+    }
+    bytes.push(...partBytes);
+  }
+  bytes.push(...extra);
+  return { bytes, longs };
+};
+
 // Adobe Technical Note #5176, §2, §6–§10 and §14: the CFF header and four initial INDEXes precede the data addressed by the Top DICT.
-const cffTable = (options: SyntheticCffOptions): Array<number> => {
-  const { glyphs, keying = { kind: 'name' }, malformed, subroutineDepth = 0, unitsPerEm = 1000 } = options;
+export const syntheticCffTable = (options: SyntheticCffOptions): SyntheticCffTable => {
+  const {
+    glyphs,
+    keying = { kind: 'name' },
+    malformed,
+    subroutineDepth = 0,
+    unitsPerEm = 1000,
+    headerSize = 4,
+    offSize: minimum = 1,
+    extraDict = {},
+  } = options;
   // Only the global INDEX grows with depth, and its count is a Card16.
   if (!Number.isInteger(subroutineDepth) || subroutineDepth < 0 || subroutineDepth > 65_536) {
     throw new RangeError('Invalid CFF subroutine depth');
   }
+  if (!Number.isInteger(headerSize) || headerSize < 4 || headerSize > 255) {
+    throw new RangeError('Invalid CFF hdrSize');
+  }
+  const omit = new Set(options.omitOperators);
   const cid = keying.kind === 'cid';
   const fontDicts = cid ? keying.fontDicts : [keying];
-  if (fontDicts.length === 0 || fontDicts.length > 256 || (malformed === 'missing-fd' && !cid)) {
+  // The FDArray is an INDEX, whose count is a Card16; FDSelect can only name the first 256.
+  if (fontDicts.length === 0 || fontDicts.length > 65_535 || (malformed === 'missing-fd' && !cid)) {
     throw new RangeError('Invalid CFF font dictionary count');
   }
   const fds = glyphs.map(glyph => (cid ? (glyph.fd ?? 0) : 0));
@@ -255,6 +357,7 @@ const cffTable = (options: SyntheticCffOptions): Array<number> => {
       }
       return charstring(glyph, fd, globals, malformed === 'unterminated-charstring' && gid === glyphs.length - 1);
     }),
+    minimum,
   );
   // Keep the offset array the same size so that only the intended INDEX field is malformed.
   if (malformed === 'decreasing-index-offsets') {
@@ -270,11 +373,22 @@ const cffTable = (options: SyntheticCffOptions): Array<number> => {
   }
   const ids = glyphIdentifiers(glyphs, cid, strings);
   const charsetBytes = charset(ids, options.charsetFormat ?? 0);
-  const names = index([tag(options.name)]);
-  const stringIndex = index(strings);
-  const globalIndex = globalSubrs(globals, hasLocals);
-  const privates = fontDicts.map(fd => privateDict(fd, hasLocals));
-  const locals = hasLocals ? index([[5, 11]]) : [];
+  const names = index(malformed === 'two-names' ? [tag(options.name), tag(options.name)] : [tag(options.name)], minimum);
+  const stringIndex = index(strings, minimum);
+  const globalIndex = globalSubrs(globals, hasLocals, minimum);
+  const values = (widths: SyntheticCffWidths): Array<number> => [
+    ...dictNumber(widths.defaultWidthX ?? 0),
+    20,
+    ...dictNumber(widths.nominalWidthX ?? 0),
+    21,
+    ...(extraDict.private ?? []),
+  ];
+  // Adobe Technical Note #5176, §15 and §16: Subrs is relative to the start of the Private DICT and points just past its last byte.
+  const privates = fontDicts.map(fd => {
+    const head = values(fd);
+    return hasLocals ? [...head, ...dictLong(head.length + 6), 19] : head;
+  });
+  const locals = hasLocals ? index([[5, 11]], minimum) : [];
   const privateData = privates.flatMap(bytes => [...bytes, ...locals]);
   let auxiliary: Array<number>;
   if (cid) {
@@ -292,41 +406,98 @@ const cffTable = (options: SyntheticCffOptions): Array<number> => {
   }
   // Adobe Technical Note #5176, §9 and §18: CID-keyed fonts start with ROS and reference FDArray and FDSelect in place of Encoding and Private.
   // Keep DICT offsets at a fixed width so calculating their values cannot change the size of either INDEX.
-  const topDict = (charsetAt: number, charstringsAt: number, auxiliaryAt: number): Array<number> => [
-    ...(cid ? [...dictNumber(391), ...dictNumber(392), ...dictNumber(supplement), 12, 30] : []),
-    141,
-    12,
-    6,
-    ...(unitsPerEm === 1000 ? [] : fontMatrix([1 / unitsPerEm, 0, 0, 1 / unitsPerEm, 0, 0])),
-    ...(malformed === 'dict-operand-underflow' ? [] : syntheticFontBox(glyphs).flatMap(dictNumber)),
-    5,
-    ...dictLong(charsetAt),
-    15,
-    ...dictLong(charstringsAt),
-    17,
-    ...(cid
-      ? [...dictNumber(Math.max(0, ...ids) + 1), 12, 34, ...dictLong(auxiliaryAt + auxiliary.length), 12, 36, ...dictLong(auxiliaryAt), 12, 37]
-      : [...dictLong(auxiliaryAt), 16, ...dictNumber(privates[0]?.length ?? 0), ...dictLong(auxiliaryAt + auxiliary.length), 18]),
-  ];
-  const fdArray = (start: number): Array<number> => {
-    let at = start;
-    return index(
-      privates.map((bytes, fd) => {
-        const matrix = cid ? keying.fontDicts[fd]?.fontMatrix : undefined;
-        const entry = [...(matrix === undefined ? [] : fontMatrix(matrix)), ...dictNumber(bytes.length), ...dictLong(at), 18];
-        at += bytes.length + locals.length;
-        return entry;
-      }),
+  const topDict = (charsetAt: number, charstringsAt: number, auxiliaryAt: number): DictBytes =>
+    dictOf(
+      [
+        ...(cid ? [part(escape(30), [...dictNumber(391), ...dictNumber(392), ...dictNumber(supplement)], [12, 30])] : []),
+        part(escape(6), [141], [12, 6]),
+        ...(unitsPerEm === 1000 ? [] : [part(escape(7), fontMatrix([1 / unitsPerEm, 0, 0, 1 / unitsPerEm, 0, 0]), [])]),
+        part(5, malformed === 'dict-operand-underflow' ? [] : syntheticFontBox(glyphs).flatMap(dictNumber), [5]),
+        offsetPart(15, [], charsetAt, [15]),
+        offsetPart(17, [], charstringsAt, [17]),
+        ...(cid
+          ? [
+              part(escape(34), dictNumber(Math.max(0, ...ids) + 1), [12, 34]),
+              offsetPart(escape(36), [], auxiliaryAt + auxiliary.length, [12, 36]),
+              offsetPart(escape(37), [], auxiliaryAt, [12, 37]),
+            ]
+          : [offsetPart(16, [], auxiliaryAt, [16]), offsetPart(18, dictNumber(privates[0]?.length ?? 0), auxiliaryAt + auxiliary.length, [18])]),
+      ],
+      omit,
+      extraDict.top ?? [],
     );
+  const fdArray = (start: number): FdArrayBytes => {
+    let at = start;
+    const dicts = privates.map((bytes, fd) => {
+      const matrix = cid ? keying.fontDicts[fd]?.fontMatrix : undefined;
+      const dict = dictOf(
+        [...(matrix === undefined ? [] : [part(escape(7), fontMatrix(matrix), [])]), offsetPart(18, dictNumber(bytes.length), at, [18])],
+        omit,
+        extraDict.font ?? [],
+      );
+      at += bytes.length + locals.length;
+      return dict;
+    });
+    return {
+      bytes: index(
+        dicts.map(dict => dict.bytes),
+        minimum,
+      ),
+      dicts,
+    };
   };
+  const topCount = malformed === 'two-top-dicts' ? 2 : 1;
+  const tops = (dict: ReadonlyArray<number>): Array<Array<number>> => Array.from({ length: topCount }, () => [...dict]);
 
-  const header = [1, 0, 4, 4];
-  const charsetAt = header.length + names.length + index([topDict(0, 0, 0)]).length + stringIndex.length + globalIndex.length;
+  const header = [1, 0, headerSize, 4, ...Array.from({ length: headerSize - 4 }, () => 0)];
+  const charsetAt = header.length + names.length + index(tops(topDict(0, 0, 0).bytes), minimum).length + stringIndex.length + globalIndex.length;
   const charstringsAt = charsetAt + charsetBytes.length;
   const auxiliaryAt = charstringsAt + charstrings.length;
-  const top = index([topDict(charsetAt, charstringsAt, auxiliaryAt)]);
-  const fonts = cid ? fdArray(auxiliaryAt + auxiliary.length + fdArray(0).length) : [];
-  return [...header, ...names, ...top, ...stringIndex, ...globalIndex, ...charsetBytes, ...charstrings, ...auxiliary, ...fonts, ...privateData];
+  const finalTop = topDict(charsetAt, charstringsAt, auxiliaryAt);
+  const top = index(tops(finalTop.bytes), minimum);
+  const fdArrayAt = auxiliaryAt + auxiliary.length;
+  const fonts = cid ? fdArray(fdArrayAt + fdArray(0).bytes.length) : undefined;
+  const fontBytes = fonts?.bytes ?? [];
+  const privateAt = fdArrayAt + fontBytes.length;
+  const topStart = header.length + names.length + indexHeader(topCount, top[2] ?? 1);
+  const fontStarts: Array<readonly [number, number]> = [];
+  if (fonts !== undefined) {
+    let at = fdArrayAt + indexHeader(fonts.dicts.length, fontBytes[2] ?? 1);
+    for (const dict of fonts.dicts) {
+      fontStarts.push([at, at + dict.bytes.length]);
+      at += dict.bytes.length;
+    }
+  }
+  let privateStart = privateAt;
+  const privateStarts = privates.map(bytes => {
+    const range = [privateStart, privateStart + bytes.length] as const;
+    privateStart += bytes.length + locals.length;
+    return range;
+  });
+  const bytes = [...header, ...names, ...top, ...stringIndex, ...globalIndex, ...charsetBytes, ...charstrings, ...auxiliary, ...fontBytes, ...privateData];
+  return {
+    bytes: new Uint8Array(bytes),
+    layout: {
+      topDict: [topStart, topStart + finalTop.bytes.length],
+      charset: charsetAt,
+      charStrings: charstringsAt,
+      auxiliary: auxiliaryAt,
+      fdArray: cid ? fdArrayAt : undefined,
+      fontDicts: fontStarts,
+      privateDicts: privateStarts,
+      localSubrs: hasLocals ? privateStarts.map(([, end]) => end) : [],
+      topOffsets: new Map([...finalTop.longs].map(([key, at]) => [key, topStart + at] as const)),
+      fontPrivateOffsets:
+        fonts === undefined
+          ? []
+          : fonts.dicts.flatMap((dict, fd) => {
+              const at = dict.longs.get(18);
+              const start = fontStarts[fd]?.[0];
+              return at === undefined || start === undefined ? [] : [start + at];
+            }),
+      subrsOffsets: hasLocals ? privateStarts.map(([, end]) => end - 5) : [],
+    },
+  };
 };
 
 // OpenType VORG, Table format: version 1.0 and a default origin, with per-glyph overrides in glyph index order.
@@ -351,7 +522,7 @@ export const syntheticCff = (options: SyntheticCffOptions): Uint8Array => {
   return syntheticSfnt(
     [
       ...common,
-      ['CFF ', cffTable(options)],
+      ['CFF ', [...syntheticCffTable(options).bytes]],
       // OpenType maxp, version 0.5: only numGlyphs follows the version.
       ['maxp', [...u32(0x00_00_50_00), ...u16(glyphs.length)]],
       ...(typeof vertical === 'object' ? [['VORG', vorg(glyphs.length, vertical.defaultOriginY, vertical.origins ?? [])] as const] : []),

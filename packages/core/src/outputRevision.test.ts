@@ -9,7 +9,7 @@ import {
   embedFont,
   gray,
   loadDocument,
-  parseTrueTypeFont,
+  parseOpenTypeFont,
   pdfDate,
   pdfInteger,
   pdfReference,
@@ -108,7 +108,7 @@ const ligaturePair = [
 
 const combiningMarks = (): Uint8Array<ArrayBuffer> => {
   const document = createDocument();
-  const face = parseTrueTypeFont(
+  const face = parseOpenTypeFont(
     syntheticTrueType({
       name: 'Combining-Regular',
       unitsPerEm: 2048,
@@ -147,7 +147,7 @@ const combiningMarks = (): Uint8Array<ArrayBuffer> => {
 
 const createdDocument = (inputs: { readonly fontProgram: Uint8Array; readonly rgbJpeg: Uint8Array; readonly cmykJpeg: Uint8Array }) => {
   const document = createDocument({ info: { title: 'Café', modificationDate: date } });
-  const fonts = [embedFont(document, parseTrueTypeFont(inputs.fontProgram)), embedFont(document, parseTrueTypeFont(inputs.fontProgram))];
+  const fonts = [embedFont(document, parseOpenTypeFont(inputs.fontProgram)), embedFont(document, parseOpenTypeFont(inputs.fontProgram))];
   document.pieceInfo({ data: { Proof: { private: pdfInteger(42) } } });
   const spot = document.separation({ name: 'Varnish #1', alternate: cmyk(0.12, 0.37, 0.08, 0) });
   const rgbSpot = document.separation({ name: 'Gold', alternate: rgb(0.8, 0.5, 0.1) });

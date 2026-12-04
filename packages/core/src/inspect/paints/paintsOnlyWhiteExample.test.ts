@@ -7,7 +7,7 @@ import { cmyk, gray } from '../../document/color.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
-import { parseTrueTypeFont } from '../../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../../length/length.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -69,7 +69,7 @@ describe('readme paint check', () => {
   });
 
   it('reads text in an embedded font by the colour it is drawn in', () => {
-    const font = parseTrueTypeFont(syntheticTrueType({ name: 'Proof', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] }));
+    const font = parseOpenTypeFont(syntheticTrueType({ name: 'Proof', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] }));
     const proof = (fill: 'white' | 'black'): Uint8Array => {
       const document = createDocument();
       const handle = embedFont(document, font);

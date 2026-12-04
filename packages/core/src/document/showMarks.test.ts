@@ -9,7 +9,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { MissingGlyphError } from '../error/validationError.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
 import { splitByFont } from '../font/embed/splitByFont.ts';
-import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
@@ -20,7 +20,7 @@ import { rect } from './rect.ts';
 
 const PAGE = { mediaBox: rect(pt(0), pt(0), pt(200), pt(200)) };
 
-const FRACTIONAL_FACE = parseTrueTypeFont(
+const FRACTIONAL_FACE = parseOpenTypeFont(
   syntheticTrueType({
     name: 'Fractional-Marks',
     unitsPerEm: 2048,
@@ -33,7 +33,7 @@ const FRACTIONAL_FACE = parseTrueTypeFont(
   }),
 );
 
-const FONT = parseTrueTypeFont(
+const FONT = parseOpenTypeFont(
   syntheticTrueType({
     name: 'Combining-Marks',
     glyphs: [
@@ -181,7 +181,7 @@ describe('combining marks in show', () => {
   });
 
   it('measures and writes a cluster containing a newer mark without composing its base', async () => {
-    const face = parseTrueTypeFont(
+    const face = parseOpenTypeFont(
       syntheticTrueType({
         name: 'Composition-Age',
         glyphs: [

@@ -53,7 +53,7 @@ The example accepts records from harfbuzzjs 1.x `getGlyphInfosAndPositions()` or
 ```ts
 import type { ShapedGlyph, ShapingDirection } from '@pdfwright/core';
 
-import { createDocument, embedFont, glyphClustersFromShaping, parseTrueTypeFont, pt, rect } from '@pdfwright/core';
+import { createDocument, embedFont, glyphClustersFromShaping, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
 
 type GlyphRecord =
   | { g: number; cl: number; ax: number; ay: number; dx: number; dy: number }
@@ -79,7 +79,7 @@ function drawPositionedRun(
   });
 
   const document = createDocument();
-  const face = parseTrueTypeFont(fontBytes);
+  const face = parseOpenTypeFont(fontBytes);
   const font = embedFont(document, face);
   const clusters = glyphClustersFromShaping(source, glyphs, face, direction, { range });
   document.addPage({ mediaBox: rect(pt(0), pt(0), pt(612), pt(792)) }).draw(content => {

@@ -1,10 +1,10 @@
 import type { GlyphCluster, PositionedGlyph } from '../font/embed/glyphRun.ts';
-import type { TrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import type { OpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 
-import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
-export const glyphFont: TrueTypeFont = parseTrueTypeFont(
+export const glyphFont: OpenTypeFont = parseOpenTypeFont(
   syntheticTrueType({
     name: 'Positioned-Regular',
     unitsPerEm: 1000,
@@ -26,7 +26,7 @@ export const glyphFont: TrueTypeFont = parseTrueTypeFont(
   }),
 );
 
-export const hebrewFont: TrueTypeFont = parseTrueTypeFont(
+export const hebrewFont: OpenTypeFont = parseOpenTypeFont(
   syntheticTrueType({
     name: 'Hebrew-Regular',
     unitsPerEm: 2048,

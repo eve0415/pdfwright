@@ -12,7 +12,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
-import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -317,7 +317,7 @@ describe('object streams in loaded saves', () => {
     document.replaceStreamData(pdfReference(4, 0), latin1Bytes('BT /F1 11 Tf 12 20 Td (Bye) Tj ET'), { filter: 'FlateDecode' });
     const embedded = embedFont(
       document,
-      parseTrueTypeFont(
+      parseOpenTypeFont(
         syntheticTrueType({
           name: 'Proof',
           glyphs: [{ advance: 500 }, { advance: 600, box: [30, 0, 480, 620] }],

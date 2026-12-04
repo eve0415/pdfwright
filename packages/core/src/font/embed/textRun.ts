@@ -1,5 +1,5 @@
-import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
-import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 import type { MarkPlacement } from './markPlacement.ts';
 
@@ -36,8 +36,8 @@ export interface PreparedText {
 
 export const textRun = (
   text: string,
-  font: TrueTypeFont,
-  internals: TrueTypeInternals,
+  font: OpenTypeFont,
+  internals: OpenTypeInternals,
   placeMarks: boolean,
   missing: (codePoint: number, index: number) => never,
 ): TextRun => {
@@ -82,7 +82,7 @@ export const textRun = (
       if (placeMarks && glyph.mark) {
         const loca = internals.tables.get('loca');
         const glyf = internals.tables.get('glyf');
-        if (bounds === undefined && loca !== undefined && glyf !== undefined) {
+        if (bounds === undefined && internals.outlines === 'truetype' && loca !== undefined && glyf !== undefined) {
           bounds = glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
         }
         placeMark ??= markPlacer(bounds?.(base.glyph), font.advanceWidth(base.glyph) * scale);

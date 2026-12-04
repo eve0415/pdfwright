@@ -1,10 +1,10 @@
-import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TextOptions } from '../fontFile/textOptions.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { shouldPlaceMarks } from '../fontFile/textOptions.ts';
 import { baseGlyph, fontCoverageClusters, hasMarkCodePoints, mapCluster } from '../fontFile/textUnits.ts';
-import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
 
 /** A run of text and the index in the fonts given of the font that shows it, or undefined when no font maps it. */
 export interface FontRun {
@@ -24,14 +24,14 @@ interface Coverage {
  * If no font covers a cluster, its run has an undefined font. Unattached variation selectors stay in the surrounding run so the run texts join back to the input.
  * Each distinct cluster scans the fonts up to the first exact match once. Each occurrence can also check its preceding font, so the work is bounded by the text length plus the total length of the distinct clusters times the number of fonts.
  * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. Use `drawGlyphs` for fully shaped text.
- * Throws InvalidArgumentError for a font `parseTrueTypeFont` did not return, or with reason text-marks for an invalid marks value. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text.
+ * Throws InvalidArgumentError for a font `parseOpenTypeFont` did not return, or with reason text-marks for an invalid marks value. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text.
  */
-export const splitByFont = (text: string, fonts: ReadonlyArray<TrueTypeFont>, options?: TextOptions): ReadonlyArray<FontRun> => {
+export const splitByFont = (text: string, fonts: ReadonlyArray<OpenTypeFont>, options?: TextOptions): ReadonlyArray<FontRun> => {
   const placeMarks = shouldPlaceMarks(options?.marks);
   const candidates = fonts.map(font => {
-    const internals = trueTypeInternalsOf(font);
+    const internals = openTypeInternalsOf(font);
     if (internals === undefined) {
-      throw new InvalidArgumentError('splitByFont accepts only fonts parseTrueTypeFont read');
+      throw new InvalidArgumentError('splitByFont accepts only fonts parseOpenTypeFont read');
     }
     return { font, internals };
   });

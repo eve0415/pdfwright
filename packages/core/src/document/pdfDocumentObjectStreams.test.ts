@@ -7,7 +7,7 @@ import { pdfDate } from '../date/pdfDate.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
-import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
 import { readMetadata } from '../metadata/readMetadata.ts';
@@ -50,7 +50,7 @@ describe('created document object streams', () => {
         [66, 2],
       ],
     });
-    const font = embedFont(document, parseTrueTypeFont(bytes));
+    const font = embedFont(document, parseOpenTypeFont(bytes));
     const image = document.image({
       width: 2,
       height: 1,
