@@ -589,13 +589,13 @@ class LoadedPdf implements LoadedDocument {
 
   // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1), and a TrueType program for a CIDFontType2 font needs PDF 1.3 (9.9, Table 126, FontFile2).
   private versionChange(changes: Map<number, ObjectChange>, warnings: Array<SaveWarning>): void {
-    const images = [...this.placed.imageNumbers.keys()];
-    const needsTransparency = this.features.transparency || this.placed.groupNumbers.size > 0 || images.some(image => image.softMask !== undefined);
+    const needsTransparency =
+      this.features.transparency || this.placed.groupNumbers.size > 0 || [...this.placed.imageNumbers.values()].some(numbers => numbers.mask !== undefined);
     // ISO 32000-1:2008, Tables 99 and 101: visibility expressions and locked layers require PDF 1.6.
     // ISO 32000-1:2008, 14.9.4: replacement text requires PDF 1.4.
     const needsActualText = [...this.placed.fontNumbers.keys()].some(font => font.needsActualText());
     // ISO 32000-1:2008, 7.4.8: DCTDecode supports progressive JPEG beginning with PDF 1.3.
-    const needsProgressiveJpeg = images.some(image => image.progressive === true);
+    const needsProgressiveJpeg = [...this.placed.imageNumbers.keys()].some(image => image.progressive === true);
     const needed =
       this.features.optionalContentVersion || (needsTransparency || needsActualText ? 14 : this.placed.fontNumbers.size > 0 || needsProgressiveJpeg ? 13 : 0);
     const root = this.sourceStructure.trailer.get(ROOT);
