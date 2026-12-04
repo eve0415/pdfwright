@@ -25,6 +25,7 @@
     "decodeStream.crypt": 3364,
     "decodeStream.wrongLength": 12606,
     "decodeStream.blankRun": 8258,
+    "decodeStream.paddedLength": 3435,
     "decodeStream.segments": 2383,
     "decodeStream.converted": 835,
     "walkPaints.everyDraw": 36008,
