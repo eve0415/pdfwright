@@ -46,8 +46,9 @@ describe('isRequiredFamily', () => {
         '/usr/share/fonts/opentype/noto/NotoSerifCJK-VF.otf.ttc',
         '/usr/share/fonts/opentype/noto/NotoSansCJK-VF.ttc',
         '/usr/share/fonts/opentype/noto/NotoSansCJKjp-VF.otf',
+        '/usr/share/fonts/opentype/noto/NotoSansCJKVariable.otf',
         '/usr/local/share/fonts/SourceSerif4Variable-Roman.otf',
       ].map(file => isRequiredFamily([file, 0])),
-    ).toStrictEqual([true, true, true, true, true, false, false, false, false, false, false, false]);
+    ).toStrictEqual([true, true, true, true, true, false, false, false, false, false, false, false, false]);
   });
 });
