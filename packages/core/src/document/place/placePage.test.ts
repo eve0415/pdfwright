@@ -1176,6 +1176,42 @@ const fillerBeforeTwoRoles = (filler: string): Uint8Array =>
   );
 const spaceFiller = ' '.repeat(10_000);
 const commentFiller = `%${'c'.repeat(9998)}\n`;
+// A page whose content stream's Length is held in an object of its own, with its Contents written by `page`.
+const indirectLengthContents = (page: string): Uint8Array =>
+  makePdf(page, [
+    { number: 4, body: `<</Length 6 0 R>>\nstream\n${contents}\nendstream` },
+    { number: 6, body: String(contents.length) },
+  ]);
+// A page whose Contents is an array of one reference held in an object stream beside `members` objects the page never reaches.
+const packedContents = (members: number): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Contents 9 0 R>>' },
+        { number: 4, body: streamBody('', contents) },
+      ],
+      objectStreams: [
+        {
+          number: 8,
+          encoding: 'flate',
+          members: [{ number: 9, body: '[4 0 R]' }, ...Array.from({ length: members }, (_, index) => ({ number: 100 + index, body: '[1 2 3]' }))],
+        },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]).bytes;
+// A page whose Contents is an array of one reference held in an object of its own, written with `spaces` spaces inside it.
+const indirectContents = (spaces: number): Uint8Array =>
+  makePdf('/Contents 9 0 R', [
+    { number: 4, body: streamBody('', contents) },
+    { number: 9, body: `[4 0 R${' '.repeat(spaces)}]` },
+  ]);
+// A page whose content stream says it is 1 byte long and holds `lines` lines of 13 bytes before its endstream, with its Contents written by `page`.
+const wrongLengthContents = (page: string, lines: number): Uint8Array =>
+  makePdf(page, [{ number: 4, body: `<</Length 1>>\nstream\n${'0 0 1 1 re f\n'.repeat(lines)}endstream` }]);
 // A form XObject holding `data`, which the copy keeps as a view and never parses.
 const formWithData = (data: string): Uint8Array =>
   makePdf('/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>', [
@@ -1285,6 +1321,43 @@ describe('placePage counts every read of an object it does not copy', () => {
       'placed',
       'ResourceLimitError max-structure-bytes',
     ]);
+  });
+
+  it('counts the read of an indirect Contents array, which the copy does not copy, and refuses one byte past it', () => {
+    const [small, large] = [indirectContents(1), indirectContents(10_000)];
+    expect(growth(small, large)).toStrictEqual({ outcomes: ['placed', 'placed'], charged: 9999, counted: 9999 });
+    expect([probe(large, capsOf(small, 9999)).outcome, probe(large, capsOf(small, 9998)).outcome]).toStrictEqual([
+      'placed',
+      'ResourceLimitError max-structure-bytes',
+    ]);
+  });
+
+  it('counts the indirect Length of a content stream the same whether Contents is a reference or an array of one', () => {
+    // The reference is padded to the length of the array, so that both pages cost the same to parse.
+    const [direct, array] = ['/Contents 4 0 R ', '/Contents[4 0 R]'].map(page => probe(indirectLengthContents(page)));
+    expect([direct?.outcome, direct?.structureBytes]).toStrictEqual([array?.outcome, array?.structureBytes]);
+  });
+
+  it('counts the object stream that holds an indirect Contents array once', () => {
+    const { outcomes, charged, counted } = growth(packedContents(1), packedContents(2000));
+    expect([outcomes, counted, charged > 2000 * 7]).toStrictEqual([['placed', 'placed'], charged, true]);
+  });
+
+  it('counts the search for the end of a content stream whose Length is wrong only against maxProcessedBytes, whether Contents is a reference or an array of one', () => {
+    // The reference is padded to the length of the array, so that both pages cost the same to parse.
+    const forms = ['/Contents 4 0 R ', '/Contents[4 0 R]'];
+    const [near, far] = [100, 2000].map(lines => forms.map(page => probe(wrongLengthContents(page, lines))));
+    const counted = near?.[1]?.structureBytes ?? 0;
+    expect([...(near ?? []), ...(far ?? [])].map(({ outcome, structureBytes }) => [outcome, structureBytes])).toStrictEqual(
+      Array.from({ length: 4 }, () => ['placed', counted]),
+    );
+    // The keyword is in the last block of each file, so the search for it reads to the end of the file, and its charge grows by what the file grows, for either form.
+    const grown = forms.map((_, form) => (far?.[form]?.charge ?? 0) - (near?.[form]?.charge ?? 0));
+    const fileGrown = wrongLengthContents(forms[1] ?? '', 2000).length - wrongLengthContents(forms[1] ?? '', 100).length;
+    expect(grown).toStrictEqual([fileGrown, fileGrown]);
+    expect(
+      forms.map(page => [counted, counted - 1].map(maxStructureBytes => probe(wrongLengthContents(page, 2000), { maxStructureBytes }).outcome)),
+    ).toStrictEqual(forms.map(() => ['placed', 'ResourceLimitError max-structure-bytes']));
   });
 
   it('counts none of the data of a copied stream, which the copy does not parse', () => {

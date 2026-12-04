@@ -1367,7 +1367,8 @@ class Interpreter {
     }
     if (this.memo !== undefined) {
       this.shallowest = Math.min(this.shallowest ?? Infinity, scope.context.sources.length);
-      this.countEditedLookups(colorSpaces);
+      // Table 113: the paints of a d1 glyph procedure are in the colour of the text, so a consumer reads the fill and stroke colours of the state rather than the operation's own spaces.
+      this.countEditedColourEntries(scope.context.colour === 'd1-glyph' ? [...colorSpaces, state.fill, state.stroke] : colorSpaces);
     }
     const event: PaintEvent = {
       kind,
@@ -1504,7 +1505,12 @@ class Interpreter {
     }
     const uncoloured = numberOf(paintType) === 2;
     const underlying = use.space?.kind === 'array' ? use.space.items[1] : undefined;
-    const base: ColorSpaceUse | undefined = uncoloured ? { ...this.imageUse(underlying), components: use.components } : undefined;
+    // An underlying space that is an indirect object keeps its reference, as a ColorSpace resource does, so that what is kept for the space is found again when it is parsed again.
+    const base: ColorSpaceUse | undefined = !uncoloured
+      ? undefined
+      : underlying?.kind === 'reference'
+        ? { ...this.imageUse(underlying), components: use.components, reference: underlying, revision: this.document.objects.objectRevision }
+        : { ...this.imageUse(underlying), components: use.components };
     const parent = use.pattern;
     if (parent !== undefined) {
       cells.push(paint => {
@@ -2752,16 +2758,15 @@ class Interpreter {
     }
   }
 
-  // 8.6.6.3: a consumer reads an Indexed space's lookup for each paint in it, so a lookup stream an edit set or added, whose data the caller may change without an edit, is a read of it at each such paint.
-  private countEditedLookups(colorSpaces: ReadonlyArray<ColorSpaceUse>): void {
+  // 8.6.6.3: a consumer reads an Indexed space's lookup for each paint in it, and 8.6.6.4 and 8.6.6.5 call a Separation or DeviceN space's tint transform, the same fourth entry, for each colour, so a stream an edit set or added there, whose data the caller may change without an edit, is a read of it at each such paint. The entry is counted without reading the space's family, which can read an object no paint reads.
+  private countEditedColourEntries(colorSpaces: ReadonlyArray<ColorSpaceUse>): void {
     const { changes } = this.document.objects;
     if (changes.size === 0) {
       return;
     }
-    const read = (value: PdfObject | undefined): PdfObject | undefined => (value?.kind === 'stream' ? value : this.quietly(value));
     for (const { space } of colorSpaces) {
-      const lookup = space?.kind === 'array' ? space.items[3] : undefined;
-      if (lookup?.kind === 'reference' && changes.has(lookup.objectNumber) && colorSpaceFamily(read, space) === 'Indexed') {
+      const entry = space?.kind === 'array' ? space.items[3] : undefined;
+      if (entry?.kind === 'reference' && changes.has(entry.objectNumber)) {
         this.editedReads++;
       }
     }
