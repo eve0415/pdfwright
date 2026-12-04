@@ -2,6 +2,8 @@
 
 The core package of pdfwright, a TypeScript PDF library for print production.
 
+It runs on Node, Deno, Bun, browsers and Cloudflare Workers with a compatibility date of 2025-05-05 or later, and relies on globals available from that date, `WeakRef` among them.
+
 The repository gate and CI use `check:runtime-types` to check core and Illustrator sources separately against `lib.dom` and `@cloudflare/workers-types`.
 
 Install with `pnpm add @pdfwright/core`.
