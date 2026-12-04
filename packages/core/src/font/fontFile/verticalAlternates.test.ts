@@ -187,9 +187,9 @@ const requiredFeature = (index: number): SyntheticGsub => ({
   lookups: [lookup([1, 2]), lookup([2, 3])],
 });
 
-// An extension subtable that wraps a single substitution mapping glyph 1 to `substitute` right after it, and one whose extensionOffset is NULL.
+// An extension subtable that wraps a single substitution mapping glyph 1 to `substitute` right after it, and one whose extensionOffset is NULL, which names `type`.
 const extensionOf = (substitute: number): SyntheticSubtable => ({ raw: [...u16(1, 1), ...u32(8), ...u16(2, 8, 1, substitute, 1, 1, 1)] });
-const nullExtension: SyntheticSubtable = { raw: [...u16(1, 1), ...u32(0)] };
+const nullExtension = (type: number): SyntheticSubtable => ({ raw: [...u16(1, type), ...u32(0)] });
 
 // What a call returns, or the reason and offset of the ParseError it throws.
 const outcome = (call: () => number): number | string => {
@@ -478,22 +478,51 @@ describe('verticalAlternate', () => {
     expect(reading(truncated)).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: offsetOf(truncated, u16(2, 0, 0x1_05)) + 4 }));
   });
 
-  it('reads a NULL subtable offset in a Lookup table or an extension subtable as a subtable that substitutes nothing', () => {
+  it('reads a NULL subtable offset in a single substitution lookup as no subtable, and in an extension lookup as HarfBuzz reads it where it keeps the table and refuses it where HarfBuzz discards the table', () => {
+    // Each lookup is listed with a second one, which maps glyph 2 to 0x120, so that a lookup that substitutes nothing and a refused table differ.
+    const results = (entry: SyntheticLookup): Array<readonly [number, number]> | string => {
+      const font = trueType(vert([entry, lookup([2, 0x1_20])]));
+      try {
+        return substituted(font);
+      } catch (error) {
+        return error instanceof ParseError ? `${String(error.reason)} at ${String(error.offset)}` : String(error);
+      }
+    };
+    // The offset in GSUB of the one extension subtable whose extensionOffset is NULL and which names `type`.
+    const nullAt = (entry: SyntheticLookup, type: number): number => offsetOf(syntheticGsub(vert([entry, lookup([2, 0x1_20])])), [...u16(1, type), ...u32(0)]);
+    const refused: ReadonlyArray<SyntheticLookup> = [
+      { type: 7, subtables: [nullExtension(1), extensionOf(0x1_05)] },
+      { type: 7, subtables: [extensionOf(0x1_06), nullExtension(1)] },
+      { type: 7, subtables: ['NULL', nullExtension(1), extensionOf(0x1_07)] },
+    ];
+    const mixedTypes: SyntheticLookup = { type: 7, subtables: [nullExtension(4), nullExtension(1)] };
     const lookups: ReadonlyArray<SyntheticLookup> = [
       { flag: 0x08, subtables: ['NULL', single([[1, 0x1_01]])] },
-      { subtables: ['NULL', single([[1, 0x1_02]])], extension: true },
-      { subtables: [single([[1, 0x1_03]]), 'NULL'], extension: true },
-      { type: 7, subtables: [nullExtension, extensionOf(0x1_04)] },
-      { type: 7, subtables: [extensionOf(0x1_05), nullExtension] },
+      { subtables: [single([[1, 0x1_02]]), 'NULL'] },
+      { subtables: ['NULL', single([[1, 0x1_03]])], extension: true },
+      { subtables: [single([[1, 0x1_04]]), 'NULL'], extension: true },
+      { type: 7, subtables: [nullExtension(1), nullExtension(1)] },
+      { type: 7, subtables: ['NULL', nullExtension(1)] },
+      ...refused,
+      mixedTypes,
     ];
-    expect(lookups.map(entry => substituted(trueType(vert([entry]))))).toStrictEqual([
-      [[1, 0x1_01]],
-      [[1, 0x1_02]],
-      [[1, 0x1_03]],
-      [[1, 0x1_04]],
-      [[1, 0x1_05]],
+    expect(lookups.map(entry => results(entry))).toStrictEqual([
+      [
+        [1, 0x1_01],
+        [2, 0x1_20],
+      ],
+      [
+        [1, 0x1_02],
+        [2, 0x1_20],
+      ],
+      [[2, 0x1_20]],
+      [[2, 0x1_20]],
+      [[2, 0x1_20]],
+      [[2, 0x1_20]],
+      ...refused.map(entry => `font-invalid at ${String(nullAt(entry, 1) + 4)}`),
+      `font-invalid at ${String(nullAt(mixedTypes, 1) + 2)}`,
     ]);
-    expect(substituted(trueType(vert([{ type: 7, subtables: [nullExtension] }, lookup([1, 0x1_06])])))).toStrictEqual([[1, 0x1_06]]);
+    expect(substituted(trueType(vert([{ type: 7, subtables: [nullExtension(1)] }, lookup([1, 0x1_06])])))).toStrictEqual([[1, 0x1_06]]);
   });
 
   it('reads a NULL Feature offset as a vert feature with no lookups, which counts as listed and can be the first vert feature', () => {

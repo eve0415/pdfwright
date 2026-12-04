@@ -1,4 +1,4 @@
-import type { SyntheticGsub, SyntheticSubtable } from '../../testing/syntheticGsub.ts';
+import type { SyntheticGsub, SyntheticLookup, SyntheticSubtable } from '../../testing/syntheticGsub.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
@@ -229,8 +229,9 @@ const craftedOptions = (scripts: SyntheticGsub['scripts']): SyntheticFontOptions
 const craftedFont = (scripts: SyntheticGsub['scripts']): Uint8Array => syntheticTrueType(craftedOptions(scripts));
 
 const single56: SyntheticSubtable = { format: 2, coverage: { format: 1, glyphs: [5] }, substitutes: [6] };
-// Fonts with a NULL offset where the specification expects a table, each read by HarfBuzz as a table that adds nothing, and by the reader the same way: a format 2 Coverage, a subtable in a Lookup table, an extensionOffset, a Feature table and a Lookup table. Each font's DFLT default language system lists feature 0, and kana's lists feature 1.
-const NULL_CRAFTED: ReadonlyArray<readonly [string, Pick<SyntheticGsub, 'features' | 'lookups'>]> = [
+const control: SyntheticLookup = { subtables: [{ format: 2, coverage: { format: 1, glyphs: [4] }, substitutes: [3] }] };
+// Fonts with a NULL offset where the specification expects a table, each read by HarfBuzz and by the reader as a table that adds nothing: a format 2 Coverage, a subtable in a Lookup table, an extensionOffset, a Feature table and a Lookup table; and an extension lookup with a NULL subtable offset beside a subtable, which both drop, while a second lookup maps glyph 4 to 3. Each font's DFLT default language system lists feature 0 and kana's feature 1, unless the font names its own scripts.
+const NULL_CRAFTED: ReadonlyArray<readonly [string, Omit<SyntheticGsub, 'scripts'> & Partial<Pick<SyntheticGsub, 'scripts'>>]> = [
   ['null-coverage', { features: [{ tag: 'vert', lookups: [0] }], lookups: [{ subtables: [{ raw: [...u16(2, 0, 1, 7)] }, single56] }] }],
   ['null-subtable', { features: [{ tag: 'vert', lookups: [0] }], lookups: [{ flag: 0x08, subtables: ['NULL', single56] }] }],
   [
@@ -251,17 +252,19 @@ const NULL_CRAFTED: ReadonlyArray<readonly [string, Pick<SyntheticGsub, 'feature
     },
   ],
   ['null-lookup', { features: [{ tag: 'vert', lookups: [0, 1] }], lookups: ['NULL', { subtables: [single56] }] }],
+  ['null-extension-subtable', { features: [{ tag: 'vert', lookups: [0, 1] }], lookups: [{ subtables: ['NULL', single56], extension: true }, control] }],
 ];
 
-const nullFont = (gsub: Pick<SyntheticGsub, 'features' | 'lookups'>): Uint8Array =>
+const nullFont = (gsub: (typeof NULL_CRAFTED)[number][1]): Uint8Array =>
   syntheticTrueType({
     ...craftedOptions([]),
     gsub: syntheticGsub({
-      ...gsub,
-      scripts: [
+      scripts: gsub.scripts ?? [
         { tag: 'DFLT', defaultLangSys: { features: [0] } },
         { tag: 'kana', defaultLangSys: { features: [1] } },
       ],
+      features: gsub.features,
+      lookups: gsub.lookups,
     }),
   });
 
@@ -514,6 +517,14 @@ describe('verticalAlternate against HarfBuzz', async () => {
           ['null/null', [[5, 6]]],
           ['DFLT/null', [[5, 6]]],
           ['kana/null', [[5, 6]]],
+        ],
+      ],
+      [
+        'null-extension-subtable',
+        [
+          ['null/null', []],
+          ['DFLT/null', []],
+          ['kana/null', []],
         ],
       ],
     ]);

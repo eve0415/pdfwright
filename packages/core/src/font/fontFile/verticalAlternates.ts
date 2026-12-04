@@ -202,7 +202,7 @@ const readCoverage = (
 };
 
 // GSUB, Lookup type 1: format 1 adds deltaGlyphID to the glyph ID modulo 65536; format 2 takes the substitute at the glyph's coverage index.
-// A NULL Coverage offset names no Coverage table (the OpenType font file chapter, Data Types: a NULL offset is never read as the offset of data), so the subtable covers no glyph; a format 2 subtable's substitute array is still checked against the table, as HarfBuzz checks it.
+// A NULL Coverage offset names no Coverage table (the OpenType font file chapter, Data Types: a NULL offset is never read as the offset of data), so the subtable covers no glyph; a format 2 subtable's substitute array is still checked against the table, and one that runs past its end refuses the table, as any structure past the end does, where HarfBuzz drops that subtable alone.
 const readSingleSubstitution = (
   read: GsubReader,
   offset: number,
@@ -258,7 +258,8 @@ const readSingleSubstitution = (
 // Common, Lookup table: lookupType, lookupFlag, subTableCount and the subtable offsets from the Lookup table, then markFilteringSet when the flag's USE_MARK_FILTERING_SET bit (0x0010) is set.
 // GSUB, Lookup type 7: an extension subtable of format 1 names extensionLookupType, which is not 7 and the same in every subtable of the lookup, and an Offset32 from the extension subtable to the subtable it wraps.
 // Only single substitutions are read: a lookup of any other type, or an extension lookup wrapping one, maps nothing, and its subtables are not read.
-// A NULL subtable offset in the Lookup table names no subtable, and a NULL extensionOffset no wrapped subtable, so either substitutes nothing; an extension subtable whose extensionOffset is NULL still names its extensionLookupType.
+// A NULL subtable offset in a single substitution lookup names no subtable, and the lookup's other subtables apply, as HarfBuzz reads it.
+// In an extension lookup, a NULL subtable offset or a NULL extensionOffset is read as HarfBuzz reads it where HarfBuzz keeps the table, and refused where it discards it: HarfBuzz reads either as an extension that wraps nothing when the lookup has no other subtable that wraps one, drops the lookup when a NULL subtable offset sits beside such a subtable, and discards the whole GSUB table when a NULL extensionOffset does. An extension subtable whose extensionOffset is NULL still names its extensionLookupType, which is checked like any other.
 // The lookup flags select which glyphs a lookup sees through GDEF glyph classes, which this reader does not read, so a lookup applies to every glyph its Coverage tables list.
 const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: number, limits: VerticalLayoutLimits, budget: { read: number }): LookupMap => {
   read.need(offset, 6, 'Lookup table', at);
@@ -272,10 +273,13 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
   }
   const subtables: Array<readonly [number, number]> = [];
   let wrapped: number | undefined;
+  let nullSubtable = false;
+  let nullExtension: number | undefined;
   for (let index = 0; index < count; index++) {
     const field = offset + 6 + 2 * index;
     const subtableOffset = read.u16(field);
     if (subtableOffset === 0) {
+      nullSubtable = true;
       continue;
     }
     const subtable = offset + subtableOffset;
@@ -296,8 +300,18 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
     }
     wrapped = extensionType;
     const extensionOffset = read.u32(subtable + 4);
-    if (extensionOffset !== 0) {
+    if (extensionOffset === 0) {
+      nullExtension ??= subtable + 4;
+    } else {
       subtables.push([subtable + extensionOffset, subtable + 4]);
+    }
+  }
+  if (type === 7 && subtables.length > 0) {
+    if (nullExtension !== undefined) {
+      throw invalid('an extension subtable whose extensionOffset is NULL sits beside one that wraps a subtable', nullExtension);
+    }
+    if (nullSubtable) {
+      return map;
     }
   }
   if (type === 7 && wrapped !== 1) {
