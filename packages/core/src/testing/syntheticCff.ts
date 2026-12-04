@@ -146,6 +146,24 @@ const type2Integer = (value: number): Array<number> => {
   return [28, ...i16(value)];
 };
 
+// Adobe Technical Note #5177, 4.1 and 4.5: the operand of a moveto pushed as a product of Type 2 integers, combined with mul (12 24).
+const product = (factors: ReadonlyArray<number>): Array<number> =>
+  factors.length === 0 ? type2Integer(0) : factors.flatMap((factor, index) => [...type2Integer(factor), ...(index === 0 ? [] : [12, 24])]);
+
+/** A Type 2 charstring that moves to (the product of `x`, the product of `y`), each an empty list for 0, and draws a line 100 units up and one 100 units right from there. */
+export const charstringAt = (x: ReadonlyArray<number>, y: ReadonlyArray<number>): Array<number> => [
+  ...product(x),
+  ...product(y),
+  21,
+  ...type2Integer(0),
+  ...type2Integer(100),
+  5,
+  ...type2Integer(100),
+  ...type2Integer(0),
+  5,
+  14,
+];
+
 // Adobe Technical Note #5176, §4: DICT integers can also use a signed 32-bit operand, and real numbers use nibbles.
 const dictLong = (value: number): Array<number> => {
   if (value > 0x7f_ff_ff_ff) {

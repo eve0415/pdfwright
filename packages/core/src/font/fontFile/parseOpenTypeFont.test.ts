@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { charstringAt, dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -673,6 +673,9 @@ describe('TrueType font handles', () => {
   });
 });
 
+// A FontMatrix's operands as a CFF DICT writes them, followed by the operator 12 7.
+const matrixBytes = (matrix: ReadonlyArray<number>): Array<number> => [...matrix.flatMap(dictNumber), 12, 7];
+
 const allVerticalMetrics = (bytes: Uint8Array, face?: number): ReadonlyArray<OpenTypeVerticalMetrics | undefined> => {
   const font = parseOpenTypeFont(bytes, face === undefined ? {} : { face });
   return Array.from({ length: font.glyphCount }, (_, glyph) => font.verticalMetrics(glyph));
@@ -849,6 +852,170 @@ describe('vertical glyph metrics', () => {
       { advanceHeight: 2048, topSideBearing: 100, originY: 100 },
       { advanceHeight: 2048, topSideBearing: 100, originY: 2100 },
       { advanceHeight: 2048, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it.each([1000, 2048])('uses a CFF top up to 16 ems above or below the baseline with %i head units per em and falls back past it', unitsPerEm => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, box: [0, 15_900, 100, 16_000], vertical },
+      { advance: 500, box: [0, 15_901, 100, 16_001], vertical },
+      { advance: 500, box: [0, -16_100, 100, -16_000], vertical },
+      { advance: 500, box: [0, -16_101, 100, -16_001], vertical },
+    ] as const;
+    expect(allVerticalMetrics(syntheticCff({ ...options, unitsPerEm, topFontMatrix: false, glyphs, vertical: true }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 16 * unitsPerEm + 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: -16 * unitsPerEm + 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it('falls back for a CFF box placed far from the baseline by mul and for a top that overflows once scaled to 1,000 units to the em', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, data: charstringAt([], [30_000, 30_000]), vertical },
+      { advance: 500, data: charstringAt([], [30_000, 30_000, 30_000]), vertical },
+      {
+        advance: 500,
+        data: charstringAt(
+          [],
+          Array.from({ length: 62 }, () => 30_000),
+        ),
+        vertical,
+      },
+    ] as const;
+    expect(allVerticalMetrics(syntheticCff({ ...options, glyphs, vertical: true }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+    // At 500 units to the em the top, about 1.1 × 10^308, is finite in font units and infinite at 1,000 units to the em.
+    const overflowing = [glyphs[0], { advance: 500, data: charstringAt([], [...Array.from({ length: 68 }, () => 30_000), 3956]), vertical }];
+    expect(allVerticalMetrics(syntheticCff({ ...options, unitsPerEm: 500, glyphs: overflowing, vertical: true }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it('falls back for a CFF glyph whose Top DICT or Font DICT FontMatrix translates it', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, box: [0, 0, 500, 700], vertical },
+    ] as const;
+    const top = syntheticCff({ ...options, glyphs, vertical: true, extraDict: { top: matrixBytes([0.001, 0, 0, 0.001, 5, 0]) } });
+    const font = syntheticCff({ ...options, glyphs, vertical: true, keying: { kind: 'cid', fontDicts: [{ fontMatrix: [0.001, 0, 0, 0.001, 0, 5] }] } });
+    const expected = [
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ];
+    expect(allVerticalMetrics(top)).toStrictEqual(expected);
+    expect(allVerticalMetrics(font)).toStrictEqual(expected);
+  });
+
+  it('checks the width of a CFF box against the x scale and its height against the y scale', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    // Font DICT 0 scales x by 2 / 1,000 and y by 1 / 1,000, and Font DICT 1 the reverse: each box is 16 ems on one axis or one unit past, and 1 em on the other.
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, box: [0, 0, 8000, 1000], vertical, fd: 0 },
+      { advance: 500, box: [0, 0, 8001, 1000], vertical, fd: 0 },
+      { advance: 500, box: [0, -7500, 1000, 500], vertical, fd: 1 },
+      { advance: 500, box: [0, -7501, 1000, 500], vertical, fd: 1 },
+    ] as const;
+    const fontDicts = [{ fontMatrix: [0.002, 0, 0, 0.001, 0, 0] }, { fontMatrix: [0.001, 0, 0, 0.002, 0, 0] }] as const;
+    expect(allVerticalMetrics(syntheticCff({ ...options, glyphs, vertical: true, keying: { kind: 'cid', fontDicts } }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 1100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 1100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it('uses a CFF box under a FontMatrix that shears within a thousandth of 1 / unitsPerEm, moving its top by the shear, and falls back past it', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyph = { advance: 500, box: [0, 0, 500, 700], vertical } as const;
+    // The tolerance at 1,000 units to the em is 10^−6. Font DICT 0 shears x by y within it, which moves no y, and Font DICT 1 past it; Font DICT 2 shears y by x by exactly 10^−6, which moves the top by 10^−6 × 500 font units, and Font DICT 3 by the next double past it.
+    const thousand = syntheticCff({
+      ...options,
+      glyphs: [
+        { advance: 500, vertical },
+        { ...glyph, fd: 0 },
+        { ...glyph, fd: 1 },
+        { ...glyph, fd: 2 },
+        { ...glyph, fd: 3 },
+      ],
+      vertical: true,
+      keying: {
+        kind: 'cid',
+        fontDicts: [
+          { fontMatrix: [0.001, 0, 1e-9, 0.001, 0, 0] },
+          { fontMatrix: [0.001, 0, 1.1e-6, 0.001, 0, 0] },
+          { fontMatrix: [0.001, 1e-6, 0, 0.001, 0, 0] },
+          { fontMatrix: [0.001, 1.0000000000000002e-6, 0, 0.001, 0, 0] },
+        ],
+      },
+    });
+    expect(allVerticalMetrics(thousand)).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 800 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 800.5 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+    // At 1,024 units to the em the tolerance is about 9.77 × 10^−7: Font DICTs 0 and 1 shear y by x by 2^−20 up and down, which moves the top by the shear times the right or the left edge, and Font DICT 2 by 9.8 × 10^−7.
+    const box = { advance: 500, box: [-512, 0, 1024, 512], vertical } as const;
+    const scale = 2 ** -10;
+    const sheared = syntheticCff({
+      ...options,
+      unitsPerEm: 1024,
+      topFontMatrix: false,
+      glyphs: [
+        { advance: 500, vertical },
+        { ...box, fd: 0 },
+        { ...box, fd: 1 },
+        { ...box, fd: 2 },
+      ],
+      vertical: true,
+      keying: {
+        kind: 'cid',
+        fontDicts: [
+          { fontMatrix: [scale, 2 ** -20, 0, scale, 0, 0] },
+          { fontMatrix: [scale, -(2 ** -20), 0, scale, 0, 0] },
+          { fontMatrix: [scale, 9.8e-7, 0, scale, 0, 0] },
+        ],
+      },
+    });
+    expect(allVerticalMetrics(sheared)).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 613 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 612.5 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it('applies a CID-keyed font’s Font DICT FontMatrix before its Top DICT FontMatrix', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    // In that order the product is [0.001 0 10^−9 0.001], within the shear tolerance; in the other it is [0.001 0 0.001 0.001].
+    const bytes = syntheticCff({
+      ...options,
+      glyphs: [
+        { advance: 500, vertical },
+        { advance: 500, box: [0, 0, 500, 700], vertical },
+      ],
+      vertical: true,
+      keying: { kind: 'cid', fontDicts: [{ fontMatrix: [1e6, 0, 0, 1, 0, 0] }] },
+      extraDict: { top: matrixBytes([1e-9, 0, 1e-9, 0.001, 0, 0]) },
+    });
+    expect(allVerticalMetrics(bytes)).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 800 },
     ]);
   });
 

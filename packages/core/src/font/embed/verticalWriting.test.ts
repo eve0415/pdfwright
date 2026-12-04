@@ -17,7 +17,7 @@ import { extractText } from '../../inspect/text/extractText.ts';
 import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { buildPdf, latin1Text } from '../../testing/pdfBuilder.ts';
-import { syntheticCff } from '../../testing/syntheticCff.ts';
+import { charstringAt, syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
@@ -169,6 +169,56 @@ describe('vertical show', () => {
     expect(objectText(entry(document, cidFont, 'DW2'))).toBe('[600 -1000]');
     expect(objectText(entry(document, cidFont, 'W2'))).toBe('[2 [-1000 400 700]]');
     expect(pageContent(document, 0)).toContain('1 0 0 1 103 206 Tm\n<0001> Tj\n1 0 0 1 104 197 Tm\n<0002> Tj\n1 0 0 1 100 180 Tm\n');
+  });
+
+  it('falls back to the typographic ascender for a CFF glyph whose top lies more than 16 ems from the baseline, so that show, drawGlyphs and save write it', () => {
+    // Glyph 1 draws a 100-unit line at y = 30,000^62, about 3.8 × 10^277.
+    const far = {
+      advance: 600,
+      data: charstringAt(
+        [],
+        Array.from({ length: 62 }, () => 30_000),
+      ),
+      vertical: { advance: 1000, topSideBearing: 100 },
+    };
+    const cff = parseOpenTypeFont(
+      syntheticCff({ ...verticalCffOptions, glyphs: verticalCffOptions.glyphs.map((glyph, index) => (index === 1 ? far : glyph)) }),
+    );
+    const document = saved(
+      (text, _horizontal, vertical) => {
+        text.font(vertical, 10);
+        text.show('AB');
+        text.drawGlyphs(
+          vertical,
+          [
+            { text: 'A', glyphs: [placed(1, -1000)] },
+            { text: 'B', glyphs: [placed(2, -1000)] },
+          ],
+          { size: 10, matrix: [1, 0, 0, 1, 100, 200] },
+        );
+      },
+      undefined,
+      cff,
+    );
+    const cidFont = descendant(document, pageResource(document, 0, 'Font', 'F1'));
+    expect(objectText(entry(document, cidFont, 'DW2'))).toBe('[800 -1000]');
+    expect(objectText(entry(document, cidFont, 'W2'))).toBe('[2 [-1000 400 700]]');
+    expect(pageContent(document, 0)).toContain('1 0 0 1 103 208 Tm\n<0001> Tj\n1 0 0 1 104 197 Tm\n<0002> Tj\n1 0 0 1 100 180 Tm\n');
+  });
+
+  it('uses CFF glyph bounds for the written origins under a FontMatrix that shears x by y within the tolerance embedFont admits', () => {
+    const cff = parseOpenTypeFont(syntheticCff({ ...verticalCffOptions, keying: { kind: 'cid', fontDicts: [{ fontMatrix: [0.001, 0, 1e-9, 0.001, 0, 0] }] } }));
+    const document = saved(
+      (text, _horizontal, vertical) => {
+        text.font(vertical, 10);
+        text.show('AB');
+      },
+      undefined,
+      cff,
+    );
+    const cidFont = descendant(document, pageResource(document, 0, 'Font', 'F1'));
+    expect(objectText(entry(document, cidFont, 'DW2'))).toBe('[600 -1000]');
+    expect(objectText(entry(document, cidFont, 'W2'))).toBe('[2 [-1000 400 700]]');
   });
 
   it('writes an Identity-V Type 0 font whose CIDFont gives DW2 and W2, and advances by them', () => {
