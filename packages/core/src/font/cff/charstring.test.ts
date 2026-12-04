@@ -294,6 +294,31 @@ describe('walkGlyph', () => {
       expect(walked(-50, -50, 'rmoveto', 100, 100, 'rmoveto', 10, 'hlineto', 'endchar').bounds).toStrictEqual([50, 50, 60, 50]);
       expect(walked(-50, -50, 'rmoveto', 'endchar').bounds).toBe('empty');
     });
+
+    // FreeType's outline bounding box, which the readers that use FreeType place marks by, drops a contour whose lines are all of zero length but keeps a zero-length curve, and a contour that goes out and back with no area.
+    it.each([
+      ['a zero-length line alone', [500, 500, 'rmoveto', 0, 0, 'rlineto'], 'empty'],
+      ['two zero-length lines', [500, 500, 'rmoveto', 0, 0, 0, 0, 'rlineto'], 'empty'],
+      ['zero-length lines of hlineto and vlineto', [500, 500, 'rmoveto', 0, 0, 'hlineto', 0, 'vlineto'], 'empty'],
+      ['a zero-length line, then a zero-length curve, of rlinecurve', [500, 500, 'rmoveto', 0, 0, 0, 0, 0, 0, 0, 0, 'rlinecurve'], [500, 500, 500, 500]],
+      [
+        'a zero-length line after a contour',
+        [100, 100, 'rmoveto', 200, 0, 0, 200, -200, 0, 'rlineto', 600, 600, 'rmoveto', 0, 0, 'rlineto'],
+        [100, 100, 300, 300],
+      ],
+      [
+        'a zero-length line before a contour',
+        [700, 700, 'rmoveto', 0, 0, 'rlineto', -600, -600, 'rmoveto', 200, 0, 0, 200, -200, 0, 'rlineto'],
+        [100, 100, 300, 300],
+      ],
+      ['a zero-length line inside a contour', [100, 100, 'rmoveto', 200, 0, 0, 0, 0, 200, -200, 0, 'rlineto'], [100, 100, 300, 300]],
+      ['a zero-length line from a subroutine', [700, 700, 'rmoveto', 0, 0, -107, 'callgsubr', -600, -600, 'rmoveto', 200, 'hlineto'], [100, 100, 300, 100]],
+      ['a zero-length curve', [500, 500, 'rmoveto', 0, 0, 0, 0, 0, 0, 'rrcurveto'], [500, 500, 500, 500]],
+      ['a line out and back', [500, 500, 'rmoveto', 100, 0, -100, 0, 'rlineto'], [500, 500, 600, 500]],
+    ] as const)('bounds %s as FreeType does', (_, tokens, bounds) => {
+      const font = fontOf(program(...tokens, 'endchar'), { globals: [program('rlineto', 'return')] });
+      expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual(bounds);
+    });
   });
 
   describe('hints', () => {
