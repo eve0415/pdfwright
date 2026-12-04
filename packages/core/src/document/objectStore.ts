@@ -362,18 +362,11 @@ export class ObjectStore {
     if (this.inProgress(objectNumber) || (entry.type === COMPRESSED && this.inProgress(entry.location))) {
       return undefined;
     }
-    if (!this.namesInUse(objectNumber, generation)) {
+    if ((entry.type !== IN_FILE && entry.type !== COMPRESSED) || (entry.type === IN_FILE && entry.generation !== generation)) {
       return undefined;
     }
     const value = this.load(objectNumber)?.value;
     return value?.kind === 'integer' && value.value >= 0 ? value.value : undefined;
-  }
-
-  // Whether `objectNumber generation R` names the object in use: an object of the file at its generation, or a member of an object stream at generation 0 (ISO 32000-1:2008, 7.5.8.3, Table 18).
-  // A stream's indirect Length that names another generation is not used, under either generationMismatch policy, so that a Length reference never makes a read fail: the stream's end is recovered as for any unusable Length.
-  private namesInUse(objectNumber: number, generation: number): boolean {
-    const entry = this.index.get(objectNumber);
-    return entry.type === IN_FILE ? entry.generation === generation : entry.type === COMPRESSED && generation === 0;
   }
 
   // Whether object `objectNumber` is being parsed, or decoded as an object stream.
@@ -671,9 +664,9 @@ export class ObjectStore {
           ...lexContext,
           maxNesting: this.context.maxNesting,
           maxObjectValues: this.context.maxObjectValues,
-          resolveLength: (number, generation) => {
+          resolveLength: number => {
             lengths.push(number);
-            return this.namesInUse(number, generation) ? lengthOf(number) : undefined;
+            return lengthOf(number);
           },
           endstreams: this.endstreams,
           source: this.source,
@@ -733,8 +726,7 @@ export class ObjectStore {
       if (length?.kind === 'reference') {
         lengths.push(length.objectNumber);
       }
-      const indirect = length?.kind === 'reference' && this.namesInUse(length.objectNumber, length.generation) ? lengthOf(length.objectNumber) : undefined;
-      const declared = length?.kind === 'reference' ? indirect : length?.kind === 'integer' ? length.value : undefined;
+      const declared = length?.kind === 'reference' ? lengthOf(length.objectNumber) : length?.kind === 'integer' ? length.value : undefined;
       regular &&= declared === source.stream.dataEnd - source.stream.dataStart;
     }
     return { value, spelling: { regular, carriageReturn }, lengths };

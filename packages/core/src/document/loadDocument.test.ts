@@ -935,12 +935,6 @@ describe('copies handed out', () => {
   });
 });
 
-// The data of object 9, a stream, of a loaded document, or the kind of object it is.
-const streamNine = (loaded: LoadedDocument): string => {
-  const stream = loaded.get(pdfReference(9, 0));
-  return stream.kind === 'stream' ? latin1Text(contiguousStreamBytes(stream.data)) : stream.kind;
-};
-
 describe('generation mismatches', () => {
   // A newer revision with a valid Root would let a reconstruction load the file; the mismatch in the revision the chain reads must still be reported as such.
   it('reports a generation mismatch met through the cross-reference chain rather than reconstructing', () => {
@@ -964,38 +958,6 @@ describe('generation mismatches', () => {
     expect([lenient.get(pdfReference(3, 1)), summary(lenient)]).toStrictEqual([{ kind: 'null' }, ['intact', ['generation-mismatch']]]);
     expect(() => loadDocument(pdf.bytes).get(pdfReference(3, 1))).toThrow(GenerationMismatchError);
   });
-
-  // The content stream, object 9, is the first object of the file, which loading reads; its Length names generation 1 of object 8, which holds the length of its data, 14, as an object of the file or as a member of object stream 5.
-  it.each(['an object of the file', 'an object-stream member'] as const)(
-    'loads, reads and rewrites a stream whose Length names another generation of %s under the default policy',
-    holder => {
-      const data = '0 0 10 10 re f';
-      const length = { number: 8, body: String(data.length) };
-      const pdf = buildPdf([
-        {
-          xref: holder === 'an object of the file' ? 'classic' : 'stream',
-          objects: [
-            { number: 9, body: `<</Length 8 1 R>>\nstream\n${data}\nendstream` },
-            catalog,
-            { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-            { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>/Contents 9 0 R>>' },
-            ...(holder === 'an object of the file' ? [length] : []),
-          ],
-          objectStreams: holder === 'an object of the file' ? [] : [{ number: 5, members: [length] }],
-          trailer: '/Root 1 0 R',
-        },
-      ]);
-      const document = loadDocument(pdf.bytes);
-      const rewritten = loadDocument(document.save({ mode: 'full' }).toBytes());
-      expect([
-        document.objectLocation(pdfReference(8, 1)).kind,
-        streamNine(document),
-        // Loading reads the stream too, so the warning can be reported more than once.
-        new Set(document.warnings.map(warning => warning.code)),
-        streamNine(rewritten),
-      ]).toStrictEqual(['other-generation', data, new Set(['stream-length-recovered']), data]);
-    },
-  );
 });
 
 // One revision of a generated file: its cross-reference form and the bodies of objects 3 onwards.

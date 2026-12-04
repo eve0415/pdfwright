@@ -1178,38 +1178,6 @@ describe('object store', () => {
     expect([data(store.resolve(1, 0)), warnings.map(warning => warning.code)]).toStrictEqual(['hello world', ['stream-length-recovered']]);
   });
 
-  // ISO 32000-1:2008, 7.5.8.3, Table 18: an object-stream member has generation 0, so 3 1 R names no object in use, as 4 1 R does for an object of the file.
-  it.each([
-    { holder: 'an object-stream member', stream: 1 },
-    { holder: 'an object of the file', stream: 2 },
-    { holder: 'the stream being read', stream: 6 },
-  ])('recovers a stream whose indirect Length names another generation of $holder under either generation policy', ({ stream }) => {
-    const pdf = lengthsOfBothKinds();
-    for (const generationMismatch of ['error', 'null'] as const) {
-      const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections), { generationMismatch });
-      // The same holders named at their own generation give the Length with no warning.
-      expect([data(store.resolve(7, 0)), data(store.resolve(8, 0)), warnings]).toStrictEqual(['hello world', 'hello world', []]);
-      expect([data(store.resolve(stream, 0)), warnings.map(warning => [warning.code, warning.objectNumber])]).toStrictEqual([
-        'hello world',
-        [['stream-length-recovered', stream]],
-      ]);
-      // Whether each stream is written as it is read, asked of a fresh store before reading the streams, which reads them again, and after, which scans the kept objects.
-      const spellings = (readFirst: boolean): ReadonlyArray<boolean> => {
-        const fresh = storeFrom(pdf.bytes, lastSection(pdf.sections), { generationMismatch }).store;
-        if (readFirst) {
-          for (const number of [stream, 7, 8]) {
-            fresh.resolve(number, 0);
-          }
-        }
-        return [stream, 7, 8].map(number => fresh.spelling(number).regular);
-      };
-      expect([spellings(false), spellings(true)]).toStrictEqual([
-        [false, true, true],
-        [false, true, true],
-      ]);
-    }
-  });
-
   it('reads an object stream whose Length is one of its own members as unresolvable', () => {
     const header = '%PDF-1.7\n';
     const bytes = latin1Bytes(`${header}5 0 obj\n<</Type/ObjStm/N 1/First 5/Length 2 0 R>>\nstream\n2 0 \n11\n\nendstream\nendobj\n`);
@@ -1282,23 +1250,6 @@ describe('object store', () => {
     ]);
   });
 });
-
-// Object 3 is a member of object stream 5 and object 4 an object of the file, each holding 11, the length of each stream's data.
-const lengthsOfBothKinds = (): TestPdf =>
-  buildPdf([
-    {
-      xref: 'stream',
-      objects: [
-        { number: 1, body: '<</Length 3 1 R>>\nstream\nhello world\nendstream' },
-        { number: 2, body: '<</Length 4 1 R>>\nstream\nhello world\nendstream' },
-        { number: 4, body: '11' },
-        { number: 6, body: '<</Length 6 1 R>>\nstream\nhello world\nendstream' },
-        { number: 7, body: '<</Length 3 0 R>>\nstream\nhello world\nendstream' },
-        { number: 8, body: '<</Length 4 0 R>>\nstream\nhello world\nendstream' },
-      ],
-      objectStreams: [{ number: 5, members: [{ number: 3, body: '11' }] }],
-    },
-  ]);
 
 // Object streams 1 + 3k for k below n, each holding the string `(head k)` as object 2 + 3k and an empty dictionary as object 3 + 3k; every stream but the last takes the next stream's dictionary as its DecodeParms, so reading object 2 decodes all n streams, each inside the decode of the one before.
 const decodeParmsChain = (n: number, encoding: 'none' | 'flate' = 'none'): TestPdf =>
