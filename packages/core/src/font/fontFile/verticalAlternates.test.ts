@@ -664,6 +664,60 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     ]);
   });
 
+  it('counts a Script or LangSys table that several records name once', () => {
+    // DFLT and kana share one default LangSys table of 20 feature indices at byte 72, and then one Script table of 10 language records sharing that LangSys table: counted twice, either would pass the length of the table.
+    const sharedLangSys = [
+      ...u16(1, 0, 50, 10, 24, 1),
+      ...tag('vert'),
+      ...u16(8, 0, 1, 0),
+      ...u16(1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1),
+      ...u16(2),
+      ...tag('DFLT'),
+      ...u16(14),
+      ...tag('kana'),
+      ...u16(18, 8, 0, 4, 0, 0, 0xff_ff, 20, ...Array.from({ length: 20 }, () => 0)),
+    ];
+    const sharedScript = [
+      ...u16(1, 0, 50, 10, 24, 1),
+      ...tag('vert'),
+      ...u16(8, 0, 1, 0),
+      ...u16(1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1),
+      ...u16(2),
+      ...tag('DFLT'),
+      ...u16(14),
+      ...tag('kana'),
+      ...u16(14, 64, 10),
+      ...Array.from({ length: 10 }, (_, index) => [...tag(`L${String(index)}  `), ...u16(64)]).flat(),
+      ...u16(0, 0xff_ff, 1, 0),
+    ];
+    expect([...kanaAndDefault(sharedLangSys, { script: 'kana' }), ...kanaAndDefault(sharedScript, { script: 'kana', language: 'L9' })]).toStrictEqual([
+      2, 2, 2, 2, 2, 2, 2, 2,
+    ]);
+  });
+
+  it('takes the first record of a script or language tag listed twice', () => {
+    const gsub: SyntheticGsub = {
+      scripts: [
+        {
+          tag: 'kana',
+          defaultLangSys: { features: [0] },
+          languages: [
+            ['JAN', { features: [0] }],
+            ['JAN', { features: [1] }],
+          ],
+        },
+        { tag: 'kana', defaultLangSys: { features: [1] } },
+      ],
+      features: [
+        { tag: 'vert', lookups: [0] },
+        { tag: 'vert', lookups: [1] },
+      ],
+      lookups: [lookup([1, 0x1_00]), lookup([1, 0x1_01])],
+    };
+    const font = trueType(gsub);
+    expect([font.verticalAlternate(1, { script: 'kana' }), font.verticalAlternate(1, { script: 'kana', language: 'JAN' })]).toStrictEqual([0x1_00, 0x1_00]);
+  });
+
   it('reads a required feature index past the FeatureList as no required feature', () => {
     // As GNU Unifont's language systems give 0 with an empty FeatureList.
     expect([
