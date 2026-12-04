@@ -12,11 +12,14 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { embedFont } from '../font/embed/embedFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { cmyk } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
@@ -245,6 +248,47 @@ describe('appending page content', () => {
         raised === undefined ? [] : ['version-raised'],
       ]);
     }
+  });
+
+  it.each([
+    ['embedded TrueType fonts', true, false],
+    ['progressive JPEG images', false, true],
+    ['embedded TrueType fonts and progressive JPEG images', true, true],
+  ] as const)('names %s when raising the version for PDF 1.3 features', (reason, drawFont, drawJpeg) => {
+    const document = loadDocument(
+      buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' }, ...page('/Resources<<>>')], trailer: '/Root 1 0 R' }], {
+        header: '%PDF-1.2',
+      }).bytes,
+    );
+    const font = drawFont
+      ? embedFont(
+          document,
+          parseOpenTypeFont(syntheticTrueType({ name: 'Version-Regular', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] })),
+        )
+      : undefined;
+    const image = drawJpeg
+      ? document.image({
+          source: prepareJpegImage({ width: 8, height: 8, components: 1, bitsPerComponent: 8, data: imageJpeg(1, true) }),
+          colorSpace: 'DeviceGray',
+        })
+      : undefined;
+    document.page(0).appendContent(builder => {
+      if (font !== undefined) {
+        builder.text(writer => {
+          writer.font(font, 9);
+          writer.show('A');
+        });
+      }
+      if (image !== undefined) {
+        builder.image(image, [8, 0, 0, 8, 0, 0]);
+      }
+    });
+    expect(document.save({ mode: 'incremental' }).warnings).toStrictEqual([
+      {
+        code: 'version-raised',
+        detail: `the catalog Version is set to 1.4, the first version that reads it, for the ${reason} the new content uses, which need PDF 1.3`,
+      },
+    ]);
   });
 
   it('writes an image once however often content draws it', () => {

@@ -594,10 +594,10 @@ class LoadedPdf implements LoadedDocument {
     // ISO 32000-1:2008, Tables 99 and 101: visibility expressions and locked layers require PDF 1.6.
     // ISO 32000-1:2008, 14.9.4: replacement text requires PDF 1.4.
     const needsActualText = [...this.placed.fontNumbers.keys()].some(font => font.needsActualText());
+    const needsEmbeddedFonts = this.placed.fontNumbers.size > 0;
     // ISO 32000-1:2008, 7.4.8: DCTDecode supports progressive JPEG beginning with PDF 1.3.
     const needsProgressiveJpeg = [...this.placed.imageNumbers.keys()].some(image => image.progressive === true);
-    const needed =
-      this.features.optionalContentVersion || (needsTransparency || needsActualText ? 14 : this.placed.fontNumbers.size > 0 || needsProgressiveJpeg ? 13 : 0);
+    const needed = this.features.optionalContentVersion || (needsTransparency || needsActualText ? 14 : needsEmbeddedFonts || needsProgressiveJpeg ? 13 : 0);
     const root = this.sourceStructure.trailer.get(ROOT);
     if (needed === 0 || root?.kind !== 'reference') {
       return;
@@ -618,6 +618,13 @@ class LoadedPdf implements LoadedDocument {
     const raised = `1.${String(Math.max(needed, 14) - 10)}`;
     catalog.entries.set(VERSION, pdfName(raised));
     changes.set(root.objectNumber, { generation: root.generation, value: catalog });
+    const version13Reasons = [];
+    if (needsEmbeddedFonts) {
+      version13Reasons.push('embedded TrueType fonts');
+    }
+    if (needsProgressiveJpeg) {
+      version13Reasons.push('progressive JPEG images');
+    }
     warnings.push({
       code: 'version-raised',
       detail:
@@ -625,7 +632,7 @@ class LoadedPdf implements LoadedDocument {
           ? `the catalog Version is set to ${raised} for the optional content the new content uses`
           : needed === 14
             ? `the catalog Version is set to 1.4 for the ${needsActualText ? 'replacement text' : 'transparency'} the new content uses`
-            : `the catalog Version is set to 1.4, the first version that reads it, for the ${needsProgressiveJpeg ? 'progressive JPEG images' : 'embedded TrueType fonts'} the new content uses, which need PDF 1.3`,
+            : `the catalog Version is set to 1.4, the first version that reads it, for the ${version13Reasons.join(' and ')} the new content uses, which need PDF 1.3`,
     });
   }
 
