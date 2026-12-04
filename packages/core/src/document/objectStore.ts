@@ -918,14 +918,19 @@ export class ObjectStore {
     }
     const expected = entry.type === IN_FILE ? entry.generation : 0;
     if (generation !== expected) {
-      const detail = `reference ${String(objectNumber)} ${String(generation)} R names generation ${String(generation)}, but the in-use entry has generation ${String(expected)}`;
-      if (this.context.generationMismatch === 'error') {
-        throw new GenerationMismatchError(detail, entry.type === IN_FILE ? entry.location : 0);
-      }
-      this.context.warn({ code: 'generation-mismatch', detail, objectNumber });
-      return { kind: 'null' };
+      return this.mismatched(objectNumber, generation, expected, entry.type === IN_FILE ? entry.location : 0);
     }
     return this.load(objectNumber)?.value ?? { kind: 'null' };
+  }
+
+  /** Reads `objectNumber generation R`, whose object is in use with the generation `expected`, under the generationMismatch policy: GenerationMismatchError at `offset` under 'error', and otherwise a warning and null. */
+  mismatched(objectNumber: number, generation: number, expected: number, offset: number): PdfObject {
+    const detail = `reference ${String(objectNumber)} ${String(generation)} R names generation ${String(generation)}, but the in-use entry has generation ${String(expected)}`;
+    if (this.context.generationMismatch === 'error') {
+      throw new GenerationMismatchError(detail, offset);
+    }
+    this.context.warn({ code: 'generation-mismatch', detail, objectNumber });
+    return { kind: 'null' };
   }
 
   /** Follows a reference to its object; other values are returned unchanged. */

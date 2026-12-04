@@ -55,6 +55,15 @@ export class WorkBudget {
   }
 }
 
+/**
+ * Refuses work after charging the `produced` steps of it already done, so that the refusal counts those steps once and one step past the room the work started with, rather than one step past the room left and the produced steps on top.
+ * A meter whose own limit, not the budget's, is what runs out throws its own error once the produced steps are charged.
+ */
+export const refuseAfter = (meter: WorkMeter, produced: number): never => {
+  meter.charge(produced);
+  return meter.refuse();
+};
+
 // The steps a budget can still take, ignoring any budget it lies inside.
 const room = (budget: WorkBudget): number => Math.max(0, budget.limit - budget.used);
 

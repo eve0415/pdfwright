@@ -155,6 +155,8 @@ interface HuffmanDefinition {
   /** The offset of the 16 code-length counts; the values follow them. */
   readonly start: number;
   readonly symbolCount: number;
+  /** Whether the code-length counts assign more codes of some length than the codes of that length can hold. */
+  readonly oversubscribed: boolean;
   /** Whether the table assigns the code of all 1 bits of some length, which ITU-T T.81 (1992), C.2 reserves. */
   readonly allOnes: boolean;
   /** The largest value the table lists. */
@@ -349,7 +351,7 @@ const quantizationTables = (
   }
 };
 
-// ITU-T T.81 (1992), B.2.4.2 and Figure B.7 define the 16 code-length counts and their values; each table is checked here, whether or not a scan selects it, and built when a scan does.
+// ITU-T T.81 (1992), B.2.4.2 and Figure B.7 define the 16 code-length counts and their values; the selector and the value count are checked here, whether or not a scan selects the table, and the code lengths when a scan selects it, which builds it.
 const huffmanTables = (
   data: ByteView,
   bounds: SegmentBounds,
@@ -388,10 +390,7 @@ const huffmanTables = (
       largestValue = Math.max(largestValue, byteAt(data, index) ?? 0);
     }
     position += symbolCount;
-    if (oversubscribed) {
-      return invalid(position, 'Huffman code lengths oversubscribe the tree');
-    }
-    const definition = { data, start: countsStart, symbolCount, allOnes, largestValue, table: undefined };
+    const definition = { data, start: countsStart, symbolCount, oversubscribed, allOnes, largestValue, table: undefined };
     if (tableClass === 0) {
       tables.dc[destination] = definition;
     } else {
@@ -400,12 +399,15 @@ const huffmanTables = (
   }
 };
 
-// ITU-T T.81 (1992), C.2: a table that assigns the code of all 1 bits is refused where a scan selects it.
+// ITU-T T.81 (1992), C.2: the codes are generated from the code lengths in order, so lengths that oversubscribe the tree give no code table; a table that assigns the code of all 1 bits is refused too. Both are refused where a scan selects the table, as libjpeg does, which checks the code lengths when it builds a table for a scan and so decodes a file whose oversubscribed table no scan selects.
 const huffmanTable = (definition: HuffmanDefinition | undefined): HuffmanTable | undefined => {
   if (definition === undefined || definition.table !== undefined) {
     return definition?.table;
   }
   const { data, start, symbolCount } = definition;
+  if (definition.oversubscribed) {
+    return invalid(start, 'Huffman code lengths oversubscribe the tree');
+  }
   if (definition.allOnes) {
     return invalid(start, 'Huffman code of all 1 bits');
   }
@@ -1251,7 +1253,7 @@ const positiveInteger = (value: number | undefined, fallback: number, name: stri
  * A DNL segment immediately after the first scan supplies the frame height and is required when SOF gives height 0 (T.81, B.2.5). DNL can change a nonzero SOF height only if the SOF height also passes every applicable limit. Before reading DNL, `decodeJpeg` checks byte limits against the nonzero SOF height and uses that height to set the default step budget for the first scan. The height is resolved and byte limits checked before returning. The row iterator checks the encoded MCU row count against the resolved height.
  * A progressive frame's scans follow T.81's progression: a component's first DC scan before its AC scans, one first scan for each coefficient, and each refinement one bit below the scan before it; AC scans and refinements may be absent, so a file of DC scans alone is decoded.
  * Each component is upsampled to the frame's largest factors by replication, the nearest-neighbour rule libjpeg uses with fancy upsampling off where each factor divides the largest one (libjpeg refuses other ratios); libjpeg's default "fancy" upsampling interpolates 2:1 chroma instead, so its samples can differ by a few levels near edges in a subsampled component.
- * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a DC Huffman table that a scan selects listing a category above 11, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
+ * Lossless, hierarchical, arithmetic-coded and 12-bit files and frames of 2 or more than 4 components throw UnsupportedFeatureError with a `jpeg-*` reason; malformed files, including an interleaved MCU of more than 10 data units, a Huffman table that a scan selects whose code lengths oversubscribe the tree, a DC Huffman table that a scan selects listing a category above 11, a component coded in no scan, a sequential component coded in two, and a progressive scan out of order, throw ParseError with an `image-*` reason; files past `maxDecodedBytes`, `maxRowBytes`, `maxCoefficientBytes`, `maxScans` or `maxDecodeSteps` throw ResourceLimitError; invalid options throw InvalidArgumentError.
  */
 export const decodeJpeg = (input: StreamBytes, options: DecodeJpegOptions = {}): DecodedJpeg => {
   let data: ByteView;

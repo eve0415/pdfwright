@@ -23,6 +23,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
+import { createBudget } from './budget.ts';
 import { internalsOf, withDocumentOperation } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { readDecodedStream } from './loadedStreams.ts';
@@ -254,6 +255,32 @@ describe('loaded stream decoding', () => {
     });
   });
 
+  it('charges a budget the bytes a decode produced before maxFilterOutputBytes refused it', () => {
+    // The reason a budget entry's decode of the Flate stream of `raw` throws, if any, and what the budget spent.
+    const spent = (options: DecodeStreamOptions): readonly [string | undefined, number] => {
+      const document = load('/Filter/FlateDecode', deflateZlib(raw));
+      const budget = createBudget([document]);
+      const reason = budget.run(() => {
+        try {
+          document.decodeStream(reference, options);
+          return undefined;
+        } catch (error: unknown) {
+          if (error instanceof ResourceLimitError) {
+            return error.reason;
+          }
+          throw error;
+        }
+      });
+      return [reason, budget.processedBytes.spent];
+    };
+    const [, whole] = spent({});
+    // Three of the four bytes are inflated before the fourth is refused, so the refused decode charges one byte less than the whole one.
+    expect([spent({ maxFilterOutputBytes: raw.length }), spent({ maxFilterOutputBytes: raw.length - 1 })]).toStrictEqual([
+      [undefined, whole],
+      ['max-filter-output-bytes', whole - 1],
+    ]);
+  });
+
   it('reports the operation limit when its remaining bytes tie the filter allowance', () => {
     const rows = new Uint8Array(16_384).fill(1);
     const data = deflateZlib(rows);
@@ -459,12 +486,19 @@ describe('stream read refusals', () => {
     expect(() => tolerant.decodeStream(wrong)).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
   });
 
-  it('reads mismatched references to edited objects as absent under the default generation policy', () => {
+  it('uses the document’s generation policy for mismatched references to edited objects', () => {
+    const wrong = pdfReference(reference.objectNumber, reference.generation + 1);
+    const offset = fixture(streamBody('', latin1Text(raw))).offsets.get(reference.objectNumber);
     const document = load('', raw);
     document.replaceStreamData(reference, predicted, { filter: 'FlateDecode' });
     expect(document.decodeStream(reference)).toStrictEqual({ data: predicted, filterOutputBytes: predicted.length, remainingFilters: [], warnings: [] });
-    const wrong = pdfReference(reference.objectNumber, reference.generation + 1);
     for (const read of [() => document.encodedStream(wrong), () => document.decodeStream(wrong)]) {
+      expect(read).toThrow(GenerationMismatchError);
+      expect(read).toThrow(expect.objectContaining({ offset }));
+    }
+    const tolerant = load('', raw, { generationMismatch: 'null' });
+    tolerant.replaceStreamData(reference, predicted, { filter: 'FlateDecode' });
+    for (const read of [() => tolerant.encodedStream(wrong), () => tolerant.decodeStream(wrong)]) {
       expect(read).toThrow(InvalidArgumentError);
       expect(read).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
     }

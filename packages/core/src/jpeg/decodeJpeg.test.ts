@@ -696,6 +696,90 @@ describe('jpeg header segments', () => {
     expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [2], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
   });
 
+  it('decodes past Huffman code lengths that oversubscribe the tree in a table no scan selects, and refuses them where a scan selects the table', () => {
+    // Three one-bit codes, at DC destination 1, which the scan does not select, and at destination 0, which it does.
+    expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [3], [0, 1, 2]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
+    expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, dht(0x00, [3], [0, 1, 2]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f])))).toStrictEqual({
+      type: 'parse',
+      reason: 'image-invalid',
+    });
+  });
+
+  it('checks the code lengths of the Huffman table a destination holds when a scan selects it, not of one defined there before', () => {
+    // ITU-T T.81 (1992), B.2.4.2: a DHT segment replaces the table at its destination, and the scan uses the table in place at its SOS marker.
+    expect(decodedRows(jpeg([Q_ONE, dht(0x00, [3], [0, 1, 2]), DC_ZERO, AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
+    expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, dht(0x00, [3], [0, 1, 2]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f])))).toStrictEqual({
+      type: 'parse',
+      reason: 'image-invalid',
+    });
+  });
+
+  // ITU-T T.81 (1992), G.1.1.1.1 and G.2: a DC first scan decodes with its DC table, a DC refinement scan with neither table, and an AC scan with its AC table, so a progressive scan uses only one of the two destinations its selector names, or none.
+  it.each([
+    [
+      'a DC first scan names as its AC table',
+      [
+        [0x01, [0, 0, 0]],
+        [0x00, [1, 63, 0]],
+      ],
+    ],
+    [
+      'an AC scan names as its DC table',
+      [
+        [0x00, [0, 0, 0]],
+        [0x10, [1, 63, 0]],
+      ],
+    ],
+    [
+      'a DC refinement scan names as its DC table',
+      [
+        [0x00, [0, 0, 1]],
+        [0x10, [0, 0, 0x10]],
+        [0x00, [1, 63, 0]],
+      ],
+    ],
+    [
+      'an AC refinement scan names as its DC table',
+      [
+        [0x00, [0, 0, 0]],
+        [0x00, [1, 63, 1]],
+        [0x10, [1, 63, 0x10]],
+      ],
+    ],
+  ] as const)('decodes a progressive JPEG whose oversubscribed Huffman table only %s', (_, scans) => {
+    // One grey block whose scans select tables by the Td × 16 + Ta selector given, with a DC and an AC table at destination 1 that are three one-bit codes or one valid code.
+    const selecting = (oversubscribed: boolean): Uint8Array =>
+      jpeg(
+        [
+          Q_ONE,
+          DC_ZERO,
+          AC_EOB,
+          dht(0x01, oversubscribed ? [3] : [1], oversubscribed ? [0, 1, 2] : [0]),
+          dht(0x11, oversubscribed ? [3] : [1], oversubscribed ? [0, 1, 2] : [0]),
+          sof({ height: 8, width: 8, components: [[1, 0x11, 0]], marker: 0xc2 }),
+          ...scans.flatMap(([selector, spectral], index) => (index === 0 ? [sos([[1, selector]], spectral)] : [[0x7f], sos([[1, selector]], spectral)])),
+        ],
+        [0x7f],
+      );
+    expect(decodedRows(selecting(true))).toStrictEqual(decodedRows(selecting(false)));
+  });
+
+  it('refuses an oversubscribed Huffman table that a progressive DC first scan uses', () => {
+    const bytes = jpeg(
+      [
+        Q_ONE,
+        AC_EOB,
+        dht(0x01, [3], [0, 1, 2]),
+        sof({ height: 8, width: 8, components: [[1, 0x11, 0]], marker: 0xc2 }),
+        sos([[1, 0x10]], [0, 0, 0]),
+        [0x7f],
+        sos([[1, 0x00]], [1, 63, 0]),
+      ],
+      [0x7f],
+    );
+    expect(failure(() => decodeJpeg(bytes))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
+  });
+
   it('refuses a Huffman table of 257 values that no scan selects, and decodes past one of 256', () => {
     expect(decodedRows(unusedAcTable(256))).toStrictEqual(filled(8, 8, 128));
     expect(failure(() => decodeJpeg(unusedAcTable(257)))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });

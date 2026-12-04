@@ -9,6 +9,7 @@ import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { refuseAfter } from '../error/workBudget.ts';
 
 import { adler32, updateAdler32 } from './adler32.ts';
 import { BitReader, SpanBitReader } from './bitReader.ts';
@@ -60,12 +61,13 @@ const maxOutputBytes = (options?: InflateOptions): number => {
   return limit;
 };
 
-/** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `length` to the meter. */
+/** Inflated bytes under `limit`, throwing `max-output-bytes` past it, or the meter's own error past what the meter has left; the caller charges `uncharged` to the meter once the inflate returns or throws, and a refusal by the meter charges the bytes inflated before it refuses. */
 export class InflateOutput {
   private readonly bytes = new ByteWriter();
   private readonly limit: number;
   private readonly cap: number;
   private readonly meter: WorkMeter | undefined;
+  private charged = 0;
 
   constructor(limit: number, meter: WorkMeter | undefined) {
     this.limit = limit;
@@ -78,6 +80,11 @@ export class InflateOutput {
     return this.bytes.length;
   }
 
+  /** Bytes inflated and not yet charged to the meter, which the caller charges once the inflate returns or throws; a refusal by the meter has charged them already. */
+  get uncharged(): number {
+    return this.bytes.length - this.charged;
+  }
+
   private reserve(additional: number): void {
     if (this.bytes.length + additional <= this.cap) {
       return;
@@ -85,7 +92,9 @@ export class InflateOutput {
     if (this.bytes.length + additional > this.limit || this.meter === undefined) {
       throw new ResourceLimitError('max-output-bytes', `inflated data exceeds maxOutputBytes (${String(this.limit)} bytes)`);
     }
-    this.meter.refuse();
+    const produced = this.uncharged;
+    this.charged = this.bytes.length;
+    refuseAfter(this.meter, produced);
   }
 
   push(byte: number): void {
