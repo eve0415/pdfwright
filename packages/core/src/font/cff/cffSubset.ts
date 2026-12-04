@@ -189,7 +189,7 @@ export const cffSubset = (
   layout: CffLayout,
   name: string,
   glyphs: Uint16Array,
-  plan: SubroutinePlan = planSubroutines(table, layout, glyphs),
+  plan: SubroutinePlan = planSubroutines(table, layout, [...glyphs]),
 ): CffSubset => {
   const count = glyphs.length + 1;
   const glyphOf = (gid: number): number => (gid === 0 ? 0 : (glyphs[gid - 1] ?? 0));

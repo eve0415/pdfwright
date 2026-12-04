@@ -55,7 +55,8 @@ const all = (count: number): Array<number> => Array.from({ length: count }, (_, 
  * Every subroutine is kept under its own number when a renumbered program could not be written exactly: when a call's subroutine number is not the integer written just before it in the same charstring, which a number written in the 16.16 fixed form is not, when one charstring is walked with hint masks of different lengths at one offset, so that its bytes parse differently from different callers, or when a rewritten charstring would be longer than 65,535 bytes.
  * The walks throw what walkGlyph throws; each costs at most charstringStepLimit steps.
  */
-export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: Iterable<number>): SubroutinePlan => {
+export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: ReadonlyArray<number>): SubroutinePlan => {
+  const distinct = [...new Set([0, ...glyphs])];
   const sites = new Map<string, Map<number, Site>>();
   const masks = new Map<string, number>();
   const globals = new Set<number>();
@@ -63,7 +64,7 @@ export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: It
   // The local Subr INDEXes each global subroutine called local subroutines under.
   const globalLocals = new Map<number, Set<CffIndex>>();
   let exact = true;
-  for (const glyph of new Set([0, ...glyphs])) {
+  for (const glyph of distinct) {
     const subrs = localsOf(table, layout, glyph);
     walkGlyph(table, layout, glyph, {
       mask: (_, owner, at, bytes) => {
@@ -164,7 +165,7 @@ export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: It
   const isExact = (): boolean => exact;
   if (isExact()) {
     const owners: Array<CharstringOwner> = [
-      ...[...new Set([0, ...glyphs])].map(index => ({ kind: 'glyph', index }) as const),
+      ...distinct.map(index => ({ kind: 'glyph', index }) as const),
       ...keptGlobals.map(index => ({ kind: 'global', index }) as const),
       ...[...keptLocals].flatMap(([subrs, kept]) => kept.map(index => ({ kind: 'local', subrs, index }) as const)),
     ];
@@ -172,11 +173,11 @@ export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: It
       return { renumbered: true, globals: keptGlobals, locals: keptLocals, charstring };
     }
   }
-  return wholePlan(table, layout, glyphs);
+  return wholePlan(table, layout, distinct);
 };
 
 /** Every global subroutine and every subroutine of the local Subr INDEX of each Font DICT the glyphs select, under their own numbers, with every charstring as the font has it. */
-export const wholePlan = (table: Uint8Array, layout: CffLayout, glyphs: Iterable<number>): SubroutinePlan => {
+export const wholePlan = (table: Uint8Array, layout: CffLayout, glyphs: ReadonlyArray<number>): SubroutinePlan => {
   const used = new Set<CffIndex>();
   for (const glyph of new Set([0, ...glyphs])) {
     const subrs = localsOf(table, layout, glyph);
