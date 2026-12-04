@@ -542,6 +542,19 @@ describe('verticalAlternate', () => {
     };
     const font = trueType(gsub);
     expect(['DFLT', 'kana', 'latn', 'hani'].map(script => font.verticalAlternate(1, { script }))).toStrictEqual([1, 0x1_01, 1, 0x1_01]);
+    // DFLT lists only a NULL vert feature, which is not the first: listed, it keeps DFLT from taking the first vert feature, which kana lists.
+    const listed = trueType({
+      scripts: [
+        { tag: 'DFLT', defaultLangSys: { features: [1] } },
+        { tag: 'kana', defaultLangSys: { features: [0] } },
+      ],
+      features: [
+        { tag: 'vert', lookups: [0] },
+        { tag: 'vert', lookups: [], table: 'NULL' },
+      ],
+      lookups: [lookup([1, 0x1_01])],
+    });
+    expect([undefined, { script: 'DFLT' }, { script: 'kana' }].map(options => listed.verticalAlternate(1, options))).toStrictEqual([1, 1, 0x1_01]);
   });
 
   it('reads a NULL LookupList offset as a lookup that substitutes nothing', () => {

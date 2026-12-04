@@ -10,6 +10,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { runText } from '../../../../../scripts/readerOracle.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { syntheticGsub } from '../../testing/syntheticGsub.ts';
 import { syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
@@ -230,7 +231,7 @@ const craftedFont = (scripts: SyntheticGsub['scripts']): Uint8Array => synthetic
 
 const single56: SyntheticSubtable = { format: 2, coverage: { format: 1, glyphs: [5] }, substitutes: [6] };
 const control: SyntheticLookup = { subtables: [{ format: 2, coverage: { format: 1, glyphs: [4] }, substitutes: [3] }] };
-// Fonts with a NULL offset where the specification expects a table, each read by HarfBuzz and by the reader as a table that adds nothing: a format 2 Coverage, a subtable in a Lookup table, an extensionOffset, a Feature table and a Lookup table; and an extension lookup with a NULL subtable offset beside a subtable, which both drop, while a second lookup maps glyph 4 to 3. Each font's DFLT default language system lists feature 0 and kana's feature 1, unless the font names its own scripts.
+// Fonts with a NULL offset where the specification expects a table, each read by HarfBuzz and by the reader as a table that adds nothing: a format 2 Coverage, a subtable in a Lookup table, an extensionOffset, a Feature table, listed first or second, and a Lookup table; and an extension lookup with a NULL subtable offset beside a subtable, which both drop, while a second lookup maps glyph 4 to 3. Each font's DFLT default language system lists feature 0 and kana's feature 1, unless the font names its own scripts.
 const NULL_CRAFTED: ReadonlyArray<readonly [string, Omit<SyntheticGsub, 'scripts'> & Partial<Pick<SyntheticGsub, 'scripts'>>]> = [
   ['null-coverage', { features: [{ tag: 'vert', lookups: [0] }], lookups: [{ subtables: [{ raw: [...u16(2, 0, 1, 7)] }, single56] }] }],
   ['null-subtable', { features: [{ tag: 'vert', lookups: [0] }], lookups: [{ flag: 0x08, subtables: ['NULL', single56] }] }],
@@ -251,6 +252,20 @@ const NULL_CRAFTED: ReadonlyArray<readonly [string, Omit<SyntheticGsub, 'scripts
       lookups: [{ subtables: [single56] }],
     },
   ],
+  [
+    'null-feature-listed',
+    {
+      scripts: [
+        { tag: 'DFLT', defaultLangSys: { features: [1] } },
+        { tag: 'kana', defaultLangSys: { features: [0] } },
+      ],
+      features: [
+        { tag: 'vert', lookups: [0] },
+        { tag: 'vert', lookups: [], table: 'NULL' },
+      ],
+      lookups: [{ subtables: [single56] }],
+    },
+  ],
   ['null-lookup', { features: [{ tag: 'vert', lookups: [0, 1] }], lookups: ['NULL', { subtables: [single56] }] }],
   ['null-extension-subtable', { features: [{ tag: 'vert', lookups: [0, 1] }], lookups: [{ subtables: ['NULL', single56], extension: true }, control] }],
 ];
@@ -267,6 +282,9 @@ const nullFont = (gsub: (typeof NULL_CRAFTED)[number][1]): Uint8Array =>
       lookups: gsub.lookups,
     }),
   });
+
+// A face without an hmtx table, whose GSUB HarfBuzz shapes and which the library fails to parse with a ParseError rather than refusing it by design.
+const unparsedFont = (): Uint8Array => syntheticTrueType({ ...craftedOptions([{ tag: 'DFLT', defaultLangSys: { features: [1] } }]), omit: ['hmtx'] });
 
 // A face whose outlines are a CFF2 table, which the library refuses by design and HarfBuzz shapes: version 2.0, a 5-byte header and an empty Top DICT, with a maxp table of version 0.5.
 const cff2Font = (): Uint8Array =>
@@ -324,15 +342,18 @@ describe('verticalAlternate against HarfBuzz', async () => {
   // HarfBuzz reads the crafted fonts from a temporary directory, and the reader from the bytes kept here.
   const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-vert-'));
   const cff2File = path.join(directory, 'cff2.otf');
+  const unparsedFile = path.join(directory, 'unparsed.ttf');
   let crafted: ReadonlyArray<HarfBuzzFace>;
   let cff2: ReadonlyArray<HarfBuzzFace>;
   let nullCrafted: ReadonlyArray<HarfBuzzFace>;
+  let unparsed: ReadonlyArray<HarfBuzzFace>;
   try {
     const craftedFiles = await Promise.all(
       [
         ...CRAFTED.map(([name, scripts]) => [`${name}.ttf`, craftedFont(scripts)] as const),
         ...NULL_CRAFTED.map(([name, gsub]) => [`${name}.ttf`, nullFont(gsub)] as const),
         ['cff2.otf', cff2Font()] as const,
+        ['unparsed.ttf', unparsedFont()] as const,
       ].map(async ([name, bytes]) => {
         const file = path.join(directory, name);
         await writeFile(file, bytes);
@@ -342,7 +363,8 @@ describe('verticalAlternate against HarfBuzz', async () => {
     );
     const shaped = await harfBuzz(craftedFiles);
     const isNull = (entry: HarfBuzzFace): boolean => path.basename(entry.file).startsWith('null-');
-    crafted = shaped.filter(entry => entry.file !== cff2File && !isNull(entry));
+    crafted = shaped.filter(entry => entry.file !== cff2File && entry.file !== unparsedFile && !isNull(entry));
+    unparsed = shaped.filter(entry => entry.file === unparsedFile);
     nullCrafted = shaped.filter(isNull);
     cff2 = shaped.filter(entry => entry.file === cff2File);
   } finally {
@@ -356,10 +378,10 @@ describe('verticalAlternate against HarfBuzz', async () => {
     }
     return parseOpenTypeFont(bytes, { face: entry.face, copyInput: false });
   };
-  // A face the library refuses by design, such as one with CFF2 outlines, is left out with the reason; a face that fails to parse for any other reason is compared, so that its test fails.
+  // A face the library refuses by design, with an UnsupportedFeatureError such as one for CFF2 outlines, is left out with the class and reason; a face that fails to parse for any other reason is compared, so that its test fails.
   const faces: Array<HarfBuzzFace> = [];
   const skipped: Array<string> = [];
-  for (const entry of [...(await harfBuzz(files)), ...crafted, ...nullCrafted, ...cff2]) {
+  for (const entry of [...(await harfBuzz(files)), ...crafted, ...nullCrafted, ...cff2, ...unparsed]) {
     try {
       await fontOf(entry);
       faces.push(entry);
@@ -368,9 +390,12 @@ describe('verticalAlternate against HarfBuzz', async () => {
         faces.push(entry);
         continue;
       }
-      skipped.push(`${entry.file} face ${String(entry.face)}: ${String(error.reason)}`);
+      skipped.push(`${entry.file} face ${String(entry.face)}: ${error.name} ${String(error.reason)}`);
     }
   }
+
+  // The faces compared below: all but the one that fails to parse as intended.
+  const compared = faces.filter(entry => entry.file !== unparsedFile);
 
   it('finds the installed fonts with vertical alternates, and leaves out none of them', () => {
     expect(REQUIRED.filter(file => !faces.some(entry => entry.file === file))).toStrictEqual([]);
@@ -384,7 +409,23 @@ describe('verticalAlternate against HarfBuzz', async () => {
         ['DFLT/null', [[5, 6]]],
       ],
     ]);
-    expect(skipped.filter(line => line.startsWith(`${cff2File} `))).toStrictEqual([`${cff2File} face 0: font-cff2`]);
+    expect(skipped.filter(line => line.startsWith(`${cff2File} `))).toStrictEqual([`${cff2File} face 0: UnsupportedFeatureError font-cff2`]);
+  });
+
+  // The face's own comparison is left out below, because it fails as intended.
+  it('compares rather than leaves out a face that fails to parse with a ParseError, which HarfBuzz shapes', async () => {
+    expect(unparsed.map(entry => entry.selections.map(selection => [nameOf(selection), selection.glyphs.filter(([glyph]) => glyph === 5)]))).toStrictEqual([
+      [
+        ['null/null', [[5, 6]]],
+        ['DFLT/null', [[5, 6]]],
+      ],
+    ]);
+    expect(faces.filter(entry => entry.file === unparsedFile)).toStrictEqual(unparsed);
+    expect(skipped.filter(line => line.startsWith(`${unparsedFile} `))).toStrictEqual([]);
+    for (const entry of unparsed) {
+      await expect(fontOf(entry)).rejects.toThrow(ParseError);
+      await expect(fontOf(entry)).rejects.toThrow(expect.objectContaining({ reason: 'font-missing-hmtx' }));
+    }
   });
 
   // Each selection of each crafted font, as HarfBuzz shapes glyphs 4 and 5; the reader is compared with it on every glyph below.
@@ -512,6 +553,14 @@ describe('verticalAlternate against HarfBuzz', async () => {
         ],
       ],
       [
+        'null-feature-listed',
+        [
+          ['null/null', []],
+          ['DFLT/null', []],
+          ['kana/null', [[5, 6]]],
+        ],
+      ],
+      [
         'null-lookup',
         [
           ['null/null', [[5, 6]]],
@@ -530,7 +579,7 @@ describe('verticalAlternate against HarfBuzz', async () => {
     ]);
   });
 
-  it.each(faces.map(entry => [`${entry.file.split('/').at(-1) ?? ''} face ${String(entry.face)}`, entry] as const))(
+  it.each(compared.map(entry => [`${entry.file.split('/').at(-1) ?? ''} face ${String(entry.face)}`, entry] as const))(
     'agrees with HarfBuzz shaping top to bottom on every glyph, with no script and in every script and language system of %s',
     async (_, entry) => {
       const font = await fontOf(entry);
@@ -547,9 +596,9 @@ describe('verticalAlternate against HarfBuzz', async () => {
         }
       }
       expect(disagreements.slice(0, 20)).toStrictEqual([]);
-      // Every selection substitutes some glyph, so that the comparison is not vacuous, apart from those of the font whose DFLT language system lists only a NULL Feature table.
+      // Every selection substitutes some glyph, so that the comparison is not vacuous, apart from those of the fonts whose DFLT language system lists only a NULL Feature table.
       expect(entry.selections.filter(selection => selection.glyphs.length === 0).map(nameOf)).toStrictEqual(
-        path.basename(entry.file) === 'null-feature.ttf' ? ['null/null', 'DFLT/null'] : [],
+        ['null-feature.ttf', 'null-feature-listed.ttf'].includes(path.basename(entry.file)) ? ['null/null', 'DFLT/null'] : [],
       );
     },
   );
@@ -557,7 +606,7 @@ describe('verticalAlternate against HarfBuzz', async () => {
   // The Japanese faces: Noto CJK's Traditional Chinese and Hong Kong faces map 、 and 。 to centred glyphs, which keep their form in vertical text.
   it('gives the vertical forms of Japanese punctuation, brackets, the long vowel mark and small kana, and none for Latin letters, in the Japanese faces in kana with JAN', async () => {
     const report: Array<string> = [];
-    for (const entry of faces) {
+    for (const entry of compared) {
       const font = await fontOf(entry);
       if (!/jp|^IPA/u.test(font.postScriptName ?? '')) {
         continue;
@@ -576,7 +625,7 @@ describe('verticalAlternate against HarfBuzz', async () => {
 
   // IPAGothic and IPAPGothic list hani, kana and latn and no DFLT Script table, so a call without a script reads latn, where HarfBuzz with no script set reads it too.
   it('falls back to latn without a script in the IPA faces, giving the vertical forms of 、。「」ー as HarfBuzz does with no script set', async () => {
-    const ipa = faces.filter(entry => /ipag/u.test(entry.file));
+    const ipa = compared.filter(entry => /ipag/u.test(entry.file));
     expect(ipa.map(entry => entry.selections.some(selection => selection.script === 'DFLT'))).toStrictEqual([false, false]);
     for (const entry of ipa) {
       const font = await fontOf(entry);
