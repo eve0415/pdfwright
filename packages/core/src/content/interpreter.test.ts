@@ -1000,6 +1000,27 @@ const formChain = (count: number): Uint8Array => {
 const sourceKinds = (events: ReadonlyArray<{ readonly context: { readonly sources: ReadonlyArray<{ readonly kind: string }> } }>): Array<string> =>
   events.map(event => event.context.sources.map(source => source.kind).join('/'));
 
+// The bytes charged to interpret a page of three annotations, with a handler for missing appearances, when the first `drawn` draw appearance 130. It names its filter through object 131, padded by a comment of `padding` bytes, and the document keeps no parsed objects, so each decode parses object 131 again.
+const sharedAppearanceUsed = (drawn: number, padding: number): number => {
+  const annotations = [120, 121, 122].map((number, index) => annotation(number, index < drawn ? '/F 4/AP<</N 130 0 R>>' : '/F 4/AP<</X 130 0 R>>'));
+  const bytes = textPdfBytes({
+    pages: [{ content: '', entries: '/Annots[120 0 R 121 0 R 122 0 R]' }],
+    objects: [
+      ...annotations,
+      { number: 130, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 131 0 R', `${hex('0 g 0 0 1 1 re f')}>`) },
+      { number: 131, body: `/ASCIIHexDecode %${'x'.repeat(padding)}\n` },
+    ],
+  });
+  const document = internalsOf(loadDocument(bytes, { parsedObjectCacheBytes: 0 }));
+  if (document === undefined) {
+    throw new Error('the document has no internals');
+  }
+  return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    interpretPageRaw(document, 0, { annotations: 'all', missingAppearance: () => undefined });
+    return currentMeter().used;
+  });
+};
+
 describe('forms', () => {
   it(
     'draws a form under its Matrix, clipped to its BBox, with its own resources',
@@ -1182,6 +1203,14 @@ describe('forms', () => {
         expect([two - one, three - two]).toStrictEqual([DECODE, DECODE]);
       },
     );
+
+    it('charges the third annotation that draws a shared appearance nothing for the filter object its decode read, with a handler for missing appearances', () => {
+      // The third annotation draws the content the second kept, so its charge does not depend on the padding, which the two decodes before it each charge.
+      expect([sharedAppearanceUsed(3, 10_000) - sharedAppearanceUsed(2, 10_000), sharedAppearanceUsed(2, 10_000) - sharedAppearanceUsed(2, 0)]).toStrictEqual([
+        sharedAppearanceUsed(3, 0) - sharedAppearanceUsed(2, 0),
+        20_000,
+      ]);
+    });
   });
 });
 
