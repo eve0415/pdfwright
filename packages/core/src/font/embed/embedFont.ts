@@ -18,6 +18,7 @@ import { MissingGlyphError, ValidationError } from '../../error/validationError.
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { hasUnitsPerEmScale } from '../cff/cffSubset.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
+import { tagOption } from '../fontFile/verticalAlternates.ts';
 
 import { cffFontProgram, trueTypeFontProgram } from './fontObjects.ts';
 import { validateGlyphRun } from './glyphRun.ts';
@@ -230,6 +231,7 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
     throw new InvalidArgumentError(`writingMode ${shownValue(writingMode)} is neither 'horizontal' nor 'vertical'`);
   }
   const { language } = options;
+  const languageTag = tagOption(language, 'language');
   if (language !== undefined && writingMode === 'horizontal') {
     throw new InvalidArgumentError('a language system selects vertical alternates, which only a vertical handle applies', 'font-language');
   }
@@ -246,8 +248,8 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
     return existing.horizontal;
   }
   if (writingMode === 'vertical' && existing?.vertical !== undefined) {
-    // A tag shorter than four characters is padded with spaces (OpenType 1.9.1, Data types, Tag), so `JAN` and `JAN ` name one language system.
-    if (existing.vertical.language?.padEnd(4, ' ') !== language?.padEnd(4, ' ')) {
+    // A tag shorter than four characters is padded with spaces, so `JAN` and `JAN ` name one language system.
+    if (tagOption(existing.vertical.language, 'language') !== languageTag) {
       throw new InvalidArgumentError(
         `the font's vertical handle in this document selects language system ${shownValue(existing.vertical.language)}, not ${shownValue(language)}`,
         'font-language',

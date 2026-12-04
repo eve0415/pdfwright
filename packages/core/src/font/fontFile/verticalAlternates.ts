@@ -55,7 +55,8 @@ const NO_REQUIRED_FEATURE = 0xff_ff;
 // A language system is named by the offset of its LangSys table in GSUB, and offset 0, which no LangSys table can have, names the empty language system: no LangSys table, or a NULL LangSys offset, which is read as a language system that names no feature, as HarfBuzz reads it.
 const EMPTY_LANG_SYS = 0;
 
-const tagOption = (value: unknown, name: string): number | undefined => {
+/** An OpenType tag option as a number, a shorter tag padded with spaces; throws InvalidArgumentError reason `layout-tag` for anything but a tag of one to four printable ASCII characters. */
+export const tagOption = (value: unknown, name: string): number | undefined => {
   if (value === undefined) {
     return undefined;
   }
