@@ -42,6 +42,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
  * - `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
  * - `max-font-bytes` — Bytes of a font file's tables after unwrapping, bounded by maxFontBytes.
+ * - `max-font-faces` — Fonts in a font collection's header, bounded by maxFontFaces.
+ * - `max-font-name-records` — Records of the name tables read to list a font file's faces or select one by name, bounded by maxFontNameRecords.
  * - `max-font-tables` — Tables in a font file's table directory, bounded by maxFontTables.
  * - `max-generated-xref-entries` — Entries for unused object numbers in a generated cross-reference stream, bounded by maxGeneratedXrefEntries.
  * - `max-glyphs` — Glyphs read from shown text, bounded by maxGlyphs.
@@ -120,6 +122,8 @@ export type ResourceLimitReason =
   | 'max-decoded-bytes'
   | 'max-filter-output-bytes'
   | 'max-font-bytes'
+  | 'max-font-faces'
+  | 'max-font-name-records'
   | 'max-font-tables'
   | 'max-generated-xref-entries'
   | 'max-glyphs'
