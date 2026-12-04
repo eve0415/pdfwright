@@ -272,16 +272,19 @@ describe('verticalAlternate', () => {
     ]).toStrictEqual([0x1_00, 0x1_00, 0x1_01, 0x1_02, 0x1_02, 0x1_01, 0x1_03, 1, 0x1_00]);
   });
 
-  it('substitutes nothing without the requested script or a DFLT one', () => {
-    const gsub: SyntheticGsub = {
-      scripts: [{ tag: 'kana', defaultLangSys: { features: [0] } }],
-      features: [{ tag: 'vert', lookups: [0] }],
-      lookups: [lookup([1, 2])],
+  it('falls back from a script the font lacks, or no script, to DFLT, then to latn, then to no substitution', () => {
+    const lookups = [lookup([1, 0x1_00]), lookup([1, 0x1_01]), lookup([1, 0x1_02])];
+    const features = lookups.map((_, index) => ({ tag: 'vert', lookups: [index] }));
+    const kana = { tag: 'kana', defaultLangSys: { features: [0] } };
+    const latn = { tag: 'latn', defaultLangSys: { features: [1] } };
+    const dflt = { tag: 'DFLT', defaultLangSys: { features: [2] } };
+    const alternates = (scripts: SyntheticGsub['scripts']): Array<number> => {
+      const font = trueType({ scripts, features, lookups });
+      return [font.verticalAlternate(1), font.verticalAlternate(1, { script: 'hani' }), font.verticalAlternate(1, { script: 'kana' })];
     };
-    const font = trueType(gsub);
-    expect(substituted(font)).toStrictEqual([]);
-    expect(substituted(font, { script: 'hani' })).toStrictEqual([]);
-    expect(substituted(font, { script: 'kana' })).toStrictEqual([[1, 2]]);
+    expect(alternates([kana, latn, dflt])).toStrictEqual([0x1_02, 0x1_02, 0x1_00]);
+    expect(alternates([kana, latn])).toStrictEqual([0x1_01, 0x1_01, 0x1_00]);
+    expect(alternates([kana])).toStrictEqual([1, 1, 0x1_00]);
   });
 
   it('reads a single substitution wrapped in an extension lookup and skips lookups of other types', () => {

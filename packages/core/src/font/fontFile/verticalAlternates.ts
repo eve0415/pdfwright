@@ -7,7 +7,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 /** The script and language system whose `vert` feature `verticalAlternate` applies, as OpenType tags of one to four printable ASCII characters; a shorter tag is padded with spaces. */
 export interface VerticalAlternateOptions {
-  /** The script tag of the text, such as `kana` for kana, `hani` for kanji or `latn` for Latin; `DFLT` by default. A font that has no Script table for it is read through its `DFLT` Script table. */
+  /** The script tag of the text, such as `kana` for kana, `hani` for kanji or `latn` for Latin; `DFLT` by default. A font that has no Script table for it is read through its `DFLT` Script table, and a font with neither through its `latn` one. */
   readonly script?: string;
   /** The language system tag, such as `JAN` for Japanese or `ZHS` for Simplified Chinese; the script's default language system by default and when the script lists no such tag. */
   readonly language?: string;
@@ -49,6 +49,7 @@ export const verticalLayoutLimits = (options: VerticalLayoutLimitOptions): Verti
 // Only `vert` is read. The feature registry describes `vrt2` as a superset of `vert` that also substitutes rotated forms of proportional glyphs, but fonts such as Noto CJK give `vrt2` fewer vertical forms than `vert`, and a text engine that sets upright glyphs top to bottom applies `vert`.
 const VERT = 0x76_65_72_74;
 const DFLT = 0x44_46_4c_54;
+const LATN = 0x6c_61_74_6e;
 // Common, LangSys table: requiredFeatureIndex 0xFFFF means the language system has no required feature.
 const NO_REQUIRED_FEATURE = 0xff_ff;
 
@@ -445,10 +446,10 @@ export const verticalAlternateReader = (
   let scripts: ReadonlyMap<number, number> | undefined;
   const scriptTables = new Map<number, ScriptTable>();
   const resolved = new Map<number, ReadonlyArray<LookupMap> | Error>();
-  // The DFLT Script table is used when the font has no Script table for the requested script; within the Script table, the default language system when it lists no requested one.
+  // The DFLT Script table is used when the font has no Script table for the requested script, and the latn one when it has no DFLT one either, as HarfBuzz falls back for fonts that put their features under latn alone; within the Script table, the default language system when it lists no requested one.
   const select = (current: VerticalLayout, reader: GsubReader, script: number, language: number | undefined): ReadonlyArray<LookupMap> => {
     scripts ??= readScripts(reader, current.scriptList);
-    const scriptTable = scripts.get(script) ?? scripts.get(DFLT);
+    const scriptTable = scripts.get(script) ?? scripts.get(DFLT) ?? scripts.get(LATN);
     if (scriptTable === undefined) {
       return [];
     }

@@ -12,7 +12,7 @@ import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 // The devcontainer and the CI oracle job install fonts-noto-cjk and fonts-ipafont-gothic, which have vert features; the test reads every installed font that has one.
 const REQUIRED = ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf'];
 
-/** One selection of a face as HarfBuzz shapes it: a script and language system tag the face lists; whether the language system HarfBuzz selects lists vert; and every glyph that shaping top to bottom changes, with the glyph it gives. */
+/** One selection of a face as HarfBuzz shapes it: a script and language system tag the face lists, or no script; whether the language system HarfBuzz selects lists vert; and every glyph that shaping top to bottom changes, with the glyph it gives. */
 interface HarfBuzzSelection {
   readonly script: string | null;
   readonly language: string | null;
@@ -28,7 +28,7 @@ interface HarfBuzzFace {
 }
 
 // HarfBuzz through Python's ctypes, from the libharfbuzz0b that MuPDF and Chromium use, for each face of the files given whose GSUB has a vert feature.
-// It shapes every glyph of the face top to bottom, with vert on and every other default substitution feature off, once for every script and language system the face lists. A font whose nominal glyph functions map the private-use code point U+F0000 + g to glyph g lets it shape glyphs no character maps to.
+// It shapes every glyph of the face top to bottom, with vert on and every other default substitution feature off, once with no script and once for every script and language system the face lists. A font whose nominal glyph functions map the private-use code point U+F0000 + g to glyph g lets it shape glyphs no character maps to.
 const HARFBUZZ_SCRIPT = String.raw`
 import ctypes, ctypes.util, json, sys
 path = ctypes.util.find_library('harfbuzz')
@@ -157,7 +157,10 @@ for file in sys.argv[1:]:
         font = hb.hb_font_create_sub_font(hb.hb_font_create(face))
         hb.hb_font_set_funcs(font, funcs, None, None)
         count = hb.hb_face_get_glyph_count(face)
-        selections = []
+        # The selection with no script, whose Script table HarfBuzz picks with no script tag to try.
+        script_index = c_uint()
+        hb.hb_ot_layout_table_select_script(face, GSUB, 0, None, ctypes.byref(script_index), None)
+        selections = [{'script': None, 'language': None, 'listsVert': lists_vert(face, script_index.value, DEFAULT_LANGUAGE, feature_tags), 'glyphs': shape(font, count, 0, None)}]
         for script_index, script_tag in enumerate(listed(hb.hb_ot_layout_table_get_script_tags, face, GSUB)):
             languages = listed(hb.hb_ot_layout_script_get_language_tags, face, GSUB, script_index)
             for language_index in [DEFAULT_LANGUAGE] + list(range(len(languages))):
@@ -254,7 +257,7 @@ describe('verticalAlternate against HarfBuzz', async () => {
   });
 
   it.each(faces.map(entry => [`${entry.file.split('/').at(-1) ?? ''} face ${String(entry.face)}`, entry] as const))(
-    'agrees with HarfBuzz shaping top to bottom on every glyph in every script and language system of %s',
+    'agrees with HarfBuzz shaping top to bottom on every glyph, with no script and in every script and language system of %s',
     async (_, entry) => {
       const font = await fontOf(entry);
       expect(font.glyphCount).toBe(entry.glyphCount);
@@ -294,13 +297,16 @@ describe('verticalAlternate against HarfBuzz', async () => {
     expect(report.length).toBeGreaterThan(0);
   });
 
-  it('substitutes nothing without a script in a font with no DFLT script', async () => {
-    const without = faces.filter(entry => !entry.selections.some(selection => selection.script === 'DFLT'));
-    expect(without.length).toBeGreaterThan(0);
-    for (const entry of without) {
+  // IPAGothic and IPAPGothic list hani, kana and latn and no DFLT Script table, so a call without a script reads latn, where HarfBuzz with no script set reads it too.
+  it('falls back to latn without a script in the IPA faces, giving the vertical forms of 、。「」ー as HarfBuzz does with no script set', async () => {
+    const ipa = faces.filter(entry => /ipag/u.test(entry.file));
+    expect(ipa.map(entry => entry.selections.some(selection => selection.script === 'DFLT'))).toStrictEqual([false, false]);
+    for (const entry of ipa) {
       const font = await fontOf(entry);
-      const glyph = font.glyphId(0x30_01);
-      expect([font.verticalAlternate(glyph), font.verticalAlternate(glyph, { script: 'kana' }) === glyph]).toStrictEqual([glyph, false]);
+      const harfBuzz = new Map(entry.selections.find(selection => selection.script === null)?.glyphs);
+      const glyphs = Array.from('、。「」ー', character => font.glyphId(character.codePointAt(0) ?? 0));
+      expect(glyphs.map(glyph => font.verticalAlternate(glyph))).toStrictEqual(glyphs.map(glyph => harfBuzz.get(glyph)));
+      expect(glyphs.every(glyph => harfBuzz.has(glyph))).toBe(true);
     }
   });
 });
