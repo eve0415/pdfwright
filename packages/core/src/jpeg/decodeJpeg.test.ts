@@ -1906,6 +1906,15 @@ describe('jpeg multi-scan limits', () => {
     expect(stepsFailure(() => decodeJpeg(commented(fits + 1)))).toBe('max-decode-steps');
   });
 
+  // As LoadOptions and the other decoding limits read them, null takes the default.
+  it('reads a maxDecodeSteps of null as the default limit', () => {
+    const fits = 65_536 - (1 + 64) - (1 + 16 + 12) - (1 + 16 + 1) - 1;
+    const options: DecodeJpegOptions = {};
+    Object.assign(options, { maxDecodeSteps: null });
+    expect(decodedRows(commented(fits), options)).toStrictEqual(filled(8, 8, 128));
+    expect(stepsFailure(() => decodeJpeg(commented(fits + 1), options))).toBe('max-decode-steps');
+  });
+
   it.each(['maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)('refuses a %s that is not a positive integer', name => {
     for (const value of [0, 1.5, Number.POSITIVE_INFINITY]) {
       expect(() => decodeJpeg(BYTES, { [name]: value })).toThrow(InvalidArgumentError);

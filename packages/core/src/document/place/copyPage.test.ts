@@ -1225,12 +1225,16 @@ describe('the limits of one copy', () => {
       () => copyPage(target, source, 1),
       () => copyPage(target, source, -1),
       () => copyPage(target, source, 0.5),
+      // @ts-expect-error -- a caller without type checking can pass an object with no prototype, which cannot index the pages.
+      () => copyPage(target, source, { __proto__: null }),
       // @ts-expect-error -- a caller without type checking can pass any value
       () => copyPage(target, source, 0, { streamData: 'move' }),
       () => copyPage(target, source, 0, { maxCopiedObjects: 0 }),
       () => copyPage(target, source, 0, { maxCopiedObjects: 1.5 }),
       () => copyPage(target, source, 0, { maxCopiedBytes: 0 }),
       () => copyPage(target, source, 0, { maxCopiedBytes: Number.POSITIVE_INFINITY }),
+      // @ts-expect-error -- a caller without type checking can pass an object with no prototype, which String cannot convert.
+      () => copyPage(target, source, 0, { maxCopiedObjects: { __proto__: null } }),
     ];
     expect(
       calls.map(call => {

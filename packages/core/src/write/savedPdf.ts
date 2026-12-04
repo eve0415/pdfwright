@@ -26,6 +26,7 @@ export interface BufferedSavedPdf {
  * A repeatable full save whose Flate image bytes are generated while `toStream` is read; `toBytes` and `chunks` materialize output, while no fixed output-size limit is imposed by this type under ISO 32000-1:2008, 7.5.
  * Each read (`chunks`, `byteLength`, `toBytes`, `measureByteLength`, or one `toStream` stream) generates the output again under its own budget of the document's maxProcessedBytes.
  * A read other than `toStream` made inside an entry of a budget on the document (`createBudget`) is charged to the budget instead.
+ * The save holds its document weakly: it keeps the document alive only through a generated stream that reads the document as it is written, such as a converted image XObject. Once the document has been collected, every later read still generates the same output, under budgets of its own.
  */
 export interface StreamedSavedPdf extends SaveDetails {
   readonly kind: 'streamed';
@@ -100,10 +101,16 @@ export interface StreamedReads extends OperationLimits {
   readonly owner: object;
 }
 
-/** A repeatable save whose output is generated as the reader consumes it. */
+/** A repeatable save whose output is generated as the reader consumes it; it holds its document weakly, so that the save itself does not keep the document alive. */
 export const streamedPdf = (generate: () => Generator<Uint8Array>, details: SaveDetails & StreamedReads): StreamedSavedPdf => {
-  // A synchronous read generates the whole output in one step, charged to an entry of a budget on the document when one is running.
-  const read = <T>(consume: (chunks: Generator<Uint8Array>) => T): T => withRead([details.owner], details, () => consume(generate()));
+  // No closure below may hold `details`, which holds the document.
+  const owner = new WeakRef(details.owner);
+  const limits = { maxProcessedBytes: details.maxProcessedBytes, maxImageBytes: details.maxImageBytes };
+  // A synchronous read generates the whole output in one step, charged to an entry of a budget on the document when one is running. Every running entry or cap holds its documents, so a document that has been collected has none, and the read has budgets of its own, as it would outside an entry.
+  const read = <T>(consume: (chunks: Generator<Uint8Array>) => T): T => {
+    const held = owner.deref();
+    return withRead(held === undefined ? [] : [held], limits, () => consume(generate()));
+  };
   const length = (): number =>
     read(chunks => {
       let total = 0;
@@ -133,7 +140,7 @@ export const streamedPdf = (generate: () => Generator<Uint8Array>, details: Save
       return bytes;
     },
     toStream: (): ReadableStream<Uint8Array> => {
-      const iterator = metered(generate, details);
+      const iterator = metered(generate, limits);
       return new ReadableStream<Uint8Array>({
         pull: controller => {
           const next = iterator.next();

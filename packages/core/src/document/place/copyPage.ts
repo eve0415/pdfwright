@@ -12,6 +12,7 @@ import { isUint8Array } from '../../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { nextTag } from '../../font/embed/fontNames.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
@@ -383,7 +384,7 @@ const ownBoxes = (boxes: EffectiveBoxes): EffectiveBoxes => ({
 const positiveCount = (value: number | undefined, fallback: number, name: string): number => {
   const result = value ?? fallback;
   if (!Number.isSafeInteger(result) || result <= 0) {
-    throw new InvalidArgumentError(`copyPage: ${name} ${String(result)} is not a positive safe integer`);
+    throw new InvalidArgumentError(`copyPage: ${name} ${shownValue(result)} is not a positive safe integer`);
   }
   return result;
 };
@@ -960,14 +961,15 @@ export const preparePageCopy = <Boxes, T>(
   if (fontHost === undefined) {
     throw new InvalidArgumentError('copyPage: the target was not made by createDocument or loadDocument');
   }
-  const entry = internals.pages[pageIndex];
-  if (!Number.isSafeInteger(pageIndex) || entry === undefined) {
-    throw new InvalidArgumentError(`copyPage: page index ${String(pageIndex)} is outside 0 to ${String(internals.pages.length - 1)}`);
+  // A value that is not an integer is checked before it indexes the pages, which would convert it to a key.
+  const entry = Number.isSafeInteger(pageIndex) ? internals.pages[pageIndex] : undefined;
+  if (entry === undefined) {
+    throw new InvalidArgumentError(`copyPage: page index ${shownValue(pageIndex)} is outside 0 to ${String(internals.pages.length - 1)}`);
   }
   const streamData = options.streamData ?? 'view';
   // A caller without type checking can pass any value.
   if (!STREAM_DATA.has(streamData)) {
-    throw new InvalidArgumentError(`copyPage: streamData ${JSON.stringify(streamData)} is neither 'view' nor 'copy'`);
+    throw new InvalidArgumentError(`copyPage: streamData ${shownValue(streamData)} is neither 'view' nor 'copy'`);
   }
   const edited = internals.objects;
   const maxObjects = positiveCount(options.maxCopiedObjects, DEFAULT_MAX_OBJECTS, 'maxCopiedObjects');

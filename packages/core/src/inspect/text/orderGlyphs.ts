@@ -1,6 +1,7 @@
 import type { PageGlyph } from './extractText.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 
 /** How glyphs are ordered: as the content draws them, in rows top to bottom and left to right, or in columns right to left and top to bottom. */
 export type GlyphLayout = 'content' | 'rows' | 'columns-rtl';
@@ -61,7 +62,7 @@ const byIndex = (a: Placed, b: Placed): number => a.glyph.index - b.glyph.index;
  */
 export const groupGlyphs = (glyphs: ReadonlyArray<PageGlyph>, layout: GlyphLayout): ReadonlyArray<ReadonlyArray<PageGlyph>> => {
   if (!LAYOUTS.includes(layout)) {
-    throw new InvalidArgumentError(`Glyph layout ${JSON.stringify(layout)} is not one of ${LAYOUTS.join(', ')}`);
+    throw new InvalidArgumentError(`Glyph layout ${shownValue(layout)} is not one of ${LAYOUTS.join(', ')}`);
   }
   if (layout === 'content') {
     return glyphs.length === 0 ? [] : [glyphs.toSorted((a, b) => a.index - b.index)];

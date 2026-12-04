@@ -23,6 +23,7 @@ import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { repeatsKeys } from '../../object/pdfDictionaryEntries.ts';
@@ -924,11 +925,11 @@ export const walkPaints = (
     const mode = options.optionalContent ?? 'default';
     // A mode outside the type, as a caller without type checking can pass, is refused rather than read as one of the two.
     if (!OPTIONAL_CONTENT_MODES.has(mode)) {
-      throw new InvalidArgumentError(`walkPaints: optionalContent ${JSON.stringify(mode)} is not one of default, ignore`);
+      throw new InvalidArgumentError(`walkPaints: optionalContent ${shownValue(mode)} is not one of default, ignore`);
     }
     const forms = options.forms ?? 'every-draw';
     if (!FORM_MODES.has(forms)) {
-      throw new InvalidArgumentError(`walkPaints: forms ${JSON.stringify(forms)} is not one of every-draw, once-per-state`);
+      throw new InvalidArgumentError(`walkPaints: forms ${shownValue(forms)} is not one of every-draw, once-per-state`);
     }
     const walker = new PaintWalker(parts, visit);
     // Every object the walk reads from the source is one a renderer reads too, and a renderer that fails to read one draws the page otherwise.

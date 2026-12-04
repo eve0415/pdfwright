@@ -1,6 +1,6 @@
 # pdfwright
 
-pdfwright is a TypeScript PDF library for print production. It creates, edits and inspects PDFs with web-standard APIs only, so the same ESM build runs on Node, Deno, Bun, Cloudflare Workers and browsers.
+pdfwright is a TypeScript PDF library for print production. It creates, edits and inspects PDFs with web-standard APIs only, so the same ESM build runs on Node, Deno, Bun, Cloudflare Workers and browsers. On Cloudflare Workers it needs a compatibility date of 2025-05-05 or later, since it relies on globals available from that date, `WeakRef` among them.
 
 ```sh
 pnpm add @pdfwright/core

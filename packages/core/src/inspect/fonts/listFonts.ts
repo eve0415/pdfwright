@@ -15,6 +15,7 @@ import { unreadable } from '../../content/unreadable.ts';
 import { internalsOf, withCappedDocumentOperation } from '../../document/documentInternals.ts';
 import { createInheritedCache, inherited } from '../../document/loadedPage.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { FontCache, fontKey, pageResourcesOwner } from '../../font/loadFont.ts';
 import { STANDARD_14 } from '../../font/standard14.ts';
@@ -514,7 +515,7 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
     const parts = internals(document);
     // A value outside the type, as a caller without type checking can pass, is refused rather than read as true.
     if (options.shownOn !== undefined && typeof options.shownOn !== 'boolean') {
-      throw new InvalidArgumentError(`listFonts: shownOn ${JSON.stringify(options.shownOn)} is not a boolean`);
+      throw new InvalidArgumentError(`listFonts: shownOn ${shownValue(options.shownOn)} is not a boolean`);
     }
     const limits = interpreterLimits('listFonts', options);
     const listing: Listing = {

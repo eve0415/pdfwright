@@ -13,6 +13,8 @@ const nodeInclude = ['packages/*/src/**/*.node.test.ts', 'tests/**/*.node.test.t
 
 const testTimeout = 30_000;
 
+const WORKERS_COMPATIBILITY_DATE = '2026-09-23';
+
 const project = (runtime: Runtime) => ({ name: runtime, include, exclude: [...oracleInclude, ...nodeInclude], provide: { runtime }, testTimeout });
 
 // Bun and Deno each run this config in their own process, and there the suite runs once, in that runtime.
@@ -25,7 +27,7 @@ const projects = (): Array<TestProjectInlineConfiguration> => {
     return [{ test: project('deno') }];
   }
   return [
-    { test: { ...project('node'), include: [...include, ...nodeInclude], exclude: oracleInclude } },
+    { test: { ...project('node'), include: [...include, ...nodeInclude], exclude: oracleInclude, execArgv: ['--expose-gc'] } },
     { test: { name: 'oracle', include: oracleInclude, provide: { runtime: 'node' } } },
     {
       optimizeDeps: { include: ['fast-check', 'fflate', 'fzstd', 'pako'] },
@@ -35,8 +37,8 @@ const projects = (): Array<TestProjectInlineConfiguration> => {
       },
     },
     {
-      plugins: [cloudflareTest({ miniflare: { compatibilityDate: '2026-09-23', compatibilityFlags: [] } })],
-      test: project('workers'),
+      plugins: [cloudflareTest({ miniflare: { compatibilityDate: WORKERS_COMPATIBILITY_DATE, compatibilityFlags: [] } })],
+      test: { ...project('workers'), provide: { runtime: 'workers', compatibilityDate: WORKERS_COMPATIBILITY_DATE } },
     },
   ];
 };

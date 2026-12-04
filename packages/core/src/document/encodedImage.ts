@@ -47,7 +47,7 @@ export type ImageInput =
       decodeParms?: never;
     };
 
-/** Limits for validating encoded input in prepareFlateImage and prepareJpegImage; raw sample compression is unaffected. Byte limits must be non-negative safe integers; JPEG row, coefficient, scan and step limits must be positive safe integers. Every limit is checked whatever the input, and an invalid one throws InvalidArgumentError with reason `invalid-image-options`. */
+/** Limits for validating encoded input in prepareFlateImage and prepareJpegImage; raw sample compression is unaffected. Byte limits must be non-negative safe integers; JPEG row, coefficient, scan and step limits must be positive safe integers. Every limit is checked whatever the input, and an invalid one throws InvalidArgumentError with reason `invalid-image-options`. An absent or null field takes its default, as in `LoadOptions`. */
 export interface PrepareImageLimits extends Pick<DecodeJpegOptions, 'maxRowBytes' | 'maxCoefficientBytes' | 'maxScans' | 'maxDecodeSteps'> {
   /** Decode JPEG scans once to check entropy data, true by default. Set false only for trusted JPEGs; malformed entropy data can produce an unreadable PDF. Headers are always checked. */
   readonly validateJpeg?: boolean;
@@ -104,9 +104,10 @@ const imageLimit = (value: number | undefined, fallback: number): number => {
   return limit;
 };
 
-// The JPEG decoder's limits are checked here for every input, so that an invalid one is refused with this function's reason even when no JPEG is validated.
+// The JPEG decoder's limits are checked here for every input, so that an invalid one is refused with this function's reason even when no JPEG is validated; null takes the default, as it does in the decoder.
 const checkJpegLimits = (limits: PrepareImageLimits): void => {
-  for (const limit of [limits.maxRowBytes, limits.maxCoefficientBytes, limits.maxScans, limits.maxDecodeSteps]) {
+  for (const given of [limits.maxRowBytes, limits.maxCoefficientBytes, limits.maxScans, limits.maxDecodeSteps]) {
+    const limit = given ?? undefined;
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
       throw new InvalidArgumentError('JPEG validation limits must be positive safe integers', 'invalid-image-options');
     }
@@ -251,7 +252,9 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
 };
 
 const prepareEncodedImage = (options: ImagePreparation, limits: PrepareImageLimits): PreparedImage => {
-  if (limits.validateJpeg !== undefined && typeof limits.validateJpeg !== 'boolean') {
+  // Null takes the default for every field, as LoadOptions and the decoder's limits read it.
+  const validateJpeg = limits.validateJpeg ?? undefined;
+  if (validateJpeg !== undefined && typeof validateJpeg !== 'boolean') {
     throw new InvalidArgumentError('validateJpeg must be boolean', 'invalid-image-options');
   }
   checkJpegLimits(limits);

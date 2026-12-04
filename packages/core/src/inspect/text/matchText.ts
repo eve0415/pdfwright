@@ -5,6 +5,7 @@ import type { EmbeddedCmap } from './glyphEvidence.ts';
 import type { GlyphLayout } from './orderGlyphs.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 
 import { align } from './alignment.ts';
 import { TEXT_FOLDS, foldText } from './folds.ts';
@@ -740,7 +741,7 @@ const unitsOf = (page: PageText, selected: ReadonlyArray<PageGlyph>, actualText:
 // An option value outside its type, as a caller without type checking can pass, is refused rather than read as some other value.
 const member = <T extends string>(name: string, value: T, allowed: readonly [T, ...Array<T>]): T => {
   if (!allowed.includes(value)) {
-    throw new InvalidArgumentError(`matchText: ${name} ${JSON.stringify(value)} is not one of ${allowed.join(', ')}`);
+    throw new InvalidArgumentError(`matchText: ${name} ${shownValue(value)} is not one of ${allowed.join(', ')}`);
   }
   return value;
 };
