@@ -1106,15 +1106,27 @@ describe('forms', () => {
     const HEX_FORM = streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter/ASCIIHexDecode', `${hex('0 g 0 0 1 1 re f')}>`);
     const DECODE = 33 + 16;
 
-    // The bytes charged to interpret a page that draws form 110 `draws` times, with its content padded by a comment to one length whatever the count.
-    const charged = (draws: number, maxProcessedBytes = Number.MAX_SAFE_INTEGER): { readonly result: InterpretResult; readonly used: number } => {
+    // The bytes charged to interpret a page that draws form 110, `body`, `draws` times, with its content padded by a comment to one length whatever the count.
+    const charged = (
+      draws: number,
+      maxProcessedBytes = Number.MAX_SAFE_INTEGER,
+      body = HEX_FORM,
+    ): { readonly result: InterpretResult; readonly used: number } => {
       const content = `${'/Fm1 Do\n'.repeat(draws)}%`.padEnd(8200, 'x');
-      const document = textPdf({ pages: [{ content, resources: '/XObject<</Fm1 110 0 R>>' }], objects: [{ number: 110, body: HEX_FORM }] });
+      const document = textPdf({ pages: [{ content, resources: '/XObject<</Fm1 110 0 R>>' }], objects: [{ number: 110, body }] });
       return withOperation([], { maxProcessedBytes, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
         const result = interpretPageRaw(document, 0);
         return { result, used: currentMeter().used };
       });
     };
+
+    // `charged` for a form whose data passes through ASCIIHexDecode twice.
+    const CHAINED_FORM = streamBody(
+      '/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter[/ASCIIHexDecode/ASCIIHexDecode]',
+      `${hex(`${hex('0 g 0 0 1 1 re f')}>`)}>`,
+    );
+    const chained = (draws: number, maxProcessedBytes?: number): { readonly result: InterpretResult; readonly used: number } =>
+      charged(draws, maxProcessedBytes, CHAINED_FORM);
 
     it('charges each draw of a form what decoding its data charges, also when it reads the content it keeps', () => {
       const [one, two, three, thousand] = [charged(1).used, charged(2).used, charged(3).used, charged(1000).used];
@@ -1150,6 +1162,16 @@ describe('forms', () => {
       expect([result.operations, charged(1000, budget).result]).toStrictEqual([4000, result]);
       expect(() => charged(1000, budget - 1)).toThrow(ResourceLimitError);
       expect(() => charged(1000, budget - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+
+    it('charges a draw of kept content the output of each filter in a chain, the first as well as the last', () => {
+      // Each decode charges the form's 67 bytes of data, the 33 bytes the first filter outputs and the 16 the second does.
+      const [one, two, three, four] = [chained(1).used, chained(2).used, chained(3).used, chained(4).used];
+      expect([two - one, three - two, four - three]).toStrictEqual([67 + 33 + 16, 67 + 33 + 16, 67 + 33 + 16]);
+      const budget = one + 999 * (67 + 33 + 16);
+      expect(chained(1000, budget).result).toStrictEqual(chained(1000).result);
+      expect(() => chained(1000, budget - 1)).toThrow(ResourceLimitError);
+      expect(() => chained(1000, budget - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     });
 
     it("throws the budget's error when the processed bytes run out in the decode that keeps a form's content", () => {
