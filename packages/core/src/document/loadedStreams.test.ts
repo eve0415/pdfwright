@@ -23,6 +23,7 @@ import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 
+import { createBudget } from './budget.ts';
 import { internalsOf, withDocumentOperation } from './documentInternals.ts';
 import { loadDocument } from './loadDocument.ts';
 import { readDecodedStream } from './loadedStreams.ts';
@@ -252,6 +253,32 @@ describe('loaded stream decoding', () => {
       remainingFilters: [],
       warnings: [],
     });
+  });
+
+  it('charges a budget the bytes a decode produced before maxFilterOutputBytes refused it', () => {
+    // The reason a budget entry's decode of the Flate stream of `raw` throws, if any, and what the budget spent.
+    const spent = (options: DecodeStreamOptions): readonly [string | undefined, number] => {
+      const document = load('/Filter/FlateDecode', deflateZlib(raw));
+      const budget = createBudget([document]);
+      const reason = budget.run(() => {
+        try {
+          document.decodeStream(reference, options);
+          return undefined;
+        } catch (error: unknown) {
+          if (error instanceof ResourceLimitError) {
+            return error.reason;
+          }
+          throw error;
+        }
+      });
+      return [reason, budget.processedBytes.spent];
+    };
+    const [, whole] = spent({});
+    // Three of the four bytes are inflated before the fourth is refused, so the refused decode charges one byte less than the whole one.
+    expect([spent({ maxFilterOutputBytes: raw.length }), spent({ maxFilterOutputBytes: raw.length - 1 })]).toStrictEqual([
+      [undefined, whole],
+      ['max-filter-output-bytes', whole - 1],
+    ]);
   });
 
   it('reports the operation limit when its remaining bytes tie the filter allowance', () => {

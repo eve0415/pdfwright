@@ -549,9 +549,10 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
   const refusedInside = (() => {
     const document = loadDocument(inputs.filtersSource);
     const budget = createBudget([document]);
-    budget.run(() =>
+    const refused = budget.run(() =>
       refusedForBytes(() => createBudget([document], { maxProcessedBytes: 2196 }).run(() => document.decodeStream(pdfReference(FILTERS.flate, 0)))),
     );
+    expect(refused, 'The inner budget must refuse the decode.').toBe(true);
     return budget.processedBytes.spent;
   })();
   const charges = {
