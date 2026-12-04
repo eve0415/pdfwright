@@ -12,10 +12,12 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError, VerticalTextError } from '../../error/unsupportedFeatureError.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
 import { pt } from '../../length/length.ts';
-import { buildPdf } from '../../testing/pdfBuilder.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+import { buildPdf, latin1Text } from '../../testing/pdfBuilder.ts';
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
@@ -65,6 +67,21 @@ const sourcePdf = (): Uint8Array =>
       trailer: '/Root 1 0 R',
     },
   ]).bytes;
+
+// The object number each name in the first page's Font resources refers to.
+const fontNumbers = (document: ReturnType<typeof loadDocument>): Record<string, number> => {
+  const fonts = resolved(document, document.page(0).resources().get(pdfName('Font').bytes));
+  if (fonts.kind !== 'dictionary') {
+    throw new Error('the page has no Font dictionary');
+  }
+  return Object.fromEntries([...fonts.entries.entries()].map(([name, value]) => [latin1Text(name), value.kind === 'reference' ? value.objectNumber : -1]));
+};
+
+// The vertical fixture at 2,048 units to the em, so that its metrics are fractions in glyph space: か is 488.28125 wide, with its vertical origin at 429.6875.
+const FINE = parseOpenTypeFont(syntheticTrueType({ ...verticalFontOptions, unitsPerEm: 2048 }));
+
+const encoding = (document: ReturnType<typeof loadDocument>, name: string): string =>
+  objectText(entry(document, pageResource(document, 0, 'Font', name), 'Encoding'));
 
 describe('embedFont with writingMode', () => {
   it('returns one handle for each writing mode of a font and the same handle again for the same mode', () => {
@@ -125,6 +142,14 @@ describe('embedFont with writingMode', () => {
     );
     const withOrigin = parseOpenTypeFont(syntheticCff(options));
     expect(embedFont(createDocument(), withOrigin, { writingMode: 'vertical' })).toStrictEqual({ kind: 'PdfFont' });
+  });
+  it('reads the vert substitutions when a vertical handle is made, so that a malformed GSUB throws there and records nothing', () => {
+    // A GSUB header whose ScriptList, FeatureList and LookupList offsets lie past the six-byte table.
+    const malformed = parseOpenTypeFont(syntheticTrueType({ ...verticalFontOptions, gsub: [0, 1, 0, 0, 0, 10] }));
+    const document = createDocument();
+    expect(() => embedFont(document, malformed, { writingMode: 'vertical' })).toThrow(ParseError);
+    expect(() => embedFont(document, malformed, { writingMode: 'vertical' })).toThrow(expect.objectContaining({ reason: 'font-truncated' }));
+    expect(fontHostOf(document)?.fonts).toHaveLength(0);
   });
 });
 
@@ -300,6 +325,35 @@ describe('vertical drawGlyphs under a rotated and scaled matrix', () => {
   });
 });
 
+describe('vertical metrics as written', () => {
+  it('places drawGlyphs by the width and vertical origin at the precision the CIDFont writes them', () => {
+    const document = createDocument({ fractionDigits: 1 });
+    const vertical = embedFont(document, FINE, { writingMode: 'vertical' });
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.drawGlyphs(vertical, [{ text: 'か', glyphs: [placed(VERTICAL_GLYPHS.ka, -2048)] }], { size: 6000 });
+      });
+    });
+    const reloaded = loadDocument(document.save().toBytes());
+    // At one digit the width is 488.3 and the origin 429.7, so the vector is (244.15, 429.7) × 6 rather than (244.140625, 429.6875) × 6.
+    expect(objectText(entry(reloaded, descendant(reloaded, pageResource(reloaded, 0, 'Font', 'F1')), 'DW2'))).toBe('[429.7 -1000]');
+    expect(pageContent(reloaded, 0)).toContain('1 0 0 1 1464.9 2578.2 Tm\n<0001> Tj\n1 0 0 1 0 -6000 Tm\n');
+  });
+
+  it('keeps the widths of a CIDFont under a vertical Type 0 font at the precision content was written at when a loaded document is saved with fewer digits', () => {
+    const document = loadDocument(sourcePdf());
+    const vertical = embedFont(document, FINE, { writingMode: 'vertical' });
+    document.page(0).appendContent(content => {
+      content.text(text => {
+        text.drawGlyphs(vertical, [{ text: 'か', glyphs: [placed(VERTICAL_GLYPHS.ka, -2048)] }], { size: 10 });
+      });
+    });
+    const reloaded = loadDocument(document.save({ mode: 'full', fractionDigits: 2 }).toBytes());
+    const cidFont = descendant(reloaded, pageResource(reloaded, 0, 'Font', 'F1'));
+    expect([objectText(entry(reloaded, cidFont, 'W')), objectText(entry(reloaded, cidFont, 'DW2'))]).toStrictEqual(['[1 [488.28125]]', '[429.6875 -1000]']);
+  });
+});
+
 describe('fonts drawn in both writing modes', () => {
   it('writes two Type 0 fonts over one CIDFont, program and ToUnicode CMap', () => {
     const document = saved((text, horizontal, vertical) => {
@@ -356,5 +410,74 @@ describe('fonts drawn in both writing modes', () => {
     const encodings = ['F1', 'F2'].map(name => objectText(entry(document, pageResource(document, 0, 'Font', name), 'Encoding')));
     expect(encodings).toStrictEqual(idle === 'horizontal' ? ['/Identity-H', '/Identity-V'] : ['/Identity-V', '/Identity-H']);
     expect(glyphs(document).map(glyph => glyph.gid)).toStrictEqual([VERTICAL_GLYPHS.kan]);
+  });
+  it('starts the block with the Identity-H Type 0 font when one append to a loaded document draws both writing modes of a new font', () => {
+    const document = loadDocument(sourcePdf());
+    const horizontal = embedFont(document, FONT);
+    const vertical = embedFont(document, FONT, { writingMode: 'vertical' });
+    document.page(0).appendContent(content => {
+      content.text(text => {
+        text.font(vertical, 10);
+        text.show('漢');
+        text.font(horizontal, 10);
+        text.show('漢');
+      });
+    });
+    const reloaded = loadDocument(document.save({ mode: 'full' }).toBytes());
+    // The source holds objects 1 to 3, so the font's six-object block is 4 to 9, and the second Type 0 font is 10.
+    expect([fontNumbers(reloaded), encoding(reloaded, 'F1'), encoding(reloaded, 'F2')]).toStrictEqual([{ F1: 10, F2: 4 }, '/Identity-V', '/Identity-H']);
+  });
+
+  it('numbers the vertical Type 0 font of a font drawn both ways in a created document after every font block', () => {
+    const second = parseOpenTypeFont(syntheticTrueType({ ...verticalFontOptions, name: 'Vertical-Second' }));
+    const document = createDocument();
+    const first = { horizontal: embedFont(document, FONT), vertical: embedFont(document, FONT, { writingMode: 'vertical' }) };
+    const other = embedFont(document, second);
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(first.horizontal, 10);
+        text.show('漢');
+        text.font(first.vertical, 10);
+        text.show('漢');
+        text.font(other, 10);
+        text.show('漢');
+      });
+    });
+    const numbers = fontNumbers(loadDocument(document.save().toBytes()));
+    // The page's content stream is 4; each TrueType block is six objects, in embedding order, and the second Type 0 font follows both blocks.
+    expect(numbers).toStrictEqual({ F1: 5, F2: 17, F3: 11 });
+  });
+
+  it("ends a CFF font's Type 0 BaseFont with the name of its CMap and leaves the CIDFont's without one", () => {
+    const cff = parseOpenTypeFont(
+      syntheticCff({
+        name: 'CffVertical-Regular',
+        unitsPerEm: 1000,
+        glyphs: [
+          { advance: 1000, box: [100, -120, 900, 880] },
+          { advance: 1000, box: [50, -120, 950, 880] },
+        ],
+        characters: [[0x6f_22, 1]],
+        vertical: { defaultOriginY: 880 },
+      }),
+    );
+    const document = saved(
+      (text, horizontal, vertical) => {
+        text.font(horizontal, 10);
+        text.show('漢');
+        text.font(vertical, 10);
+        text.show('漢');
+      },
+      undefined,
+      cff,
+    );
+    const baseFont = (value: PdfObject): string => objectText(entry(document, value, 'BaseFont')).replace(/^\/[A-Z]{6}\+/u, '/');
+    const type0s = ['F1', 'F2'].map(name => pageResource(document, 0, 'Font', name));
+    expect([...type0s.map(type0 => baseFont(type0)), ...type0s.map(type0 => baseFont(descendant(document, type0)))]).toStrictEqual([
+      '/CffVertical-Regular-Identity-H',
+      '/CffVertical-Regular-Identity-V',
+      '/CffVertical-Regular',
+      '/CffVertical-Regular',
+    ]);
   });
 });
