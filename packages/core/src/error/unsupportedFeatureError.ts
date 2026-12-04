@@ -16,7 +16,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-collection` — A WOFF 1.0 file's flavor is a font collection.
  * - `font-flavor` — A WOFF flavor is not a supported sfnt version.
  * - `font-no-subsetting` — A font with CFF outlines whose fsType forbids subsetting cannot be embedded, since its program is always a subset.
- * - `font-no-vertical-metrics` — A font embedded for vertical writing has no `vhea` and `vmtx`, or no vertical origin for its glyphs, so its glyphs' vertical positions are unknown.
+ * - `font-no-vertical-metrics` — A font embedded for vertical writing has no `vhea` and `vmtx`, or no vertical origin for glyph 0.
  * - `font-woff2` — The font uses WOFF2 compression.
  * - `icc-mpet` — The ICC profile uses multi-process element tags.
  * - `icc-version-5` — The ICC profile uses version 5.

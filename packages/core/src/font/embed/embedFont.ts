@@ -20,6 +20,7 @@ import { hasUnitsPerEmScale } from '../cff/cffSubset.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { tagOption } from '../fontFile/verticalAlternates.ts';
 
+import { glyphVerticalMetrics } from './cidWidths.ts';
 import { cffFontProgram, trueTypeFontProgram } from './fontObjects.ts';
 import { validateGlyphRun } from './glyphRun.ts';
 import { textRun } from './textRun.ts';
@@ -34,7 +35,7 @@ export interface EmbedFontOptions {
   readonly embeddingRights?: 'from-font' | 'granted';
   /**
    * `horizontal`, the default, returns a handle whose Type 0 font has Identity-H encoding; `vertical` returns one whose Type 0 font has Identity-V encoding (ISO 32000-1:2008, 9.7.5.2), over the same CIDFont, descriptor, program and ToUnicode CMap, so that both handles share the font's CIDs and limits and its program holds the glyphs either drew.
-   * A vertical handle needs a font with `vhea` and `vmtx` and a vertical origin for its glyphs, and reads the font's `vert` substitutions when it is made.
+   * A vertical handle needs a font with `vhea` and `vmtx` and a vertical origin for glyph 0, and reads the font's `vert` substitutions when it is made.
    */
   readonly writingMode?: WritingMode;
   /** For a vertical handle, the OpenType language system tag whose `vert` substitutions `show` applies, such as `JAN`; the default language system by default. */
@@ -128,7 +129,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
   // ISO 32000-1:2008, 9.7.4.3: a glyph's position vector, the vertical origin from the horizontal one, is half its width across and its vmtx origin up, as DW2 and W2 give it; the font's vertical metrics were checked when the vertical handle was made.
   const positionVector = (glyph: number): GlyphPositionVector => ({
     width: font.advanceWidth(glyph) * scale,
-    vy: (font.verticalMetrics(glyph)?.originY ?? 0) * scale,
+    vy: glyphVerticalMetrics(font, glyph, scale).vy,
   });
   const record: FontRecord = {
     objectCount: program.objectCount,
@@ -202,7 +203,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
  * A vertical handle reads the font's `GSUB` `vert` substitutions when it is made, for each script tag `show` can choose and the `language` option's language system, so that a malformed `GSUB` table or one past its limits throws here: ParseError reason `font-invalid` or `font-truncated`, or ResourceLimitError reason `max-vertical-lookups`, `max-coverage-records` or `max-vertical-substitutions`. It keeps eight selections over the substitutions the font's handle already keeps.
  * In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2 and CIDFontType0C) with a catalog Version of 1.4 and the warning `version-raised`.
  * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
- * Throws InvalidArgumentError for a document or font this library did not create or read or an unknown `writingMode`, with reason `layout-tag` for a `language` that is not an OpenType tag, and with reason `font-language` for a `language` with a horizontal handle or one other than that of the vertical handle already issued for the font; UnsupportedFeatureError reason `font-no-vertical-metrics` for a vertical handle of a font without `vhea` and `vmtx`, or whose glyphs have no vertical origin (a CFF font with neither `VORG` nor `OS/2`), since the default DW2 of 9.7.4.3 need not fit its design; UnsupportedFeatureError reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its `head` unitsPerEm within a thousandth or translate them, and `font-no-subsetting` for a CFF font whose fsType forbids subsetting, whatever `embeddingRights` says; and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes. Nothing is recorded when it throws.
+ * Throws InvalidArgumentError for a document or font this library did not create or read or an unknown `writingMode`, with reason `layout-tag` for a `language` that is not an OpenType tag, and with reason `font-language` for a `language` with a horizontal handle or one other than that of the vertical handle already issued for the font; UnsupportedFeatureError reason `font-no-vertical-metrics` for a vertical handle of a font without `vhea` and `vmtx`, or with no vertical origin for glyph 0; UnsupportedFeatureError reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its `head` unitsPerEm within a thousandth or translate them, and `font-no-subsetting` for a CFF font whose fsType forbids subsetting, whatever `embeddingRights` says; and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes. Nothing is recorded when it throws.
  */
 export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenTypeFont, options: EmbedFontOptions = {}): PdfFont => {
   const host = fontHostOf(document);
@@ -259,12 +260,9 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
   }
   let selections: VerticalSelections | undefined;
   if (writingMode === 'vertical') {
-    // ISO 32000-1:2008, 9.7.4.3: without W2 a glyph takes DW2, by default a vertical origin 880 units above the baseline and an advance of 1000 down, which need not fit the font, so a font must give its own.
+    // Require a font-derived origin for glyph 0 before using the defaults of ISO 32000-1:2008, 9.7.4.3 for individual glyphs.
     if (font.verticalMetrics(0)?.originY === undefined) {
-      throw new UnsupportedFeatureError(
-        "the font has no vhea and vmtx tables, or no vertical origin for its glyphs, so its glyphs' vertical positions are unknown",
-        'font-no-vertical-metrics',
-      );
+      throw new UnsupportedFeatureError('the font has no vhea and vmtx tables, or no vertical origin for glyph 0', 'font-no-vertical-metrics');
     }
     selections = verticalSelections(internals.verticalAlternates, language);
   }

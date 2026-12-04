@@ -824,6 +824,8 @@ export interface CharstringRefusal {
 export interface CffGlyphWalks {
   /** The glyph's bounds in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems. */
   readonly bounds: (glyph: number) => Rectangle | 'empty' | undefined;
+  /** The same box's yMax in font units, or zero for an empty outline. */
+  readonly yMax: (glyph: number) => number | undefined;
   /** Why walkGlyph refuses the glyph, or undefined when it walks the glyph to its end or the index is past the glyph count. */
   readonly refusal: (glyph: number) => CharstringRefusal | undefined;
   /** The offset of the first callsubr or callgsubr the glyph's walk executes whose subroutine number is not an integer written just before it in the same charstring (SubroutineCall `operand`), or undefined when there is none, the walk is refused or the index is past the glyph count. */
@@ -832,7 +834,8 @@ export interface CffGlyphWalks {
 
 /**
  * Walks the glyphs of a CFF font as they are asked for, each at most once for the life of the returned lookups.
- * What it keeps is at most one entry per glyph of the font, a CharStrings INDEX of at most 65,535, each a box of four numbers, a refusal or a call's offset; a font record holds one for as long as it lives, so a glyph content shows again is not walked again.
+ * It retains at most one entry per glyph of the parsed font (at most 65,535), with a box of four numbers or an empty or unavailable result, plus any refusal or computed call offset.
+ * The entries are shared by vertical metrics, mark placement and glyph validation, and are released with the parsed font and its embedded handles.
  */
 export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: number): CffGlyphWalks => {
   const walks = new Map<
@@ -858,7 +861,7 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
           bounds === 'empty'
             ? 'empty'
             : bounds !== 'undetermined' && bounds[2] - bounds[0] <= MAX_GLYPH_EMS * unitsPerEm && bounds[3] - bounds[1] <= MAX_GLYPH_EMS * unitsPerEm
-              ? ([bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm] as const)
+              ? bounds
               : undefined;
         walk = { box, refusal: undefined, computedCall };
       } catch (error) {
@@ -871,5 +874,16 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
     }
     return walk;
   };
-  return { bounds: glyph => walkOf(glyph)?.box, refusal: glyph => walkOf(glyph)?.refusal, computedCall: glyph => walkOf(glyph)?.computedCall };
+  return {
+    bounds: glyph => {
+      const box = walkOf(glyph)?.box;
+      return box === undefined || box === 'empty' ? box : [box[0] / unitsPerEm, box[1] / unitsPerEm, box[2] / unitsPerEm, box[3] / unitsPerEm];
+    },
+    yMax: glyph => {
+      const box = walkOf(glyph)?.box;
+      return box === 'empty' ? 0 : box?.[3];
+    },
+    refusal: glyph => walkOf(glyph)?.refusal,
+    computedCall: glyph => walkOf(glyph)?.computedCall,
+  };
 };
