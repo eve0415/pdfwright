@@ -38,6 +38,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `glyph-source-text` — Cluster source text is not well-formed UTF-16.
  * - `glyph-font` — A glyph run uses a font not embedded in this document.
  * - `text-marks` — The mark placement mode is unsupported.
+ * - `font-face-required` — A font collection was read without a face to select.
+ * - `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
  * - `budget-documents` — `createBudget` was given no document, or a value `loadDocument` did not return.
  * - `budget-options` — `createBudget` was given options that are not a plain object or that name a limit that is not a non-negative safe integer.
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
@@ -80,6 +82,8 @@ export type InvalidArgumentReason =
   | 'glyph-source-text'
   | 'glyph-font'
   | 'text-marks'
+  | 'font-face-required'
+  | 'font-face'
   | 'budget-documents'
   | 'budget-options'
   | 'budget-callback'

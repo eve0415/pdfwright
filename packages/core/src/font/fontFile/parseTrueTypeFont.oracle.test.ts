@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
+import { listFontFaces } from './listFontFaces.ts';
 import { parseTrueTypeFont } from './parseTrueTypeFont.ts';
 import { woffFile } from './woffFile.ts';
 
@@ -145,10 +146,15 @@ describe('TrueType font files against FreeType', () => {
     }
   });
 
-  it('refuses the Noto Sans CJK collection that FreeType reads as several faces', async () => {
+  it('requires a face of the Noto Sans CJK collection that FreeType reads as several faces, and refuses its CFF faces', async () => {
     const reference = await freeType(NOTO_SANS_CJK);
-    expect(reference.numFaces).toBeGreaterThan(1);
     const bytes = new Uint8Array(await readFile(NOTO_SANS_CJK));
-    expect(() => parseTrueTypeFont(bytes)).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-collection' }));
+    const faces = listFontFaces(bytes);
+    expect([faces.length, new Set(faces.map(face => face.outlines))]).toStrictEqual([reference.numFaces, new Set(['cff'])]);
+    expect(reference.numFaces).toBeGreaterThan(1);
+    expect(() => parseTrueTypeFont(bytes)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face-required' }));
+    for (const face of [0, faces.at(-1)?.postScriptName ?? '']) {
+      expect(() => parseTrueTypeFont(bytes, { face })).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff' }));
+    }
   });
 });

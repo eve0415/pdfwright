@@ -33,6 +33,9 @@ export { createPdfFunction, createPdfFunctionReader } from './function/pdfFuncti
 export type { FunctionResolver, PdfFunction, PdfFunctionReader } from './function/pdfFunction.ts';
 export { parseTrueTypeFont } from './font/fontFile/parseTrueTypeFont.ts';
 export type { ParseTrueTypeFontOptions, TrueTypeEmbedding, TrueTypeFont, TrueTypeLineMetrics } from './font/fontFile/parseTrueTypeFont.ts';
+export { listFontFaces } from './font/fontFile/listFontFaces.ts';
+export type { FontFileFace, ListFontFacesOptions } from './font/fontFile/listFontFaces.ts';
+export type { FontOutlines } from './font/fontFile/fontTables.ts';
 export { embedFont } from './font/embed/embedFont.ts';
 export type { EmbedFontOptions } from './font/embed/embedFont.ts';
 export { splitByFont } from './font/embed/splitByFont.ts';

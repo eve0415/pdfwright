@@ -19,6 +19,7 @@ import {
   extractText,
   inflateZlib,
   listColorants,
+  listFontFaces,
   loadDocument,
   parseTrueTypeFont,
   pdfDate,
@@ -107,6 +108,7 @@ describe('public API', () => {
         'inflateRaw',
         'inflateZlib',
         'listColorants',
+        'listFontFaces',
         'listFonts',
         'loadDocument',
         'matchText',
@@ -472,6 +474,13 @@ describe('@pdfwright/core', () => {
     expect(embedFont(document, installable)).not.toBe(embedFont(createDocument(), installable));
     expect(() => embedFont(document, syntheticFont(2))).toThrow(ValidationError);
     expect(embedFont(document, syntheticFont(2), { embeddingRights: 'granted' })).toStrictEqual({ kind: 'PdfFont' });
+  });
+
+  it('lists the faces of a font file and reads the one it names', () => {
+    const bytes = syntheticTrueType({ name: 'PublicApi', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] });
+    expect(listFontFaces(bytes)).toStrictEqual([{ index: 0, postScriptName: 'PublicApi', familyName: 'PublicApi', outlines: 'truetype' }]);
+    expect(parseTrueTypeFont(bytes, { face: 'PublicApi' }).advanceWidth(1)).toBe(600);
+    expect(() => parseTrueTypeFont(bytes, { face: 1 })).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face' }));
   });
 
   it('draws text split by font, reads it back, and refuses a character no font maps', () => {

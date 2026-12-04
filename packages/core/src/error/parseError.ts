@@ -22,6 +22,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-missing-hmtx` — A font lacks its required hmtx table.
  * - `font-missing-loca` — A font lacks its required loca table.
  * - `font-missing-maxp` — A font lacks its required maxp table.
+ * - `font-name-overlap` — The name tables of two fonts of a collection overlap without coinciding.
  * - `native-spot-identity` — Native spot definitions for one colorant have conflicting alternates.
  * - `native-spot-operands` — An Illustrator RGB spot paint has malformed operands.
  * - `native-spot-range` — An Illustrator RGB spot component or tint is out of range.
@@ -48,6 +49,7 @@ export type ParseReason =
   | 'font-missing-hmtx'
   | 'font-missing-loca'
   | 'font-missing-maxp'
+  | 'font-name-overlap'
   | 'native-spot-identity'
   | 'native-spot-operands'
   | 'native-spot-range'

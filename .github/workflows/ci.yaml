@@ -127,7 +127,7 @@ jobs:
           cache: true
 
       - name: Install oracle tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf ghostscript mupdf-tools poppler-utils liblcms2-utils liblcms2-dev argyll icc-profiles-free fonts-noto-cjk fonts-ipafont-gothic fonts-dejavu-core fonts-liberation fonts-freefont-ttf libjpeg-turbo-progs
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf ghostscript mupdf-tools poppler-utils liblcms2-utils liblcms2-dev argyll icc-profiles-free fonts-noto-cjk fonts-ipafont-gothic fonts-wqy-zenhei fonts-dejavu-core fonts-liberation fonts-freefont-ttf libjpeg-turbo-progs
 
       # The Chromium print proofs are rendered at test time, and Chromium's system dependencies include the IPAGothic font they are set in.
       - name: Install the Playwright browser with its system dependencies
