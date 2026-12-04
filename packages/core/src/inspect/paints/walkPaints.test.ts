@@ -2497,6 +2497,15 @@ describe('forms walked once for each state', () => {
     expect([walked('every-draw'), walked('once-per-state')]).toStrictEqual([expected, expected]);
   });
 
+  it('caps the walk by the maxProcessedBytes of options that are a function, as of a plain object', () => {
+    const exhausted: unknown = expect.objectContaining({ reason: 'max-processed-bytes' });
+    for (const options of [{ maxProcessedBytes: 0 }, Object.assign((): undefined => undefined, { maxProcessedBytes: 0 })]) {
+      const walk = () => walkPaints(twoFills(), 0, none, options);
+      expect(walk).toThrow(ResourceLimitError);
+      expect(walk).toThrow(exhausted);
+    }
+  });
+
   it('refuses a forms mode outside its type', () => {
     expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
   });
