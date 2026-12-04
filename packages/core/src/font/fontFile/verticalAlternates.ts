@@ -66,9 +66,20 @@ const tagOption = (value: unknown, name: string): number | undefined => {
 
 class GsubReader {
   readonly table: Uint8Array;
+  // The bytes of the lists, Feature, Lookup, Script and LangSys tables read so far, each table at one offset counted once.
+  private structureBytes = 0;
 
   constructor(table: Uint8Array) {
     this.table = table;
+  }
+
+  // Checks a list or table of `length` bytes at `offset` like `need`, and counts it. Tables that do not overlap take at most the table's bytes in all, so a count past them means tables overlap without coinciding, which would make the reads grow faster than the table.
+  structure(offset: number, length: number, what: string, at: number): void {
+    this.need(offset, length, what, at);
+    this.structureBytes += length;
+    if (this.structureBytes > this.table.length) {
+      throw invalid(`the GSUB ${what} at byte ${String(offset)} overlaps another table, so the tables read take more bytes than GSUB holds`, offset);
+    }
   }
 
   // Throws font-truncated unless `length` bytes from `offset` lie inside the table; `at` is the field that gave the offset.
@@ -226,7 +237,7 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
   const type = read.u16(offset);
   const flag = read.u16(offset + 2);
   const count = read.u16(offset + 4);
-  read.need(offset + 6, 2 * count + ((flag & 0x10) === 0 ? 0 : 2), 'Lookup subtable offsets', offset + 4);
+  read.structure(offset, 6 + 2 * count + ((flag & 0x10) === 0 ? 0 : 2), 'Lookup table', offset + 4);
   const map = new Map<number, number>();
   if (type !== 1 && type !== 7) {
     return map;
@@ -270,8 +281,7 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
 
 // GSUB, GSUB Header: majorVersion 1 with minorVersion 0 is 10 bytes of version and the ScriptList, FeatureList and LookupList offsets; minorVersion 1 adds an Offset32 to a FeatureVariations table, which this reader checks lies inside the table and does not read, so the default feature tables apply.
 // The OpenType font file chapter, Table Version Numbers, makes a later minor version a compatible extension, so it is read as version 1.1.
-const readLayout = (table: Uint8Array, glyphCount: number, limits: VerticalLayoutLimits): VerticalLayout => {
-  const read = new GsubReader(table);
+const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayoutLimits): VerticalLayout => {
   read.need(0, 10, 'header', 0);
   if (read.u16(0) !== 1) {
     throw invalid(`the GSUB majorVersion ${String(read.u16(0))} is not 1`, 0);
@@ -292,10 +302,10 @@ const readLayout = (table: Uint8Array, glyphCount: number, limits: VerticalLayou
   read.need(lookupList, 2, 'LookupList', 8);
   const featureCount = featureList === 0 ? 0 : read.u16(featureList);
   const lookupCount = lookupList === 0 ? 0 : read.u16(lookupList);
-  read.need(featureList, 2 + 6 * featureCount, 'FeatureRecords', featureList);
-  read.need(lookupList, 2 + 2 * lookupCount, 'Lookup offsets', lookupList);
+  read.structure(featureList, 2 + 6 * featureCount, 'FeatureList', featureList);
+  read.structure(lookupList, 2 + 2 * lookupCount, 'LookupList', lookupList);
   // Common, FeatureList table: FeatureRecords of featureTag and an offset from the FeatureList to a Feature table of featureParamsOffset, lookupIndexCount and lookupListIndices.
-  // Feature tables that several records name are read once, so the work is linear in the table.
+  // Feature tables that several records name are read once, and every table read is counted against the table's length, so the work is linear in the table.
   const features = new Map<number, ReadonlyArray<number>>();
   const lookupsOf = new Map<number, { readonly tag: number; readonly lookups: ReadonlyArray<number> }>();
   const wanted = new Set<number>();
@@ -310,7 +320,7 @@ const readLayout = (table: Uint8Array, glyphCount: number, limits: VerticalLayou
     if (lookups === undefined) {
       read.need(feature, 4, 'Feature table', record + 4);
       const count = read.u16(feature + 2);
-      read.need(feature + 4, 2 * count, 'Feature lookup indices', feature + 2);
+      read.structure(feature, 4 + 2 * count, 'Feature table', feature + 2);
       const distinct = new Set<number>();
       for (let position = 0; position < count; position++) {
         const field = feature + 4 + 2 * position;
@@ -350,46 +360,43 @@ const readLayout = (table: Uint8Array, glyphCount: number, limits: VerticalLayou
   return { scriptList, featureList, featureCount, lookupsOf, lookups };
 };
 
-// Common, ScriptList table: ScriptRecords of scriptTag and an offset from the ScriptList; a Script table holds defaultLangSysOffset and LangSysRecords of langSysTag and an offset from the Script table.
-// The DFLT Script table is used when the font has no Script table for the requested script; a NULL defaultLangSysOffset means the script has no default language system.
-// Returns the offset of the selected LangSys table, or undefined when there is none.
-const selectLangSys = (read: GsubReader, layout: VerticalLayout, script: number, language: number | undefined): number | undefined => {
-  const { scriptList } = layout;
+// Common, ScriptList table: ScriptRecords of scriptTag and an offset from the ScriptList, the first record of a tag taken; a Script table holds defaultLangSysOffset (NULL for none) and LangSysRecords of langSysTag and an offset from the Script table.
+interface ScriptTable {
+  readonly defaultLangSys: number | undefined;
+  readonly languages: ReadonlyMap<number, number>;
+}
+
+const readScripts = (read: GsubReader, scriptList: number): ReadonlyMap<number, number> => {
+  const scripts = new Map<number, number>();
   if (scriptList === 0) {
-    return undefined;
+    return scripts;
   }
   const count = read.u16(scriptList);
-  read.need(scriptList + 2, 6 * count, 'ScriptRecords', scriptList);
-  let requested: number | undefined;
-  let fallback: number | undefined;
+  read.structure(scriptList, 2 + 6 * count, 'ScriptList', scriptList);
   for (let index = 0; index < count; index++) {
     const record = scriptList + 2 + 6 * index;
     const tag = read.u32(record);
-    if (tag === script && requested === undefined) {
-      requested = record;
-    }
-    if (tag === DFLT && fallback === undefined) {
-      fallback = record;
+    if (!scripts.has(tag)) {
+      scripts.set(tag, scriptList + read.u16(record + 4));
     }
   }
-  const record = requested ?? fallback;
-  if (record === undefined) {
-    return undefined;
-  }
-  const scriptTable = scriptList + read.u16(record + 4);
-  read.need(scriptTable, 4, 'Script table', record + 4);
-  const languages = read.u16(scriptTable + 2);
-  read.need(scriptTable + 4, 6 * languages, 'LangSysRecords', scriptTable + 2);
-  if (language !== undefined) {
-    for (let index = 0; index < languages; index++) {
-      const languageRecord = scriptTable + 4 + 6 * index;
-      if (read.u32(languageRecord) === language) {
-        return scriptTable + read.u16(languageRecord + 4);
-      }
+  return scripts;
+};
+
+const readScript = (read: GsubReader, scriptTable: number): ScriptTable => {
+  read.need(scriptTable, 4, 'Script table', scriptTable);
+  const count = read.u16(scriptTable + 2);
+  read.structure(scriptTable, 4 + 6 * count, 'Script table', scriptTable + 2);
+  const languages = new Map<number, number>();
+  for (let index = 0; index < count; index++) {
+    const record = scriptTable + 4 + 6 * index;
+    const tag = read.u32(record);
+    if (!languages.has(tag)) {
+      languages.set(tag, scriptTable + read.u16(record + 4));
     }
   }
   const defaultOffset = read.u16(scriptTable);
-  return defaultOffset === 0 ? undefined : scriptTable + defaultOffset;
+  return { defaultLangSys: defaultOffset === 0 ? undefined : scriptTable + defaultOffset, languages };
 };
 
 // Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
@@ -399,7 +406,7 @@ const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: numbe
   read.need(langSys, 6, 'LangSys table', langSys);
   const required = read.u16(langSys + 2);
   const count = read.u16(langSys + 4);
-  read.need(langSys + 6, 2 * count, 'LangSys feature indices', langSys + 4);
+  read.structure(langSys, 6 + 2 * count, 'LangSys table', langSys + 4);
   const indices: Array<readonly [number, number]> = required === NO_REQUIRED_FEATURE ? [] : [[required, langSys + 2]];
   for (let position = 0; position < count; position++) {
     const field = langSys + 6 + 2 * position;
@@ -433,19 +440,55 @@ export const verticalAlternateReader = (
   glyphCount: number,
   limits: VerticalLayoutLimits,
 ): ((glyph: number, options?: VerticalAlternateOptions) => number) => {
+  const read = table === undefined ? undefined : new GsubReader(table);
   let layout: VerticalLayout | Error | undefined;
-  // The language systems already resolved, by LangSys offset, and the most recent selection, so that a repeated selection walks no list.
-  const resolved = new Map<number, ReadonlyArray<LookupMap>>();
-  let last: { readonly script: number; readonly language: number | undefined; readonly lookups: ReadonlyArray<LookupMap> } | undefined;
+  // The Script tables by tag, each Script table and each language system's lookups by offset, read once each, so that a call reads no list it has read before.
+  let scripts: ReadonlyMap<number, number> | undefined;
+  const scriptTables = new Map<number, ScriptTable>();
+  const resolved = new Map<number, ReadonlyArray<LookupMap> | Error>();
+  // The DFLT Script table is used when the font has no Script table for the requested script; within the Script table, the default language system when it lists no requested one.
+  const select = (current: VerticalLayout, reader: GsubReader, script: number, language: number | undefined): ReadonlyArray<LookupMap> => {
+    scripts ??= readScripts(reader, current.scriptList);
+    const scriptTable = scripts.get(script) ?? scripts.get(DFLT);
+    if (scriptTable === undefined) {
+      return [];
+    }
+    let parsed = scriptTables.get(scriptTable);
+    if (parsed === undefined) {
+      parsed = readScript(reader, scriptTable);
+      scriptTables.set(scriptTable, parsed);
+    }
+    const langSys = (language === undefined ? undefined : parsed.languages.get(language)) ?? parsed.defaultLangSys;
+    if (langSys === undefined) {
+      return [];
+    }
+    let lookups = resolved.get(langSys);
+    if (lookups === undefined) {
+      try {
+        lookups = langSysLookups(reader, current, langSys);
+      } catch (error) {
+        // A language system that failed to read fails the same way on every later call that selects it, without being read again.
+        if (error instanceof Error) {
+          resolved.set(langSys, error);
+        }
+        throw error;
+      }
+      resolved.set(langSys, lookups);
+    }
+    if (lookups instanceof Error) {
+      throw lookups;
+    }
+    return lookups;
+  };
   return (glyph, options) => {
     const script = tagOption(options?.script, 'script') ?? DFLT;
     const language = tagOption(options?.language, 'language');
-    if (table === undefined) {
+    if (read === undefined) {
       return glyph;
     }
     if (layout === undefined) {
       try {
-        layout = readLayout(table, glyphCount, limits);
+        layout = readLayout(read, glyphCount, limits);
       } catch (error) {
         // A table that failed to read fails the same way on every later call, without being read again.
         if (error instanceof Error) {
@@ -457,20 +500,8 @@ export const verticalAlternateReader = (
     if (layout instanceof Error) {
       throw layout;
     }
-    let lookups = last !== undefined && last.script === script && last.language === language ? last.lookups : undefined;
-    if (lookups === undefined) {
-      const read = new GsubReader(table);
-      const langSys = selectLangSys(read, layout, script, language);
-      if (langSys === undefined) {
-        lookups = [];
-      } else {
-        lookups = resolved.get(langSys) ?? langSysLookups(read, layout, langSys);
-        resolved.set(langSys, lookups);
-      }
-      last = { script, language, lookups };
-    }
     let result = glyph;
-    for (const map of lookups) {
+    for (const map of select(layout, read, script, language)) {
       result = map.get(result) ?? result;
     }
     return result;

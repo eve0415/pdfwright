@@ -11,7 +11,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticGsub } from '../../testing/syntheticGsub.ts';
-import { syntheticTrueType, u16 } from '../../testing/syntheticTrueType.ts';
+import { syntheticTrueType, tag, u16 } from '../../testing/syntheticTrueType.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 
@@ -427,6 +427,33 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     expect(reading(mixed)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(mixed, u16(1, 4, 0, 8)) + 2 }));
     const format = syntheticGsub(vert([{ type: 7, subtables: [{ raw: [...u16(2, 1, 0x1_84, 0x1_85)] }] }]));
     expect(reading(format)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(format, u16(2, 1, 0x1_84)) }));
+  });
+
+  it('refuses Feature tables that overlap without coinciding once the tables read take more bytes than GSUB holds', () => {
+    // `records` vert FeatureRecords point at successive words of one run of the value 20, so each reads a Feature table of 20 lookup indices of lookup 20; the LookupList holds 21 lookups with no subtables.
+    const overlapping = (records: number): Array<number> => {
+      const featureList = 30;
+      const run = featureList + 2 + 6 * records;
+      const words = records + 22;
+      const lookupList = run + 2 * words;
+      return [
+        ...u16(1, 0, 10, featureList, lookupList),
+        // ScriptList: DFLT, whose Script table's default language system names feature 0.
+        ...u16(1),
+        ...tag('DFLT'),
+        ...u16(8, 4, 0, 0, 0xff_ff, 1, 0),
+        ...u16(records),
+        ...Array.from({ length: records }, (_, index) => [...tag('vert'), ...u16(2 + 6 * records + 2 * index)]).flat(),
+        ...u16(...Array.from({ length: words }, () => 20)),
+        ...u16(21, ...Array.from({ length: 21 }, () => 44)),
+        ...u16(1, 0, 0),
+      ];
+    };
+    expect(trueType(overlapping(1)).verticalAlternate(1)).toBe(1);
+    // The FeatureList (2 + 6 × 40 bytes) and LookupList (44 bytes) take 286 of 446 bytes, and each Feature table 44 more, so the fourth, 6 bytes into the run, passes the table's length.
+    const table = overlapping(40);
+    expect(table).toHaveLength(446);
+    expect(reading(table)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 30 + 2 + 6 * 40 + 6 }));
   });
 
   it('refuses a feature that names a lookup the LookupList lacks and a language system that names a feature the FeatureList lacks', () => {
