@@ -254,10 +254,13 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     if (!moved) {
       throw invalid('a charstring draws a line before its first moveto', at);
     }
-    point(x, y);
-    x += dx;
-    y += dy;
-    point(x, y);
+    // A line of zero length draws no ink: FreeType drops it, and with it a contour that has no other segment, so it widens no bounds. A zero-length curve, which FreeType keeps, still does.
+    if (dx !== 0 || dy !== 0) {
+      point(x, y);
+      x += dx;
+      y += dy;
+      point(x, y);
+    }
     visitor.lineTo?.(x, y);
   };
 

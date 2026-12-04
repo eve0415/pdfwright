@@ -1,12 +1,16 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { hasCff2Outlines, installedCffFaces, isRequiredFamily } from '../../../../../scripts/installedCffFaces.ts';
 import { runText } from '../../../../../scripts/readerOracle.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
+import { checkCffTable } from './cffTable.ts';
 import { walkGlyph } from './charstring.ts';
 
 // Every face Fontconfig lists with CFF outlines but those with CFF2 outlines, which parseOpenTypeFont refuses by design and which are skipped below.
@@ -153,5 +157,47 @@ describe('walkGlyph bounds against FreeType', () => {
     const boxes = await freeTypeBoxes(file, 0, glyphs);
     const apart = boxes.filter(entry => entry !== null && entry !== 'error' && distance(entry[0], entry[1]) > 1);
     expect(apart.length).toBeGreaterThan(0);
+  });
+
+  // Glyphs whose contours are degenerate, each after a moveto to (500, 500) or (100, 100): rmoveto is 21, rlineto 5, rrcurveto 8 and endchar 14, and 139 is 0.
+  const DEGENERATE = [
+    ['a zero-length line alone', [248, 136, 248, 136, 21, 139, 139, 5, 14]],
+    ['two zero-length lines', [248, 136, 248, 136, 21, 139, 139, 139, 139, 5, 14]],
+    ['a zero-length line after a square', [239, 239, 21, 247, 92, 139, 139, 247, 92, 251, 92, 139, 5, 248, 236, 248, 236, 21, 139, 139, 5, 14]],
+    ['a zero-length line before a square', [249, 80, 249, 80, 21, 139, 139, 5, 252, 236, 252, 236, 21, 247, 92, 139, 139, 247, 92, 251, 92, 139, 5, 14]],
+    ['a zero-length line inside a square', [239, 239, 21, 247, 92, 139, 139, 139, 139, 247, 92, 251, 92, 139, 5, 14]],
+    ['a zero-length curve', [248, 136, 248, 136, 21, 139, 139, 139, 139, 139, 139, 8, 14]],
+    ['a line out and back', [248, 136, 248, 136, 21, 239, 139, 39, 139, 5, 14]],
+    ['a moveto alone', [248, 136, 248, 136, 21, 14]],
+  ] as const;
+
+  it('gives the bounds FreeType gives to generated glyphs with zero-length lines, a zero-length curve, a contour with no area and a moveto alone', async () => {
+    const font = syntheticCff({
+      name: 'Degenerate-Regular',
+      characters: [],
+      glyphs: [{ advance: 500, data: [14] }, ...DEGENERATE.map(([, data]) => ({ advance: 500, data }))],
+      keying: { kind: 'cid', fontDicts: [{}] },
+    });
+    await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-degenerate-'));
+    const file = path.join(directory.path, 'degenerate.otf');
+    await writeFile(file, font);
+    const glyphs = DEGENERATE.map((_, index) => index + 1);
+    const expected = await freeTypeBoxes(file, 0, glyphs);
+    const table = parseOpenTypeFont(font).table('CFF ') ?? new Uint8Array();
+    const layout = checkCffTable(table, DEGENERATE.length + 1);
+    const walked = glyphs.map(glyph => walkGlyph(table, layout, glyph).bounds);
+    expect(walked.map(bounds => (bounds === 'empty' ? null : bounds))).toStrictEqual(
+      expected.map(boxes => (boxes === null || boxes === 'error' ? boxes : boxes[0])),
+    );
+    expect(walked).toStrictEqual([
+      'empty',
+      'empty',
+      [100, 100, 300, 300],
+      [100, 100, 300, 300],
+      [100, 100, 300, 300],
+      [500, 500, 500, 500],
+      [500, 500, 600, 500],
+      'empty',
+    ]);
   });
 });
