@@ -671,9 +671,9 @@ export class ObjectStore {
           ...lexContext,
           maxNesting: this.context.maxNesting,
           maxObjectValues: this.context.maxObjectValues,
-          resolveLength: number => {
+          resolveLength: (number, generation) => {
             lengths.push(number);
-            return lengthOf(number);
+            return this.namesInUse(number, generation) ? lengthOf(number) : undefined;
           },
           endstreams: this.endstreams,
           source: this.source,
@@ -733,7 +733,8 @@ export class ObjectStore {
       if (length?.kind === 'reference') {
         lengths.push(length.objectNumber);
       }
-      const declared = length?.kind === 'reference' ? lengthOf(length.objectNumber) : length?.kind === 'integer' ? length.value : undefined;
+      const indirect = length?.kind === 'reference' && this.namesInUse(length.objectNumber, length.generation) ? lengthOf(length.objectNumber) : undefined;
+      const declared = length?.kind === 'reference' ? indirect : length?.kind === 'integer' ? length.value : undefined;
       regular &&= declared === source.stream.dataEnd - source.stream.dataStart;
     }
     return { value, spelling: { regular, carriageReturn }, lengths };

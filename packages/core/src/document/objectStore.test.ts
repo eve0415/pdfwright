@@ -1193,6 +1193,20 @@ describe('object store', () => {
         'hello world',
         [['stream-length-recovered', stream]],
       ]);
+      // Whether each stream is written as it is read, asked of a fresh store before reading the streams, which reads them again, and after, which scans the kept objects.
+      const spellings = (readFirst: boolean): ReadonlyArray<boolean> => {
+        const fresh = storeFrom(pdf.bytes, lastSection(pdf.sections), { generationMismatch }).store;
+        if (readFirst) {
+          for (const number of [stream, 7, 8]) {
+            fresh.resolve(number, 0);
+          }
+        }
+        return [stream, 7, 8].map(number => fresh.spelling(number).regular);
+      };
+      expect([spellings(false), spellings(true)]).toStrictEqual([
+        [false, true, true],
+        [false, true, true],
+      ]);
     }
   });
 
