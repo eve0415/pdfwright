@@ -26,7 +26,7 @@ import { textRun } from './textRun.ts';
 export interface EmbedFontOptions {
   /**
    * `from-font`, the default, refuses a font whose `OS/2` fsType is Restricted License embedding or bitmap embedding only with ValidationError reason `font-embedding-restricted`, as OpenType's OS/2 chapter says writers "must not embed fonts which are not licensed to permit embedding"; a font without `OS/2` is embedded.
-   * `granted` states that the font's owner has given the permission those rights require, and embeds the font whatever fsType says.
+   * `granted` states that the font's owner has given the permission those rights require, and embeds the font whatever fsType says, except a font with CFF outlines whose fsType forbids subsetting (bit 8), which throws UnsupportedFeatureError reason `font-no-subsetting` with either value: such a font is always written as a subset, so no permission over embedding can let it be embedded as its fsType asks.
    */
   readonly embeddingRights?: 'from-font' | 'granted';
 }
