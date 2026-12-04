@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { processedBytesBudget } from '../error/workBudget.ts';
+import { segmentReads } from '../testing/segmentReads.ts';
 
 import { ByteSource } from './byteSource.ts';
 import { BLOCK_BYTES, EndstreamIndex, follow } from './endstreamIndex.ts';
@@ -224,7 +225,7 @@ describe('endstream index', () => {
     ]);
   });
 
-  it('reads white space and comments from an offset no further than the budget charges, and keeps nothing of a read it refuses', () => {
+  it('reads white space and comments from an offset no further than the budget charges, at its charge and one byte below', () => {
     // Everything from the end of the keyword to endobj, which starts 7 bytes before the end.
     const read = BLOCK_BYTES + 16 + 4096 + 1 - 9;
     const reach = (budget: number, index = new EndstreamIndex(new ByteSource(commentRun()))): number | string => {
@@ -234,18 +235,36 @@ describe('endstream index', () => {
         return error instanceof ResourceLimitError ? error.reason : 'other';
       }
     };
-    const refused = new EndstreamIndex(new ByteSource(commentRun()));
-    expect([reach(read), reach(read - 1), reach(read - 1, refused), reach(read, refused)]).toStrictEqual([
-      read,
-      'max-processed-bytes',
-      'max-processed-bytes',
-      read,
-    ]);
+    expect([reach(read), reach(read - 1)]).toStrictEqual([read, 'max-processed-bytes']);
     // With the rest of the comment detached, a read that went past the 1,030 bytes the budget leaves and the byte after them would throw for the detached input rather than for the budget.
     const [head, rest, tail] = commentRun();
     const index = new EndstreamIndex(new ByteSource([head, rest, tail]));
     rest.buffer.transfer();
     expect(reach(BLOCK_BYTES + 6, index)).toBe('max-processed-bytes');
+  });
+
+  it('goes on from where a refused read of white space and comments stopped, inside the comment or not, charging and reading each byte once', () => {
+    // The text of `commentRun` in segments of 64 bytes, each in a buffer of its own, so that the segments a read looks at can be counted.
+    const whole = encode(`endstream${' '.repeat(BLOCK_BYTES - 9)}%${'c'.repeat(15 + 4096)}\nendobj`);
+    const segments = Array.from({ length: Math.ceil(whole.length / 64) }, (_, index) => whole.slice(index * 64, (index + 1) * 64));
+    const index = new EndstreamIndex(new ByteSource(segments));
+    // Each read under a budget of 1,000 bytes: what it found or why it was refused, what it charged, and how many segments it looked at.
+    const tries: Array<readonly [number | string, number, number]> = [];
+    for (let attempt = 0; attempt < 10 && typeof tries.at(-1)?.[0] !== 'number'; attempt++) {
+      const meter = processedBytesBudget(1000);
+      let outcome: number | string = 'other';
+      const looked = segmentReads(segments, () => {
+        try {
+          outcome = index.commentEnd(9, meter).end;
+        } catch (error: unknown) {
+          outcome = error instanceof ResourceLimitError ? error.reason : 'other';
+        }
+      }).filter(count => count > 0).length;
+      tries.push([outcome, meter.used, looked]);
+    }
+    // Five refused reads of 1,001 bytes each, the first ending among the spaces and the others inside the comment, then 123 bytes to endobj at 5,137; 1,001 bytes span at most 17 segments of 64.
+    expect(tries).toStrictEqual([...[16, 17, 17, 16, 17].map(looked => ['max-processed-bytes', 1001, looked]), [5137, 123, 3]]);
+    expect(index.commentEnd(9, processedBytesBudget(0))).toStrictEqual({ end: 5137, read: 0 });
   });
 
   it('reads keywords, runs of white space and comments without a charge when it is made to', () => {

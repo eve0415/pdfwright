@@ -1,5 +1,5 @@
 import type { WorkMeter } from '../error/workBudget.ts';
-import type { ByteSource } from './byteSource.ts';
+import type { BlankRun, ByteSource } from './byteSource.ts';
 
 import { processedBytesBudget } from '../error/workBudget.ts';
 
@@ -53,7 +53,7 @@ export const follow = (blocks: Int32Array, start: number): number => {
  * The endstream keywords and the runs of white space of one source, for every stream of a document whose Length does not hold.
  * A search for the keyword that ends a stream reads the source forward in blocks, from the block that holds the stream's data to the block that holds the keyword that decides it, and the white space after the first keyword it finds, and after the second only when endobj does not follow the first and the first is not the last keyword of the source; what it finds after a keyword is kept in the keyword's entry. A read of white space reads the run to its end in blocks, and reads again directly only the part of a block at each end of the run. Each block is read at most once for keywords and once for white space whatever the order of the searches, so that the work over all streams is linear in the length of the source and a search costs about the bytes from its data to its keyword.
  * The first search also reads backward from the end of the source to the last keyword, once and without a charge, so that a stream that starts after it fails without a forward read and no forward read passes it.
- * A charged index charges each read to the meter of the search that makes it, the blocks and the white space it reads that no earlier read had; the part of a block re-read at the ends of a run is not charged. A block is charged before it is read for keywords, and white space, and the white space and comments after a keyword that ends a stream, are read no further than the budget can charge, so that a refused read has read at most the bytes the budget had left besides the 64 bytes read directly and the part of a block re-read at each end of a run; a block whose reading is refused is not kept and is read and charged again by the next search that needs it, while the blocks read before it stay read; so a search retried under the same budget reads on as long as that budget leaves at least a block, 1,024 bytes, for it. A stream whose Length holds is charged what a parse charges without the index, or the blocks of white space the index read for it when they are more.
+ * A charged index charges each read to the meter of the search that makes it, the blocks and the white space it reads that no earlier read had; the part of a block re-read at the ends of a run is not charged. A block is charged before it is read for keywords, and white space, and the white space and comments after a keyword that ends a stream, are read no further than the budget can charge, so that a refused read has read at most the bytes the budget had left besides the 64 bytes read directly and the part of a block re-read at each end of a run; a block whose reading is refused is not kept and is read and charged again by the next search that needs it, while the blocks read before it stay read; so a search retried under the same budget reads on as long as that budget leaves at least a block, 1,024 bytes, for it. A refused read of the white space and comments after a keyword that ends a stream keeps how far it got, and the next read from the same offset goes on from there. A stream whose Length holds is charged what a parse charges without the index, or the blocks of white space the index read for it when they are more.
  * It keeps 1 byte for every 128 bytes of the source once a search or a long run of white space needs it, about 11 bytes for each keyword in a block read, about 200 for each such block that holds a keyword, and 30 to 55 bytes for each offset whose white space and comments it has read after a keyword that ends a stream, one for each such keyword or three when endobj does not follow it, for the life of the document; that is about 1.2 bytes for each byte of a source of nothing but keywords, and about 3.4 for a source of nothing but minimal streams with neither a Length nor endobj.
  */
 export class EndstreamIndex {
@@ -69,6 +69,8 @@ export class EndstreamIndex {
   private blankBlocks: Int32Array | undefined;
   // Where white space and comments end from each offset read so far.
   private readonly commentEnds = new Map<number, number>();
+  // How far a refused read of white space and comments from an offset got, and whether it stopped inside a comment, until a read from that offset ends.
+  private readonly commentsReached = new Map<number, BlankRun>();
 
   constructor(source: ByteSource, reads: IndexReads = 'charged') {
     this.source = source;
@@ -146,7 +148,7 @@ export class EndstreamIndex {
     }
   }
 
-  /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read, which it charges to `meter`; each offset is read once, no further than `meter` can charge, and nothing of a read it refuses is kept. */
+  /** The first byte from `offset` on that is neither white space nor part of a comment (ISO 32000-1:2008, 7.2.3), with the bytes this read was the first to read, which it charges to `meter`; each byte is read once, no further than `meter` can charge, and a read it refuses keeps how far it got, so that the next read from `offset` goes on from there. */
   commentEnd(offset: number, meter: WorkMeter): BlankReach {
     const known = this.commentEnds.get(offset);
     if (known !== undefined) {
@@ -154,16 +156,18 @@ export class EndstreamIndex {
     }
     const charged = this.meterOf(meter);
     const { length } = this.source;
+    const from = this.commentsReached.get(offset) ?? { end: offset, comment: false };
     // The byte that ends the read is looked at without a charge, so the room holds one byte more than the meter has left.
-    const room = Math.min(length, offset + charged.remaining + 1);
-    const end = this.source.blankEnd(offset, true, room);
-    if (end === room && room < length) {
-      // White space or a comment fills the room and goes on, so reading it needs more than the meter has left, which refuses it.
-      charged.charge(room - offset);
+    const room = Math.min(length, from.end + charged.remaining + 1);
+    const run = this.source.blankRun(from.end, true, room, from.comment);
+    if (run.end === room && room < length) {
+      // White space or a comment fills the room and goes on, so the charge below, one byte more than the meter has left, refuses the read after this keeps it.
+      this.commentsReached.set(offset, run);
     }
-    charged.charge(end - offset);
-    this.commentEnds.set(offset, end);
-    return this.reach(end, end - offset);
+    charged.charge(run.end - from.end);
+    this.commentsReached.delete(offset);
+    this.commentEnds.set(offset, run.end);
+    return this.reach(run.end, run.end - from.end);
   }
 
   private lastKeyword(): number {

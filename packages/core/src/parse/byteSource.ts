@@ -13,6 +13,12 @@ import { WindowEndError } from './windowEndError.ts';
 
 const MIN_COPY = 4096;
 
+/** Where a read of white space and comments ended, and whether it ended inside a comment. */
+export interface BlankRun {
+  readonly end: number;
+  readonly comment: boolean;
+}
+
 /**
  * The bytes of a file held as one or more segments, such as the chunks of a saved PDF, which are never joined.
  * Parsing runs inside the segment that holds an offset; an object that crosses into the next segment is parsed again from a copied window.
@@ -192,8 +198,13 @@ export class ByteSource {
    * ISO 32000-1:2008, 7.2.3: a comment runs from % to the end of the line, and the end-of-line marker is white space.
    */
   blankEnd(offset: number, comments: boolean, to: number = this.length): number {
+    return this.blankRun(offset, comments, to, false).end;
+  }
+
+  /** As `blankEnd`, starting inside a comment when `comment` is true, with whether the bytes read end inside a comment, so that a read stopped at `to` can go on from there. */
+  blankRun(offset: number, comments: boolean, to: number, comment: boolean): BlankRun {
     const end = Math.min(to, this.length);
-    let comment = false;
+    let inside = comment;
     for (let index = this.segmentIndex(Math.max(offset, 0)); index < this.segments.length; index++) {
       const base = this.starts[index] ?? 0;
       if (base >= end) {
@@ -203,18 +214,18 @@ export class ByteSource {
       const stop = Math.min(segment.length, end - base);
       for (let local = Math.max(offset - base, 0); local < stop; local++) {
         const byte = segment[local] ?? 0;
-        if (comment && byte !== 0x0a && byte !== 0x0d) {
+        if (inside && byte !== 0x0a && byte !== 0x0d) {
           continue;
         }
-        comment = false;
+        inside = false;
         if (comments && byte === 0x25) {
-          comment = true;
+          inside = true;
         } else if (!isWhitespace(byte)) {
-          return base + local;
+          return { end: base + local, comment: false };
         }
       }
     }
-    return Math.max(offset, end);
+    return { end: Math.max(offset, end), comment: inside };
   }
 
   /** Whether `bytes` lies in the memory of a segment, so that holding it keeps no memory alive beyond the source's. */
