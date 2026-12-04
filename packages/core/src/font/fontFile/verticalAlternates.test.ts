@@ -227,8 +227,8 @@ const kanaAndDefault = (gsub: ReadonlyArray<number>, options: VerticalAlternateO
   ];
 };
 
-// Two scripts: hani, whose default LangSys table at byte 28 names 26 feature indices that run over kana's Script and LangSys tables and the rest of the table to its end at byte 86, and kana, whose Script table at 34 names a default LangSys table at 38 that lists feature 0, a vert feature whose lookup maps glyph 1 to 2. The FeatureList, LookupList, Feature and Lookup tables and the ScriptList take 40 bytes and the Script tables 4 each; hani's LangSys table takes 58 and kana's 8, so hani's would take the sum past 86 whichever is counted first, and kana's fits once hani's is refused. `haniFirst` lists hani's ScriptRecord first.
-const refusedBeforeFitting = (haniFirst: boolean): Array<number> => {
+// Two scripts of an 86-byte table: hani, whose default LangSys table at byte 28 names `count` feature indices that run over kana's Script and LangSys tables, and kana, whose Script table at 34 names a default LangSys table at 38 that lists feature 0, a vert feature whose lookup maps glyph 1 to 2; hani's first index, read from byte 34, is 4, and its third 0. The FeatureList, LookupList, Feature and Lookup tables, the ScriptList and the two Script tables take 48 bytes, hani's LangSys table 6 + 2 × count and kana's 8: with 26 indices, to the end of the table, hani's never fits, and with 13, 88 bytes in all, the two do not both fit. `haniFirst` lists hani's ScriptRecord first.
+const overlappingDefaults = (haniFirst: boolean, count: number): Array<number> => {
   const records = [
     [...tag('hani'), ...u16(14)],
     [...tag('kana'), ...u16(24)],
@@ -237,13 +237,19 @@ const refusedBeforeFitting = (haniFirst: boolean): Array<number> => {
     ...u16(1, 0, 10, 46, 60),
     ...u16(2),
     ...(haniFirst ? records : records.toReversed()).flat(),
-    ...u16(4, 0, 0, 0xff_ff, 26),
+    ...u16(4, 0, 0, 0xff_ff, count),
     ...u16(4, 0, 0, 0xff_ff, 1, 0),
     ...u16(1),
     ...tag('vert'),
     ...u16(8, 0, 1, 0),
     ...u16(1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1),
   ];
+};
+
+// The outcome of selecting each script of `overlappingDefaults(haniFirst, count)` in the order given, by script.
+const defaultsInOrder = (haniFirst: boolean, count: number, calls: ReadonlyArray<string>): Record<string, number | string> => {
+  const font = trueType(overlappingDefaults(haniFirst, count));
+  return Object.fromEntries(calls.map(script => [script, outcome(() => font.verticalAlternate(1, { script }))]));
 };
 
 // The outcome of selecting each script of `overlappingLanguages(count)` in the order given, by script.
@@ -813,19 +819,30 @@ describe('verticalAlternate with a malformed GSUB table', () => {
   });
 
   it('counts nothing for a LangSys table refused for the bytes the tables take, so a later table that fits is read, in either order of records and of calls', () => {
-    const table = refusedBeforeFitting(true);
-    expect(table).toHaveLength(86);
-    const outcomes = (haniFirst: boolean, calls: ReadonlyArray<string>): Record<string, number | string> => {
-      const font = trueType(refusedBeforeFitting(haniFirst));
-      return Object.fromEntries(calls.map(script => [script, outcome(() => font.verticalAlternate(1, { script }))]));
-    };
+    expect(overlappingDefaults(true, 26)).toHaveLength(86);
     const expected = { hani: 'font-invalid at 28', kana: 2 };
     expect([
-      outcomes(true, ['hani', 'kana']),
-      outcomes(true, ['kana', 'hani']),
-      outcomes(false, ['hani', 'kana']),
-      outcomes(false, ['kana', 'hani']),
+      defaultsInOrder(true, 26, ['hani', 'kana']),
+      defaultsInOrder(true, 26, ['kana', 'hani']),
+      defaultsInOrder(false, 26, ['hani', 'kana']),
+      defaultsInOrder(false, 26, ['kana', 'hani']),
     ]).toStrictEqual([expected, expected, expected, expected]);
+  });
+
+  it('counts the Script tables and then the LangSys tables in offset order, so which of two overlapping tables is refused does not depend on the order of the records or of the calls', () => {
+    // hani's LangSys table, at byte 28, is counted before kana's, at 38, which then takes the sum to 88 of 86.
+    const expected = { hani: 2, kana: 'font-invalid at 38' };
+    expect([
+      defaultsInOrder(true, 13, ['hani', 'kana']),
+      defaultsInOrder(true, 13, ['kana', 'hani']),
+      defaultsInOrder(false, 13, ['hani', 'kana']),
+      defaultsInOrder(false, 13, ['kana', 'hani']),
+    ]).toStrictEqual([expected, expected, expected, expected]);
+    // With 12 indices the two take 86 bytes of 86, and both are read.
+    expect([true, false].map(haniFirst => defaultsInOrder(haniFirst, 12, ['hani', 'kana']))).toStrictEqual([
+      { hani: 2, kana: 2 },
+      { hani: 2, kana: 2 },
+    ]);
   });
 
   it('refuses a Script or LangSys table that does not read only for the calls that select it, in either order of calls', () => {

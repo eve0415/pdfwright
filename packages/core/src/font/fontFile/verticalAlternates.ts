@@ -315,13 +315,8 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
 };
 
 // Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
-// Each Script and LangSys table is checked and counted once, the first time a record names its offset, and a table that fails is refused by the calls that select it and by no other, so that a call is never refused over a table it does not read.
-// The tables are counted in record order on the first call, whatever it selects, so a table that would take the sum past the length of GSUB is refused whichever selections come first, and, since it is not counted, a later table is refused only if it does not fit itself.
-interface ScriptWalk {
-  readonly read: GsubReader;
-  readonly refusedLangSys: Map<number, ParseError>;
-  readonly checkedLangSys: Set<number>;
-}
+// Each Script and LangSys table is checked and counted once, and a table that fails is refused by the calls that select it and by no other, so that a call is never refused over a table it does not read.
+// On the first call, whatever it selects, the distinct Script tables are counted in increasing offset order and then the distinct LangSys tables they name, in increasing offset order. A table that would take the sum past the length of GSUB is refused and not counted, so which of several overlapping tables is refused depends on their offsets alone, not on the order of the records or of the calls.
 
 // The table a reader returns, or the ParseError that refuses it.
 const verdict = <T>(reader: () => T): T | ParseError => {
@@ -335,30 +330,26 @@ const verdict = <T>(reader: () => T): T | ParseError => {
   }
 };
 
-const checkLangSys = (walk: ScriptWalk, langSys: number, at: number): void => {
-  if (walk.checkedLangSys.has(langSys)) {
-    return;
-  }
-  walk.checkedLangSys.add(langSys);
-  const refusal = verdict(() => {
-    walk.read.need(langSys, 6, 'LangSys table', at);
-    walk.read.structure(langSys, 6 + 2 * walk.read.u16(langSys + 4), 'LangSys table', langSys + 4);
-  });
-  if (refusal instanceof ParseError) {
-    walk.refusedLangSys.set(langSys, refusal);
+// Records the field that names the table at `offset`, keeping the lowest field of a table that several fields name, so that the field an error gives does not depend on the order of the records either.
+const nameTable = (named: Map<number, number>, offset: number, field: number): void => {
+  const known = named.get(offset);
+  if (known === undefined || field < known) {
+    named.set(offset, field);
   }
 };
 
+// The offsets and naming fields of a map from offset to field, in increasing offset order.
+const inOffsetOrder = (named: ReadonlyMap<number, number>): Array<readonly [number, number]> => [...named].toSorted(([left], [right]) => left - right);
+
 // A NULL LangSys offset, in a LangSysRecord or as defaultLangSysOffset, is read as the empty language system, as HarfBuzz reads it, so a NULL record selects it rather than the default one.
-const readScript = (walk: ScriptWalk, scriptTable: number, at: number): ScriptTable => {
-  const { read } = walk;
+const readScript = (read: GsubReader, scriptTable: number, at: number, langSysNamed: Map<number, number>): ScriptTable => {
   read.need(scriptTable, 4, 'Script table', at);
   const count = read.u16(scriptTable + 2);
   read.structure(scriptTable, 4 + 6 * count, 'Script table', scriptTable + 2);
   const defaultOffset = read.u16(scriptTable);
   const defaultLangSys = defaultOffset === 0 ? EMPTY_LANG_SYS : scriptTable + defaultOffset;
   if (defaultLangSys !== EMPTY_LANG_SYS) {
-    checkLangSys(walk, defaultLangSys, scriptTable);
+    nameTable(langSysNamed, defaultLangSys, scriptTable);
   }
   const languages = new Map<number, number>();
   for (let index = 0; index < count; index++) {
@@ -368,7 +359,7 @@ const readScript = (walk: ScriptWalk, scriptTable: number, at: number): ScriptTa
     if (!languages.has(tag)) {
       const langSys = offset === 0 ? EMPTY_LANG_SYS : scriptTable + offset;
       if (langSys !== EMPTY_LANG_SYS) {
-        checkLangSys(walk, langSys, record + 4);
+        nameTable(langSysNamed, langSys, record + 4);
       }
       languages.set(tag, langSys);
     }
@@ -379,27 +370,46 @@ const readScript = (walk: ScriptWalk, scriptTable: number, at: number): ScriptTa
 // A NULL Script offset is read as an empty Script table, as HarfBuzz reads it, so a call that selects its tag does not fall back to another script.
 const readScripts = (read: GsubReader, scriptList: number): ScriptLayout => {
   const scripts = new Map<number, ScriptTable | ParseError>();
-  const walk: ScriptWalk = { read, refusedLangSys: new Map(), checkedLangSys: new Set() };
+  const refusedLangSys = new Map<number, ParseError>();
   if (scriptList === 0) {
-    return { scripts, refusedLangSys: walk.refusedLangSys };
+    return { scripts, refusedLangSys };
   }
   const count = read.u16(scriptList);
   read.structure(scriptList, 2 + 6 * count, 'ScriptList', scriptList);
-  const tables = new Map<number, ScriptTable | ParseError>();
+  const scriptOf = new Map<number, number>();
+  const scriptNamed = new Map<number, number>();
   for (let index = 0; index < count; index++) {
     const record = scriptList + 2 + 6 * index;
     const tag = read.u32(record);
     const offset = read.u16(record + 4);
-    if (!scripts.has(tag)) {
-      let table = offset === 0 ? EMPTY_SCRIPT : tables.get(scriptList + offset);
-      if (table === undefined) {
-        table = verdict(() => readScript(walk, scriptList + offset, record + 4));
-        tables.set(scriptList + offset, table);
+    if (!scriptOf.has(tag)) {
+      scriptOf.set(tag, offset === 0 ? 0 : scriptList + offset);
+      if (offset !== 0) {
+        nameTable(scriptNamed, scriptList + offset, record + 4);
       }
-      scripts.set(tag, table);
     }
   }
-  return { scripts, refusedLangSys: walk.refusedLangSys };
+  const tables = new Map<number, ScriptTable | ParseError>([[0, EMPTY_SCRIPT]]);
+  const langSysNamed = new Map<number, number>();
+  for (const [table, at] of inOffsetOrder(scriptNamed)) {
+    tables.set(
+      table,
+      verdict(() => readScript(read, table, at, langSysNamed)),
+    );
+  }
+  for (const [langSys, at] of inOffsetOrder(langSysNamed)) {
+    const refusal = verdict(() => {
+      read.need(langSys, 6, 'LangSys table', at);
+      read.structure(langSys, 6 + 2 * read.u16(langSys + 4), 'LangSys table', langSys + 4);
+    });
+    if (refusal instanceof ParseError) {
+      refusedLangSys.set(langSys, refusal);
+    }
+  }
+  for (const [tag, offset] of scriptOf) {
+    scripts.set(tag, tables.get(offset) ?? EMPTY_SCRIPT);
+  }
+  return { scripts, refusedLangSys };
 };
 
 // GSUB, GSUB Header: majorVersion 1 with minorVersion 0 is 10 bytes of version and the ScriptList, FeatureList and LookupList offsets; minorVersion 1 adds an Offset32 to a FeatureVariations table, which this reader checks lies inside the table and does not read, so the default feature tables apply.
