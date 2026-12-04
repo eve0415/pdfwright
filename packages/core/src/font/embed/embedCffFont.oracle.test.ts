@@ -281,18 +281,26 @@ const faceOf = async (file: string, face: number): Promise<OpenTypeFont> => {
   return parseOpenTypeFont(await bytes, { face, copyInput: false });
 };
 
-/** A page and what it shows: the text, by line, and the glyph of each CID in the order the font record assigns them. */
+/** A page and what it shows: the text, by line, and the glyph of each CID in the order the font record assigns them; and a page of the same size that shows nothing. */
 interface FacePage {
   readonly bytes: Uint8Array;
   readonly lines: ReadonlyArray<string>;
   readonly glyphs: ReadonlyArray<number>;
+  readonly blank: Uint8Array;
 }
+
+const blankPage = (mediaBox: ReturnType<typeof rect>): Uint8Array => {
+  const document = createDocument();
+  document.addPage({ mediaBox });
+  return document.save().toBytes();
+};
 
 // A page of `lines` shown with show, one glyph to a character.
 const shownPage = (font: OpenTypeFont, lines: ReadonlyArray<string>): FacePage => {
   const document = createDocument();
   const handle = embedFont(document, font);
-  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(600), pt(40 + 20 * lines.length)) }).draw(content => {
+  const mediaBox = rect(pt(0), pt(0), pt(600), pt(40 + 20 * lines.length));
+  document.addPage({ mediaBox }).draw(content => {
     content.text(writer => {
       writer.font(handle, 14);
       for (const [index, line] of lines.entries()) {
@@ -306,7 +314,7 @@ const shownPage = (font: OpenTypeFont, lines: ReadonlyArray<string>): FacePage =
     const glyph = font.glyphId(character.codePointAt(0) ?? 0);
     pairs.set(`${String(glyph)}:${character}`, glyph);
   }
-  return { bytes: document.save().toBytes(), lines, glyphs: [...pairs.values()] };
+  return { bytes: document.save().toBytes(), lines, glyphs: [...pairs.values()], blank: blankPage(mediaBox) };
 };
 
 // A page of up to 1,000 distinct glyphs spread over the font from glyph 1, 40 to a line, drawn with drawGlyphs under private-use characters from U+E000.
@@ -317,7 +325,8 @@ const glyphPage = (font: OpenTypeFont): FacePage => {
   const rows = Math.ceil(count / 40);
   const document = createDocument();
   const handle = embedFont(document, font);
-  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(420), pt(20 + 10 * rows)) }).draw(content => {
+  const mediaBox = rect(pt(0), pt(0), pt(420), pt(20 + 10 * rows));
+  document.addPage({ mediaBox }).draw(content => {
     content.text(writer => {
       for (let row = 0; row < rows; row++) {
         const clusters = glyphs.slice(40 * row, 40 * row + 40).map((glyphId, index) => ({
@@ -328,7 +337,12 @@ const glyphPage = (font: OpenTypeFont): FacePage => {
       }
     });
   });
-  return { bytes: document.save().toBytes(), lines: Array.from({ length: rows }, (_, row) => texts.slice(40 * row, 40 * row + 40).join('')), glyphs };
+  return {
+    bytes: document.save().toBytes(),
+    lines: Array.from({ length: rows }, (_, row) => texts.slice(40 * row, 40 * row + 40).join('')),
+    glyphs,
+    blank: blankPage(mediaBox),
+  };
 };
 
 // Adobe Technical Note #5176, 13: the CID of each glyph of a CID-keyed font, from its charset; a name-keyed font's codes are its glyph indexes (ISO 32000-1:2008, 9.7.4.2).
@@ -395,6 +409,11 @@ const wholeFontPage = (page: FacePage, font: OpenTypeFont): Uint8Array => {
   return document.save({ mode: 'full' }).toBytes();
 };
 
+// Whether each renderer's raster differs from its raster of the blank page, so that equal rasters are not two blank pages.
+const paintsIn = (drawn: Record<string, string>, blank: Record<string, string>): Record<string, boolean> =>
+  Object.fromEntries(Object.entries(drawn).map(([renderer, digest]) => [renderer, digest !== blank[renderer]]));
+const PAINTED = { ghostscript: true, mupdf: true, poppler: true };
+
 const unspaced = (text: string): string => text.replaceAll(/\s/gu, '');
 
 // The keying of each installed face whose file name ends with `suffix`.
@@ -430,9 +449,10 @@ describe('every installed CFF face', () => {
       }),
     );
     const page = glyphPage(font);
-    const [drawn, whole] = await Promise.all([renders(page.bytes, 100), renders(wholeFontPage(page, font), 100)]);
+    const [drawn, whole, blank] = await Promise.all([renders(page.bytes, 100), renders(wholeFontPage(page, font), 100), renders(page.blank, 100)]);
     expect([drawn.ghostscriptProblems, whole.ghostscriptProblems]).toStrictEqual([[], []]);
     expect(drawn.rasters).toStrictEqual(whole.rasters);
+    expect(paintsIn(drawn.rasters, blank.rasters)).toStrictEqual(PAINTED);
   });
 
   // Tolerance: none; every raster must equal the reference's byte for byte. A page of Japanese and one of Latin are drawn where the face maps every character of them.
@@ -443,9 +463,10 @@ describe('every installed CFF face', () => {
       const maps = (text: string): boolean => Array.from(text).every(character => font.glyphId(character.codePointAt(0) ?? 0) !== 0);
       const pages = [...(maps(SHOWN) ? [shownPage(font, [SHOWN])] : []), ...(maps(LATIN) ? [shownPage(font, [LATIN])] : []), glyphPage(font)];
       for (const page of pages) {
-        const [drawn, whole] = await Promise.all([renders(page.bytes, 100), renders(wholeFontPage(page, font), 100)]);
+        const [drawn, whole, blank] = await Promise.all([renders(page.bytes, 100), renders(wholeFontPage(page, font), 100), renders(page.blank, 100)]);
         expect([drawn.ghostscriptProblems, whole.ghostscriptProblems]).toStrictEqual([[], []]);
         expect(drawn.rasters).toStrictEqual(whole.rasters);
+        expect(paintsIn(drawn.rasters, blank.rasters)).toStrictEqual(PAINTED);
         const [poppler, mupdf] = await withFile(page.bytes, 'text.pdf', async path =>
           Promise.all([runText('pdftotext', ['-raw', path, '-']), runText('mutool', ['draw', '-F', 'txt', '-o', '-', path])]),
         );
