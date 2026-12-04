@@ -2,6 +2,7 @@ import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { HheaTable, OpenTypeVerticalMetrics, Os2Table } from './fontMetrics.ts';
 import type { OpenTypeInternals } from './openTypeInternals.ts';
 import type { TextOptions } from './textOptions.ts';
+import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -25,6 +26,7 @@ import { fontFileLimits, readFontTables } from './fontTables.ts';
 import { isVariationSelector, registerOpenTypeInternals } from './openTypeInternals.ts';
 import { shouldPlaceMarks } from './textOptions.ts';
 import { baseGlyph, hasMarkCodePoints, mapCluster, sourceClusters } from './textUnits.ts';
+import { verticalAlternateReader, verticalLayoutLimits } from './verticalAlternates.ts';
 
 /** Face selection, limits and input handling for `parseOpenTypeFont`. */
 export interface ParseOpenTypeFontOptions {
@@ -41,6 +43,12 @@ export interface ParseOpenTypeFontOptions {
   readonly maxFontFaces?: number;
   /** Largest number of `name` records read across the faces' `name` tables to select a face by name, a table that several faces list at one offset and length counted once; 1,048,576 by default. */
   readonly maxFontNameRecords?: number;
+  /** Largest number of distinct lookups the `GSUB` `vert` features may name, read on the first `verticalAlternate` call; 256 by default. */
+  readonly maxVerticalLookups?: number;
+  /** Largest number of glyph IDs (format 1) or range records (format 2) in one Coverage table of those lookups; 16,384 by default. */
+  readonly maxCoverageRecords?: number;
+  /** Largest number of glyphs the Coverage tables of those lookups' single substitutions cover in all, each subtable of each distinct lookup counted, whether or not an earlier subtable already covers the glyph; 131,072 by default. */
+  readonly maxVerticalSubstitutions?: number;
   /** Whether the handle keeps a copy of the input; true by default. With false the handle reads the caller's buffer, which must not change while the handle is in use. A face of a collection copies only its own tables. */
   readonly copyInput?: boolean;
 }
@@ -129,11 +137,21 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    */
   readonly verticalMetrics: (glyphId: number) => OpenTypeVerticalMetrics | undefined;
   /**
+   * The vertical alternate of a glyph: the glyph the single substitutions of the `GSUB` `vert` feature turn it into, or the glyph itself when they do not substitute it or the font has no `GSUB` table.
+   * Only `vert` is read, not `vrt2`. The feature registry describes `vrt2` as a superset of `vert` that also substitutes rotated forms of proportional glyphs, which a text engine that rotates such text itself does not want, and fonts give `vrt2` fewer vertical forms than `vert`: in Noto CJK, `vrt2` leaves ： horizontal in the Japanese face, ！：；？ in the Korean face and the curly quotes in the Chinese faces. A text engine that sets upright glyphs top to bottom, HarfBuzz among them, applies `vert`.
+   * The script and language system come from `options`: the requested script's Script table, else the `DFLT` one (OpenType Layout Common Table Formats, ScriptList table), else the `latn` one as HarfBuzz falls back; within it the requested language system, else the default one (Script table); and the `vert` features it lists, with its required feature when that is `vert` (LangSys table), the lookups of every listed one applying where HarfBuzz applies the first. Beyond the specification and as HarfBuzz reads a font, a NULL Script or LangSys record offset selects an empty table, and when no Script table is found or the language system lists no `vert` feature, the first `vert` feature of the FeatureList applies as well. A font such as IPAGothic that lists only `hani`, `kana` and `latn` is read through `latn` without a script.
+   * The lookups of the selected features apply once each in LookupList order, each to the result of the one before, and within a lookup the first subtable whose Coverage holds the glyph decides. Single substitution (lookup type 1, formats 1 and 2) is the only lookup type read, directly or wrapped in an extension lookup (type 7); a lookup of another type substitutes nothing. Lookup flags are not applied, since they need GDEF, which is not read, and a FeatureVariations table is not read.
+   * `GSUB` is checked and read on the first call, whatever it selects: its header and three lists, every Script table and the LangSys tables they name, and every lookup a `vert` feature names, whose substitutions the handle keeps; a language system's features are resolved to its lookups on the first call that selects it. A malformed header, list, `vert` Feature table or lookup refuses every call; a malformed Script or LangSys table is refused only by the calls that select it, whichever selections came first. A feature index past the FeatureList is skipped, as HarfBuzz skips it. Lists and tables whose sizes add up to more bytes than `GSUB` holds overlap and are refused, so the reads of every call together are linear in the table's bytes and the glyphs its Coverage tables cover; resolving a language system makes Set additions linear in its LangSys table and the Feature tables it names, the first `vert` feature included, about maxVerticalLookups/2 per byte of `GSUB` at most over every language system.
+   * Nothing else of `GSUB` is read: no other substitution, kerning or shaping is done.
+   * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1, or with reason `layout-tag` for a tag that is not one to four printable ASCII characters; ParseError with reason `font-truncated` or `font-invalid` and an offset in `GSUB` for a malformed structure it reads; and ResourceLimitError past maxVerticalLookups, maxCoverageRecords or maxVerticalSubstitutions. A `GSUB` table that fails to read throws the same error on every call.
+   */
+  readonly verticalAlternate: (glyphId: number, options?: VerticalAlternateOptions) => number;
+  /**
    * The advance width of a string at a font size, in the units of the size: the sum of the advance widths of its glyphs, divided by unitsPerEm and then multiplied by fontSize, so a width that a double can hold is finite at any size.
    * Measures a base and its following marks as `show` draws them. Uses NFC composition for clusters with attached nonspacing or enclosing marks and code points assigned by Unicode 16.0 when the composed glyphs exist. It preserves singleton mappings and explicit variation sequences.
    * Attached nonspacing and enclosing marks left after composition have zero advance with marks: 'place' (the default), or their nominal advance with marks: 'leave'.
    * An unmapped character that advances, including an unpaired surrogate, uses glyph 0 (.notdef).
-   * Reads no GSUB, GPOS or GDEF and applies no kerning or ligatures. For text shaped separately and drawn with `drawGlyphs`, measure the supplied advances.
+   * Applies no substitution, kerning or ligatures, and reads no GPOS or GDEF; of GSUB, only verticalAlternate reads the vertical alternates. For text shaped separately and drawn with `drawGlyphs`, measure the supplied advances.
    * A variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF, or a Mongolian free variation selector U+180B to U+180D or U+180F) adds nothing; when the font's format 14 subtable maps it and the code point before it to a glyph of their own, that glyph's advance replaces the advance of the code point before it.
    * Throws InvalidArgumentError when fontSize is not a finite number of 0 or more, or with reason text-marks for an invalid marks value. A combining cluster over 256 UTF-16 code units throws ResourceLimitError with reason glyph-cluster-text.
    */
@@ -203,6 +221,7 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
  */
 export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOptions = {}): OpenTypeFont<ArrayBuffer> => {
   const { format, outlines, tables } = readFontTables(data, fontFileLimits(options), options.face);
+  const verticalLimits = verticalLayoutLimits(options);
   const headValues = readHead(requiredTable(tables, 'head'));
   const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'), outlines);
   const hhea = readHhea(requiredTable(tables, 'hhea'), glyphCount);
@@ -230,6 +249,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     const glyph = cmap.glyph(codePoint) ?? 0;
     return glyph < glyphCount ? glyph : 0;
   };
+  const verticalAlternate = verticalAlternateReader(tables.get('GSUB'), glyphCount, verticalLimits);
   const internals: OpenTypeInternals =
     cff === undefined
       ? { outlines: 'truetype', tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics }
@@ -271,6 +291,12 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
         throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
       }
       return verticalMetrics?.(glyph);
+    },
+    verticalAlternate: (glyph: number, alternateOptions?: VerticalAlternateOptions): number => {
+      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
+        throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
+      }
+      return verticalAlternate(glyph, alternateOptions);
     },
     textWidth: (text: string, fontSize: number, options?: TextOptions): number => {
       const placeMarks = shouldPlaceMarks(options?.marks);

@@ -48,6 +48,8 @@ export interface SyntheticFontOptions {
   readonly familyName?: string;
   readonly os2?: SyntheticOs2;
   readonly post?: { readonly italicAngle?: number; readonly fixedPitch?: boolean };
+  /** The bytes of a GSUB table, such as `syntheticGsub` writes; none by default. */
+  readonly gsub?: ReadonlyArray<number>;
   /** Tables left out of the program. */
   readonly omit?: ReadonlyArray<string>;
   /** Further tables written as given, such as the hinting tables `cvt `, `fpgm` and `prep`. */
@@ -392,7 +394,7 @@ type SyntheticTable = readonly [string, Array<number>];
 
 const verticalExtent = (glyph: SyntheticGlyph): number => (glyph.vertical?.topSideBearing ?? 0) + (glyph.box?.[3] ?? 0) - (glyph.box?.[1] ?? 0);
 
-/** The common OpenType tables of a synthetic font, with optional vertical metrics. */
+/** The common OpenType tables of a synthetic font, with optional vertical metrics and GSUB table. */
 export const syntheticFontTables = (options: SyntheticFontOptions, flavor: 'truetype' | 'cff', vertical = true): ReadonlyArray<SyntheticTable> => {
   checkOptions(options);
   const { glyphs } = options;
@@ -475,7 +477,8 @@ export const syntheticFontTables = (options: SyntheticFontOptions, flavor: 'true
         ['vmtx', glyphs.flatMap(glyph => u16(verticalAdvance(glyph), glyph.vertical?.topSideBearing ?? 0))],
       ]
     : [];
-  return [...horizontal, ...verticalTables];
+  const layout: ReadonlyArray<SyntheticTable> = options.gsub === undefined ? [] : [['GSUB', [...options.gsub]]];
+  return [...horizontal, ...verticalTables, ...layout];
 };
 
 /** An OpenType table directory and checksummed, four-byte-aligned tables, with the sfnt version for the outline format. */
