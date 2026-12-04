@@ -1,9 +1,12 @@
 import type { FontObjects } from '../../document/fontRecord.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { CffGlyphWalks } from '../cff/charstring.ts';
 import type { CffOutlineInternals, TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
@@ -227,10 +230,34 @@ export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutli
   build: (units, firstNumber, taken, fractionDigits) => trueTypeObjects(font, internals, units, firstNumber, taken, fractionDigits),
 });
 
+// A seac endchar in a CID-keyed program names its parts by codes a reader resolves against CIDs, and draws other glyphs (Adobe Technical Note #5177, Appendix C), so a name-keyed glyph is written only when its walk reaches its end without one. A walk that stops before its end cannot tell whether one follows. One that reaches it reads what a reader reads: no operator's count of arguments taken or pushed depends on their values (4.1 to 4.6), so only a call's subroutine number, which picks the next charstring (4.7), can steer a reader elsewhere, and a number the charstring computes, with random or with arithmetic each reader does in its own precision, may steer it to another subroutine; a number written just before the call cannot.
+const nameKeyedCheck = (walks: CffGlyphWalks, glyph: number): void => {
+  const refusal = walks.refusal(glyph);
+  if (refusal?.kind === 'seac') {
+    throw new UnsupportedFeatureError(
+      'a glyph of a name-keyed CFF font ends with the deprecated seac form of endchar, which composes glyphs by StandardEncoding codes',
+      'font-cff-seac',
+    );
+  }
+  if (refusal?.kind === 'steps') {
+    throw new ResourceLimitError('font-charstring-steps', refusal.message, refusal.offset);
+  }
+  if (refusal !== undefined) {
+    throw new ParseError(refusal.message, refusal.offset, 'font-invalid');
+  }
+  const call = walks.computedCall(glyph);
+  if (call !== undefined) {
+    throw new UnsupportedFeatureError(
+      'a glyph of a name-keyed CFF font calls a subroutine by a computed number, so it cannot be shown free of the deprecated seac form of endchar',
+      'font-cff-seac',
+    );
+  }
+};
+
 /**
  * The program of a font with CFF outlines, written as five objects: those compositeObjects writes, with a CIDFontType0 descendant, which has no CIDToGIDMap (Table 117), and the program as FontFile3 with Subtype CIDFontType0C (9.9, Tables 126 and 127).
  * The program is the CID-keyed CFF subset of cffSubset, whose glyph c is CID c, so a glyph shown by several CIDs is copied once for each; those copies, .notdef's included, may take at most the source `CFF ` table's length as the font holds them; renumbered subroutine calls lengthen them to at most twice that. A name-keyed font becomes CID-keyed in it, and it keeps only the subroutines its glyphs reach.
- * A build walks each glyph's charstring, and .notdef's, with the subroutines it calls (walkGlyph) to plan the subroutines, and when it refuses one, for whatever reason, keeps every subroutine whole as the font has it, so a build has nothing to refuse. Content that first shows a glyph of a name-keyed font walks it, and .notdef, and throws UnsupportedFeatureError reason `font-cff-seac` when the walk ends in the deprecated seac form of endchar, whose StandardEncoding codes the CID-keyed program cannot resolve; no other charstring is refused.
+ * A build walks each glyph's charstring, and .notdef's, with the subroutines it calls (walkGlyph) to plan the subroutines. For a CID-keyed font, when it refuses one, for whatever reason, the program keeps every subroutine whole as the font has it, so nothing is refused. Content that first shows a glyph of a name-keyed font walks it, and .notdef, and refuses a glyph the conversion cannot show free of the deprecated seac form of endchar, whose StandardEncoding codes a CID-keyed program cannot resolve: UnsupportedFeatureError reason `font-cff-seac` for a walk that ends in that form or calls a subroutine by a computed number, ParseError reason `font-invalid` for a charstring Adobe Technical Note #5177 does not allow, calls nested past 10 included, and ResourceLimitError reason `font-charstring-steps` for a walk past its step budget.
  * It carries a subset tag (9.6.4) that `taken` does not hold, computed from the finished program, and BaseFont is its CFF name with that tag (Table 117). StemV is the StdVW of the first Font DICT written whose StdVW gives a StemV from 0 to 1,000, else the estimate from usWeightClass; CapHeight is `OS/2` sCapHeight, else the ascent.
  * Every other number the descriptor and widths hold comes from an sfnt table field of 16 bits or a 16.16 fixed value, and every number the program holds is copied as the source's bytes or written by cffSubset from counts and offsets, so a build has no number to refuse.
  */
@@ -255,12 +282,7 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
         ? () => undefined
         : glyphs => {
             for (const glyph of [0, ...glyphs]) {
-              if (walks.refusal(glyph) === 'seac') {
-                throw new UnsupportedFeatureError(
-                  'a glyph of a name-keyed CFF font ends with the deprecated seac form of endchar, which composes glyphs by StandardEncoding codes',
-                  'font-cff-seac',
-                );
-              }
+              nameKeyedCheck(walks, glyph);
             }
           },
     glyphBounds: walks.bounds,

@@ -29,7 +29,7 @@ export const MAX_REUSED_WALKS = 1024;
 /** Why walkGlyph stops before the end of a glyph: `invalid` for a charstring that breaks a rule of Adobe Technical Note #5177, `seac` for endchar with the four arguments of the deprecated seac form (Appendix C), `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH, and `steps` for a walk past charstringStepLimit. */
 export type CharstringRefusalKind = 'invalid' | 'seac' | 'depth' | 'steps';
 
-/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped. Library internal: a font program keeps its subroutines whole when a glyph it holds is refused (planSubroutines), and only a name-keyed font's seac reaches content, as UnsupportedFeatureError reason `font-cff-seac`. */
+/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped. Library internal: a CID-keyed font's program keeps its subroutines whole when a glyph it holds is refused (planSubroutines), and a name-keyed font refuses the glyph to content (fontObjects). */
 export class CharstringRefusalError extends Error {
   readonly kind: CharstringRefusalKind;
   readonly offset: number;
@@ -813,43 +813,63 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
 // A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes.
 const MAX_GLYPH_EMS = 16;
 
-/** What the walks of a CFF font's glyphs give: each glyph's bounds and, for a glyph walkGlyph does not walk to its end, why. */
+/** Why and where walkGlyph stops before the end of a glyph. */
+export interface CharstringRefusal {
+  readonly kind: CharstringRefusalKind;
+  readonly message: string;
+  readonly offset: number;
+}
+
+/** What the walks of a CFF font's glyphs give: each glyph's bounds, for a glyph walkGlyph does not walk to its end why, and for one it does the first call whose subroutine number the charstring computes. */
 export interface CffGlyphWalks {
   /** The glyph's bounds in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems. */
   readonly bounds: (glyph: number) => Rectangle | 'empty' | undefined;
   /** Why walkGlyph refuses the glyph, or undefined when it walks the glyph to its end or the index is past the glyph count. */
-  readonly refusal: (glyph: number) => CharstringRefusalKind | undefined;
+  readonly refusal: (glyph: number) => CharstringRefusal | undefined;
+  /** The offset of the first callsubr or callgsubr the glyph's walk executes whose subroutine number is not an integer written just before it in the same charstring (SubroutineCall `operand`), or undefined when there is none, the walk is refused or the index is past the glyph count. */
+  readonly computedCall: (glyph: number) => number | undefined;
 }
 
 /**
  * Walks the glyphs of a CFF font as they are asked for, each at most once for the life of the returned lookups.
- * What it keeps is at most one entry per glyph of the font, a CharStrings INDEX of at most 65,535, each a box of four numbers or a refusal; a font record holds one for as long as it lives, so a glyph content shows again is not walked again.
+ * What it keeps is at most one entry per glyph of the font, a CharStrings INDEX of at most 65,535, each a box of four numbers, a refusal or a call's offset; a font record holds one for as long as it lives, so a glyph content shows again is not walked again.
  */
 export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: number): CffGlyphWalks => {
-  const walks = new Map<number, { readonly box: Rectangle | 'empty' | undefined; readonly refusal: CharstringRefusalKind | undefined }>();
+  const walks = new Map<
+    number,
+    { readonly box: Rectangle | 'empty' | undefined; readonly refusal: CharstringRefusal | undefined; readonly computedCall: number | undefined }
+  >();
   const walkOf = (glyph: number) => {
     if (!Number.isInteger(glyph) || glyph < 0 || glyph >= layout.charStrings.count) {
       return undefined;
     }
     let walk = walks.get(glyph);
     if (walk === undefined) {
-      walk = { box: undefined, refusal: undefined };
+      let computedCall: number | undefined;
       try {
-        const { bounds } = walkGlyph(table, layout, glyph);
-        if (bounds === 'empty') {
-          walk = { box: 'empty', refusal: undefined };
-        } else if (bounds !== 'undetermined' && bounds[2] - bounds[0] <= MAX_GLYPH_EMS * unitsPerEm && bounds[3] - bounds[1] <= MAX_GLYPH_EMS * unitsPerEm) {
-          walk = { box: [bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm], refusal: undefined };
-        }
+        const { bounds } = walkGlyph(table, layout, glyph, {
+          call: call => {
+            if (call.operand === undefined) {
+              computedCall ??= call.at;
+            }
+          },
+        });
+        const box =
+          bounds === 'empty'
+            ? 'empty'
+            : bounds !== 'undetermined' && bounds[2] - bounds[0] <= MAX_GLYPH_EMS * unitsPerEm && bounds[3] - bounds[1] <= MAX_GLYPH_EMS * unitsPerEm
+              ? ([bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm] as const)
+              : undefined;
+        walk = { box, refusal: undefined, computedCall };
       } catch (error) {
         if (!(error instanceof CharstringRefusalError)) {
           throw error;
         }
-        walk = { box: undefined, refusal: error.kind };
+        walk = { box: undefined, refusal: { kind: error.kind, message: error.message, offset: error.offset }, computedCall: undefined };
       }
       walks.set(glyph, walk);
     }
     return walk;
   };
-  return { bounds: glyph => walkOf(glyph)?.box, refusal: glyph => walkOf(glyph)?.refusal };
+  return { bounds: glyph => walkOf(glyph)?.box, refusal: glyph => walkOf(glyph)?.refusal, computedCall: glyph => walkOf(glyph)?.computedCall };
 };

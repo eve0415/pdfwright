@@ -694,10 +694,33 @@ describe('cffGlyphWalks', () => {
       undefined,
     ]);
     expect([walks.refusal(1), walks.refusal(0), walks.refusal(2)]).toStrictEqual([undefined, undefined, undefined]);
-    const broken = cffGlyphWalks(fontOf(program(1, 2, 'rlineto', 'endchar')).table, fontOf(program(1, 2, 'rlineto', 'endchar')).layout, 1000);
-    expect([broken.bounds(1), broken.refusal(1)]).toStrictEqual([undefined, 'invalid']);
-    const seac = fontOf(program(1, 2, 3, 4, 'endchar'));
-    expect(cffGlyphWalks(seac.table, seac.layout, 1000).refusal(1)).toBe('seac');
+    const brokenFont = fontOf(program(0, 0, 'rmoveto', 1, 2, 3, 'rlineto', 'endchar'));
+    const broken = cffGlyphWalks(brokenFont.table, brokenFont.layout, 1000);
+    expect(broken.bounds(1)).toBeUndefined();
+    expect(broken.refusal(1)).toMatchObject({ kind: 'invalid', offset: objectAt(brokenFont.table, brokenFont.layout.charStrings, 1)[0] + 6 });
+    const seac = fontOf(program(0, 0, 'rmoveto', 1, 2, 3, 4, 'endchar'));
+    expect(cffGlyphWalks(seac.table, seac.layout, 1000).refusal(1)).toMatchObject({
+      kind: 'seac',
+      offset: objectAt(seac.table, seac.layout.charStrings, 1)[0] + 7,
+    });
+  });
+
+  it('gives the offset of the first call whose subroutine number the charstring computes, and nothing for one written just before its call', () => {
+    const globals = [program(1, 'hlineto', 'return')];
+    // −107 written before the call, then −108 + 1 computed, then a number pushed before a drop.
+    const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', -108, 1, 'add', 'callgsubr', -107, 0, 'drop', 'callgsubr', 'endchar'), { globals });
+    const glyph = objectAt(font.table, font.layout.charStrings, 1)[0];
+    const walks = cffGlyphWalks(font.table, font.layout, 1000);
+    expect([walks.computedCall(1), walks.computedCall(0), walks.computedCall(2), walks.refusal(1)]).toStrictEqual([
+      glyph + 10,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const literal = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', 'endchar'), { globals });
+    expect(cffGlyphWalks(literal.table, literal.layout, 1000).computedCall(1)).toBeUndefined();
+    const refused = fontOf(program(0, 0, 'rmoveto', -108, 1, 'add', 'callgsubr', 1, 2, 3, 'rlineto', 'endchar'), { globals });
+    expect(cffGlyphWalks(refused.table, refused.layout, 1000).computedCall(1)).toBeUndefined();
   });
 
   it('gives a box of 16 ems and nothing for one wider or taller', () => {

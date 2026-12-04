@@ -9,7 +9,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `device-n-stitching` — Colour conversion cannot process a DeviceN stitching function.
  * - `external-stream` — The stream's data is in an external file (ISO 32000-1:2008, 7.3.8.2, Table 5, F).
  * - `font-cff-font-matrix` — A CFF font's FontMatrix scales its outlines otherwise than its `head` unitsPerEm, which its widths use, or translates them, which readers combine differently.
- * - `font-cff-seac` — A CFF glyph ends with the deprecated seac form of endchar, which composes glyphs named by StandardEncoding codes.
+ * - `font-cff-seac` — A glyph of a name-keyed CFF font ends with the deprecated seac form of endchar, which composes glyphs named by StandardEncoding codes, or calls a subroutine by a number it computes, so that it cannot be shown free of that form.
  * - `font-cff-synthetic` — A CFF font is a synthetic font built on another font (SyntheticBase).
  * - `font-cff2` — The font has CFF2 outlines.
  * - `font-cmap` — The font has no supported Unicode cmap subtable.
