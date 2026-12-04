@@ -246,6 +246,56 @@ const overlappingDefaults = (haniFirst: boolean, count: number): Array<number> =
   ];
 };
 
+// Script tables that overlap: hani's at `base` and kana's 4 bytes on, each with a NULL defaultLangSysOffset and `count` LangSysRecords of zero bytes, so that hani's records run over kana's Script table and both run over the same zeros. Each selects no feature, so a call that selects either gets the first vert feature, which maps glyph 1 to 2. DFLT, when `order` lists it, has an empty Script table after theirs, which overlaps nothing, and `pad` zero bytes end the table. The tables counted take 40 + 6 × scripts + 4 + 6 × count bytes each, and the table 76 + 6 × scripts + 6 × count bytes, plus `pad`. `order` lists the ScriptRecords.
+type OverlappingScript = 'DFLT' | 'hani' | 'kana';
+const scriptsOverZeros = (order: ReadonlyArray<OverlappingScript>, count: number, pad = 0): Array<number> => {
+  const base = 12 + 6 * order.length;
+  const offsets = { hani: base, kana: base + 4, DFLT: base + 8 + 6 * count } as const satisfies Record<OverlappingScript, number>;
+  const lists = offsets.DFLT + (order.includes('DFLT') ? 4 : 0);
+  return [
+    ...u16(1, 0, 10, lists, lists + 14),
+    ...u16(order.length),
+    ...order.flatMap(script => [...tag(script), ...u16(offsets[script] - 10)]),
+    ...u16(0, count, 0, count, ...Array.from({ length: 3 * count }, () => 0)),
+    ...(order.includes('DFLT') ? u16(0, 0) : []),
+    ...u16(1),
+    ...tag('vert'),
+    ...u16(8, 0, 1, 0),
+    ...u16(1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1),
+    ...Array.from({ length: pad }, () => 0),
+  ];
+};
+
+// One Script table, kana's, whose LangSysRecords name JAN's LangSys table at byte 34 and ZHS's at 40, which lies inside JAN's feature indices. JAN's names `count` + 3 indices and ZHS's `count`, so both end on the same byte, and each index is 0, the vert feature mapping glyph 1 to 2, or out of range and skipped. The tables counted take 74 + 4 × count bytes, and the table 86 + 2 × count. `order` lists the LangSysRecords.
+const overlappingLanguageTables = (order: ReadonlyArray<'JAN ' | 'ZHS '>, count: number): Array<number> => {
+  const lists = 46 + 2 * count;
+  return [
+    ...u16(1, 0, 10, lists, lists + 14),
+    ...u16(1),
+    ...tag('kana'),
+    ...u16(8, 0, 2),
+    ...order.flatMap(language => [...tag(language), ...u16(language === 'JAN ' ? 16 : 22)]),
+    ...u16(0, 0xff_ff, count + 3),
+    ...u16(0, 0xff_ff, count, ...Array.from({ length: count }, () => 0)),
+    ...u16(1),
+    ...tag('vert'),
+    ...u16(8, 0, 1, 0),
+    ...u16(1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1),
+  ];
+};
+
+// The outcome of selecting each script of `scriptsOverZeros(order, count, pad)`, by script.
+const scriptsInOrder = (order: ReadonlyArray<OverlappingScript>, count: number, pad = 0): Record<string, number | string> => {
+  const font = trueType(scriptsOverZeros(order, count, pad));
+  return Object.fromEntries(order.toSorted().map(script => [script, outcome(() => font.verticalAlternate(1, { script }))]));
+};
+
+// The outcome of selecting kana with each language of `overlappingLanguageTables(order, count)`, by language.
+const languagesInOrder = (order: ReadonlyArray<'JAN ' | 'ZHS '>, count: number): Record<string, number | string> => {
+  const font = trueType(overlappingLanguageTables(order, count));
+  return Object.fromEntries(['JAN', 'ZHS'].map(language => [language, outcome(() => font.verticalAlternate(1, { script: 'kana', language }))]));
+};
+
 // The outcome of selecting each script of `overlappingDefaults(haniFirst, count)` in the order given, by script.
 const defaultsInOrder = (haniFirst: boolean, count: number, calls: ReadonlyArray<string>): Record<string, number | string> => {
   const font = trueType(overlappingDefaults(haniFirst, count));
@@ -884,6 +934,43 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     expect([true, false].map(haniFirst => defaultsInOrder(haniFirst, 12, ['hani', 'kana']))).toStrictEqual([
       { hani: 2, kana: 2 },
       { hani: 2, kana: 2 },
+    ]);
+  });
+
+  it('counts overlapping Script tables in offset order whatever the order of their records, and refuses the one at the higher offset whether or not it overlaps another', () => {
+    expect([
+      // 96 bytes of 96: both are read.
+      scriptsInOrder(['hani', 'kana'], 4),
+      scriptsInOrder(['kana', 'hani'], 4),
+      // 108 bytes of 102: kana's, at byte 28, is refused.
+      scriptsInOrder(['hani', 'kana'], 5),
+      scriptsInOrder(['kana', 'hani'], 5),
+      // hani's and kana's take 114 bytes of 114, and DFLT's, at byte 68, which overlaps nothing, is refused.
+      scriptsInOrder(['DFLT', 'hani', 'kana'], 5, 2),
+      scriptsInOrder(['kana', 'hani', 'DFLT'], 5, 2),
+    ]).toStrictEqual([
+      { hani: 2, kana: 2 },
+      { hani: 2, kana: 2 },
+      { hani: 2, kana: 'font-invalid at 28' },
+      { hani: 2, kana: 'font-invalid at 28' },
+      { DFLT: 'font-invalid at 68', hani: 2, kana: 2 },
+      { DFLT: 'font-invalid at 68', hani: 2, kana: 2 },
+    ]);
+  });
+
+  it('counts overlapping LangSys tables in offset order whatever the order of the records that name them', () => {
+    expect([
+      // 110 bytes of 110: both are read.
+      languagesInOrder(['JAN ', 'ZHS '], 9),
+      languagesInOrder(['ZHS ', 'JAN '], 9),
+      // 114 bytes of 112: ZHS's, at byte 40, is refused.
+      languagesInOrder(['JAN ', 'ZHS '], 10),
+      languagesInOrder(['ZHS ', 'JAN '], 10),
+    ]).toStrictEqual([
+      { JAN: 2, ZHS: 2 },
+      { JAN: 2, ZHS: 2 },
+      { JAN: 2, ZHS: 'font-invalid at 40' },
+      { JAN: 2, ZHS: 'font-invalid at 40' },
     ]);
   });
 
