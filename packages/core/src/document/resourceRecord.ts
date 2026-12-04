@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentHooks, ContentSummary, GraphicsStateOptions } from './contentBuilder.ts';
-import type { FontRecord, PdfFont } from './fontRecord.ts';
+import type { FontFace, FontNumbers, FontRecord, PdfFont } from './fontRecord.ts';
 import type { FormRecord, PdfForm } from './formRecord.ts';
 import type { GroupAttributes, PdfGroup } from './group.ts';
 import type { ImageRecord, PdfImage } from './image.ts';
@@ -29,7 +29,8 @@ export interface ResourceRecord {
   groups: Map<GroupRecord, string>;
   forms: Map<FormRecord, FormUse>;
   pageInitialState?: string;
-  fonts: Map<FontRecord, string>;
+  /** Keyed by the face of each handle, so that a font drawn with both writing modes has a name for each of its Type 0 fonts. */
+  fonts: Map<FontFace, string>;
 }
 
 export interface GroupRecord extends ResourceRecord {
@@ -47,7 +48,7 @@ export interface DocumentRecords {
   images: WeakMap<PdfImage, ImageRecord>;
   groups: WeakMap<PdfGroup, GroupRecord>;
   forms: WeakMap<PdfForm, FormRecord>;
-  fonts: WeakMap<PdfFont, FontRecord>;
+  fonts: WeakMap<PdfFont, FontFace>;
   /** The FontHost's commit counts, which showing text updates. */
   fontCommits: { uses: number; draws: number; appends: number };
 }
@@ -62,8 +63,8 @@ export interface ResourceNumbers {
   groupNumbers: Map<GroupRecord, number>;
   formNumbers: Map<FormRecord, number>;
   copiedNumbers: Map<object, number>;
-  /** The first object number of each written font, which holds its Type 0 font. */
-  fontNumbers: Map<FontRecord, number>;
+  /** The object numbers of each written font: its block and the Type 0 font of each writing mode it writes. */
+  fontNumbers: Map<FontRecord, FontNumbers>;
 }
 
 export const graphicsStateDictionary = (options: GraphicsStateOptions): PdfDictionaryEntries => {
@@ -126,7 +127,7 @@ export const groupRecord = (records: DocumentRecords, group: PdfGroup): GroupRec
   return record;
 };
 
-export const fontRecord = (records: DocumentRecords, font: PdfFont): FontRecord => {
+export const fontRecord = (records: DocumentRecords, font: PdfFont): FontFace => {
   const record = records.fonts.get(font);
   if (record === undefined) {
     throw new ValidationError('font was not embedded in this document');
@@ -142,7 +143,7 @@ export type RegisteredResource =
   | { readonly kind: 'image'; readonly record: ImageRecord }
   | { readonly kind: 'group'; readonly record: GroupRecord }
   | { readonly kind: 'form'; readonly record: FormRecord }
-  | { readonly kind: 'font'; readonly record: FontRecord };
+  | { readonly kind: 'font'; readonly record: FontFace };
 
 export interface HookOptions {
   readonly useForm?: (use: FormUse) => void;
@@ -343,7 +344,7 @@ export const resourceDictionary = (record: ResourceRecord, numbers: ResourceNumb
     // ISO 32000-1:2008, 7.8.3, Table 33: Font, "A dictionary that maps resource names to font dictionaries".
     const fonts = new PdfDictionaryEntries();
     for (const [font, name] of record.fonts) {
-      const number = numbers.fontNumbers.get(font);
+      const number = numbers.fontNumbers.get(font.font)?.[font.writingMode];
       if (number === undefined) {
         throw new ValidationError('font reference is missing');
       }

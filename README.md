@@ -52,6 +52,29 @@ export const writePrintPage = (): SavedPdf => {
 
 When drawing text, `show` places uncomposed marks over their base by default. Pass `{ marks: 'leave' }` to draw them after the base at their nominal advances and preserve exact extraction for those marks. See [Writing documents](docs/writing.md) for extraction, packing objects into streams and reusing image data across saves.
 
+## Writing vertical text
+
+`embedFont` with `writingMode: 'vertical'` returns a handle whose text a reader sets top to bottom, and `show` draws each character's vertical form from the font's `vert` feature, such as the vertical form of 。. The font needs vertical metrics, as Japanese fonts such as Noto Sans CJK and IPAGothic have; read a font collection with `parseOpenTypeFont(bytes, { face })`. `show` refuses a character the font gives no vertical form, and [vertical writing](docs/writing.md#vertical-writing) covers what to draw then and how to set Latin sideways.
+
+```ts
+import type { SavedPdf } from '@pdfwright/core';
+
+import { createDocument, embedFont, mm, parseOpenTypeFont, rect } from '@pdfwright/core';
+
+export const writeVerticalLine = (fontBytes: Uint8Array, line: string): SavedPdf => {
+  const document = createDocument();
+  const font = embedFont(document, parseOpenTypeFont(fontBytes), { writingMode: 'vertical', language: 'JAN' });
+  document.addPage({ mediaBox: rect(mm(0), mm(0), mm(100), mm(148)) }).draw(content => {
+    content.text(text => {
+      text.font(font, 14);
+      text.matrix(1, 0, 0, 1, mm(90), mm(138));
+      text.show(line);
+    });
+  });
+  return document.save();
+};
+```
+
 ## Colorant names and overprint
 
 A colorant name can be supplied as raw PDF name bytes, so its original byte spelling survives the save. `/All` and `/None` require matching `allow` values. Painting zero DeviceCMYK under fill overprint mode 1 raises `ValidationError` with reason `invisible-overprint` unless the caller acknowledges it. A stencil `image` paints with the current fill colour, so it is checked as a fill and takes `{ acknowledgeInvisibleOverprint: true }` on its own call; an image with its own colour space is not checked.
@@ -372,7 +395,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 
 | Page                                                       | Covers                                                                        |
 | ---------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [Writing documents](docs/writing.md)                       | Object streams in a created document, and reusing image data                  |
+| [Writing documents](docs/writing.md)                       | Object streams in a created document, reusing image data and vertical writing |
 | [Editing an existing file](docs/editing.md)                | Loading, saving, ownership, comparison, memory and object reads               |
 | [Inspecting a file](docs/inspecting.md)                    | Inspection limits, fonts, spot colorants, text and proof checks               |
 | [Walking paints](docs/paints.md)                           | `walkPaints`, its form reuse, its costs and what it reads as regular content  |
@@ -385,7 +408,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 
 ## Bundled data
 
-`@pdfwright/core` bundles the Adobe Glyph List, so that glyph names of simple fonts, Symbol and ZapfDingbats included, map to Unicode; the widths and FontBBox of Adobe's Core 14 font metrics, so that standard 14 fonts without a Widths array are positioned; Unicode 18.0.0's Equivalent_Unified_Ideograph, Vertical_Orientation and East_Asian_Width data, for the `radicals` fold and the cmap and width checks; and the International Color Consortium's `sRGB2014.icc`, for `srgbColorSource()` and `srgbProfileBytes()`.
+`@pdfwright/core` bundles the Adobe Glyph List, so that glyph names of simple fonts, Symbol and ZapfDingbats included, map to Unicode; the widths and FontBBox of Adobe's Core 14 font metrics, so that standard 14 fonts without a Widths array are positioned; Unicode 18.0.0's Equivalent_Unified_Ideograph, Vertical_Orientation, East_Asian_Width and Script data, for the `radicals` fold, the cmap and width checks, and the vertical alternates `show` chooses by script; and the International Color Consortium's `sRGB2014.icc`, for `srgbColorSource()` and `srgbProfileBytes()`.
 Their sources and licence notices are in [`packages/core/THIRD-PARTY-NOTICES.md`](packages/core/THIRD-PARTY-NOTICES.md), which the package ships.
 Adobe's predefined CJK CMaps are not bundled; a `CMapProvider` supplies them.
 

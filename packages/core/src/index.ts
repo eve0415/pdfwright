@@ -6,7 +6,7 @@ export { InvalidProfileError } from './error/invalidProfileError.ts';
 export { ParseError } from './error/parseError.ts';
 export { ResourceLimitError } from './error/resourceLimitError.ts';
 export { PdfwrightError } from './error/pdfwrightError.ts';
-export { UnsupportedFeatureError } from './error/unsupportedFeatureError.ts';
+export { UnsupportedFeatureError, VerticalTextError } from './error/unsupportedFeatureError.ts';
 export { MissingGlyphError, ValidationError } from './error/validationError.ts';
 export type { PdfwrightErrorCode } from './error/pdfwrightError.ts';
 export type { InvalidArgumentReason } from './error/invalidArgumentError.ts';

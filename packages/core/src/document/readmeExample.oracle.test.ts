@@ -15,6 +15,7 @@ const codeBlock = (readme: string, heading = '## Writing a print page'): string 
 
 const examples = [
   ['## Writing a print page', 'readmeExample.ts'],
+  ['## Writing vertical text', '../font/embed/verticalWritingExample.ts'],
   ['## Colorant names and overprint', 'colorantExample.ts'],
   ['## Page-piece data', 'pieceInfoExample.ts'],
   ['## Editing an existing file', 'editExample.ts'],

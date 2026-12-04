@@ -70,9 +70,25 @@ export const glyphCommands = (run: EncodedGlyphRun, options: DrawGlyphsOptions, 
     const product = multiply(value, Number(size));
     return { numerator: product.numerator, denominator: product.denominator * BigInt(run.unitsPerEm) };
   };
-  const at = (x: Length, y: Length): string => {
-    const tx = add(pt(e), scale(add(multiply(x, a), multiply(y, c))));
-    const ty = add(pt(f), scale(add(multiply(x, b), multiply(y, d))));
+  // Glyph space has 1000 units to the em (9.2.4).
+  const glyphSpace = (value: Length): Length => {
+    const product = multiply(value, Number(size));
+    return { numerator: product.numerator, denominator: product.denominator * 1000n };
+  };
+  // ISO 32000-1:2008, 9.7.4.3: in writing mode 1 a reader places a glyph's horizontal origin at the current point less its position vector v, so the vector, as the CIDFont writes it, is added back and a caller's position is the horizontal origin in either mode. vx is half the written width (DW2's default), and vy the written origin.
+  const vector = (glyph: number | undefined): readonly [Length, Length] => {
+    if (glyph === undefined || run.positionVector === undefined) {
+      return [pt(0), pt(0)];
+    }
+    const { width, vy } = run.positionVector(glyph);
+    const vx = multiply(pt(Number(number(width))), 0.5);
+    const y = pt(Number(number(vy)));
+    return [glyphSpace(add(multiply(vx, a), multiply(y, c))), glyphSpace(add(multiply(vx, b), multiply(y, d)))];
+  };
+  const at = (x: Length, y: Length, glyph?: number): string => {
+    const [vx, vy] = vector(glyph);
+    const tx = add(add(pt(e), scale(add(multiply(x, a), multiply(y, c)))), vx);
+    const ty = add(add(pt(f), scale(add(multiply(x, b), multiply(y, d)))), vy);
     // ISO 32000-1:2008, 9.4.2: Tm sets both text matrices; 9.4.4 applies the text rendering matrix to the glyph.
     return `${[a, b, c, d, tx, ty].map(operand).join(' ')} Tm\n`;
   };
@@ -85,7 +101,7 @@ export const glyphCommands = (run: EncodedGlyphRun, options: DrawGlyphsOptions, 
       commands.push(actualTextStart(cluster.text));
     }
     for (const [index, glyph] of cluster.glyphs.entries()) {
-      commands.push(at(add(x, pt(glyph.xOffset)), add(y, pt(glyph.yOffset))));
+      commands.push(at(add(x, pt(glyph.xOffset)), add(y, pt(glyph.yOffset)), glyph.glyphId));
       const cid = (cluster.codes[2 * index] ?? 0) * 256 + (cluster.codes[2 * index + 1] ?? 0);
       commands.push(`<${cid.toString(16).toUpperCase().padStart(4, '0')}> Tj\n`);
       x = add(x, pt(glyph.xAdvance));
@@ -95,7 +111,7 @@ export const glyphCommands = (run: EncodedGlyphRun, options: DrawGlyphsOptions, 
       commands.push('EMC\n');
     }
   }
-  // The final pen and line origin are the sum of advances; glyph offsets never move the pen.
+  // The final pen and line origin are the sum of advances, with no position vector added; glyph offsets never move the pen.
   commands.push(at(x, y));
   return { size, content: commands.join('') };
 };

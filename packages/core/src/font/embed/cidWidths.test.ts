@@ -6,9 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { pdfArray, pdfInteger, pdfReal } from '../../object/pdfObject.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 
-import { cidWidths } from './cidWidths.ts';
+import { cidVerticalMetrics, cidWidths } from './cidWidths.ts';
 
-const written = (items: ReadonlyArray<PdfDirectObject>): string => new TextDecoder().decode(serializeObject(pdfArray([...items]), { fractionDigits: 5 }));
+const written = (items: ReadonlyArray<PdfDirectObject>, fractionDigits = 5): string =>
+  new TextDecoder().decode(serializeObject(pdfArray([...items]), { fractionDigits }));
+const one = (value: PdfDirectObject, fractionDigits = 5): string => new TextDecoder().decode(serializeObject(value, { fractionDigits }));
 
 // The widths a W array gives, by CID (ISO 32000-1:2008, 9.7.4.3): `c [w1 w2 …]` gives consecutive CIDs from c, and `cfirst clast w` one width to a range.
 const decode = (items: ReadonlyArray<PdfDirectObject>): Map<number, number> => {
@@ -127,6 +129,59 @@ describe('cidWidths', () => {
           },
         ),
       );
+    });
+  });
+
+  // Glyph-space metrics: the default (vy 880, advance height 1000), an origin from a VORG record (875), a non-default advance height (2000), and IPAGothic's origin of 1802 of 2048 units.
+  const DEFAULT = { w1: -1000, vy: 880 };
+  const VORG = { w1: -1000, vy: 875 };
+  const TALL = { w1: -2000, vy: 880 };
+  const IPA = { w1: -1000, vy: (1802 * 1000) / 2048 };
+
+  describe('cidVerticalMetrics', () => {
+    it('takes the most frequent written vy and w1y as DW2 and lists every other CID with vx at half its written width', () => {
+      // CID 2 is 608 wide, so a W2 entry that left vx to a 1000-unit default or wrote w0/2 of DW would give 500 instead of 304.
+      const result = cidVerticalMetrics([DEFAULT, VORG, DEFAULT, TALL, DEFAULT], [1000, 608, 1000, 500, 1000], 5);
+      expect(one(result.defaultVertical)).toBe('[880 -1000]');
+      expect(written(result.verticals)).toBe('[2 [-1000 304 875] 4 [-2000 250 880]]');
+    });
+
+    it('takes a DW2 other than the table default when most CIDs share another pair', () => {
+      // Three CIDs at 875: a DW2 fixed at [880 −1000] would list them and leave the one at 880 out.
+      const result = cidVerticalMetrics([VORG, VORG, DEFAULT, VORG], [1000, 1000, 1000, 1000], 5);
+      expect(one(result.defaultVertical)).toBe('[875 -1000]');
+      expect(written(result.verticals)).toBe('[3 [-1000 500 880]]');
+    });
+
+    it('breaks a tie toward the pair of the lowest CID', () => {
+      expect(one(cidVerticalMetrics([TALL, DEFAULT, DEFAULT, TALL], [1000, 1000, 1000, 1000], 5).defaultVertical)).toBe('[880 -2000]');
+      expect(one(cidVerticalMetrics([DEFAULT, TALL, TALL, DEFAULT], [1000, 1000, 1000, 1000], 5).defaultVertical)).toBe('[880 -1000]');
+    });
+
+    it('writes a run of equal triples as a range', () => {
+      const result = cidVerticalMetrics([DEFAULT, DEFAULT, TALL, TALL, TALL, DEFAULT, DEFAULT], [1000, 1000, 1000, 1000, 1000, 1000, 1000], 5);
+      expect(written(result.verticals)).toBe('[3 5 -2000 500 880]');
+    });
+
+    it('writes the table default [880 −1000] and no W2 for no CIDs', () => {
+      const result = cidVerticalMetrics([], [], 5);
+      expect(one(result.defaultVertical)).toBe('[880 -1000]');
+      expect(result.verticals).toStrictEqual([]);
+    });
+
+    it('writes w1y and vy at the fraction digits whatever precision the array is serialized at, and vx at one digit more', () => {
+      // 879.8828125 at three digits is 879.883; half of 600.001 is 300.0005, which three digits would round.
+      const result = cidVerticalMetrics([DEFAULT, IPA, DEFAULT], [1000, 600.001, 1000], 3);
+      expect(written(result.verticals, 1)).toBe('[2 [-1000 300.0005 879.883]]');
+      expect(written(result.verticals, 6)).toBe('[2 [-1000 300.0005 879.883]]');
+      expect(one(cidVerticalMetrics([IPA, IPA, DEFAULT], [1000, 1000, 1000], 3).defaultVertical, 6)).toBe('[879.883 -1000]');
+    });
+
+    it('lists a CID whose written vy differs from DW2 even when the two round alike at a lower precision', () => {
+      // 880.004 and 880 differ at three digits, so the second CID is listed; at two digits they are written alike.
+      const near = { w1: -1000, vy: 880.004 };
+      expect(written(cidVerticalMetrics([DEFAULT, near, DEFAULT], [1000, 1000, 1000], 3).verticals)).toBe('[2 [-1000 500 880.004]]');
+      expect(cidVerticalMetrics([DEFAULT, near, DEFAULT], [1000, 1000, 1000], 2).verticals).toStrictEqual([]);
     });
   });
 });

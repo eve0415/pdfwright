@@ -55,7 +55,8 @@ const NO_REQUIRED_FEATURE = 0xff_ff;
 // A language system is named by the offset of its LangSys table in GSUB, and offset 0, which no LangSys table can have, names the empty language system: no LangSys table, or a NULL LangSys offset, which is read as a language system that names no feature, as HarfBuzz reads it.
 const EMPTY_LANG_SYS = 0;
 
-const tagOption = (value: unknown, name: string): number | undefined => {
+/** An OpenType tag option as a number, a shorter tag padded with spaces; throws InvalidArgumentError reason `layout-tag` for anything but a tag of one to four printable ASCII characters. */
+export const tagOption = (value: unknown, name: string): number | undefined => {
   if (value === undefined) {
     return undefined;
   }
@@ -497,12 +498,22 @@ const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: numbe
     });
 };
 
-/** A lookup of the vertical alternate of a glyph ID from 0 to glyphCount − 1, which reads the font's `GSUB` table on its first call. */
-export const verticalAlternateReader = (
-  table: Uint8Array | undefined,
-  glyphCount: number,
-  limits: VerticalLayoutLimits,
-): ((glyph: number, options?: VerticalAlternateOptions) => number) => {
+/** The vertical alternates of a font's glyph IDs from 0 to glyphCount − 1, read from its `GSUB` table on the first call of either function. */
+export interface VerticalAlternates {
+  /** The vertical alternate of a glyph under the script and language system that `options` selects. */
+  readonly alternate: (glyph: number, options?: VerticalAlternateOptions) => number;
+  /** Selects the lookups of one script and language system once, as `alternate` selects them: how many there are, and the vertical alternate of a glyph under them, which reads one map per lookup. */
+  readonly selection: (options: VerticalAlternateOptions) => VerticalSelection;
+}
+
+/** The `vert` lookups one script and language system select: their number, 0 for a font without `GSUB` or without a `vert` feature, and the vertical alternate of a glyph under them. */
+export interface VerticalSelection {
+  readonly lookups: number;
+  readonly alternate: (glyph: number) => number;
+}
+
+/** The vertical alternates of a font, which read its `GSUB` table on the first call. */
+export const verticalAlternateReader = (table: Uint8Array | undefined, glyphCount: number, limits: VerticalLayoutLimits): VerticalAlternates => {
   const read = table === undefined ? undefined : new GsubReader(table);
   let layout: VerticalLayout | Error | undefined;
   // Each language system's lookups by offset, read on the first call that selects it.
@@ -526,11 +537,12 @@ export const verticalAlternateReader = (
     }
     return lookups;
   };
-  return (glyph, options) => {
+  // The lookups that the options select, in the order they apply, or none for a font without GSUB.
+  const lookupsFor = (options: VerticalAlternateOptions | undefined): ReadonlyArray<LookupMap> => {
     const script = tagOption(options?.script, 'script') ?? DFLT;
     const language = tagOption(options?.language, 'language');
     if (read === undefined) {
-      return glyph;
+      return [];
     }
     if (layout === undefined) {
       try {
@@ -546,10 +558,20 @@ export const verticalAlternateReader = (
     if (layout instanceof Error) {
       throw layout;
     }
+    return select(layout, read, script, language);
+  };
+  const apply = (lookups: ReadonlyArray<LookupMap>, glyph: number): number => {
     let result = glyph;
-    for (const map of select(layout, read, script, language)) {
+    for (const map of lookups) {
       result = map.get(result) ?? result;
     }
     return result;
+  };
+  return {
+    alternate: (glyph, options) => apply(lookupsFor(options), glyph),
+    selection: options => {
+      const lookups = lookupsFor(options);
+      return { lookups: lookups.length, alternate: glyph => apply(lookups, glyph) };
+    },
   };
 };

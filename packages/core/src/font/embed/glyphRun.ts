@@ -29,10 +29,18 @@ export interface EncodedGlyphCluster extends GlyphCluster {
   readonly codes: Uint8Array;
 }
 
+/** A glyph's horizontal displacement and the y of its position vector in glyph space (1000 units to the em), before they are written (ISO 32000-1:2008, 9.7.4.3). */
+export interface GlyphPositionVector {
+  readonly width: number;
+  readonly vy: number;
+}
+
 /** A prepared run; commit only after its content has also passed validation. */
 export interface EncodedGlyphRun {
   readonly clusters: ReadonlyArray<EncodedGlyphCluster>;
   readonly unitsPerEm: number;
+  /** For a font in vertical writing mode, the metrics of each glyph's position vector, by original glyph ID. */
+  readonly positionVector: ((glyph: number) => GlyphPositionVector) | undefined;
   readonly commit: () => void;
 }
 

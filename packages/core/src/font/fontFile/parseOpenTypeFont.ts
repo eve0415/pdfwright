@@ -249,11 +249,11 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     const glyph = cmap.glyph(codePoint) ?? 0;
     return glyph < glyphCount ? glyph : 0;
   };
-  const verticalAlternate = verticalAlternateReader(tables.get('GSUB'), glyphCount, verticalLimits);
+  const verticalAlternates = verticalAlternateReader(tables.get('GSUB'), glyphCount, verticalLimits);
   const internals: OpenTypeInternals =
     cff === undefined
-      ? { outlines: 'truetype', tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics }
-      : { outlines: 'cff', tables, cmap, longMetrics: hhea.longMetrics, cff };
+      ? { outlines: 'truetype', tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics, verticalAlternates }
+      : { outlines: 'cff', tables, cmap, longMetrics: hhea.longMetrics, cff, verticalAlternates };
   const font: OpenTypeFont<ArrayBuffer> = Object.freeze({
     format,
     outlines,
@@ -296,7 +296,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
         throw new InvalidArgumentError(`glyph ID ${String(glyph)} is not from 0 to ${String(glyphCount - 1)}`, 'glyph-id');
       }
-      return verticalAlternate(glyph, alternateOptions);
+      return verticalAlternates.alternate(glyph, alternateOptions);
     },
     textWidth: (text: string, fontSize: number, options?: TextOptions): number => {
       const placeMarks = shouldPlaceMarks(options?.marks);

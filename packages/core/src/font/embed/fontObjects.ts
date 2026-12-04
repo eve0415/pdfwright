@@ -1,4 +1,4 @@
-import type { FontObjects } from '../../document/fontRecord.ts';
+import type { FontNumbers, FontObjects, WritingMode } from '../../document/fontRecord.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { CffGlyphWalks } from '../cff/charstring.ts';
 import type { CffOutlineInternals, TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
@@ -9,6 +9,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
+import { formatNumber } from '../../number/formatNumber.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
@@ -16,7 +17,7 @@ import { objectAt } from '../cff/cffTable.ts';
 import { cffGlyphWalks } from '../cff/charstring.ts';
 import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
-import { cidWidths } from './cidWidths.ts';
+import { cidVerticalMetrics, cidWidths } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
 import { createGlyphCheck, glyphClosure, glyphLocations } from './glyphClosure.ts';
 import { subsetProgram, wholeProgram } from './subsetProgram.ts';
@@ -31,7 +32,7 @@ export interface ShownUnits {
 
 /** Validates a font's glyphs and builds its PDF objects. */
 export interface FontProgram {
-  /** The number of consecutive objects, including the Type 0 font at the first number. */
+  /** The number of objects in the font's block, a Type 0 font at its first number included. */
   readonly objectCount: number;
   /** The most character codes after CID 0 the program can show. */
   readonly maxCodes: number;
@@ -40,7 +41,7 @@ export interface FontProgram {
   readonly checkGlyphs: (glyphs: Iterable<number>) => void;
   /** The ink bounds of a glyph in ems, which `marks: 'place'` positions marks by, or undefined for a font whose bounds cannot be read. */
   readonly glyphBounds: TrueTypeGlyphBounds['bounds'] | undefined;
-  readonly build: (units: ShownUnits, firstNumber: number, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
+  readonly build: (units: ShownUnits, numbers: FontNumbers, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }
 
 // ISO 32000-1:2008, 9.8.2, Table 123: FixedPitch is bit 1, Symbolic bit 3 and Italic bit 7. Nonsymbolic needs "the standard names for those glyphs", and a subset program has no post table to name them, so the font is Symbolic; its codes are CIDs of the Adobe-Identity-0 collection in any case.
@@ -103,20 +104,22 @@ interface Descendant {
   readonly objects: ReadonlyArray<PdfObject>;
 }
 
+// ISO 32000-1:2008, 9.7.5.2, Table 118: Identity-H and Identity-V map two-byte codes to equal CIDs, horizontally and vertically.
+const CMAP_NAMES: Readonly<Record<WritingMode, string>> = { horizontal: 'Identity-H', vertical: 'Identity-V' };
+
 /**
- * The objects of a Type 0 font with Identity-H encoding and one CIDFont descendant (ISO 32000-1:2008, 9.7), whose CID c shows units[c − 1]: the Type 0 font (Table 121), the CIDFont (Table 117) with Adobe-Identity-0 as its CIDSystemInfo (Table 116), the font descriptor (Tables 122 and 123), the program, the ToUnicode CMap (9.10.3) and the descendant's further objects.
- * Metrics are in glyph space, 1000 units to the em.
+ * The objects of Type 0 fonts with Identity-H or Identity-V encoding over one CIDFont descendant (ISO 32000-1:2008, 9.7), whose CID c shows units[c − 1]: the block of the Type 0 font of the writing mode numbered first (Table 121), the CIDFont (Table 117) with Adobe-Identity-0 as its CIDSystemInfo (Table 116), the font descriptor (Tables 122 and 123), the program, the ToUnicode CMap (9.10.3) and the descendant's further objects, then the other mode's Type 0 font when both are numbered. Both Type 0 fonts name the one CIDFont and ToUnicode CMap.
+ * Metrics are in glyph space, 1000 units to the em. A CIDFont under an Identity-V font has DW2 and W2 from the font's `vmtx` advance heights and vertical origins (9.7.4.3), and then its W is written at fractionDigits whatever precision the save writes reals at, as DW2 and W2 are, so that drawGlyphs can place glyphs by the position vectors a reader takes from them.
  */
-const compositeObjects = (font: OpenTypeFont, units: ShownUnits, firstNumber: number, fractionDigits: number, descendant: Descendant): FontObjects => {
+const compositeObjects = (font: OpenTypeFont, units: ShownUnits, numbers: FontNumbers, fractionDigits: number, descendant: Descendant): FontObjects => {
   const { tag, name } = descendant;
+  const { first } = numbers;
+  const vertical = numbers.vertical !== undefined;
   const fontName = tag === undefined ? name : `${tag}+${name}`;
   const scale = 1000 / font.unitsPerEm;
   const scaled = (value: number): PdfDirectObject => pdfReal(value * scale);
-  const { defaultWidth, widths } = cidWidths(
-    Array.from(units.glyphs, glyph => font.advanceWidth(glyph) * scale),
-    fractionDigits,
-    units.positionedMarks,
-  );
+  const advances = Array.from(units.glyphs, glyph => font.advanceWidth(glyph) * scale);
+  const { defaultWidth, widths } = cidWidths(advances, fractionDigits, units.positionedMarks || vertical);
   const italicAngle = font.italicAngle ?? 0;
   const flags = SYMBOLIC | (font.isFixedPitch === true ? FIXED_PITCH : 0) | (italicAngle === 0 ? 0 : ITALIC);
   const cidFont: Array<readonly [string, PdfDirectObject]> = [
@@ -133,27 +136,50 @@ const compositeObjects = (font: OpenTypeFont, units: ShownUnits, firstNumber: nu
         ]),
       ),
     ],
-    ['FontDescriptor', reference(firstNumber + 2)],
+    ['FontDescriptor', reference(first + 2)],
     ['DW', pdfInteger(defaultWidth)],
   ];
   if (widths.length > 0) {
     cidFont.push(['W', pdfArray(widths)]);
   }
+  if (vertical) {
+    // 9.7.4.3: w1y is the vertical displacement, downward, and vy the vertical origin above the horizontal one; vmtx gives the advance height and the origin in font units.
+    const verticals = Array.from(units.glyphs, glyph => {
+      const metrics = font.verticalMetrics(glyph);
+      return { w1: -(metrics?.advanceHeight ?? 1000 / scale) * scale, vy: (metrics?.originY ?? 880 / scale) * scale };
+    });
+    const { defaultVertical, verticals: entries } = cidVerticalMetrics(
+      verticals,
+      advances.map(width => Number(formatNumber(width, fractionDigits))),
+      fractionDigits,
+    );
+    cidFont.push(['DW2', defaultVertical]);
+    if (entries.length > 0) {
+      cidFont.push(['W2', pdfArray(entries)]);
+    }
+  }
   cidFont.push(...descendant.entries);
+  const type0 = (mode: WritingMode): PdfObject => {
+    const cmap = CMAP_NAMES[mode];
+    return pdfDictionary(
+      dictionary([
+        ['Type', pdfName('Font')],
+        ['Subtype', pdfName('Type0')],
+        // Table 121: for a CIDFontType0 descendant, BaseFont "should be the concatenation of the CIDFont's BaseFont name, a hyphen, and the CMap name"; a CIDFontType2 font's name is the descendant's.
+        ['BaseFont', pdfName(descendant.subtype === 'CIDFontType0' ? `${fontName}-${cmap}` : fontName)],
+        ['Encoding', pdfName(cmap)],
+        ['DescendantFonts', pdfArray([reference(first + 1)])],
+        ['ToUnicode', reference(first + 4)],
+      ]),
+    );
+  };
+  const firstMode: WritingMode = numbers.horizontal === first ? 'horizontal' : 'vertical';
+  const secondMode: WritingMode = firstMode === 'horizontal' ? 'vertical' : 'horizontal';
+  const secondNumber = numbers[secondMode];
   return {
     tag,
     objects: [
-      pdfDictionary(
-        dictionary([
-          ['Type', pdfName('Font')],
-          ['Subtype', pdfName('Type0')],
-          // Table 121: for a CIDFontType0 descendant, BaseFont "should be the concatenation of the CIDFont's BaseFont name, a hyphen, and the CMap name"; a CIDFontType2 font's name is the descendant's.
-          ['BaseFont', pdfName(descendant.subtype === 'CIDFontType0' ? `${fontName}-Identity-H` : fontName)],
-          ['Encoding', pdfName('Identity-H')],
-          ['DescendantFonts', pdfArray([reference(firstNumber + 1)])],
-          ['ToUnicode', reference(firstNumber + 4)],
-        ]),
-      ),
+      type0(firstMode),
       pdfDictionary(dictionary(cidFont)),
       pdfDictionary(
         dictionary([
@@ -167,13 +193,14 @@ const compositeObjects = (font: OpenTypeFont, units: ShownUnits, firstNumber: nu
           ['Descent', scaled(font.descent)],
           ['CapHeight', scaled(descendant.capHeight)],
           ['StemV', pdfInteger(descendant.stemV)],
-          [descendant.programKey, reference(firstNumber + 3)],
+          [descendant.programKey, reference(first + 3)],
         ]),
       ),
       descendant.program,
       flateStream(toUnicodeCMap(units.texts)),
       ...descendant.objects,
     ],
+    second: secondNumber === undefined ? undefined : { number: secondNumber, value: type0(secondMode) },
   };
 };
 
@@ -185,7 +212,7 @@ const trueTypeObjects = (
   font: OpenTypeFont,
   internals: TrueTypeOutlineInternals,
   units: ShownUnits,
-  firstNumber: number,
+  numbers: FontNumbers,
   taken: ReadonlySet<string>,
   fractionDigits: number,
 ): FontObjects => {
@@ -199,7 +226,7 @@ const trueTypeObjects = (
     map[2 * index + 3] = glyph & 0xff;
   }
   const capitalH = font.glyphId(0x48);
-  return compositeObjects(font, units, firstNumber, fractionDigits, {
+  return compositeObjects(font, units, numbers, fractionDigits, {
     subtype: 'CIDFontType2',
     name,
     tag: whole ? undefined : subsetTag(program, name, taken),
@@ -208,7 +235,7 @@ const trueTypeObjects = (
     program: flateStream(program, [['Length1', pdfInteger(program.length)]]),
     capHeight: font.capHeight ?? (capitalH === 0 ? undefined : glyphTop(internals, capitalH)) ?? font.ascent,
     stemV: stemV(font.weightClass),
-    entries: [['CIDToGIDMap', reference(firstNumber + 5)]],
+    entries: [['CIDToGIDMap', reference(numbers.first + 5)]],
     objects: [flateStream(map)],
   });
 };
@@ -227,7 +254,7 @@ export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutli
   copies: undefined,
   checkGlyphs: createGlyphCheck(internals, font.glyphCount),
   glyphBounds: trueTypeBounds(font, internals),
-  build: (units, firstNumber, taken, fractionDigits) => trueTypeObjects(font, internals, units, firstNumber, taken, fractionDigits),
+  build: (units, numbers, taken, fractionDigits) => trueTypeObjects(font, internals, units, numbers, taken, fractionDigits),
 });
 
 // A seac endchar in a CID-keyed program names its parts by codes a reader resolves against CIDs, and draws other glyphs (Adobe Technical Note #5177, Appendix C), so a name-keyed glyph is written only when its walk reaches its end without one. A walk that stops before its end cannot tell whether one follows. One that reaches it reads what a reader reads: no operator's count of arguments taken or pushed depends on their values (4.1 to 4.6), so only a call's subroutine number, which picks the next charstring (4.7), can steer a reader elsewhere, and a number the charstring computes, with random or with arithmetic each reader does in its own precision, may steer it to another subroutine; a number written just before the call cannot.
@@ -286,10 +313,10 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
             }
           },
     glyphBounds: walks.bounds,
-    build: (units, firstNumber, taken, fractionDigits) => {
+    build: (units, numbers, taken, fractionDigits) => {
       const name = baseFontName(font.postScriptName, font.familyName);
       const subset = cffSubset(table, cff, name, units.glyphs);
-      return compositeObjects(font, units, firstNumber, fractionDigits, {
+      return compositeObjects(font, units, numbers, fractionDigits, {
         subtype: 'CIDFontType0',
         name,
         tag: subsetTag(subset.bytes, name, taken),
