@@ -578,6 +578,23 @@ describe('combining marks in show with a CFF font', () => {
     expect(sources(page)).toBe(input);
   });
 
+  it('places the marks of a font of 2,048 units to the em from its ink in ems, as from a TrueType font of 2,048 units to the em', () => {
+    const cff = parseOpenTypeFont(syntheticCff({ name: 'Cff-Marks', unitsPerEm: 2048, glyphs, characters, keying: { kind: 'cid', fontDicts: [{}] } }));
+    const trueType = parseOpenTypeFont(syntheticTrueType({ name: 'TrueType-Marks', unitsPerEm: 2048, glyphs, characters }));
+    // The fonts' advances and ink over 2,048 units to the em: a's origin is Q's, 20, plus 720 / 2,048 × 20 = 7.03125.
+    const input = 'Q\u0301\u0323a\u304B\u3099';
+    const expected = [
+      [21.2695312, 43.39844],
+      [25.46875, 38.55469],
+      [20, 40],
+      [27.03125, 40],
+      [32.3046874, 40],
+      [31.8164062, 40],
+    ];
+    expect(origins(showIn(cff, input))).toStrictEqual(expected);
+    expect(origins(showIn(trueType, input))).toStrictEqual(expected);
+  });
+
   it('walks the charstring of each glyph of a marked cluster once however many times content shows it', () => {
     // Each walk reads defaultWidthX (20) from the Private DICT once, and nothing else reads it while content is drawn.
     const font = parseOpenTypeFont(syntheticCff({ name: 'Cff-Marks', glyphs, characters, keying: { kind: 'cid', fontDicts: [{}] } }));
