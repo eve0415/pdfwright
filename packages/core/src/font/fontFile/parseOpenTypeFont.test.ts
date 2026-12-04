@@ -776,11 +776,14 @@ describe('vertical glyph metrics', () => {
     expect(allVerticalMetrics(bytes)).toStrictEqual(allVerticalMetrics(trueType));
   });
 
-  it('refuses a nonempty TrueType glyph with a short header when reading its origin', () => {
-    const font = parseOpenTypeFont(syntheticTrueType({ ...options, glyphs: [{ advance: 350, data: [0, 0] }, ...options.glyphs.slice(1)] }));
-    const read = (): OpenTypeVerticalMetrics | undefined => font.verticalMetrics(0);
-    expect(read).toThrow(ParseError);
-    expect(read).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 2 }));
+  it('requires a complete 10-byte TrueType glyph header to read its origin', () => {
+    const glyph = { advance: 350, vertical: { advance: 1200, topSideBearing: 40 } };
+    const header = words(0, 0, 0, 0, 600);
+    const read = (data: ReadonlyArray<number>): OpenTypeVerticalMetrics | undefined =>
+      parseOpenTypeFont(syntheticTrueType({ ...options, glyphs: [{ ...glyph, data }, ...options.glyphs.slice(1)] })).verticalMetrics(0);
+    expect(() => read(header.slice(0, 9))).toThrow(ParseError);
+    expect(() => read(header.slice(0, 9))).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: 9 }));
+    expect(read(header)).toStrictEqual({ advanceHeight: 1200, topSideBearing: 40, originY: 640 });
   });
 
   it('uses the CFF font’s sTypoAscender without VORG and leaves the origin absent without that field', () => {
