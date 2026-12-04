@@ -25,7 +25,7 @@ const projects = (): Array<TestProjectInlineConfiguration> => {
     return [{ test: project('deno') }];
   }
   return [
-    { test: { ...project('node'), include: [...include, ...nodeInclude], exclude: oracleInclude } },
+    { test: { ...project('node'), include: [...include, ...nodeInclude], exclude: oracleInclude, execArgv: ['--expose-gc'] } },
     { test: { name: 'oracle', include: oracleInclude, provide: { runtime: 'node' } } },
     {
       optimizeDeps: { include: ['fast-check', 'fflate', 'fzstd', 'pako'] },
