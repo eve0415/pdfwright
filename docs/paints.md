@@ -176,7 +176,7 @@ Each evaluation of a tint transform counts against the processed bytes of the ca
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | a sampled function of m inputs | 64 and 3 × 2^m × (BitsPerSample + m) for each output                                                                                                                       |
 | an exponential function        | 96 for each output                                                                                                                                                         |
-| a stitching function           | 16, and five for each of its subfunctions plus the charge of the costliest of them                                                                                         |
+| a stitching function           | 16, five for each of its subfunctions and 16 for each output of its `Range`, plus the charge of the costliest of its subfunctions                                          |
 | a calculator function          | three for each byte of its program, 16 for each of its inputs and outputs, 256 for each `roll`, 24 for each `and`, `or` and `xor` and 8 for each arithmetic operator in it |
 
 Further charges:
