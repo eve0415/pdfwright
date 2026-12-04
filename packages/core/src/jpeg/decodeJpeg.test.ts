@@ -738,6 +738,14 @@ describe('jpeg header segments', () => {
         [0x00, [1, 63, 0]],
       ],
     ],
+    [
+      'an AC refinement scan names as its DC table',
+      [
+        [0x00, [0, 0, 0]],
+        [0x00, [1, 63, 1]],
+        [0x10, [1, 63, 0x10]],
+      ],
+    ],
   ] as const)('decodes a progressive JPEG whose oversubscribed Huffman table only %s', (_, scans) => {
     // One grey block whose scans select tables by the Td × 16 + Ta selector given, with a DC and an AC table at destination 1 that are three one-bit codes or one valid code.
     const selecting = (oversubscribed: boolean): Uint8Array =>
