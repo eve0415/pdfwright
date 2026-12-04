@@ -455,6 +455,33 @@ describe('every installed CFF face', () => {
     expect(paintsIn(drawn.rasters, blank.rasters)).toStrictEqual(PAINTED);
   });
 
+  // Glyph 1 calls global subroutines nested 11 deep, past the limit of 10 the walk keeps to and within the 16 FreeType allows, so the program keeps every subroutine whole; glyph 2 calls global 12 alone, which a pruned program would renumber.
+  it('renders a CID-keyed font with a glyph whose walk stops before its end as its whole CFF table', async () => {
+    const deep = Array.from({ length: 11 }, (_, index) => (index === 10 ? [248, 136, 6, 248, 136, 7, 11] : [33 + index, 29, 11]));
+    const font = parseOpenTypeFont(
+      syntheticCff({
+        name: 'Nested-Regular',
+        unitsPerEm: 1000,
+        glyphs: [
+          { advance: 500, data: [139, 139, 21, 239, 239, 39, 6, 14] },
+          { advance: 600, box: [0, 0, 500, 500], data: [139, 139, 21, 32, 29, 252, 136, 6, 14] },
+          { advance: 600, box: [0, 0, 500, 500], data: [139, 139, 21, 44, 29, 252, 136, 6, 14] },
+        ],
+        characters: [
+          [0x41, 1],
+          [0x42, 2],
+        ],
+        globalSubrs: [...deep, [248, 136, 6, 11], [248, 136, 6, 248, 136, 7, 11]],
+        keying: { kind: 'cid', fontDicts: [{}] },
+      }),
+    );
+    const page = shownPage(font, ['ABBA']);
+    const [drawn, whole, blank] = await Promise.all([renders(page.bytes, 100), renders(wholeFontPage(page, font), 100), renders(page.blank, 100)]);
+    expect([drawn.ghostscriptProblems, whole.ghostscriptProblems]).toStrictEqual([[], []]);
+    expect(drawn.rasters).toStrictEqual(whole.rasters);
+    expect(paintsIn(drawn.rasters, blank.rasters)).toStrictEqual(PAINTED);
+  });
+
   // Tolerance: none; every raster must equal the reference's byte for byte. A page of Japanese and one of Latin are drawn where the face maps every character of them.
   it.each(INSTALLED)(
     "renders a page of Japanese, of Latin and of 1,000 distinct glyphs of %s face %i as the whole CFF table under the font's own codes, and extracts their text",
