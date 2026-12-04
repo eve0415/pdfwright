@@ -1,11 +1,12 @@
-import type { FontRecord, PdfFont } from '../../document/fontRecord.ts';
+import type { FontFace, FontHandles, FontRecord, PdfFont, WritingMode } from '../../document/fontRecord.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfDocument } from '../../document/pdfDocument.ts';
 import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { FontProgram } from './fontObjects.ts';
-import type { GlyphCluster } from './glyphRun.ts';
+import type { GlyphCluster, GlyphPositionVector } from './glyphRun.ts';
 import type { EncodedTextUnit } from './textRun.ts';
+import type { VerticalSelections } from './verticalText.ts';
 
 import { withDocumentOperation } from '../../document/documentInternals.ts';
 import { fontHostOf } from '../../document/fontRecord.ts';
@@ -21,6 +22,7 @@ import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { cffFontProgram, trueTypeFontProgram } from './fontObjects.ts';
 import { validateGlyphRun } from './glyphRun.ts';
 import { textRun } from './textRun.ts';
+import { verticalSelections } from './verticalText.ts';
 
 /** Settings for `embedFont`. */
 export interface EmbedFontOptions {
@@ -29,9 +31,17 @@ export interface EmbedFontOptions {
    * `granted` states that the font's owner has given the permission those rights require, and embeds the font whatever fsType says, except a font with CFF outlines whose fsType forbids subsetting (bit 8), which throws UnsupportedFeatureError reason `font-no-subsetting` with either value: such a font is always written as a subset, so no permission over embedding can let it be embedded as its fsType asks.
    */
   readonly embeddingRights?: 'from-font' | 'granted';
+  /**
+   * `horizontal`, the default, returns a handle whose Type 0 font has Identity-H encoding; `vertical` returns one whose Type 0 font has Identity-V encoding (ISO 32000-1:2008, 9.7.5.2), over the same CIDFont, descriptor, program and ToUnicode CMap, so that both handles share the font's CIDs and limits and its program holds the glyphs either drew.
+   * A vertical handle needs a font with `vhea` and `vmtx` and a vertical origin for its glyphs, and reads the font's `vert` substitutions when it is made.
+   */
+  readonly writingMode?: WritingMode;
+  /** For a vertical handle, the OpenType language system tag whose `vert` substitutions `show` applies, such as `JAN`; the default language system by default. */
+  readonly language?: string;
 }
 
 const RIGHTS = new Set<string>(['from-font', 'granted']);
+const WRITING_MODES = new Set<string>(['horizontal', 'vertical']);
 
 const codePointLabel = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 
@@ -44,7 +54,7 @@ interface PreparedCodes {
 const alternateKey = (text: string, glyph: number): string => '\udc00' + String.fromCharCode(glyph) + text;
 const markKey = (glyph: number): string => '\udc01' + String.fromCharCode(glyph);
 
-const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, program: FontProgram): FontRecord => {
+const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, program: FontProgram): Pick<FontHandles, 'record' | 'face'> => {
   const cids = new Map<string, number>();
   const texts: Array<string> = [];
   const positioned = new Set<number>();
@@ -113,30 +123,15 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
       },
     };
   };
-  return {
+  const scale = 1000 / font.unitsPerEm;
+  // ISO 32000-1:2008, 9.7.4.3: a glyph's position vector, the vertical origin from the horizontal one, is half its width across and its vmtx origin up, as DW2 and W2 give it; the font's vertical metrics were checked when the vertical handle was made.
+  const positionVector = (glyph: number): GlyphPositionVector => ({
+    width: font.advanceWidth(glyph) * scale,
+    vy: (font.verticalMetrics(glyph)?.originY ?? 0) * scale,
+  });
+  const record: FontRecord = {
     objectCount: program.objectCount,
     needsActualText: () => texts.includes(''),
-    prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => {
-      validateGlyphRun(clusters, font.glyphCount);
-      const units = clusters.flatMap(cluster => cluster.glyphs.map(glyph => ({ glyph: glyph.glyphId, text: cluster.glyphs.length === 1 ? cluster.text : '' })));
-      const prepared = prepare(units);
-      let offset = 0;
-      return {
-        unitsPerEm: font.unitsPerEm,
-        clusters: clusters.map(cluster => {
-          const codes = prepared.codes.subarray(offset, offset + 2 * cluster.glyphs.length);
-          offset += codes.length;
-          return { ...cluster, codes };
-        }),
-        commit: prepared.commit,
-      };
-    },
-    prepareText: (text, placeMarks) => {
-      const run = textRun(text, font, internals, placeMarks, program.glyphBounds, (codePoint, index) => {
-        throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(codePoint)} at index ${String(index)}`, codePoint, index);
-      });
-      return { ...prepare(run.units), spans: run.spans };
-    },
     unitCount: () => texts.length,
     restore: (unitCount: number): void => {
       for (let index = unitCount; index < texts.length; index++) {
@@ -152,20 +147,61 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
       }
       texts.length = unitCount;
     },
-    build: (firstNumber, taken, fractionDigits) =>
-      program.build({ texts, glyphs: glyphs.subarray(0, texts.length), positionedMarks: positioned.size > 0 }, firstNumber, taken, fractionDigits),
+    build: (numbers, taken, fractionDigits) =>
+      program.build({ texts, glyphs: glyphs.subarray(0, texts.length), positionedMarks: positioned.size > 0 }, numbers, taken, fractionDigits),
+  };
+  return {
+    record,
+    face: (writingMode: WritingMode, selections: VerticalSelections | undefined): FontFace => ({
+      font: record,
+      writingMode,
+      prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => {
+        validateGlyphRun(clusters, font.glyphCount);
+        const units = clusters.flatMap(cluster =>
+          cluster.glyphs.map(glyph => ({ glyph: glyph.glyphId, text: cluster.glyphs.length === 1 ? cluster.text : '' })),
+        );
+        const prepared = prepare(units);
+        let offset = 0;
+        return {
+          unitsPerEm: font.unitsPerEm,
+          positionVector: writingMode === 'vertical' ? positionVector : undefined,
+          clusters: clusters.map(cluster => {
+            const codes = prepared.codes.subarray(offset, offset + 2 * cluster.glyphs.length);
+            offset += codes.length;
+            return { ...cluster, codes };
+          }),
+          commit: prepared.commit,
+        };
+      },
+      prepareText: (text, placeMarks) => {
+        const run = textRun(
+          text,
+          font,
+          internals,
+          placeMarks,
+          program.glyphBounds,
+          (codePoint, index) => {
+            throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(codePoint)} at index ${String(index)}`, codePoint, index);
+          },
+          selections,
+        );
+        return { ...prepare(run.units), spans: run.spans };
+      },
+    }),
   };
 };
 
 /**
- * Embeds a font with TrueType outlines or CFF outlines in a document as a Type 0 font with Identity-H encoding (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
+ * Embeds a font with TrueType outlines or CFF outlines in a document as a Type 0 font with Identity-H encoding, or Identity-V with `writingMode: 'vertical'` (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
  * The font's objects are written once content shows text with it, and its program holds only the glyphs shown. Each distinct pair of original glyph ID and source text gets the next CID from 1, so the ToUnicode CMap retains distinct sources for a shared glyph; multi-glyph clusters use ActualText in content, and marks positioned by `show` have their own codes.
  * A TrueType font has a CIDFontType2 descendant and a CIDToGIDMap; its program keeps the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs, and a font whose fsType forbids subsetting is embedded whole.
  * A CFF font has a CIDFontType0 descendant whose program is a CID-keyed CFF font in FontFile3 with Subtype CIDFontType0C (9.9, Table 126), in which glyph c draws CID c: a glyph shown under several CIDs is held once for each, and only the subroutines its glyphs reach are kept, renumbered. A name-keyed font is written CID-keyed. Such a font shows at most 65,534 pairs, and their charstrings, with .notdef's, may take at most the length of the font's `CFF ` table, past which content throws ResourceLimitError reason `font-program-bytes`.
  * A build walks each CFF glyph's charstring, and .notdef's, with the subroutines they call (Adobe Technical Note #5177) to find the subroutines to keep; for a CID-keyed font, when a walk stops before the end, at a charstring the note does not allow or past its step budget, the program keeps every subroutine whole under its own number instead, so no such charstring is refused. A walk also gives the ink bounds `marks: 'place'` positions marks by, and a glyph whose walk stops has none. A name-keyed font is written CID-keyed, where the deprecated seac form of endchar would compose the glyphs that hold its StandardEncoding codes as CIDs, so content that first shows a glyph of it, or the font's .notdef, throws unless the walk reaches the glyph's end without that form: UnsupportedFeatureError reason `font-cff-seac` for that form or a call by a computed subroutine number, ResourceLimitError reason `font-charstring-steps` past the step budget, and ParseError reason `font-invalid` for any other stop.
- * Embedding the same font in the same document again returns the same handle. In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2 and CIDFontType0C) with a catalog Version of 1.4 and the warning `version-raised`.
+ * Embedding the same font in the same document again with the same writing mode returns the same handle. A font's horizontal and vertical handles share one font record: their Type 0 fonts name one CIDFont, descriptor, program and ToUnicode CMap, so CIDs and every per-font limit are shared and the program holds the glyphs both drew; the vertical Type 0 font's CIDFont gains DW2 and W2 from the font's `vmtx` advance heights and vertical origins (9.7.4.3), and a document that uses only horizontal handles writes no vertical metrics.
+ * A vertical handle reads the font's `GSUB` `vert` substitutions when it is made, for each script tag `show` can choose and the `language` option's language system, so that a malformed `GSUB` table or one past its limits throws here: ParseError reason `font-invalid` or `font-truncated`, or ResourceLimitError reason `max-vertical-lookups`, `max-coverage-records` or `max-vertical-substitutions`. It keeps eight selections over the substitutions the font's handle already keeps.
+ * In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2 and CIDFontType0C) with a catalog Version of 1.4 and the warning `version-raised`.
  * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
- * Throws InvalidArgumentError for a document or font this library did not create or read; UnsupportedFeatureError reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its `head` unitsPerEm within a thousandth or translate them, and `font-no-subsetting` for a CFF font whose fsType forbids subsetting, whatever `embeddingRights` says; and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes. Nothing is recorded when it throws.
+ * Throws InvalidArgumentError for a document or font this library did not create or read or an unknown `writingMode`, with reason `layout-tag` for a `language` that is not an OpenType tag, and with reason `font-language` for a `language` with a horizontal handle or one other than that of the vertical handle already issued for the font; UnsupportedFeatureError reason `font-no-vertical-metrics` for a vertical handle of a font without `vhea` and `vmtx`, or whose glyphs have no vertical origin (a CFF font with neither `VORG` nor `OS/2`), since the default DW2 of 9.7.4.3 need not fit its design; UnsupportedFeatureError reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its `head` unitsPerEm within a thousandth or translate them, and `font-no-subsetting` for a CFF font whose fsType forbids subsetting, whatever `embeddingRights` says; and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes. Nothing is recorded when it throws.
  */
 export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenTypeFont, options: EmbedFontOptions = {}): PdfFont => {
   const host = fontHostOf(document);
@@ -189,6 +225,14 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
   if (!RIGHTS.has(rights)) {
     throw new InvalidArgumentError(`embeddingRights ${shownValue(rights)} is neither 'from-font' nor 'granted'`);
   }
+  const writingMode = options.writingMode ?? 'horizontal';
+  if (!WRITING_MODES.has(writingMode)) {
+    throw new InvalidArgumentError(`writingMode ${shownValue(writingMode)} is neither 'horizontal' nor 'vertical'`);
+  }
+  const { language } = options;
+  if (language !== undefined && writingMode === 'horizontal') {
+    throw new InvalidArgumentError('a language system selects vertical alternates, which only a vertical handle applies', 'font-language');
+  }
   // OpenType 1.9.1, OS/2, fsType: bit 1 is Restricted License embedding, which needs "explicit permission from the legal owner", and bit 9 allows only bitmaps to be embedded.
   const { embedding } = font;
   if (rights === 'from-font' && embedding !== undefined && (embedding.permission === 'restricted' || embedding.bitmapOnly)) {
@@ -198,8 +242,29 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
     );
   }
   const existing = host.handles.get(font);
-  if (existing !== undefined) {
-    return existing;
+  if (writingMode === 'horizontal' && existing?.horizontal !== undefined) {
+    return existing.horizontal;
+  }
+  if (writingMode === 'vertical' && existing?.vertical !== undefined) {
+    // A tag shorter than four characters is padded with spaces (OpenType 1.9.1, Data types, Tag), so `JAN` and `JAN ` name one language system.
+    if (existing.vertical.language?.padEnd(4, ' ') !== language?.padEnd(4, ' ')) {
+      throw new InvalidArgumentError(
+        `the font's vertical handle in this document selects language system ${shownValue(existing.vertical.language)}, not ${shownValue(language)}`,
+        'font-language',
+      );
+    }
+    return existing.vertical.handle;
+  }
+  let selections: VerticalSelections | undefined;
+  if (writingMode === 'vertical') {
+    // ISO 32000-1:2008, 9.7.4.3: without W2 a glyph takes DW2, by default a vertical origin 880 units above the baseline and an advance of 1000 down, which need not fit the font, so a font must give its own.
+    if (font.verticalMetrics(0)?.originY === undefined) {
+      throw new UnsupportedFeatureError(
+        "the font has no vhea and vmtx tables, or no vertical origin for its glyphs, so its glyphs' vertical positions are unknown",
+        'font-no-vertical-metrics',
+      );
+    }
+    selections = verticalSelections(internals.verticalAlternates, language);
   }
   // ISO 32000-1:2008, 9.6.4: "Different subsets in the same PDF file shall have different tags." A loaded file's own fonts are listed once, on the first embedding, before content can show any font of this writer, and their tags are kept out of the ones this writer chooses.
   if ('page' in document && host.fonts.length === 0) {
@@ -211,10 +276,19 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
       }
     });
   }
+  let handles = existing;
+  if (handles === undefined) {
+    const created = createFontRecord(font, internals, internals.outlines === 'cff' ? cffFontProgram(font, internals) : trueTypeFontProgram(font, internals));
+    handles = { ...created, horizontal: undefined, vertical: undefined };
+    host.fonts.push(handles.record);
+    host.handles.set(font, handles);
+  }
   const handle: PdfFont = Object.freeze({ kind: 'PdfFont' });
-  const record = createFontRecord(font, internals, internals.outlines === 'cff' ? cffFontProgram(font, internals) : trueTypeFontProgram(font, internals));
-  host.records.set(handle, record);
-  host.fonts.push(record);
-  host.handles.set(font, handle);
+  host.records.set(handle, handles.face(writingMode, selections));
+  if (writingMode === 'vertical') {
+    handles.vertical = { handle, language };
+  } else {
+    handles.horizontal = handle;
+  }
   return handle;
 };

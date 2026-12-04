@@ -28,9 +28,11 @@ import { assert, expect, it } from 'vitest';
 
 import { internalsOf } from './document/documentInternals.ts';
 import { imageJpeg } from './document/encodedImageFixture.ts';
+import { verticalFontOptions } from './font/embed/verticalFontFixture.ts';
 import expected from './outputRevisionHashes.json';
 import { iccProfileBytes } from './testing/iccProfileBytes.ts';
 import { syntheticCff } from './testing/syntheticCff.ts';
+import { syntheticGsub } from './testing/syntheticGsub.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 
 const revisionMessage = 'Raise OUTPUT_REVISION and record the new hashes when a change to written bytes is intended.';
@@ -48,6 +50,8 @@ const expectedInputs = {
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
   cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
+  verticalFontProgram: 'e485d04371c1b8c632477cec4147da1e1f8f22848f66a558a130887f734f1d81',
+  cffVerticalFontProgram: '97c0c2e25fe8eb0fbcf12aad7d3f8bd9ee51f1f7ed223d9d9deda3f0530764ec',
 };
 const mediaBox = rect(pt(0), pt(0), pt(100), pt(80));
 const date = pdfDate({ year: 2026, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
@@ -244,6 +248,62 @@ const cffFont = (program: Uint8Array): Uint8Array<ArrayBuffer> => {
           { text: 'Y', glyphs: [positioned(4, 2000)] },
         ],
         { size: 12, matrix: [1, 0, 0, 1, 10, 20] },
+      );
+    });
+  });
+  return document.save().toBytes();
+};
+
+// A CFF font of 2048 units to the em with VORG, so that vertical metrics are fractions in glyph space.
+const cffVerticalFontProgram = () =>
+  syntheticCff({
+    name: 'CffVertical-Regular',
+    unitsPerEm: 2048,
+    glyphs: [
+      { advance: 2048, box: [100, -200, 1900, 1800] },
+      { advance: 2048, box: [100, -200, 1900, 1800], vertical: { advance: 2048, topSideBearing: 0 } },
+      { advance: 1229, box: [20, 0, 1200, 1434], vertical: { advance: 2500, topSideBearing: 300 } },
+      { advance: 2048, box: [200, -200, 600, 200], vertical: { advance: 2048, topSideBearing: 1600 } },
+      { advance: 2048, box: [1400, 1300, 1800, 1700], vertical: { advance: 2048, topSideBearing: 100 } },
+    ],
+    characters: [
+      [0x41, 2],
+      [0x30_01, 3],
+      [0x6f_22, 1],
+    ],
+    gsub: syntheticGsub({
+      scripts: [{ tag: 'DFLT', defaultLangSys: { features: [0] } }],
+      features: [{ tag: 'vert', lookups: [0] }],
+      lookups: [{ subtables: [{ format: 1, coverage: { format: 1, glyphs: [3] }, delta: 1 }] }],
+    }),
+    vertical: { defaultOriginY: 1802, origins: [[2, 1500]] },
+  });
+
+// Text shown with both handles of a TrueType font, and vertical text shown and drawn with a CFF font.
+const verticalText = (trueType: Uint8Array, cff: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const document = createDocument();
+  const face = parseOpenTypeFont(trueType);
+  const horizontal = embedFont(document, face);
+  const vertical = embedFont(document, face, { writingMode: 'vertical' });
+  const cffVertical = embedFont(document, parseOpenTypeFont(cff), { writingMode: 'vertical' });
+  document.addPage({ mediaBox }).draw(content => {
+    content.text(text => {
+      text.font(horizontal, 10);
+      text.matrix(1, 0, 0, 1, 10, 70);
+      text.show('漢ー');
+      text.font(vertical, 10);
+      text.matrix(1, 0, 0, 1, 80, 70);
+      text.show('漢ー、かーA1');
+      text.font(cffVertical, 9);
+      text.matrix(1, 0, 0, 1, 60, 70);
+      text.show('漢、A');
+      text.drawGlyphs(
+        cffVertical,
+        [
+          { text: '漢', glyphs: [{ glyphId: 1, xAdvance: 0, yAdvance: -2048, xOffset: 0, yOffset: 0 }] },
+          { text: 'A', glyphs: [{ glyphId: 2, xAdvance: 0, yAdvance: -2500, xOffset: 0, yOffset: 0 }] },
+        ],
+        { size: 9, matrix: [1, 0, 0, 1, 40, 70] },
       );
     });
   });
@@ -560,6 +620,8 @@ it('pins the core output revision and written PDF bytes', async () => {
     cmykPdfXSource: cmykPdfXSource(),
     cmykMeshSource: cmykMeshSource(),
     cffFontProgram: Uint8Array.from(cffFontProgram()),
+    verticalFontProgram: Uint8Array.from(syntheticTrueType(verticalFontOptions)),
+    cffVerticalFontProgram: Uint8Array.from(cffVerticalFontProgram()),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -590,6 +652,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
     cffFont: cffFont(inputs.cffFontProgram),
+    verticalText: verticalText(inputs.verticalFontProgram, inputs.cffVerticalFontProgram),
   };
   assert.deepEqual(await hashBytes(outputs), expected.hashes, revisionMessage);
 });

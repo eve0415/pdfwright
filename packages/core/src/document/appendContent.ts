@@ -2,7 +2,7 @@ import type { PdfDirectObject, PdfReference } from '../object/pdfObject.ts';
 import type { BlendingSpace, ContentBuilder } from './contentBuilder.ts';
 import type { DocumentHandles } from './documentHandles.ts';
 import type { EditedObjects } from './editedObjects.ts';
-import type { FontObjects, FontRecord } from './fontRecord.ts';
+import type { FontNumbers, FontObjects, FontRecord } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects, OptionalContentVersion } from './formRecord.ts';
 import type { ResourceAddition, ResourceCategory, ResourceContext } from './pageResources.ts';
 import type { PageEntry } from './pageTree.ts';
@@ -42,8 +42,8 @@ export interface ContentContext extends ResourceContext {
   /** Set when appended content uses a PDF 1.4 transparency feature, so that saving can raise the version. */
   readonly features: ContentFeatures;
   readonly updateCatalog: (update: FormCatalogEdit) => void;
-  /** The unit count and subset tag each written font's objects were last built with. */
-  readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly tag: string | undefined }>;
+  /** The unit count, object numbers and subset tag each written font's objects were last built with. */
+  readonly fontBuilds: Map<FontRecord, { readonly units: number; readonly numbers: FontNumbers; readonly tag: string | undefined }>;
 }
 
 export interface AppendRequest {
@@ -116,15 +116,26 @@ const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace 
 };
 
 // Writes the image and group objects a record uses, nested groups first, once per document, and reserves the objects of each font it uses, which materializeFonts fills.
+// A font's block is reserved once, its first object for the Type 0 font of its horizontal handle when the record draws that, else of its vertical one; a Type 0 font of the other writing mode drawn then or later is one object reserved after the blocks. A font's CIDFont and program are never reserved twice.
 const place = (context: ContentContext, record: ResourceRecord, forms: FormObjects): void => {
   const { objects, placed } = context;
-  for (const font of record.fonts.keys()) {
+  for (const face of record.fonts.keys()) {
+    const font = face.font;
     if (!placed.fontNumbers.has(font)) {
-      const firstNumber = objects.size;
+      const first = objects.size;
       for (let index = 0; index < font.objectCount; index++) {
         objects.add({ kind: 'null' });
       }
-      placed.fontNumbers.set(font, firstNumber);
+      const horizontal = [...record.fonts.keys()].some(other => other.font === font && other.writingMode === 'horizontal');
+      placed.fontNumbers.set(font, horizontal ? { first, horizontal: first, vertical: undefined } : { first, horizontal: undefined, vertical: first });
+    }
+  }
+  for (const face of record.fonts.keys()) {
+    const numbers = placed.fontNumbers.get(face.font);
+    if (numbers !== undefined && numbers[face.writingMode] === undefined) {
+      const number = objects.size;
+      objects.add({ kind: 'null' });
+      placed.fontNumbers.set(face.font, { ...numbers, [face.writingMode]: number });
     }
   }
   for (const image of record.images.keys()) {
@@ -161,17 +172,18 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
 export type FontState = Pick<ContentContext, 'objects' | 'placed' | 'fontBuilds' | 'fractionDigits'> & { readonly existingTags: ReadonlySet<string> };
 
 /**
- * Builds the objects of every font content placed whose units changed since its objects were last built, including units that groups drawn earlier recorded.
+ * Builds the objects of every font content placed whose units or object numbers changed since its objects were last built, including units that groups drawn earlier recorded and a Type 0 font of a writing mode content drew for the first time.
  * Appending only records units and reserves the objects; the document calls this when an operation that may read them starts, so N appends without a read in between cost one build, and a read after each append costs one build each.
  * Every font is built before any object is set, so a build that throws leaves the document as it was. CIDs only grow, so content shown with an earlier build stays valid; each font's subset tag is chosen apart from the tags the other fonts and the source's fonts hold.
  */
 export const materializeFonts = (state: FontState): void => {
   const { placed, fontBuilds } = state;
   const tags = new Map<FontRecord, string | undefined>([...fontBuilds].map(([font, build]) => [font, build.tag] as const));
-  const built: Array<{ readonly font: FontRecord; readonly units: number; readonly firstNumber: number; readonly objects: FontObjects }> = [];
-  for (const [font, firstNumber] of placed.fontNumbers) {
+  const built: Array<{ readonly font: FontRecord; readonly units: number; readonly numbers: FontNumbers; readonly objects: FontObjects }> = [];
+  for (const [font, numbers] of placed.fontNumbers) {
     const units = font.unitCount();
-    if (fontBuilds.get(font)?.units === units) {
+    const previous = fontBuilds.get(font);
+    if (previous?.units === units && previous.numbers === numbers) {
       continue;
     }
     const taken = new Set(state.existingTags);
@@ -180,15 +192,18 @@ export const materializeFonts = (state: FontState): void => {
         taken.add(tag);
       }
     }
-    const objects = font.build(firstNumber, taken, state.fractionDigits);
+    const objects = font.build(numbers, taken, state.fractionDigits);
     tags.set(font, objects.tag);
-    built.push({ font, units, firstNumber, objects });
+    built.push({ font, units, numbers, objects });
   }
-  for (const { font, units, firstNumber, objects } of built) {
+  for (const { font, units, numbers, objects } of built) {
     for (const [index, value] of objects.objects.entries()) {
-      state.objects.set(pdfReference(firstNumber + index, 0), value);
+      state.objects.set(pdfReference(numbers.first + index, 0), value);
     }
-    fontBuilds.set(font, { units, tag: objects.tag });
+    if (objects.second !== undefined) {
+      state.objects.set(pdfReference(objects.second.number, 0), objects.second.value);
+    }
+    fontBuilds.set(font, { units, numbers, tag: objects.tag });
   }
 };
 
@@ -265,7 +280,7 @@ const existingName = (context: ContentContext, page: PageEntry, resource: Regist
   } else if (resource.kind === 'form') {
     number = context.placed.formNumbers.get(resource.record);
   } else if (resource.kind === 'font') {
-    number = context.placed.fontNumbers.get(resource.record);
+    number = context.placed.fontNumbers.get(resource.record.font)?.[resource.record.writingMode];
   }
   const category: ResourceCategory = resource.kind === 'separation' ? 'ColorSpace' : resource.kind === 'font' ? 'Font' : 'XObject';
   let value: PdfDirectObject | undefined = number === undefined ? undefined : pdfReference(number, 0);

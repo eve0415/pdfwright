@@ -16,6 +16,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `font-collection` — A WOFF 1.0 file's flavor is a font collection.
  * - `font-flavor` — A WOFF flavor is not a supported sfnt version.
  * - `font-no-subsetting` — A font with CFF outlines whose fsType forbids subsetting cannot be embedded, since its program is always a subset.
+ * - `font-no-vertical-metrics` — A font embedded for vertical writing has no `vhea` and `vmtx`, or no vertical origin for its glyphs, so its glyphs' vertical positions are unknown.
  * - `font-woff2` — The font uses WOFF2 compression.
  * - `icc-mpet` — The ICC profile uses multi-process element tags.
  * - `icc-version-5` — The ICC profile uses version 5.
@@ -51,6 +52,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `produced-stream` — The stream's data is generated when the document is saved.
  * - `shared-carrier` — A shared pattern, annotation appearance, Type 3 glyph or form that cannot take a copy needs different colour conversions at different uses.
  * - `stream-filter` — The stream uses a filter pdfwright does not decode (ISO 32000-1:2008, 7.4.1, Table 6).
+ * - `vertical-text-form` — Vertical text shows a character whose Unicode Vertical_Orientation is Tu or Tr, and the font gives it no vertical alternate, so it would print in its horizontal form.
+ * - `vertical-text-mark` — Vertical text shows a combining mark attached to a base and not composed with it, which mark placement positions only for horizontal text.
  */
 export type UnsupportedFeatureReason =
   | 'compressed-rgb-image'
@@ -66,6 +69,7 @@ export type UnsupportedFeatureReason =
   | 'font-collection'
   | 'font-flavor'
   | 'font-no-subsetting'
+  | 'font-no-vertical-metrics'
   | 'font-woff2'
   | 'icc-mpet'
   | 'icc-version-5'
@@ -100,7 +104,9 @@ export type UnsupportedFeatureReason =
   | 'png-critical-chunk'
   | 'produced-stream'
   | 'shared-carrier'
-  | 'stream-filter';
+  | 'stream-filter'
+  | 'vertical-text-form'
+  | 'vertical-text-mark';
 
 /** An input uses a feature the requested operation cannot process. */
 export class UnsupportedFeatureError extends PdfwrightError {
@@ -111,5 +117,20 @@ export class UnsupportedFeatureError extends PdfwrightError {
     super(message, 'unsupported-feature');
     this.name = 'UnsupportedFeatureError';
     this.reason = reason;
+  }
+}
+
+/** Vertical text shows a character that `show` cannot set upright with the font's vertical forms; reason `vertical-text-form` or `vertical-text-mark`. */
+export class VerticalTextError extends UnsupportedFeatureError {
+  /** The character's code point. */
+  readonly codePoint: number;
+  /** Its UTF-16 offset in the string shown. */
+  readonly index: number;
+
+  constructor(message: string, reason: 'vertical-text-form' | 'vertical-text-mark', codePoint: number, index: number) {
+    super(message, reason);
+    this.name = 'VerticalTextError';
+    this.codePoint = codePoint;
+    this.index = index;
   }
 }

@@ -1,4 +1,4 @@
-import type { FontRecord } from '../../document/fontRecord.ts';
+import type { FontFace, FontNumbers } from '../../document/fontRecord.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { GlyphCluster, PositionedGlyph } from './glyphRun.ts';
 
@@ -21,7 +21,7 @@ import { embedFont } from './embedFont.ts';
 
 const glyph = (glyphId = 2): PositionedGlyph => ({ glyphId, xAdvance: 650, yAdvance: 0, xOffset: 0, yOffset: 0 });
 const cluster = (text = 'fi', glyphId = 2): GlyphCluster => ({ text, glyphs: [glyph(glyphId)] });
-const record = (broken = false, fsType = 0): FontRecord => {
+const record = (broken = false, fsType = 0): FontFace => {
   const document = createDocument();
   const font = parseOpenTypeFont(
     syntheticTrueType({
@@ -48,7 +48,7 @@ const record = (broken = false, fsType = 0): FontRecord => {
   }
   return result;
 };
-const encode = (font: FontRecord, clusters: ReadonlyArray<GlyphCluster>): Array<number> => {
+const encode = (font: FontFace, clusters: ReadonlyArray<GlyphCluster>): Array<number> => {
   const run = font.prepareGlyphs(clusters);
   run.commit();
   return run.clusters.flatMap(item => [...item.codes]);
@@ -59,7 +59,8 @@ const stream = (object: PdfObject | undefined): Uint8Array => {
   }
   return inflateZlib(contiguousStreamBytes(object.data)).data;
 };
-const objects = (font: FontRecord): ReadonlyArray<PdfObject> => font.build(1, new Set(), 5).objects;
+const at = (first: number): FontNumbers => ({ first, horizontal: first, vertical: undefined });
+const objects = (font: FontFace): ReadonlyArray<PdfObject> => font.font.build(at(1), new Set(), 5).objects;
 const cmapBody = (object: PdfObject | undefined): Array<string> => {
   const lines = new TextDecoder().decode(stream(object)).split('\n');
   return lines.slice(lines.indexOf('endcodespacerange') + 1, lines.indexOf('endcmap'));
@@ -72,8 +73,8 @@ describe('glyph run encoding', () => {
   ])('reports and builds its ordered objects with subsetting $subset', ({ fsType, subset }) => {
     const font = record(false, fsType);
     encode(font, [cluster()]);
-    expect(font.objectCount).toBe(6);
-    const { objects: built, tag } = font.build(29, new Set(), 5);
+    expect(font.font.objectCount).toBe(6);
+    const { objects: built, tag } = font.font.build(at(29), new Set(), 5);
     expect(tag !== undefined).toBe(subset);
     expect(built.map(object => object.kind)).toStrictEqual(['dictionary', 'dictionary', 'dictionary', 'stream', 'stream', 'stream']);
     const [type0, descendant, descriptor] = built;
@@ -97,7 +98,7 @@ describe('glyph run encoding', () => {
     assert(widths !== undefined);
     expect(new TextDecoder().decode(serializeObject(widths, { fractionDigits: 5 }))).toBe(
       '<</Type/Font/Subtype/CIDFontType2/BaseFont/' +
-        (font.build(1, new Set(), 5).tag ?? '') +
+        (font.font.build(at(1), new Set(), 5).tag ?? '') +
         '+GlyphRun-Regular/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 3 0 R/DW 650/W[3 [260]]/CIDToGIDMap 6 0 R>>',
     );
   });
@@ -128,10 +129,10 @@ describe('glyph run encoding', () => {
     const font = record();
     encode(font, [cluster('f', 1)]);
     const pending = font.prepareGlyphs([cluster('fi'), cluster('f', 3)]);
-    expect(font.unitCount()).toBe(1);
+    expect(font.font.unitCount()).toBe(1);
     pending.commit();
-    expect(font.unitCount()).toBe(3);
-    font.restore(1);
+    expect(font.font.unitCount()).toBe(3);
+    font.font.restore(1);
     expect(encode(font, [cluster('f', 3), cluster('fi')])).toStrictEqual([0, 2, 0, 3]);
     expect([...stream(objects(font)[5])]).toStrictEqual([0, 0, 0, 1, 0, 3, 0, 2]);
   });
@@ -150,7 +151,7 @@ describe('glyph run encoding', () => {
     const run = () => encode(font, [cluster('f', 1), cluster('fi', id)]);
     expect(run).toThrow(InvalidArgumentError);
     expect(run).toThrow(expect.objectContaining({ reason: 'glyph-id' }));
-    expect(font.unitCount()).toBe(0);
+    expect(font.font.unitCount()).toBe(0);
   });
 
   it.each(['xAdvance', 'yAdvance', 'xOffset', 'yOffset'] as const)('validates both numeric bounds and non-finite %s', field => {
@@ -212,11 +213,11 @@ describe('glyph run encoding', () => {
     const font = record();
     const items = Array.from({ length: 2048 }, (_, i) => cluster(String(i).padEnd(256, 'f')));
     encode(font, items);
-    expect(font.unitCount()).toBe(2048);
+    expect(font.font.unitCount()).toBe(2048);
     const run = () => encode(font, [cluster('i')]);
     expect(run).toThrow(ResourceLimitError);
     expect(run).toThrow(expect.objectContaining({ reason: 'font-unicode-bytes' }));
-    font.restore(2047);
+    font.font.restore(2047);
     expect(encode(font, [cluster('i')])).toStrictEqual([8, 0]);
   });
 

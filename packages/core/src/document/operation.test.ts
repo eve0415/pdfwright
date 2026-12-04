@@ -616,6 +616,7 @@ describe('every public entry point that takes a document', () => {
     'ResourceLimitError',
     'UnsupportedFeatureError',
     'ValidationError',
+    'VerticalTextError',
     'add',
     'adler32',
     'cmyk',

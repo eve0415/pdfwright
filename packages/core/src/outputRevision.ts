@@ -11,6 +11,7 @@
  * - `cmykPdfX` streams a PDF/X-4 save after CMYK conversion of fills, images, forms, transparency groups, a luminosity mask and axial shading.
  * - `cmykMesh` converts Coons patch shading to CMYK.
  * - `cffFont` embeds a CID-keyed CFF font as CIDFontType0C, with text shown and positioned glyphs that copy a glyph under a second CID.
+ * - `verticalText` shows text with the horizontal and vertical handles of one TrueType font, whose Type 0 fonts share a CIDFont with DW2 and W2, and shows and positions vertical text with a CFF font whose vertical metrics are fractions in glyph space.
  *
  * Raise this revision whenever identical input and options produce different bytes, including when correcting the output.
  */

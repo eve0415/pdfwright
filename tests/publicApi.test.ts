@@ -78,6 +78,7 @@ describe('public API', () => {
         'ResourceLimitError',
         'UnsupportedFeatureError',
         'ValidationError',
+        'VerticalTextError',
         'add',
         'adler32',
         'checkPdfX4',

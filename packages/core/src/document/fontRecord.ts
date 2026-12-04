@@ -1,5 +1,6 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
 import type { PreparedText } from '../font/embed/textRun.ts';
+import type { VerticalSelections } from '../font/embed/verticalText.ts';
 import type { OpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadedDocument } from './loadDocument.ts';
@@ -10,35 +11,64 @@ export interface PdfFont {
   readonly kind: 'PdfFont';
 }
 
-/** The objects of an embedded font in number order, starting with its Type 0 font, and the subset tag its names carry. */
+/** The writing mode of a font handle: horizontal with Identity-H, or vertical with Identity-V (ISO 32000-1:2008, 9.7.5.2, Table 118). */
+export type WritingMode = 'horizontal' | 'vertical';
+
+/**
+ * The object numbers of an embedded font: `first` starts the block of `objectCount` objects whose first holds the Type 0 font of the writing mode numbered first and whose others hold the objects both modes share, and each written mode's Type 0 font is at its number, one of them `first` and the other a single object outside the block.
+ * Replaced, never changed, when a writing mode is added, so that a copy of a map of them restores the numbers it held.
+ */
+export interface FontNumbers {
+  readonly first: number;
+  readonly horizontal: number | undefined;
+  readonly vertical: number | undefined;
+}
+
+/** The objects of an embedded font: its block in number order from `first`, starting with a Type 0 font, the other writing mode's Type 0 font at its own number when both are written, and the subset tag its names carry. */
 export interface FontObjects {
   readonly tag: string | undefined;
   readonly objects: readonly [PdfObject, ...Array<PdfObject>];
+  readonly second: { readonly number: number; readonly value: PdfObject } | undefined;
 }
 
-/** An embedded font as a document holds it; the code that writes its objects lives with `embedFont`, so a document that embeds no font never loads it. */
+/** An embedded font as a document holds it, shared by its handles of both writing modes; the code that writes its objects lives with `embedFont`, so a document that embeds no font never loads it. */
 export interface FontRecord {
-  /** The number of consecutive objects this font writes. */
+  /** The number of objects in the font's block, the first Type 0 font included. */
   readonly objectCount: number;
   /** Whether recorded glyphs require PDF 1.4 replacement text. */
   readonly needsActualText: () => boolean;
-  /** Prepares validated glyph clusters without recording their CIDs until commit. */
-  readonly prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
-  /** Prepares a string's codes and mark positions without recording the CIDs until commit. */
-  readonly prepareText: (text: string, placeMarks: boolean) => PreparedText;
   /** The number of distinct units recorded so far, which is also the highest CID. */
   readonly unitCount: () => number;
   /** Forgets every unit recorded after the first `unitCount`, as when the content that recorded them is undone. */
   readonly restore: (unitCount: number) => void;
-  /** Builds `objectCount` objects starting at `firstNumber`, with a subset tag no other font holds in `taken`. */
-  readonly build: (firstNumber: number, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
+  /** Builds the objects at `numbers`, a Type 0 font for each writing mode they number, with a subset tag no other font holds in `taken`. */
+  readonly build: (numbers: FontNumbers, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }
 
-/** The fonts a document embeds: the records behind its handles, the records in embedding order, the handle already issued for each parsed font, and the subset tags a loaded document's own fonts hold. */
+/** The font behind one handle: a font record and the writing mode its Type 0 font shows text in. Both handles of a font record their codes in the font's one record, so they share its CIDs and limits. */
+export interface FontFace {
+  readonly font: FontRecord;
+  readonly writingMode: WritingMode;
+  /** Prepares validated glyph clusters without recording their CIDs until commit. */
+  readonly prepareGlyphs: (clusters: ReadonlyArray<GlyphCluster>) => EncodedGlyphRun;
+  /** Prepares a string's codes and mark positions without recording the CIDs until commit. */
+  readonly prepareText: (text: string, placeMarks: boolean) => PreparedText;
+}
+
+/** The handles issued for one parsed font in a document, at most one per writing mode, and the language system of the vertical one. */
+export interface FontHandles {
+  readonly record: FontRecord;
+  /** Makes the face of a handle: a vertical one applies `selections`, the font's vertical alternates by script tag. */
+  readonly face: (writingMode: WritingMode, selections: VerticalSelections | undefined) => FontFace;
+  horizontal: PdfFont | undefined;
+  vertical: { readonly handle: PdfFont; readonly language: string | undefined } | undefined;
+}
+
+/** The fonts a document embeds: the face behind each handle, the records in embedding order, the handles already issued for each parsed font, and the subset tags a loaded document's own fonts hold. */
 export interface FontHost {
-  readonly records: WeakMap<PdfFont, FontRecord>;
+  readonly records: WeakMap<PdfFont, FontFace>;
   readonly fonts: Array<FontRecord>;
-  readonly handles: WeakMap<OpenTypeFont, PdfFont>;
+  readonly handles: WeakMap<OpenTypeFont, FontHandles>;
   readonly existingTags: Set<string>;
   /** How often content has shown text, and how many draws or groups and appends that showed text have been committed. */
   readonly commits: { uses: number; draws: number; appends: number };

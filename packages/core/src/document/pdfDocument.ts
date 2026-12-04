@@ -5,7 +5,7 @@ import type { ObjectStreamMode } from '../save/objectStreamWriter.ts';
 import type { BufferedSavedPdf } from '../write/savedPdf.ts';
 import type { IndirectObject } from '../write/writeDocument.ts';
 import type { ContentBuilder } from './contentBuilder.ts';
-import type { FontRecord } from './fontRecord.ts';
+import type { FontNumbers, FontRecord, WritingMode } from './fontRecord.ts';
 import type { FormCatalogEdit, FormObjects } from './formRecord.ts';
 import type { GroupOptions, PdfGroup } from './group.ts';
 import type { ImageOptions, ImageRecord, ImageSourceOptions, PdfImage } from './image.ts';
@@ -202,20 +202,29 @@ const allocateGroupNumbers = (groups: ReadonlyArray<GroupRecord>, firstNumber: n
   return numbers;
 };
 
-// Fonts some page or group draws, in the order embedFont added them; a font no content draws is not written.
+// Fonts some page or group draws, in the order embedFont added them; a font no content draws is not written. Each drawn font's block starts with the Type 0 font of its horizontal handle when content draws that, else of its vertical one, and the vertical Type 0 font of a font drawn both ways follows every block, so a document that draws only horizontal handles numbers its fonts as it would without vertical writing.
 const allocateFontNumbers = (fonts: ReadonlyArray<FontRecord>, users: ReadonlyArray<ResourceRecord>, firstNumber: number) => {
-  const drawn = new Set<FontRecord>();
+  const drawn = new Map<FontRecord, Set<WritingMode>>();
   for (const user of users) {
-    for (const font of user.fonts.keys()) {
-      drawn.add(font);
+    for (const face of user.fonts.keys()) {
+      const modes = drawn.get(face.font) ?? new Set();
+      modes.add(face.writingMode);
+      drawn.set(face.font, modes);
     }
   }
-  const numbers = new Map<FontRecord, number>();
+  const numbers = new Map<FontRecord, FontNumbers>();
   let nextNumber = firstNumber;
   for (const font of fonts) {
-    if (drawn.has(font)) {
-      numbers.set(font, nextNumber);
+    const modes = drawn.get(font);
+    if (modes !== undefined) {
+      const first = nextNumber;
+      numbers.set(font, modes.has('horizontal') ? { first, horizontal: first, vertical: undefined } : { first, horizontal: undefined, vertical: first });
       nextNumber += font.objectCount;
+    }
+  }
+  for (const [font, fontNumbers] of numbers) {
+    if (fontNumbers.horizontal !== undefined && drawn.get(font)?.has('vertical') === true) {
+      numbers.set(font, { ...fontNumbers, vertical: nextNumber++ });
     }
   }
   return { numbers, nextNumber };
@@ -462,13 +471,16 @@ export const createDocument = (options: DocumentOptions = {}): PdfDocument => {
       }
       // Each font's subset tag is chosen apart from the tags of the fonts written before it, so the order fonts were embedded in decides any collision, and apart from the tags the document already holds, such as those of fonts copied into it.
       const taken = new Set<string>(handles.fontHost.existingTags);
-      for (const [font, firstNumber] of fontNumbers) {
-        const built = font.build(firstNumber, taken, fractionDigits);
+      for (const [font, numbers] of fontNumbers) {
+        const built = font.build(numbers, taken, fractionDigits);
         if (built.tag !== undefined) {
           taken.add(built.tag);
         }
         for (const [index, value] of built.objects.entries()) {
-          objects.push({ objectNumber: firstNumber + index, generation: 0, value });
+          objects.push({ objectNumber: numbers.first + index, generation: 0, value });
+        }
+        if (built.second !== undefined) {
+          objects.push({ objectNumber: built.second.number, generation: 0, value: built.second.value });
         }
       }
       for (const [index, value] of formObjects.entries()) {
