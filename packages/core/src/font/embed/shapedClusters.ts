@@ -162,6 +162,7 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
 /**
  * Groups an already-positioned run into source-ordered clusters for `drawGlyphs`, preserving glyph order within each cluster.
  * Cluster offsets index the supplied text and start at a code point within `options.range`, which defaults to the whole string.
+ * Omit the range only when the text is the whole run, because the helper cannot tell whether the run was cut from longer text.
  * Offsets increase for `ltr` and `ttb` or decrease for `rtl` and `btt`, with equal offsets allowed and a cluster at the start of the range when there are glyphs.
  * A run with no glyphs returns no clusters, so its text is absent from extraction.
  * Supply positions in the font's units. For a backward run, put the drawing matrix at the input run's final pen, where the returned advances begin.
