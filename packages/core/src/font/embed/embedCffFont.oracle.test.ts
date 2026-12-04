@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { hasCff2Outlines, installedCffFaces, isRequiredFamily } from '../../../../../scripts/installedCffFaces.ts';
 import { runChecked, runText, runTool } from '../../../../../scripts/readerOracle.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
@@ -260,14 +261,8 @@ describe('the Ghostscript check', () => {
   });
 });
 
-// Every face fontconfig lists with CFF outlines, by file and face index: the CID-keyed Noto CJK faces and the name-keyed URW base35 faces, which the oracle job installs, and any other, such as Loma and Unifont.
-const INSTALLED = (await runText('fc-list', [':fontformat=CFF', 'file', 'index']))
-  .split('\n')
-  .flatMap(line => {
-    const match = /^(.+): :index=(\d+)$/u.exec(line.trim());
-    return match?.[1] === undefined ? [] : [[match[1], Number(match[2])] as const];
-  })
-  .toSorted(([left, leftIndex], [right, rightIndex]) => left.localeCompare(right) || leftIndex - rightIndex);
+// Every face Fontconfig lists with CFF outlines, the CID-keyed Noto CJK faces and the name-keyed URW base35 faces among them, but those with CFF2 outlines, which parseOpenTypeFont refuses by design and which are skipped below.
+const { read: INSTALLED, cff2: CFF2_INSTALLED } = await installedCffFaces();
 
 const LATIN = 'Pack my box with five dozen liquor jugs: 0123456789, ÀÉÎÕÜ çñß.';
 
@@ -429,7 +424,16 @@ describe('every installed CFF face', () => {
   it('includes the CID-keyed Noto CJK faces and the name-keyed URW base35 faces', async () => {
     expect(await keyings('/NotoSansCJK-Regular.ttc')).toStrictEqual(Array.from({ length: 10 }, () => 'cid'));
     expect(await keyings('/NimbusSans-Regular.otf')).toStrictEqual(['name']);
+    expect(CFF2_INSTALLED.filter(isRequiredFamily)).toStrictEqual([]);
   });
+
+  it.for(CFF2_INSTALLED)(
+    'renders no page of %s face %i, whose CFF2 outlines parseOpenTypeFont refuses by design with font-cff2',
+    async ([file, face], context) => {
+      expect(hasCff2Outlines(new Uint8Array(await readFile(file)), face)).toBe(true);
+      context.skip('parseOpenTypeFont refuses CFF2 outlines by design with font-cff2');
+    },
+  );
 
   // A name-keyed font of 2,048 units to the em, whose FontMatrix of 1 / 2,048 the converted program keeps in its Top DICT alone: no installed face the oracle job has takes that shape.
   it('renders a name-keyed font with a Top DICT FontMatrix of 1 / 2,048 as its whole CFF table', async () => {

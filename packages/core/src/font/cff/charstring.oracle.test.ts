@@ -2,20 +2,15 @@ import { readFile } from 'node:fs/promises';
 
 import { describe, expect, it } from 'vitest';
 
+import { hasCff2Outlines, installedCffFaces, isRequiredFamily } from '../../../../../scripts/installedCffFaces.ts';
 import { runText } from '../../../../../scripts/readerOracle.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { walkGlyph } from './charstring.ts';
 
-// Every face fontconfig lists with CFF outlines, by file and face index. The devcontainer and the CI oracle job install fonts-noto-cjk, and Ghostscript, whose libgs10-common depends on fonts-urw-base35, so both families are among them; other installed CFF faces, such as Loma and Unifont, are read too.
-const FACES = (await runText('fc-list', [':fontformat=CFF', 'file', 'index']))
-  .split('\n')
-  .flatMap(line => {
-    const match = /^(.+): :index=(\d+)$/u.exec(line.trim());
-    return match?.[1] === undefined ? [] : [[match[1], Number(match[2])] as const];
-  })
-  .toSorted(([left, leftIndex], [right, rightIndex]) => left.localeCompare(right) || leftIndex - rightIndex);
+// Every face Fontconfig lists with CFF outlines but those with CFF2 outlines, which parseOpenTypeFont refuses by design and which are skipped below.
+const { read: FACES, cff2: CFF2_FACES } = await installedCffFaces();
 
 // FreeType through Python's ctypes, from the libfreetype6 that MuPDF and Poppler use: each glyph loaded unhinted at as many pixels to the em as the font has units, so that its outline is in font units times 64, and the exact bounding box (FT_Outline_Get_BBox) and control box (FT_Outline_Get_CBox) of that outline, or null for a glyph without points. The structures are declared up to the fields read.
 const FREETYPE_SCRIPT = String.raw`
@@ -110,6 +105,12 @@ describe('walkGlyph bounds against FreeType', () => {
   it('reads the CFF faces of Noto CJK and of URW base35 among those installed', () => {
     expect(FACES.some(([file]) => file.endsWith('/NotoSansCJK-Regular.ttc'))).toBe(true);
     expect(FACES.some(([file]) => file.endsWith('/NimbusSans-Regular.otf'))).toBe(true);
+    expect(CFF2_FACES.filter(isRequiredFamily)).toStrictEqual([]);
+  });
+
+  it.for(CFF2_FACES)('reads no glyph of %s face %i, whose CFF2 outlines parseOpenTypeFont refuses by design with font-cff2', async ([file, face], context) => {
+    expect(hasCff2Outlines(new Uint8Array(await readFile(file)), face)).toBe(true);
+    context.skip('parseOpenTypeFont refuses CFF2 outlines by design with font-cff2');
   });
 
   // Tolerance: one font unit, since FreeType rounds a coordinate it holds in 26.6 fixed point, and these bounds are doubles.

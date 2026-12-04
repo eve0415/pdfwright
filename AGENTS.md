@@ -87,7 +87,7 @@ Every new or changed test follows these rules.
 - **No double of this repository's own code.** Run the real modules; double only what the repository does not own.
 - **No new assertion on elapsed time in the five runtime projects.** A time limit flakes on a loaded runner and can be vacuous where a clock does not advance; bound work by counting it instead. A longer per-test timeout for a slow test is not such an assertion.
 - **A property asserts with `expect` inside its predicate**, because `expect.requireAssertions` fails a test that makes no assertion, and states an equality (a round trip, an invariant, agreement with an independent implementation) rather than a range. `setupFastCheck.ts` fixes the seed and the number of runs in every project, and a failure prints the seed and path that replay it.
-- **An oracle test that cannot find its tool or a committed corpus fails.** A test that reads a local-only reference file through an environment variable is skipped when the variable is unset, and says so.
+- **An oracle test that cannot find its tool or a committed corpus fails.** A test that reads a local-only reference file through an environment variable is skipped when the variable is unset, and says so. A test over every installed face skips a face the library refuses by design, such as one with CFF2 outlines, and names why, but still fails when a family it requires is missing or refused.
 - **A test asserts the behaviour the specification or the documentation states.** When the library disagrees, fix the library in the same change or leave the test out; never pin the wrong behaviour.
 
 ## Runtime rules
