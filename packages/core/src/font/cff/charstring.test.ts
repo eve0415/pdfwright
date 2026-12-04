@@ -183,7 +183,7 @@ const zeros = (count: number): Array<number> => Array.from({ length: count }, ()
 const long = (length: number): Font => fontOf(program(-107, 'callgsubr', 'endchar'), { globals: [[11, ...Array.from({ length: length - 1 }, () => 139)]] });
 const wide = (width: number, height: number): Font => fontOf(program(0, 0, 'rmoveto', width, height, 'rlineto', 'endchar'));
 
-// The glyph calls a subroutine that draws a line of the length the glyph pushes before each call, for lengths 1 to `count`, then makes the same calls again. A call walked in full takes 5 steps (the length, the number, callgsubr, hlineto and return) and a reused one 3.
+// The glyph calls a subroutine that draws a line of the length the glyph pushes before each call, for lengths 1 to `count`, then makes the same calls again. A call walked in full takes 5 steps (the length, the number, callgsubr, hlineto and return) and a reused one 3, and a walk that may reuse calls one more for the length on the stack when it calls.
 const repeated = (count: number): Font => {
   const calls = Array.from({ length: count }, (_, index) => program(index + 1, -107, 'callgsubr')).flat();
   return fontOf([139, 139, 21, ...calls, ...calls, 14], { globals: [program('hlineto', 'return')] });
@@ -474,7 +474,7 @@ describe('walkGlyph', () => {
         const walk = walkGlyph(font.table, font.layout, 1);
         const full = walkGlyph(font.table, font.layout, 1, { lineTo: () => undefined });
         // The moveto and endchar take 4 steps.
-        expect([walk.reusable, walk.steps, full.steps, full.reusable]).toStrictEqual([kept, 4 + 5 * count + 3 * kept + 5 * unkept, 4 + 10 * count, 0]);
+        expect([walk.reusable, walk.steps, full.steps, full.reusable]).toStrictEqual([kept, 4 + 6 * count + 4 * kept + 6 * unkept, 4 + 10 * count, 0]);
         expect(walk.bounds).toStrictEqual([0, 0, count * (count + 1), 0]);
         expect(full.bounds).toStrictEqual(walk.bounds);
         expect(MAX_REUSED_WALKS).toBe(1024);

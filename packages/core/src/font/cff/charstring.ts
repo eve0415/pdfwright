@@ -25,7 +25,7 @@ export const MAX_CHARSTRING_LENGTH = 65_535;
 // Adobe Technical Note #5177, Appendix B: the transient array holds 32 elements.
 const TRANSIENT_ELEMENTS = 32;
 
-/** The steps the walk of a glyph may take: 4,096 plus 64 for each byte of its own charstring. A step is a number, an operator, a byte of a hint mask, or a subroutine call whose walk is reused. */
+/** The steps the walk of a glyph may take: 4,096 plus 64 for each byte of its own charstring. A step is a number, an operator, a byte of a hint mask, or an argument on the stack when a walk that may reuse subroutine walks calls a subroutine, since it reads them all to recognise the state. */
 export const charstringStepLimit = (length: number): number => 4096 + 64 * length;
 
 /** The most subroutine walks one glyph's walk keeps for reuse; each holds at most MAX_CHARSTRING_ARGUMENTS arguments, so what a walk retains is bounded whatever its step budget. Past it, calls are walked in full, within the step budget. */
@@ -375,6 +375,8 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     const key = reuse
       ? `${kind}:${String(index)}:${String(stems)}:${width === undefined ? '' : String(width)}:${moved ? '1' : '0'}${masked ? '1' : '0'}:${stack.join(',')}`
       : undefined;
+    // Building the key reads every argument, a step each.
+    charge(key === undefined ? 0 : stack.length, at);
     const summary = key === undefined ? undefined : summaries.get(key);
     if (summary !== undefined) {
       if (frames.length + summary.depth > MAX_SUBROUTINE_DEPTH) {
