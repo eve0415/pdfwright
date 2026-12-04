@@ -185,10 +185,9 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
   const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'), outlines);
   const hhea = readHhea(requiredTable(tables, 'hhea'), glyphCount);
   const advances = readAdvances(requiredTable(tables, 'hmtx'), hhea, glyphCount);
+  const cff = outlines === 'truetype' ? undefined : checkCffTable(requiredTable(tables, 'CFF '), glyphCount);
   if (outlines === 'truetype') {
     checkGlyphLocations(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues, glyphCount);
-  } else {
-    checkCffTable(requiredTable(tables, 'CFF '), glyphCount);
   }
   const cmap = readCmap(requiredTable(tables, 'cmap'));
   const os2Table = tables.get('OS/2');
@@ -209,9 +208,9 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     return glyph < glyphCount ? glyph : 0;
   };
   const internals: OpenTypeInternals =
-    outlines === 'truetype'
-      ? { outlines, tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics }
-      : { outlines, tables, cmap, longMetrics: hhea.longMetrics };
+    cff === undefined
+      ? { outlines: 'truetype', tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics }
+      : { outlines: 'cff', tables, cmap, longMetrics: hhea.longMetrics, cff };
   const font: OpenTypeFont<ArrayBuffer> = Object.freeze({
     format,
     outlines,

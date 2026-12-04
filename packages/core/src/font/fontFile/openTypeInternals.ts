@@ -1,3 +1,4 @@
+import type { CffLayout } from '../cff/cffTable.ts';
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
@@ -19,6 +20,8 @@ export interface TrueTypeOutlineInternals extends CommonInternals {
 /** The internals of a font with CFF outlines, whose `CFF ` table `parseOpenTypeFont` has checked. */
 export interface CffOutlineInternals extends CommonInternals {
   readonly outlines: 'cff';
+  /** Where the structures of the `CFF ` table are, as the check at load found them. */
+  readonly cff: CffLayout;
 }
 
 /** What other parts of the library read from a font `parseOpenTypeFont` returned; the public handle does not expose it. */
