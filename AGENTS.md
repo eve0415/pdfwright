@@ -6,7 +6,7 @@ pdfwright is a TypeScript PDF library for print production, licensed MIT OR Apac
 
 - `packages/core` is `@pdfwright/core`, the core package. Its subpath `@pdfwright/core/testing` exports `buildPdf`, the fixture builder this repository's tests use, from `src/testing/pdfBuilder.ts`.
 - `packages/illustrator` is `@pdfwright/illustrator`, which writes Illustrator-layered PDFs from a print-production artwork model.
-- `tests/` holds tests that span packages. `runtime.test.ts` asserts that every Vitest project runs its test bodies in the runtime it names, with the property-test setup loaded, and that every entry the packages' exports maps name loads there. `publicApi.test.ts` imports each entry by its specifier, pins the names of its value exports and runs one round trip through each. Both compare their lists with the exports maps, so a new subpath fails them until it is added. `setupFastCheck.ts` is the setup file every project loads.
+- `tests/` holds tests that span packages. `runtime.test.ts` asserts that every Vitest project runs its test bodies in the runtime it names, with the property-test setup loaded and `WeakRef` defined and, in the workers project, workerd at a compatibility date no earlier than 2025-05-05, and that every entry the packages' exports maps name loads there. `publicApi.test.ts` imports each entry by its specifier, pins the names of its value exports and runs one round trip through each. Both compare their lists with the exports maps, so a new subpath fails them until it is added. `setupFastCheck.ts` is the setup file every project loads.
 - `scripts/` holds repository scripts, which run on Node.
 - `docs/` holds the usage guides the root README links to. The README keeps one short example per topic, and `packages/core/src/document/readmeExample.oracle.test.ts` pins each to its source file, so a guide holds prose only.
 
@@ -94,6 +94,7 @@ Every new or changed test follows these rules.
 
 - **Library source uses web-standard APIs only**: no Node built-ins, no WebAssembly, no native code. oxlint's `import/no-nodejs-modules` rejects `node:` imports in `packages/*/src` and `tests/` except oracle tests, the root tsconfig sets `types: []` so Node globals such as `process` and `Buffer` do not type-check, and the browser project runs the suite where neither exists.
 - **The workers project cannot prove the absence of Node APIs**, because `@cloudflare/vitest-plugin` enables `nodejs_compat`. The lint rule, the tsconfigs and the browser project are what enforce the rule above.
+- **Cloudflare Workers is supported from compatibility date 2025-05-05.** Library source may rely on globals available from that date, `WeakRef` among them. The workers project runs workerd at a date no earlier than that, which `tests/runtime.test.ts` checks.
 - **`scripts/` and `*.config.ts` run on Node** and may import `node:` modules.
 
 ## Type safety
