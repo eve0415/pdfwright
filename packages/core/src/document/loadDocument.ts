@@ -92,7 +92,7 @@ export interface LoadOptions {
   parsedObjectCacheBytes?: number;
   /** A page tree whose Count disagrees with its leaves: throw ('error', the default) or use the leaves. */
   pageCountMismatch?: 'error' | 'use-leaves';
-  /** A reference whose generation differs from its object's in-use entry: throw ('error', the default) or read it as null. */
+  /** A reference whose generation differs from its object's in-use entry, a stream's indirect Length included: throw ('error', the default) or read it as null. */
   generationMismatch?: 'error' | 'null';
   /** A reconstruction that finds differing copies of one object: throw ('refuse-ambiguous', the default) or use the latest copy. */
   recovery?: 'refuse-ambiguous' | 'latest';
