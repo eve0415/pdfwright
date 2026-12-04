@@ -459,12 +459,19 @@ describe('stream read refusals', () => {
     expect(() => tolerant.decodeStream(wrong)).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
   });
 
-  it('reads mismatched references to edited objects as absent under the default generation policy', () => {
+  it('uses the document’s generation policy for mismatched references to edited objects', () => {
+    const wrong = pdfReference(reference.objectNumber, reference.generation + 1);
+    const offset = fixture(streamBody('', latin1Text(raw))).offsets.get(reference.objectNumber);
     const document = load('', raw);
     document.replaceStreamData(reference, predicted, { filter: 'FlateDecode' });
     expect(document.decodeStream(reference)).toStrictEqual({ data: predicted, filterOutputBytes: predicted.length, remainingFilters: [], warnings: [] });
-    const wrong = pdfReference(reference.objectNumber, reference.generation + 1);
     for (const read of [() => document.encodedStream(wrong), () => document.decodeStream(wrong)]) {
+      expect(read).toThrow(GenerationMismatchError);
+      expect(read).toThrow(expect.objectContaining({ offset }));
+    }
+    const tolerant = load('', raw, { generationMismatch: 'null' });
+    tolerant.replaceStreamData(reference, predicted, { filter: 'FlateDecode' });
+    for (const read of [() => tolerant.encodedStream(wrong), () => tolerant.decodeStream(wrong)]) {
       expect(read).toThrow(InvalidArgumentError);
       expect(read).toThrow(expect.objectContaining({ reason: 'not-a-stream' }));
     }

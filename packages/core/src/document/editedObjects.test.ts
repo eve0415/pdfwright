@@ -1,10 +1,12 @@
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
+import type { TestPdf } from '../testing/pdfBuilder.ts';
 import type { SaveHook } from './editedObjects.ts';
-import type { LoadedDocument } from './loadDocument.ts';
+import type { LoadedDocument, LoadOptions } from './loadDocument.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
+import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
@@ -23,21 +25,21 @@ import { loadDocument } from './loadDocument.ts';
 import { ObjectStore } from './objectStore.ts';
 import { currentMeter, withOperation } from './operation.ts';
 
-const load = (): LoadedDocument =>
-  loadDocument(
-    buildPdf([
-      {
-        xref: 'classic',
-        objects: [
-          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>>>' },
-          { number: 5, generation: 2, body: '(five)' },
-        ],
-        trailer: '/Root 1 0 R',
-      },
-    ]).bytes,
-  );
+const source = (): TestPdf =>
+  buildPdf([
+    {
+      xref: 'classic',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>>>' },
+        { number: 5, generation: 2, body: '(five)' },
+      ],
+      trailer: '/Root 1 0 R',
+    },
+  ]);
+
+const load = (options: LoadOptions = {}): LoadedDocument => loadDocument(source().bytes, options);
 
 const dataOf = (value: PdfObject): Uint8Array => (value.kind === 'stream' ? contiguousStreamBytes(value.data) : new Uint8Array());
 
@@ -281,10 +283,45 @@ describe('object changes', () => {
     }).toThrow(InvalidArgumentError);
   });
 
-  it('reads a changed object only under its own generation', () => {
-    const objects = editsOf(load());
+  it('reads a set or added object at another generation under the generation policy, as an unedited one', () => {
+    const offset = source().offsets.get(5);
+    const document = load();
+    const objects = editsOf(document);
+    // Object 5 has generation 2, unedited first.
+    expect(() => objects.resolve(5, 0)).toThrow(expect.objectContaining({ constructor: GenerationMismatchError, offset }));
     objects.set(ref(5, 2), pdfInteger(7));
-    expect([objects.resolve(5, 2), objects.resolve(5, 0)]).toStrictEqual([pdfInteger(7), { kind: 'null' }]);
+    const added = objects.add(pdfInteger(9));
+    expect([objects.resolve(5, 2), objects.resolve(added.objectNumber, 0)]).toStrictEqual([pdfInteger(7), pdfInteger(9)]);
+    expect(() => objects.resolve(5, 0)).toThrow(expect.objectContaining({ constructor: GenerationMismatchError, offset }));
+    expect(() => objects.resolve(added.objectNumber, 1)).toThrow(expect.objectContaining({ constructor: GenerationMismatchError, offset: 0 }));
+    const tolerantDocument = load({ generationMismatch: 'null' });
+    const tolerant = editsOf(tolerantDocument);
+    tolerant.set(ref(5, 2), pdfInteger(7));
+    const tolerantAdded = tolerant.add(pdfInteger(9));
+    expect([
+      tolerant.resolve(5, 0),
+      tolerant.resolve(tolerantAdded.objectNumber, 1),
+      tolerantDocument.warnings.map(warning => [warning.code, warning.objectNumber]),
+    ]).toStrictEqual([
+      { kind: 'null' },
+      { kind: 'null' },
+      [
+        ['generation-mismatch', 5],
+        ['generation-mismatch', tolerantAdded.objectNumber],
+      ],
+    ]);
+  });
+
+  it('reads a deleted object as null at its own generation and any other under the default policy', () => {
+    const document = load();
+    const objects = editsOf(document);
+    objects.delete(ref(5, 2));
+    expect([objects.resolve(5, 2), objects.resolve(5, 0), objects.resolve(5, 3), document.warnings]).toStrictEqual([
+      { kind: 'null' },
+      { kind: 'null' },
+      { kind: 'null' },
+      [],
+    ]);
   });
 
   it('reports the generation of file objects, compressed members and deleted objects', () => {

@@ -28,6 +28,20 @@ const loadPage = (media: 'own' | 'inherited' | 'indirect' = 'own', boxes = '') =
   return loadDocument(buildPdf([{ xref: 'classic', objects, trailer: '/Root 1 0 R' }]).bytes);
 };
 
+// The page of `loadPage`, saved and loaded again under `generationMismatch`, given a BleedBox that names generation 1 of an added object of generation 0: the box itself, an array, or its last coordinate, a number.
+const bleedBoxNamingAnotherGeneration = (generationMismatch: 'error' | 'null', named: 'box' | 'coordinate') => {
+  const document = loadDocument(loadPage().save({ mode: 'full' }).chunks, { generationMismatch });
+  const added = document.object(named === 'box' ? pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(50), pdfInteger(50)]) : pdfInteger(50));
+  const mismatched = pdfReference(added.objectNumber, 1);
+  const page = document.get(document.page(0).reference);
+  if (page.kind !== 'dictionary') {
+    throw new TypeError('expected a page dictionary');
+  }
+  page.entries.set(pdfName('BleedBox').bytes, named === 'box' ? mismatched : pdfArray([pdfInteger(0), pdfInteger(0), pdfInteger(50), mismatched]));
+  document.set(document.page(0).reference, page);
+  return { document, added };
+};
+
 const boxNames: ReadonlyArray<BoxName> = ['MediaBox', 'CropBox', 'BleedBox', 'TrimBox', 'ArtBox'];
 
 describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
@@ -55,6 +69,27 @@ describe.each(['incremental', 'full'] as const)('%s page box saves', mode => {
       { kind: 'null' },
     ]);
     expect(() => reloaded.page(0).boxes()).toThrow(ParseError);
+  });
+
+  it('applies the generation policy to a box that names another generation of an added object', () => {
+    const strict = bleedBoxNamingAnotherGeneration('error', 'box');
+    expect(() => strict.document.save({ mode })).toThrow(expect.objectContaining({ name: 'GenerationMismatchError', offset: 0 }));
+    const tolerant = bleedBoxNamingAnotherGeneration('null', 'box');
+    tolerant.document.save({ mode });
+    expect(tolerant.document.warnings.map(warning => [warning.code, warning.objectNumber])).toStrictEqual([
+      ['generation-mismatch', tolerant.added.objectNumber],
+    ]);
+  });
+
+  // A box the source page does not have is read only as the save writes it, so its coordinates are read through the written objects.
+  it('applies the generation policy to a new box coordinate that names another generation of an added object', () => {
+    const strict = bleedBoxNamingAnotherGeneration('error', 'coordinate');
+    expect(() => strict.document.save({ mode })).toThrow(expect.objectContaining({ name: 'GenerationMismatchError', offset: 0 }));
+    const tolerant = bleedBoxNamingAnotherGeneration('null', 'coordinate');
+    expect(() => tolerant.document.save({ mode })).toThrow(ParseError);
+    expect(tolerant.document.warnings.map(warning => [warning.code, warning.objectNumber])).toStrictEqual([
+      ['generation-mismatch', tolerant.added.objectNumber],
+    ]);
   });
 
   it.each(boxNames)('rejects a %s that loses its area at the save precision', name => {

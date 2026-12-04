@@ -10,6 +10,7 @@ import { Lexer } from '../parse/lexer.ts';
 import { chargeLexer, fileValueLimit, parseObject } from '../parse/parseObject.ts';
 import { changedObjectBytes } from '../save/mergeSerialize.ts';
 
+import { readChange } from './editedObjects.ts';
 import { checkPageBox, createInheritedCache, inherited, readPageRectangle } from './loadedPage.ts';
 import { currentMeter } from './operation.ts';
 
@@ -24,7 +25,7 @@ const editedResolver = (store: ObjectStore, changes: ReadonlyMap<number, ObjectC
     if (change === undefined) {
       return store.resolve(objectNumber, generation);
     }
-    return 'deleted' in change || change.generation !== generation ? { kind: 'null' } : change.value;
+    return readChange(store, objectNumber, generation, change);
   };
   return { resolve, deref: value => (value?.kind === 'reference' ? resolve(value.objectNumber, value.generation) : value) };
 };
@@ -37,7 +38,7 @@ const savedResolver = (store: ObjectStore, context: SavedBoxContext): ObjectReso
       return store.resolve(objectNumber, generation);
     }
     if ('deleted' in change || change.generation !== generation) {
-      return { kind: 'null' };
+      return readChange(store, objectNumber, generation, change);
     }
     const cached = cache.get(objectNumber);
     if (cached !== undefined) {
