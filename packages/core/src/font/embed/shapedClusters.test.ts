@@ -1,4 +1,4 @@
-import type { PositionedGlyph, ShapedGlyph, ShapingDirection } from '@pdfwright/core';
+import type { PositionedGlyph, ShapedGlyph } from '@pdfwright/core';
 
 import { InvalidArgumentError, ResourceLimitError, glyphClustersFromShaping } from '@pdfwright/core';
 import fc from 'fast-check';
@@ -82,12 +82,31 @@ describe('glyphClustersFromShaping', () => {
     ]);
   });
 
-  it('ends a truncated run at the end of its range', () => {
-    expect(glyphClustersFromShaping('ab אבג', [shaped(0), shaped(1), shaped(2)], font, 'ltr', { range: { start: 0, end: 3 } })).toStrictEqual([
-      { text: 'a', glyphs: [glyph(0)] },
-      { text: 'b', glyphs: [glyph(0)] },
-      { text: ' ', glyphs: [glyph(0)] },
-    ]);
+  it.each([
+    {
+      label: 'a truncated run',
+      text: 'ab אבג',
+      range: { start: 0, end: 3 },
+      glyphs: [shaped(0), shaped(1), shaped(2)],
+      expected: [
+        { text: 'a', glyphs: [glyph(0)] },
+        { text: 'b', glyphs: [glyph(0)] },
+        { text: ' ', glyphs: [glyph(0)] },
+      ],
+    },
+    { label: 'an empty range without glyphs', text: '😀abc', range: { start: 2, end: 2 }, glyphs: [], expected: [] },
+    {
+      label: 'a range after an unpaired surrogate',
+      text: '\ud800ab',
+      range: { start: 1, end: 3 },
+      glyphs: [shaped(1), shaped(2)],
+      expected: [
+        { text: 'a', glyphs: [glyph(0)] },
+        { text: 'b', glyphs: [glyph(0)] },
+      ],
+    },
+  ])('groups $label', ({ text, range, glyphs, expected }) => {
+    expect(glyphClustersFromShaping(text, glyphs, font, 'ltr', { range })).toStrictEqual(expected);
   });
 
   it('names the missing glyphId field', () => {
@@ -129,6 +148,7 @@ describe('glyphClustersFromShaping', () => {
     { start: -1, end: 2, clusters: [0], direction: 'ltr', reason: 'glyph-run-range' },
     { start: 0, end: 6, clusters: [0], direction: 'ltr', reason: 'glyph-run-range' },
     { start: 2, end: 0, clusters: [0], direction: 'ltr', reason: 'glyph-run-range' },
+    { start: 2.5, end: 5, clusters: [3], direction: 'ltr', reason: 'glyph-run-range' },
     { start: 0, end: 2.5, clusters: [0], direction: 'ltr', reason: 'glyph-run-range' },
   ] as const)('refuses range [$start, $end) and clusters $clusters with reason $reason', ({ start, end, clusters, direction, reason }) => {
     const run = () =>
@@ -234,22 +254,23 @@ describe('glyphClustersFromShaping', () => {
   });
 
   describe('properties', () => {
-    it('returns the source text in logical order for every run direction', () => {
+    it.each(['ltr', 'rtl', 'ttb', 'btt'] as const)('returns the selected source text in logical order in %s', direction => {
       const segment = fc.array(fc.constantFrom('a', 'ß', '\u0301', '😀'), { minLength: 1, maxLength: 8 }).map(codePoints => codePoints.join(''));
-      const direction = fc.constantFrom<ShapingDirection>('ltr', 'rtl', 'ttb', 'btt');
       fc.assert(
-        fc.property(fc.array(fc.tuple(segment, fc.integer({ min: 1, max: 4 }))), direction, (segments, dir) => {
-          let text = '';
+        fc.property(segment, fc.array(fc.tuple(segment, fc.integer({ min: 1, max: 4 }))), segment, (prefix, segments, suffix) => {
+          let text = prefix;
           const groups = segments.map(([part, count]) => {
             const group = Array.from({ length: count }, (_, i) => shaped(text.length, glyph(i, 600)));
             text += part;
             return group;
           });
-          if (dir === 'rtl' || dir === 'btt') {
+          const range = { start: prefix.length, end: text.length };
+          text += suffix;
+          if (direction === 'rtl' || direction === 'btt') {
             groups.reverse();
           }
-          const clusters = glyphClustersFromShaping(text, groups.flat(), font, dir);
-          expect(clusters.map(cluster => cluster.text).join('')).toBe(text);
+          const clusters = glyphClustersFromShaping(text, groups.flat(), font, direction, { range });
+          expect(clusters.map(cluster => cluster.text).join('')).toBe(text.slice(range.start, range.end));
           expect(clusters.map(cluster => cluster.text)).toStrictEqual(segments.map(([part]) => part));
         }),
       );
