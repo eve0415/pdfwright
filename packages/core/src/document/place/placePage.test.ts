@@ -1174,6 +1174,12 @@ const fillerBeforeTwoRoles = (filler: string): Uint8Array =>
   );
 const spaceFiller = ' '.repeat(10_000);
 const commentFiller = `%${'c'.repeat(9998)}\n`;
+// A page whose Contents is an array of one reference held in an object of its own, written with `spaces` spaces inside it.
+const indirectContents = (spaces: number): Uint8Array =>
+  makePdf('/Contents 9 0 R', [
+    { number: 4, body: streamBody('', contents) },
+    { number: 9, body: `[4 0 R${' '.repeat(spaces)}]` },
+  ]);
 // A page whose content stream says it is 1 byte long and holds `lines` lines of 13 bytes before its endstream, with its Contents written by `page`.
 const wrongLengthContents = (page: string, lines: number): Uint8Array =>
   makePdf(page, [{ number: 4, body: `<</Length 1>>\nstream\n${'0 0 1 1 re f\n'.repeat(lines)}endstream` }]);
@@ -1283,6 +1289,15 @@ describe('placePage counts every read of an object it does not copy', () => {
     const { outcomes, charged, counted } = growth(bare, padded, load);
     expect([outcomes, charged, counted]).toStrictEqual([['placed', 'placed'], filler, filler]);
     expect([probe(padded, capsOf(bare, filler, load), load).outcome, probe(padded, capsOf(bare, filler - 1, load), load).outcome]).toStrictEqual([
+      'placed',
+      'ResourceLimitError max-structure-bytes',
+    ]);
+  });
+
+  it('counts the read of an indirect Contents array, which the copy does not copy, and refuses one byte past it', () => {
+    const [small, large] = [indirectContents(1), indirectContents(10_000)];
+    expect(growth(small, large)).toStrictEqual({ outcomes: ['placed', 'placed'], charged: 9999, counted: 9999 });
+    expect([probe(large, capsOf(small, 9999)).outcome, probe(large, capsOf(small, 9998)).outcome]).toStrictEqual([
       'placed',
       'ResourceLimitError max-structure-bytes',
     ]);

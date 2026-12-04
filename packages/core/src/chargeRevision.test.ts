@@ -48,6 +48,7 @@ const expectedInputs = {
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
   jpeg: '4c060bc2a78897bd1f68a98ee5bbd683c73df80e34ec4453a8e3124bbdf763f1',
   placeSource: 'f19045baab1042fe2d9381779e101d700f93765142979e73e82f30fbc46e4ba9',
+  indirectContentsSource: '8285e8384e78e353f1e242a27d13bf20a163dc961df8275d12ef5a75c21e0228',
   pngRows: 'abd8690376e389eb5e1d5e334fa75779a82b543d435f47a4856870dd57ff73ef',
   recoverySource: '4fdba72f25a20b7cef8672debbcbc626707ea09ac8f7bcde412cee2a8ef5f0ac',
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
@@ -336,6 +337,22 @@ const placeSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]).bytes;
 
+// A page whose Contents is an array of its content stream held in an object of its own.
+const indirectContentsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 140 100]>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/Contents 9 0 R>>' },
+        { number: 4, body: streamBody('', '0 0 1 rg 0 0 10 10 re f') },
+        { number: 9, body: '[4 0 R]' },
+      ],
+    },
+  ]).bytes;
+
 // A page with an optional content group of its own, listed in its catalog's configuration, to place a page into.
 const targetSource = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
@@ -506,6 +523,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     inlineSource: inlineSource(),
     imageSource: imageSource(),
     placeSource: placeSource(),
+    indirectContentsSource: indirectContentsSource(),
     targetSource: targetSource(),
     compareSourceA: compareSource('en', '0.5 g', ['0 0 1 rg\n10 10 30 30 re f', '1 0 0 rg 50 50 20 20 re f']),
     compareSourceB: compareSource('de', '0.25 g', ['0 0 1 rg', '10 10 30 30 re f\n1 0 0 rg 50 50 20 20 re f']),
@@ -608,6 +626,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       placed.partsStructureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
     }),
     'placePage.partsStructureBytes': 0,
+    'placePage.arrayStructureBytes': placePage(createDocument(), loadDocument(inputs.indirectContentsSource), 0).placement.structureBytes,
     'placePage.segments': drawnPlacement(paintsSegments, inputs.objectsSource),
     'placePage.loadedTarget': drawnPlacement(inputs.placeSource, inputs.targetSource),
     'convertToCmyk.paints': charged(paints, document => convertToCmyk(document, conversionOptions)),

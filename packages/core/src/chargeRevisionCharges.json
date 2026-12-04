@@ -39,6 +39,7 @@
     "placePage.structureBytes": 1089,
     "placePage.parts": 23632,
     "placePage.partsStructureBytes": 10268,
+    "placePage.arrayStructureBytes": 1079,
     "placePage.segments": 74144,
     "placePage.loadedTarget": 28056,
     "convertToCmyk.paints": 3713612,
