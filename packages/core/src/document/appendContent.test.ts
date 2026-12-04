@@ -65,7 +65,7 @@ const content = (document: LoadedDocument, number: number): string => {
 };
 
 describe('appending page content', () => {
-  it('visits at most three face keys per font when one append draws distinct new fonts', () => {
+  it('scans at most four face entries per font when one append draws distinct new fonts', () => {
     const document = load(page('/Contents 4 0 R'));
     const bytes = syntheticTrueType({ name: 'Appended-Regular', characters: [[0x41, 1]], glyphs: [{ advance: 500 }, { advance: 600 }] });
     const fonts = Array.from({ length: 24 }, () => embedFont(document, parseOpenTypeFont(bytes)));
@@ -75,8 +75,12 @@ describe('appending page content', () => {
       throw new Error('the first font was not registered');
     }
     let visited = 0;
-    const keys = vi.spyOn(Map.prototype, 'keys');
-    try {
+    {
+      using keys = vi.spyOn(Map.prototype, 'keys');
+      using values = vi.spyOn(Map.prototype, 'values');
+      using entries = vi.spyOn(Map.prototype, 'entries');
+      using iterator = vi.spyOn(Map.prototype, Symbol.iterator);
+      using forEach = vi.spyOn(Map.prototype, 'forEach');
       document.page(0).appendContent(content => {
         content.text(text => {
           for (const font of fonts) {
@@ -85,15 +89,15 @@ describe('appending page content', () => {
           }
         });
       });
-      for (const map of keys.mock.contexts) {
-        if (typeof map === 'object' && map !== null && 'size' in map && typeof map.size === 'number' && Map.prototype.has.call(map, face)) {
-          visited += map.size;
+      for (const scan of [keys, values, entries, iterator, forEach]) {
+        for (const map of scan.mock.contexts) {
+          if (typeof map === 'object' && map !== null && 'size' in map && typeof map.size === 'number' && Map.prototype.has.call(map, face)) {
+            visited += map.size;
+          }
         }
       }
-    } finally {
-      keys.mockRestore();
     }
-    expect(visited).toBeLessThanOrEqual(3 * fonts.length);
+    expect(visited).toBeLessThanOrEqual(4 * fonts.length);
   });
 
   it('refuses raw content whose overprint state cannot be checked', () => {
