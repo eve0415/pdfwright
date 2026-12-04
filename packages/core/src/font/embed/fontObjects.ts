@@ -1,11 +1,13 @@
 import type { FontObjects } from '../../document/fontRecord.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
+import type { CffOutlineInternals, TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
+import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
+import { objectAt } from '../cff/cffTable.ts';
 
 import { cidWidths } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
@@ -24,6 +26,10 @@ export interface ShownUnits {
 export interface FontProgram {
   /** The number of consecutive objects, including the Type 0 font at the first number. */
   readonly objectCount: number;
+  /** The most character codes after CID 0 the program can show. */
+  readonly maxCodes: number;
+  /** For a program that holds a copy of a glyph for each code that shows it: the bytes that copy takes, CID 0's included, and the most all copies may take. */
+  readonly copies: { readonly bytes: (glyph: number) => number; readonly limit: number } | undefined;
   readonly checkGlyphs: (glyphs: Iterable<number>) => void;
   readonly build: (units: ShownUnits, firstNumber: number, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }
@@ -59,28 +65,26 @@ const glyphTop = (internals: TrueTypeOutlineInternals, glyph: number): number | 
 // ISO 32000-1:2008, Table 122 requires StemV, which TrueType does not store: from usWeightClass as dvipdfmx and ReportLab estimate it, 88 at weight 400, or 80 without OS/2.
 const stemV = (weightClass: number | undefined): number => (weightClass === undefined ? 80 : Math.round(50 + (weightClass / 65) ** 2));
 
+/** What distinguishes the descendant of one outline format: its subtype, the program's name, tag and stream, the descriptor's key for it, CapHeight and StemV, and any entries after `W`. */
+interface Descendant {
+  readonly subtype: 'CIDFontType0' | 'CIDFontType2';
+  readonly name: string;
+  readonly tag: string | undefined;
+  readonly programKey: 'FontFile2' | 'FontFile3';
+  readonly program: PdfObject;
+  readonly capHeight: number;
+  readonly stemV: number;
+  readonly entries: ReadonlyArray<readonly [string, PdfDirectObject]>;
+  readonly objects: ReadonlyArray<PdfObject>;
+}
+
 /**
- * The six objects of a Type 0 font with Identity-H encoding and one CIDFontType2 descendant (ISO 32000-1:2008, 9.7), whose CID c shows units[c − 1]: the Type 0 font (Table 121), the CIDFont (Table 117) with Adobe-Identity-0 as its CIDSystemInfo (Table 116), the font descriptor (Tables 122 and 123), the TrueType program as FontFile2 (Tables 126 and 127), the ToUnicode CMap (9.10.3) and the CIDToGIDMap stream (9.7.4.2).
- * Metrics are in glyph space, 1000 units to the em. The program holds the glyph closure of the units under their original glyph IDs and carries a subset tag (9.6.4) that `taken` does not hold, unless the font's fsType forbids subsetting, when the whole font is embedded without its cmap and without a tag.
+ * The objects of a Type 0 font with Identity-H encoding and one CIDFont descendant (ISO 32000-1:2008, 9.7), whose CID c shows units[c − 1]: the Type 0 font (Table 121), the CIDFont (Table 117) with Adobe-Identity-0 as its CIDSystemInfo (Table 116), the font descriptor (Tables 122 and 123), the program, the ToUnicode CMap (9.10.3) and the descendant's further objects.
+ * Metrics are in glyph space, 1000 units to the em.
  */
-const fontObjects = (
-  font: OpenTypeFont,
-  internals: TrueTypeOutlineInternals,
-  units: ShownUnits,
-  firstNumber: number,
-  taken: ReadonlySet<string>,
-  fractionDigits: number,
-): FontObjects => {
-  const cidFontNumber = firstNumber + 1;
-  const descriptorNumber = firstNumber + 2;
-  const programNumber = firstNumber + 3;
-  const toUnicodeNumber = firstNumber + 4;
-  const mapNumber = firstNumber + 5;
-  const whole = font.embedding?.noSubsetting === true;
-  const program = whole ? wholeProgram(internals) : subsetProgram(internals, font.glyphCount, glyphClosure(internals, font.glyphCount, units.glyphs));
-  const name = baseFontName(font.postScriptName, font.familyName);
-  const tag = whole ? undefined : subsetTag(program, name, taken);
-  const fontName = pdfName(tag === undefined ? name : `${tag}+${name}`);
+const compositeObjects = (font: OpenTypeFont, units: ShownUnits, firstNumber: number, fractionDigits: number, descendant: Descendant): FontObjects => {
+  const { tag, name } = descendant;
+  const fontName = tag === undefined ? name : `${tag}+${name}`;
   const scale = 1000 / font.unitsPerEm;
   const scaled = (value: number): PdfDirectObject => pdfReal(value * scale);
   const { defaultWidth, widths } = cidWidths(
@@ -88,20 +92,12 @@ const fontObjects = (
     fractionDigits,
     units.positionedMarks,
   );
-  // ISO 32000-1:2008, 9.7.4.2, Table 117: a stream CIDToGIDMap holds the glyph index of CID c in bytes 2c and 2c + 1, high byte first; CID 0 maps to glyph 0.
-  const map = new Uint8Array(2 * (units.glyphs.length + 1));
-  for (const [index, glyph] of units.glyphs.entries()) {
-    map[2 * index + 2] = glyph >> 8;
-    map[2 * index + 3] = glyph & 0xff;
-  }
   const italicAngle = font.italicAngle ?? 0;
-  const capitalH = font.glyphId(0x48);
-  const capHeight = font.capHeight ?? (capitalH === 0 ? undefined : glyphTop(internals, capitalH)) ?? font.ascent;
   const flags = SYMBOLIC | (font.isFixedPitch === true ? FIXED_PITCH : 0) | (italicAngle === 0 ? 0 : ITALIC);
   const cidFont: Array<readonly [string, PdfDirectObject]> = [
     ['Type', pdfName('Font')],
-    ['Subtype', pdfName('CIDFontType2')],
-    ['BaseFont', fontName],
+    ['Subtype', pdfName(descendant.subtype)],
+    ['BaseFont', pdfName(fontName)],
     [
       'CIDSystemInfo',
       pdfDictionary(
@@ -112,13 +108,13 @@ const fontObjects = (
         ]),
       ),
     ],
-    ['FontDescriptor', reference(descriptorNumber)],
+    ['FontDescriptor', reference(firstNumber + 2)],
     ['DW', pdfInteger(defaultWidth)],
   ];
   if (widths.length > 0) {
     cidFont.push(['W', pdfArray(widths)]);
   }
-  cidFont.push(['CIDToGIDMap', reference(mapNumber)]);
+  cidFont.push(...descendant.entries);
   return {
     tag,
     objects: [
@@ -126,38 +122,114 @@ const fontObjects = (
         dictionary([
           ['Type', pdfName('Font')],
           ['Subtype', pdfName('Type0')],
-          ['BaseFont', fontName],
+          // Table 121: for a CIDFontType0 descendant, BaseFont "should be the concatenation of the CIDFont's BaseFont name, a hyphen, and the CMap name"; a CIDFontType2 font's name is the descendant's.
+          ['BaseFont', pdfName(descendant.subtype === 'CIDFontType0' ? `${fontName}-Identity-H` : fontName)],
           ['Encoding', pdfName('Identity-H')],
-          ['DescendantFonts', pdfArray([reference(cidFontNumber)])],
-          ['ToUnicode', reference(toUnicodeNumber)],
+          ['DescendantFonts', pdfArray([reference(firstNumber + 1)])],
+          ['ToUnicode', reference(firstNumber + 4)],
         ]),
       ),
       pdfDictionary(dictionary(cidFont)),
       pdfDictionary(
         dictionary([
           ['Type', pdfName('FontDescriptor')],
-          ['FontName', fontName],
+          ['FontName', pdfName(fontName)],
           ['Flags', pdfInteger(flags)],
           ['FontBBox', pdfArray(font.bbox.map(value => scaled(value)))],
           // Without post, a font states no italic angle, and 0 is upright. Ascent and Descent are the font's line metrics, as most writers give them, rather than the glyph extremes Table 122 describes, which the FontBBox gives.
           ['ItalicAngle', pdfReal(italicAngle)],
           ['Ascent', scaled(font.ascent)],
           ['Descent', scaled(font.descent)],
-          ['CapHeight', scaled(capHeight)],
-          ['StemV', pdfInteger(stemV(font.weightClass))],
-          ['FontFile2', reference(programNumber)],
+          ['CapHeight', scaled(descendant.capHeight)],
+          ['StemV', pdfInteger(descendant.stemV)],
+          [descendant.programKey, reference(firstNumber + 3)],
         ]),
       ),
-      // Table 127: Length1 is the length of the program before the filter is applied.
-      flateStream(program, [['Length1', pdfInteger(program.length)]]),
+      descendant.program,
       flateStream(toUnicodeCMap(units.texts)),
-      flateStream(map),
+      ...descendant.objects,
     ],
   };
 };
 
+/**
+ * The six objects of a Type 0 font with a CIDFontType2 descendant: the five compositeObjects writes, with the TrueType program as FontFile2 (Tables 126 and 127), and the CIDToGIDMap stream (9.7.4.2).
+ * The program holds the glyph closure of the units under their original glyph IDs and carries a subset tag (9.6.4) that `taken` does not hold, unless the font's fsType forbids subsetting, when the whole font is embedded without its cmap and without a tag.
+ */
+const trueTypeObjects = (
+  font: OpenTypeFont,
+  internals: TrueTypeOutlineInternals,
+  units: ShownUnits,
+  firstNumber: number,
+  taken: ReadonlySet<string>,
+  fractionDigits: number,
+): FontObjects => {
+  const whole = font.embedding?.noSubsetting === true;
+  const program = whole ? wholeProgram(internals) : subsetProgram(internals, font.glyphCount, glyphClosure(internals, font.glyphCount, units.glyphs));
+  const name = baseFontName(font.postScriptName, font.familyName);
+  // ISO 32000-1:2008, 9.7.4.2, Table 117: a stream CIDToGIDMap holds the glyph index of CID c in bytes 2c and 2c + 1, high byte first; CID 0 maps to glyph 0.
+  const map = new Uint8Array(2 * (units.glyphs.length + 1));
+  for (const [index, glyph] of units.glyphs.entries()) {
+    map[2 * index + 2] = glyph >> 8;
+    map[2 * index + 3] = glyph & 0xff;
+  }
+  const capitalH = font.glyphId(0x48);
+  return compositeObjects(font, units, firstNumber, fractionDigits, {
+    subtype: 'CIDFontType2',
+    name,
+    tag: whole ? undefined : subsetTag(program, name, taken),
+    programKey: 'FontFile2',
+    // Table 127: Length1 is the length of the program before the filter is applied.
+    program: flateStream(program, [['Length1', pdfInteger(program.length)]]),
+    capHeight: font.capHeight ?? (capitalH === 0 ? undefined : glyphTop(internals, capitalH)) ?? font.ascent,
+    stemV: stemV(font.weightClass),
+    entries: [['CIDToGIDMap', reference(firstNumber + 5)]],
+    objects: [flateStream(map)],
+  });
+};
+
 export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutlineInternals): FontProgram => ({
   objectCount: 6,
+  // Identity-H gives two-byte codes, and CID 0 is .notdef, which content never shows (ISO 32000-1:2008, 9.7.5.2, Table 118).
+  maxCodes: 65_535,
+  copies: undefined,
   checkGlyphs: createGlyphCheck(internals, font.glyphCount),
-  build: (units, firstNumber, taken, fractionDigits) => fontObjects(font, internals, units, firstNumber, taken, fractionDigits),
+  build: (units, firstNumber, taken, fractionDigits) => trueTypeObjects(font, internals, units, firstNumber, taken, fractionDigits),
 });
+
+/**
+ * The program of a font with CID-keyed CFF outlines, written as five objects: those compositeObjects writes, with a CIDFontType0 descendant, which has no CIDToGIDMap (Table 117), and the program as FontFile3 with Subtype CIDFontType0C (9.9, Tables 126 and 127).
+ * The program is the CFF subset of cffSubset, whose glyph c is CID c, so a glyph shown by several CIDs is copied once for each; those copies, .notdef's included, may take at most the source `CFF ` table's length, so a subset never outgrows its font.
+ * It carries a subset tag (9.6.4) that `taken` does not hold, computed from the finished program, and BaseFont is its CFF name with that tag (Table 117). StemV is the first used Private DICT's StdVW, else the estimate from usWeightClass; CapHeight is `OS/2` sCapHeight, else the ascent.
+ */
+export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternals): FontProgram => {
+  const table = internals.tables.get('CFF ') ?? new Uint8Array();
+  const { cff } = internals;
+  return {
+    objectCount: 5,
+    maxCodes: MAX_CFF_SUBSET_CODES,
+    copies: {
+      bytes: glyph => {
+        const [start, end] = objectAt(table, cff.charStrings, glyph);
+        return end - start;
+      },
+      limit: table.length,
+    },
+    checkGlyphs: () => undefined,
+    build: (units, firstNumber, taken, fractionDigits) => {
+      const name = baseFontName(font.postScriptName, font.familyName);
+      const subset = cffSubset(table, cff, name, units.glyphs);
+      return compositeObjects(font, units, firstNumber, fractionDigits, {
+        subtype: 'CIDFontType0',
+        name,
+        tag: subsetTag(subset.bytes, name, taken),
+        programKey: 'FontFile3',
+        program: flateStream(subset.bytes, [['Subtype', pdfName('CIDFontType0C')]]),
+        capHeight: font.capHeight ?? font.ascent,
+        stemV: subset.stdVW === undefined ? stemV(font.weightClass) : Math.round((subset.stdVW * 1000) / font.unitsPerEm),
+        entries: [],
+        objects: [],
+      });
+    },
+  };
+};

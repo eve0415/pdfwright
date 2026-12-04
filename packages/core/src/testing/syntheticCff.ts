@@ -63,7 +63,7 @@ interface SyntheticCffDictBytes {
 }
 
 /** The OpenType metrics and CFF structures of a synthetic font. */
-export interface SyntheticCffOptions extends Pick<SyntheticFontOptions, 'name' | 'characters' | 'unitsPerEm' | 'ascender' | 'descender'> {
+export interface SyntheticCffOptions extends Pick<SyntheticFontOptions, 'name' | 'characters' | 'unitsPerEm' | 'ascender' | 'descender' | 'os2' | 'post'> {
   /** Glyphs in index order, starting with .notdef. */
   readonly glyphs: ReadonlyArray<SyntheticCffGlyph>;
   /** Name-keyed by default. */

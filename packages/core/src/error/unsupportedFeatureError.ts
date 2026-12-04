@@ -8,12 +8,13 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `device-n-components` — A DeviceN space has more than four colourants.
  * - `device-n-stitching` — Colour conversion cannot process a DeviceN stitching function.
  * - `external-stream` — The stream's data is in an external file (ISO 32000-1:2008, 7.3.8.2, Table 5, F).
- * - `font-cff-embedding` — Embedding a font with CFF outlines is not supported.
+ * - `font-cff-name-keyed` — Embedding a font with name-keyed CFF outlines is not supported; CID-keyed ones are embedded.
  * - `font-cff-synthetic` — A CFF font is a synthetic font built on another font (SyntheticBase).
  * - `font-cff2` — The font has CFF2 outlines.
  * - `font-cmap` — The font has no supported Unicode cmap subtable.
  * - `font-collection` — A WOFF 1.0 file's flavor is a font collection.
  * - `font-flavor` — A WOFF flavor is not a supported sfnt version.
+ * - `font-no-subsetting` — A font with CFF outlines whose fsType forbids subsetting cannot be embedded, since its program is always a subset.
  * - `font-woff2` — The font uses WOFF2 compression.
  * - `icc-mpet` — The ICC profile uses multi-process element tags.
  * - `icc-version-5` — The ICC profile uses version 5.
@@ -56,12 +57,13 @@ export type UnsupportedFeatureReason =
   | 'device-n-components'
   | 'device-n-stitching'
   | 'external-stream'
-  | 'font-cff-embedding'
+  | 'font-cff-name-keyed'
   | 'font-cff-synthetic'
   | 'font-cff2'
   | 'font-cmap'
   | 'font-collection'
   | 'font-flavor'
+  | 'font-no-subsetting'
   | 'font-woff2'
   | 'icc-mpet'
   | 'icc-version-5'
