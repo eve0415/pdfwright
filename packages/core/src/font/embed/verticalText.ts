@@ -78,12 +78,22 @@ export const resolvedScriptTags = (text: string): ReadonlyArray<VerticalScriptTa
   return tags;
 };
 
-/** The vertical alternate of a glyph under each script tag a vertical handle selects, resolved once when the handle is made. */
-export type VerticalSelections = ReadonlyMap<VerticalScriptTag, (glyph: number) => number>;
+/**
+ * The vertical alternate of a glyph under each script tag a vertical handle selects, resolved once when the handle is made, and whether the font has a `vert` feature: whether any of those selections, by any of the reader's selection steps, reaches a `vert` lookup.
+ */
+export interface VerticalSelections {
+  readonly alternates: ReadonlyMap<VerticalScriptTag, (glyph: number) => number>;
+  readonly hasVert: boolean;
+}
 
 /**
  * Resolves the `vert` lookups of every script tag in VERTICAL_SCRIPT_TAGS with one language system, so that a malformed `GSUB` table or one past its limits throws here and never while text is shown.
  * Holds eight functions, each over the lookups the font's reader already keeps, for as long as the handle.
  */
-export const verticalSelections = (alternates: VerticalAlternates, language: string | undefined): VerticalSelections =>
-  new Map(VERTICAL_SCRIPT_TAGS.map(script => [script, alternates.selection(language === undefined ? { script } : { script, language })] as const));
+export const verticalSelections = (alternates: VerticalAlternates, language: string | undefined): VerticalSelections => {
+  const selections = VERTICAL_SCRIPT_TAGS.map(script => [script, alternates.selection(language === undefined ? { script } : { script, language })] as const);
+  return {
+    alternates: new Map(selections.map(([script, selection]) => [script, selection.alternate] as const)),
+    hasVert: selections.some(([, selection]) => selection.lookups > 0),
+  };
+};

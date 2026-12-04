@@ -195,19 +195,47 @@ describe('vertical show', () => {
     ]);
   });
 
-  it('refuses a transformed character the font gives no vertical alternate and draws it horizontally', () => {
+  // ！ (U+FF01) and 、 (U+3001) are Tu, and （ (U+FF08) is Tr (UAX #50); the font gives ！ and （ no alternate, and 、 one only through its vert feature.
+  const transformed = { ...verticalFontOptions, characters: [...verticalFontOptions.characters, [0xff_08, VERTICAL_GLYPHS.exclamation] as const] };
+  const withVert = parseOpenTypeFont(syntheticTrueType(transformed));
+  const withoutVert = parseOpenTypeFont(
+    syntheticTrueType({ name: transformed.name, unitsPerEm: 1000, glyphs: transformed.glyphs, characters: transformed.characters }),
+  );
+
+  it('draws a Tu character the font gives no alternate with its ordinary glyph when the font has a vert feature', () => {
+    const document = saved(
+      (text, _horizontal, vertical) => {
+        text.font(vertical, 10);
+        text.show('か！、');
+      },
+      undefined,
+      withVert,
+    );
+    expect(glyphs(document).map(glyph => [glyph.gid, glyph.text])).toStrictEqual([
+      [VERTICAL_GLYPHS.ka, 'か'],
+      [VERTICAL_GLYPHS.exclamation, '！'],
+      [VERTICAL_GLYPHS.commaVert, '、'],
+    ]);
+  });
+
+  it.each([
+    ['a Tr character', 'a vert feature', withVert, 'か（', 0xff_08],
+    ['a Tu character', 'no vert feature', withoutVert, 'か！', 0xff_01],
+    ['a Tu character the vert feature would substitute', 'no vert feature', withoutVert, 'か、', 0x30_01],
+    ['a Tr character', 'no vert feature', withoutVert, 'か（', 0xff_08],
+  ] as const)('refuses %s without an alternate in a font with %s, and records nothing', (_character, _feature, font, shown, codePoint) => {
     const document = createDocument();
-    const horizontal = embedFont(document, FONT);
-    const vertical = embedFont(document, FONT, { writingMode: 'vertical' });
+    const horizontal = embedFont(document, font);
+    const vertical = embedFont(document, font, { writingMode: 'vertical' });
     document.addPage(PAGE).draw(content => {
       content.text(text => {
         text.font(vertical, 10);
         expect(() => {
-          text.show('か！');
+          text.show(shown);
         }).toThrow(VerticalTextError);
         expect(() => {
-          text.show('か！');
-        }).toThrow(expect.objectContaining({ reason: 'vertical-text-form', codePoint: 0xff_01, index: 1 }));
+          text.show(shown);
+        }).toThrow(expect.objectContaining({ reason: 'vertical-text-form', codePoint, index: 1 }));
         text.font(horizontal, 10);
         text.show('！');
       });

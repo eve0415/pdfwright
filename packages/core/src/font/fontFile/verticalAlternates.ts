@@ -502,8 +502,14 @@ const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: numbe
 export interface VerticalAlternates {
   /** The vertical alternate of a glyph under the script and language system that `options` selects. */
   readonly alternate: (glyph: number, options?: VerticalAlternateOptions) => number;
-  /** Selects the lookups of one script and language system once, as `alternate` selects them, and returns the vertical alternate of a glyph under them, which reads one map per lookup. */
-  readonly selection: (options: VerticalAlternateOptions) => (glyph: number) => number;
+  /** Selects the lookups of one script and language system once, as `alternate` selects them: how many there are, and the vertical alternate of a glyph under them, which reads one map per lookup. */
+  readonly selection: (options: VerticalAlternateOptions) => VerticalSelection;
+}
+
+/** The `vert` lookups one script and language system select: their number, 0 for a font without `GSUB` or without a `vert` feature, and the vertical alternate of a glyph under them. */
+export interface VerticalSelection {
+  readonly lookups: number;
+  readonly alternate: (glyph: number) => number;
 }
 
 /** The vertical alternates of a font, which read its `GSUB` table on the first call. */
@@ -565,7 +571,7 @@ export const verticalAlternateReader = (table: Uint8Array | undefined, glyphCoun
     alternate: (glyph, options) => apply(lookupsFor(options), glyph),
     selection: options => {
       const lookups = lookupsFor(options);
-      return glyph => apply(lookups, glyph);
+      return { lookups: lookups.length, alternate: glyph => apply(lookups, glyph) };
     },
   };
 };

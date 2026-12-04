@@ -5,7 +5,7 @@ import type { MarkPlacement } from './markPlacement.ts';
 import type { VerticalSelections } from './verticalText.ts';
 
 import { VerticalTextError } from '../../error/unsupportedFeatureError.ts';
-import { hasVerticalAlternate } from '../../inspect/text/verticalAlternates.ts';
+import { transformedOrientation } from '../../inspect/text/verticalAlternates.ts';
 import { hasMarkCodePoints, mapCluster, sourceClusters, textUnits } from '../fontFile/textUnits.ts';
 
 import { markPlacer } from './markPlacement.ts';
@@ -40,7 +40,8 @@ export interface PreparedText {
 const codePointLabel = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, '0')}`;
 
 /**
- * The vertical form of a character's glyph: its vertical alternate under the character's script tag. A character whose Unicode Vertical_Orientation is Tu or Tr (UAX #50) and whose glyph has no alternate throws, since it would print in its horizontal form.
+ * The vertical form of a character's glyph: its vertical alternate under the character's script tag.
+ * UAX #50, 3.1, Table 1: a Tu character can fall back to "the code chart glyph upright", so one the font gives no alternate is drawn with its ordinary glyph when the font has a `vert` feature; a Tr character falls back to "the code chart glyph rotated 90 degrees clockwise", which nothing here draws, so one without an alternate throws, as a Tu character does in a font with no `vert` feature at all, whose ordinary glyphs were not designed for vertical text.
  * Characters whose Vertical_Orientation is R are drawn upright like the rest: nothing rotates a glyph.
  */
 const verticalForm = (
@@ -50,8 +51,9 @@ const verticalForm = (
   codePoint: number,
   index: number,
 ): number => {
-  const alternate = selections.get(scripts[index] ?? 'DFLT')?.(glyph) ?? glyph;
-  if (alternate === glyph && hasVerticalAlternate(codePoint)) {
+  const alternate = selections.alternates.get(scripts[index] ?? 'DFLT')?.(glyph) ?? glyph;
+  const orientation = alternate === glyph ? transformedOrientation(codePoint) : undefined;
+  if (orientation === 'Tr' || (orientation === 'Tu' && !selections.hasVert)) {
     throw new VerticalTextError(
       `the font gives ${codePointLabel(codePoint)} at index ${String(index)} no vertical alternate, so vertical text would show its horizontal form`,
       'vertical-text-form',
