@@ -32,8 +32,10 @@ import { buildPdf } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { cffSubset } from '../cff/cffSubset.ts';
+import { wholePlan } from '../cff/cffSubroutines.ts';
+import { cffSubset, hasUnitsPerEmScale } from '../cff/cffSubset.ts';
 import { checkCffTable, objectAt } from '../cff/cffTable.ts';
+import { walkGlyph } from '../cff/charstring.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
@@ -880,12 +882,12 @@ const CFF_OPTIONS: SyntheticCffOptions = {
   keying: {
     kind: 'cid',
     fontDicts: [
-      { localSubrs: [[139, 11]] },
+      { localSubrs: [[5, 11]] },
       {
         fontMatrix: [1, 0, 0, 1, 0, 0],
         localSubrs: [
-          [140, 11],
-          [141, 11],
+          [139, 139, 5, 11],
+          [140, 139, 5, 11],
         ],
       },
     ],
@@ -925,12 +927,19 @@ const SOURCE_CHARSTRINGS = charstringsOf(SOURCE_CFF, CFF_OPTIONS.glyphs.length);
 // The characters U+4E00 + from onward.
 const kanji = (count: number, from = 0): string => String.fromCodePoint(...Array.from({ length: count }, (_, index) => 0x4e_00 + from + index));
 
+// A charstring of `length` bytes, at least 10: a moveto, lines of three bytes, of which up to two take a fourth for a coordinate of 108, and endchar.
+const charstringOf = (length: number): Array<number> => {
+  const lines = Math.floor((length - 4) / 3);
+  const longer = (length - 4) % 3;
+  return [139, 139, 21, ...Array.from({ length: lines }, (_, line) => (line < longer ? [247, 0, 139, 5] : [139, 139, 5])).flat(), 14];
+};
+
 // A font whose .notdef and glyph 1 take 1,000 bytes each, with a last glyph no character maps of `padding` bytes and 200 kanji on glyph 1.
 const budgetOptions = (padding: number): SyntheticCffOptions => ({
   ...CFF_OPTIONS,
   glyphs: [
-    { advance: 500, data: [140, ...Array.from({ length: 998 }, () => 139), 14] },
-    { advance: 1000, data: [...Array.from({ length: 999 }, () => 139), 14] },
+    { advance: 500, data: charstringOf(1000) },
+    { advance: 1000, data: charstringOf(1000) },
     { advance: 1000, data: [...Array.from({ length: padding }, () => 139), 14] },
   ],
   characters: Array.from({ length: 200 }, (_, index) => [0x4e_00 + index, 1] as const),
@@ -966,6 +975,72 @@ const withStdVW = (stdVW: number): OpenTypeFont => cffFontOf({ extraDict: { priv
 
 const stemVOf = (font: OpenTypeFont): string => written(cffObjectsOf(drawn('A', font))[2] ?? { kind: 'null' }).replace(/^.*\/StemV (\S+?)\/.*$/su, '$1');
 
+// The path each glyph of a CFF program draws, as walkGlyph reports it.
+const paths = (program: Uint8Array, glyphCount: number): Array<Array<string>> => {
+  const layout = checkCffTable(program, glyphCount);
+  return Array.from({ length: glyphCount }, (_, glyph) => {
+    const path: Array<string> = [];
+    walkGlyph(program, layout, glyph, {
+      moveTo: (x, y) => path.push(`M ${String(x)} ${String(y)}`),
+      lineTo: (x, y) => path.push(`L ${String(x)} ${String(y)}`),
+    });
+    return path;
+  });
+};
+
+// Shows B, then A with the CFF font, and draws A again with drawGlyphs.
+const shapePage = (font: OpenTypeFont): LoadedDocument => {
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) }).draw(content => {
+    content.text(writer => {
+      writer.font(handle, 72);
+      writer.matrix(1, 0, 0, 1, 50, 100);
+      writer.show('BA');
+      writer.drawGlyphs(handle, [{ text: 'A', glyphs: [{ glyphId: 1, xAdvance: 600, yAdvance: 0, xOffset: 0, yOffset: 0 }] }], {
+        size: 72,
+        matrix: [1, 0, 0, 1, 50, 20],
+      });
+    });
+  });
+  return loadDocument(document.save().toBytes());
+};
+// Embeds the font on a page, tries `draw` with it, and saves; the error `draw` threw, or undefined, and the saved bytes.
+const tried = (font: OpenTypeFont, draws: ReadonlyArray<(writer: TextBuilder, handle: PdfFont) => void>) => {
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) });
+  const errors = draws.map(draw => {
+    try {
+      page.draw(content => {
+        content.text(writer => {
+          writer.font(handle, 72);
+          draw(writer, handle);
+        });
+      });
+    } catch (error) {
+      return error;
+    }
+    return undefined;
+  });
+  return { errors, bytes: document.save().toBytes() };
+};
+const showBA = (writer: TextBuilder): void => {
+  writer.show('BA');
+};
+const showB = (writer: TextBuilder): void => {
+  writer.show('B');
+};
+const drawA = (writer: TextBuilder, handle: PdfFont): void => {
+  writer.drawGlyphs(handle, [{ text: 'A', glyphs: [{ glyphId: 1, xAdvance: 600, yAdvance: 0, xOffset: 0, yOffset: 0 }] }], { size: 72 });
+};
+
+// The program cffSubset writes for B and A with every subroutine kept whole under its own number.
+const wholeShapeProgram = (font: OpenTypeFont): Uint8Array => {
+  const table = font.table('CFF ') ?? new Uint8Array();
+  const layout = checkCffTable(table, 3);
+  return cffSubset(table, layout, 'Shape-Regular', Uint16Array.of(2, 1), wholePlan(table, layout, [2, 1])).bytes;
+};
 describe('embedFont with CFF outlines', () => {
   it('writes the Type 0 font, a CIDFontType0 without CIDToGIDMap, the descriptor, the CFF program as FontFile3 and the ToUnicode CMap as objects 5 to 9', () => {
     const document = drawn('ABA', CFF_FONT);
@@ -1066,27 +1141,263 @@ describe('embedFont with CFF outlines', () => {
       keying: {
         kind: 'cid',
         fontDicts: [
-          { localSubrs: [[139, 11]], privateBytes: [...dictNumber(first), 11] },
-          { fontMatrix: [1, 0, 0, 1, 0, 0], localSubrs: [[140, 11]], privateBytes: [...dictNumber(second), 11] },
+          { localSubrs: [[5, 11]], privateBytes: [...dictNumber(first), 11] },
+          { fontMatrix: [1, 0, 0, 1, 0, 0], localSubrs: [[139, 139, 5, 11]], privateBytes: [...dictNumber(second), 11] },
         ],
       },
     });
     expect(written(cffObjectsOf(drawn(text, font))[2] ?? { kind: 'null' }).replace(/^.*\/StemV (\S+?)\/.*$/su, '$1')).toBe(stemV);
   });
 
-  describe('refusals', () => {
-    it.each([
-      // The generator reads no CID or FD of a name-keyed font's glyphs.
-      ['name-keyed outlines', cffFontOf({ keying: { kind: 'name' } }), 'font-cff-name-keyed'],
-      ['an fsType that forbids subsetting', cffFontOf({ os2: { fsType: 0x1_00 } }), 'font-no-subsetting'],
-    ] as const)('refuses a font with %s by kind, whatever embeddingRights says, and records nothing', (_, font, reason) => {
-      const document = createDocument();
-      for (const options of [{}, { embeddingRights: 'granted' } as const]) {
-        expect(() => embedFont(document, font, options)).toThrow(UnsupportedFeatureError);
-        expect(() => embedFont(document, font, options)).toThrow(expect.objectContaining({ reason }));
-      }
-      expect([fontHostOf(document)?.fonts.length, document.save().toBytes()]).toStrictEqual([0, createDocument().save().toBytes()]);
+  describe('charstrings', () => {
+    it('embeds a name-keyed font as a CID-keyed program whose one Font DICT holds its Private DICT and whose Top DICT keeps its FontMatrix', () => {
+      // The generator reads no CID or FD of a name-keyed font's glyphs, and writes its FontMatrix of 1 / 2,048 in the Top DICT.
+      const font = cffFontOf({ keying: { kind: 'name' } });
+      const source = font.table('CFF ') ?? new Uint8Array();
+      const sourceLayout = checkCffTable(source, 5);
+      expect(sourceLayout.keying).toBe('name');
+      const [, , , programObject] = cffObjectsOf(drawn('BA', font));
+      const program = streamData(programObject ?? { kind: 'null' });
+      const layout = checkCffTable(program, 3);
+      expect(layout.keying).toBe('cid');
+      expect([...layout.topDict.keys()].toSorted((left, right) => left - right)).toStrictEqual([5, 15, 17, 1207, 1230, 1234, 1236, 1237]);
+      expect(layout.topDict.get(1207)?.operands).toStrictEqual(sourceLayout.topDict.get(1207)?.operands);
+      expect(layout.fontDicts.map(dict => [...dict.operators.keys()])).toStrictEqual([[18]]);
+      expect([hasUnitsPerEmScale(layout, 2048), hasUnitsPerEmScale(sourceLayout, 2048)]).toStrictEqual([true, true]);
+      expect([...(layout.fontDicts[0]?.privateDict.operators.keys() ?? [])]).toStrictEqual([20, 21, 11, 19]);
+      expect(paths(program, 3)).toStrictEqual([0, 2, 1].map(glyph => paths(source, 5)[glyph]));
+      expect(charstringsOf(program, 3)).toStrictEqual([0, 2, 1].map(glyph => SOURCE_CHARSTRINGS[glyph]));
     });
+
+    it('refuses content that shows a glyph with the seac form of endchar, recording nothing, and shows the font afterwards', () => {
+      // Glyph 1, A, ends with four arguments before endchar.
+      const font = cffFontOf({
+        keying: { kind: 'name' },
+        glyphs: [CFF_OPTIONS.glyphs[0] ?? { advance: 0 }, { advance: 1229, data: [139, 139, 139, 139, 14] }, ...CFF_OPTIONS.glyphs.slice(2)],
+      });
+      const document = createDocument();
+      const handle = embedFont(document, font);
+      const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) });
+      const show = (text: string): void => {
+        page.draw(content => {
+          content.text(writer => {
+            writer.font(handle, 12);
+            writer.show(text);
+          });
+        });
+      };
+      expect(() => {
+        show('BA');
+      }).toThrow(UnsupportedFeatureError);
+      expect(() => {
+        show('BA');
+      }).toThrow(expect.objectContaining({ reason: 'font-cff-seac' }));
+      expect(fontHostOf(document)?.fonts[0]?.unitCount()).toBe(0);
+      show('B');
+      expect(charstringsOf(streamData(cffObjectsOf(loadDocument(document.save().toBytes()))[3] ?? { kind: 'null' }), 2)).toStrictEqual(
+        [0, 2].map(glyph => SOURCE_CHARSTRINGS[glyph]),
+      );
+    });
+  });
+
+  describe('a charstring the walk stops in', () => {
+    // 500, −500, the square they draw from the current point, and a moveto to the origin.
+    const P = [248, 136];
+    const N = [252, 136];
+    const SQUARE = [...P, ...P, ...N, 6];
+    const MOVE = [139, 139, 21];
+    // Three global subroutines and two local ones that each draw a line; B calls global 2 and local 1, so that a pruned program would leave the others out and renumber its calls.
+    const GLOBALS = [
+      [...P, 6, 11],
+      [...P, 7, 11],
+      [...N, 6, 11],
+    ];
+    const LOCALS = [
+      [...P, 6, 11],
+      [...N, 6, 11],
+    ];
+    // A chain of `depth` global subroutines after the three above, each calling the next and the last drawing a line; A calls its first, global 3.
+    const chain = (depth: number): Array<Array<number>> =>
+      Array.from({ length: depth }, (_, index) => (index === depth - 1 ? [...P, 6, 11] : [36 + index, 29, 11]));
+    // A at the end of a chain: the seac form of endchar, composing StandardEncoding 65 (A) over 194 (acute).
+    const SEAC = [139, 139, 204, 247, 86, 14];
+    const INVALID = { error: ParseError, reason: 'font-invalid' } as const;
+    const SEAC_REFUSAL = { error: UnsupportedFeatureError, reason: 'font-cff-seac' } as const;
+    const SHAPES: ReadonlyArray<
+      readonly [
+        string,
+        {
+          readonly a: ReadonlyArray<number>;
+          readonly notdef?: ReadonlyArray<number>;
+          readonly globals?: ReadonlyArray<ReadonlyArray<number>>;
+          readonly refused: { readonly error: typeof ParseError | typeof ResourceLimitError | typeof UnsupportedFeatureError; readonly reason: string };
+        },
+      ]
+    > = [
+      ['calls nested 11 deep', { a: [...MOVE, 35, 29, ...SQUARE, 14], globals: [...GLOBALS, ...chain(11)], refused: INVALID }],
+      ['calls nested 16 deep', { a: [...MOVE, 35, 29, ...SQUARE, 14], globals: [...GLOBALS, ...chain(16)], refused: INVALID }],
+      ['a subroutine with no return', { a: [...MOVE, 35, 29, ...P, 7, 14], globals: [...GLOBALS, [...P, 6]], refused: INVALID }],
+      ['a glyph with no endchar', { a: [...MOVE, ...SQUARE], refused: INVALID }],
+      ['reserved operator 2', { a: [...MOVE, 2, ...SQUARE, 14], refused: INVALID }],
+      ['reserved operator 12 8', { a: [...MOVE, 12, 8, ...SQUARE, 14], refused: INVALID }],
+      ['hstem after the first moveto, before any segment', { a: [...MOVE, 149, 159, 1, ...SQUARE, 14], refused: INVALID }],
+      ['vstem after the first hintmask', { a: [149, 159, 18, 19, 0x80, 149, 159, 3, ...MOVE, ...SQUARE, 14], refused: INVALID }],
+      ['a line before the first moveto', { a: [...SQUARE, 14], refused: INVALID }],
+      ['a .notdef with no endchar', { a: [...MOVE, ...SQUARE, 14], notdef: [...MOVE, ...SQUARE], refused: INVALID }],
+      ['a .notdef with a reserved operator', { a: [...MOVE, ...SQUARE, 14], notdef: [...MOVE, 2, ...SQUARE, 14], refused: INVALID }],
+      ['endchar with nine arguments', { a: [...MOVE, ...SQUARE, 140, 141, 142, 143, 144, 145, 146, 147, 148, 14], refused: INVALID }],
+      ['endchar with two arguments', { a: [...MOVE, ...SQUARE, 140, 141, 14], refused: INVALID }],
+      ['rlineto with three arguments', { a: [...MOVE, 140, 141, 142, 5, ...SQUARE, 14], refused: INVALID }],
+      // 6 bytes, so 4,480 steps, calling a global subroutine of 1,500 lines of three steps each.
+      [
+        'a walk past its step budget',
+        {
+          a: [...MOVE, 35, 29, 14],
+          globals: [...GLOBALS, [...Array.from({ length: 1500 }, () => [140, 140, 5]).flat(), 11]],
+          refused: { error: ResourceLimitError, reason: 'font-charstring-steps' },
+        },
+      ],
+      ['reserved operator 2 before the seac form of endchar', { a: [2, ...SEAC], refused: INVALID }],
+      [
+        'calls nested 11 deep before the seac form of endchar',
+        { a: [35, 29], globals: [...GLOBALS, ...Array.from({ length: 10 }, (_, index) => [36 + index, 29, 11]), SEAC], refused: INVALID },
+      ],
+      // −108 + 1 names global 0.
+      ['a subroutine number it computes', { a: [...MOVE, 251, 0, 140, 12, 10, 29, ...SQUARE, 14], refused: SEAC_REFUSAL }],
+      // random × 0 − 107 names global 0.
+      ['a subroutine number it computes from random', { a: [...MOVE, 12, 23, 139, 12, 24, 32, 12, 10, 29, ...SQUARE, 14], refused: SEAC_REFUSAL }],
+    ];
+    const shapeFont = (shape: Omit<(typeof SHAPES)[number][1], 'refused'>, keying: 'cid' | 'name', a = shape.a): OpenTypeFont =>
+      parseOpenTypeFont(
+        syntheticCff({
+          name: 'Shape-Regular',
+          unitsPerEm: 1000,
+          glyphs: [
+            { advance: 500, data: shape.notdef ?? [...MOVE, ...SQUARE, 14] },
+            { advance: 600, box: [0, 0, 500, 500], data: a },
+            // A name-keyed font has no local subroutines here, so B calls only global 2.
+            { advance: 700, box: [-500, 0, 0, 500], data: keying === 'cid' ? [...MOVE, 34, 29, ...P, 7, 33, 10, 14] : [...MOVE, 34, 29, ...P, 7, 14] },
+          ],
+          characters: [
+            [0x41, 1],
+            [0x42, 2],
+          ],
+          globalSubrs: shape.globals ?? GLOBALS,
+          keying: keying === 'cid' ? { kind: 'cid', fontDicts: [{ localSubrs: LOCALS }] } : { kind: 'name' },
+        }),
+      );
+    // The content the same page had when a CFF font's charstrings were copied unread.
+    const CONTENT =
+      'q\nBT\n/F1 72 Tf\n1 0 0 1 50 100 Tm\n<00010002> Tj\n/F1 72 Tf\n0 Tc\n100 Tz\n0 Ts\n0 Tr\n1 0 0 1 50 20 Tm\n<0002> Tj\n1 0 0 1 93.2 20 Tm\nET\nQ\n';
+
+    it.each(SHAPES)('embeds a CID-keyed font whose glyph has %s, with every subroutine whole and the content it was drawn with before', (_, shape) => {
+      const font = shapeFont(shape, 'cid');
+      const document = shapePage(font);
+      expect([streamData(cffObjectsOf(document)[3] ?? { kind: 'null' }), ascii(streamData(document.get(pdfReference(4, 0))))]).toStrictEqual([
+        wholeShapeProgram(font),
+        CONTENT,
+      ]);
+    });
+
+    it.each(SHAPES)('refuses content that shows or draws a glyph of a name-keyed font with %s, and saves as if it had not been tried', (_, shape) => {
+      const font = shapeFont(shape, 'name');
+      const refused = tried(font, [showBA, drawA]);
+      expect(refused.errors).toStrictEqual([expect.any(shape.refused.error), expect.any(shape.refused.error)]);
+      expect(refused.errors).toStrictEqual([
+        expect.objectContaining({ reason: shape.refused.reason }),
+        expect.objectContaining({ reason: shape.refused.reason }),
+      ]);
+      expect(refused.bytes).toStrictEqual(tried(font, []).bytes);
+    });
+
+    it.each(SHAPES.filter(([, shape]) => shape.notdef === undefined))(
+      'shows the other glyphs of a name-keyed font with %s after a refusal, as if it had not been tried',
+      (_, shape) => {
+        const font = shapeFont(shape, 'name');
+        const after = tried(font, [showBA, showB]);
+        expect([after.errors[1], after.bytes]).toStrictEqual([undefined, tried(font, [showB]).bytes]);
+      },
+    );
+
+    it('refuses a name-keyed glyph at the offset where its walk stops, at a reserved operator or at the call 11 deep, before the seac form of endchar', () => {
+      for (const [name, at] of [
+        ['reserved operator 2 before the seac form of endchar', (table: Uint8Array) => objectAt(table, checkCffTable(table, 3).charStrings, 1)[0]],
+        ['calls nested 11 deep before the seac form of endchar', (table: Uint8Array) => objectAt(table, checkCffTable(table, 3).globalSubrs, 12)[0] + 1],
+      ] as const) {
+        const shape = SHAPES.find(([shapeName]) => shapeName === name)?.[1];
+        const font = shapeFont(shape ?? { a: [] }, 'name');
+        expect(tried(font, [showBA]).errors).toStrictEqual([
+          expect.objectContaining({ reason: 'font-invalid', offset: at(font.table('CFF ') ?? new Uint8Array()) }),
+        ]);
+      }
+    });
+
+    // A takes 6 steps and 6 bytes, under a limit of 4,096 + 64 × 6 = 4,480; the subroutine takes 2 steps for each "0 drop", 1 for each dotsection and 1 for return.
+    const budgeted = (dotsections: number): OpenTypeFont =>
+      shapeFont(
+        {
+          a: [...MOVE, 35, 29, 14],
+          globals: [
+            ...GLOBALS,
+            [...Array.from({ length: 2236 }, () => [139, 12, 18]).flat(), ...Array.from({ length: dotsections }, () => [12, 0]).flat(), 11],
+          ],
+        },
+        'name',
+      );
+
+    it('embeds a name-keyed glyph whose walk takes its whole step budget, and refuses one that takes a step more', () => {
+      const atLimit = budgeted(1);
+      const table = atLimit.table('CFF ') ?? new Uint8Array();
+      expect(walkGlyph(table, checkCffTable(table, 3), 1).steps).toBe(4480);
+      expect(tried(atLimit, [showBA]).errors).toStrictEqual([undefined]);
+      const past = tried(budgeted(2), [showBA]).errors;
+      expect(past).toStrictEqual([expect.any(ResourceLimitError)]);
+      expect(past).toStrictEqual([expect.objectContaining({ reason: 'font-charstring-steps' })]);
+    });
+
+    it('refuses a name-keyed font whose .notdef ends with the seac form of endchar at its first show', () => {
+      const font = shapeFont({ a: [...MOVE, ...SQUARE, 14], notdef: SEAC }, 'name');
+      const errors = tried(font, [showB]).errors;
+      expect(errors).toStrictEqual([expect.any(UnsupportedFeatureError)]);
+      expect(errors).toStrictEqual([expect.objectContaining({ reason: 'font-cff-seac' })]);
+    });
+
+    it('embeds a name-keyed glyph that uses random without computing a subroutine number from it, with its subroutines pruned', () => {
+      // random drop.
+      const font = shapeFont({ a: [...MOVE, 12, 23, 12, 18, ...SQUARE, 14] }, 'name');
+      const program = streamData(cffObjectsOf(shapePage(font))[3] ?? { kind: 'null' });
+      expect(checkCffTable(program, 3).globalSubrs.count).toBe(1);
+    });
+
+    it('embeds a CID-keyed font whose glyph ends with the seac form of endchar, as the font has it', () => {
+      const font = shapeFont({ a: [...MOVE, ...SQUARE, 139, 139, 172, 204, 14] }, 'cid');
+      const document = shapePage(font);
+      expect([streamData(cffObjectsOf(document)[3] ?? { kind: 'null' }), ascii(streamData(document.get(pdfReference(4, 0))))]).toStrictEqual([
+        wholeShapeProgram(font),
+        CONTENT,
+      ]);
+    });
+
+    it('prunes the subroutines of the same font when its glyphs walk to their ends', () => {
+      const font = shapeFont({ a: [...MOVE, ...SQUARE, 14] }, 'cid');
+      const program = streamData(cffObjectsOf(shapePage(font))[3] ?? { kind: 'null' });
+      const layout = checkCffTable(program, 3);
+      expect([layout.globalSubrs.count, program.length < wholeShapeProgram(font).length]).toStrictEqual([1, true]);
+    });
+  });
+
+  describe('refusals', () => {
+    it.each([['an fsType that forbids subsetting', cffFontOf({ os2: { fsType: 0x1_00 } }), 'font-no-subsetting']] as const)(
+      'refuses a font with %s by kind, whatever embeddingRights says, and records nothing',
+      (_, font, reason) => {
+        const document = createDocument();
+        for (const options of [{}, { embeddingRights: 'granted' } as const]) {
+          expect(() => embedFont(document, font, options)).toThrow(UnsupportedFeatureError);
+          expect(() => embedFont(document, font, options)).toThrow(expect.objectContaining({ reason }));
+        }
+        expect([fontHostOf(document)?.fonts.length, document.save().toBytes()]).toStrictEqual([0, createDocument().save().toBytes()]);
+      },
+    );
 
     it.each([
       ['a Top DICT FontMatrix of 1 / 2,048 at 2,048 units to the em', {}],
@@ -1289,7 +1600,7 @@ describe('embedFont with CFF outlines', () => {
         glyphs: [
           { advance: 500, data: [14] },
           { advance: 1000, data: [14] },
-          { advance: 1000, data: [...Array.from({ length: 999 }, () => 139), 14] },
+          { advance: 1000, data: charstringOf(1000) },
         ],
         characters: [[0x41, 2], ...Array.from({ length: 400 }, (_, index) => [0x4e_00 + index, 1] as const)],
         subroutineDepth: 0,

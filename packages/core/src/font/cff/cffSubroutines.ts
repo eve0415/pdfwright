@@ -1,0 +1,211 @@
+import type { CffIndex, CffLayout } from './cffTable.ts';
+import type { CharstringOwner, CharstringVisitor } from './charstring.ts';
+
+import { fdIndexOf, objectAt } from './cffTable.ts';
+import { CharstringRefusalError, subroutineBias, walkGlyph } from './charstring.ts';
+
+/**
+ * The subroutines a subset keeps and how its charstrings call them: the global subroutines and the subroutines of each local Subr INDEX kept, by source index in their new order, and each kept charstring with its calls renumbered.
+ * `renumbered` is false when the subset keeps every subroutine under its own number.
+ */
+export interface SubroutinePlan {
+  readonly renumbered: boolean;
+  readonly globals: ReadonlyArray<number>;
+  readonly locals: ReadonlyMap<CffIndex, ReadonlyArray<number>>;
+  readonly charstring: (owner: CharstringOwner) => Uint8Array;
+}
+
+/** A call the walks saw: where its operand's bytes are, which INDEX it calls, and the subroutine. */
+interface Site {
+  readonly operand: readonly [number, number];
+  readonly kind: 'local' | 'global';
+  readonly index: number;
+}
+
+const ownerKey = (owner: CharstringOwner): string =>
+  owner.kind === 'local' ? `l${String(owner.subrs.start)}:${String(owner.index)}` : `${owner.kind === 'glyph' ? 'g' : 's'}${String(owner.index)}`;
+
+// Adobe Technical Note #5177, 3.2: an integer in the shortest of the forms 32 to 246, 247 to 254 with a second byte, and 28 with two more.
+const type2Integer = (value: number): Array<number> => {
+  if (value >= -107 && value <= 107) {
+    return [value + 139];
+  }
+  if (value >= 108 && value <= 1131) {
+    return [247 + ((value - 108) >> 8), (value - 108) & 0xff];
+  }
+  if (value >= -1131 && value <= -108) {
+    return [251 + ((-value - 108) >> 8), (-value - 108) & 0xff];
+  }
+  return [28, (value >> 8) & 0xff, value & 0xff];
+};
+
+const rangeOf = (table: Uint8Array, layout: CffLayout, owner: CharstringOwner): readonly [number, number] =>
+  objectAt(table, owner.kind === 'glyph' ? layout.charStrings : owner.kind === 'global' ? layout.globalSubrs : owner.subrs, owner.index);
+
+const localsOf = (table: Uint8Array, layout: CffLayout, glyph: number): CffIndex | undefined =>
+  layout.fontDicts[fdIndexOf(table, layout, glyph)]?.privateDict.subrs;
+
+const numbering = (kept: ReadonlyArray<number>): ReadonlyMap<number, number> => new Map(kept.map((index, number) => [index, number] as const));
+
+const all = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
+
+// Whether walkGlyph walks the glyph to its end, reporting to `visitor`, rather than refusing it.
+const walks = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor): boolean => {
+  try {
+    walkGlyph(table, layout, glyph, visitor);
+    return true;
+  } catch (error) {
+    if (error instanceof CharstringRefusalError) {
+      return false;
+    }
+    throw error;
+  }
+};
+
+/**
+ * Plans the subroutines of a subset of `glyphs` (Adobe Technical Note #5177, 2.3 and 4.7) by walking each distinct glyph, .notdef included, with walkGlyph: only the global subroutines and the local subroutines of each Subr INDEX that the walks reach are kept, numbered in source order, and each call's operand is rewritten for the new number and the bias of the new count.
+ * A global subroutine's call of a local one names a subroutine of the Subr INDEX of the glyph's Font DICT, so where glyphs whose Font DICTs have different local Subr INDEXes reach one global subroutine that calls local ones, each of those INDEXes is kept whole under its own numbers and that subroutine's local calls are left as they are.
+ * Every subroutine is kept under its own number when a renumbered program could not be written exactly: when a call's subroutine number is not the integer written just before it in the same charstring, which a number written in the 16.16 fixed form is not, when one charstring is walked with hint masks of different lengths at one offset, so that its bytes parse differently from different callers, or when a rewritten charstring would be longer than 65,535 bytes.
+ * So is it when walkGlyph refuses any of the glyphs, for whatever reason, as a reader that draws what the font has can still draw a program that holds it whole; each walk costs at most charstringStepLimit steps, past which it is refused. A name-keyed font's glyphs reach a plan only after content has shown them, which refuses a glyph whose walk stops (fontObjects).
+ */
+export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: ReadonlyArray<number>): SubroutinePlan => {
+  const distinct = [...new Set([0, ...glyphs])];
+  const sites = new Map<string, Map<number, Site>>();
+  const masks = new Map<string, number>();
+  const globals = new Set<number>();
+  const locals = new Map<CffIndex, Set<number>>();
+  // The local Subr INDEXes each global subroutine called local subroutines under.
+  const globalLocals = new Map<number, Set<CffIndex>>();
+  let exact = true;
+  for (const glyph of distinct) {
+    const subrs = localsOf(table, layout, glyph);
+    if (
+      !walks(table, layout, glyph, {
+        mask: (_, owner, at, bytes) => {
+          const key = `${ownerKey(owner)}@${String(at)}`;
+          if ((masks.get(key) ?? bytes.length) !== bytes.length) {
+            exact = false;
+          }
+          masks.set(key, bytes.length);
+        },
+        call: ({ owner, at, operand, kind, index }) => {
+          if (operand === undefined) {
+            exact = false;
+            return;
+          }
+          const key = ownerKey(owner);
+          const owned = sites.get(key) ?? new Map<number, Site>();
+          sites.set(key, owned);
+          // One parse of a charstring, which equal hint mask lengths make sure of, puts its calls and their operands at the same offsets.
+          owned.set(at, { operand, kind, index });
+          if (kind === 'global') {
+            globals.add(index);
+          } else if (subrs !== undefined) {
+            const reached = locals.get(subrs) ?? new Set<number>();
+            reached.add(index);
+            locals.set(subrs, reached);
+            if (owner.kind === 'global') {
+              const under = globalLocals.get(owner.index) ?? new Set<CffIndex>();
+              under.add(subrs);
+              globalLocals.set(owner.index, under);
+            }
+          }
+        },
+      })
+    ) {
+      return wholePlan(table, layout, distinct);
+    }
+  }
+  const whole = new Set<CffIndex>();
+  for (const under of globalLocals.values()) {
+    if (under.size > 1) {
+      for (const subrs of under) {
+        whole.add(subrs);
+      }
+    }
+  }
+  const keptGlobals = [...globals].toSorted((left, right) => left - right);
+  const keptLocals = new Map(
+    [...locals].map(([subrs, reached]) => [subrs, whole.has(subrs) ? all(subrs.count) : [...reached].toSorted((left, right) => left - right)] as const),
+  );
+  const globalNumbers = numbering(keptGlobals);
+  const localNumbers = new Map([...keptLocals].map(([subrs, kept]) => [subrs, numbering(kept)] as const));
+  // The local Subr INDEX a charstring's local calls name, or undefined where they are left as they are.
+  const localIndexOf = (owner: CharstringOwner): CffIndex | undefined => {
+    if (owner.kind === 'local') {
+      return owner.subrs;
+    }
+    if (owner.kind === 'glyph') {
+      return localsOf(table, layout, owner.index);
+    }
+    const under = globalLocals.get(owner.index);
+    return under?.size === 1 ? [...under][0] : undefined;
+  };
+  const rewrite = (owner: CharstringOwner): Uint8Array => {
+    const [start, end] = rangeOf(table, layout, owner);
+    const owned = sites.get(ownerKey(owner));
+    if (owned === undefined) {
+      return table.slice(start, end);
+    }
+    const subrs = localIndexOf(owner);
+    const parts: Array<Uint8Array> = [];
+    let copied = start;
+    for (const [at, site] of [...owned].toSorted(([left], [right]) => left - right)) {
+      const global = site.kind === 'global';
+      const number = (global ? globalNumbers : subrs === undefined ? undefined : localNumbers.get(subrs))?.get(site.index);
+      if (number !== undefined) {
+        const count = global ? keptGlobals.length : (keptLocals.get(subrs ?? layout.globalSubrs)?.length ?? 0);
+        parts.push(table.subarray(copied, site.operand[0]), Uint8Array.from(type2Integer(number - subroutineBias(count))));
+        copied = at;
+      }
+    }
+    parts.push(table.subarray(copied, end));
+    const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.length;
+    }
+    return bytes;
+  };
+  const cache = new Map<string, Uint8Array>();
+  const charstring = (owner: CharstringOwner): Uint8Array => {
+    const key = ownerKey(owner);
+    let bytes = cache.get(key);
+    if (bytes === undefined) {
+      bytes = rewrite(owner);
+      cache.set(key, bytes);
+    }
+    return bytes;
+  };
+  // The walks' callbacks clear the flag, which narrowing does not follow.
+  const isExact = (): boolean => exact;
+  if (isExact()) {
+    const owners: Array<CharstringOwner> = [
+      ...distinct.map(index => ({ kind: 'glyph', index }) as const),
+      ...keptGlobals.map(index => ({ kind: 'global', index }) as const),
+      ...[...keptLocals].flatMap(([subrs, kept]) => kept.map(index => ({ kind: 'local', subrs, index }) as const)),
+    ];
+    if (owners.every(owner => charstring(owner).length <= 65_535)) {
+      return { renumbered: true, globals: keptGlobals, locals: keptLocals, charstring };
+    }
+  }
+  return wholePlan(table, layout, distinct);
+};
+
+/** Every global subroutine and every subroutine of the local Subr INDEX of each Font DICT the glyphs select, under their own numbers, with every charstring as the font has it. */
+export const wholePlan = (table: Uint8Array, layout: CffLayout, glyphs: ReadonlyArray<number>): SubroutinePlan => {
+  const used = new Set<CffIndex>();
+  for (const glyph of new Set([0, ...glyphs])) {
+    const subrs = localsOf(table, layout, glyph);
+    if (subrs !== undefined && subrs.count > 0) {
+      used.add(subrs);
+    }
+  }
+  return {
+    renumbered: false,
+    globals: all(layout.globalSubrs.count),
+    locals: new Map([...used].map(subrs => [subrs, all(subrs.count)] as const)),
+    charstring: owner => table.slice(...rangeOf(table, layout, owner)),
+  };
+};

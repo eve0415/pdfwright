@@ -1,0 +1,875 @@
+import type { Rectangle } from '../fontModel.ts';
+import type { CffIndex, CffLayout } from './cffTable.ts';
+
+import { fdIndexOf, objectAt } from './cffTable.ts';
+
+// A Type 2 charstring interpreter (Adobe Technical Note #5177, The Type 2 Charstring Format). Every offset an error reports is in the CFF table.
+
+/** The most arguments the argument stack holds (Adobe Technical Note #5177, Appendix B). */
+export const MAX_CHARSTRING_ARGUMENTS = 48;
+
+/** The most stem hints, horizontal and vertical together, a charstring declares (Adobe Technical Note #5177, Appendix B). */
+export const MAX_STEM_HINTS = 96;
+
+/** The most subroutine calls nested below a glyph's charstring (Adobe Technical Note #5177, Appendix B, "Subr nesting, stack limit"). */
+export const MAX_SUBROUTINE_DEPTH = 10;
+
+/** The longest charstring, of a glyph or a subroutine (Adobe Technical Note #5177, Appendix B). */
+export const MAX_CHARSTRING_LENGTH = 65_535;
+
+// Adobe Technical Note #5177, Appendix B: the transient array holds 32 elements.
+const TRANSIENT_ELEMENTS = 32;
+
+/** The steps the walk of a glyph may take: 4,096 plus 64 for each byte of its own charstring. A step is a number, an operator, a byte of a hint mask, or an argument on the stack when a walk that may reuse subroutine walks calls a subroutine, since it reads them all to recognise the state. */
+export const charstringStepLimit = (length: number): number => 4096 + 64 * length;
+
+/** The most subroutine walks one glyph's walk keeps for reuse; each holds at most MAX_CHARSTRING_ARGUMENTS arguments, so what a walk retains is bounded whatever its step budget. Past it, calls are walked in full, within the step budget. */
+export const MAX_REUSED_WALKS = 1024;
+
+/** Why walkGlyph stops before the end of a glyph: `invalid` for a charstring that breaks a rule of Adobe Technical Note #5177, `seac` for endchar with the four arguments of the deprecated seac form (Appendix C), `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH, and `steps` for a walk past charstringStepLimit. */
+export type CharstringRefusalKind = 'invalid' | 'seac' | 'depth' | 'steps';
+
+/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped. Library internal: a CID-keyed font's program keeps its subroutines whole when a glyph it holds is refused (planSubroutines), and a name-keyed font refuses the glyph to content (fontObjects). */
+export class CharstringRefusalError extends Error {
+  readonly kind: CharstringRefusalKind;
+  readonly offset: number;
+
+  constructor(kind: CharstringRefusalKind, message: string, offset: number) {
+    super(message);
+    this.name = 'CharstringRefusalError';
+    this.kind = kind;
+    this.offset = offset;
+  }
+}
+
+/** The bias added to a subroutine number to give its index in an INDEX of `count` subroutines (Adobe Technical Note #5177, 4.7). */
+export const subroutineBias = (count: number): number => (count < 1240 ? 107 : count < 33_900 ? 1131 : 32_768);
+
+/** A charstring: a glyph's, or a subroutine of the global or a local Subr INDEX. */
+export type CharstringOwner =
+  | { readonly kind: 'glyph'; readonly index: number }
+  | { readonly kind: 'global'; readonly index: number }
+  | { readonly kind: 'local'; readonly subrs: CffIndex; readonly index: number };
+
+/** A callsubr or callgsubr operator the walk executed: the charstring it is in, its offset, the bytes of the integer pushed just before it in the same charstring that gave the subroutine number, or undefined when the number was computed, came from elsewhere or was written in the 16.16 fixed form (Adobe Technical Note #5177, 3.2), and the subroutine called. */
+export interface SubroutineCall {
+  readonly owner: CharstringOwner;
+  readonly at: number;
+  readonly operand: readonly [number, number] | undefined;
+  readonly kind: 'local' | 'global';
+  readonly index: number;
+}
+
+/**
+ * What a walk reports as it goes: the path in absolute glyph-space coordinates, each stem hint as its two edges, each hint mask with the charstring it is in, its offset and its bytes, and each subroutine call.
+ * A walk with a path or stem callback walks every call; otherwise a subroutine called again in a state it was walked in is not walked again, so its masks and calls are reported on its first walk only.
+ */
+export interface CharstringVisitor {
+  readonly moveTo?: (x: number, y: number) => void;
+  readonly lineTo?: (x: number, y: number) => void;
+  readonly curveTo?: (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => void;
+  readonly stem?: (direction: 'horizontal' | 'vertical', from: number, to: number) => void;
+  readonly mask?: (operator: 'hintmask' | 'cntrmask', owner: CharstringOwner, at: number, bytes: Uint8Array) => void;
+  readonly call?: (call: SubroutineCall) => void;
+}
+
+/** A glyph's advance width in glyph-space units, the bounding box of the curves and lines it draws, [xMin yMin xMax yMax], or `empty` when it draws none, or `undetermined` when it uses the random operator, the steps its walk took, and the subroutine walks it kept for reuse. */
+export interface GlyphWalk {
+  readonly width: number;
+  readonly bounds: readonly [number, number, number, number] | 'empty' | 'undetermined';
+  readonly steps: number;
+  readonly reusable: number;
+}
+
+type Box = [number, number, number, number];
+
+/** What a subroutine called in one state did, to be reused when it is called again in that state. */
+interface Summary {
+  readonly box: Box | undefined;
+  readonly dx: number;
+  readonly dy: number;
+  readonly stack: ReadonlyArray<number>;
+  readonly stems: number;
+  readonly width: number | undefined;
+  readonly moved: boolean;
+  readonly masked: boolean;
+  readonly ended: boolean;
+  readonly depth: number;
+}
+
+interface Frame {
+  readonly owner: CharstringOwner;
+  readonly end: number;
+  at: number;
+  readonly serial: number;
+  // For a subroutine whose walk may be reused: the state it was called in, the point it started from and whether it stayed independent of the transient array and random.
+  readonly key: string | undefined;
+  readonly x: number;
+  readonly y: number;
+  box: Box | undefined;
+  pure: boolean;
+  depth: number;
+}
+
+const invalid = (message: string, offset: number): CharstringRefusalError => new CharstringRefusalError('invalid', message, offset);
+
+// Adobe Technical Note #5177, 4.1: the arguments of hflex (12 34), flex (12 35), hflex1 (12 36) and flex1 (12 37).
+const FLEX_ARGUMENTS = new Map([
+  [34, 7],
+  [35, 13],
+  [36, 9],
+  [37, 11],
+]);
+const FLEX_NAMES = new Map([
+  [34, 'hflex'],
+  [35, 'flex'],
+  [36, 'hflex1'],
+  [37, 'flex1'],
+]);
+
+const DEFAULT_WIDTH_X = 20;
+const NOMINAL_WIDTH_X = 21;
+
+const growBox = (box: Box | undefined, x: number, y: number): Box =>
+  box === undefined ? [x, y, x, y] : [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)];
+
+const unionBox = (box: Box | undefined, other: Box | undefined): Box | undefined =>
+  other === undefined ? box : growBox(growBox(box, other[0], other[1]), other[2], other[3]);
+
+// The values of t in (0, 1) where one coordinate of a cubic Bézier curve with control values p0 to p3 has a turning point: the roots of its derivative, (d0 − 2d1 + d2)t² + 2(d1 − d0)t + d0, where di is p(i+1) − p(i).
+const extrema = (p0: number, p1: number, p2: number, p3: number): Array<number> => {
+  const d0 = p1 - p0;
+  const d1 = p2 - p1;
+  const d2 = p3 - p2;
+  const a = d0 - 2 * d1 + d2;
+  const b = 2 * (d1 - d0);
+  const roots = a === 0 ? (b === 0 ? [] : [-d0 / b]) : discriminantRoots(a, b, d0);
+  return roots.filter(t => t > 0 && t < 1);
+};
+
+const discriminantRoots = (a: number, b: number, c: number): Array<number> => {
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant < 0) {
+    return [];
+  }
+  // q = −(b + sign(b)√discriminant) / 2 adds two numbers of one sign, so neither root (q / a and c / q) is the difference of nearly equal numbers that −b ± √discriminant cancels to when a is small beside b and c. Where q is 0, b and c are 0 and the double root is t = 0, outside (0, 1).
+  const q = -(b + (b < 0 ? -1 : 1) * Math.sqrt(discriminant)) / 2;
+  return q === 0 ? [] : [q / a, c / q];
+};
+
+const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): number => {
+  const s = 1 - t;
+  return s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3;
+};
+
+/**
+ * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
+ * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
+ * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
+ * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit.
+ */
+export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor = {}): GlyphWalk => {
+  const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
+  const privateOperators = dict?.privateDict.operators;
+  const defaultWidth = privateOperators?.get(DEFAULT_WIDTH_X)?.operands[0] ?? 0;
+  const nominalWidth = privateOperators?.get(NOMINAL_WIDTH_X)?.operands[0] ?? 0;
+  const locals = dict?.privateDict.subrs;
+  const [glyphStart, glyphEnd] = objectAt(table, layout.charStrings, glyph);
+  const limit = charstringStepLimit(glyphEnd - glyphStart);
+  const reuse = visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
+  const summaries = new Map<string, Summary>();
+
+  // The argument stack, and for each argument the offsets of the number that pushed it and of the frame it was pushed in, or −1 for a result.
+  const stack: Array<number> = [];
+  const pushedStart: Array<number> = [];
+  const pushedEnd: Array<number> = [];
+  const pushedIn: Array<number> = [];
+  const transient = new Float64Array(TRANSIENT_ELEMENTS);
+  let stems = 0;
+  let width: number | undefined;
+  let moved = false;
+  let masked = false;
+  let ended = false;
+  let undetermined = false;
+  let x = 0;
+  let y = 0;
+  let steps = 0;
+  let serial = 0;
+  let seed = 1;
+  const frames: Array<Frame> = [];
+  let rootBox: Box | undefined;
+
+  const charge = (count: number, at: number): void => {
+    steps += count;
+    if (steps > limit) {
+      throw new CharstringRefusalError('steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
+    }
+  };
+
+  const top = (): Frame => {
+    const frame = frames.at(-1);
+    if (frame === undefined) {
+      throw invalid('the charstring walk has no frame', glyphStart);
+    }
+    return frame;
+  };
+
+  const push = (value: number, at: number, start = -1, end = -1, frameSerial = -1): void => {
+    if (stack.length === MAX_CHARSTRING_ARGUMENTS) {
+      throw invalid(`a charstring pushes more than ${String(MAX_CHARSTRING_ARGUMENTS)} arguments`, at);
+    }
+    if (!Number.isFinite(value)) {
+      throw invalid('a charstring operator gives a result no double holds', at);
+    }
+    stack.push(value);
+    pushedStart.push(start);
+    pushedEnd.push(end);
+    pushedIn.push(frameSerial);
+  };
+
+  const pop = (at: number): number => {
+    const value = stack.pop();
+    pushedStart.pop();
+    pushedEnd.pop();
+    pushedIn.pop();
+    if (value === undefined) {
+      throw invalid('a charstring operator has too few arguments', at);
+    }
+    return value;
+  };
+
+  const clear = (): void => {
+    stack.length = 0;
+    pushedStart.length = 0;
+    pushedEnd.length = 0;
+    pushedIn.length = 0;
+  };
+
+  const point = (px: number, py: number): void => {
+    const frame = top();
+    frame.box = growBox(frame.box, px, py);
+  };
+
+  const lineTo = (dx: number, dy: number, at: number): void => {
+    if (!moved) {
+      throw invalid('a charstring draws a line before its first moveto', at);
+    }
+    point(x, y);
+    x += dx;
+    y += dy;
+    point(x, y);
+    visitor.lineTo?.(x, y);
+  };
+
+  const curveTo = (dxa: number, dya: number, dxb: number, dyb: number, dxc: number, dyc: number, at: number): void => {
+    if (!moved) {
+      throw invalid('a charstring draws a curve before its first moveto', at);
+    }
+    const [x0, y0] = [x, y];
+    const [x1, y1] = [x0 + dxa, y0 + dya];
+    const [x2, y2] = [x1 + dxb, y1 + dyb];
+    const [x3, y3] = [x2 + dxc, y2 + dyc];
+    point(x0, y0);
+    point(x3, y3);
+    // Each turning point widens the box along its own axis only, so it is recorded with the start's other coordinate, which the curve reaches.
+    for (const t of extrema(x0, x1, x2, x3)) {
+      point(bezier(t, x0, x1, x2, x3), y0);
+    }
+    for (const t of extrema(y0, y1, y2, y3)) {
+      point(x0, bezier(t, y0, y1, y2, y3));
+    }
+    x = x3;
+    y = y3;
+    visitor.curveTo?.(x1, y1, x2, y2, x3, y3);
+  };
+
+  const moveTo = (dx: number, dy: number): void => {
+    moved = true;
+    x += dx;
+    y += dy;
+    visitor.moveTo?.(x, y);
+  };
+
+  // Adobe Technical Note #5177, 4.1 Note 4: the first stack-clearing operator of these takes the width as an extra first argument, which `extra` tells apart by the count of the others.
+  const readWidth = (extra: boolean): void => {
+    if (width === undefined) {
+      width = extra ? nominalWidth + (stack[0] ?? 0) : defaultWidth;
+      if (extra) {
+        stack.shift();
+        pushedStart.shift();
+        pushedEnd.shift();
+        pushedIn.shift();
+      }
+    }
+  };
+
+  const addStems = (direction: 'horizontal' | 'vertical', at: number): void => {
+    // Adobe Technical Note #5177, 3.1 and 4.3: "All hints must be declared at the beginning of the charstring program", and a mask holds a bit for each stem declared there; FreeType ignores stems declared after a mask or once a path has begun, so a later one would give a mask another length than it reads.
+    if (stack.length > 0 && (masked || moved)) {
+      throw invalid('a charstring declares stem hints after its first hint mask or moveto', at);
+    }
+    if (stack.length % 2 !== 0) {
+      throw invalid('a stem hint operator has an odd number of arguments', at);
+    }
+    let edge = 0;
+    for (let index = 0; index < stack.length; index += 2) {
+      const from = edge + (stack[index] ?? 0);
+      const to = from + (stack[index + 1] ?? 0);
+      edge = to;
+      stems++;
+      if (stems > MAX_STEM_HINTS) {
+        throw invalid(`a charstring declares more than ${String(MAX_STEM_HINTS)} stem hints`, at);
+      }
+      visitor.stem?.(direction, from, to);
+    }
+  };
+
+  const markImpure = (): void => {
+    for (const frame of frames) {
+      frame.pure = false;
+    }
+  };
+
+  // Leaves the current frame, with the box of what it drew merged into its caller's, and keeps its summary when its walk can be reused.
+  const leave = (): void => {
+    const frame = frames.pop();
+    if (frame === undefined) {
+      return;
+    }
+    const caller = frames.at(-1);
+    if (caller === undefined) {
+      rootBox = frame.box;
+    } else {
+      caller.box = unionBox(caller.box, frame.box);
+      caller.depth = Math.max(caller.depth, frame.depth + 1);
+    }
+    if (frame.key !== undefined && frame.pure && summaries.size < MAX_REUSED_WALKS) {
+      summaries.set(frame.key, {
+        box: frame.box === undefined ? undefined : [frame.box[0] - frame.x, frame.box[1] - frame.y, frame.box[2] - frame.x, frame.box[3] - frame.y],
+        dx: x - frame.x,
+        dy: y - frame.y,
+        stack: [...stack],
+        stems,
+        width,
+        moved,
+        masked,
+        ended,
+        depth: frame.depth,
+      });
+    }
+  };
+
+  const enter = (owner: CharstringOwner, start: number, end: number, key: string | undefined): void => {
+    if (end - start > MAX_CHARSTRING_LENGTH) {
+      throw invalid(`a charstring is longer than ${String(MAX_CHARSTRING_LENGTH)} bytes`, start);
+    }
+    frames.push({ owner, end, at: start, serial: serial++, key, x, y, box: undefined, pure: true, depth: 0 });
+  };
+
+  const call = (kind: 'local' | 'global', at: number): void => {
+    const frame = top();
+    const subrs = kind === 'local' ? locals : layout.globalSubrs;
+    if (subrs === undefined) {
+      throw invalid('callsubr is used in a font whose Font DICT has no local subroutines', at);
+    }
+    const literal = stack.length > 0 && pushedIn.at(-1) === frame.serial && pushedEnd.at(-1) === at;
+    const operand: readonly [number, number] | undefined = literal ? [pushedStart.at(-1) ?? at, at] : undefined;
+    const number = pop(at);
+    const index = number + subroutineBias(subrs.count);
+    if (!Number.isInteger(index) || index < 0 || index >= subrs.count) {
+      throw invalid(`subroutine number ${String(number)} names no subroutine of ${String(subrs.count)}`, at);
+    }
+    visitor.call?.({ owner: frame.owner, at, operand, kind, index });
+    if (frames.length > MAX_SUBROUTINE_DEPTH) {
+      throw new CharstringRefusalError('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
+    }
+    const owner: CharstringOwner = kind === 'local' ? { kind, subrs, index } : { kind, index };
+    const key = reuse
+      ? `${kind}:${String(index)}:${String(stems)}:${width === undefined ? '' : String(width)}:${moved ? '1' : '0'}${masked ? '1' : '0'}:${stack.join(',')}`
+      : undefined;
+    // Building the key reads every argument, a step each.
+    charge(key === undefined ? 0 : stack.length, at);
+    const summary = key === undefined ? undefined : summaries.get(key);
+    if (summary !== undefined) {
+      if (frames.length + summary.depth > MAX_SUBROUTINE_DEPTH) {
+        throw new CharstringRefusalError('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
+      }
+      frame.depth = Math.max(frame.depth, summary.depth + 1);
+      if (summary.box !== undefined) {
+        frame.box = unionBox(frame.box, [summary.box[0] + x, summary.box[1] + y, summary.box[2] + x, summary.box[3] + y]);
+      }
+      x += summary.dx;
+      y += summary.dy;
+      clear();
+      for (const value of summary.stack) {
+        push(value, at);
+      }
+      stems = summary.stems;
+      width = summary.width;
+      moved = summary.moved;
+      masked = summary.masked;
+      ended = summary.ended;
+      return;
+    }
+    const [start, end] = objectAt(table, subrs, index);
+    enter(owner, start, end, key);
+  };
+
+  // Adobe Technical Note #5177, 4.1: the curve operators that alternate between a horizontal and a vertical tangent, starting with `horizontal`, four arguments to a curve and an optional fifth last.
+  const alternatingCurves = (horizontal: boolean, at: number): void => {
+    const count = stack.length;
+    if (count < 4 || count % 4 > 1) {
+      throw invalid('an hvcurveto or vhcurveto has a count of arguments other than 4n or 4n + 1', at);
+    }
+    let across = horizontal;
+    for (let index = 0; index + 4 <= count; index += 4) {
+      const [a = 0, b = 0, c = 0, d = 0] = stack.slice(index, index + 4);
+      const last = index + 4 === count - 1 ? (stack[count - 1] ?? 0) : 0;
+      if (across) {
+        curveTo(a, 0, b, c, last, d, at);
+      } else {
+        curveTo(0, a, b, c, d, last, at);
+      }
+      across = !across;
+    }
+  };
+
+  // hhcurveto and vvcurveto: four arguments to a curve along one axis, after an optional first argument that offsets the first control point across it.
+  const parallelCurves = (horizontal: boolean, at: number): void => {
+    const count = stack.length;
+    if (count < 4 || count % 4 > 1) {
+      throw invalid('an hhcurveto or vvcurveto has a count of arguments other than 4n or 4n + 1', at);
+    }
+    let index = count % 4;
+    let across = index === 1 ? (stack[0] ?? 0) : 0;
+    for (; index + 4 <= count; index += 4) {
+      const [a = 0, b = 0, c = 0, d = 0] = stack.slice(index, index + 4);
+      if (horizontal) {
+        curveTo(a, across, b, c, d, 0, at);
+      } else {
+        curveTo(across, a, b, c, 0, d, at);
+      }
+      across = 0;
+    }
+  };
+
+  const lines = (horizontal: boolean, at: number): void => {
+    if (stack.length === 0) {
+      throw invalid('an hlineto or vlineto has no arguments', at);
+    }
+    let across = horizontal;
+    for (const value of stack) {
+      if (across) {
+        lineTo(value, 0, at);
+      } else {
+        lineTo(0, value, at);
+      }
+      across = !across;
+    }
+  };
+
+  const expect = (pattern: (count: number) => boolean, name: string, at: number): void => {
+    if (!pattern(stack.length)) {
+      throw invalid(`${name} has ${String(stack.length)} arguments, a count its pattern does not allow`, at);
+    }
+  };
+
+  const arg = (index: number): number => stack[index] ?? 0;
+
+  const operator = (code: number, at: number, next: number): number => {
+    const frame = top();
+    switch (code) {
+      case 1:
+      case 18:
+        readWidth(stack.length % 2 === 1);
+        expect(count => count >= 2, 'hstem', at);
+        addStems('horizontal', at);
+        clear();
+        return next;
+      case 3:
+      case 23:
+        readWidth(stack.length % 2 === 1);
+        expect(count => count >= 2, 'vstem', at);
+        addStems('vertical', at);
+        clear();
+        return next;
+      case 19:
+      case 20: {
+        readWidth(stack.length % 2 === 1);
+        // Adobe Technical Note #5177, 4.3: arguments before a mask declare vertical stems, and the mask holds a bit for each stem, in whole bytes.
+        addStems('vertical', at);
+        clear();
+        const length = Math.ceil(stems / 8);
+        if (next + length > frame.end) {
+          throw invalid('a hint mask runs past the end of its charstring', at);
+        }
+        charge(length, at);
+        masked = true;
+        visitor.mask?.(code === 19 ? 'hintmask' : 'cntrmask', frame.owner, at, table.slice(next, next + length));
+        return next + length;
+      }
+      case 21:
+        readWidth(stack.length === 3);
+        expect(count => count === 2, 'rmoveto', at);
+        moveTo(arg(0), arg(1));
+        clear();
+        return next;
+      case 22:
+        readWidth(stack.length === 2);
+        expect(count => count === 1, 'hmoveto', at);
+        moveTo(arg(0), 0);
+        clear();
+        return next;
+      case 4:
+        readWidth(stack.length === 2);
+        expect(count => count === 1, 'vmoveto', at);
+        moveTo(0, arg(0));
+        clear();
+        return next;
+      case 5:
+        expect(count => count >= 2 && count % 2 === 0, 'rlineto', at);
+        for (let index = 0; index < stack.length; index += 2) {
+          lineTo(arg(index), arg(index + 1), at);
+        }
+        clear();
+        return next;
+      case 6:
+      case 7:
+        lines(code === 6, at);
+        clear();
+        return next;
+      case 8:
+        expect(count => count >= 6 && count % 6 === 0, 'rrcurveto', at);
+        for (let index = 0; index < stack.length; index += 6) {
+          curveTo(arg(index), arg(index + 1), arg(index + 2), arg(index + 3), arg(index + 4), arg(index + 5), at);
+        }
+        clear();
+        return next;
+      case 24: {
+        expect(count => count >= 8 && (count - 2) % 6 === 0, 'rcurveline', at);
+        const curves = stack.length - 2;
+        for (let index = 0; index < curves; index += 6) {
+          curveTo(arg(index), arg(index + 1), arg(index + 2), arg(index + 3), arg(index + 4), arg(index + 5), at);
+        }
+        lineTo(arg(curves), arg(curves + 1), at);
+        clear();
+        return next;
+      }
+      case 25: {
+        expect(count => count >= 8 && count % 2 === 0, 'rlinecurve', at);
+        const linesEnd = stack.length - 6;
+        for (let index = 0; index < linesEnd; index += 2) {
+          lineTo(arg(index), arg(index + 1), at);
+        }
+        curveTo(arg(linesEnd), arg(linesEnd + 1), arg(linesEnd + 2), arg(linesEnd + 3), arg(linesEnd + 4), arg(linesEnd + 5), at);
+        clear();
+        return next;
+      }
+      case 26:
+      case 27:
+        parallelCurves(code === 27, at);
+        clear();
+        return next;
+      case 30:
+      case 31:
+        alternatingCurves(code === 31, at);
+        clear();
+        return next;
+      case 10:
+      case 29:
+        call(code === 10 ? 'local' : 'global', at);
+        return next;
+      case 11:
+        if (frames.length === 1) {
+          throw invalid("return is used in a glyph's own charstring", at);
+        }
+        leave();
+        return -1;
+      case 14: {
+        readWidth(stack.length === 1 || stack.length === 5);
+        if (stack.length === 4) {
+          throw new CharstringRefusalError('seac', 'a charstring ends with the deprecated seac form of endchar, which composes standard-encoded glyphs', at);
+        }
+        expect(count => count === 0, 'endchar', at);
+        ended = true;
+        return -1;
+      }
+      default:
+        throw invalid(`the charstring operator ${String(code)} is reserved`, at);
+    }
+  };
+
+  const escapedOperator = (code: number, at: number): void => {
+    switch (code) {
+      // Adobe Technical Note #5177, Appendix C: dotsection is deprecated and "has always been treated as a no-op".
+      case 0:
+        clear();
+        return;
+      case 3:
+      case 4: {
+        const right = pop(at);
+        const left = pop(at);
+        push(code === 3 ? Number(left !== 0 && right !== 0) : Number(left !== 0 || right !== 0), at);
+        return;
+      }
+      case 5:
+        push(Number(pop(at) === 0), at);
+        return;
+      case 9:
+        push(Math.abs(pop(at)), at);
+        return;
+      case 10:
+      case 11:
+      case 12:
+      case 15:
+      case 24: {
+        const right = pop(at);
+        const left = pop(at);
+        if (code === 12 && right === 0) {
+          throw invalid('a charstring divides by zero', at);
+        }
+        push(code === 10 ? left + right : code === 11 ? left - right : code === 12 ? left / right : code === 15 ? Number(left === right) : left * right, at);
+        return;
+      }
+      case 14:
+        push(-pop(at), at);
+        return;
+      case 18:
+        pop(at);
+        return;
+      case 20: {
+        const index = pop(at);
+        const value = pop(at);
+        transient[elementOf(index, at)] = value;
+        markImpure();
+        return;
+      }
+      case 21:
+        push(transient[elementOf(pop(at), at)] ?? 0, at);
+        markImpure();
+        return;
+      case 22: {
+        const v2 = pop(at);
+        const v1 = pop(at);
+        const s2 = pop(at);
+        const s1 = pop(at);
+        push(v1 <= v2 ? s1 : s2, at);
+        return;
+      }
+      case 23:
+        // A value in (0, 1] from a fixed sequence; a glyph that uses it has no determined outline.
+        seed = (seed * 16_807) % 2_147_483_647;
+        push(seed / 2_147_483_647, at);
+        undetermined = true;
+        markImpure();
+        return;
+      case 26: {
+        const value = pop(at);
+        if (value < 0) {
+          throw invalid('a charstring takes the square root of a negative number', at);
+        }
+        push(Math.sqrt(value), at);
+        return;
+      }
+      case 27: {
+        const value = pop(at);
+        push(value, at);
+        push(value, at);
+        return;
+      }
+      case 28: {
+        const second = pop(at);
+        const first = pop(at);
+        push(second, at);
+        push(first, at);
+        return;
+      }
+      case 29: {
+        const index = pop(at);
+        // "If i is negative, the top element is copied"; past the bottom of the stack, the result is undefined.
+        const position = index < 0 ? stack.length - 1 : stack.length - 1 - Math.trunc(index);
+        if (stack.length === 0 || position < 0) {
+          throw invalid(`index ${String(index)} reaches past the bottom of the argument stack`, at);
+        }
+        push(stack[position] ?? 0, at);
+        return;
+      }
+      case 30: {
+        const shift = pop(at);
+        const count = pop(at);
+        if (!Number.isInteger(count) || count < 0 || count > stack.length || !Number.isInteger(shift)) {
+          throw invalid(`roll of ${String(count)} elements by ${String(shift)} does not fit the argument stack`, at);
+        }
+        if (count > 0) {
+          const elements = stack.splice(stack.length - count, count);
+          const by = ((shift % count) + count) % count;
+          const rolled = [...elements.slice(count - by), ...elements.slice(0, count - by)];
+          pushedStart.length = stack.length;
+          pushedEnd.length = stack.length;
+          pushedIn.length = stack.length;
+          for (const value of rolled) {
+            push(value, at);
+          }
+        }
+        return;
+      }
+      case 34:
+      case 35:
+      case 36:
+      case 37:
+        flex(code, at);
+        clear();
+        return;
+      default:
+        throw invalid(`the charstring operator 12 ${String(code)} is reserved`, at);
+    }
+  };
+
+  const elementOf = (index: number, at: number): number => {
+    if (!Number.isInteger(index) || index < 0 || index >= TRANSIENT_ELEMENTS) {
+      throw invalid(`transient array element ${String(index)} is not from 0 to ${String(TRANSIENT_ELEMENTS - 1)}`, at);
+    }
+    return index;
+  };
+
+  // Adobe Technical Note #5177, 4.1: hflex, flex, hflex1 and flex1, each two curves; the flex depth only says when a renderer may draw them straight.
+  const flex = (code: number, at: number): void => {
+    expect(count => count === FLEX_ARGUMENTS.get(code), FLEX_NAMES.get(code) ?? 'flex', at);
+    const a = arg;
+    if (code === 34) {
+      curveTo(a(0), 0, a(1), a(2), a(3), 0, at);
+      curveTo(a(4), 0, a(5), -a(2), a(6), 0, at);
+    } else if (code === 35) {
+      curveTo(a(0), a(1), a(2), a(3), a(4), a(5), at);
+      curveTo(a(6), a(7), a(8), a(9), a(10), a(11), at);
+    } else if (code === 36) {
+      curveTo(a(0), a(1), a(2), a(3), a(4), 0, at);
+      curveTo(a(5), 0, a(6), a(7), a(8), -(a(1) + a(3) + a(7)), at);
+    } else {
+      const dx = a(0) + a(2) + a(4) + a(6) + a(8);
+      const dy = a(1) + a(3) + a(5) + a(7) + a(9);
+      const horizontal = Math.abs(dx) > Math.abs(dy);
+      curveTo(a(0), a(1), a(2), a(3), a(4), a(5), at);
+      curveTo(a(6), a(7), a(8), a(9), horizontal ? a(10) : -dx, horizontal ? -dy : a(10), at);
+    }
+  };
+
+  // The walk's flags change inside the closures above, which narrowing does not follow.
+  const finished = (): boolean => ended;
+  const determined = (): boolean => !undetermined;
+  enter({ kind: 'glyph', index: glyph }, glyphStart, glyphEnd, undefined);
+  while (!finished()) {
+    const frame = top();
+    if (frame.at >= frame.end) {
+      throw invalid(frames.length === 1 ? 'a glyph charstring ends without endchar' : 'a subroutine ends without return or endchar', frame.end);
+    }
+    const at = frame.at;
+    const byte = table[at] ?? 0;
+    charge(1, at);
+    const need = (length: number): void => {
+      if (at + length > frame.end) {
+        throw invalid('a number runs past the end of its charstring', at);
+      }
+    };
+    // Adobe Technical Note #5177, 3.2 and Table 1: numbers; 3.3: operators, 12 escaping a second byte.
+    if (byte >= 32 && byte <= 246) {
+      push(byte - 139, at, at, at + 1, frame.serial);
+      frame.at = at + 1;
+    } else if (byte >= 247 && byte <= 254) {
+      need(2);
+      const magnitude = (byte - (byte <= 250 ? 247 : 251)) * 256 + (table[at + 1] ?? 0) + 108;
+      push(byte <= 250 ? magnitude : -magnitude, at, at, at + 2, frame.serial);
+      frame.at = at + 2;
+    } else if (byte === 28) {
+      need(3);
+      const value = (table[at + 1] ?? 0) * 256 + (table[at + 2] ?? 0);
+      push(value >= 0x80_00 ? value - 0x1_00_00 : value, at, at, at + 3, frame.serial);
+      frame.at = at + 3;
+    } else if (byte === 255) {
+      need(5);
+      const value = (((table[at + 1] ?? 0) << 24) | ((table[at + 2] ?? 0) << 16) | ((table[at + 3] ?? 0) << 8) | (table[at + 4] ?? 0)) / 65_536;
+      // A Fixed is not written as a subroutine number: FreeType refuses a call whose number is one, so rewriting it as an integer would draw what the source does not.
+      push(value, at);
+      frame.at = at + 5;
+    } else if (byte === 12) {
+      need(2);
+      escapedOperator(table[at + 1] ?? 0, at);
+      frame.at = at + 2;
+    } else {
+      // An operator may leave its frame (return) or enter another (a call), so the frame's position moves on first.
+      frame.at = at + 1;
+      const next = operator(byte, at, at + 1);
+      if (next >= 0) {
+        frame.at = next;
+      }
+    }
+  }
+  while (frames.length > 0) {
+    leave();
+  }
+  return { width: width ?? defaultWidth, bounds: determined() ? (rootBox ?? 'empty') : 'undetermined', steps, reusable: summaries.size };
+};
+
+// A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes.
+const MAX_GLYPH_EMS = 16;
+
+/** Why and where walkGlyph stops before the end of a glyph. */
+export interface CharstringRefusal {
+  readonly kind: CharstringRefusalKind;
+  readonly message: string;
+  readonly offset: number;
+}
+
+/** What the walks of a CFF font's glyphs give: each glyph's bounds, for a glyph walkGlyph does not walk to its end why, and for one it does the first call whose subroutine number the charstring computes. */
+export interface CffGlyphWalks {
+  /** The glyph's bounds in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems. */
+  readonly bounds: (glyph: number) => Rectangle | 'empty' | undefined;
+  /** Why walkGlyph refuses the glyph, or undefined when it walks the glyph to its end or the index is past the glyph count. */
+  readonly refusal: (glyph: number) => CharstringRefusal | undefined;
+  /** The offset of the first callsubr or callgsubr the glyph's walk executes whose subroutine number is not an integer written just before it in the same charstring (SubroutineCall `operand`), or undefined when there is none, the walk is refused or the index is past the glyph count. */
+  readonly computedCall: (glyph: number) => number | undefined;
+}
+
+/**
+ * Walks the glyphs of a CFF font as they are asked for, each at most once for the life of the returned lookups.
+ * What it keeps is at most one entry per glyph of the font, a CharStrings INDEX of at most 65,535, each a box of four numbers, a refusal or a call's offset; a font record holds one for as long as it lives, so a glyph content shows again is not walked again.
+ */
+export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: number): CffGlyphWalks => {
+  const walks = new Map<
+    number,
+    { readonly box: Rectangle | 'empty' | undefined; readonly refusal: CharstringRefusal | undefined; readonly computedCall: number | undefined }
+  >();
+  const walkOf = (glyph: number) => {
+    if (!Number.isInteger(glyph) || glyph < 0 || glyph >= layout.charStrings.count) {
+      return undefined;
+    }
+    let walk = walks.get(glyph);
+    if (walk === undefined) {
+      let computedCall: number | undefined;
+      try {
+        const { bounds } = walkGlyph(table, layout, glyph, {
+          call: call => {
+            if (call.operand === undefined) {
+              computedCall ??= call.at;
+            }
+          },
+        });
+        const box =
+          bounds === 'empty'
+            ? 'empty'
+            : bounds !== 'undetermined' && bounds[2] - bounds[0] <= MAX_GLYPH_EMS * unitsPerEm && bounds[3] - bounds[1] <= MAX_GLYPH_EMS * unitsPerEm
+              ? ([bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm] as const)
+              : undefined;
+        walk = { box, refusal: undefined, computedCall };
+      } catch (error) {
+        if (!(error instanceof CharstringRefusalError)) {
+          throw error;
+        }
+        walk = { box: undefined, refusal: { kind: error.kind, message: error.message, offset: error.offset }, computedCall: undefined };
+      }
+      walks.set(glyph, walk);
+    }
+    return walk;
+  };
+  return { bounds: glyph => walkOf(glyph)?.box, refusal: glyph => walkOf(glyph)?.refusal, computedCall: glyph => walkOf(glyph)?.computedCall };
+};

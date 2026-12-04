@@ -336,6 +336,13 @@ describe('syntheticCff', () => {
   });
 
   it.each([
+    ['two global subroutines', [[11], [139, 6, 11]]],
+    ['an empty Global Subr INDEX', []],
+  ])('writes %s supplied in place of the generated chain', (_, globalSubrs) => {
+    expect(unpack(readTables(syntheticCff({ ...fixture, subroutineDepth: 3, globalSubrs }))).globals.map(data => [...data])).toStrictEqual(globalSubrs);
+  });
+
+  it.each([
     { malformed: 'decreasing-index-offsets', header: [0, 4, 1, 1, 0, 17, 32, 35] },
     { malformed: 'index-offsize-zero', header: [0, 4, 0, 1, 2, 17, 32, 35] },
     { malformed: 'index-offsize-five', header: [0, 4, 5, 1, 2, 17, 32, 35] },

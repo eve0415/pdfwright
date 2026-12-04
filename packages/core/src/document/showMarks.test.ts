@@ -2,13 +2,14 @@ import type { PageText } from '../inspect/text/extractText.ts';
 import type { TextBuilder } from './textObject.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { MissingGlyphError } from '../error/validationError.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
 import { splitByFont } from '../font/embed/splitByFont.ts';
+import { openTypeInternalsOf } from '../font/fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
@@ -495,42 +496,40 @@ describe('combining marks in show', () => {
   });
 });
 
-describe('combining marks in show with a CFF font', () => {
-  // No glyph bounds are read from charstrings, so the boxes below reach only the charstrings, never placement. The font maps á (U+00E1) and not が (U+304C).
-  const CFF = parseOpenTypeFont(
-    syntheticCff({
-      name: 'Cff-Marks',
-      glyphs: [
-        { advance: 500 },
-        { advance: 720, box: [100, -100, 580, 620] },
-        { advance: 1000, box: [110, 400, 310, 500] },
-        { advance: 0, box: [-280, -200, -160, -80] },
-        { advance: 1000, box: [40, 0, 900, 810] },
-        { advance: 0, box: [800, 600, 950, 750] },
-        { advance: 300, box: [0, 600, 250, 750] },
-        { advance: 490, box: [10, 0, 420, 430] },
-        { advance: 490, box: [10, 0, 420, 700] },
-      ],
-      characters: [
-        [0x51, 1],
-        [0x3_01, 2],
-        [0x3_23, 3],
-        [0x30_4b, 4],
-        [0x30_99, 5],
-        [0x30_9a, 6],
-        [0x61, 7],
-        [0xe1, 8],
-      ],
-      keying: { kind: 'cid', fontDicts: [{}] },
-    }),
-  );
+const origins = (page: PageText): Array<Array<number>> => page.glyphs.map(glyph => glyph.origin.map(position => Number(position.toFixed(8))));
 
-  const showCff = (input: string): PageText => {
+describe('combining marks in show with a CFF font', () => {
+  // The same glyphs as a CFF font and as a TrueType font: each CFF charstring draws its box, which the TrueType glyph's header states. The fonts map á (U+00E1) and not が (U+304C).
+  const glyphs = [
+    { advance: 500 },
+    { advance: 720, box: [100, -100, 580, 620] },
+    { advance: 1000, box: [110, 400, 310, 500] },
+    { advance: 0, box: [-280, -200, -160, -80] },
+    { advance: 1000, box: [40, 0, 900, 810] },
+    { advance: 0, box: [800, 600, 950, 750] },
+    { advance: 300, box: [0, 600, 250, 750] },
+    { advance: 490, box: [10, 0, 420, 430] },
+    { advance: 490, box: [10, 0, 420, 700] },
+  ] as const;
+  const characters = [
+    [0x51, 1],
+    [0x3_01, 2],
+    [0x3_23, 3],
+    [0x30_4b, 4],
+    [0x30_99, 5],
+    [0x30_9a, 6],
+    [0x61, 7],
+    [0xe1, 8],
+  ] as const;
+  const CFF = parseOpenTypeFont(syntheticCff({ name: 'Cff-Marks', glyphs, characters, keying: { kind: 'cid', fontDicts: [{}] } }));
+  const TRUE_TYPE = parseOpenTypeFont(syntheticTrueType({ name: 'TrueType-Marks', glyphs, characters }));
+
+  const showIn = (font: typeof CFF, input: string): PageText => {
     const document = createDocument();
-    const font = embedFont(document, CFF);
+    const handle = embedFont(document, font);
     document.addPage(PAGE).draw(content => {
       content.text(text => {
-        text.font(font, 20);
+        text.font(handle, 20);
         text.matrix(1, 0, 0, 1, 20, 40);
         text.show(input);
       });
@@ -539,21 +538,21 @@ describe('combining marks in show with a CFF font', () => {
   };
 
   it.each([
-    // Positioned marks are drawn before their base. Q is 720 units wide: the acute (1,000 wide) and the dot below (0 wide) are centred on its advance, at the font's own height, with no stacking gap.
+    // Positioned marks are drawn before their base, centred on its ink: Q's ink spans 100 to 580 and −100 to 620; the acute (110 to 310 and 400 to 500) sits 1/16 em above it and the dot below (−280 to −160 and −200 to −80) 1/16 em below it.
     [
       'Q\u0301\u0323a',
       [
-        [17.2, 40],
-        [27.2, 40],
+        [22.6, 45.65],
+        [31.2, 38.35],
         [20, 40],
         [34.4, 40],
       ],
     ],
-    // A kana voicing mark starts at the base's origin, or at the end of its advance when it has none, and moves left by as much as its advance passes the base's.
+    // A kana voicing mark starts at the base's origin, or at the end of its advance when it has none, and moves left by as much as its ink passes the base's advance.
     [
       '\u304B\u3099',
       [
-        [40, 40],
+        [21, 40],
         [20, 40],
       ],
     ],
@@ -572,9 +571,47 @@ describe('combining marks in show with a CFF font', () => {
         [29.8, 40],
       ],
     ],
-  ] as const)('places the marks of %s with zero advance from the glyph advances alone', (input, origins) => {
-    const page = showCff(input);
-    expect(page.glyphs.map(glyph => glyph.origin.map(position => Number(position.toFixed(8))))).toStrictEqual(origins);
+  ] as const)('places the marks of %s from the ink its charstrings draw, as from a TrueType font with those glyph boxes', (input, expected) => {
+    const page = showIn(CFF, input);
+    expect(origins(page)).toStrictEqual(expected);
+    expect(origins(showIn(TRUE_TYPE, input))).toStrictEqual(expected);
     expect(sources(page)).toBe(input);
+  });
+
+  it('places the marks of a font of 2,048 units to the em from its ink in ems, as from a TrueType font of 2,048 units to the em', () => {
+    const cff = parseOpenTypeFont(syntheticCff({ name: 'Cff-Marks', unitsPerEm: 2048, glyphs, characters, keying: { kind: 'cid', fontDicts: [{}] } }));
+    const trueType = parseOpenTypeFont(syntheticTrueType({ name: 'TrueType-Marks', unitsPerEm: 2048, glyphs, characters }));
+    // The fonts' advances and ink over 2,048 units to the em: a's origin is Q's, 20, plus 720 / 2,048 × 20 = 7.03125.
+    const input = 'Q\u0301\u0323a\u304B\u3099';
+    const expected = [
+      [21.2695312, 43.39844],
+      [25.46875, 38.55469],
+      [20, 40],
+      [27.03125, 40],
+      [32.3046874, 40],
+      [31.8164062, 40],
+    ];
+    expect(origins(showIn(cff, input))).toStrictEqual(expected);
+    expect(origins(showIn(trueType, input))).toStrictEqual(expected);
+  });
+
+  it('walks the charstring of each glyph of a marked cluster once however many times content shows it', () => {
+    // Each walk reads defaultWidthX (20) from the Private DICT once, and nothing else reads it while content is drawn.
+    const font = parseOpenTypeFont(syntheticCff({ name: 'Cff-Marks', glyphs, characters, keying: { kind: 'cid', fontDicts: [{}] } }));
+    const internals = openTypeInternalsOf(font);
+    const operators = internals?.outlines === 'cff' ? internals.cff.fontDicts[0]?.privateDict.operators : undefined;
+    expect(operators).toBeDefined();
+    const document = createDocument();
+    const handle = embedFont(document, font);
+    const reads = operators === undefined ? undefined : vi.spyOn(operators, 'get');
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(handle, 20);
+        for (let index = 0; index < 1000; index++) {
+          text.show('Q\u0301');
+        }
+      });
+    });
+    expect(reads?.mock.calls.filter(([key]) => key === 20)).toHaveLength(2);
   });
 });

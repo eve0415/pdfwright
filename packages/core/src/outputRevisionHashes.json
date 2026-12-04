@@ -1,9 +1,10 @@
 {
-  "revision": 3,
+  "revision": 4,
   "hashes": {
     "classic": "b7a482bc6ac6fddbffcc353ae531fe3857f38d4750ae32781419716bbbcb10eb",
     "packed": "0a326d70a7c38c3367725e045bf65a9c81c3c7860f7ce3a2e429ab7f388e67e4",
     "combiningMarks": "d53606345f397a8f876c23c22efa9e0cec8cd6b3e35afb6a1c65cee4baf27ff4",
+    "cffCombiningMarks": "0c91f83818c4d7e8a389e9214965385f14bc038b48cba4a03fb36f4b73be0749",
     "placed": "577c26cec64c3ef9b45018f07e9b5d2b8ac316159ad5e12ad38d3507100339ff",
     "edited": "0b9c12d2290b8f78b70544def93611c3167676637263cb54dc4557d16a747830",
     "editedPacked": "bddef7e843316bb5c0053bae8e95155c8d47576b420667392f680c85c47d01fb",
@@ -13,6 +14,6 @@
     "progressiveJpegEdit": "93cc70c520d063017671abf90ad45c4974abdf9775c889ad587203ff1b4fcb40",
     "cmykPdfX": "70ac83c750b70e2c6e8da660d8c917db6869059bc92ec46bbe9f32fb91fb4515",
     "cmykMesh": "254903e7c733fc9bc960625bafff70b68ca2825833c2a1d89775f85bce4faeb4",
-    "cffFont": "ca2bd9fd63f7f9b6c438e8921ebc88f4edbf0e388562ad88fe06ecbcd0d4959e"
+    "cffFont": "5dfb974b238d6570157a0c113004d1b4c1e02de2b7c3efa45ebdc2b9347ace51"
   }
 }

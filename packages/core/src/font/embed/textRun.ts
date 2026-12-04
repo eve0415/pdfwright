@@ -4,7 +4,6 @@ import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 import type { MarkPlacement } from './markPlacement.ts';
 
 import { hasMarkCodePoints, mapCluster, sourceClusters, textUnits } from '../fontFile/textUnits.ts';
-import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
 import { markPlacer } from './markPlacement.ts';
 
@@ -39,6 +38,7 @@ export const textRun = (
   font: OpenTypeFont,
   internals: OpenTypeInternals,
   placeMarks: boolean,
+  bounds: TrueTypeGlyphBounds['bounds'] | undefined,
   missing: (codePoint: number, index: number) => never,
 ): TextRun => {
   if (!hasMarkCodePoints(text)) {
@@ -53,7 +53,6 @@ export const textRun = (
   const units: Array<EncodedTextUnit> = [];
   const spans: Array<TextSpan> = [];
   const scale = 1000 / font.unitsPerEm;
-  let bounds: TrueTypeGlyphBounds['bounds'] | undefined;
   for (const cluster of sourceClusters(text)) {
     const { glyphs, composed } = mapCluster(cluster.units, font, internals);
     const base = glyphs[0];
@@ -80,11 +79,6 @@ export const textRun = (
     let placeMark: ReturnType<typeof markPlacer> | undefined;
     for (const glyph of glyphs) {
       if (placeMarks && glyph.mark) {
-        const loca = internals.tables.get('loca');
-        const glyf = internals.tables.get('glyf');
-        if (bounds === undefined && internals.outlines === 'truetype' && loca !== undefined && glyf !== undefined) {
-          bounds = glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
-        }
         placeMark ??= markPlacer(bounds?.(base.glyph), font.advanceWidth(base.glyph) * scale);
         marks.push(placeMark(bounds?.(glyph.glyph), font.advanceWidth(glyph.glyph) * scale, glyph.codePoint));
         units.push({ glyph: glyph.glyph, text: '', positioned: true });

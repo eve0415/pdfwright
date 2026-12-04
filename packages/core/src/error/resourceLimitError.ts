@@ -19,6 +19,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `content-stream-depth` — The fixed ceiling on nested content streams during interpretation.
  * - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
  * - `font-character-codes` — Distinct glyph and source-text pairs an embedded font shows, at most 65,535 for TrueType outlines, the two-byte codes after CID 0, and 65,534 for CFF outlines, whose program holds a glyph for each code and .notdef in an INDEX of at most 65,535.
+ * - `font-charstring-steps` — Steps walking a name-keyed CFF glyph's charstring and the subroutines it calls, at most 4,096 plus 64 for each byte of the glyph's charstring.
  * - `font-program-bytes` — The charstrings an embedded CFF font's program holds, one for each code that shows a glyph and one for .notdef, would take more than the font's `CFF ` table.
  * - `font-unicode-bytes` — An embedded font retains more than 1 MiB of UTF-16 mapping bytes.
  * - `glyph-run-glyphs` — A glyph run contains more than 65,535 glyphs.
@@ -103,6 +104,7 @@ export type ResourceLimitReason =
   | 'content-stream-depth'
   | 'cover-comparisons'
   | 'font-character-codes'
+  | 'font-charstring-steps'
   | 'font-program-bytes'
   | 'font-unicode-bytes'
   | 'glyph-run-glyphs'

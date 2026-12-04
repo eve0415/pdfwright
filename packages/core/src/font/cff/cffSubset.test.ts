@@ -6,21 +6,21 @@ import { describe, expect, it } from 'vitest';
 
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 
-import { cffSubset } from './cffSubset.ts';
+import { cffSubset, hasUnitsPerEmScale } from './cffSubset.ts';
 import { checkCffTable, fdIndexOf, objectAt } from './cffTable.ts';
 
-// A CID-keyed font of 2,048 units to the em, so the Top DICT has a FontMatrix, with CIDs apart from glyph indexes and four Font DICTs: FD 1 has an identity FontMatrix, applied after the Top DICT's, and two local subroutines of its own, FD 2 none, FD 3 an empty Subr INDEX; FD 0 holds only glyph 2, which no fixture below shows.
+// A CID-keyed font of 2,048 units to the em, so the Top DICT has a FontMatrix, with CIDs apart from glyph indexes and four Font DICTs: FD 1 has an identity FontMatrix, applied after the Top DICT's, and two local subroutines of its own, of which its glyphs reach the first through the global subroutine, FD 2 none, FD 3 an empty Subr INDEX, and the glyphs of FD 2 and FD 3 draw nothing; FD 0 holds only glyph 2, which no fixture below shows.
 // The Top DICT adds ItalicAngle −12, UniqueID 7 and Notice (SID 391); each Font DICT adds FontName (SID 391) and PaintType 0; each Private DICT adds StdVW 88 and BlueValues −20 0.
 const SOURCE: SyntheticCffOptions = {
   name: 'SubsetTest',
   unitsPerEm: 2048,
   glyphs: [
-    { advance: 1000, box: [50, 0, 950, 1400], fd: 2 },
+    { advance: 1000, fd: 2 },
     { advance: 1100, box: [60, 0, 1000, 1500], cid: 900, fd: 1 },
     { advance: 1200, box: [70, 0, 1100, 1600], cid: 17, fd: 0 },
-    { advance: 1300, box: [80, -100, 1200, 1700], cid: 5, fd: 2 },
+    { advance: 1300, cid: 5, fd: 2 },
     { advance: 1400, box: [90, -200, 1300, 1800], cid: 6, fd: 1 },
-    { advance: 1500, box: [100, -300, 1400, 1900], cid: 30, fd: 3 },
+    { advance: 1500, cid: 30, fd: 3 },
   ],
   characters: [[0x41, 1]],
   subroutineDepth: 2,
@@ -32,8 +32,8 @@ const SOURCE: SyntheticCffOptions = {
         nominalWidthX: 1500,
         fontMatrix: [1, 0, 0, 1, 0, 0],
         localSubrs: [
-          [139, 11],
-          [140, 141, 11],
+          [5, 11],
+          [139, 139, 5, 11],
         ],
       },
       { defaultWidthX: 1000, localSubrs: 'none' },
@@ -105,7 +105,7 @@ describe('cffSubset', () => {
     );
   });
 
-  it('keeps the Font DICTs of the glyphs shown, in source order, with their numeric operators, Private DICTs and local subroutines', () => {
+  it('keeps the Font DICTs of the glyphs shown, in source order, with their numeric operators, Private DICTs and the local subroutines their glyphs reach', () => {
     const { subset, layout } = written([4, 1, 4, 3]);
     const { bytes } = subset;
     // .notdef and glyph 3 are in FD 2, glyphs 4 and 1 in FD 1: the written FDs are source FDs 1 and 2.
@@ -119,13 +119,7 @@ describe('cffSubset', () => {
     expect(layout.fontDicts.map(dict => operatorBytes(bytes, dict.privateDict.operators).filter(([key]) => key !== 19))).toStrictEqual(
       fds.map(dict => (dict === undefined ? [] : operatorBytes(SOURCE_TABLE, dict.privateDict.operators).filter(([key]) => key !== 19))),
     );
-    expect(subroutines(bytes, layout)).toStrictEqual([
-      [
-        [139, 11],
-        [140, 141, 11],
-      ],
-      undefined,
-    ]);
+    expect(subroutines(bytes, layout)).toStrictEqual([[[5, 11]], undefined]);
     // The Top DICT keeps ItalicAngle, FontMatrix and FontBBox, and drops UniqueID, Notice and the CharstringType the source states.
     const kept = new Set([1202, 1207, 5]);
     expect(operatorBytes(bytes, layout.topDict).filter(([key]) => kept.has(key))).toStrictEqual(
@@ -194,6 +188,23 @@ describe('cffSubset', () => {
     expect(one?.privateDict.subrs?.start).toBe(other?.privateDict.subrs?.start);
     // The second Private DICT, then the one Subr INDEX, end the program.
     expect([other?.privateDict.end, other?.privateDict.subrs?.end]).toStrictEqual([other?.privateDict.subrs?.start, shared.subset.bytes.length]);
+  });
+
+  it('writes a name-keyed font as CID-keyed, its Private DICT under the one Font DICT and its font operators, FontMatrix included, in the Top DICT only', () => {
+    // At 2,048 units to the em the generator writes a Top DICT FontMatrix of 1 / 2,048, which would apply twice if the Font DICT held it as well.
+    const options: SyntheticCffOptions = { ...SOURCE, keying: { kind: 'name' }, extraDict: { top: [127, 12, 2], private: [227, 11] }, charsetFormat: 0 };
+    const table = syntheticCffTable(options).bytes;
+    const source = checkCffTable(table, SOURCE.glyphs.length);
+    const { subset, layout } = written([4, 1], table, source);
+    expect([source.keying, layout.keying]).toStrictEqual(['name', 'cid']);
+    expect(layout.fontDicts.map(dict => [...dict.operators.keys()])).toStrictEqual([[18]]);
+    expect(operatorBytes(subset.bytes, layout.topDict).filter(([key]) => key === 1207 || key === 1202)).toStrictEqual(
+      operatorBytes(table, source.topDict).filter(([key]) => key === 1207 || key === 1202),
+    );
+    expect([hasUnitsPerEmScale(layout, 2048), hasUnitsPerEmScale(layout, 1000)]).toStrictEqual([true, false]);
+    expect([0, 1, 2].map(gid => privateOf(subset.bytes, layout, gid))).toStrictEqual([0, 4, 1].map(glyph => privateOf(table, source, glyph)));
+    expect([0, 1, 2].map(gid => charstring(subset.bytes, layout, gid))).toStrictEqual([0, 4, 1].map(glyph => charstring(table, source, glyph)));
+    expect(subset.fontDicts).toStrictEqual([0]);
   });
 
   describe('properties', () => {
