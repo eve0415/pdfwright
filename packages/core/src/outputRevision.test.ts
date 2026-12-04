@@ -47,7 +47,7 @@ const expectedInputs = {
   progressiveJpegSource: 'c572ed969c98d830584e60158e61fb8be7e4b740a640274c6e40d48c3a7f23e0',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
-  cffFontProgram: '2500103a2aca73211254a44e531a8a2ec535121bc7432263594fc6d51f525086',
+  cffFontProgram: '1c765fe00d0255b1089a126d20ade617023fe158e144ddba6cf01ee11cdf4573',
 };
 const mediaBox = rect(pt(0), pt(0), pt(100), pt(80));
 const date = pdfDate({ year: 2026, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
@@ -173,8 +173,8 @@ const cffFontProgram = () =>
         {
           fontMatrix: [1, 0, 0, 1, 0, 0],
           localSubrs: [
-            [139, 11],
-            [140, 11],
+            [139, 139, 5, 11],
+            [140, 139, 5, 11],
           ],
         },
       ],

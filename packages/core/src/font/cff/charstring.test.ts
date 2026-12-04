@@ -1,0 +1,547 @@
+import type { CffLayout } from './cffTable.ts';
+import type { CharstringVisitor, SubroutineCall } from './charstring.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { syntheticCffTable } from '../../testing/syntheticCff.ts';
+
+import { checkCffTable, objectAt } from './cffTable.ts';
+import { cffGlyphBoxes, charstringStepLimit, MAX_CHARSTRING_LENGTH, subroutineBias, walkGlyph } from './charstring.ts';
+
+// Adobe Technical Note #5177, Appendix A: the operators by name, each one byte or 12 and a second byte.
+const OPERATORS = {
+  hstem: [1],
+  vstem: [3],
+  vmoveto: [4],
+  rlineto: [5],
+  hlineto: [6],
+  vlineto: [7],
+  rrcurveto: [8],
+  callsubr: [10],
+  return: [11],
+  endchar: [14],
+  hstemhm: [18],
+  hintmask: [19],
+  cntrmask: [20],
+  rmoveto: [21],
+  hmoveto: [22],
+  vstemhm: [23],
+  rcurveline: [24],
+  rlinecurve: [25],
+  vvcurveto: [26],
+  hhcurveto: [27],
+  callgsubr: [29],
+  vhcurveto: [30],
+  hvcurveto: [31],
+  dotsection: [12, 0],
+  and: [12, 3],
+  or: [12, 4],
+  not: [12, 5],
+  abs: [12, 9],
+  add: [12, 10],
+  sub: [12, 11],
+  div: [12, 12],
+  neg: [12, 14],
+  eq: [12, 15],
+  drop: [12, 18],
+  put: [12, 20],
+  get: [12, 21],
+  ifelse: [12, 22],
+  random: [12, 23],
+  mul: [12, 24],
+  sqrt: [12, 26],
+  dup: [12, 27],
+  exch: [12, 28],
+  index: [12, 29],
+  roll: [12, 30],
+  hflex: [12, 34],
+  flex: [12, 35],
+  hflex1: [12, 36],
+  flex1: [12, 37],
+} as const;
+
+type Token = number | keyof typeof OPERATORS | { readonly raw: ReadonlyArray<number> };
+
+// Adobe Technical Note #5177, 3.2: an integer in its shortest form.
+const integer = (value: number): Array<number> => {
+  if (value >= -107 && value <= 107) {
+    return [value + 139];
+  }
+  if (value >= 108 && value <= 1131) {
+    return [247 + ((value - 108) >> 8), (value - 108) & 0xff];
+  }
+  if (value >= -1131 && value <= -108) {
+    return [251 + ((-value - 108) >> 8), (-value - 108) & 0xff];
+  }
+  return [28, (value >> 8) & 0xff, value & 0xff];
+};
+
+const program = (...tokens: ReadonlyArray<Token>): Array<number> =>
+  tokens.flatMap(token => (typeof token === 'number' ? integer(token) : typeof token === 'string' ? [...OPERATORS[token]] : [...token.raw]));
+
+interface Font {
+  readonly table: Uint8Array;
+  readonly layout: CffLayout;
+}
+
+interface FontParts {
+  readonly locals?: ReadonlyArray<ReadonlyArray<number>> | 'none';
+  readonly globals?: ReadonlyArray<ReadonlyArray<number>>;
+  readonly defaultWidthX?: number;
+  readonly nominalWidthX?: number;
+}
+
+// A CID-keyed font whose glyph 1 is `glyph`, with these subroutines, defaultWidthX 300 and nominalWidthX 100 unless given.
+const fontOf = (glyph: ReadonlyArray<number>, { locals = 'none', globals = [], defaultWidthX = 300, nominalWidthX = 100 }: FontParts = {}): Font => {
+  const table = syntheticCffTable({
+    name: 'Walk',
+    characters: [],
+    glyphs: [
+      { advance: 0, data: [14] },
+      { advance: 0, data: glyph },
+    ],
+    keying: { kind: 'cid', fontDicts: [{ defaultWidthX, nominalWidthX, localSubrs: locals }] },
+    globalSubrs: globals,
+  }).bytes;
+  return { table, layout: checkCffTable(table, 2) };
+};
+
+// The path, stems and masks a walk of glyph 1 reports, its width and its bounds.
+const record = ({ table, layout }: Font, extra: CharstringVisitor = {}) => {
+  const events: Array<string> = [];
+  const walk = walkGlyph(table, layout, 1, {
+    ...extra,
+    moveTo: (x, y) => events.push(`M ${String(x)} ${String(y)}`),
+    lineTo: (x, y) => events.push(`L ${String(x)} ${String(y)}`),
+    curveTo: (...points) => events.push(`C ${points.join(' ')}`),
+    stem: (direction, from, to) => events.push(`${direction} ${String(from)} ${String(to)}`),
+    mask: (operator, _, __, bytes) => events.push(`${operator} ${[...bytes].join(' ')}`),
+  });
+  return { width: walk.width, bounds: walk.bounds, events };
+};
+
+const walked = (...tokens: ReadonlyArray<Token>) => record(fontOf(program(...tokens)));
+
+// What a walk of glyph 1 throws: the error's class and reason, and its offset counted from the start of the charstring `from` names.
+const refusal = (font: Font, from: 'glyph' | 'global' = 'glyph', visitor: CharstringVisitor = {}) => {
+  const start = from === 'glyph' ? objectAt(font.table, font.layout.charStrings, 1)[0] : objectAt(font.table, font.layout.globalSubrs, 0)[0];
+  try {
+    walkGlyph(font.table, font.layout, 1, visitor);
+  } catch (error) {
+    if (error instanceof ParseError) {
+      return { error: 'ParseError', reason: error.reason, at: error.offset - start };
+    }
+    if (error instanceof ResourceLimitError) {
+      return { error: 'ResourceLimitError', reason: error.reason, at: (error.offset ?? 0) - start };
+    }
+    if (error instanceof UnsupportedFeatureError) {
+      return { error: 'UnsupportedFeatureError', reason: error.reason };
+    }
+    throw error;
+  }
+  return undefined;
+};
+
+const invalidAt = (at: number) => ({ error: 'ParseError', reason: 'font-invalid', at });
+
+const ones = (count: number): Array<number> => Array.from({ length: 2 * count }, () => 1);
+
+// Each subroutine draws a line of its own length, so the line drawn names the subroutine called.
+const lines = (count: number): Array<Array<number>> => Array.from({ length: count }, (_, index) => program(index + 1, 'hlineto', 'return'));
+
+const steps = (font: Font, visitor: CharstringVisitor = {}): number => walkGlyph(font.table, font.layout, 1, visitor).steps;
+
+// A chain of `length` global subroutines, each calling the next and the last drawing, after a prefix of `prefix` subroutines that call one another down to the chain; the glyph calls the chain, then the prefix.
+const chain = (length: number, prefix: number) => {
+  const globals = [
+    ...Array.from({ length: prefix }, (_, index) => program(index + 1 - 107, 'callgsubr', 'return')),
+    ...Array.from({ length: length - 1 }, (_, index) => program(prefix + index + 1 - 107, 'callgsubr', 'return')),
+    program(1, 'hlineto', 'return'),
+  ];
+  // The prefix's last subroutine calls the chain's first, which the glyph also calls directly first.
+  return fontOf(program(0, 0, 'rmoveto', prefix - 107, 'callgsubr', -107, 'callgsubr', 'endchar'), { globals });
+};
+
+// The glyph calls a subroutine and ends: 3 steps and 3 bytes, under a limit of 4,096 + 64 × 3 = 4,288. The subroutine takes 2 steps for each "0 drop", 1 for each dotsection and 1 for return.
+const budgeted = (pairs: number, dotsections: number): Font =>
+  fontOf(program(-107, 'callgsubr', 'endchar'), {
+    globals: [
+      program(
+        ...Array.from({ length: pairs }, () => [0, 'drop'] as const).flat(),
+        ...Array.from({ length: dotsections }, () => 'dotsection' as const),
+        'return',
+      ),
+    ],
+  });
+
+const zeros = (count: number): Array<number> => Array.from({ length: count }, () => 0);
+
+// The subroutine returns at once, so the bytes after its return are never walked.
+const long = (length: number): Font => fontOf(program(-107, 'callgsubr', 'endchar'), { globals: [[11, ...Array.from({ length: length - 1 }, () => 139)]] });
+const wide = (width: number, height: number): Font => fontOf(program(0, 0, 'rmoveto', width, height, 'rlineto', 'endchar'));
+
+describe('walkGlyph', () => {
+  describe('numbers', () => {
+    it.each([
+      ['the one-byte forms at their ends', [32, 246], [-107, 107]],
+      ['the two-byte positive forms at their ends', [247, 0, 250, 255], [108, 1131]],
+      ['the two-byte negative forms at their ends', [251, 0, 254, 255], [-108, -1131]],
+      ['shortints at their ends', [28, 0x80, 0, 28, 0x7f, 0xff], [-32_768, 32_767]],
+      ['16.16 fixed numbers', [255, 0, 1, 0x80, 0, 255, 0xff, 0xff, 0x80, 0], [1.5, -0.5]],
+    ])('reads %s', (_, bytes, [x = 0, y = 0]) => {
+      expect(walked({ raw: bytes }, 'rmoveto', 'endchar').events).toStrictEqual([`M ${String(x)} ${String(y)}`]);
+    });
+  });
+
+  describe('widths', () => {
+    // nominalWidthX is 100 and defaultWidthX 300: a width argument of 7 gives 107.
+    it.each([
+      ['endchar', [7, 'endchar'], 107, []],
+      ['rmoveto', [7, 1, 2, 'rmoveto', 'endchar'], 107, ['M 1 2']],
+      ['hmoveto', [7, 5, 'hmoveto', 'endchar'], 107, ['M 5 0']],
+      ['vmoveto', [7, 5, 'vmoveto', 'endchar'], 107, ['M 0 5']],
+      ['hstem', [7, 1, 2, 'hstem', 'endchar'], 107, ['horizontal 1 3']],
+      ['hstemhm', [7, 1, 2, 'hstemhm', 'endchar'], 107, ['horizontal 1 3']],
+      ['vstem', [7, 1, 2, 'vstem', 'endchar'], 107, ['vertical 1 3']],
+      ['vstemhm', [7, 1, 2, 'vstemhm', 'endchar'], 107, ['vertical 1 3']],
+      ['hintmask', [7, 1, 2, 'hintmask', { raw: [0x80] }, 'endchar'], 107, ['vertical 1 3', 'hintmask 128']],
+      ['cntrmask', [7, 1, 2, 'cntrmask', { raw: [0x80] }, 'endchar'], 107, ['vertical 1 3', 'cntrmask 128']],
+      ['no width argument', [1, 2, 'rmoveto', 'endchar'], 300, ['M 1 2']],
+      ['a lone endchar', ['endchar'], 300, []],
+    ] as const)('reads the width from the first stack-clearing operator, %s', (_, tokens, width, events) => {
+      const walk = walked(...tokens);
+      expect([walk.width, walk.events]).toStrictEqual([width, events]);
+    });
+
+    it('takes no width from an operator after the first stack-clearing one', () => {
+      expect(refusal(fontOf(program(1, 2, 'hstem', 7, 1, 2, 'rmoveto', 'endchar')))).toStrictEqual(invalidAt(6));
+      expect(walked(1, 2, 'hstem', 1, 2, 'rmoveto', 'endchar').width).toBe(300);
+    });
+  });
+
+  describe('path operators', () => {
+    it.each([
+      ['rlineto', [1, 2, 3, 4, 'rlineto'], ['L 11 22', 'L 14 26']],
+      ['hlineto with an odd count', [5, 6, 7, 'hlineto'], ['L 15 20', 'L 15 26', 'L 22 26']],
+      ['hlineto with an even count', [5, 6, 'hlineto'], ['L 15 20', 'L 15 26']],
+      ['vlineto with an odd count', [5, 6, 7, 'vlineto'], ['L 10 25', 'L 16 25', 'L 16 32']],
+      ['rrcurveto', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 'rrcurveto'], ['C 11 22 14 26 19 32', 'C 26 40 35 50 46 62']],
+      ['hhcurveto', [1, 2, 3, 4, 5, 6, 7, 8, 'hhcurveto'], ['C 11 20 13 23 17 23', 'C 22 23 28 30 36 30']],
+      ['hhcurveto with dy1', [9, 1, 2, 3, 4, 'hhcurveto'], ['C 11 29 13 32 17 32']],
+      ['vvcurveto', [1, 2, 3, 4, 'vvcurveto'], ['C 10 21 12 24 12 28']],
+      ['vvcurveto with dx1', [9, 1, 2, 3, 4, 'vvcurveto'], ['C 19 21 21 24 21 28']],
+      ['hvcurveto of four arguments', [1, 2, 3, 4, 'hvcurveto'], ['C 11 20 13 23 13 27']],
+      ['hvcurveto of five arguments', [1, 2, 3, 4, 5, 'hvcurveto'], ['C 11 20 13 23 18 27']],
+      ['hvcurveto of eight arguments', [1, 2, 3, 4, 5, 6, 7, 8, 'hvcurveto'], ['C 11 20 13 23 13 27', 'C 13 32 19 39 27 39']],
+      ['hvcurveto of nine arguments', [1, 2, 3, 4, 5, 6, 7, 8, 9, 'hvcurveto'], ['C 11 20 13 23 13 27', 'C 13 32 19 39 27 48']],
+      ['vhcurveto of four arguments', [1, 2, 3, 4, 'vhcurveto'], ['C 10 21 12 24 16 24']],
+      ['vhcurveto of five arguments', [1, 2, 3, 4, 5, 'vhcurveto'], ['C 10 21 12 24 16 29']],
+      ['vhcurveto of eight arguments', [1, 2, 3, 4, 5, 6, 7, 8, 'vhcurveto'], ['C 10 21 12 24 16 24', 'C 21 24 27 31 27 39']],
+      ['rcurveline', [1, 2, 3, 4, 5, 6, 7, 8, 'rcurveline'], ['C 11 22 14 26 19 32', 'L 26 40']],
+      ['rlinecurve', [1, 2, 3, 4, 5, 6, 7, 8, 'rlinecurve'], ['L 11 22', 'C 14 26 19 32 26 40']],
+      ['flex', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 50, 'flex'], ['C 11 22 14 26 19 32', 'C 26 40 35 50 46 62']],
+      ['hflex', [1, 2, 3, 4, 5, 6, 7, 'hflex'], ['C 11 20 13 23 17 23', 'C 22 23 28 20 35 20']],
+      ['hflex1', [1, 2, 3, 4, 5, 6, 7, 8, 9, 'hflex1'], ['C 11 22 14 26 19 26', 'C 25 26 32 34 41 20']],
+      ['flex1 more horizontal than vertical', [10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 7, 'flex1'], ['C 20 21 30 22 40 23', 'C 50 24 60 25 67 20']],
+      ['flex1 more vertical than horizontal', [1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 7, 'flex1'], ['C 11 30 12 40 13 50', 'C 14 60 15 70 10 77']],
+      ['flex1 as far across as up', [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7, 'flex1'], ['C 11 21 12 22 13 23', 'C 14 24 15 25 10 32']],
+      ['a second moveto, from the current point', [5, 0, 'rlineto', 1, 2, 'rmoveto'], ['L 15 20', 'M 16 22']],
+    ] as const)('draws %s from the current point', (_, tokens, events) => {
+      expect(walked(10, 20, 'rmoveto', ...tokens, 'endchar').events).toStrictEqual(['M 10 20', ...events]);
+    });
+
+    it('bounds the curves by their turning points rather than their control points', () => {
+      // y(t) = 300t(1 − t), whose largest value is 75 at t = 0.5, though the control points reach 100.
+      expect(walked(0, 0, 'rmoveto', 0, 100, 100, 0, 0, -100, 'rrcurveto', 'endchar').bounds).toStrictEqual([0, 0, 100, 75]);
+      expect(walked(0, 0, 'rmoveto', 100, 0, 0, 100, -100, 0, 'rrcurveto', 'endchar').bounds).toStrictEqual([0, 0, 75, 100]);
+    });
+
+    it('bounds what it draws, not where it moves, and reports a glyph that draws nothing as empty', () => {
+      expect(walked(-50, -50, 'rmoveto', 100, 100, 'rmoveto', 10, 'hlineto', 'endchar').bounds).toStrictEqual([50, 50, 60, 50]);
+      expect(walked(-50, -50, 'rmoveto', 'endchar').bounds).toBe('empty');
+    });
+  });
+
+  describe('hints', () => {
+    it('reports each stem by its edges, each pair counted from the last edge before it', () => {
+      expect(walked(10, 20, 5, 6, 'hstem', 1, 2, 'vstem', 'endchar').events).toStrictEqual(['horizontal 10 30', 'horizontal 35 41', 'vertical 1 3']);
+    });
+
+    // Four horizontal stems and the rest vertical; mask bytes 14 and 10 read as endchar and callsubr, and 11 and 29 as return and callgsubr, so a mask one byte short or long breaks the walk.
+    it.each([
+      ['eight stems with one byte', 8, [14]],
+      ['nine stems with two bytes', 9, [14, 10]],
+      ['sixteen stems with two bytes', 16, [11, 29]],
+    ] as const)('reads %s of mask', (_, stems, mask) => {
+      const walk = walked(...ones(4), 'hstemhm', ...ones(stems - 4), 'vstemhm', 'hintmask', { raw: mask }, 1, 2, 'rmoveto', 'endchar');
+      expect(walk.events.slice(stems)).toStrictEqual([`hintmask ${mask.join(' ')}`, 'M 1 2']);
+    });
+
+    it('declares vertical stems from the arguments of a mask operator', () => {
+      expect(walked(1, 2, 'hstemhm', 3, 4, 'hintmask', { raw: [0xc0] }, 5, 6, 'cntrmask', { raw: [0xe0] }, 'endchar').events).toStrictEqual([
+        'horizontal 1 3',
+        'vertical 3 7',
+        'hintmask 192',
+        'vertical 5 11',
+        'cntrmask 224',
+      ]);
+    });
+
+    it('takes 96 stems and refuses a 97th', () => {
+      // Four operators of 24 stems each take 4 × 49 bytes; a fifth declares the 97th.
+      const ninetySix: Array<Token> = [...ones(24), 'hstemhm', ...ones(24), 'hstemhm', ...ones(24), 'vstemhm', ...ones(24), 'vstemhm'];
+      expect(walked(...ninetySix, 'endchar').events).toHaveLength(96);
+      expect(refusal(fontOf(program(...ninetySix, 1, 1, 'vstemhm', 'endchar')))).toStrictEqual(invalidAt(198));
+    });
+  });
+
+  describe('arithmetic, storage and conditional operators', () => {
+    it.each([
+      ['add', [3, 4, 'add', 0], [7, 0]],
+      ['sub', [3, 4, 'sub', 0], [-1, 0]],
+      ['div', [12, 4, 'div', 0], [3, 0]],
+      ['neg', [3, 'neg', 0], [-3, 0]],
+      ['abs', [-3, 'abs', 0], [3, 0]],
+      ['mul', [3, 4, 'mul', 0], [12, 0]],
+      ['sqrt', [16, 'sqrt', 0], [4, 0]],
+      ['eq of unequal numbers', [3, 4, 'eq', 9], [0, 9]],
+      ['eq of equal numbers', [4, 4, 'eq', 9], [1, 9]],
+      ['and with a zero', [1, 0, 'and', 9], [0, 9]],
+      ['and without a zero', [1, 2, 'and', 9], [1, 9]],
+      ['or of zeros', [0, 0, 'or', 9], [0, 9]],
+      ['or with a non-zero', [0, 5, 'or', 9], [1, 9]],
+      ['not of zero', [0, 'not', 9], [1, 9]],
+      ['not of a non-zero', [5, 'not', 9], [0, 9]],
+      ['drop', [3, 4, 5, 'drop'], [3, 4]],
+      ['exch', [3, 4, 'exch'], [4, 3]],
+      ['dup', [5, 'dup'], [5, 5]],
+      ['ifelse with v1 ≤ v2', [1, 2, 4, 4, 'ifelse', 9], [1, 9]],
+      ['ifelse with v1 > v2', [1, 2, 5, 4, 'ifelse', 9], [2, 9]],
+      ['put and get', [5, 3, 'put', 6, 3, 'get'], [6, 5]],
+      ['dotsection, which clears the stack', [1, 2, 'dotsection', 3, 4], [3, 4]],
+    ] as const)('computes %s', (_, tokens, [x, y]) => {
+      expect(walked(...tokens, 'rmoveto', 'endchar').events).toStrictEqual([`M ${String(x)} ${String(y)}`]);
+    });
+
+    it.each([
+      ['index', [7, 8, 9, 1, 'index'], ['L 7 8', 'L 16 16']],
+      ['index with a negative i, which copies the top', [7, 8, 9, -1, 'index'], ['L 7 8', 'L 16 17']],
+      ['roll upward', [1, 2, 3, 4, 4, 1, 'roll'], ['L 4 1', 'L 6 4']],
+      ['roll downward', [1, 2, 3, 4, 4, -1, 'roll'], ['L 2 3', 'L 6 4']],
+      ['roll by more than N', [1, 2, 3, 4, 4, 5, 'roll'], ['L 4 1', 'L 6 4']],
+      ['roll of part of the stack', [1, 2, 3, 4, 2, 1, 'roll'], ['L 1 2', 'L 5 5']],
+    ] as const)('computes %s', (_, tokens, events) => {
+      expect(walked(0, 0, 'rmoveto', ...tokens, 'rlineto', 'endchar').events).toStrictEqual(['M 0 0', ...events]);
+    });
+
+    it('reports the bounds of a glyph that uses random as undetermined', () => {
+      expect(walked(0, 0, 'rmoveto', 'random', 0, 'rlineto', 'endchar').bounds).toBe('undetermined');
+      expect(walked(0, 0, 'rmoveto', 1, 0, 'rlineto', 'endchar').bounds).toStrictEqual([0, 0, 1, 0]);
+    });
+  });
+
+  describe('subroutines', () => {
+    it.each([
+      ['global', 'callgsubr', { globals: lines(3) }],
+      ['local', 'callsubr', { locals: lines(3) }],
+    ] as const)('calls a %s subroutine by its number plus the bias of 107', (_, operator, parts) => {
+      expect(record(fontOf(program(0, 0, 'rmoveto', -107, operator, -105, operator, 'endchar'), parts)).events).toStrictEqual(['M 0 0', 'L 1 0', 'L 4 0']);
+    });
+
+    it.each([
+      [1239, -107],
+      [1240, -1131],
+    ])('calls subroutine 0 of %i with the number %i', (count, number) => {
+      expect(record(fontOf(program(0, 0, 'rmoveto', number, 'callgsubr', 'endchar'), { globals: lines(count) })).events).toStrictEqual(['M 0 0', 'L 1 0']);
+    });
+
+    it.each([
+      [0, 107],
+      [1239, 107],
+      [1240, 1131],
+      [33_899, 1131],
+      [33_900, 32_768],
+      [65_535, 32_768],
+    ])('biases the subroutines of an INDEX of %i by %i', (count, bias) => {
+      expect(subroutineBias(count)).toBe(bias);
+    });
+
+    it('ends the glyph at an endchar inside a subroutine', () => {
+      expect(record(fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr'), { globals: [program(5, 'hlineto', 'endchar')] })).events).toStrictEqual([
+        'M 0 0',
+        'L 5 0',
+      ]);
+    });
+
+    it('reports each call with its operand when the number was written just before it in the same charstring', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', -106, -1, 'add', 'callgsubr', -107, 'callsubr', 'endchar'), {
+        globals: [program(1, 'hlineto', 'return')],
+        locals: [program(-107, 'callgsubr', 'return'), program('callgsubr', 'return')],
+      });
+      const calls: Array<SubroutineCall> = [];
+      walkGlyph(font.table, font.layout, 1, { call: call => calls.push(call) });
+      const glyph = objectAt(font.table, font.layout.charStrings, 1)[0];
+      const local = font.layout.fontDicts[0]?.privateDict.subrs;
+      const localStart = local === undefined ? 0 : objectAt(font.table, local, 0)[0];
+      expect(local).toBeDefined();
+      expect(calls).toStrictEqual([
+        { owner: { kind: 'glyph', index: 1 }, at: glyph + 4, operand: [glyph + 3, glyph + 4], kind: 'global', index: 0 },
+        // The number came from add, so there is no operand to rewrite.
+        { owner: { kind: 'glyph', index: 1 }, at: glyph + 9, operand: undefined, kind: 'global', index: 0 },
+        { owner: { kind: 'glyph', index: 1 }, at: glyph + 11, operand: [glyph + 10, glyph + 11], kind: 'local', index: 0 },
+        { owner: { kind: 'local', subrs: local, index: 0 }, at: localStart + 1, operand: [localStart, localStart + 1], kind: 'global', index: 0 },
+      ]);
+    });
+
+    it('reports a call whose number a caller pushed with no operand', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', -107, -107, 'callsubr', 'endchar'), {
+        globals: [program(1, 'hlineto', 'return')],
+        locals: [program('callgsubr', 'return')],
+      });
+      const calls: Array<SubroutineCall> = [];
+      walkGlyph(font.table, font.layout, 1, { call: call => calls.push(call) });
+      expect(calls.map(call => [call.owner.kind, call.operand === undefined])).toStrictEqual([
+        ['glyph', false],
+        ['local', true],
+      ]);
+    });
+  });
+
+  describe('reused subroutine walks', () => {
+    it('walks a subroutine called again in the same state once, with the same bounds as a full walk', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', 0, 20, 'rlineto', -107, 'callgsubr', 'endchar'), {
+        globals: [program(10, 0, 'rlineto', 'return')],
+      });
+      expect(record(font).events).toStrictEqual(['M 0 0', 'L 10 0', 'L 10 20', 'L 20 20']);
+      expect([walkGlyph(font.table, font.layout, 1).bounds, steps(font), steps(font, { lineTo: () => undefined })]).toStrictEqual([[0, 0, 20, 20], 15, 19]);
+    });
+
+    it('walks a subroutine again when it is called with other arguments', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', 5, -107, 'callgsubr', 7, -107, 'callgsubr', 'endchar'), { globals: [program(0, 'rlineto', 'return')] });
+      expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual([0, 0, 12, 0]);
+    });
+
+    it('walks a subroutine that reads the transient array again', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', 7, 0, 'put', -107, 'callgsubr', 9, 0, 'put', -107, 'callgsubr', 'endchar'), {
+        globals: [program(0, 'get', 0, 'rlineto', 'return')],
+      });
+      expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual([0, 0, 16, 0]);
+    });
+
+    it.each([
+      ['reused', {}],
+      ['walked again', { lineTo: () => undefined }],
+    ] as const)('nests calls 10 deep and refuses an 11th level when the subroutine at the bottom is %s', (_, visitor) => {
+      // The chain of 5 runs from depth 1 to 5 when the glyph calls it, and from 6 to 10 below a prefix of 5, or 7 to 11 below a prefix of 6.
+      expect(refusal(chain(5, 5), 'glyph', visitor)).toBeUndefined();
+      expect(refusal(chain(5, 6), 'glyph', visitor)).toStrictEqual(expect.objectContaining({ error: 'ResourceLimitError', reason: 'font-charstring-depth' }));
+    });
+  });
+
+  describe('the step limit', () => {
+    it('allows a walk of 4,096 plus 64 steps per byte of the glyph and refuses one step more', () => {
+      expect(charstringStepLimit(3)).toBe(4288);
+      const atLimit = budgeted(2141, 2);
+      expect(walkGlyph(atLimit.table, atLimit.layout, 1).steps).toBe(4288);
+      // The step past the limit is the glyph's endchar.
+      expect(refusal(budgeted(2141, 3))).toStrictEqual({ error: 'ResourceLimitError', reason: 'font-charstring-steps', at: 2 });
+    });
+  });
+
+  describe('refusals', () => {
+    it.each([
+      ['the reserved one-byte operator 0', [{ raw: [0] }], 0],
+      ['the reserved one-byte operator 2', [{ raw: [2] }], 0],
+      ['the reserved one-byte operator 9', [{ raw: [9] }], 0],
+      ['the reserved one-byte operator 13', [{ raw: [13] }], 0],
+      ['the reserved one-byte operator 15', [{ raw: [15] }], 0],
+      ['the reserved one-byte operator 16', [{ raw: [16] }], 0],
+      ['the reserved one-byte operator 17', [{ raw: [17] }], 0],
+      ['the reserved operator 12 1', [{ raw: [12, 1] }], 0],
+      ['the reserved operator 12 38', [{ raw: [12, 38] }], 0],
+      ['a two-byte number cut off', [{ raw: [247] }], 0],
+      ['a shortint cut off', [{ raw: [28, 0] }], 0],
+      ['a fixed number cut off', [{ raw: [255, 0, 0, 0] }], 0],
+      ['an escape at the end', [{ raw: [12] }], 0],
+      ['a hint mask past the end', [1, 2, 'hstemhm', 'hintmask'], 3],
+      ['no endchar', [1, 2, 'rmoveto'], 3],
+      ['return in the glyph itself', [1, 2, 'rmoveto', 'return'], 3],
+      ['an odd count of stem arguments after the width', [1, 2, 'hstem', 1, 2, 3, 'hstem', 'endchar'], 6],
+      ['too few rmoveto arguments', [1, 'rmoveto', 'endchar'], 1],
+      ['an odd count of rlineto arguments', [0, 0, 'rmoveto', 1, 2, 3, 'rlineto', 'endchar'], 6],
+      ['no hlineto arguments', [0, 0, 'rmoveto', 'hlineto', 'endchar'], 3],
+      ['seven rrcurveto arguments', [0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 7, 'rrcurveto', 'endchar'], 10],
+      ['six hvcurveto arguments', [0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 'hvcurveto', 'endchar'], 9],
+      ['six hhcurveto arguments', [0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 'hhcurveto', 'endchar'], 9],
+      ['six rcurveline arguments', [0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 'rcurveline', 'endchar'], 9],
+      ['seven rlinecurve arguments', [0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 7, 'rlinecurve', 'endchar'], 10],
+      ['twelve flex arguments', [0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 'flex', 'endchar'], 15],
+      ['a line before the first moveto', [1, 2, 'rlineto', 'endchar'], 2],
+      ['a curve before the first moveto', [1, 2, 3, 4, 'hvcurveto', 'endchar'], 4],
+      ['two endchar arguments', [1, 2, 'endchar'], 2],
+      ['a callsubr in a Font DICT without local subroutines', [-107, 'callsubr', 'endchar'], 1],
+      ['a subroutine number past the INDEX', [-106, 'callgsubr', 'endchar'], 1],
+      ['a subroutine number before the INDEX', [-108, 'callgsubr', 'endchar'], 2],
+      ['a fractional subroutine number', [{ raw: [255, 0xff, 0x95, 0x80, 0] }, 'callgsubr', 'endchar'], 5],
+      ['a division by zero', [1, 0, 'div', 'endchar'], 2],
+      ['the square root of a negative number', [-1, 'sqrt', 'endchar'], 1],
+      ['an index past the bottom of the stack', [1, 1, 'index', 'endchar'], 2],
+      ['an index of an empty stack', [-1, 'index', 'endchar'], 1],
+      ['a roll of more elements than the stack holds', [1, 2, 1, 'roll', 'endchar'], 3],
+      ['a roll of a fractional count', [1, 2, { raw: [255, 0, 1, 0x80, 0] }, 1, 'roll', 'endchar'], 8],
+      ['transient element 32', [1, 32, 'put', 'endchar'], 2],
+      ['transient element −1', [-1, 'get', 'endchar'], 1],
+      ['an operator with too few arguments', [1, 'add', 'endchar'], 1],
+      ['a result no double holds', [32_767, ...Array.from({ length: 7 }, () => ['dup', 'mul'] as const).flat(), 'endchar'], 29],
+    ] as const)('refuses %s with font-invalid at its offset', (_, tokens, at) => {
+      expect(refusal(fontOf(program(...tokens), { globals: [program(1, 'hlineto', 'return')] }))).toStrictEqual(invalidAt(at));
+    });
+
+    it('allows 48 arguments and refuses a 49th', () => {
+      expect(refusal(fontOf(program(0, 0, 'rmoveto', ...zeros(48), 'rlineto', 'endchar')))).toBeUndefined();
+      expect(refusal(fontOf(program(0, 0, 'rmoveto', ...zeros(49), 'rlineto', 'endchar')))).toStrictEqual(invalidAt(51));
+    });
+
+    it('refuses a subroutine that ends without return or endchar at its end', () => {
+      expect(refusal(fontOf(program(-107, 'callgsubr', 'endchar'), { globals: [program(1, 2, 'rmoveto')] }), 'global')).toStrictEqual(invalidAt(3));
+    });
+
+    it('allows a charstring of 65,535 bytes and refuses one of 65,536', () => {
+      expect(MAX_CHARSTRING_LENGTH).toBe(65_535);
+      expect(refusal(long(65_535))).toBeUndefined();
+      expect(refusal(long(65_536), 'global')).toStrictEqual(invalidAt(0));
+    });
+
+    it.each([
+      ['four endchar arguments', [1, 2, 3, 4, 'endchar']],
+      ['four endchar arguments after a width', [7, 1, 2, 3, 4, 'endchar']],
+    ] as const)('refuses the seac form of endchar, %s, with font-cff-seac', (_, tokens) => {
+      expect(refusal(fontOf(program(...tokens)))).toStrictEqual({ error: 'UnsupportedFeatureError', reason: 'font-cff-seac' });
+    });
+  });
+});
+
+describe('cffGlyphBoxes', () => {
+  const font = fontOf(program(10, -20, 'rmoveto', 990, 1020, 'rlineto', 'endchar'));
+
+  it('gives bounds in ems, empty for a glyph that draws nothing, and nothing past the glyphs or for a glyph whose walk throws', () => {
+    const boxes = cffGlyphBoxes(font.table, font.layout, 2000);
+    expect([boxes(1), boxes(0), boxes(2), boxes(-1), boxes(0.5)]).toStrictEqual([[0.005, -0.01, 0.5, 0.5], 'empty', undefined, undefined, undefined]);
+    const broken = fontOf(program(1, 2, 'rlineto', 'endchar'));
+    expect(cffGlyphBoxes(broken.table, broken.layout, 1000)(1)).toBeUndefined();
+  });
+
+  it('gives a box of 16 ems and nothing for one wider or taller', () => {
+    expect(cffGlyphBoxes(wide(16_000, 16_000).table, wide(16_000, 16_000).layout, 1000)(1)).toStrictEqual([0, 0, 16, 16]);
+    expect(cffGlyphBoxes(wide(16_001, 0).table, wide(16_001, 0).layout, 1000)(1)).toBeUndefined();
+    expect(cffGlyphBoxes(wide(0, 16_001).table, wide(0, 16_001).layout, 1000)(1)).toBeUndefined();
+  });
+
+  it('gives nothing for a glyph that uses random', () => {
+    const random = fontOf(program(0, 0, 'rmoveto', 'random', 0, 'rlineto', 'endchar'));
+    expect(cffGlyphBoxes(random.table, random.layout, 1000)(1)).toBeUndefined();
+  });
+});

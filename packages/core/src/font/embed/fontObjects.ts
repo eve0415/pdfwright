@@ -8,6 +8,7 @@ import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
 import { objectAt } from '../cff/cffTable.ts';
+import { walkGlyph } from '../cff/charstring.ts';
 
 import { cidWidths } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
@@ -214,8 +215,9 @@ export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutli
 });
 
 /**
- * The program of a font with CID-keyed CFF outlines, written as five objects: those compositeObjects writes, with a CIDFontType0 descendant, which has no CIDToGIDMap (Table 117), and the program as FontFile3 with Subtype CIDFontType0C (9.9, Tables 126 and 127).
- * The program is the CFF subset of cffSubset, whose glyph c is CID c, so a glyph shown by several CIDs is copied once for each; those copies, .notdef's included, may take at most the source `CFF ` table's length, so a subset never outgrows its font.
+ * The program of a font with CFF outlines, written as five objects: those compositeObjects writes, with a CIDFontType0 descendant, which has no CIDToGIDMap (Table 117), and the program as FontFile3 with Subtype CIDFontType0C (9.9, Tables 126 and 127).
+ * The program is the CID-keyed CFF subset of cffSubset, whose glyph c is CID c, so a glyph shown by several CIDs is copied once for each; those copies, .notdef's included, may take at most the source `CFF ` table's length, as the font holds them, so a subset never outgrows its font. A name-keyed font becomes CID-keyed in it, and it keeps only the subroutines its glyphs reach.
+ * Each glyph's charstring, and .notdef's, is walked with the subroutines it calls when content first shows it (walkGlyph), so a malformed charstring refuses that content and a build has nothing to refuse.
  * It carries a subset tag (9.6.4) that `taken` does not hold, computed from the finished program, and BaseFont is its CFF name with that tag (Table 117). StemV is the StdVW of the first Font DICT written whose StdVW gives a StemV from 0 to 1,000, else the estimate from usWeightClass; CapHeight is `OS/2` sCapHeight, else the ascent.
  * Every other number the descriptor and widths hold comes from an sfnt table field of 16 bits or a 16.16 fixed value, and every number the program holds is copied as the source's bytes or written by cffSubset from counts and offsets, so a build has no number to refuse.
  */
@@ -223,6 +225,8 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
   const table = internals.tables.get('CFF ') ?? new Uint8Array();
   const { cff } = internals;
   const stems = stemVs(internals, font.unitsPerEm);
+  // The glyphs whose walks succeeded; a walk depends on the glyph alone, so none is walked twice.
+  const checked = new Set<number>();
   return {
     objectCount: 5,
     maxCodes: MAX_CFF_SUBSET_CODES,
@@ -233,7 +237,14 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
       },
       limit: table.length,
     },
-    checkGlyphs: () => undefined,
+    checkGlyphs: glyphs => {
+      for (const glyph of [0, ...glyphs]) {
+        if (!checked.has(glyph)) {
+          walkGlyph(table, cff, glyph);
+          checked.add(glyph);
+        }
+      }
+    },
     build: (units, firstNumber, taken, fractionDigits) => {
       const name = baseFontName(font.postScriptName, font.familyName);
       const subset = cffSubset(table, cff, name, units.glyphs);

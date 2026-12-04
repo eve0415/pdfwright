@@ -158,13 +158,14 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
 };
 
 /**
- * Embeds a font with TrueType outlines or CID-keyed CFF outlines in a document as a Type 0 font with Identity-H encoding (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
+ * Embeds a font with TrueType outlines or CFF outlines in a document as a Type 0 font with Identity-H encoding (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
  * The font's objects are written once content shows text with it, and its program holds only the glyphs shown. Each distinct pair of original glyph ID and source text gets the next CID from 1, so the ToUnicode CMap retains distinct sources for a shared glyph; multi-glyph clusters use ActualText in content, and marks positioned by `show` have their own codes.
  * A TrueType font has a CIDFontType2 descendant and a CIDToGIDMap; its program keeps the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs, and a font whose fsType forbids subsetting is embedded whole.
- * A CFF font has a CIDFontType0 descendant whose program is a CID-keyed CFF font in FontFile3 with Subtype CIDFontType0C (9.9, Table 126), in which glyph c draws CID c: a glyph shown under several CIDs is held once for each, with its global subroutines and the local subroutines of each Font DICT used kept whole. Such a font shows at most 65,534 pairs, and their charstrings, with .notdef's, may take at most the length of the font's `CFF ` table, past which content throws ResourceLimitError reason `font-program-bytes`. With `marks: 'place'`, no glyph bounds are read from its charstrings yet, so a mark is placed from the advances alone and a zero-advance mark can sit beside its base (see TextBuilder.show).
+ * A CFF font has a CIDFontType0 descendant whose program is a CID-keyed CFF font in FontFile3 with Subtype CIDFontType0C (9.9, Table 126), in which glyph c draws CID c: a glyph shown under several CIDs is held once for each, and only the subroutines its glyphs reach are kept, renumbered. A name-keyed font is written CID-keyed. Such a font shows at most 65,534 pairs, and their charstrings, with .notdef's, may take at most the length of the font's `CFF ` table, past which content throws ResourceLimitError reason `font-program-bytes`.
+ * Content that first shows a CFF glyph walks its charstring, and .notdef's, with the subroutines they call (Adobe Technical Note #5177), and throws for a malformed one: ParseError reason `font-invalid`, UnsupportedFeatureError reason `font-cff-seac` for the deprecated seac form of endchar, and ResourceLimitError reason `font-charstring-depth` or `font-charstring-steps`. With `marks: 'place'`, no glyph bounds are read from its charstrings yet, so a mark is placed from the advances alone and a zero-advance mark can sit beside its base (see TextBuilder.show).
  * Embedding the same font in the same document again returns the same handle. In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2 and CIDFontType0C) with a catalog Version of 1.4 and the warning `version-raised`.
  * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
- * Throws InvalidArgumentError for a document or font this library did not create or read; UnsupportedFeatureError reason `font-cff-name-keyed` for a font with name-keyed CFF outlines, `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its `head` unitsPerEm within a thousandth or translate them, and `font-no-subsetting` for a CFF font whose fsType forbids subsetting, whatever `embeddingRights` says; and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes. Nothing is recorded when it throws.
+ * Throws InvalidArgumentError for a document or font this library did not create or read; UnsupportedFeatureError reason `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its `head` unitsPerEm within a thousandth or translate them, and `font-no-subsetting` for a CFF font whose fsType forbids subsetting, whatever `embeddingRights` says; and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes. Nothing is recorded when it throws.
  */
 export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenTypeFont, options: EmbedFontOptions = {}): PdfFont => {
   const host = fontHostOf(document);
@@ -174,9 +175,6 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
   const internals = openTypeInternalsOf(font);
   if (internals === undefined) {
     throw new InvalidArgumentError('the font was not read by parseOpenTypeFont');
-  }
-  if (internals.outlines === 'cff' && internals.cff.keying === 'name') {
-    throw new UnsupportedFeatureError('embedding a font with name-keyed CFF outlines is not supported', 'font-cff-name-keyed');
   }
   // The widths are hmtx's at 1000 / unitsPerEm, so outlines a FontMatrix draws at another scale would not fit them.
   if (internals.outlines === 'cff' && !hasUnitsPerEmScale(internals.cff, font.unitsPerEm)) {

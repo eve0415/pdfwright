@@ -1,5 +1,6 @@
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { GlyphCluster } from './glyphRun.ts';
 
 import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
@@ -12,13 +13,13 @@ import { runChecked, runText, runTool } from '../../../../../scripts/readerOracl
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { inflateZlib } from '../../flate/inflate.ts';
 import { md5 } from '../../hash/md5.ts';
 import { pt } from '../../length/length.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
-import { pdfArray, pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { pdfArray, pdfInteger, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
+import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { embedFont } from './embedFont.ts';
@@ -26,7 +27,6 @@ import { embedFont } from './embedFont.ts';
 // The devcontainer and the CI oracle job install fonts-noto-cjk, collections of CID-keyed CFF faces, and Ghostscript, whose libgs10-common depends on fonts-urw-base35, whose CFF fonts are name-keyed.
 const NOTO_SANS_CJK = '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc';
 const NOTO_SERIF_CJK_BOLD = '/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc';
-const NIMBUS_SANS = '/usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf';
 
 // Kanji, kana and punctuation: the first line through show, the second through drawGlyphs, whose last cluster draws the glyph of 校 under the text Ｘ, so that the program holds that glyph for two CIDs.
 const SHOWN = '校正テスト、日本語の組版。';
@@ -259,10 +259,175 @@ describe('the Ghostscript check', () => {
   });
 });
 
-describe('a URW CFF font', () => {
-  it('is name-keyed, and embedFont refuses it with font-cff-name-keyed', async () => {
-    const font = parseOpenTypeFont(new Uint8Array(await readFile(NIMBUS_SANS)));
-    expect(() => embedFont(createDocument(), font)).toThrow(UnsupportedFeatureError);
-    expect(() => embedFont(createDocument(), font)).toThrow(expect.objectContaining({ reason: 'font-cff-name-keyed' }));
+// Every face fontconfig lists with CFF outlines, by file and face index: the CID-keyed Noto CJK faces and the name-keyed URW base35 faces, which the oracle job installs, and any other, such as Loma and Unifont.
+const INSTALLED = (await runText('fc-list', [':fontformat=CFF', 'file', 'index']))
+  .split('\n')
+  .flatMap(line => {
+    const match = /^(.+): :index=(\d+)$/u.exec(line.trim());
+    return match?.[1] === undefined ? [] : [[match[1], Number(match[2])] as const];
+  })
+  .toSorted(([left, leftIndex], [right, rightIndex]) => left.localeCompare(right) || leftIndex - rightIndex);
+
+const LATIN = 'Pack my box with five dozen liquor jugs: 0123456789, ÀÉÎÕÜ çñß.';
+
+const fileBytes = new Map<string, Promise<Uint8Array>>();
+const faceOf = async (file: string, face: number): Promise<OpenTypeFont> => {
+  let bytes = fileBytes.get(file);
+  if (bytes === undefined) {
+    bytes = readFile(file).then(data => new Uint8Array(data));
+    fileBytes.set(file, bytes);
+  }
+  return parseOpenTypeFont(await bytes, { face, copyInput: false });
+};
+
+/** A page and what it shows: the text, by line, and the glyph of each CID in the order the font record assigns them. */
+interface FacePage {
+  readonly bytes: Uint8Array;
+  readonly lines: ReadonlyArray<string>;
+  readonly glyphs: ReadonlyArray<number>;
+}
+
+// A page of `lines` shown with show, one glyph to a character.
+const shownPage = (font: OpenTypeFont, lines: ReadonlyArray<string>): FacePage => {
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(600), pt(40 + 20 * lines.length)) }).draw(content => {
+    content.text(writer => {
+      writer.font(handle, 14);
+      for (const [index, line] of lines.entries()) {
+        writer.matrix(1, 0, 0, 1, 10, 20 + 20 * (lines.length - index));
+        writer.show(line);
+      }
+    });
   });
+  const pairs = new Map<string, number>();
+  for (const character of lines.flatMap(line => Array.from(line))) {
+    const glyph = font.glyphId(character.codePointAt(0) ?? 0);
+    pairs.set(`${String(glyph)}:${character}`, glyph);
+  }
+  return { bytes: document.save().toBytes(), lines, glyphs: [...pairs.values()] };
+};
+
+// A page of up to 1,000 distinct glyphs spread over the font from glyph 1, 40 to a line, drawn with drawGlyphs under private-use characters from U+E000.
+const glyphPage = (font: OpenTypeFont): FacePage => {
+  const count = Math.min(1000, font.glyphCount - 1);
+  const glyphs = Array.from({ length: count }, (_, index) => 1 + Math.floor((index * (font.glyphCount - 1)) / count));
+  const texts = glyphs.map((_, index) => String.fromCodePoint(0xe0_00 + index));
+  const rows = Math.ceil(count / 40);
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(420), pt(20 + 10 * rows)) }).draw(content => {
+    content.text(writer => {
+      for (let row = 0; row < rows; row++) {
+        const clusters = glyphs.slice(40 * row, 40 * row + 40).map((glyphId, index) => ({
+          text: texts[40 * row + index] ?? '',
+          glyphs: [{ glyphId, xAdvance: font.unitsPerEm, yAdvance: 0, xOffset: 0, yOffset: 0 }],
+        }));
+        writer.drawGlyphs(handle, clusters, { size: 10, matrix: [1, 0, 0, 1, 10, 10 + 10 * (rows - row)] });
+      }
+    });
+  });
+  return { bytes: document.save().toBytes(), lines: Array.from({ length: rows }, (_, row) => texts.slice(40 * row, 40 * row + 40).join('')), glyphs };
+};
+
+// Adobe Technical Note #5176, 13: the CID of each glyph of a CID-keyed font, from its charset; a name-keyed font's codes are its glyph indexes (ISO 32000-1:2008, 9.7.4.2).
+const fontCids = (font: OpenTypeFont): Array<number> => {
+  const internals = openTypeInternalsOf(font);
+  const table = font.table('CFF ') ?? new Uint8Array();
+  const identity = Array.from({ length: font.glyphCount }, (_, glyph) => glyph);
+  if (internals?.outlines !== 'cff' || internals.cff.keying === 'name') {
+    return identity;
+  }
+  const at = internals.cff.topDict.get(15)?.operands[0] ?? 0;
+  const card16 = (offset: number): number => (table[offset] ?? 0) * 256 + (table[offset + 1] ?? 0);
+  const cids = [0];
+  const format = table[at] ?? 0;
+  let field = at + 1;
+  while (cids.length < font.glyphCount) {
+    if (format === 0) {
+      cids.push(card16(field));
+      field += 2;
+    } else {
+      const first = card16(field);
+      const left = format === 1 ? (table[field + 2] ?? 0) : card16(field + 2);
+      for (let cid = first; cid <= first + left && cids.length < font.glyphCount; cid++) {
+        cids.push(cid);
+      }
+      field += format === 1 ? 3 : 4;
+    }
+  }
+  return cids;
+};
+
+// The same page with the font's whole `CFF ` table as its program, each code changed from the CID the subset gave it to the font's own code for the glyph that CID shows, and `W` giving each the width of its glyph.
+const wholeFontPage = (page: FacePage, font: OpenTypeFont): Uint8Array => {
+  const document = loadDocument(page.bytes);
+  const { contents, cidFont, program } = parts(document);
+  const cids = fontCids(font);
+  const codeOf = (cid: number): number => cids[page.glyphs[cid - 1] ?? 0] ?? 0;
+  const content = new TextDecoder('latin1').decode(decoded(document.get(contents)));
+  expect(content).not.toContain('BDC');
+  const rewritten = content.replaceAll(/<([0-9A-F]+)>/gu, (_, hex: string) => {
+    const codes = Array.from({ length: hex.length / 4 }, (__, index) => Number.parseInt(hex.slice(4 * index, 4 * index + 4), 16));
+    return `<${codes.map(code => codeOf(code).toString(16).padStart(4, '0')).join('')}>`;
+  });
+  document.replaceStreamData(
+    contents,
+    Uint8Array.from(rewritten, character => character.charCodeAt(0)),
+    { filter: 'FlateDecode' },
+  );
+  const dictionary = document.get(cidFont);
+  if (dictionary.kind !== 'dictionary') {
+    throw new Error('the CIDFont is not a dictionary');
+  }
+  const widths: Array<PdfDirectObject> = [...new Set(page.glyphs)]
+    .map(glyph => [cids[glyph] ?? 0, glyph] as const)
+    .toSorted(([left], [right]) => left - right)
+    .flatMap(([code, glyph]) => [pdfInteger(code), pdfArray([pdfReal((font.advanceWidth(glyph) * 1000) / font.unitsPerEm)])]);
+  dictionary.entries.set(pdfName('W').bytes, pdfArray(widths));
+  document.set(cidFont, dictionary);
+  document.set(program, {
+    kind: 'stream',
+    dictionary: new PdfDictionaryEntries([[pdfName('Subtype').bytes, pdfName('CIDFontType0C')]]),
+    data: font.table('CFF ') ?? new Uint8Array(),
+  });
+  return document.save({ mode: 'full' }).toBytes();
+};
+
+const unspaced = (text: string): string => text.replaceAll(/\s/gu, '');
+
+// The keying of each installed face whose file name ends with `suffix`.
+const keyings = async (suffix: string): Promise<Array<string | undefined>> =>
+  Promise.all(
+    INSTALLED.filter(([file]) => file.endsWith(suffix)).map(async ([file, face]) => {
+      const internals = openTypeInternalsOf(await faceOf(file, face));
+      return internals?.outlines === 'cff' ? internals.cff.keying : undefined;
+    }),
+  );
+
+describe('every installed CFF face', () => {
+  it('includes the CID-keyed Noto CJK faces and the name-keyed URW base35 faces', async () => {
+    expect(await keyings('/NotoSansCJK-Regular.ttc')).toStrictEqual(Array.from({ length: 10 }, () => 'cid'));
+    expect(await keyings('/NimbusSans-Regular.otf')).toStrictEqual(['name']);
+  });
+
+  // Tolerance: none; every raster must equal the reference's byte for byte. A page of Japanese and one of Latin are drawn where the face maps every character of them.
+  it.each(INSTALLED)(
+    "renders a page of Japanese, of Latin and of 1,000 distinct glyphs of %s face %i as the whole CFF table under the font's own codes, and extracts their text",
+    async (file, face) => {
+      const font = await faceOf(file, face);
+      const maps = (text: string): boolean => Array.from(text).every(character => font.glyphId(character.codePointAt(0) ?? 0) !== 0);
+      const pages = [...(maps(SHOWN) ? [shownPage(font, [SHOWN])] : []), ...(maps(LATIN) ? [shownPage(font, [LATIN])] : []), glyphPage(font)];
+      for (const page of pages) {
+        const [drawn, whole] = await Promise.all([renders(page.bytes, 100), renders(wholeFontPage(page, font), 100)]);
+        expect([drawn.ghostscriptProblems, whole.ghostscriptProblems]).toStrictEqual([[], []]);
+        expect(drawn.rasters).toStrictEqual(whole.rasters);
+        const [poppler, mupdf] = await withFile(page.bytes, 'text.pdf', async path =>
+          Promise.all([runText('pdftotext', ['-raw', path, '-']), runText('mutool', ['draw', '-F', 'txt', '-o', '-', path])]),
+        );
+        expect([unspaced(poppler), unspaced(mupdf)]).toStrictEqual([unspaced(page.lines.join('')), unspaced(page.lines.join(''))]);
+      }
+    },
+    300_000,
+  );
 });
