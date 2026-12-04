@@ -146,6 +146,36 @@ const overlappingLanguages = (count: number): Array<number> => {
   ];
 };
 
+// The ScriptList and FeatureList share byte 10 and `count` records of a tag that is not vert; the first names an empty Script table after them. The lists take 2 + 2 × (2 + 6 × count) bytes and the Script table 4, against 16 + 6 × count: 22 of 22 for one record, and for two the ScriptList takes them to 30 of 28.
+const sharedLists = (count: number): Array<number> => [
+  ...u16(1, 0, 10, 10, 0, count),
+  ...Array.from({ length: count }, () => [...tag('zzzz'), ...u16(2 + 6 * count)]).flat(),
+  ...u16(0, 0),
+];
+
+// `count` scripts whose empty Script tables start 2 bytes apart in one run of zero words, then an empty FeatureList. The lists take 6 + 6 × count bytes and the Script tables 4 each, against 16 + 8 × count: 56 of 56 for 5 scripts, and 66 of 64 for 6, where the Script table of s5, at byte 58, passes the length.
+const overlappingScripts = (count: number): Array<number> => {
+  const run = 12 + 6 * count;
+  return [
+    ...u16(1, 0, 10, run + 2 * (count + 1), 0, count),
+    ...Array.from({ length: count }, (_, index) => [...tag(`s${String(index)}  `), ...u16(2 + 6 * count + 2 * index)]).flat(),
+    ...u16(...Array.from({ length: count + 1 }, () => 0)),
+    ...u16(0),
+  ];
+};
+
+// A vert feature names `count` lookups whose tables start 2 bytes apart in one run of the word 4, so each is a 14-byte lookup of type 4 with 4 subtables, which is skipped. The lists, the Feature table and the DFLT Script and LangSys tables take 34 + 4 × count bytes and each Lookup table 14, against 56 + 6 × count: 52 of 62 for one lookup, and for 4 lookups the fourth Lookup table, at byte 66, takes them to 86 of 80.
+const overlappingLookups = (count: number): Array<number> => [
+  ...u16(1, 0, 10, 30, 42 + 2 * count),
+  ...u16(1),
+  ...tag('DFLT'),
+  ...u16(8, 4, 0, 0, 0xff_ff, 1, 0, 1),
+  ...tag('vert'),
+  ...u16(8, 0, count, ...Array.from({ length: count }, (_, index) => index)),
+  ...u16(count, ...Array.from({ length: count }, (_, index) => 2 + 2 * count + 2 * index)),
+  ...u16(...Array.from({ length: count + 6 }, () => 4)),
+];
+
 // What a call returns, or the reason and offset of the ParseError it throws.
 const outcome = (call: () => number): number | string => {
   try {
@@ -426,6 +456,29 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     );
   });
 
+  it('refuses a Script table, a LangSys table, Coverage range records, an extension subtable or a substitute array that runs past the end of the table', () => {
+    // A ScriptList of one DFLT record, whose Script table at byte 18 is cut after 2 bytes, or holds a default LangSys at byte 22 that is cut after 4.
+    expect(reading([...u16(1, 0, 10, 0, 0, 1), ...tag('DFLT'), ...u16(8, 0)])).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-truncated', offset: 16 }),
+    );
+    expect(reading([...u16(1, 0, 10, 0, 0, 1), ...tag('DFLT'), ...u16(8, 4, 0, 0, 0xff_ff)])).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-truncated', offset: 18 }),
+    );
+    const ranges = syntheticGsub(vert([{ subtables: [{ raw: [...u16(1, 6, 1, 2, 1)] }] }]));
+    expect(reading(ranges)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-truncated', offset: offsetOf(ranges, u16(1, 6, 1, 2, 1)) + 8 }),
+    );
+    const extension = syntheticGsub(vert([{ type: 7, subtables: [{ raw: [...u16(1, 1)] }] }]));
+    expect(reading(extension)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-truncated', offset: offsetOf(extension, u16(7, 0, 1, 8, 1, 1)) + 6 }),
+    );
+    // A format 2 subtable whose Coverage table, 6 bytes in, is a range of 10 glyphs that its 10 substitutes would hold, cut at the end of the Coverage table.
+    const substitutes = syntheticGsub(vert([{ subtables: [{ raw: [...u16(2, 6, 10, 2, 1, 0x1_a0, 0x1_a9, 0)] }] }]));
+    expect(reading(substitutes, 0x1_a0)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-truncated', offset: offsetOf(substitutes, u16(2, 6, 10, 2, 1, 0x1_a0)) + 4 }),
+    );
+  });
+
   it('refuses a major version other than 1 and a Coverage table of an unknown format', () => {
     expect(reading({ ...vert([lookup([1, 2])]), version: [2, 0] })).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 0 }));
     const coverage = syntheticGsub(vert([{ subtables: [{ raw: [...u16(1, 6, 1, 3, 0x1_31)] }] }]));
@@ -476,11 +529,18 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     }
   });
 
-  it('refuses a substitute past the last glyph, a substitute count unlike the coverage and an unknown subtable format', () => {
-    const delta = syntheticGsub(vert([{ subtables: [{ format: 1, coverage: { format: 1, glyphs: [0x3_71] }, delta: 0x1_00 }] }]));
-    expect(reading(delta)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(delta, u16(1, 6, 0x1_00)) + 4 }));
-    const past = syntheticGsub(vert([{ subtables: [{ format: 2, coverage: { format: 1, glyphs: [0x1_72] }, substitutes: [GLYPHS + 0x23] }] }]));
-    expect(reading(past)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(past, u16(GLYPHS + 0x23)) }));
+  it('accepts a substitute at the last glyph and refuses one at glyphCount, a substitute count unlike the coverage and an unknown subtable format', () => {
+    const deltaTo = (delta: number): SyntheticGsub => vert([{ subtables: [{ format: 1, coverage: { format: 1, glyphs: [0x3_71] }, delta }] }]);
+    expect(reading(deltaTo(GLYPHS - 1 - 0x3_71), 0x3_71)()).toBe(GLYPHS - 1);
+    const delta = syntheticGsub(deltaTo(GLYPHS - 0x3_71));
+    expect(reading(delta)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(delta, u16(1, 6, GLYPHS - 0x3_71)) + 4 }),
+    );
+    const substitute = (glyph: number): SyntheticGsub =>
+      vert([{ subtables: [{ format: 2, coverage: { format: 1, glyphs: [0x1_72] }, substitutes: [glyph] }] }]);
+    expect(reading(substitute(GLYPHS - 1), 0x1_72)()).toBe(GLYPHS - 1);
+    const past = syntheticGsub(substitute(GLYPHS));
+    expect(reading(past)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(past, u16(2, 8, 1, GLYPHS)) + 6 }));
     const count = syntheticGsub(vert([{ subtables: [{ format: 2, coverage: { format: 1, glyphs: [0x1_73, 0x1_74] }, substitutes: [5, 6], count: 1 }] }]));
     expect(reading(count)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(count, u16(2, 10, 1)) + 4 }));
     const format = syntheticGsub(vert([{ subtables: [{ raw: [...u16(3, 6, 0x1_75)] }] }]));
@@ -506,6 +566,21 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     expect(reading(table)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 30 + 2 + 6 * 40 + 6 }));
   });
 
+  it('refuses a ScriptList that overlaps the FeatureList once the two take more bytes than GSUB holds', () => {
+    expect(reading(sharedLists(1))()).toBe(1);
+    expect(reading(sharedLists(2))).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 10 }));
+  });
+
+  it('refuses Script tables that overlap once the tables take more bytes than GSUB holds', () => {
+    expect(reading(overlappingScripts(5))()).toBe(1);
+    expect(reading(overlappingScripts(6))).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 58 }));
+  });
+
+  it('refuses Lookup tables that overlap once the tables take more bytes than GSUB holds', () => {
+    expect(reading(overlappingLookups(1))()).toBe(1);
+    expect(reading(overlappingLookups(4))).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 66 }));
+  });
+
   it('refuses overlapping language systems whatever the first call selects, once the tables take more bytes than GSUB holds', () => {
     // The lists, the Feature and Lookup tables and the ScriptList take 28 + 6 × count bytes, and each script's Script and LangSys tables 10 more, against the 56 + 12 × count bytes of the table: 140 of 140 for 7 scripts, and 156 of 152 for 8, where the LangSys table of s7, at byte 106, passes the length.
     const forward = [0, 1, 2, 3, 4, 5, 6, 7];
@@ -518,13 +593,20 @@ describe('verticalAlternate with a malformed GSUB table', () => {
   });
 
   it('refuses a feature that names a lookup the LookupList lacks and a language system that names a feature the FeatureList lacks', () => {
-    const missingLookup = syntheticGsub(layout([{ tag: 'vert', lookups: [0, 0x1_91] }], [lookup([1, 2])]));
+    const twoLookups = [lookup([1, 2]), lookup([2, 3])];
+    expect(reading(layout([{ tag: 'vert', lookups: [1] }], twoLookups))()).toBe(1);
+    const missingLookup = syntheticGsub(layout([{ tag: 'vert', lookups: [0, 1, 2] }], twoLookups));
     expect(reading(missingLookup)).toThrow(
-      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(missingLookup, u16(0x1_91)) }),
+      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(missingLookup, u16(0, 3, 0, 1, 2)) + 8 }),
     );
-    const missingFeature = syntheticGsub(layout([{ tag: 'vert', lookups: [0] }], [lookup([1, 2])], { features: [0, 0x1_92] }));
+    const twoFeatures = [
+      { tag: 'vert', lookups: [0] },
+      { tag: 'vert', lookups: [1] },
+    ];
+    expect(reading(layout(twoFeatures, twoLookups, { features: [0, 1] }))()).toBe(3);
+    const missingFeature = syntheticGsub(layout(twoFeatures, twoLookups, { features: [0, 2] }));
     expect(reading(missingFeature)).toThrow(
-      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(missingFeature, u16(0x1_92)) }),
+      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(missingFeature, u16(0, 0xff_ff, 2, 0, 2)) + 8 }),
     );
     // A language system of a script the call does not select is checked on the first call too.
     const otherScript = syntheticGsub({
@@ -540,12 +622,12 @@ describe('verticalAlternate with a malformed GSUB table', () => {
 });
 
 describe('verticalAlternate limits', () => {
-  it('accepts maxVerticalLookups distinct lookups and refuses one more, counting a lookup named twice once', () => {
+  it('accepts maxVerticalLookups distinct lookups and refuses one more, counting a lookup named again, in its feature or another, once', () => {
     expect(substituted(trueType(distinctLookups(3), { maxVerticalLookups: 3 }))).toHaveLength(3);
     const repeated = layout(
       [
-        { tag: 'vert', lookups: [0, 1, 0] },
-        { tag: 'vert', lookups: [1, 2] },
+        { tag: 'vert', lookups: [0, 1, 2, 0] },
+        { tag: 'vert', lookups: [2, 1] },
       ],
       [lookup([1, 2]), lookup([3, 4]), lookup([5, 6])],
     );
