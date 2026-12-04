@@ -905,7 +905,7 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
       if (matrix === undefined || !shearsWithinTolerance(matrix, unitsPerEm) || matrix[0] <= 0 || matrix[3] <= 0) {
         return undefined;
       }
-      // ISO 32000-1:2008, 8.3.4: y' = b·x + d·y, so with d positive the top of the transformed box lies at its left or right top corner.
+      // ISO 32000-1:2008, 8.3.4: y' = b·x + d·y, so with d positive the top of the transformed box lies at its left or right top corner, which can lie above the transformed outline's top by at most |b| times the box's width.
       const top = box[3] * (matrix[3] * unitsPerEm) + Math.max(box[0] * matrix[1], box[2] * matrix[1]) * unitsPerEm;
       return Math.abs(top) <= MAX_GLYPH_EMS * unitsPerEm && boxFits(box, MAX_GLYPH_EMS / matrix[0], MAX_GLYPH_EMS / matrix[3]) ? top : undefined;
     },
