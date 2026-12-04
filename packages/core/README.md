@@ -772,6 +772,8 @@ Inside a text object only text methods, `fillColor`, `strokeColor` and `graphics
 
 Each `GlyphCluster` contains nonempty, well-formed UTF-16 `text` and a nonempty `glyphs` array. Each `PositionedGlyph` supplies `glyphId`, `xAdvance`, `yAdvance`, `xOffset` and `yOffset`. Advances and offsets are in the original font's units, with positive Y upward. `drawGlyphs` accepts glyph 0 (`.notdef`).
 
+Use `glyphClustersFromShaping(source, glyphs, face, direction, { range: { start, end } })` to build these clusters from positioned glyphs with UTF-16 cluster offsets into `source`. Omit the range for a run that spans the whole string. The helper validates the run, returns clusters in source order and keeps glyphs within each cluster in painting order. A run without glyphs returns no clusters and contributes no text to extraction. See [drawing a positioned run](../../docs/writing.md#drawing-a-positioned-run) for usage and placement in both directions.
+
 Supply clusters in logical source order, including in right-to-left runs. For a horizontal right-to-left run with glyph origins at the left edges of their advances, start the matrix at the run's right edge and use a negative `xAdvance` with the same negative `xOffset` for each glyph. Keep glyphs whose painting order differs from their source order within one cluster and position them with advances and offsets. `extractText` follows the supplied cluster order, so applying the replacement text rules below returns the logical source text even when the glyph origins run right to left.
 
 `size` is the positive font size. `matrix` defaults to `[1, 0, 0, 1, 0, 0]`, independently of previous `matrix`, `move` or `show` calls; put translation, rotation and scaling in this matrix. The call selects the supplied font and size, sets character spacing and rise to 0, horizontal scaling to 100 and rendering mode to 0, and leaves those settings in effect. It writes an absolute `Tm` and a two-byte `Tj` for each glyph, then a final `Tm` at the sum of the supplied advances. Both the pen and text-line origin end there, so the next `show` continues there and the next `move` is relative to that point. Offsets affect only the glyph's placement. The matrix and size are rounded first to the content's configured `fractionDigits` (default 5). The glyph origins and final pen are computed from those rounded values, then each position is rounded for writing without carrying that rounding into the next position. An empty run changes nothing. A failed call leaves earlier content, font selection, text state and CIDs intact.
@@ -951,10 +953,16 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `sparse-array` — An array to copy or write has a hole or an undefined item.
 - `stream-options` — A decoded stream read has invalid options.
 - `glyph-cluster` — A glyph run or cluster has an invalid structure or an empty source or glyph list.
+- `glyph-cluster-index` — A cluster offset is outside the run range or is not an integer.
+- `glyph-cluster-boundary` — A cluster offset or run range splits a surrogate pair.
+- `glyph-cluster-order` — Cluster offsets are out of order for the run direction.
+- `glyph-cluster-start` — A run with glyphs has no cluster at the start of its range.
+- `glyph-run-range` — A positioned run has invalid range options.
+- `glyph-direction` — A positioned run specifies an unknown direction.
 - `glyph-id` — An original glyph ID is not an integer within the font.
 - `glyph-position` — A glyph position or derived text position is non-finite or out of range.
-- `glyph-source-text` — Cluster source text is not well-formed UTF-16.
-- `glyph-font` — A glyph run uses a font not embedded in this document.
+- `glyph-source-text` — Source text is not a well-formed UTF-16 string.
+- `glyph-font` — A glyph run uses invalid font metrics or a font that is not embedded in this document.
 - `text-marks` — The mark placement mode is unsupported.
 - `font-face-required` — A font collection was read without a face to select.
 - `font-face` — A face index or PostScript name selects no face of the font file, or a face index is not a safe integer of 0 or more.
