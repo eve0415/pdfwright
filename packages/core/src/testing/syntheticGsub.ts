@@ -7,8 +7,9 @@ export type SyntheticCoverage =
   | { readonly format: 1; readonly glyphs: ReadonlyArray<number> }
   | { readonly format: 2; readonly ranges: ReadonlyArray<readonly [number, number] | readonly [number, number, number]> };
 
-/** A single substitution subtable, or other bytes written as a subtable. */
+/** A single substitution subtable, or other bytes written as a subtable; `'NULL'` writes a NULL offset in the Lookup table and no subtable. */
 export type SyntheticSubtable =
+  | 'NULL'
   | { readonly format: 1; readonly coverage: SyntheticCoverage; readonly delta: number }
   /** `count` replaces glyphCount, which is otherwise the number of substitutes. */
   | { readonly format: 2; readonly coverage: SyntheticCoverage; readonly substitutes: ReadonlyArray<number>; readonly count?: number }
@@ -22,6 +23,7 @@ export interface SyntheticLookup {
   /** Written after the subtable offsets when `flag` has USE_MARK_FILTERING_SET. */
   readonly markFilteringSet?: number;
   readonly subtables: ReadonlyArray<SyntheticSubtable>;
+  /** Each subtable but a `'NULL'` one is wrapped. */
   readonly extension?: boolean;
   /** The extensionLookupType of each wrapped subtable in turn; the last one repeats. */
   readonly extensionTypes?: ReadonlyArray<number>;
@@ -50,9 +52,10 @@ export interface SyntheticGsub {
   /** The FeatureVariations offset of a version 1.1 header, 0 by default. */
   readonly featureVariations?: number;
   readonly scripts: ReadonlyArray<SyntheticScript>;
-  /** With `shares`, the record names the Feature table of that earlier feature, and its own `lookups` are not written. */
-  readonly features: ReadonlyArray<{ readonly tag: string; readonly lookups: ReadonlyArray<number>; readonly shares?: number }>;
-  readonly lookups: ReadonlyArray<SyntheticLookup>;
+  /** With `shares`, the record names the Feature table of that earlier feature, and with `table: 'NULL'` it holds a NULL offset; either way its own `lookups` are not written. */
+  readonly features: ReadonlyArray<{ readonly tag: string; readonly lookups: ReadonlyArray<number>; readonly shares?: number; readonly table?: 'NULL' }>;
+  /** `'NULL'` writes a NULL offset in the LookupList and no Lookup table. */
+  readonly lookups: ReadonlyArray<SyntheticLookup | 'NULL'>;
 }
 
 // Each table is written at the end of the bytes so far; an offset is the distance from the start of the table that names it.
@@ -70,7 +73,7 @@ const coverageBytes = (coverage: SyntheticCoverage): Array<number> => {
 };
 
 // GSUB, Lookup type 1: format 1 is format, coverage offset and deltaGlyphID; format 2 is format, coverage offset, glyphCount and the substitutes, with the Coverage table after them.
-const subtableBytes = (subtable: SyntheticSubtable): Array<number> => {
+const subtableBytes = (subtable: Exclude<SyntheticSubtable, 'NULL'>): Array<number> => {
   if ('raw' in subtable) {
     return [...subtable.raw];
   }
@@ -89,6 +92,9 @@ const lookupBytes = (lookup: SyntheticLookup): Array<number> => {
   const header = 6 + 2 * order.length + filtering.length;
   const bodies: Array<number> = [];
   const offsets = lookup.subtables.map((subtable, index) => {
+    if (subtable === 'NULL') {
+      return 0;
+    }
     const offset = header + bodies.length;
     const inner = subtableBytes(subtable);
     if (lookup.extension === true) {
@@ -159,11 +165,11 @@ export const syntheticGsub = (gsub: SyntheticGsub): Array<number> => {
   );
   const featureList = listBytes(
     gsub.features.map(feature => feature.tag),
-    gsub.features.map(feature => feature.shares ?? [...u16(0, feature.lookups.length), ...u16(...feature.lookups)]),
+    gsub.features.map(feature => feature.table ?? feature.shares ?? [...u16(0, feature.lookups.length), ...u16(...feature.lookups)]),
   );
   const lookupList = listBytes(
     undefined,
-    gsub.lookups.map(lookup => lookupBytes(lookup)),
+    gsub.lookups.map(lookup => (lookup === 'NULL' ? lookup : lookupBytes(lookup))),
   );
   return [
     ...u16(major, minor, header, header + scriptList.length, header + scriptList.length + featureList.length),

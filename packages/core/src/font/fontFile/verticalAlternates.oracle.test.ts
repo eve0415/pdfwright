@@ -1,4 +1,4 @@
-import type { SyntheticGsub } from '../../testing/syntheticGsub.ts';
+import type { SyntheticGsub, SyntheticSubtable } from '../../testing/syntheticGsub.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
@@ -228,6 +228,43 @@ const craftedOptions = (scripts: SyntheticGsub['scripts']): SyntheticFontOptions
 
 const craftedFont = (scripts: SyntheticGsub['scripts']): Uint8Array => syntheticTrueType(craftedOptions(scripts));
 
+const single56: SyntheticSubtable = { format: 2, coverage: { format: 1, glyphs: [5] }, substitutes: [6] };
+// Fonts with a NULL offset where the specification expects a table, each read by HarfBuzz as a table that adds nothing, and by the reader the same way: a format 2 Coverage, a subtable in a Lookup table, an extensionOffset, a Feature table and a Lookup table. Each font's DFLT default language system lists feature 0, and kana's lists feature 1.
+const NULL_CRAFTED: ReadonlyArray<readonly [string, Pick<SyntheticGsub, 'features' | 'lookups'>]> = [
+  ['null-coverage', { features: [{ tag: 'vert', lookups: [0] }], lookups: [{ subtables: [{ raw: [...u16(2, 0, 1, 7)] }, single56] }] }],
+  ['null-subtable', { features: [{ tag: 'vert', lookups: [0] }], lookups: [{ flag: 0x08, subtables: ['NULL', single56] }] }],
+  [
+    'null-extension',
+    {
+      features: [{ tag: 'vert', lookups: [0, 1] }],
+      lookups: [{ type: 7, subtables: [{ raw: [...u16(1, 1), ...u32(0)] }] }, { subtables: [single56] }],
+    },
+  ],
+  [
+    'null-feature',
+    {
+      features: [
+        { tag: 'vert', lookups: [], table: 'NULL' },
+        { tag: 'vert', lookups: [0] },
+      ],
+      lookups: [{ subtables: [single56] }],
+    },
+  ],
+  ['null-lookup', { features: [{ tag: 'vert', lookups: [0, 1] }], lookups: ['NULL', { subtables: [single56] }] }],
+];
+
+const nullFont = (gsub: Pick<SyntheticGsub, 'features' | 'lookups'>): Uint8Array =>
+  syntheticTrueType({
+    ...craftedOptions([]),
+    gsub: syntheticGsub({
+      ...gsub,
+      scripts: [
+        { tag: 'DFLT', defaultLangSys: { features: [0] } },
+        { tag: 'kana', defaultLangSys: { features: [1] } },
+      ],
+    }),
+  });
+
 // A face whose outlines are a CFF2 table, which the library refuses by design and HarfBuzz shapes: version 2.0, a 5-byte header and an empty Top DICT, with a maxp table of version 0.5.
 const cff2Font = (): Uint8Array =>
   syntheticSfnt(
@@ -286,9 +323,14 @@ describe('verticalAlternate against HarfBuzz', async () => {
   const cff2File = path.join(directory, 'cff2.otf');
   let crafted: ReadonlyArray<HarfBuzzFace>;
   let cff2: ReadonlyArray<HarfBuzzFace>;
+  let nullCrafted: ReadonlyArray<HarfBuzzFace>;
   try {
     const craftedFiles = await Promise.all(
-      [...CRAFTED.map(([name, scripts]) => [`${name}.ttf`, craftedFont(scripts)] as const), ['cff2.otf', cff2Font()] as const].map(async ([name, bytes]) => {
+      [
+        ...CRAFTED.map(([name, scripts]) => [`${name}.ttf`, craftedFont(scripts)] as const),
+        ...NULL_CRAFTED.map(([name, gsub]) => [`${name}.ttf`, nullFont(gsub)] as const),
+        ['cff2.otf', cff2Font()] as const,
+      ].map(async ([name, bytes]) => {
         const file = path.join(directory, name);
         await writeFile(file, bytes);
         fonts.set(file, bytes);
@@ -296,7 +338,9 @@ describe('verticalAlternate against HarfBuzz', async () => {
       }),
     );
     const shaped = await harfBuzz(craftedFiles);
-    crafted = shaped.filter(entry => entry.file !== cff2File);
+    const isNull = (entry: HarfBuzzFace): boolean => path.basename(entry.file).startsWith('null-');
+    crafted = shaped.filter(entry => entry.file !== cff2File && !isNull(entry));
+    nullCrafted = shaped.filter(isNull);
     cff2 = shaped.filter(entry => entry.file === cff2File);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -312,7 +356,7 @@ describe('verticalAlternate against HarfBuzz', async () => {
   // A face the library refuses by design, such as one with CFF2 outlines, is left out with the reason; a face that fails to parse for any other reason is compared, so that its test fails.
   const faces: Array<HarfBuzzFace> = [];
   const skipped: Array<string> = [];
-  for (const entry of [...(await harfBuzz(files)), ...crafted, ...cff2]) {
+  for (const entry of [...(await harfBuzz(files)), ...crafted, ...nullCrafted, ...cff2]) {
     try {
       await fontOf(entry);
       faces.push(entry);
@@ -424,6 +468,57 @@ describe('verticalAlternate against HarfBuzz', async () => {
     ]);
   });
 
+  // Each selection of each font with a NULL offset, as HarfBuzz shapes glyph 5; the reader is compared with it on every glyph below.
+  it('reads a NULL offset where a table is expected as a table that adds nothing in HarfBuzz, on the crafted fonts', () => {
+    expect(
+      nullCrafted.map(entry => [
+        path.basename(entry.file, '.ttf'),
+        entry.selections.map(selection => [nameOf(selection), selection.glyphs.filter(([glyph]) => glyph === 5)]),
+      ]),
+    ).toStrictEqual([
+      [
+        'null-coverage',
+        [
+          ['null/null', [[5, 6]]],
+          ['DFLT/null', [[5, 6]]],
+          ['kana/null', [[5, 6]]],
+        ],
+      ],
+      [
+        'null-subtable',
+        [
+          ['null/null', [[5, 6]]],
+          ['DFLT/null', [[5, 6]]],
+          ['kana/null', [[5, 6]]],
+        ],
+      ],
+      [
+        'null-extension',
+        [
+          ['null/null', [[5, 6]]],
+          ['DFLT/null', [[5, 6]]],
+          ['kana/null', [[5, 6]]],
+        ],
+      ],
+      [
+        'null-feature',
+        [
+          ['null/null', []],
+          ['DFLT/null', []],
+          ['kana/null', [[5, 6]]],
+        ],
+      ],
+      [
+        'null-lookup',
+        [
+          ['null/null', [[5, 6]]],
+          ['DFLT/null', [[5, 6]]],
+          ['kana/null', [[5, 6]]],
+        ],
+      ],
+    ]);
+  });
+
   it.each(faces.map(entry => [`${entry.file.split('/').at(-1) ?? ''} face ${String(entry.face)}`, entry] as const))(
     'agrees with HarfBuzz shaping top to bottom on every glyph, with no script and in every script and language system of %s',
     async (_, entry) => {
@@ -441,7 +536,10 @@ describe('verticalAlternate against HarfBuzz', async () => {
         }
       }
       expect(disagreements.slice(0, 20)).toStrictEqual([]);
-      expect(entry.selections.every(selection => selection.glyphs.length > 0)).toBe(true);
+      // Every selection substitutes some glyph, so that the comparison is not vacuous, apart from those of the font whose DFLT language system lists only a NULL Feature table.
+      expect(entry.selections.filter(selection => selection.glyphs.length === 0).map(nameOf)).toStrictEqual(
+        path.basename(entry.file) === 'null-feature.ttf' ? ['null/null', 'DFLT/null'] : [],
+      );
     },
   );
 

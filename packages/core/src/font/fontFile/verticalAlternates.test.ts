@@ -12,7 +12,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticGsub } from '../../testing/syntheticGsub.ts';
-import { syntheticTrueType, tag, u16 } from '../../testing/syntheticTrueType.ts';
+import { syntheticTrueType, tag, u16, u32 } from '../../testing/syntheticTrueType.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 
@@ -56,7 +56,7 @@ const single = (pairs: ReadonlyArray<readonly [number, number]>): SyntheticSubta
 const lookup = (...pairs: ReadonlyArray<readonly [number, number]>): SyntheticLookup => ({ subtables: [single(pairs)] });
 
 // A layout whose DFLT default language system names the given features, which list the given lookups.
-const layout = (features: SyntheticGsub['features'], lookups: ReadonlyArray<SyntheticLookup>, langSys?: SyntheticLangSys): SyntheticGsub => ({
+const layout = (features: SyntheticGsub['features'], lookups: SyntheticGsub['lookups'], langSys?: SyntheticLangSys): SyntheticGsub => ({
   scripts: [{ tag: 'DFLT', defaultLangSys: langSys ?? { features: features.map((_, index) => index) } }],
   features,
   lookups,
@@ -75,7 +75,7 @@ const reading =
   (): number =>
     trueType(gsub).verticalAlternate(glyph);
 
-const vert = (lookups: ReadonlyArray<SyntheticLookup>): SyntheticGsub => layout([{ tag: 'vert', lookups: lookups.map((_, index) => index) }], lookups);
+const vert = (lookups: SyntheticGsub['lookups']): SyntheticGsub => layout([{ tag: 'vert', lookups: lookups.map((_, index) => index) }], lookups);
 
 // A feature naming `count` distinct lookups, each substituting one glyph of its own.
 const distinctLookups = (count: number): SyntheticGsub =>
@@ -186,6 +186,10 @@ const requiredFeature = (index: number): SyntheticGsub => ({
   ],
   lookups: [lookup([1, 2]), lookup([2, 3])],
 });
+
+// An extension subtable that wraps a single substitution mapping glyph 1 to `substitute` right after it, and one whose extensionOffset is NULL.
+const extensionOf = (substitute: number): SyntheticSubtable => ({ raw: [...u16(1, 1), ...u32(8), ...u16(2, 8, 1, substitute, 1, 1, 1)] });
+const nullExtension: SyntheticSubtable = { raw: [...u16(1, 1), ...u32(0)] };
 
 // What a call returns, or the reason and offset of the ParseError it throws.
 const outcome = (call: () => number): number | string => {
@@ -456,6 +460,58 @@ describe('verticalAlternate', () => {
       ],
     ]);
     expect(substituted(trueType({ ...gsub, scripts: [] }))).toStrictEqual([[1, 0x1_02]]);
+  });
+
+  it('reads a NULL Coverage offset as a Coverage table that covers no glyph, in either format, and still checks a format 2 substitute array', () => {
+    for (const subtable of [{ raw: [...u16(2, 0, 1, 0x1_07)] }, { raw: [...u16(1, 0, 0x1_00)] }]) {
+      expect(substituted(trueType(vert([{ subtables: [subtable, single([[1, 0x1_01]])] }])))).toStrictEqual([[1, 0x1_01]]);
+    }
+    // The substitute array of 0x105 glyphs runs past the end of the table.
+    const truncated = syntheticGsub(vert([{ subtables: [{ raw: [...u16(2, 0, 0x1_05)] }] }]));
+    expect(reading(truncated)).toThrow(ParseError);
+    expect(reading(truncated)).toThrow(expect.objectContaining({ reason: 'font-truncated', offset: offsetOf(truncated, u16(2, 0, 0x1_05)) + 4 }));
+  });
+
+  it('reads a NULL subtable offset in a Lookup table or an extension subtable as a subtable that substitutes nothing', () => {
+    const lookups: ReadonlyArray<SyntheticLookup> = [
+      { flag: 0x08, subtables: ['NULL', single([[1, 0x1_01]])] },
+      { subtables: ['NULL', single([[1, 0x1_02]])], extension: true },
+      { subtables: [single([[1, 0x1_03]]), 'NULL'], extension: true },
+      { type: 7, subtables: [nullExtension, extensionOf(0x1_04)] },
+      { type: 7, subtables: [extensionOf(0x1_05), nullExtension] },
+    ];
+    expect(lookups.map(entry => substituted(trueType(vert([entry]))))).toStrictEqual([
+      [[1, 0x1_01]],
+      [[1, 0x1_02]],
+      [[1, 0x1_03]],
+      [[1, 0x1_04]],
+      [[1, 0x1_05]],
+    ]);
+    expect(substituted(trueType(vert([{ type: 7, subtables: [nullExtension] }, lookup([1, 0x1_06])])))).toStrictEqual([[1, 0x1_06]]);
+  });
+
+  it('reads a NULL Feature offset as a vert feature with no lookups, which counts as listed and can be the first vert feature', () => {
+    const gsub: SyntheticGsub = {
+      scripts: [
+        { tag: 'DFLT', defaultLangSys: { features: [0] } },
+        { tag: 'kana', defaultLangSys: { features: [1] } },
+        { tag: 'latn', defaultLangSys: { features: [] } },
+        { tag: 'hani', defaultLangSys: { features: [1, 2] } },
+      ],
+      features: [
+        { tag: 'vert', lookups: [], table: 'NULL' },
+        { tag: 'vert', lookups: [0] },
+        { tag: 'vert', lookups: [], table: 'NULL' },
+      ],
+      lookups: [lookup([1, 0x1_01])],
+    };
+    const font = trueType(gsub);
+    expect(['DFLT', 'kana', 'latn', 'hani'].map(script => font.verticalAlternate(1, { script }))).toStrictEqual([1, 0x1_01, 1, 0x1_01]);
+  });
+
+  it('reads a NULL LookupList offset as a lookup that substitutes nothing', () => {
+    expect(substituted(trueType(vert(['NULL'])))).toStrictEqual([]);
+    expect(substituted(trueType(vert(['NULL', lookup([1, 0x1_01])])))).toStrictEqual([[1, 0x1_01]]);
   });
 
   it('reads a NULL Script or LangSys record offset as an empty table, which takes the first vert feature rather than another script or the default language system', () => {

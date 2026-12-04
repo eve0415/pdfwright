@@ -54,6 +54,8 @@ const LATN = 0x6c_61_74_6e;
 const NO_REQUIRED_FEATURE = 0xff_ff;
 // A language system is named by the offset of its LangSys table in GSUB, and offset 0, which no LangSys table can have, names the empty language system: no LangSys table, or a NULL LangSys offset, which is read as a language system that names no feature, as HarfBuzz reads it.
 const EMPTY_LANG_SYS = 0;
+// The lookups of a Feature table whose offset is NULL.
+const NO_LOOKUPS: ReadonlyArray<number> = [];
 
 /** An OpenType tag option as a number, a shorter tag padded with spaces; throws InvalidArgumentError reason `layout-tag` for anything but a tag of one to four printable ASCII characters. */
 export const tagOption = (value: unknown, name: string): number | undefined => {
@@ -200,6 +202,7 @@ const readCoverage = (
 };
 
 // GSUB, Lookup type 1: format 1 adds deltaGlyphID to the glyph ID modulo 65536; format 2 takes the substitute at the glyph's coverage index.
+// A NULL Coverage offset names no Coverage table (the OpenType font file chapter, Data Types: a NULL offset is never read as the offset of data), so the subtable covers no glyph; a format 2 subtable's substitute array is still checked against the table, as HarfBuzz checks it.
 const readSingleSubstitution = (
   read: GsubReader,
   offset: number,
@@ -214,7 +217,14 @@ const readSingleSubstitution = (
   if (format !== 1 && format !== 2) {
     throw invalid(`the single substitution format ${String(format)} is neither 1 nor 2`, offset);
   }
-  const covered = readCoverage(read, offset + read.u16(offset + 2), offset + 2, glyphCount, limits, budget);
+  const coverage = read.u16(offset + 2);
+  if (coverage === 0) {
+    if (format === 2) {
+      read.need(offset + 6, 2 * read.u16(offset + 4), 'substitute glyph array', offset + 4);
+    }
+    return;
+  }
+  const covered = readCoverage(read, offset + coverage, offset + 2, glyphCount, limits, budget);
   if (format === 1) {
     const delta = read.u16(offset + 4);
     for (const glyph of covered) {
@@ -248,6 +258,7 @@ const readSingleSubstitution = (
 // Common, Lookup table: lookupType, lookupFlag, subTableCount and the subtable offsets from the Lookup table, then markFilteringSet when the flag's USE_MARK_FILTERING_SET bit (0x0010) is set.
 // GSUB, Lookup type 7: an extension subtable of format 1 names extensionLookupType, which is not 7 and the same in every subtable of the lookup, and an Offset32 from the extension subtable to the subtable it wraps.
 // Only single substitutions are read: a lookup of any other type, or an extension lookup wrapping one, maps nothing, and its subtables are not read.
+// A NULL subtable offset in the Lookup table names no subtable, and a NULL extensionOffset no wrapped subtable, so either substitutes nothing; an extension subtable whose extensionOffset is NULL still names its extensionLookupType.
 // The lookup flags select which glyphs a lookup sees through GDEF glyph classes, which this reader does not read, so a lookup applies to every glyph its Coverage tables list.
 const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: number, limits: VerticalLayoutLimits, budget: { read: number }): LookupMap => {
   read.need(offset, 6, 'Lookup table', at);
@@ -263,7 +274,11 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
   let wrapped: number | undefined;
   for (let index = 0; index < count; index++) {
     const field = offset + 6 + 2 * index;
-    const subtable = offset + read.u16(field);
+    const subtableOffset = read.u16(field);
+    if (subtableOffset === 0) {
+      continue;
+    }
+    const subtable = offset + subtableOffset;
     if (type === 1) {
       subtables.push([subtable, field]);
       continue;
@@ -280,7 +295,10 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
       throw invalid('the extension subtables of one lookup wrap different lookup types', subtable + 2);
     }
     wrapped = extensionType;
-    subtables.push([subtable + read.u32(subtable + 4), subtable + 4]);
+    const extensionOffset = read.u32(subtable + 4);
+    if (extensionOffset !== 0) {
+      subtables.push([subtable + extensionOffset, subtable + 4]);
+    }
   }
   if (type === 7 && wrapped !== 1) {
     return map;
@@ -411,6 +429,7 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
   read.structure(lookupList, 2 + 2 * lookupCount, 'LookupList', lookupList);
   // Common, FeatureList table: FeatureRecords of featureTag and an offset from the FeatureList to a Feature table of featureParamsOffset, lookupIndexCount and lookupListIndices.
   // Feature tables that several records name are read once, and every table read is counted against the table's length, so the work is linear in the table.
+  // A NULL Feature offset names a Feature table with no lookups, which is still a vert feature the language system lists, and can be the first one, as HarfBuzz reads it.
   const features = new Map<number, ReadonlyArray<number>>();
   const lookupsOf = new Map<number, ReadonlyArray<number>>();
   const wanted = new Set<number>();
@@ -421,8 +440,9 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
       continue;
     }
     firstVert ??= index;
-    const feature = featureList + read.u16(record + 4);
-    let lookups = features.get(feature);
+    const featureOffset = read.u16(record + 4);
+    const feature = featureOffset === 0 ? 0 : featureList + featureOffset;
+    let lookups = feature === 0 ? NO_LOOKUPS : features.get(feature);
     if (lookups === undefined) {
       read.need(feature, 4, 'Feature table', record + 4);
       const count = read.u16(feature + 2);
@@ -449,16 +469,17 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
     }
     lookupsOf.set(index, lookups);
   }
-  // Common, LookupList table: offsets from the LookupList to each Lookup table; lookups that share a table are read once.
+  // Common, LookupList table: offsets from the LookupList to each Lookup table; lookups that share a table are read once, and a NULL offset names a lookup that substitutes nothing, as HarfBuzz reads it.
   const budget = { read: 0 };
   const byOffset = new Map<number, LookupMap>();
   const lookups = new Map<number, LookupMap>();
   for (const lookup of [...wanted].toSorted((left, right) => left - right)) {
     const field = lookupList + 2 + 2 * lookup;
-    const offset = lookupList + read.u16(field);
+    const lookupOffset = read.u16(field);
+    const offset = lookupOffset === 0 ? 0 : lookupList + lookupOffset;
     let map = byOffset.get(offset);
     if (map === undefined) {
-      map = readLookup(read, offset, field, glyphCount, limits, budget);
+      map = offset === 0 ? new Map() : readLookup(read, offset, field, glyphCount, limits, budget);
       byOffset.set(offset, map);
     }
     lookups.set(lookup, map);
