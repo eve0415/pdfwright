@@ -1,6 +1,7 @@
 import type { CffLayout } from '../cff/cffTable.ts';
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
+import type { VerticalAlternates } from './verticalAlternates.ts';
 
 interface CommonInternals {
   /** The font's tables by tag, as read: these are not copies, and nothing may change them. */
@@ -8,6 +9,8 @@ interface CommonInternals {
   readonly cmap: TrueTypeCmap;
   /** `hhea` numberOfHMetrics. */
   readonly longMetrics: number;
+  /** The `GSUB` `vert` substitutions, read on first use, which the handle's `verticalAlternate` also reads. */
+  readonly verticalAlternates: VerticalAlternates;
 }
 
 /** The internals of a font with TrueType outlines, whose `loca` and `glyf` tables `parseOpenTypeFont` has checked. */

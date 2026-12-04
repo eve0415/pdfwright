@@ -497,12 +497,16 @@ const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: numbe
     });
 };
 
-/** A lookup of the vertical alternate of a glyph ID from 0 to glyphCount − 1, which reads the font's `GSUB` table on its first call. */
-export const verticalAlternateReader = (
-  table: Uint8Array | undefined,
-  glyphCount: number,
-  limits: VerticalLayoutLimits,
-): ((glyph: number, options?: VerticalAlternateOptions) => number) => {
+/** The vertical alternates of a font's glyph IDs from 0 to glyphCount − 1, read from its `GSUB` table on the first call of either function. */
+export interface VerticalAlternates {
+  /** The vertical alternate of a glyph under the script and language system that `options` selects. */
+  readonly alternate: (glyph: number, options?: VerticalAlternateOptions) => number;
+  /** Selects the lookups of one script and language system once, as `alternate` selects them, and returns the vertical alternate of a glyph under them, which reads one map per lookup. */
+  readonly selection: (options: VerticalAlternateOptions) => (glyph: number) => number;
+}
+
+/** The vertical alternates of a font, which read its `GSUB` table on the first call. */
+export const verticalAlternateReader = (table: Uint8Array | undefined, glyphCount: number, limits: VerticalLayoutLimits): VerticalAlternates => {
   const read = table === undefined ? undefined : new GsubReader(table);
   let layout: VerticalLayout | Error | undefined;
   // Each language system's lookups by offset, read on the first call that selects it.
@@ -526,11 +530,12 @@ export const verticalAlternateReader = (
     }
     return lookups;
   };
-  return (glyph, options) => {
+  // The lookups that the options select, in the order they apply, or none for a font without GSUB.
+  const lookupsFor = (options: VerticalAlternateOptions | undefined): ReadonlyArray<LookupMap> => {
     const script = tagOption(options?.script, 'script') ?? DFLT;
     const language = tagOption(options?.language, 'language');
     if (read === undefined) {
-      return glyph;
+      return [];
     }
     if (layout === undefined) {
       try {
@@ -546,10 +551,20 @@ export const verticalAlternateReader = (
     if (layout instanceof Error) {
       throw layout;
     }
+    return select(layout, read, script, language);
+  };
+  const apply = (lookups: ReadonlyArray<LookupMap>, glyph: number): number => {
     let result = glyph;
-    for (const map of select(layout, read, script, language)) {
+    for (const map of lookups) {
       result = map.get(result) ?? result;
     }
     return result;
+  };
+  return {
+    alternate: (glyph, options) => apply(lookupsFor(options), glyph),
+    selection: options => {
+      const lookups = lookupsFor(options);
+      return glyph => apply(lookups, glyph);
+    },
   };
 };
