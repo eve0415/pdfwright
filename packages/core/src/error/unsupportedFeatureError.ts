@@ -52,7 +52,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `produced-stream` — The stream's data is generated when the document is saved.
  * - `shared-carrier` — A shared pattern, annotation appearance, Type 3 glyph or form that cannot take a copy needs different colour conversions at different uses.
  * - `stream-filter` — The stream uses a filter pdfwright does not decode (ISO 32000-1:2008, 7.4.1, Table 6).
- * - `vertical-text-form` — Vertical text shows a character the font gives no vertical alternate whose Unicode Vertical_Orientation is Tr, or Tu in a font without a `vert` feature, so it would print in its horizontal form.
+ * - `vertical-text-form` — Vertical text shows a Tu or Tr character with no vertical alternate in a font without a `vert` feature.
  * - `vertical-text-mark` — Vertical text shows a combining mark attached to a base and not composed with it, which mark placement positions only for horizontal text.
  */
 export type UnsupportedFeatureReason =

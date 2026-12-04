@@ -35,10 +35,11 @@ const fontNamed = async (postScriptName: string): Promise<OpenTypeFont> => {
   return parseOpenTypeFont(new Uint8Array(await readFile(file)), { face: postScriptName, copyInput: false });
 };
 
-// Kanji, kana, small kana, the punctuation, brackets and long vowel mark that take vertical forms, Latin letters and digits, half-width and fullwidth, which stay upright, and the fullwidth ！ and ？, which UAX #50 gives Vertical_Orientation Tu and neither font gives a vertical alternate, so their ordinary glyphs are drawn upright. Noto Sans CJK JP's text also has the two-em kana repeat mark 〱, whose advance and vertical origin differ from every other glyph's, early in the column so that its advance moves the glyphs after it; IPAGothic maps no glyph to it.
+// The columns include punctuation with vertical alternates and punctuation drawn with its ordinary glyph, including characters with Vertical_Orientation Tu or Tr.
+// Noto Sans CJK JP's column also includes the two-em kana repeat mark 〱 early enough for its different advance to move the glyphs after it.
 const FACES = [
-  { name: 'IPAGothic', text: '「縦書き」のテスト、ァゃー（PDF2026）。Ｑ２ｇas漢字！？' },
-  { name: 'NotoSansCJKjp-Regular', text: '「縦書き」とき〱テスト、ァゃー（PDF2026）。Ｑ２ｇas漢字！？' },
+  { name: 'IPAGothic', text: '「縦書き」のテスト、ァゃー（PDF2026）。Ｑ２ｇas漢字！？：；“”' },
+  { name: 'NotoSansCJKjp-Regular', text: '「縦書き」とき〱テスト、ァゃー（PDF2026）。Ｑ２ｇas漢字！？：；“”' },
 ] as const;
 
 const fonts = await Promise.all(FACES.map(async face => fontNamed(face.name)));
@@ -46,8 +47,8 @@ const fonts = await Promise.all(FACES.map(async face => fontNamed(face.name)));
 // Text space is 10 units to the em, so every advance of the columns below is 10 or 20 points, and at 144 dpi a whole 20 or 40 device pixels.
 // Without antialiasing a renderer snaps a glyph's origin to a grid of device pixels or fractions of one, so an origin on or next to a grid line can land on either side when the vertical page and the reference compute it in different arithmetic, which moves the glyph by a pixel; the start keeps every origin of these columns at least 1/125 pixel from a multiple of 1/8 pixel, which the raster test checks.
 const SIZE = 10;
-const START = [100.984, 380.975] as const;
-const PAGE_HEIGHT = 400;
+const START = [100.984, 420.975] as const;
+const PAGE_HEIGHT = 440;
 const MEDIA_BOX = rect(pt(0), pt(0), pt(200), pt(PAGE_HEIGHT));
 const DPI = 144;
 
@@ -378,7 +379,7 @@ describe.each(FACES.map((face, index) => [face.name, face.text, index] as const)
 );
 
 describe('vertical show in IPAGothic', () => {
-  it('substitutes the vertical forms of 、。「」ー, the small kana and the brackets and nothing else, with a handle embedded without a language', () => {
+  it('substitutes the vertical forms of the brackets, small kana, long vowel mark, 、。, and curly quotes with the default language system', () => {
     const font = fonts[0];
     const text = FACES[0].text;
     if (font === undefined) {
@@ -396,6 +397,8 @@ describe('vertical show in IPAGothic', () => {
       '（',
       '）',
       '。',
+      '“',
+      '”',
     ]);
   });
 });

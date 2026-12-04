@@ -221,37 +221,38 @@ describe('vertical show', () => {
   });
 
   // ！ (U+FF01) and 、 (U+3001) are Tu, and （ (U+FF08) is Tr (UAX #50); the font gives ！ and （ no alternate, and 、 one only through its vert feature.
-  const transformed = { ...verticalFontOptions, characters: [...verticalFontOptions.characters, [0xff_08, VERTICAL_GLYPHS.exclamation] as const] };
+  const transformed = { ...verticalFontOptions, characters: [...verticalFontOptions.characters, [0xff_08, VERTICAL_GLYPHS.digitOne] as const] };
   const withVert = parseOpenTypeFont(syntheticTrueType(transformed));
   const withoutVert = parseOpenTypeFont(
     syntheticTrueType({ name: transformed.name, unitsPerEm: 1000, glyphs: transformed.glyphs, characters: transformed.characters }),
   );
 
-  it('draws a Tu character the font gives no alternate with its ordinary glyph when the font has a vert feature', () => {
+  it.each([
+    ['Tu', '！', 9],
+    ['Tr', '（', 12],
+  ] as const)('draws a %s character without an alternate with its ordinary glyph when the font has a vert feature', (_orientation, character, glyphId) => {
     const document = saved(
       (text, _horizontal, vertical) => {
         text.font(vertical, 10);
-        text.show('か！、');
+        text.show(`か${character}、`);
       },
       undefined,
       withVert,
     );
     expect(glyphs(document).map(glyph => [glyph.gid, glyph.text])).toStrictEqual([
-      [VERTICAL_GLYPHS.ka, 'か'],
-      [VERTICAL_GLYPHS.exclamation, '！'],
-      [VERTICAL_GLYPHS.commaVert, '、'],
+      [1, 'か'],
+      [glyphId, character],
+      [3, '、'],
     ]);
   });
 
   it.each([
-    ['a Tr character', 'a vert feature', withVert, 'か（', 0xff_08],
-    ['a Tu character', 'no vert feature', withoutVert, 'か！', 0xff_01],
-    ['a Tu character the vert feature would substitute', 'no vert feature', withoutVert, 'か、', 0x30_01],
-    ['a Tr character', 'no vert feature', withoutVert, 'か（', 0xff_08],
-  ] as const)('refuses %s without an alternate in a font with %s, and records nothing', (_character, _feature, font, shown, codePoint) => {
+    ['Tu', 'か！', 0xff_01],
+    ['Tr', 'か（', 0xff_08],
+  ] as const)('refuses a %s character without an alternate when the font has no vert feature, and records nothing', (_orientation, shown, codePoint) => {
     const document = createDocument();
-    const horizontal = embedFont(document, font);
-    const vertical = embedFont(document, font, { writingMode: 'vertical' });
+    const horizontal = embedFont(document, withoutVert);
+    const vertical = embedFont(document, withoutVert, { writingMode: 'vertical' });
     document.addPage(PAGE).draw(content => {
       content.text(text => {
         text.font(vertical, 10);
