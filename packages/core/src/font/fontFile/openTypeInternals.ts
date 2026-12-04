@@ -1,4 +1,5 @@
 import type { CffLayout } from '../cff/cffTable.ts';
+import type { CffGlyphWalks } from '../cff/charstring.ts';
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import type { VerticalAlternates } from './verticalAlternates.ts';
@@ -25,6 +26,8 @@ export interface CffOutlineInternals extends CommonInternals {
   readonly outlines: 'cff';
   /** Where the structures of the `CFF ` table are, as the check at load found them. */
   readonly cff: CffLayout;
+  /** The on-demand charstring walks shared by all uses of this parsed face. */
+  readonly cffWalks: CffGlyphWalks;
 }
 
 /** What other parts of the library read from a font `parseOpenTypeFont` returned; the public handle does not expose it. */

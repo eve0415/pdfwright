@@ -5,7 +5,7 @@ import type { ImageOptions } from './image.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { pdfDate } from '../date/pdfDate.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -25,6 +25,7 @@ import { cmyk } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
 import { prepareJpegImage } from './encodedImage.ts';
 import { imageJpeg } from './encodedImageFixture.ts';
+import { fontHostOf } from './fontRecord.ts';
 import { entry, keys, objectText, pageContent, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
@@ -64,6 +65,41 @@ const content = (document: LoadedDocument, number: number): string => {
 };
 
 describe('appending page content', () => {
+  it('scans at most four face entries per font when one append draws distinct new fonts', () => {
+    const document = load(page('/Contents 4 0 R'));
+    const bytes = syntheticTrueType({ name: 'Appended-Regular', characters: [[0x41, 1]], glyphs: [{ advance: 500 }, { advance: 600 }] });
+    const fonts = Array.from({ length: 24 }, () => embedFont(document, parseOpenTypeFont(bytes)));
+    const first = fonts[0];
+    const face = first === undefined ? undefined : fontHostOf(document)?.records.get(first);
+    if (face === undefined) {
+      throw new Error('the first font was not registered');
+    }
+    let visited = 0;
+    {
+      using keys = vi.spyOn(Map.prototype, 'keys');
+      using values = vi.spyOn(Map.prototype, 'values');
+      using entries = vi.spyOn(Map.prototype, 'entries');
+      using iterator = vi.spyOn(Map.prototype, Symbol.iterator);
+      using forEach = vi.spyOn(Map.prototype, 'forEach');
+      document.page(0).appendContent(content => {
+        content.text(text => {
+          for (const font of fonts) {
+            text.font(font, 10);
+            text.show('A');
+          }
+        });
+      });
+      for (const scan of [keys, values, entries, iterator, forEach]) {
+        for (const map of scan.mock.contexts) {
+          if (typeof map === 'object' && map !== null && 'size' in map && typeof map.size === 'number' && Map.prototype.has.call(map, face)) {
+            visited += map.size;
+          }
+        }
+      }
+    }
+    expect(visited).toBeLessThanOrEqual(4 * fonts.length);
+  });
+
   it('refuses raw content whose overprint state cannot be checked', () => {
     const document = load(page('/Resources<<>>'));
     expect(() => {

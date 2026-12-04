@@ -14,10 +14,9 @@ import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
 import { objectAt } from '../cff/cffTable.ts';
-import { cffGlyphWalks } from '../cff/charstring.ts';
 import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
-import { cidVerticalMetrics, cidWidths } from './cidWidths.ts';
+import { cidVerticalMetrics, cidWidths, glyphVerticalMetrics } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
 import { createGlyphCheck, glyphClosure, glyphLocations } from './glyphClosure.ts';
 import { subsetProgram, wholeProgram } from './subsetProgram.ts';
@@ -144,10 +143,7 @@ const compositeObjects = (font: OpenTypeFont, units: ShownUnits, numbers: FontNu
   }
   if (vertical) {
     // 9.7.4.3: w1y is the vertical displacement, downward, and vy the vertical origin above the horizontal one; vmtx gives the advance height and the origin in font units.
-    const verticals = Array.from(units.glyphs, glyph => {
-      const metrics = font.verticalMetrics(glyph);
-      return { w1: -(metrics?.advanceHeight ?? 1000 / scale) * scale, vy: (metrics?.originY ?? 880 / scale) * scale };
-    });
+    const verticals = Array.from(units.glyphs, glyph => glyphVerticalMetrics(font, glyph, scale));
     const { defaultVertical, verticals: entries } = cidVerticalMetrics(
       verticals,
       advances.map(width => Number(formatNumber(width, fractionDigits))),
@@ -283,17 +279,15 @@ const nameKeyedCheck = (walks: CffGlyphWalks, glyph: number): void => {
 
 /**
  * The program of a font with CFF outlines, written as five objects: those compositeObjects writes, with a CIDFontType0 descendant, which has no CIDToGIDMap (Table 117), and the program as FontFile3 with Subtype CIDFontType0C (9.9, Tables 126 and 127).
- * The program is the CID-keyed CFF subset of cffSubset, whose glyph c is CID c, so a glyph shown by several CIDs is copied once for each; those copies, .notdef's included, may take at most the source `CFF ` table's length as the font holds them; renumbered subroutine calls lengthen them to at most twice that. A name-keyed font becomes CID-keyed in it, and it keeps only the subroutines its glyphs reach.
- * A build walks each glyph's charstring, and .notdef's, with the subroutines it calls (walkGlyph) to plan the subroutines. For a CID-keyed font, when it refuses one, for whatever reason, the program keeps every subroutine whole as the font has it, so nothing is refused. Content that first shows a glyph of a name-keyed font walks it, and .notdef, and refuses a glyph the conversion cannot show free of the deprecated seac form of endchar, whose StandardEncoding codes a CID-keyed program cannot resolve: UnsupportedFeatureError reason `font-cff-seac` for a walk that ends in that form or calls a subroutine by a computed number, ParseError reason `font-invalid` for a charstring Adobe Technical Note #5177 does not allow, calls nested past 10 included, and ResourceLimitError reason `font-charstring-steps` for a walk past its step budget.
+ * The program is the CID-keyed CFF subset of cffSubset, whose glyph c is CID c, so a glyph shown by several CIDs is copied once for each; those copies, .notdef's included, may take at most the source `CFF ` table's length as the font holds them; renumbered subroutine calls lengthen them to at most twice that. A name-keyed font becomes CID-keyed in it, and it keeps only the subroutines its glyphs reach, unless planSubroutines keeps them whole.
+ * A build walks each glyph's charstring, and .notdef's, with the subroutines it calls (walkGlyph) to plan the subroutines. For a CID-keyed font, when it refuses one, for whatever reason, the program keeps every subroutine whole as the font has it, so nothing is refused; so does the program of a font keyed either way when the walks of one build together pass their budget (subsetStepBudget). Content that first shows a glyph of a name-keyed font walks it, and .notdef, and refuses a glyph the conversion cannot show free of the deprecated seac form of endchar, whose StandardEncoding codes a CID-keyed program cannot resolve: UnsupportedFeatureError reason `font-cff-seac` for a walk that ends in that form or calls a subroutine by a computed number, ParseError reason `font-invalid` for a charstring Adobe Technical Note #5177 does not allow, calls nested past 10 included, and ResourceLimitError reason `font-charstring-steps` for a walk past its step budget.
  * It carries a subset tag (9.6.4) that `taken` does not hold, computed from the finished program, and BaseFont is its CFF name with that tag (Table 117). StemV is the StdVW of the first Font DICT written whose StdVW gives a StemV from 0 to 1,000, else the estimate from usWeightClass; CapHeight is `OS/2` sCapHeight, else the ascent.
  * Every other number the descriptor and widths hold comes from an sfnt table field of 16 bits or a 16.16 fixed value, and every number the program holds is copied as the source's bytes or written by cffSubset from counts and offsets, so a build has no number to refuse.
  */
 export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternals): FontProgram => {
   const table = internals.tables.get('CFF ') ?? new Uint8Array();
-  const { cff } = internals;
+  const { cff, cffWalks: walks } = internals;
   const stems = stemVs(internals, font.unitsPerEm);
-  // The walks of the glyphs content shows, for the seac check and the ink bounds; at most one entry per glyph of the font, kept as long as the font record that holds this program.
-  const walks = cffGlyphWalks(table, cff, font.unitsPerEm);
   return {
     objectCount: 5,
     maxCodes: MAX_CFF_SUBSET_CODES,

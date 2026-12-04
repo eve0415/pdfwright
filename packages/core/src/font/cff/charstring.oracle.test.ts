@@ -1,21 +1,20 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { installedCffFaces, isRequiredFamily } from '../../../../../scripts/installedCffFaces.ts';
 import { runText } from '../../../../../scripts/readerOracle.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
+import { checkCffTable } from './cffTable.ts';
 import { walkGlyph } from './charstring.ts';
 
-// Every face fontconfig lists with CFF outlines, by file and face index. The devcontainer and the CI oracle job install fonts-noto-cjk, and Ghostscript, whose libgs10-common depends on fonts-urw-base35, so both families are among them; other installed CFF faces, such as Loma and Unifont, are read too.
-const FACES = (await runText('fc-list', [':fontformat=CFF', 'file', 'index']))
-  .split('\n')
-  .flatMap(line => {
-    const match = /^(.+): :index=(\d+)$/u.exec(line.trim());
-    return match?.[1] === undefined ? [] : [[match[1], Number(match[2])] as const];
-  })
-  .toSorted(([left, leftIndex], [right, rightIndex]) => left.localeCompare(right) || leftIndex - rightIndex);
+// Every face Fontconfig lists with CFF outlines but those with CFF2 outlines, which parseOpenTypeFont refuses by design and which are skipped below.
+const { read: FACES, cff2: CFF2_FACES } = await installedCffFaces();
 
 // FreeType through Python's ctypes, from the libfreetype6 that MuPDF and Poppler use: each glyph loaded unhinted at as many pixels to the em as the font has units, so that its outline is in font units times 64, and the exact bounding box (FT_Outline_Get_BBox) and control box (FT_Outline_Get_CBox) of that outline, or null for a glyph without points. The structures are declared up to the fields read.
 const FREETYPE_SCRIPT = String.raw`
@@ -110,6 +109,13 @@ describe('walkGlyph bounds against FreeType', () => {
   it('reads the CFF faces of Noto CJK and of URW base35 among those installed', () => {
     expect(FACES.some(([file]) => file.endsWith('/NotoSansCJK-Regular.ttc'))).toBe(true);
     expect(FACES.some(([file]) => file.endsWith('/NimbusSans-Regular.otf'))).toBe(true);
+    expect(CFF2_FACES.filter(isRequiredFamily)).toStrictEqual([]);
+  });
+
+  it.for(CFF2_FACES)('reads no glyph of %s face %i, whose CFF2 outlines parseOpenTypeFont refuses by design with font-cff2', async ([file, face], context) => {
+    const bytes = new Uint8Array(await readFile(file));
+    expect(() => parseOpenTypeFont(bytes, { face })).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff2' }));
+    context.skip('parseOpenTypeFont refuses CFF2 outlines by design with font-cff2');
   });
 
   // Tolerance: one font unit, since FreeType rounds a coordinate it holds in 26.6 fixed point, and these bounds are doubles.
@@ -152,5 +158,47 @@ describe('walkGlyph bounds against FreeType', () => {
     const boxes = await freeTypeBoxes(file, 0, glyphs);
     const apart = boxes.filter(entry => entry !== null && entry !== 'error' && distance(entry[0], entry[1]) > 1);
     expect(apart.length).toBeGreaterThan(0);
+  });
+
+  // Glyphs whose contours are degenerate, each after a moveto to (500, 500) or (100, 100): rmoveto is 21, rlineto 5, rrcurveto 8 and endchar 14, and 139 is 0.
+  const DEGENERATE = [
+    ['a zero-length line alone', [248, 136, 248, 136, 21, 139, 139, 5, 14]],
+    ['two zero-length lines', [248, 136, 248, 136, 21, 139, 139, 139, 139, 5, 14]],
+    ['a zero-length line after a square', [239, 239, 21, 247, 92, 139, 139, 247, 92, 251, 92, 139, 5, 248, 236, 248, 236, 21, 139, 139, 5, 14]],
+    ['a zero-length line before a square', [249, 80, 249, 80, 21, 139, 139, 5, 252, 236, 252, 236, 21, 247, 92, 139, 139, 247, 92, 251, 92, 139, 5, 14]],
+    ['a zero-length line inside a square', [239, 239, 21, 247, 92, 139, 139, 139, 139, 247, 92, 251, 92, 139, 5, 14]],
+    ['a zero-length curve', [248, 136, 248, 136, 21, 139, 139, 139, 139, 139, 139, 8, 14]],
+    ['a line out and back', [248, 136, 248, 136, 21, 239, 139, 39, 139, 5, 14]],
+    ['a moveto alone', [248, 136, 248, 136, 21, 14]],
+  ] as const;
+
+  it('gives the bounds FreeType gives to generated glyphs with zero-length lines, a zero-length curve, a contour with no area and a moveto alone', async () => {
+    const font = syntheticCff({
+      name: 'Degenerate-Regular',
+      characters: [],
+      glyphs: [{ advance: 500, data: [14] }, ...DEGENERATE.map(([, data]) => ({ advance: 500, data }))],
+      keying: { kind: 'cid', fontDicts: [{}] },
+    });
+    await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-degenerate-'));
+    const file = path.join(directory.path, 'degenerate.otf');
+    await writeFile(file, font);
+    const glyphs = DEGENERATE.map((_, index) => index + 1);
+    const expected = await freeTypeBoxes(file, 0, glyphs);
+    const table = parseOpenTypeFont(font).table('CFF ') ?? new Uint8Array();
+    const layout = checkCffTable(table, DEGENERATE.length + 1);
+    const walked = glyphs.map(glyph => walkGlyph(table, layout, glyph).bounds);
+    expect(walked.map(bounds => (bounds === 'empty' ? null : bounds))).toStrictEqual(
+      expected.map(boxes => (boxes === null || boxes === 'error' ? boxes : boxes[0])),
+    );
+    expect(walked).toStrictEqual([
+      'empty',
+      'empty',
+      [100, 100, 300, 300],
+      [100, 100, 300, 300],
+      [100, 100, 300, 300],
+      [500, 500, 500, 500],
+      [500, 500, 600, 500],
+      'empty',
+    ]);
   });
 });

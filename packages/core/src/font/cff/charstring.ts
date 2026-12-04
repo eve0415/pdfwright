@@ -1,6 +1,7 @@
 import type { Rectangle } from '../fontModel.ts';
 import type { CffIndex, CffLayout } from './cffTable.ts';
 
+import { cffFontMatrixReader } from './cffFontMatrix.ts';
 import { fdIndexOf, objectAt } from './cffTable.ts';
 
 // A Type 2 charstring interpreter (Adobe Technical Note #5177, The Type 2 Charstring Format). Every offset an error reports is in the CFF table.
@@ -29,16 +30,18 @@ export const MAX_REUSED_WALKS = 1024;
 /** Why walkGlyph stops before the end of a glyph: `invalid` for a charstring that breaks a rule of Adobe Technical Note #5177, `seac` for endchar with the four arguments of the deprecated seac form (Appendix C), `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH, and `steps` for a walk past charstringStepLimit. */
 export type CharstringRefusalKind = 'invalid' | 'seac' | 'depth' | 'steps';
 
-/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped. Library internal: a CID-keyed font's program keeps its subroutines whole when a glyph it holds is refused (planSubroutines), and a name-keyed font refuses the glyph to content (fontObjects). */
+/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped and the steps it took, the one that passed its limit included. Library internal: a font's program keeps its subroutines whole when a glyph it holds is refused or the walks of its glyphs run past their budget together (planSubroutines), and a name-keyed font refuses the glyph to content (fontObjects). */
 export class CharstringRefusalError extends Error {
   readonly kind: CharstringRefusalKind;
   readonly offset: number;
+  readonly steps: number;
 
-  constructor(kind: CharstringRefusalKind, message: string, offset: number) {
+  constructor(kind: CharstringRefusalKind, message: string, offset: number, steps: number) {
     super(message);
     this.name = 'CharstringRefusalError';
     this.kind = kind;
     this.offset = offset;
+    this.steps = steps;
   }
 }
 
@@ -111,8 +114,6 @@ interface Frame {
   depth: number;
 }
 
-const invalid = (message: string, offset: number): CharstringRefusalError => new CharstringRefusalError('invalid', message, offset);
-
 // Adobe Technical Note #5177, 4.1: the arguments of hflex (12 34), flex (12 35), hflex1 (12 36) and flex1 (12 37).
 const FLEX_ARGUMENTS = new Map([
   [34, 7],
@@ -166,16 +167,23 @@ const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): numb
  * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
  * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
  * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
- * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit.
+ * `budget` caps the steps below charstringStepLimit, for a caller that bounds the walks of many glyphs together.
+ * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit or `budget`, whichever is smaller.
  */
-export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor = {}): GlyphWalk => {
+export const walkGlyph = (
+  table: Uint8Array,
+  layout: CffLayout,
+  glyph: number,
+  visitor: CharstringVisitor = {},
+  budget: number = Number.POSITIVE_INFINITY,
+): GlyphWalk => {
   const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
   const privateOperators = dict?.privateDict.operators;
   const defaultWidth = privateOperators?.get(DEFAULT_WIDTH_X)?.operands[0] ?? 0;
   const nominalWidth = privateOperators?.get(NOMINAL_WIDTH_X)?.operands[0] ?? 0;
   const locals = dict?.privateDict.subrs;
   const [glyphStart, glyphEnd] = objectAt(table, layout.charStrings, glyph);
-  const limit = charstringStepLimit(glyphEnd - glyphStart);
+  const limit = Math.min(charstringStepLimit(glyphEnd - glyphStart), budget);
   const reuse = visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
   const summaries = new Map<string, Summary>();
 
@@ -196,13 +204,15 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
   let steps = 0;
   let serial = 0;
   let seed = 1;
+  const refused = (kind: CharstringRefusalKind, message: string, at: number): CharstringRefusalError => new CharstringRefusalError(kind, message, at, steps);
+  const invalid = (message: string, at: number): CharstringRefusalError => refused('invalid', message, at);
   const frames: Array<Frame> = [];
   let rootBox: Box | undefined;
 
   const charge = (count: number, at: number): void => {
     steps += count;
     if (steps > limit) {
-      throw new CharstringRefusalError('steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
+      throw refused('steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
     }
   };
 
@@ -254,10 +264,13 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     if (!moved) {
       throw invalid('a charstring draws a line before its first moveto', at);
     }
-    point(x, y);
-    x += dx;
-    y += dy;
-    point(x, y);
+    // A line of zero length draws no ink: FreeType drops it, and with it a contour that has no other segment, so it widens no bounds. A zero-length curve, which FreeType keeps, still does.
+    if (dx !== 0 || dy !== 0) {
+      point(x, y);
+      x += dx;
+      y += dy;
+      point(x, y);
+    }
     visitor.lineTo?.(x, y);
   };
 
@@ -381,7 +394,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     }
     visitor.call?.({ owner: frame.owner, at, operand, kind, index });
     if (frames.length > MAX_SUBROUTINE_DEPTH) {
-      throw new CharstringRefusalError('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
+      throw refused('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
     }
     const owner: CharstringOwner = kind === 'local' ? { kind, subrs, index } : { kind, index };
     const key = reuse
@@ -392,7 +405,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     const summary = key === undefined ? undefined : summaries.get(key);
     if (summary !== undefined) {
       if (frames.length + summary.depth > MAX_SUBROUTINE_DEPTH) {
-        throw new CharstringRefusalError('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
+        throw refused('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
       }
       frame.depth = Math.max(frame.depth, summary.depth + 1);
       if (summary.box !== undefined) {
@@ -588,7 +601,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
       case 14: {
         readWidth(stack.length === 1 || stack.length === 5);
         if (stack.length === 4) {
-          throw new CharstringRefusalError('seac', 'a charstring ends with the deprecated seac form of endchar, which composes standard-encoded glyphs', at);
+          throw refused('seac', 'a charstring ends with the deprecated seac form of endchar, which composes standard-encoded glyphs', at);
         }
         expect(count => count === 0, 'endchar', at);
         ended = true;
@@ -813,6 +826,8 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
 // A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes.
 const MAX_GLYPH_EMS = 16;
 
+const boxFits = (box: Rectangle, maxWidth: number, maxHeight: number): boolean => box[2] - box[0] <= maxWidth && box[3] - box[1] <= maxHeight;
+
 /** Why and where walkGlyph stops before the end of a glyph. */
 export interface CharstringRefusal {
   readonly kind: CharstringRefusalKind;
@@ -824,6 +839,8 @@ export interface CharstringRefusal {
 export interface CffGlyphWalks {
   /** The glyph's bounds in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems. */
   readonly bounds: (glyph: number) => Rectangle | 'empty' | undefined;
+  /** The box's yMax in font units after applying the FontMatrix's scale, or zero for an empty outline. Requires positive axis scales without translation and a scaled box no wider or taller than 16 ems. */
+  readonly yMax: (glyph: number) => number | undefined;
   /** Why walkGlyph refuses the glyph, or undefined when it walks the glyph to its end or the index is past the glyph count. */
   readonly refusal: (glyph: number) => CharstringRefusal | undefined;
   /** The offset of the first callsubr or callgsubr the glyph's walk executes whose subroutine number is not an integer written just before it in the same charstring (SubroutineCall `operand`), or undefined when there is none, the walk is refused or the index is past the glyph count. */
@@ -832,9 +849,11 @@ export interface CffGlyphWalks {
 
 /**
  * Walks the glyphs of a CFF font as they are asked for, each at most once for the life of the returned lookups.
- * What it keeps is at most one entry per glyph of the font, a CharStrings INDEX of at most 65,535, each a box of four numbers, a refusal or a call's offset; a font record holds one for as long as it lives, so a glyph content shows again is not walked again.
+ * It retains at most one entry per glyph of the parsed font (at most 65,535), with a box of four numbers or an empty or unavailable result, plus any refusal or computed call offset.
+ * The entries are shared by vertical metrics, mark placement and glyph validation, and are released with the parsed font and its embedded handles.
  */
 export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: number): CffGlyphWalks => {
+  const matrixFor = cffFontMatrixReader(layout);
   const walks = new Map<
     number,
     { readonly box: Rectangle | 'empty' | undefined; readonly refusal: CharstringRefusal | undefined; readonly computedCall: number | undefined }
@@ -854,12 +873,7 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
             }
           },
         });
-        const box =
-          bounds === 'empty'
-            ? 'empty'
-            : bounds !== 'undetermined' && bounds[2] - bounds[0] <= MAX_GLYPH_EMS * unitsPerEm && bounds[3] - bounds[1] <= MAX_GLYPH_EMS * unitsPerEm
-              ? ([bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm] as const)
-              : undefined;
+        const box = bounds === 'undetermined' ? undefined : bounds;
         walk = { box, refusal: undefined, computedCall };
       } catch (error) {
         if (!(error instanceof CharstringRefusalError)) {
@@ -871,5 +885,28 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
     }
     return walk;
   };
-  return { bounds: glyph => walkOf(glyph)?.box, refusal: glyph => walkOf(glyph)?.refusal, computedCall: glyph => walkOf(glyph)?.computedCall };
+  return {
+    bounds: glyph => {
+      const box = walkOf(glyph)?.box;
+      if (box === undefined || box === 'empty') {
+        return box;
+      }
+      const limit = MAX_GLYPH_EMS * unitsPerEm;
+      return boxFits(box, limit, limit) ? [box[0] / unitsPerEm, box[1] / unitsPerEm, box[2] / unitsPerEm, box[3] / unitsPerEm] : undefined;
+    },
+    yMax: glyph => {
+      const box = walkOf(glyph)?.box;
+      if (box === undefined || box === 'empty') {
+        return box === 'empty' ? 0 : undefined;
+      }
+      const matrix = matrixFor(fdIndexOf(table, layout, glyph));
+      if (matrix === undefined || matrix[1] !== 0 || matrix[2] !== 0 || matrix[0] <= 0 || matrix[3] <= 0) {
+        return undefined;
+      }
+      const top = box[3] * (matrix[3] * unitsPerEm);
+      return Number.isFinite(top) && boxFits(box, MAX_GLYPH_EMS / matrix[0], MAX_GLYPH_EMS / matrix[3]) ? top : undefined;
+    },
+    refusal: glyph => walkOf(glyph)?.refusal,
+    computedCall: glyph => walkOf(glyph)?.computedCall,
+  };
 };

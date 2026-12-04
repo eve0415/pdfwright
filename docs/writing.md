@@ -54,7 +54,7 @@ See [writing images](../packages/core/README.md#writing-images) for component la
 | CID-keyed  | Embedded: the program keeps every subroutine whole and every charstring as the font has it                                                                                            | Embedded the same way                                                                         |
 | Name-keyed | Refused when content first shows it, or first shows the font for its `.notdef`: `ParseError` `'font-invalid'`, or `ResourceLimitError` `'font-charstring-steps'` past the step budget | Refused in the same way: `UnsupportedFeatureError` `'font-cff-seac'`                          |
 
-A name-keyed font is refused there because its program becomes CID-keyed, where a seac form composes whichever glyphs hold its StandardEncoding codes as CIDs, and a walk that stops cannot tell whether one follows. A refused show records nothing, so the document saves as if it had not been tried. [Embedding fonts](../packages/core/README.md#embedding-fonts) lists every condition.
+A name-keyed font is refused there because its program becomes CID-keyed, where a seac form composes whichever glyphs hold its StandardEncoding codes as CIDs, and a walk that stops cannot tell whether one follows. A refused show records nothing, so the document saves as if it had not been tried. The walks of one build share a budget of 4,096 steps plus 64 for each byte of the glyphs' charstrings and of the subroutines they can reach, called or not; past it, the program of a font keyed either way keeps every subroutine whole, as for a CID-keyed glyph whose walk stops, and nothing is refused. [Embedding fonts](../packages/core/README.md#embedding-fonts) lists every condition.
 
 ## Vertical writing
 
@@ -71,7 +71,7 @@ A vertical `show` throws `VerticalTextError`, with the character's `codePoint` a
 
 Noto Sans CJK JP draws ！？； and the curly quotes ‘ ’ “ ” with their ordinary glyphs. IPAGothic draws ！？：； with their ordinary glyphs and substitutes vertical forms for the curly quotes. Neither font raises `vertical-text-form`. WenQuanYi Zen Hei has vertical metrics and lacks `vert`, so it refuses every Tu and Tr character, including 、。 and ー. Its vertical metrics give most glyphs, including kanji, an advance height of 0, so a vertical `show` stacks them. Use `drawGlyphs` with explicit advances to place them down a column.
 
-Only a font with `vhea` and `vmtx` and a vertical origin for its glyphs makes a vertical handle. DejaVu, Liberation, the URW base35 fonts and WenQuanYi Zen Hei Mono have no vertical metrics, and `embedFont` refuses them with `UnsupportedFeatureError` reason `font-no-vertical-metrics`.
+Only a font with `vhea` and `vmtx` makes a vertical handle. DejaVu, Liberation, the URW base35 fonts and WenQuanYi Zen Hei Mono have no vertical metrics, and `embedFont` refuses them with `UnsupportedFeatureError` reason `font-no-vertical-metrics`. Every glyph gets an origin from the font. For CFF without `VORG`, a glyph’s scaled yMax and top side bearing give its origin when the bounds are usable. Otherwise the origin is the `OS/2` typographic ascender or, when that field is absent, the `hhea` ascender.
 
 [Vertical writing](../packages/core/README.md#vertical-writing) in the core README gives the advances, the position vectors `drawGlyphs` adds and the objects written.
 
