@@ -3,10 +3,11 @@ import type { WorkMeter } from '../error/workBudget.ts';
 
 import { ByteWriter } from '../bytes/byteWriter.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { refuseAfter } from '../error/workBudget.ts';
 
 /**
  * Decoder output that throws ResourceLimitError instead of growing past a limit: `max-decoded-bytes` past `limit`, or the meter's own error past what the meter has left.
- * The meter is not charged here; the decoder's caller charges `length` once the decoder returns or throws.
+ * The decoder's caller charges `uncharged` to the meter once the decoder returns or throws; a refusal by the meter charges the bytes written before it refuses.
  */
 export class BoundedOutput {
   private readonly writer = new ByteWriter();
@@ -14,6 +15,7 @@ export class BoundedOutput {
   private readonly cap: number;
   private readonly meter: WorkMeter | undefined;
   private readonly filter: string;
+  private charged = 0;
 
   constructor(limit: number, filter: string, meter: WorkMeter | undefined) {
     this.limit = limit;
@@ -27,11 +29,18 @@ export class BoundedOutput {
     return this.writer.length;
   }
 
+  /** Bytes written and not yet charged to the meter. */
+  get uncharged(): number {
+    return this.writer.length - this.charged;
+  }
+
   private refuse(count: number): never {
     if (this.writer.length + count > this.limit || this.meter === undefined) {
       throw new ResourceLimitError('max-decoded-bytes', `${this.filter} output exceeds its byte limit (${String(this.limit)} bytes)`);
     }
-    return this.meter.refuse();
+    const produced = this.uncharged;
+    this.charged = this.writer.length;
+    return refuseAfter(this.meter, produced);
   }
 
   push(byte: number): void {

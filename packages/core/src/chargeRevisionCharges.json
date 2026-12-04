@@ -1,5 +1,5 @@
 {
-  "revision": 3,
+  "revision": 4,
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
@@ -54,6 +54,7 @@
     "prepareFlateImage.png": 50,
     "prepareJpegImage.rgb": 185,
     "budget.firstEntry": 36008,
-    "budget.bothEntries": 66453
+    "budget.bothEntries": 66453,
+    "budget.refusedInside": 2197
   }
 }
