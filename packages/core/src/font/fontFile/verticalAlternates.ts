@@ -54,6 +54,8 @@ const LATN = 0x6c_61_74_6e;
 const NO_REQUIRED_FEATURE = 0xff_ff;
 // A language system is named by the offset of its LangSys table in GSUB, and offset 0, which no LangSys table can have, names the empty language system: no LangSys table, or a NULL LangSys offset, which is read as a language system that names no feature, as HarfBuzz reads it.
 const EMPTY_LANG_SYS = 0;
+// The lookups of a Feature table whose offset is NULL.
+const NO_LOOKUPS: ReadonlyArray<number> = [];
 
 /** An OpenType tag option as a number, a shorter tag padded with spaces; throws InvalidArgumentError reason `layout-tag` for anything but a tag of one to four printable ASCII characters. */
 export const tagOption = (value: unknown, name: string): number | undefined => {
@@ -77,13 +79,13 @@ class GsubReader {
     this.table = table;
   }
 
-  // Checks a list or table of `length` bytes at `offset` like `need`, and counts it. Tables that do not overlap take at most the table's bytes in all, so a count past them means tables overlap without coinciding, which would make the reads grow faster than the table.
+  // Checks a list or table of `length` bytes at `offset` like `need`, and counts it. Tables that do not overlap take at most the table's bytes in all, so a count past them means tables overlap without coinciding, which would make the reads grow faster than the table. A table that would take the count past them is refused and not counted, so it leaves room for the tables counted after it.
   structure(offset: number, length: number, what: string, at: number): void {
     this.need(offset, length, what, at);
-    this.structureBytes += length;
-    if (this.structureBytes > this.table.length) {
+    if (this.structureBytes + length > this.table.length) {
       throw invalid(`the GSUB ${what} at byte ${String(offset)} overlaps another table, so the tables read take more bytes than GSUB holds`, offset);
     }
+    this.structureBytes += length;
   }
 
   // Throws font-truncated unless `length` bytes from `offset` lie inside the table; `at` is the field that gave the offset.
@@ -200,6 +202,7 @@ const readCoverage = (
 };
 
 // GSUB, Lookup type 1: format 1 adds deltaGlyphID to the glyph ID modulo 65536; format 2 takes the substitute at the glyph's coverage index.
+// A NULL Coverage offset names no Coverage table (the OpenType font file chapter, Data Types: a NULL offset is never read as the offset of data), so the subtable covers no glyph; a format 2 subtable's substitute array is still checked against the table, and one that runs past its end refuses the table, as any structure past the end does, where HarfBuzz drops that subtable alone.
 const readSingleSubstitution = (
   read: GsubReader,
   offset: number,
@@ -214,7 +217,14 @@ const readSingleSubstitution = (
   if (format !== 1 && format !== 2) {
     throw invalid(`the single substitution format ${String(format)} is neither 1 nor 2`, offset);
   }
-  const covered = readCoverage(read, offset + read.u16(offset + 2), offset + 2, glyphCount, limits, budget);
+  const coverage = read.u16(offset + 2);
+  if (coverage === 0) {
+    if (format === 2) {
+      read.need(offset + 6, 2 * read.u16(offset + 4), 'substitute glyph array', offset + 4);
+    }
+    return;
+  }
+  const covered = readCoverage(read, offset + coverage, offset + 2, glyphCount, limits, budget);
   if (format === 1) {
     const delta = read.u16(offset + 4);
     for (const glyph of covered) {
@@ -248,6 +258,8 @@ const readSingleSubstitution = (
 // Common, Lookup table: lookupType, lookupFlag, subTableCount and the subtable offsets from the Lookup table, then markFilteringSet when the flag's USE_MARK_FILTERING_SET bit (0x0010) is set.
 // GSUB, Lookup type 7: an extension subtable of format 1 names extensionLookupType, which is not 7 and the same in every subtable of the lookup, and an Offset32 from the extension subtable to the subtable it wraps.
 // Only single substitutions are read: a lookup of any other type, or an extension lookup wrapping one, maps nothing, and its subtables are not read.
+// A NULL subtable offset in a single substitution lookup names no subtable, and the lookup's other subtables apply, as HarfBuzz reads it.
+// In an extension lookup, a NULL subtable offset or a NULL extensionOffset is read as HarfBuzz reads it where HarfBuzz keeps the table, and refused where it discards it: HarfBuzz reads either as an extension that wraps nothing when the lookup has no other subtable that wraps one, drops the lookup when a NULL subtable offset sits beside such a subtable, and discards the whole GSUB table when a NULL extensionOffset does. An extension subtable whose extensionOffset is NULL still names its extensionLookupType, which is checked like any other.
 // The lookup flags select which glyphs a lookup sees through GDEF glyph classes, which this reader does not read, so a lookup applies to every glyph its Coverage tables list.
 const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: number, limits: VerticalLayoutLimits, budget: { read: number }): LookupMap => {
   read.need(offset, 6, 'Lookup table', at);
@@ -261,9 +273,16 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
   }
   const subtables: Array<readonly [number, number]> = [];
   let wrapped: number | undefined;
+  let nullSubtable = false;
+  let nullExtension: number | undefined;
   for (let index = 0; index < count; index++) {
     const field = offset + 6 + 2 * index;
-    const subtable = offset + read.u16(field);
+    const subtableOffset = read.u16(field);
+    if (subtableOffset === 0) {
+      nullSubtable = true;
+      continue;
+    }
+    const subtable = offset + subtableOffset;
     if (type === 1) {
       subtables.push([subtable, field]);
       continue;
@@ -280,7 +299,20 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
       throw invalid('the extension subtables of one lookup wrap different lookup types', subtable + 2);
     }
     wrapped = extensionType;
-    subtables.push([subtable + read.u32(subtable + 4), subtable + 4]);
+    const extensionOffset = read.u32(subtable + 4);
+    if (extensionOffset === 0) {
+      nullExtension ??= subtable + 4;
+    } else {
+      subtables.push([subtable + extensionOffset, subtable + 4]);
+    }
+  }
+  if (type === 7 && subtables.length > 0) {
+    if (nullExtension !== undefined) {
+      throw invalid('an extension subtable whose extensionOffset is NULL sits beside one that wraps a subtable', nullExtension);
+    }
+    if (nullSubtable) {
+      return map;
+    }
   }
   if (type === 7 && wrapped !== 1) {
     return map;
@@ -297,13 +329,8 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
 };
 
 // Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
-// Each Script and LangSys table is checked and counted once, the first time a record names its offset, and a table that fails is refused by the calls that select it and by no other, so that a call is never refused over a table it does not read.
-// The tables are counted in record order on the first call, whatever it selects, so a table counted after the sum passes the length of GSUB is refused whichever selections come first.
-interface ScriptWalk {
-  readonly read: GsubReader;
-  readonly refusedLangSys: Map<number, ParseError>;
-  readonly checkedLangSys: Set<number>;
-}
+// Each Script and LangSys table is checked and counted once, and a table that fails is refused by the calls that select it and by no other, so that a call is never refused over a table it does not read.
+// On the first call, whatever it selects, the distinct Script tables are counted in increasing offset order and then the distinct LangSys tables they name, in increasing offset order. A table that would take the sum past the length of GSUB is refused and not counted, so the table refused is the first in that order that the tables counted before it leave too few bytes for, whether or not it overlaps another itself, and which tables are refused does not depend on the order of the records or of the calls.
 
 // The table a reader returns, or the ParseError that refuses it.
 const verdict = <T>(reader: () => T): T | ParseError => {
@@ -317,30 +344,26 @@ const verdict = <T>(reader: () => T): T | ParseError => {
   }
 };
 
-const checkLangSys = (walk: ScriptWalk, langSys: number, at: number): void => {
-  if (walk.checkedLangSys.has(langSys)) {
-    return;
-  }
-  walk.checkedLangSys.add(langSys);
-  const refusal = verdict(() => {
-    walk.read.need(langSys, 6, 'LangSys table', at);
-    walk.read.structure(langSys, 6 + 2 * walk.read.u16(langSys + 4), 'LangSys table', langSys + 4);
-  });
-  if (refusal instanceof ParseError) {
-    walk.refusedLangSys.set(langSys, refusal);
+// Records the field that names the table at `offset`, keeping the lowest field of a table that several fields name, so that an error about such a table gives the lowest field whatever the order of the records. A table that one field names gives that field, which moves with its record.
+const nameTable = (named: Map<number, number>, offset: number, field: number): void => {
+  const known = named.get(offset);
+  if (known === undefined || field < known) {
+    named.set(offset, field);
   }
 };
 
+// The offsets and naming fields of a map from offset to field, in increasing offset order.
+const inOffsetOrder = (named: ReadonlyMap<number, number>): Array<readonly [number, number]> => [...named].toSorted(([left], [right]) => left - right);
+
 // A NULL LangSys offset, in a LangSysRecord or as defaultLangSysOffset, is read as the empty language system, as HarfBuzz reads it, so a NULL record selects it rather than the default one.
-const readScript = (walk: ScriptWalk, scriptTable: number, at: number): ScriptTable => {
-  const { read } = walk;
+const readScript = (read: GsubReader, scriptTable: number, at: number, langSysNamed: Map<number, number>): ScriptTable => {
   read.need(scriptTable, 4, 'Script table', at);
   const count = read.u16(scriptTable + 2);
   read.structure(scriptTable, 4 + 6 * count, 'Script table', scriptTable + 2);
   const defaultOffset = read.u16(scriptTable);
   const defaultLangSys = defaultOffset === 0 ? EMPTY_LANG_SYS : scriptTable + defaultOffset;
   if (defaultLangSys !== EMPTY_LANG_SYS) {
-    checkLangSys(walk, defaultLangSys, scriptTable);
+    nameTable(langSysNamed, defaultLangSys, scriptTable);
   }
   const languages = new Map<number, number>();
   for (let index = 0; index < count; index++) {
@@ -350,7 +373,7 @@ const readScript = (walk: ScriptWalk, scriptTable: number, at: number): ScriptTa
     if (!languages.has(tag)) {
       const langSys = offset === 0 ? EMPTY_LANG_SYS : scriptTable + offset;
       if (langSys !== EMPTY_LANG_SYS) {
-        checkLangSys(walk, langSys, record + 4);
+        nameTable(langSysNamed, langSys, record + 4);
       }
       languages.set(tag, langSys);
     }
@@ -361,27 +384,46 @@ const readScript = (walk: ScriptWalk, scriptTable: number, at: number): ScriptTa
 // A NULL Script offset is read as an empty Script table, as HarfBuzz reads it, so a call that selects its tag does not fall back to another script.
 const readScripts = (read: GsubReader, scriptList: number): ScriptLayout => {
   const scripts = new Map<number, ScriptTable | ParseError>();
-  const walk: ScriptWalk = { read, refusedLangSys: new Map(), checkedLangSys: new Set() };
+  const refusedLangSys = new Map<number, ParseError>();
   if (scriptList === 0) {
-    return { scripts, refusedLangSys: walk.refusedLangSys };
+    return { scripts, refusedLangSys };
   }
   const count = read.u16(scriptList);
   read.structure(scriptList, 2 + 6 * count, 'ScriptList', scriptList);
-  const tables = new Map<number, ScriptTable | ParseError>();
+  const scriptOf = new Map<number, number>();
+  const scriptNamed = new Map<number, number>();
   for (let index = 0; index < count; index++) {
     const record = scriptList + 2 + 6 * index;
     const tag = read.u32(record);
     const offset = read.u16(record + 4);
-    if (!scripts.has(tag)) {
-      let table = offset === 0 ? EMPTY_SCRIPT : tables.get(scriptList + offset);
-      if (table === undefined) {
-        table = verdict(() => readScript(walk, scriptList + offset, record + 4));
-        tables.set(scriptList + offset, table);
+    if (!scriptOf.has(tag)) {
+      scriptOf.set(tag, offset === 0 ? 0 : scriptList + offset);
+      if (offset !== 0) {
+        nameTable(scriptNamed, scriptList + offset, record + 4);
       }
-      scripts.set(tag, table);
     }
   }
-  return { scripts, refusedLangSys: walk.refusedLangSys };
+  const tables = new Map<number, ScriptTable | ParseError>([[0, EMPTY_SCRIPT]]);
+  const langSysNamed = new Map<number, number>();
+  for (const [table, at] of inOffsetOrder(scriptNamed)) {
+    tables.set(
+      table,
+      verdict(() => readScript(read, table, at, langSysNamed)),
+    );
+  }
+  for (const [langSys, at] of inOffsetOrder(langSysNamed)) {
+    const refusal = verdict(() => {
+      read.need(langSys, 6, 'LangSys table', at);
+      read.structure(langSys, 6 + 2 * read.u16(langSys + 4), 'LangSys table', langSys + 4);
+    });
+    if (refusal instanceof ParseError) {
+      refusedLangSys.set(langSys, refusal);
+    }
+  }
+  for (const [tag, offset] of scriptOf) {
+    scripts.set(tag, tables.get(offset) ?? EMPTY_SCRIPT);
+  }
+  return { scripts, refusedLangSys };
 };
 
 // GSUB, GSUB Header: majorVersion 1 with minorVersion 0 is 10 bytes of version and the ScriptList, FeatureList and LookupList offsets; minorVersion 1 adds an Offset32 to a FeatureVariations table, which this reader checks lies inside the table and does not read, so the default feature tables apply.
@@ -411,6 +453,7 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
   read.structure(lookupList, 2 + 2 * lookupCount, 'LookupList', lookupList);
   // Common, FeatureList table: FeatureRecords of featureTag and an offset from the FeatureList to a Feature table of featureParamsOffset, lookupIndexCount and lookupListIndices.
   // Feature tables that several records name are read once, and every table read is counted against the table's length, so the work is linear in the table.
+  // A NULL Feature offset names a Feature table with no lookups, which is still a vert feature the language system lists, and can be the first one, as HarfBuzz reads it.
   const features = new Map<number, ReadonlyArray<number>>();
   const lookupsOf = new Map<number, ReadonlyArray<number>>();
   const wanted = new Set<number>();
@@ -421,8 +464,9 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
       continue;
     }
     firstVert ??= index;
-    const feature = featureList + read.u16(record + 4);
-    let lookups = features.get(feature);
+    const featureOffset = read.u16(record + 4);
+    const feature = featureOffset === 0 ? 0 : featureList + featureOffset;
+    let lookups = feature === 0 ? NO_LOOKUPS : features.get(feature);
     if (lookups === undefined) {
       read.need(feature, 4, 'Feature table', record + 4);
       const count = read.u16(feature + 2);
@@ -449,16 +493,17 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
     }
     lookupsOf.set(index, lookups);
   }
-  // Common, LookupList table: offsets from the LookupList to each Lookup table; lookups that share a table are read once.
+  // Common, LookupList table: offsets from the LookupList to each Lookup table; lookups that share a table are read once, and a NULL offset names a lookup that substitutes nothing, as HarfBuzz reads it.
   const budget = { read: 0 };
   const byOffset = new Map<number, LookupMap>();
   const lookups = new Map<number, LookupMap>();
   for (const lookup of [...wanted].toSorted((left, right) => left - right)) {
     const field = lookupList + 2 + 2 * lookup;
-    const offset = lookupList + read.u16(field);
+    const lookupOffset = read.u16(field);
+    const offset = lookupOffset === 0 ? 0 : lookupList + lookupOffset;
     let map = byOffset.get(offset);
     if (map === undefined) {
-      map = readLookup(read, offset, field, glyphCount, limits, budget);
+      map = offset === 0 ? new Map() : readLookup(read, offset, field, glyphCount, limits, budget);
       byOffset.set(offset, map);
     }
     lookups.set(lookup, map);
