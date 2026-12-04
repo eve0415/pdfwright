@@ -30,7 +30,7 @@ interface HarfBuzzFace {
 
 // HarfBuzz through Python's ctypes, from the libharfbuzz0b that MuPDF and Chromium use, for each face of the files given whose GSUB has a vert or vrt2 feature.
 // For every script and language system the face lists, it picks the features the way the registry's vrt2 entry says, collects the input glyphs of their lookups with hb_ot_layout_lookup_collect_glyphs and composes hb_ot_layout_lookup_get_glyph_alternates over the lookups in LookupList order.
-// It also shapes every character whose nominal glyph a lookup covers with hb_shape, top to bottom, with that script and language system, the picked feature on and every default substitution feature off; a glyph no lookup covers cannot change under that shaping.
+// It also shapes every character whose nominal glyph a lookup covers with hb_shape, with that script and language system, the picked feature on and every default substitution feature off: top to bottom for vert, and left to right for vrt2, since top to bottom without vert HarfBuzz substitutes Unicode vertical presentation forms first. A glyph no lookup covers cannot change under that shaping.
 const HARFBUZZ_SCRIPT = String.raw`
 import ctypes, ctypes.util, json, sys
 path = ctypes.util.find_library('harfbuzz')
@@ -64,6 +64,7 @@ for name, restype, argtypes in [
     ('hb_buffer_destroy', None, [c_vp]),
     ('hb_buffer_add_utf32', None, [c_vp, ctypes.POINTER(c_u32), ctypes.c_int, c_uint, ctypes.c_int]),
     ('hb_buffer_set_direction', None, [c_vp, ctypes.c_int]),
+    ('hb_buffer_set_flags', None, [c_vp, ctypes.c_int]),
     ('hb_buffer_set_script', None, [c_vp, c_u32]),
     ('hb_buffer_set_language', None, [c_vp, c_vp]),
     ('hb_buffer_set_cluster_level', None, [c_vp, ctypes.c_int]),
@@ -115,11 +116,13 @@ def features(names):
             sys.exit('bad feature ' + name)
     return array
 
-def shape(font, codepoints, script, language, names):
+def shape(font, codepoints, script, language, names, direction):
     buffer = hb.hb_buffer_create()
     array = (c_u32 * len(codepoints))(*codepoints)
     hb.hb_buffer_add_utf32(buffer, array, len(codepoints), 0, len(codepoints))
-    hb.hb_buffer_set_direction(buffer, 6)
+    hb.hb_buffer_set_direction(buffer, direction)
+    # HB_BUFFER_FLAG_PRESERVE_DEFAULT_IGNORABLES and HB_BUFFER_FLAG_DO_NOT_INSERT_DOTTED_CIRCLE, so that every character keeps a glyph of its own.
+    hb.hb_buffer_set_flags(buffer, 0x4 | 0x10)
     hb.hb_buffer_set_script(buffer, script)
     hb.hb_buffer_set_language(buffer, language)
     hb.hb_buffer_set_cluster_level(buffer, 2)
@@ -194,7 +197,9 @@ for file in sys.argv[1:]:
                 coverage = set(covered)
                 candidates = sorted(codepoint for codepoint, glyph in nominal.items() if glyph in coverage)
                 names = OFF + (['-vert', '+vrt2'] if wanted == 'vrt2' else ['+vert'])
-                shaped = shape(font, candidates, script, language, names)
+                # Top to bottom with vert off, HarfBuzz first maps a character with a Unicode vertical presentation form to that form's glyph, so a vrt2 selection is shaped left to right, where only the features named apply.
+                direction = 4 if wanted == 'vrt2' else 6
+                shaped = shape(font, candidates, script, language, names, direction)
                 by_cluster = {}
                 for cluster, glyph in shaped:
                     by_cluster.setdefault(cluster, []).append(glyph)
@@ -202,8 +207,7 @@ for file in sys.argv[1:]:
                 for index, codepoint in enumerate(candidates):
                     output = by_cluster.get(index)
                     if output is None or len(output) != 1:
-                        # HarfBuzz's Hangul shaper puts a dotted circle (U+25CC) beside a tone mark with no syllable to attach to.
-                        output = [glyph for _, glyph in shape(font, [codepoint], script, language, names) if glyph != nominal.get(0x25CC)]
+                        output = [glyph for _, glyph in shape(font, [codepoint], script, language, names, direction)]
                     pairs.append([codepoint, nominal[codepoint], output])
                 selections.append({'script': tag(script_tag), 'language': language_tag, 'feature': wanted, 'glyphs': glyphs, 'shaped': pairs})
         result.append({'file': file, 'face': face_index, 'glyphCount': hb.hb_face_get_glyph_count(face), 'selections': selections})
