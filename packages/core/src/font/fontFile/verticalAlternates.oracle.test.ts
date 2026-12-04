@@ -282,6 +282,7 @@ describe('verticalAlternate against HarfBuzz', async () => {
     expect(REQUIRED.filter(file => !faces.some(entry => entry.file === file))).toStrictEqual([]);
   });
 
+  // On the installed fonts every language system of a face picks the same lookups: Noto CJK's vrt2 is one format 2 lookup and IPAGothic's vert another. These comparisons therefore check the lookups as read, and the unit tests' synthetic fonts check selection, format 1 and chaining.
   it.each(faces.map(entry => [`${entry.file.split('/').at(-1) ?? ''} face ${String(entry.face)}`, entry] as const))(
     'agrees on every glyph in every script and language system of %s',
     async (_, entry) => {

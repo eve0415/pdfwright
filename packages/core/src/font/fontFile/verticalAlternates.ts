@@ -414,12 +414,15 @@ const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: numbe
   }
   const vert = new Set<number>();
   const vrt2 = new Set<number>();
+  // A feature listed twice adds nothing the first listing did not, so its lookups are added once.
+  const seen = new Set<number>();
   for (const [index, field] of indices) {
     if (index >= layout.featureCount) {
       throw invalid(`a language system names feature ${String(index)} of ${String(layout.featureCount)}`, field);
     }
     const feature = layout.lookupsOf.get(index);
-    if (feature !== undefined) {
+    if (feature !== undefined && !seen.has(index)) {
+      seen.add(index);
       for (const lookup of feature.lookups) {
         (feature.tag === VRT2 ? vrt2 : vert).add(lookup);
       }
