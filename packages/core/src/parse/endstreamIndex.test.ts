@@ -193,6 +193,13 @@ describe('endstream index', () => {
     expect(budgeted(index, [0], BLOCK_BYTES + 10)).toStrictEqual(['max-processed-bytes']);
   });
 
+  it('charges a read of white space it refuses one byte more than the budget had left, not the rest of the block', () => {
+    // The first block for keywords and 1 byte of it for white space leave 9 bytes for the spaces of the second block.
+    const meter = processedBytesBudget(BLOCK_BYTES + 10);
+    expect(() => new EndstreamIndex(new ByteSource(blankRun())).search(0, meter)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(meter.used).toBe(BLOCK_BYTES + 11);
+  });
+
   it('reads backward to the last keyword without a charge, so that a long end of the file after it refuses no search', () => {
     // The only keyword is followed by 5,000 bytes, more than the budget, and the search reads only the first block.
     const index = new EndstreamIndex(new ByteSource(encode(`endstream${'x'.repeat(5000)}`)));
