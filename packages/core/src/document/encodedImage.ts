@@ -87,6 +87,7 @@ export interface ImageEncoding {
   readonly filter: 'FlateDecode' | 'DCTDecode';
   readonly decodeParms?: PredictorParameters;
   readonly invertedCmyk?: boolean;
+  readonly progressive?: boolean;
 }
 
 /** The size cap and processed-bytes meter shared by image and mask validation. */
@@ -242,7 +243,7 @@ const validateEncodedImage = (input: ImageInput, layout: ImageLayout, context: I
         context.meter.charge(row.length);
       }
     }
-    return { data, filter: 'DCTDecode', invertedCmyk: jpeg.invertedCmyk };
+    return { data, filter: 'DCTDecode', invertedCmyk: jpeg.invertedCmyk, progressive: jpeg.progressive };
   } catch (error: unknown) {
     if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
       throw new InvalidArgumentError('encoded image data is malformed or uses an unsupported encoding', 'invalid-image-data');

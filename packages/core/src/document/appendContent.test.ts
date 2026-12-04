@@ -12,14 +12,19 @@ import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
+import { embedFont } from '../font/embed/embedFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../length/length.ts';
 import { pdfDictionary, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { serializeObject } from '../serialize/serializeObject.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { cmyk } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
+import { prepareJpegImage } from './encodedImage.ts';
+import { imageJpeg } from './encodedImageFixture.ts';
 import { entry, keys, objectText, pageContent, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
@@ -200,6 +205,89 @@ describe('appending page content', () => {
     expect([saved.warnings.map(warning => warning.code), loadDocument(saved.chunks).catalog().get(pdfName('Version').bytes)]).toStrictEqual([
       ['version-raised'],
       pdfName('1.4'),
+    ]);
+  });
+
+  it.each(['full', 'incremental'] as const)('raises the catalog version for a drawn progressive JPEG as needed when saving in %s mode', mode => {
+    const baseline = prepareJpegImage({ width: 8, height: 8, components: 1, bitsPerComponent: 8, data: imageJpeg(1) });
+    const progressive = prepareJpegImage({ width: 8, height: 8, components: 1, bitsPerComponent: 8, data: imageJpeg(1, true) }, { validateJpeg: false });
+    const cases = [
+      { header: '1.2', source: baseline },
+      { header: '1.2', source: progressive, undrawn: true },
+      { header: '1.2', source: progressive, raised: '1.4' },
+      { header: '1.3', source: progressive },
+      { header: '1.6', source: progressive },
+      { header: '1.2', source: progressive, catalog: '1.6' },
+    ];
+    for (const { header, source, undrawn, raised, catalog } of cases) {
+      const catalogVersion = catalog === undefined ? '' : `/Version/${catalog}`;
+      const document = loadDocument(
+        buildPdf(
+          [
+            {
+              xref: 'classic',
+              objects: [{ number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalogVersion}>>` }, ...page('/Resources<<>>')],
+              trailer: '/Root 1 0 R',
+            },
+          ],
+          { header: `%PDF-${header}` },
+        ).bytes,
+      );
+      const image = document.image({ source, colorSpace: 'DeviceGray' });
+      if (undrawn !== true) {
+        document.page(0).appendContent(builder => {
+          builder.image(image, [8, 0, 0, 8, 0, 0]);
+        });
+      }
+      const saved = document.save({ mode });
+      const written = loadDocument(saved.chunks);
+      const expectedVersion = raised ?? catalog;
+      expect([written.structure.headerVersion, written.catalog().get(pdfName('Version').bytes), saved.warnings.map(warning => warning.code)]).toStrictEqual([
+        header,
+        expectedVersion === undefined ? undefined : pdfName(expectedVersion),
+        raised === undefined ? [] : ['version-raised'],
+      ]);
+    }
+  });
+
+  it.each([
+    ['embedded TrueType fonts', true, false],
+    ['progressive JPEG images', false, true],
+    ['embedded TrueType fonts and progressive JPEG images', true, true],
+  ] as const)('names %s when raising the version for PDF 1.3 features', (reason, drawFont, drawJpeg) => {
+    const document = loadDocument(
+      buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' }, ...page('/Resources<<>>')], trailer: '/Root 1 0 R' }], {
+        header: '%PDF-1.2',
+      }).bytes,
+    );
+    const font = drawFont
+      ? embedFont(
+          document,
+          parseOpenTypeFont(syntheticTrueType({ name: 'Version-Regular', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] })),
+        )
+      : undefined;
+    const image = drawJpeg
+      ? document.image({
+          source: prepareJpegImage({ width: 8, height: 8, components: 1, bitsPerComponent: 8, data: imageJpeg(1, true) }),
+          colorSpace: 'DeviceGray',
+        })
+      : undefined;
+    document.page(0).appendContent(builder => {
+      if (font !== undefined) {
+        builder.text(writer => {
+          writer.font(font, 9);
+          writer.show('A');
+        });
+      }
+      if (image !== undefined) {
+        builder.image(image, [8, 0, 0, 8, 0, 0]);
+      }
+    });
+    expect(document.save({ mode: 'incremental' }).warnings).toStrictEqual([
+      {
+        code: 'version-raised',
+        detail: `the catalog Version is set to 1.4, the first version that reads it, for the ${reason} the new content uses, which need PDF 1.3`,
+      },
     ]);
   });
 

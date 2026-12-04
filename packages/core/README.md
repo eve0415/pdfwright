@@ -111,6 +111,7 @@ The same rules apply to a mask's own dimensions and one 8-bit component.
 JPEG preparation reads the headers and decodes the scans once to check entropy data, at eighth scale for sequential frames and full scale for progressive frames, whose AC codes are not checked at eighth scale.
 The rows that decode yields, width × height × components bytes at that scale, are checked against what is left of `maxProcessedBytes` before any scan is decoded, so a JPEG whose output cannot fit is refused with `max-processed-bytes` before its coefficient buffer is allocated.
 It accepts 8-bit sequential and progressive frames and checks the frame dimensions and component count: 1 for gray or Separation, 3 for RGB and 4 for CMYK (ISO 32000-1:2008, 7.4.8 and 8.9.5.1).
+Drawing a progressive JPEG in a loaded file that declares less than PDF 1.3 raises the catalog `/Version` to `/1.4` on save and reports a `version-raised` warning.
 A JPEG cannot be a 1-bit stencil.
 Four-component JPEGs with Adobe APP14 get `/Decode [1 0 1 0 1 0 1 0]`, following the reader's `invertedCmyk` hint; other JPEGs keep their normal decode range.
 DNL segments are refused with `image-jpeg-dnl`, including a DNL that replaces a nonzero SOF height, because PDF readers do not consistently support them.
