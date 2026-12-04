@@ -131,7 +131,7 @@ const maxStructureBytes = (value: number | undefined, source: LoadedDocument): n
   // An invalid source is refused when the copy starts; the fallback only keeps this check total.
   const limit = value ?? internalsOf(source)?.maxProcessedBytes ?? 1;
   if (!Number.isSafeInteger(limit) || limit <= 0) {
-    throw new InvalidArgumentError(`placePage: maxStructureBytes ${String(limit)} is not a positive safe integer`);
+    throw new InvalidArgumentError(`placePage: maxStructureBytes ${shownValue(limit)} is not a positive safe integer`);
   }
   return limit;
 };
