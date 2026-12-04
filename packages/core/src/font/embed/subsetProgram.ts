@@ -1,4 +1,4 @@
-import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
+import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { SfntTable } from './writeSfnt.ts';
 
 import { glyphLocations } from './glyphClosure.ts';
@@ -22,7 +22,7 @@ const copied = (tag: string, data: Uint8Array): SfntTable => ({
 });
 
 /** The font's tables without `cmap`, which ISO 32000-1:2008, 9.9 says "is not needed and shall not be present" in a program a CIDFont uses. */
-export const wholeProgram = (internals: OpenTypeInternals): Uint8Array =>
+export const wholeProgram = (internals: TrueTypeOutlineInternals): Uint8Array =>
   writeSfnt([...internals.tables].flatMap(([tag, data]) => (tag === 'cmap' ? [] : [copied(tag, data)])));
 
 /**
@@ -30,7 +30,7 @@ export const wholeProgram = (internals: OpenTypeInternals): Uint8Array =>
  * `glyf`, `loca` and `hmtx` are rebuilt; `head` gets indexToLocFormat and checkSumAdjustment, `hhea` gets numberOfHMetrics, at most the highest kept glyph ID plus one; `cvt `, `fpgm`, `prep`, `maxp` and `OS/2` are copied, and every other table is dropped.
  * The work is linear in the kept glyphs' data plus `loca` and `hmtx`, which have an entry for every glyph.
  */
-export const subsetProgram = (internals: OpenTypeInternals, glyphCount: number, kept: ReadonlyArray<number>): Uint8Array => {
+export const subsetProgram = (internals: TrueTypeOutlineInternals, glyphCount: number, kept: ReadonlyArray<number>): Uint8Array => {
   const { tables } = internals;
   const glyf = tables.get('glyf') ?? new Uint8Array();
   const head = tables.get('head') ?? new Uint8Array();

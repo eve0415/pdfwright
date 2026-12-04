@@ -8,10 +8,11 @@ import { sfntReader } from '../trueType/sfnt.ts';
 
 const signed = (value: number): number => (value >= 32_768 ? value - 65_536 : value);
 
-/** A table a TrueType font needs for glyph mapping, metrics and outlines; its absence throws ParseError with the reason `font-missing-` and its tag. */
-export type RequiredTable = 'cmap' | 'glyf' | 'head' | 'hhea' | 'hmtx' | 'loca' | 'maxp';
+/** A table an OpenType font needs for glyph mapping, metrics and outlines; its absence throws ParseError with the reason `font-missing-` and its tag. */
+export type RequiredTable = 'CFF ' | 'cmap' | 'glyf' | 'head' | 'hhea' | 'hmtx' | 'loca' | 'maxp';
 
 const REQUIRED = {
+  'CFF ': 'font-missing-cff',
   cmap: 'font-missing-cmap',
   glyf: 'font-missing-glyf',
   head: 'font-missing-head',
@@ -61,13 +62,17 @@ export const readHead = (table: Uint8Array): HeadTable => {
   return { unitsPerEm, bbox: [signed(read.u16(36)), signed(read.u16(38)), signed(read.u16(40)), signed(read.u16(42))], longOffsets: format === 1 };
 };
 
-// OpenType 1.9.1, maxp: a font with TrueType outlines has version 1.0, 32 bytes long (version 0.5 is for CFF data), with numGlyphs at 4. Glyph 0 is .notdef, so a font has at least one glyph.
-export const readGlyphCount = (table: Uint8Array): number => {
+// OpenType 1.9.1, maxp: a font with TrueType outlines has version 1.0, 32 bytes long, and "fonts with CFF data must use Version 0.5 of this table", 6 bytes long; numGlyphs is at 4 in both. Glyph 0 is .notdef, so a font has at least one glyph.
+export const readGlyphCount = (table: Uint8Array, outlines: 'truetype' | 'cff'): number => {
   need('maxp', table, 6);
-  if (sfntReader(table).u32(0) !== 0x00_01_00_00) {
+  const version = sfntReader(table).u32(0);
+  if (outlines === 'cff' && version !== 0x00_00_50_00) {
+    throw invalid('the maxp table is not version 0.5, which CFF outlines use', 0);
+  }
+  if (outlines === 'truetype' && version !== 0x00_01_00_00) {
     throw invalid('the maxp table is not version 1.0, which TrueType outlines use', 0);
   }
-  need('maxp', table, 32);
+  need('maxp', table, outlines === 'cff' ? 6 : 32);
   const count = sfntReader(table).u16(4);
   if (count === 0) {
     throw invalid('maxp numGlyphs is 0', 4);

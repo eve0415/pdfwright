@@ -24,7 +24,7 @@ export interface FontFileFace {
 
 /**
  * Lists the faces of a font file: each font of a collection (`ttcf`) in header order, or the one font of an sfnt or WOFF 1.0 file as face 0.
- * Its work is bounded by the limits: at most maxFontFaces × maxFontTables directory records and maxFontNameRecords name records. It reads each face's table directory and `name` table, and a `name` table that several faces list at the same offset and length once; a WOFF 1.0 file has every table inflated, as `parseOpenTypeFont` inflates it. Faces with CFF or CFF2 outlines are listed, although `parseOpenTypeFont` refuses them.
+ * Its work is bounded by the limits: at most maxFontFaces × maxFontTables directory records and maxFontNameRecords name records. It reads each face's table directory and `name` table, and a `name` table that several faces list at the same offset and length once; a WOFF 1.0 file has every table inflated, as `parseOpenTypeFont` inflates it. Faces with CFF2 outlines are listed, although `parseOpenTypeFont` refuses them.
  * A malformed container or `name` table throws ParseError with a `font-*` reason, two faces' `name` tables that overlap without coinciding throw it with reason `font-name-overlap`, a WOFF2 file throws UnsupportedFeatureError, and a file past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords` throws ResourceLimitError.
  */
 export const listFontFaces = (data: Uint8Array, options: ListFontFacesOptions = {}): ReadonlyArray<FontFileFace> => {

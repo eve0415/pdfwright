@@ -15,6 +15,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `calculator-dimension` — The number of outputs differs from the function's Range.
  * - `font-truncated` — A font structure or table extends past the end of the file.
  * - `font-invalid` — A font structure or value is otherwise malformed.
+ * - `font-missing-cff` — A font with CFF outlines lacks its required CFF table.
  * - `font-missing-cmap` — A font lacks its required cmap table.
  * - `font-missing-glyf` — A font lacks its required glyf table.
  * - `font-missing-head` — A font lacks its required head table.
@@ -42,6 +43,7 @@ export type ParseReason =
   | 'calculator-dimension'
   | 'font-truncated'
   | 'font-invalid'
+  | 'font-missing-cff'
   | 'font-missing-cmap'
   | 'font-missing-glyf'
   | 'font-missing-head'

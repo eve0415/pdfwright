@@ -15,8 +15,8 @@ const box = (advance: number): SyntheticGlyph => ({ advance, box: [10, 0, advanc
 const read = (glyphs: ReadonlyArray<SyntheticGlyph>) => {
   const font = parseOpenTypeFont(syntheticTrueType({ name: 'ClosureTest', glyphs, characters: [[0x41, 1]] }));
   const internals = openTypeInternalsOf(font);
-  if (internals === undefined) {
-    throw new Error('the font has no internals');
+  if (internals?.outlines !== 'truetype') {
+    throw new Error('the font has no TrueType internals');
   }
   const loca = internals.tables.get('loca') ?? new Uint8Array();
   const offsets = Array.from({ length: font.glyphCount + 1 }, (_, index) => new DataView(loca.buffer, loca.byteOffset).getUint32(4 * index));

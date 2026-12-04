@@ -1,16 +1,28 @@
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
-/** What other parts of the library read from a font `parseOpenTypeFont` returned; the public handle does not expose it. */
-export interface OpenTypeInternals {
+interface CommonInternals {
   /** The font's tables by tag, as read: these are not copies, and nothing may change them. */
   readonly tables: ReadonlyMap<string, Uint8Array>;
   readonly cmap: TrueTypeCmap;
-  /** `head` indexToLocFormat: true for Offset32 `loca` entries. */
-  readonly longOffsets: boolean;
   /** `hhea` numberOfHMetrics. */
   readonly longMetrics: number;
 }
+
+/** The internals of a font with TrueType outlines, whose `loca` and `glyf` tables `parseOpenTypeFont` has checked. */
+export interface TrueTypeOutlineInternals extends CommonInternals {
+  readonly outlines: 'truetype';
+  /** `head` indexToLocFormat: true for Offset32 `loca` entries. */
+  readonly longOffsets: boolean;
+}
+
+/** The internals of a font with CFF outlines, whose `CFF ` table `parseOpenTypeFont` has checked. */
+export interface CffOutlineInternals extends CommonInternals {
+  readonly outlines: 'cff';
+}
+
+/** What other parts of the library read from a font `parseOpenTypeFont` returned; the public handle does not expose it. */
+export type OpenTypeInternals = TrueTypeOutlineInternals | CffOutlineInternals;
 
 const internals = new WeakMap<OpenTypeFont, OpenTypeInternals>();
 

@@ -82,7 +82,7 @@ export const textRun = (
       if (placeMarks && glyph.mark) {
         const loca = internals.tables.get('loca');
         const glyf = internals.tables.get('glyf');
-        if (bounds === undefined && loca !== undefined && glyf !== undefined) {
+        if (bounds === undefined && internals.outlines === 'truetype' && loca !== undefined && glyf !== undefined) {
           bounds = glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
         }
         placeMark ??= markPlacer(bounds?.(base.glyph), font.advanceWidth(base.glyph) * scale);

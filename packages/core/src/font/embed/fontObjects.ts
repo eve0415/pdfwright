@@ -1,6 +1,6 @@
 import type { FontObjects } from '../../document/fontRecord.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { OpenTypeInternals } from '../fontFile/openTypeInternals.ts';
+import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { deflateZlib } from '../../flate/deflate.ts';
@@ -46,7 +46,7 @@ const flateStream = (data: Uint8Array, entries: ReadonlyArray<readonly [string, 
 });
 
 // The yMax in a glyph's header (OpenType glyf), or undefined for an empty glyph.
-const glyphTop = (internals: OpenTypeInternals, glyph: number): number | undefined => {
+const glyphTop = (internals: TrueTypeOutlineInternals, glyph: number): number | undefined => {
   const glyf = internals.tables.get('glyf');
   const locations = glyphLocations(internals);
   const start = locations.start(glyph);
@@ -65,7 +65,7 @@ const stemV = (weightClass: number | undefined): number => (weightClass === unde
  */
 const fontObjects = (
   font: OpenTypeFont,
-  internals: OpenTypeInternals,
+  internals: TrueTypeOutlineInternals,
   units: ShownUnits,
   firstNumber: number,
   taken: ReadonlySet<string>,
@@ -156,7 +156,7 @@ const fontObjects = (
   };
 };
 
-export const trueTypeFontProgram = (font: OpenTypeFont, internals: OpenTypeInternals): FontProgram => ({
+export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutlineInternals): FontProgram => ({
   objectCount: 6,
   checkGlyphs: createGlyphCheck(internals, font.glyphCount),
   build: (units, firstNumber, taken, fractionDigits) => fontObjects(font, internals, units, firstNumber, taken, fractionDigits),

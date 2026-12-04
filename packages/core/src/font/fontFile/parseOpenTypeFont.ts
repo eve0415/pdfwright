@@ -1,10 +1,12 @@
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { HheaTable, Os2Table } from './fontMetrics.ts';
+import type { OpenTypeInternals } from './openTypeInternals.ts';
 import type { TextOptions } from './textOptions.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { checkCffTable } from '../cff/cffTable.ts';
 import { readCmapTable } from '../trueType/cmapTable.ts';
 
 import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea, readName, readOs2, readPost, requiredTable } from './fontMetrics.ts';
@@ -57,10 +59,12 @@ export interface OpenTypeEmbedding {
   readonly bitmapOnly: boolean;
 }
 
-/** A TrueType font read from an sfnt, a WOFF 1.0 file or one face of a font collection. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
+/** An OpenType font with TrueType or CFF outlines read from an sfnt, a WOFF 1.0 file or one face of a font collection. The handle and its metadata are immutable; table(tag) returns a mutable copy of the table bytes. Lengths and positions are in font units unless a member says otherwise. */
 export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike> {
   /** The container the font was read from. */
   readonly format: 'sfnt' | 'woff' | 'collection';
+  /** The outline format: TrueType `glyf` outlines, or a `CFF ` table. */
+  readonly outlines: 'truetype' | 'cff';
   /** `head` unitsPerEm, from 16 to 16384. */
   readonly unitsPerEm: number;
   /** `maxp` numGlyphs; glyph IDs run from 0 (.notdef) to glyphCount − 1. */
@@ -170,17 +174,22 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
 };
 
 /**
- * Reads a TrueType font file, a raw sfnt, a W3C WOFF File Format 1.0 file or one face of a font collection (`ttcf`) that `face` selects, and returns a handle for measuring text with it.
- * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
- * Malformed files throw ParseError with a `font-*` reason; CFF outlines, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
+ * Reads an OpenType font file with TrueType or CFF outlines, a raw sfnt, a W3C WOFF File Format 1.0 file or one face of a font collection (`ttcf`) that `face` selects, and returns a handle for measuring text with it.
+ * The font needs the `head`, `hhea`, `hmtx`, `maxp` and `cmap` tables, `loca` and `glyf` for TrueType outlines and `CFF ` for CFF outlines, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
+ * The `CFF ` table's header, INDEXes, DICTs, charset, FDArray, FDSelect, Private DICTs and subroutine INDEXes are checked without reading any charstring, and advance widths come from `hmtx` for both outline formats.
+ * Malformed files throw ParseError with a `font-*` reason; CFF2 outlines (`font-cff2`), a synthetic CFF font (`font-cff-synthetic`), WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
 export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOptions = {}): OpenTypeFont<ArrayBuffer> => {
-  const { format, tables } = readFontTables(data, fontFileLimits(options), options.face);
+  const { format, outlines, tables } = readFontTables(data, fontFileLimits(options), options.face);
   const headValues = readHead(requiredTable(tables, 'head'));
-  const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'));
+  const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'), outlines);
   const hhea = readHhea(requiredTable(tables, 'hhea'), glyphCount);
   const advances = readAdvances(requiredTable(tables, 'hmtx'), hhea, glyphCount);
-  checkGlyphLocations(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues, glyphCount);
+  if (outlines === 'truetype') {
+    checkGlyphLocations(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues, glyphCount);
+  } else {
+    checkCffTable(requiredTable(tables, 'CFF '), glyphCount);
+  }
   const cmap = readCmap(requiredTable(tables, 'cmap'));
   const os2Table = tables.get('OS/2');
   const os2 = os2Table === undefined ? undefined : readOs2(os2Table);
@@ -199,9 +208,13 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
     const glyph = cmap.glyph(codePoint) ?? 0;
     return glyph < glyphCount ? glyph : 0;
   };
-  const internals = { tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics };
+  const internals: OpenTypeInternals =
+    outlines === 'truetype'
+      ? { outlines, tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics }
+      : { outlines, tables, cmap, longMetrics: hhea.longMetrics };
   const font: OpenTypeFont<ArrayBuffer> = Object.freeze({
     format,
+    outlines,
     unitsPerEm: headValues.unitsPerEm,
     glyphCount,
     ascent,

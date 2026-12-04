@@ -16,6 +16,7 @@ import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { inflateZlib } from '../../flate/inflate.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
@@ -25,6 +26,7 @@ import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
@@ -380,6 +382,18 @@ describe('embedFont', () => {
     it('refuses a document or a font this library did not make', () => {
       expect(() => embedFont({ ...createDocument() }, FONT)).toThrow(InvalidArgumentError);
       expect(() => embedFont(createDocument(), { ...FONT })).toThrow(InvalidArgumentError);
+    });
+
+    it('refuses a font with CFF outlines by kind and records nothing', () => {
+      const cff = parseOpenTypeFont(
+        syntheticCff({ name: 'EmbedCff', glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] }),
+      );
+      const document = createDocument();
+      for (const options of [{}, { embeddingRights: 'granted' } as const]) {
+        expect(() => embedFont(document, cff, options)).toThrow(UnsupportedFeatureError);
+        expect(() => embedFont(document, cff, options)).toThrow(expect.objectContaining({ reason: 'font-cff-embedding' }));
+      }
+      expect([fontHostOf(document)?.fonts.length, document.save().toBytes()]).toStrictEqual([0, createDocument().save().toBytes()]);
     });
 
     it('refuses to show text with a font embedded in another document', () => {

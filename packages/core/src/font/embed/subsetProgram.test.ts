@@ -26,8 +26,8 @@ const embedded = (options: SyntheticFontOptions) => {
   const source = syntheticTrueType(options);
   const font = parseOpenTypeFont(source);
   const internals = openTypeInternalsOf(font);
-  if (internals === undefined) {
-    throw new Error('the font has no internals');
+  if (internals?.outlines !== 'truetype') {
+    throw new Error('the font has no TrueType internals');
   }
   return { internals, glyphCount: font.glyphCount, source };
 };
@@ -55,7 +55,7 @@ const u16 = (bytes: Uint8Array, offset: number): number => new DataView(bytes.bu
 // The library's own table readers, as parseOpenTypeFont applies them; parseOpenTypeFont itself needs a cmap table, which a subset never has.
 const metrics = (program: Uint8Array) => {
   const head = readHead(tableOf(program, 'head'));
-  const glyphCount = readGlyphCount(tableOf(program, 'maxp'));
+  const glyphCount = readGlyphCount(tableOf(program, 'maxp'), 'truetype');
   const hhea = readHhea(tableOf(program, 'hhea'), glyphCount);
   const advances = readAdvances(tableOf(program, 'hmtx'), hhea, glyphCount);
   checkGlyphLocations(tableOf(program, 'loca'), tableOf(program, 'glyf'), head, glyphCount);

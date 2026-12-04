@@ -12,6 +12,7 @@ import { fontHostOf } from '../../document/fontRecord.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { shownValue } from '../../error/shownValue.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { MissingGlyphError, ValidationError } from '../../error/validationError.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
@@ -148,11 +149,11 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
 };
 
 /**
- * Embeds a TrueType font in a document as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
+ * Embeds a font with TrueType outlines in a document as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
  * The font's objects are written once content shows text with it, and its program holds only the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs; a font whose fsType forbids subsetting is embedded whole. Each distinct pair of original glyph ID and source text gets the next CID from 1, so the ToUnicode CMap retains distinct sources for a shared glyph; multi-glyph clusters use ActualText in content, and marks positioned by `show` have their own codes.
  * Embedding the same font in the same document again returns the same handle. In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2) with a catalog Version of 1.4 and the warning `version-raised`.
  * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
- * Throws InvalidArgumentError for a document or font this library did not create or read, and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes.
+ * Throws InvalidArgumentError for a document or font this library did not create or read, UnsupportedFeatureError reason `font-cff-embedding` for a font with CFF outlines, and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes.
  */
 export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenTypeFont, options: EmbedFontOptions = {}): PdfFont => {
   const host = fontHostOf(document);
@@ -162,6 +163,9 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
   const internals = openTypeInternalsOf(font);
   if (internals === undefined) {
     throw new InvalidArgumentError('the font was not read by parseOpenTypeFont');
+  }
+  if (internals.outlines === 'cff') {
+    throw new UnsupportedFeatureError('embedding a font with CFF outlines is not supported', 'font-cff-embedding');
   }
   const rights = options.embeddingRights ?? 'from-font';
   // A caller without type checking can pass any value.

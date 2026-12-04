@@ -1,13 +1,16 @@
 import type { ParseReason } from '../../error/parseError.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
+import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
-import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
@@ -61,7 +64,7 @@ const u32 = (value: number): Array<number> => [...u16(Math.floor(value / 65_536)
 const words = (...values: ReadonlyArray<number>): Array<number> => values.flatMap(value => u16(value));
 
 // The font with a big-endian field of one table replaced, found through the table directory.
-const withField = (font: Uint8Array, tag: string, offset: number, value: number, width: 2 | 4 = 2): Uint8Array => {
+const withField = (font: Uint8Array, tag: string, offset: number, value: number, width: 1 | 2 | 4 = 2): Uint8Array => {
   const copy = font.slice();
   for (let index = 0; index < read16(font, 4); index++) {
     const record = 12 + 16 * index;
@@ -661,6 +664,89 @@ describe('TrueType font handles', () => {
       handle.glyphId(0x41 + (index % 3));
     }
     expect(counted.reads() - loaded).toBe(2 * 1000);
+  });
+});
+
+describe('CFF font handles', () => {
+  // The glyphs, characters and metrics of OPTIONS that a CFF font carries, as a name-keyed font and as a CID-keyed font of two Font DICTs with CIDs other than the glyph indexes.
+  const SHARED = {
+    name: OPTIONS.name,
+    unitsPerEm: 2048,
+    glyphs: OPTIONS.glyphs,
+    characters: OPTIONS.characters,
+    ascender: 1800,
+    descender: -500,
+  } as const satisfies SyntheticFontOptions;
+  const NAME_KEYED = syntheticCff(SHARED);
+  const CID_KEYED = syntheticCff({
+    ...SHARED,
+    glyphs: SHARED.glyphs.map((glyph, index) => (index === 0 ? glyph : { ...glyph, cid: 100 + index, fd: index % 2 })),
+    keying: { kind: 'cid', fontDicts: [{}, { defaultWidthX: 1200 }] },
+    subroutineDepth: 2,
+  });
+
+  // Everything a handle reports apart from its container, outline format and tables.
+  const surface = (font: OpenTypeFont) => ({
+    values: [font.unitsPerEm, font.glyphCount, font.ascent, font.descent, font.lineGap, font.lineMetrics, font.bbox, font.italicAngle, font.isFixedPitch],
+    os2: [font.weightClass, font.xHeight, font.capHeight, font.embedding],
+    names: [font.postScriptName, font.familyName],
+    glyphs: [0x41, 0x42, 0x20, 0x6f_22, 0x2_0b_9f, 0x1_f6_00, 0x43].map(codePoint => [font.glyphId(codePoint), font.hasGlyph(codePoint)]),
+    advances: SHARED.glyphs.map((_, glyph) => font.advanceWidth(glyph)),
+    width: font.textWidth('AB \u{20B9F}C', 2048),
+  });
+
+  it('reports what a TrueType font with the same tables reports, with CFF outlines', () => {
+    const trueType = surface(parseOpenTypeFont(syntheticTrueType(SHARED)));
+    expect(trueType.advances).toStrictEqual([1000, 1200, 900, 500, 1700, 1300]);
+    for (const bytes of [NAME_KEYED, CID_KEYED]) {
+      const font = parseOpenTypeFont(bytes);
+      expect([font.format, font.outlines, font.tableTags, surface(font)]).toStrictEqual([
+        'sfnt',
+        'cff',
+        ['CFF ', 'OS/2', 'cmap', 'head', 'hhea', 'hmtx', 'maxp', 'name', 'post'],
+        trueType,
+      ]);
+      expect([font.table('CFF '), font.table('glyf')]).toStrictEqual([findTable(bytes, 'CFF '), undefined]);
+    }
+    expect(parseOpenTypeFont(FONT).outlines).toBe('truetype');
+  });
+
+  it('reads a CFF font from a WOFF 1.0 file and from a collection by index and by PostScript name', () => {
+    const alone = surface(parseOpenTypeFont(CID_KEYED));
+    const collection = syntheticCollection([FONT, CID_KEYED]);
+    const fonts = [
+      parseOpenTypeFont(woffFile(CID_KEYED)),
+      parseOpenTypeFont(collection, { face: 1 }),
+      parseOpenTypeFont(collection, { face: 'PdfwrightTest-Bold', maxFontFaces: 2 }),
+    ];
+    expect(fonts.map(font => [font.format, font.outlines, surface(font)])).toStrictEqual([
+      ['woff', 'cff', alone],
+      ['collection', 'cff', alone],
+      // Both faces carry the PostScript name, and the first one, with TrueType outlines, is the one selected.
+      ['collection', 'truetype', surface(parseOpenTypeFont(FONT))],
+    ]);
+  });
+
+  it('requires a CFF table and a maxp table of version 0.5', () => {
+    const tables = syntheticFontTables(SHARED, 'cff', false);
+    const withoutCff = syntheticSfnt([...tables, ['maxp', [0, 0, 0x50, 0, 0, SHARED.glyphs.length]]], 'cff');
+    expect(parseFailure(() => parseOpenTypeFont(withoutCff))).toStrictEqual(['font-missing-cff', 0]);
+    expect(parseFailure(() => parseOpenTypeFont(withField(NAME_KEYED, 'maxp', 0, 0x00_01_00_00, 4)))).toStrictEqual(['font-invalid', 0]);
+    expect(parseFailure(() => parseOpenTypeFont(withLength(NAME_KEYED, 'maxp', 5)))).toStrictEqual(['font-truncated', 5]);
+  });
+
+  it('checks the CFF table and refuses CFF2 data by kind', () => {
+    const { glyphs, characters } = SHARED;
+    const damaged = syntheticCff({ ...SHARED, malformed: 'index-offsize-zero' });
+    const charStrings = parseFailure(() => parseOpenTypeFont(damaged));
+    expect(charStrings[0]).toBe('font-invalid');
+    expect(findTable(damaged, 'CFF ')?.[charStrings[1]]).toBe(0);
+    const cff2Header = withField(NAME_KEYED, 'CFF ', 0, 2, 1);
+    const cff2Table = syntheticSfnt([...syntheticFontTables({ name: 'Cff2', glyphs, characters }, 'cff', false), ['CFF2', [2, 0, 5, 0, 0]]], 'cff');
+    for (const bytes of [cff2Header, cff2Table]) {
+      expect(() => parseOpenTypeFont(bytes)).toThrow(UnsupportedFeatureError);
+      expect(() => parseOpenTypeFont(bytes)).toThrow(expect.objectContaining({ reason: 'font-cff2' }));
+    }
   });
 });
 
