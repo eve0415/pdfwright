@@ -6,10 +6,11 @@ import { CharstringRefusalError, subroutineBias, walkGlyph } from './charstring.
 
 /**
  * The subroutines a subset keeps and how its charstrings call them: the global subroutines and the subroutines of each local Subr INDEX kept, by source index in their new order, and each kept charstring with its calls renumbered.
- * `renumbered` is false when the subset keeps every subroutine under its own number.
+ * `renumbered` is false when the subset keeps every subroutine under its own number, and `steps` counts the steps the walks that planned it took, a walk that stopped included.
  */
 export interface SubroutinePlan {
   readonly renumbered: boolean;
+  readonly steps: number;
   readonly globals: ReadonlyArray<number>;
   readonly locals: ReadonlyMap<CffIndex, ReadonlyArray<number>>;
   readonly charstring: (owner: CharstringOwner) => Uint8Array;
@@ -49,13 +50,19 @@ const numbering = (kept: ReadonlyArray<number>): ReadonlyMap<number, number> => 
 
 const all = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
 
-// The steps walkGlyph takes to walk the glyph to its end, reporting to `visitor`, within `budget` steps, or undefined when it refuses the glyph.
-const walkSteps = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor, budget: number): number | undefined => {
+/** The steps walkGlyph took walking a glyph, and whether it walked it to its end rather than refusing it. */
+interface PlanningWalk {
+  readonly steps: number;
+  readonly ended: boolean;
+}
+
+// The walk of the glyph, reporting to `visitor`, within `budget` steps.
+const walkSteps = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor, budget: number): PlanningWalk => {
   try {
-    return walkGlyph(table, layout, glyph, visitor, budget).steps;
+    return { steps: walkGlyph(table, layout, glyph, visitor, budget).steps, ended: true };
   } catch (error) {
     if (error instanceof CharstringRefusalError) {
-      return undefined;
+      return { steps: error.steps, ended: false };
     }
     throw error;
   }
@@ -94,7 +101,7 @@ export const subsetStepBudget = (bytes: number): number => 4096 + 64 * bytes;
  * A global subroutine's call of a local one names a subroutine of the Subr INDEX of the glyph's Font DICT, so where glyphs whose Font DICTs have different local Subr INDEXes reach one global subroutine that calls local ones, each of those INDEXes is kept whole under its own numbers and that subroutine's local calls are left as they are.
  * Every subroutine is kept under its own number when a renumbered program could not be written exactly: when a call's subroutine number is not the integer written just before it in the same charstring, which a number written in the 16.16 fixed form is not, when one charstring is walked with hint masks of different lengths at one offset, so that its bytes parse differently from different callers, or when a rewritten charstring would be longer than 65,535 bytes.
  * So is it when walkGlyph refuses any of the glyphs, for whatever reason, as a reader that draws what the font has can still draw a program that holds it whole; each walk costs at most charstringStepLimit steps, past which it is refused. A name-keyed font's glyphs reach a plan only after content has shown them, which refuses a glyph whose walk stops (fontObjects).
- * So is it, for a font keyed either way, when the walks together would take more than `budget` steps, by default subsetStepBudget of the bytes they can reach: the walk that would pass it stops there, so planning takes at most that many steps, and nothing is refused for it.
+ * So is it, for a font keyed either way, when the walks together would take more than `budget` steps, by default subsetStepBudget of the bytes they can reach: the walk that would pass it stops at the step that does, so planning takes at most one step more, and nothing is refused for it.
  */
 export const planSubroutines = (
   table: Uint8Array,
@@ -104,6 +111,7 @@ export const planSubroutines = (
 ): SubroutinePlan => {
   const distinct = [...new Set([0, ...glyphs])];
   let remaining = budget;
+  let taken = 0;
   const sites = new Map<string, Map<number, Site>>();
   const masks = new Map<string, number>();
   const globals = new Set<number>();
@@ -113,7 +121,7 @@ export const planSubroutines = (
   let exact = true;
   for (const glyph of distinct) {
     const subrs = localsOf(table, layout, glyph);
-    const steps = walkSteps(
+    const walk = walkSteps(
       table,
       layout,
       glyph,
@@ -151,10 +159,11 @@ export const planSubroutines = (
       },
       remaining,
     );
-    if (steps === undefined) {
-      return wholePlan(table, layout, distinct);
+    taken += walk.steps;
+    if (!walk.ended) {
+      return { ...wholePlan(table, layout, distinct), steps: taken };
     }
-    remaining -= steps;
+    remaining -= walk.steps;
   }
   const whole = new Set<CffIndex>();
   for (const under of globalLocals.values()) {
@@ -227,13 +236,13 @@ export const planSubroutines = (
       ...[...keptLocals].flatMap(([subrs, kept]) => kept.map(index => ({ kind: 'local', subrs, index }) as const)),
     ];
     if (owners.every(owner => charstring(owner).length <= 65_535)) {
-      return { renumbered: true, globals: keptGlobals, locals: keptLocals, charstring };
+      return { renumbered: true, steps: taken, globals: keptGlobals, locals: keptLocals, charstring };
     }
   }
-  return wholePlan(table, layout, distinct);
+  return { ...wholePlan(table, layout, distinct), steps: taken };
 };
 
-/** Every global subroutine and every subroutine of the local Subr INDEX of each Font DICT the glyphs select, under their own numbers, with every charstring as the font has it. */
+/** Every global subroutine and every subroutine of the local Subr INDEX of each Font DICT the glyphs select, under their own numbers, with every charstring as the font has it, planned without a walk. */
 export const wholePlan = (table: Uint8Array, layout: CffLayout, glyphs: ReadonlyArray<number>): SubroutinePlan => {
   const used = new Set<CffIndex>();
   for (const glyph of new Set([0, ...glyphs])) {
@@ -244,6 +253,7 @@ export const wholePlan = (table: Uint8Array, layout: CffLayout, glyphs: Readonly
   }
   return {
     renumbered: false,
+    steps: 0,
     globals: all(layout.globalSubrs.count),
     locals: new Map([...used].map(subrs => [subrs, all(subrs.count)] as const)),
     charstring: owner => table.slice(...rangeOf(table, layout, owner)),

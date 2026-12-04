@@ -459,37 +459,40 @@ describe('planSubroutines', () => {
       const pastBudget = budgeted(4239, 12);
       const written = ({ font, glyphs }: ReturnType<typeof budgeted>) => {
         const plan = planSubroutines(font.table, font.layout, glyphs);
-        return [plan.renumbered, plan.globals, cffSubset(font.table, font.layout, 'Prune', Uint16Array.from(glyphs), plan).bytes];
+        return [plan.renumbered, plan.steps, plan.globals, cffSubset(font.table, font.layout, 'Prune', Uint16Array.from(glyphs), plan).bytes];
       };
       const program = ({ font, glyphs }: ReturnType<typeof budgeted>, plan: SubroutinePlan) =>
         cffSubset(font.table, font.layout, 'Prune', Uint16Array.from(glyphs), plan).bytes;
       expect(written(atBudget)).toStrictEqual([
         true,
+        604_224,
         [0],
         program(atBudget, planSubroutines(atBudget.font.table, atBudget.font.layout, atBudget.glyphs, Number.POSITIVE_INFINITY)),
       ]);
       expect(written(pastBudget)).toStrictEqual([
         false,
+        602_945,
         [0, 1],
         program(pastBudget, wholePlan(pastBudget.font.table, pastBudget.font.layout, pastBudget.glyphs)),
       ]);
       expect(planSubroutines(pastBudget.font.table, pastBudget.font.layout, pastBudget.glyphs, 602_945).renumbered).toBe(true);
     });
 
-    it('stops planning at the walk that would pass the budget', () => {
+    it('stops planning at the step that passes the budget, within the walk that takes it', () => {
       const { font, glyphs } = budgeted(4248, 13);
       const operators = font.layout.fontDicts[0]?.privateDict.operators;
       expect(operators).toBeDefined();
       const reads = operators === undefined ? undefined : vi.spyOn(operators, 'get');
-      // Each walk reads defaultWidthX (20) from the Private DICT once. .notdef takes 14 steps and each glyph 4,255, so a budget of 14 + n × 4,255 walks n glyphs in full and stops at the first step of the next.
+      // Each walk reads defaultWidthX (20) from the Private DICT once. .notdef takes 14 steps and each glyph 4,255, so a budget of 14 + n × 4,255 walks n glyphs in full and stops at the first step of the next, and one of 14 + n × 4,255 + 100 stops 101 steps into it.
       const walks = (budget: number) => {
         reads?.mockClear();
-        const { renumbered } = planSubroutines(font.table, font.layout, glyphs, budget);
-        return [renumbered, reads?.mock.calls.filter(([key]) => key === 20).length];
+        const { renumbered, steps } = planSubroutines(font.table, font.layout, glyphs, budget);
+        return [renumbered, steps, reads?.mock.calls.filter(([key]) => key === 20).length];
       };
-      expect([walks(14 + 2 * 4255), walks(14 + 3 * 4255)]).toStrictEqual([
-        [false, 4],
-        [false, 5],
+      expect([walks(14 + 2 * 4255), walks(14 + 3 * 4255), walks(14 + 3 * 4255 + 100)]).toStrictEqual([
+        [false, 14 + 2 * 4255 + 1, 4],
+        [false, 14 + 3 * 4255 + 1, 5],
+        [false, 14 + 3 * 4255 + 101, 5],
       ]);
     });
   });

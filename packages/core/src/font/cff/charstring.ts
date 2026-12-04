@@ -30,16 +30,18 @@ export const MAX_REUSED_WALKS = 1024;
 /** Why walkGlyph stops before the end of a glyph: `invalid` for a charstring that breaks a rule of Adobe Technical Note #5177, `seac` for endchar with the four arguments of the deprecated seac form (Appendix C), `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH, and `steps` for a walk past charstringStepLimit. */
 export type CharstringRefusalKind = 'invalid' | 'seac' | 'depth' | 'steps';
 
-/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped. Library internal: a font's program keeps its subroutines whole when a glyph it holds is refused or the walks of its glyphs run past their budget together (planSubroutines), and a name-keyed font refuses the glyph to content (fontObjects). */
+/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped and the steps it took, the one that passed its limit included. Library internal: a font's program keeps its subroutines whole when a glyph it holds is refused or the walks of its glyphs run past their budget together (planSubroutines), and a name-keyed font refuses the glyph to content (fontObjects). */
 export class CharstringRefusalError extends Error {
   readonly kind: CharstringRefusalKind;
   readonly offset: number;
+  readonly steps: number;
 
-  constructor(kind: CharstringRefusalKind, message: string, offset: number) {
+  constructor(kind: CharstringRefusalKind, message: string, offset: number, steps: number) {
     super(message);
     this.name = 'CharstringRefusalError';
     this.kind = kind;
     this.offset = offset;
+    this.steps = steps;
   }
 }
 
@@ -111,8 +113,6 @@ interface Frame {
   pure: boolean;
   depth: number;
 }
-
-const invalid = (message: string, offset: number): CharstringRefusalError => new CharstringRefusalError('invalid', message, offset);
 
 // Adobe Technical Note #5177, 4.1: the arguments of hflex (12 34), flex (12 35), hflex1 (12 36) and flex1 (12 37).
 const FLEX_ARGUMENTS = new Map([
@@ -204,13 +204,15 @@ export const walkGlyph = (
   let steps = 0;
   let serial = 0;
   let seed = 1;
+  const refused = (kind: CharstringRefusalKind, message: string, at: number): CharstringRefusalError => new CharstringRefusalError(kind, message, at, steps);
+  const invalid = (message: string, at: number): CharstringRefusalError => refused('invalid', message, at);
   const frames: Array<Frame> = [];
   let rootBox: Box | undefined;
 
   const charge = (count: number, at: number): void => {
     steps += count;
     if (steps > limit) {
-      throw new CharstringRefusalError('steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
+      throw refused('steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
     }
   };
 
@@ -392,7 +394,7 @@ export const walkGlyph = (
     }
     visitor.call?.({ owner: frame.owner, at, operand, kind, index });
     if (frames.length > MAX_SUBROUTINE_DEPTH) {
-      throw new CharstringRefusalError('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
+      throw refused('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
     }
     const owner: CharstringOwner = kind === 'local' ? { kind, subrs, index } : { kind, index };
     const key = reuse
@@ -403,7 +405,7 @@ export const walkGlyph = (
     const summary = key === undefined ? undefined : summaries.get(key);
     if (summary !== undefined) {
       if (frames.length + summary.depth > MAX_SUBROUTINE_DEPTH) {
-        throw new CharstringRefusalError('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
+        throw refused('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
       }
       frame.depth = Math.max(frame.depth, summary.depth + 1);
       if (summary.box !== undefined) {
@@ -599,7 +601,7 @@ export const walkGlyph = (
       case 14: {
         readWidth(stack.length === 1 || stack.length === 5);
         if (stack.length === 4) {
-          throw new CharstringRefusalError('seac', 'a charstring ends with the deprecated seac form of endchar, which composes standard-encoded glyphs', at);
+          throw refused('seac', 'a charstring ends with the deprecated seac form of endchar, which composes standard-encoded glyphs', at);
         }
         expect(count => count === 0, 'endchar', at);
         ended = true;
