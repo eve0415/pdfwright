@@ -902,6 +902,42 @@ describe('vertical glyph metrics', () => {
     ]);
   });
 
+  it('falls back for a CFF glyph whose Top DICT or Font DICT FontMatrix translates it', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, box: [0, 0, 500, 700], vertical },
+    ] as const;
+    const top = syntheticCff({ ...options, glyphs, vertical: true, extraDict: { top: matrixBytes([0.001, 0, 0, 0.001, 5, 0]) } });
+    const font = syntheticCff({ ...options, glyphs, vertical: true, keying: { kind: 'cid', fontDicts: [{ fontMatrix: [0.001, 0, 0, 0.001, 0, 5] }] } });
+    const expected = [
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ];
+    expect(allVerticalMetrics(top)).toStrictEqual(expected);
+    expect(allVerticalMetrics(font)).toStrictEqual(expected);
+  });
+
+  it('checks the width of a CFF box against the x scale and its height against the y scale', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    // Font DICT 0 scales x by 2 / 1,000 and y by 1 / 1,000, and Font DICT 1 the reverse: each box is 16 ems on one axis or one unit past, and 1 em on the other.
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, box: [0, 0, 8000, 1000], vertical, fd: 0 },
+      { advance: 500, box: [0, 0, 8001, 1000], vertical, fd: 0 },
+      { advance: 500, box: [0, -7500, 1000, 500], vertical, fd: 1 },
+      { advance: 500, box: [0, -7501, 1000, 500], vertical, fd: 1 },
+    ] as const;
+    const fontDicts = [{ fontMatrix: [0.002, 0, 0, 0.001, 0, 0] }, { fontMatrix: [0.001, 0, 0, 0.002, 0, 0] }] as const;
+    expect(allVerticalMetrics(syntheticCff({ ...options, glyphs, vertical: true, keying: { kind: 'cid', fontDicts } }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 1100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 1100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
   it('uses a CFF box under a FontMatrix that shears within a thousandth of 1 / unitsPerEm, raising its top by the shear, and falls back past it', () => {
     const vertical = { advance: 1000, topSideBearing: 100 };
     const glyph = { advance: 500, box: [0, 0, 500, 700], vertical } as const;
