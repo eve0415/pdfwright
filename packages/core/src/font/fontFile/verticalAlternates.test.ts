@@ -1,0 +1,544 @@
+import type { SyntheticCoverage, SyntheticGsub, SyntheticLangSys, SyntheticLookup, SyntheticSubtable } from '../../testing/syntheticGsub.ts';
+import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
+import type { OpenTypeFont, ParseOpenTypeFontOptions } from './parseOpenTypeFont.ts';
+import type { VerticalAlternateOptions } from './verticalAlternates.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
+import { syntheticCollection } from '../../testing/syntheticCollection.ts';
+import { syntheticGsub } from '../../testing/syntheticGsub.ts';
+import { syntheticTrueType, u16 } from '../../testing/syntheticTrueType.ts';
+
+import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
+
+// 1,024 glyphs, so that glyph IDs above 255 give byte patterns that occur once in a GSUB table and locate the field an error names.
+const GLYPHS = 1024;
+const BASE: SyntheticFontOptions = {
+  name: 'PdfwrightVertical-Regular',
+  glyphs: Array.from({ length: GLYPHS }, (_, glyph) => (glyph < 4 ? { advance: 500 + 100 * glyph, box: [0, 0, 400, 700] } : { advance: 1000 })),
+  characters: [
+    [0x30_01, 1],
+    [0x30_02, 2],
+    [0x41, 3],
+  ],
+};
+
+const trueType = (gsub: SyntheticGsub | ReadonlyArray<number> | undefined, options: ParseOpenTypeFontOptions = {}): OpenTypeFont =>
+  parseOpenTypeFont(syntheticTrueType(gsub === undefined ? BASE : { ...BASE, gsub: 'scripts' in gsub ? syntheticGsub(gsub) : gsub }), options);
+
+const cff = (gsub: SyntheticGsub, options: ParseOpenTypeFontOptions = {}): OpenTypeFont =>
+  parseOpenTypeFont(
+    syntheticCff({
+      name: BASE.name,
+      characters: BASE.characters,
+      glyphs: BASE.glyphs.map(({ advance, box }) => (box === undefined ? { advance } : { advance, box })),
+      gsub: syntheticGsub(gsub),
+    }),
+    options,
+  );
+
+// Every glyph the font substitutes under a selection, as [glyph, alternate] pairs in glyph order.
+const substituted = (font: OpenTypeFont, options?: VerticalAlternateOptions): Array<readonly [number, number]> =>
+  Array.from({ length: font.glyphCount }, (_, glyph) => [glyph, font.verticalAlternate(glyph, options)] as const).filter(
+    ([glyph, alternate]) => glyph !== alternate,
+  );
+
+const single = (pairs: ReadonlyArray<readonly [number, number]>): SyntheticSubtable => {
+  const sorted = pairs.toSorted(([left], [right]) => left - right);
+  return { format: 2, coverage: { format: 1, glyphs: sorted.map(([glyph]) => glyph) }, substitutes: sorted.map(([, substitute]) => substitute) };
+};
+
+const lookup = (...pairs: ReadonlyArray<readonly [number, number]>): SyntheticLookup => ({ subtables: [single(pairs)] });
+
+// A layout whose DFLT default language system names the given features, which list the given lookups.
+const layout = (features: SyntheticGsub['features'], lookups: ReadonlyArray<SyntheticLookup>, langSys?: SyntheticLangSys): SyntheticGsub => ({
+  scripts: [{ tag: 'DFLT', defaultLangSys: langSys ?? { features: features.map((_, index) => index) } }],
+  features,
+  lookups,
+});
+
+// The offset of the one place a byte pattern occurs in a table.
+const offsetOf = (table: ReadonlyArray<number>, pattern: ReadonlyArray<number>): number => {
+  const found = table.flatMap((_, start) => (pattern.every((byte, index) => table[start + index] === byte) ? [start] : []));
+  expect(found).toHaveLength(1);
+  return found[0] ?? -1;
+};
+
+// Reads the vertical alternate of a glyph of a font with this GSUB table, which is when the table is read.
+const reading =
+  (gsub: SyntheticGsub | ReadonlyArray<number>, glyph = 1): (() => number) =>
+  (): number =>
+    trueType(gsub).verticalAlternate(glyph);
+
+const vert = (lookups: ReadonlyArray<SyntheticLookup>): SyntheticGsub => layout([{ tag: 'vert', lookups: lookups.map((_, index) => index) }], lookups);
+
+// A feature naming `count` distinct lookups, each substituting one glyph of its own.
+const distinctLookups = (count: number): SyntheticGsub =>
+  layout(
+    [{ tag: 'vert', lookups: Array.from({ length: count }, (_, index) => index) }],
+    Array.from({ length: count }, (_, index) => lookup([0x1_00 + index, 0x2_00 + index])),
+  );
+
+const coveredGlyphs = (count: number): SyntheticGsub =>
+  layout(
+    [{ tag: 'vert', lookups: [0] }],
+    [{ subtables: [{ format: 1, coverage: { format: 1, glyphs: Array.from({ length: count }, (_, index) => 4 + index) }, delta: 1 }] }],
+  );
+
+const coveredRanges = (count: number): SyntheticGsub =>
+  layout(
+    [{ tag: 'vert', lookups: [0] }],
+    [
+      {
+        subtables: [
+          { format: 1, coverage: { format: 2, ranges: Array.from({ length: count }, (_, index) => [4 + 3 * index, 5 + 3 * index] as const) }, delta: 1 },
+        ],
+      },
+    ],
+  );
+
+// Reads the vertical alternate of glyph 0 of a font, which is when its GSUB table is read.
+const firstRead =
+  (font: OpenTypeFont): (() => number) =>
+  (): number =>
+    font.verticalAlternate(0);
+
+const range = (first: number, last: number): SyntheticSubtable => ({ format: 1, coverage: { format: 2, ranges: [[first, last]] }, delta: 0x2_00 });
+
+describe('verticalAlternate', () => {
+  it('returns every glyph itself for a font with no GSUB table or no vert feature', () => {
+    expect(substituted(trueType(undefined))).toStrictEqual([]);
+    const other = layout([{ tag: 'liga', lookups: [0] }], [lookup([1, 2])]);
+    expect(substituted(trueType(other))).toStrictEqual([]);
+  });
+
+  it('applies deltaGlyphID modulo 65536 in format 1 and the substitute at the coverage index in format 2', () => {
+    const coverage: SyntheticCoverage = {
+      format: 2,
+      ranges: [
+        [0x1_10, 0x1_12],
+        [0x2_00, 0x2_01],
+      ],
+    };
+    const gsub = layout(
+      [{ tag: 'vert', lookups: [0, 1, 2] }],
+      [
+        { subtables: [{ format: 1, coverage: { format: 1, glyphs: [1, 2] }, delta: 0x1_00 }] },
+        { subtables: [{ format: 1, coverage: { format: 1, glyphs: [0x3_00] }, delta: -0x2_ff }] },
+        { subtables: [{ format: 2, coverage, substitutes: [0x3_10, 0x3_11, 0x3_12, 0x3_20, 0x3_21].toReversed() }] },
+      ],
+    );
+    expect(substituted(trueType(gsub))).toStrictEqual([
+      [1, 0x1_01],
+      [2, 0x1_02],
+      [0x1_10, 0x3_21],
+      [0x1_11, 0x3_20],
+      [0x1_12, 0x3_12],
+      [0x2_00, 0x3_11],
+      [0x2_01, 0x3_10],
+      [0x3_00, 1],
+    ]);
+  });
+
+  it('wraps a delta past 65535 around to glyph IDs from 0', () => {
+    const gsub = layout([{ tag: 'vert', lookups: [0] }], [{ subtables: [{ format: 1, coverage: { format: 1, glyphs: [0x3_00, 0x3_ff] }, delta: -0x3_00 }] }]);
+    // -0x300 is 0xFD00 as a uint16: 0x300 + 0xFD00 is 0x10000, which wraps to 0.
+    expect(substituted(trueType(gsub))).toStrictEqual([
+      [0x3_00, 0],
+      [0x3_ff, 0xff],
+    ]);
+  });
+
+  it('applies the lookups once each in LookupList order, each to the result of the one before', () => {
+    // The features list lookup 2 before lookup 0, and lookup 2 twice: in LookupList order glyph 1 goes to 2 and then to 3, in feature order it stops at 2, and lookup 2 applied twice takes glyph 2 on to 4.
+    const gsub = layout(
+      [
+        { tag: 'vert', lookups: [2] },
+        { tag: 'vert', lookups: [2, 0, 2] },
+      ],
+      [lookup([1, 2]), lookup([9, 10]), lookup([2, 3], [3, 4])],
+    );
+    expect(substituted(trueType(gsub))).toStrictEqual([
+      [1, 3],
+      [2, 3],
+      [3, 4],
+    ]);
+  });
+
+  it('takes the first subtable of a lookup that covers a glyph', () => {
+    const gsub = layout(
+      [{ tag: 'vert', lookups: [0] }],
+      [
+        {
+          subtables: [
+            single([[5, 6]]),
+            single([
+              [5, 7],
+              [8, 9],
+            ]),
+          ],
+        },
+      ],
+    );
+    expect(substituted(trueType(gsub))).toStrictEqual([
+      [5, 6],
+      [8, 9],
+    ]);
+  });
+
+  it('uses only the vrt2 lookups in a language system that has a vrt2 feature, the required one included', () => {
+    const features = [
+      { tag: 'vert', lookups: [0] },
+      { tag: 'vrt2', lookups: [1] },
+      { tag: 'vert', lookups: [2] },
+    ];
+    const lookups = [lookup([1, 0x1_01]), lookup([2, 0x1_02]), lookup([3, 0x1_03])];
+    const gsub: SyntheticGsub = {
+      scripts: [
+        { tag: 'DFLT', defaultLangSys: { features: [0, 1, 2] } },
+        { tag: 'kana', defaultLangSys: { features: [0, 2] }, languages: [['JAN', { required: 1, features: [0] }]] },
+      ],
+      features,
+      lookups,
+    };
+    const font = trueType(gsub);
+    expect(substituted(font)).toStrictEqual([[2, 0x1_02]]);
+    expect(substituted(font, { script: 'kana' })).toStrictEqual([
+      [1, 0x1_01],
+      [3, 0x1_03],
+    ]);
+    expect(substituted(font, { script: 'kana', language: 'JAN' })).toStrictEqual([[2, 0x1_02]]);
+  });
+
+  it('selects the requested script, else DFLT, and within it the requested language system, else the default one', () => {
+    const lookups = [lookup([1, 0x1_00]), lookup([1, 0x1_01]), lookup([1, 0x1_02]), lookup([1, 0x1_03])];
+    const features = lookups.map((_, index) => ({ tag: 'vert', lookups: [index] }));
+    const gsub: SyntheticGsub = {
+      scripts: [
+        { tag: 'hani', languages: [['ZHS', { features: [3] }]] },
+        { tag: 'kana', defaultLangSys: { features: [1] }, languages: [['JAN ', { features: [2] }]] },
+        { tag: 'DFLT', defaultLangSys: { features: [0] } },
+      ],
+      features,
+      lookups,
+    };
+    const font = trueType(gsub);
+    const alternate = (options?: VerticalAlternateOptions): number => font.verticalAlternate(1, options);
+    expect([
+      alternate(),
+      alternate({ script: 'latn' }),
+      alternate({ script: 'kana' }),
+      alternate({ script: 'kana', language: 'JAN' }),
+      alternate({ script: 'kana', language: 'JAN ' }),
+      alternate({ script: 'kana', language: 'KOR' }),
+      alternate({ script: 'hani', language: 'ZHS' }),
+      alternate({ script: 'hani' }),
+      alternate({ script: 'latn', language: 'JAN' }),
+    ]).toStrictEqual([0x1_00, 0x1_00, 0x1_01, 0x1_02, 0x1_02, 0x1_01, 0x1_03, 1, 0x1_00]);
+  });
+
+  it('substitutes nothing without the requested script or a DFLT one', () => {
+    const gsub: SyntheticGsub = {
+      scripts: [{ tag: 'kana', defaultLangSys: { features: [0] } }],
+      features: [{ tag: 'vert', lookups: [0] }],
+      lookups: [lookup([1, 2])],
+    };
+    const font = trueType(gsub);
+    expect(substituted(font)).toStrictEqual([]);
+    expect(substituted(font, { script: 'hani' })).toStrictEqual([]);
+    expect(substituted(font, { script: 'kana' })).toStrictEqual([[1, 2]]);
+  });
+
+  it('reads a single substitution wrapped in an extension lookup and skips lookups of other types', () => {
+    const ligature: SyntheticSubtable = { raw: [...u16(1, 6, 0, 1, 1, 9)] };
+    const gsub = layout(
+      [{ tag: 'vert', lookups: [0, 1, 2, 3] }],
+      [
+        { subtables: [single([[1, 0x1_01]])], extension: true },
+        { type: 4, subtables: [ligature] },
+        { type: 4, subtables: [ligature], extension: true },
+        { subtables: [single([[2, 0x1_02]])], flag: 0x18, markFilteringSet: 0 },
+      ],
+    );
+    expect(substituted(trueType(gsub))).toStrictEqual([
+      [1, 0x1_01],
+      [2, 0x1_02],
+    ]);
+  });
+
+  it('reads GSUB version 1.1 and later minor versions without reading a FeatureVariations table', () => {
+    const base = layout([{ tag: 'vert', lookups: [0] }], [lookup([1, 2])]);
+    for (const version of [
+      [1, 1],
+      [1, 7],
+    ] as const) {
+      expect(substituted(trueType({ ...base, version, featureVariations: 4 }))).toStrictEqual([[1, 2]]);
+    }
+  });
+
+  it('gives the same alternates for TrueType and CFF outlines and for each face of a collection', () => {
+    const first = layout([{ tag: 'vert', lookups: [0] }], [lookup([1, 0x1_01], [2, 0x1_02])]);
+    const second = layout([{ tag: 'vert', lookups: [0] }], [lookup([2, 0x2_02])]);
+    expect(substituted(cff(first))).toStrictEqual(substituted(trueType(first)));
+    expect(substituted(cff(first))).toStrictEqual([
+      [1, 0x1_01],
+      [2, 0x1_02],
+    ]);
+    const collection = syntheticCollection([
+      syntheticTrueType({ ...BASE, gsub: syntheticGsub(first) }),
+      syntheticTrueType({ ...BASE, gsub: syntheticGsub(second) }),
+    ]);
+    expect(substituted(parseOpenTypeFont(collection, { face: 1 }))).toStrictEqual([[2, 0x2_02]]);
+    expect(substituted(parseOpenTypeFont(collection, { face: 0 }))).toStrictEqual([
+      [1, 0x1_01],
+      [2, 0x1_02],
+    ]);
+  });
+
+  it('refuses a glyph ID outside the font and a tag that is not one to four printable ASCII characters', () => {
+    const font = trueType(layout([{ tag: 'vert', lookups: [0] }], [lookup([1, 2])]));
+    for (const glyph of [-1, GLYPHS, 1.5, Number.NaN]) {
+      expect(() => font.verticalAlternate(glyph)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'glyph-id' }));
+    }
+    for (const tag of ['', 'kanas', 'kána', '\t']) {
+      expect(() => font.verticalAlternate(1, { script: tag })).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'layout-tag' }));
+      expect(() => font.verticalAlternate(1, { language: tag })).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'layout-tag' }));
+    }
+    expect(font.verticalAlternate(1, { script: 'DFLT', language: '~' })).toBe(2);
+  });
+
+  it('reads GSUB on first use, so that a malformed table leaves parsing and measuring as they were', () => {
+    const font = trueType([...u16(2, 0, 10, 10, 10)]);
+    expect(font.textWidth('、A', 10)).toBe(14);
+    expect(() => font.verticalAlternate(1)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 0 }));
+  });
+
+  it('throws the same error on every call once the table has failed to read', () => {
+    const font = trueType([...u16(1, 0, 10)]);
+    const errors = [0, 1].map(() => {
+      try {
+        font.verticalAlternate(1);
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    });
+    expect(errors[0]).toBeInstanceOf(ParseError);
+    expect(errors[1]).toBe(errors[0]);
+  });
+
+  it('reads only the lookups of vert and vrt2, so that damage elsewhere in the lookups is not reached', () => {
+    const damaged: SyntheticLookup = { subtables: [{ raw: [...u16(9, 6, 0)] }] };
+    const gsub: SyntheticGsub = {
+      scripts: [{ tag: 'DFLT', defaultLangSys: { features: [0, 1] } }],
+      features: [
+        { tag: 'liga', lookups: [1] },
+        { tag: 'vert', lookups: [0] },
+      ],
+      lookups: [lookup([1, 2]), damaged],
+    };
+    expect(substituted(trueType(gsub))).toStrictEqual([[1, 2]]);
+  });
+});
+
+describe('verticalAlternate with a malformed GSUB table', () => {
+  it('refuses a header, list or table that runs past the end of the table', () => {
+    expect(reading([...u16(1, 0, 10, 10)])).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-truncated', offset: 0 }));
+    expect(reading([...u16(1, 1, 14, 14, 14, 2, 0, 0)])).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-truncated', offset: 10 }));
+    const whole = syntheticGsub(vert([lookup([0x1_23, 0x1_24])]));
+    // Cutting the table inside the Coverage table's glyph array leaves its count pointing past the end.
+    const coverage = offsetOf(whole, u16(1, 1, 0x1_23));
+    expect(reading(whole.slice(0, coverage + 5), 0x1_23)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-truncated', offset: coverage + 2 }),
+    );
+  });
+
+  it('refuses a major version other than 1 and a Coverage table of an unknown format', () => {
+    expect(reading({ ...vert([lookup([1, 2])]), version: [2, 0] })).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 0 }));
+    const coverage = syntheticGsub(vert([{ subtables: [{ raw: [...u16(1, 6, 1, 3, 0x1_31)] }] }]));
+    expect(reading(coverage)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(coverage, u16(3, 0x1_31)) }));
+  });
+
+  it('refuses Coverage glyphs out of order, repeated or past the last glyph', () => {
+    for (const glyphs of [
+      [0x1_41, 0x1_40],
+      [0x1_41, 0x1_41],
+      [0x1_41, GLYPHS],
+    ]) {
+      const bytes = syntheticGsub(vert([{ subtables: [{ format: 1, coverage: { format: 1, glyphs }, delta: 1 }] }]));
+      expect(reading(bytes)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(bytes, u16(1, 2, 0x1_41)) + 6 }));
+    }
+  });
+
+  it('refuses Coverage ranges out of order, overlapping, reversed, past the last glyph or with a wrong startCoverageIndex', () => {
+    const cases: ReadonlyArray<readonly [ReadonlyArray<readonly [number, number] | readonly [number, number, number]>, number]> = [
+      [
+        [
+          [0x1_50, 0x1_51],
+          [0x1_40, 0x1_41],
+        ],
+        6,
+      ],
+      [
+        [
+          [0x1_50, 0x1_52],
+          [0x1_52, 0x1_53],
+        ],
+        6,
+      ],
+      [[[0x1_52, 0x1_50]], 0],
+      [[[0x1_50, GLYPHS]], 0],
+      [
+        [
+          [0x1_50, 0x1_51],
+          [0x1_60, 0x1_61, 3],
+        ],
+        10,
+      ],
+    ];
+    for (const [ranges, field] of cases) {
+      const bytes = syntheticGsub(vert([{ subtables: [{ format: 1, coverage: { format: 2, ranges }, delta: 1 }] }]));
+      const start = offsetOf(bytes, u16(2, ranges.length, ranges[0]?.[0] ?? 0));
+      expect(reading(bytes)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: start + 4 + field }));
+    }
+  });
+
+  it('refuses a substitute past the last glyph, a substitute count unlike the coverage and an unknown subtable format', () => {
+    const delta = syntheticGsub(vert([{ subtables: [{ format: 1, coverage: { format: 1, glyphs: [0x3_71] }, delta: 0x1_00 }] }]));
+    expect(reading(delta)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(delta, u16(1, 6, 0x1_00)) + 4 }));
+    const past = syntheticGsub(vert([{ subtables: [{ format: 2, coverage: { format: 1, glyphs: [0x1_72] }, substitutes: [GLYPHS + 0x23] }] }]));
+    expect(reading(past)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(past, u16(GLYPHS + 0x23)) }));
+    const count = syntheticGsub(vert([{ subtables: [{ format: 2, coverage: { format: 1, glyphs: [0x1_73, 0x1_74] }, substitutes: [5, 6], count: 1 }] }]));
+    expect(reading(count)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(count, u16(2, 10, 1)) + 4 }));
+    const format = syntheticGsub(vert([{ subtables: [{ raw: [...u16(3, 6, 0x1_75)] }] }]));
+    expect(reading(format)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(format, u16(3, 6, 0x1_75)) }));
+  });
+
+  it('refuses an extension of another format, one that wraps an extension and a lookup whose extensions wrap different types', () => {
+    const wrapsExtension = syntheticGsub(vert([{ subtables: [single([[0x1_81, 2]])], extension: true, extensionTypes: [7] }]));
+    expect(reading(wrapsExtension)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(wrapsExtension, u16(1, 7, 0, 8)) + 2 }),
+    );
+    const mixed = syntheticGsub(vert([{ subtables: [single([[0x1_82, 2]]), single([[0x1_83, 2]])], extension: true, extensionTypes: [1, 4] }]));
+    expect(reading(mixed)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(mixed, u16(1, 4, 0, 8)) + 2 }));
+    const format = syntheticGsub(vert([{ type: 7, subtables: [{ raw: [...u16(2, 1, 0x1_84, 0x1_85)] }] }]));
+    expect(reading(format)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(format, u16(2, 1, 0x1_84)) }));
+  });
+
+  it('refuses a feature that names a lookup the LookupList lacks and a language system that names a feature the FeatureList lacks', () => {
+    const missingLookup = syntheticGsub(layout([{ tag: 'vert', lookups: [0, 0x1_91] }], [lookup([1, 2])]));
+    expect(reading(missingLookup)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(missingLookup, u16(0x1_91)) }),
+    );
+    const missingFeature = syntheticGsub(layout([{ tag: 'vert', lookups: [0] }], [lookup([1, 2])], { features: [0, 0x1_92] }));
+    expect(reading(missingFeature)).toThrow(
+      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(missingFeature, u16(0x1_92)) }),
+    );
+  });
+});
+
+describe('verticalAlternate limits', () => {
+  it('accepts maxVerticalLookups distinct lookups and refuses one more, counting a lookup named twice once', () => {
+    expect(substituted(trueType(distinctLookups(3), { maxVerticalLookups: 3 }))).toHaveLength(3);
+    const repeated = layout(
+      [
+        { tag: 'vert', lookups: [0, 1, 0] },
+        { tag: 'vrt2', lookups: [1, 2] },
+      ],
+      [lookup([1, 2]), lookup([3, 4]), lookup([5, 6])],
+    );
+    expect(firstRead(trueType(repeated, { maxVerticalLookups: 3 }))).not.toThrow();
+    expect(firstRead(trueType(distinctLookups(4), { maxVerticalLookups: 3 }))).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-vertical-lookups' }),
+    );
+    expect(firstRead(trueType(distinctLookups(257)))).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-vertical-lookups' }));
+    expect(firstRead(trueType(distinctLookups(256)))).not.toThrow();
+  });
+
+  it('accepts maxCoverageRecords glyphs or ranges in one Coverage table and refuses one more', () => {
+    expect(substituted(trueType(coveredGlyphs(5), { maxCoverageRecords: 5 }))).toHaveLength(5);
+    expect(substituted(trueType(coveredRanges(5), { maxCoverageRecords: 5 }))).toHaveLength(10);
+    for (const gsub of [coveredGlyphs(6), coveredRanges(6)]) {
+      expect(firstRead(trueType(gsub, { maxCoverageRecords: 5 }))).toThrow(
+        expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-coverage-records' }),
+      );
+    }
+  });
+
+  it('counts every glyph each distinct subtable of each distinct lookup table covers against maxVerticalSubstitutions', () => {
+    // Lookup 0 covers 10 glyphs from its first subtable, which it lists twice, and 5 of them again from its second; lookup 1 covers 2 more, 17 in all.
+    const gsub = layout(
+      [{ tag: 'vert', lookups: [0, 1] }],
+      [{ subtables: [range(0x1_00, 0x1_09), range(0x1_00, 0x1_04)], subtableOrder: [0, 1, 0] }, { subtables: [range(0x1_10, 0x1_11)] }],
+    );
+    expect(substituted(trueType(gsub, { maxVerticalSubstitutions: 17 }))).toHaveLength(12);
+    expect(firstRead(trueType(gsub, { maxVerticalSubstitutions: 16 }))).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-vertical-substitutions' }),
+    );
+  });
+
+  it('refuses a limit that is not a positive integer when the font is parsed', () => {
+    for (const options of [{ maxVerticalLookups: 0 }, { maxCoverageRecords: 1.5 }, { maxVerticalSubstitutions: -1 }]) {
+      expect(() => trueType(undefined, options)).toThrow(InvalidArgumentError);
+    }
+  });
+});
+
+describe('properties', () => {
+  // Rules over glyphs 0 to 7: lookups of subtables that each map some glyphs, in either format, optionally wrapped in extensions, and a feature that names some lookups in any order and repeats.
+  const subtable = fc.uniqueArray(fc.integer({ min: 0, max: 7 }), { minLength: 1, maxLength: 6 }).chain(glyphs =>
+    fc.record({
+      glyphs: fc.constant(glyphs.toSorted((left, right) => left - right)),
+      substitutes: fc.array(fc.integer({ min: 0, max: 7 }), { minLength: glyphs.length, maxLength: glyphs.length }),
+      // At least -glyphs[0], so that no glyph moves below 0, which would wrap it past the last glyph.
+      delta: fc.integer({ min: -Math.min(...glyphs), max: 8 }),
+    }),
+  );
+  const rules = fc.record({
+    lookups: fc.array(fc.record({ subtables: fc.array(subtable, { minLength: 1, maxLength: 3 }), extension: fc.boolean(), format2: fc.boolean() }), {
+      minLength: 1,
+      maxLength: 5,
+    }),
+    order: fc.array(fc.nat(), { minLength: 1, maxLength: 8 }),
+  });
+
+  it('agrees with composing the lookups by hand in LookupList order, the first covering subtable deciding', () => {
+    fc.assert(
+      fc.property(rules, ({ lookups, order }) => {
+        const named = order.map(index => index % lookups.length);
+        const gsub = layout(
+          [{ tag: 'vert', lookups: named }],
+          lookups.map(({ subtables, extension, format2 }) => ({
+            extension,
+            subtables: subtables.map(({ glyphs, substitutes, delta }): SyntheticSubtable =>
+              format2
+                ? { format: 2, coverage: { format: 1, glyphs }, substitutes }
+                : { format: 1, coverage: { format: 2, ranges: glyphs.map(glyph => [glyph, glyph] as const) }, delta },
+            ),
+          })),
+        );
+        const maps = lookups.map(({ subtables, format2 }) => {
+          const map = new Map<number, number>();
+          for (const { glyphs, substitutes, delta } of subtables) {
+            for (const [index, glyph] of glyphs.entries()) {
+              if (!map.has(glyph)) {
+                map.set(glyph, format2 ? (substitutes[index] ?? 0) : glyph + delta);
+              }
+            }
+          }
+          return map;
+        });
+        const applied = [...new Set(named)].toSorted((left, right) => left - right);
+        const font = trueType(gsub);
+        for (let glyph = 0; glyph < 8; glyph++) {
+          const expected = applied.reduce((current, index) => maps[index]?.get(current) ?? current, glyph);
+          expect(font.verticalAlternate(glyph)).toBe(expected);
+        }
+      }),
+    );
+  });
+});

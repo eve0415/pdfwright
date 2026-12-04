@@ -1,0 +1,478 @@
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+
+// The vertical alternates of a font: the single substitutions of the GSUB `vert` and `vrt2` features, read on first use and nothing else of GSUB.
+// Citations are to OpenType 1.9.1: "Common" is the OpenType Layout Common Table Formats chapter and "GSUB" the GSUB chapter.
+
+/** The script and language system whose `vert` or `vrt2` feature `verticalAlternate` applies, as OpenType tags of one to four printable ASCII characters; a shorter tag is padded with spaces. */
+export interface VerticalAlternateOptions {
+  /** The script tag of the text, such as `kana` for kana, `hani` for kanji or `latn` for Latin; `DFLT` by default. A font that has no Script table for it is read through its `DFLT` Script table. */
+  readonly script?: string;
+  /** The language system tag, such as `JAN` for Japanese or `ZHS` for Simplified Chinese; the script's default language system by default and when the script lists no such tag. */
+  readonly language?: string;
+}
+
+/** The limits the vertical alternates are read under. */
+export interface VerticalLayoutLimits {
+  readonly maxVerticalLookups: number;
+  readonly maxCoverageRecords: number;
+  readonly maxVerticalSubstitutions: number;
+}
+
+/** The options that set `VerticalLayoutLimits`, each a positive integer when present. */
+export interface VerticalLayoutLimitOptions {
+  readonly maxVerticalLookups?: number | undefined;
+  readonly maxCoverageRecords?: number | undefined;
+  readonly maxVerticalSubstitutions?: number | undefined;
+}
+
+const DEFAULT_MAX_VERTICAL_LOOKUPS = 256;
+const DEFAULT_MAX_COVERAGE_RECORDS = 16_384;
+const DEFAULT_MAX_VERTICAL_SUBSTITUTIONS = 131_072;
+
+const positiveInteger = (value: number, name: string): number => {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new InvalidArgumentError(`${name} must be a positive integer`);
+  }
+  return value;
+};
+
+/** The limits the options set, with the defaults for those they leave out; a limit that is not a positive integer throws InvalidArgumentError. */
+export const verticalLayoutLimits = (options: VerticalLayoutLimitOptions): VerticalLayoutLimits => ({
+  maxVerticalLookups: positiveInteger(options.maxVerticalLookups ?? DEFAULT_MAX_VERTICAL_LOOKUPS, 'maxVerticalLookups'),
+  maxCoverageRecords: positiveInteger(options.maxCoverageRecords ?? DEFAULT_MAX_COVERAGE_RECORDS, 'maxCoverageRecords'),
+  maxVerticalSubstitutions: positiveInteger(options.maxVerticalSubstitutions ?? DEFAULT_MAX_VERTICAL_SUBSTITUTIONS, 'maxVerticalSubstitutions'),
+});
+
+// Tags are compared as the four bytes the table stores, packed into one number.
+const VERT = 0x76_65_72_74;
+const VRT2 = 0x76_72_74_32;
+const DFLT = 0x44_46_4c_54;
+// Common, LangSys table: requiredFeatureIndex 0xFFFF means the language system has no required feature.
+const NO_REQUIRED_FEATURE = 0xff_ff;
+
+const tagOption = (value: unknown, name: string): number | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string' || value.length < 1 || value.length > 4 || !/^[ -~]+$/u.test(value)) {
+    throw new InvalidArgumentError(`${name} must be an OpenType tag of one to four printable ASCII characters`, 'layout-tag');
+  }
+  // The OpenType font file chapter, Data Types: a tag shorter than four letters is padded with trailing spaces.
+  const padded = value.padEnd(4, ' ');
+  return padded.charCodeAt(0) * 16_777_216 + padded.charCodeAt(1) * 65_536 + padded.charCodeAt(2) * 256 + padded.charCodeAt(3);
+};
+
+class GsubReader {
+  readonly table: Uint8Array;
+
+  constructor(table: Uint8Array) {
+    this.table = table;
+  }
+
+  // Throws font-truncated unless `length` bytes from `offset` lie inside the table; `at` is the field that gave the offset.
+  need(offset: number, length: number, what: string, at: number): void {
+    if (offset + length > this.table.length) {
+      throw new ParseError(`the GSUB ${what} at byte ${String(offset)} runs past the end of the table`, at, 'font-truncated');
+    }
+  }
+
+  u16(offset: number): number {
+    return (this.table[offset] ?? 0) * 256 + (this.table[offset + 1] ?? 0);
+  }
+
+  u32(offset: number): number {
+    return this.u16(offset) * 65_536 + this.u16(offset + 2);
+  }
+}
+
+const invalid = (message: string, offset: number): ParseError => new ParseError(message, offset, 'font-invalid');
+
+/** The substitutions of one lookup: a covered glyph to its substitute, the first subtable that covers the glyph deciding. */
+type LookupMap = ReadonlyMap<number, number>;
+
+/** The vertical lookups of the font, read once: the lookups of every `vert` and `vrt2` feature, and each such feature's distinct lookup indices in increasing order. */
+interface VerticalLayout {
+  readonly scriptList: number;
+  readonly featureList: number;
+  readonly featureCount: number;
+  readonly lookupsOf: ReadonlyMap<number, { readonly tag: number; readonly lookups: ReadonlyArray<number> }>;
+  readonly lookups: ReadonlyMap<number, LookupMap>;
+}
+
+// Common, Coverage table: format 1 lists glyph IDs in increasing order, format 2 lists ranges of startGlyphID, endGlyphID and startCoverageIndex in increasing, non-overlapping order; the coverage index of a glyph is its position in the list or in the ranges taken in order.
+const readCoverage = (
+  read: GsubReader,
+  offset: number,
+  at: number,
+  glyphCount: number,
+  limits: VerticalLayoutLimits,
+  budget: { read: number },
+): Array<number> => {
+  read.need(offset, 4, 'Coverage table', at);
+  const format = read.u16(offset);
+  const count = read.u16(offset + 2);
+  if (format !== 1 && format !== 2) {
+    throw invalid(`the Coverage table format ${String(format)} is neither 1 nor 2`, offset);
+  }
+  if (count > limits.maxCoverageRecords) {
+    throw new ResourceLimitError(
+      'max-coverage-records',
+      `a Coverage table lists ${String(count)} records, more than maxCoverageRecords (${String(limits.maxCoverageRecords)})`,
+      offset + 2,
+    );
+  }
+  const covered: Array<number> = [];
+  const charge = (glyphs: number, field: number): void => {
+    budget.read += glyphs;
+    if (budget.read > limits.maxVerticalSubstitutions) {
+      throw new ResourceLimitError(
+        'max-vertical-substitutions',
+        `the vertical lookups cover more than maxVerticalSubstitutions (${String(limits.maxVerticalSubstitutions)}) glyphs`,
+        field,
+      );
+    }
+  };
+  if (format === 1) {
+    read.need(offset + 4, 2 * count, 'Coverage glyph array', offset + 2);
+    charge(count, offset + 2);
+    let previous = -1;
+    for (let index = 0; index < count; index++) {
+      const field = offset + 4 + 2 * index;
+      const glyph = read.u16(field);
+      if (glyph <= previous || glyph >= glyphCount) {
+        throw invalid('a Coverage glyph ID is out of order or past the last glyph', field);
+      }
+      covered.push(glyph);
+      previous = glyph;
+    }
+    return covered;
+  }
+  read.need(offset + 4, 6 * count, 'Coverage range records', offset + 2);
+  let previous = -1;
+  for (let index = 0; index < count; index++) {
+    const field = offset + 4 + 6 * index;
+    const start = read.u16(field);
+    const end = read.u16(field + 2);
+    if (start <= previous || end < start || end >= glyphCount) {
+      throw invalid('a Coverage range is out of order, reversed or past the last glyph', field);
+    }
+    // The coverage indices of the ranges run on without a gap, so each range starts at the number of glyphs the ranges before it cover.
+    if (read.u16(field + 4) !== covered.length) {
+      throw invalid('a Coverage range startCoverageIndex is not the number of glyphs the ranges before it cover', field + 4);
+    }
+    charge(end - start + 1, field);
+    for (let glyph = start; glyph <= end; glyph++) {
+      covered.push(glyph);
+    }
+    previous = end;
+  }
+  return covered;
+};
+
+// GSUB, Lookup type 1: format 1 adds deltaGlyphID to the glyph ID modulo 65536; format 2 takes the substitute at the glyph's coverage index.
+const readSingleSubstitution = (
+  read: GsubReader,
+  offset: number,
+  at: number,
+  glyphCount: number,
+  limits: VerticalLayoutLimits,
+  budget: { read: number },
+  into: Map<number, number>,
+): void => {
+  read.need(offset, 6, 'single substitution subtable', at);
+  const format = read.u16(offset);
+  if (format !== 1 && format !== 2) {
+    throw invalid(`the single substitution format ${String(format)} is neither 1 nor 2`, offset);
+  }
+  const covered = readCoverage(read, offset + read.u16(offset + 2), offset + 2, glyphCount, limits, budget);
+  if (format === 1) {
+    const delta = read.u16(offset + 4);
+    for (const glyph of covered) {
+      const substitute = (glyph + delta) % 65_536;
+      if (substitute >= glyphCount) {
+        throw invalid(`deltaGlyphID takes glyph ${String(glyph)} past the last glyph`, offset + 4);
+      }
+      if (!into.has(glyph)) {
+        into.set(glyph, substitute);
+      }
+    }
+    return;
+  }
+  const count = read.u16(offset + 4);
+  if (count !== covered.length) {
+    throw invalid(`the single substitution lists ${String(count)} substitutes for ${String(covered.length)} covered glyphs`, offset + 4);
+  }
+  read.need(offset + 6, 2 * count, 'substitute glyph array', offset + 4);
+  for (const [index, glyph] of covered.entries()) {
+    const field = offset + 6 + 2 * index;
+    const substitute = read.u16(field);
+    if (substitute >= glyphCount) {
+      throw invalid('a substitute glyph ID is past the last glyph', field);
+    }
+    if (!into.has(glyph)) {
+      into.set(glyph, substitute);
+    }
+  }
+};
+
+// Common, Lookup table: lookupType, lookupFlag, subTableCount and the subtable offsets from the Lookup table, then markFilteringSet when the flag's USE_MARK_FILTERING_SET bit (0x0010) is set.
+// GSUB, Lookup type 7: an extension subtable of format 1 names extensionLookupType, which is not 7 and the same in every subtable of the lookup, and an Offset32 from the extension subtable to the subtable it wraps.
+// Only single substitutions are read: a lookup of any other type, or an extension lookup wrapping one, maps nothing, and its subtables are not read.
+// The lookup flags select which glyphs a lookup sees through GDEF glyph classes, which this reader does not read, so a lookup applies to every glyph its Coverage tables list.
+const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: number, limits: VerticalLayoutLimits, budget: { read: number }): LookupMap => {
+  read.need(offset, 6, 'Lookup table', at);
+  const type = read.u16(offset);
+  const flag = read.u16(offset + 2);
+  const count = read.u16(offset + 4);
+  read.need(offset + 6, 2 * count + ((flag & 0x10) === 0 ? 0 : 2), 'Lookup subtable offsets', offset + 4);
+  const map = new Map<number, number>();
+  if (type !== 1 && type !== 7) {
+    return map;
+  }
+  const subtables: Array<readonly [number, number]> = [];
+  let wrapped: number | undefined;
+  for (let index = 0; index < count; index++) {
+    const field = offset + 6 + 2 * index;
+    const subtable = offset + read.u16(field);
+    if (type === 1) {
+      subtables.push([subtable, field]);
+      continue;
+    }
+    read.need(subtable, 8, 'extension subtable', field);
+    if (read.u16(subtable) !== 1) {
+      throw invalid('an extension subtable format is not 1', subtable);
+    }
+    const extensionType = read.u16(subtable + 2);
+    if (extensionType === 7) {
+      throw invalid('an extension subtable wraps another extension', subtable + 2);
+    }
+    if (wrapped !== undefined && extensionType !== wrapped) {
+      throw invalid('the extension subtables of one lookup wrap different lookup types', subtable + 2);
+    }
+    wrapped = extensionType;
+    subtables.push([subtable + read.u32(subtable + 4), subtable + 4]);
+  }
+  if (type === 7 && wrapped !== 1) {
+    return map;
+  }
+  // A subtable listed twice in one lookup adds nothing the first listing did not, so it is read once.
+  const seen = new Set<number>();
+  for (const [subtable, field] of subtables) {
+    if (!seen.has(subtable)) {
+      seen.add(subtable);
+      readSingleSubstitution(read, subtable, field, glyphCount, limits, budget, map);
+    }
+  }
+  return map;
+};
+
+// GSUB, GSUB Header: majorVersion 1 with minorVersion 0 is 10 bytes of version and the ScriptList, FeatureList and LookupList offsets; minorVersion 1 adds an Offset32 to a FeatureVariations table, which this reader checks lies inside the table and does not read, so the default feature tables apply.
+// The OpenType font file chapter, Table Version Numbers, makes a later minor version a compatible extension, so it is read as version 1.1.
+const readLayout = (table: Uint8Array, glyphCount: number, limits: VerticalLayoutLimits): VerticalLayout => {
+  const read = new GsubReader(table);
+  read.need(0, 10, 'header', 0);
+  if (read.u16(0) !== 1) {
+    throw invalid(`the GSUB majorVersion ${String(read.u16(0))} is not 1`, 0);
+  }
+  if (read.u16(2) >= 1) {
+    read.need(0, 14, 'header', 2);
+    const variations = read.u32(10);
+    if (variations !== 0) {
+      read.need(variations, 0, 'FeatureVariations table', 10);
+    }
+  }
+  const scriptList = read.u16(4);
+  const featureList = read.u16(6);
+  const lookupList = read.u16(8);
+  // A NULL list offset is read as an empty list.
+  read.need(scriptList, 2, 'ScriptList', 4);
+  read.need(featureList, 2, 'FeatureList', 6);
+  read.need(lookupList, 2, 'LookupList', 8);
+  const featureCount = featureList === 0 ? 0 : read.u16(featureList);
+  const lookupCount = lookupList === 0 ? 0 : read.u16(lookupList);
+  read.need(featureList, 2 + 6 * featureCount, 'FeatureRecords', featureList);
+  read.need(lookupList, 2 + 2 * lookupCount, 'Lookup offsets', lookupList);
+  // Common, FeatureList table: FeatureRecords of featureTag and an offset from the FeatureList to a Feature table of featureParamsOffset, lookupIndexCount and lookupListIndices.
+  // Feature tables that several records name are read once, so the work is linear in the table.
+  const features = new Map<number, ReadonlyArray<number>>();
+  const lookupsOf = new Map<number, { readonly tag: number; readonly lookups: ReadonlyArray<number> }>();
+  const wanted = new Set<number>();
+  for (let index = 0; index < featureCount; index++) {
+    const record = featureList + 2 + 6 * index;
+    const tag = read.u32(record);
+    if (tag !== VERT && tag !== VRT2) {
+      continue;
+    }
+    const feature = featureList + read.u16(record + 4);
+    let lookups = features.get(feature);
+    if (lookups === undefined) {
+      read.need(feature, 4, 'Feature table', record + 4);
+      const count = read.u16(feature + 2);
+      read.need(feature + 4, 2 * count, 'Feature lookup indices', feature + 2);
+      const distinct = new Set<number>();
+      for (let position = 0; position < count; position++) {
+        const field = feature + 4 + 2 * position;
+        const lookup = read.u16(field);
+        if (lookup >= lookupCount) {
+          throw invalid(`a feature names lookup ${String(lookup)} of ${String(lookupCount)}`, field);
+        }
+        if (!wanted.has(lookup) && wanted.size >= limits.maxVerticalLookups) {
+          throw new ResourceLimitError(
+            'max-vertical-lookups',
+            `the vert and vrt2 features name more than maxVerticalLookups (${String(limits.maxVerticalLookups)}) lookups`,
+            field,
+          );
+        }
+        wanted.add(lookup);
+        distinct.add(lookup);
+      }
+      lookups = [...distinct].toSorted((left, right) => left - right);
+      features.set(feature, lookups);
+    }
+    lookupsOf.set(index, { tag, lookups });
+  }
+  // Common, LookupList table: offsets from the LookupList to each Lookup table; lookups that share a table are read once.
+  const budget = { read: 0 };
+  const byOffset = new Map<number, LookupMap>();
+  const lookups = new Map<number, LookupMap>();
+  for (const lookup of [...wanted].toSorted((left, right) => left - right)) {
+    const field = lookupList + 2 + 2 * lookup;
+    const offset = lookupList + read.u16(field);
+    let map = byOffset.get(offset);
+    if (map === undefined) {
+      map = readLookup(read, offset, field, glyphCount, limits, budget);
+      byOffset.set(offset, map);
+    }
+    lookups.set(lookup, map);
+  }
+  return { scriptList, featureList, featureCount, lookupsOf, lookups };
+};
+
+// Common, ScriptList table: ScriptRecords of scriptTag and an offset from the ScriptList; a Script table holds defaultLangSysOffset and LangSysRecords of langSysTag and an offset from the Script table.
+// The DFLT Script table is used when the font has no Script table for the requested script; a NULL defaultLangSysOffset means the script has no default language system.
+// Returns the offset of the selected LangSys table, or undefined when there is none.
+const selectLangSys = (read: GsubReader, layout: VerticalLayout, script: number, language: number | undefined): number | undefined => {
+  const { scriptList } = layout;
+  if (scriptList === 0) {
+    return undefined;
+  }
+  const count = read.u16(scriptList);
+  read.need(scriptList + 2, 6 * count, 'ScriptRecords', scriptList);
+  let requested: number | undefined;
+  let fallback: number | undefined;
+  for (let index = 0; index < count; index++) {
+    const record = scriptList + 2 + 6 * index;
+    const tag = read.u32(record);
+    if (tag === script && requested === undefined) {
+      requested = record;
+    }
+    if (tag === DFLT && fallback === undefined) {
+      fallback = record;
+    }
+  }
+  const record = requested ?? fallback;
+  if (record === undefined) {
+    return undefined;
+  }
+  const scriptTable = scriptList + read.u16(record + 4);
+  read.need(scriptTable, 4, 'Script table', record + 4);
+  const languages = read.u16(scriptTable + 2);
+  read.need(scriptTable + 4, 6 * languages, 'LangSysRecords', scriptTable + 2);
+  if (language !== undefined) {
+    for (let index = 0; index < languages; index++) {
+      const languageRecord = scriptTable + 4 + 6 * index;
+      if (read.u32(languageRecord) === language) {
+        return scriptTable + read.u16(languageRecord + 4);
+      }
+    }
+  }
+  const defaultOffset = read.u16(scriptTable);
+  return defaultOffset === 0 ? undefined : scriptTable + defaultOffset;
+};
+
+// Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
+// The OpenType feature registry, 'vrt2': "Overrides the 'vert' feature, which is a subset of this one", so a language system with a vrt2 feature uses its lookups and none of vert's.
+// GSUB, Lookup table: lookups are applied in LookupList order, each once.
+const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: number): ReadonlyArray<LookupMap> => {
+  read.need(langSys, 6, 'LangSys table', langSys);
+  const required = read.u16(langSys + 2);
+  const count = read.u16(langSys + 4);
+  read.need(langSys + 6, 2 * count, 'LangSys feature indices', langSys + 4);
+  const indices: Array<readonly [number, number]> = required === NO_REQUIRED_FEATURE ? [] : [[required, langSys + 2]];
+  for (let position = 0; position < count; position++) {
+    const field = langSys + 6 + 2 * position;
+    indices.push([read.u16(field), field]);
+  }
+  const vert = new Set<number>();
+  const vrt2 = new Set<number>();
+  for (const [index, field] of indices) {
+    if (index >= layout.featureCount) {
+      throw invalid(`a language system names feature ${String(index)} of ${String(layout.featureCount)}`, field);
+    }
+    const feature = layout.lookupsOf.get(index);
+    if (feature !== undefined) {
+      for (const lookup of feature.lookups) {
+        (feature.tag === VRT2 ? vrt2 : vert).add(lookup);
+      }
+    }
+  }
+  const hasVrt2 = indices.some(([index]) => layout.lookupsOf.get(index)?.tag === VRT2);
+  return [...(hasVrt2 ? vrt2 : vert)]
+    .toSorted((left, right) => left - right)
+    .flatMap(lookup => {
+      const map = layout.lookups.get(lookup);
+      return map === undefined ? [] : [map];
+    });
+};
+
+/** A lookup of the vertical alternate of a glyph ID from 0 to glyphCount − 1, which reads the font's `GSUB` table on its first call. */
+export const verticalAlternateReader = (
+  table: Uint8Array | undefined,
+  glyphCount: number,
+  limits: VerticalLayoutLimits,
+): ((glyph: number, options?: VerticalAlternateOptions) => number) => {
+  let layout: VerticalLayout | Error | undefined;
+  // The language systems already resolved, by LangSys offset, and the most recent selection, so that a repeated selection walks no list.
+  const resolved = new Map<number, ReadonlyArray<LookupMap>>();
+  let last: { readonly script: number; readonly language: number | undefined; readonly lookups: ReadonlyArray<LookupMap> } | undefined;
+  return (glyph, options) => {
+    const script = tagOption(options?.script, 'script') ?? DFLT;
+    const language = tagOption(options?.language, 'language');
+    if (table === undefined) {
+      return glyph;
+    }
+    if (layout === undefined) {
+      try {
+        layout = readLayout(table, glyphCount, limits);
+      } catch (error) {
+        // A table that failed to read fails the same way on every later call, without being read again.
+        if (error instanceof Error) {
+          layout = error;
+        }
+        throw error;
+      }
+    }
+    if (layout instanceof Error) {
+      throw layout;
+    }
+    let lookups = last !== undefined && last.script === script && last.language === language ? last.lookups : undefined;
+    if (lookups === undefined) {
+      const read = new GsubReader(table);
+      const langSys = selectLangSys(read, layout, script, language);
+      if (langSys === undefined) {
+        lookups = [];
+      } else {
+        lookups = resolved.get(langSys) ?? langSysLookups(read, layout, langSys);
+        resolved.set(langSys, lookups);
+      }
+      last = { script, language, lookups };
+    }
+    let result = glyph;
+    for (const map of lookups) {
+      result = map.get(result) ?? result;
+    }
+    return result;
+  };
+};
