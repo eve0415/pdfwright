@@ -137,6 +137,7 @@ describe('checkCffTable', () => {
       { ...NAME, extraDict: { top: [...Array.from({ length: 44 }, () => 139), 28, 0x80, 0, 29, 0xff, 0xff, 0xff, 0xfe, 251, 0, 30, 0x1a, 0x5f, 14] } },
     ],
     ['FontBBox with four operands', { ...NAME, extraDict: { top: [139, 139, 139, 139, 5] } }],
+    ['a real number of exponent 308', { ...NAME, extraDict: { top: [30, 0x1b, 0x30, 0x8f, 12, 2] } }],
     ['a Font DICT with its own FontMatrix', { ...CID, keying: { kind: 'cid', fontDicts: [{ fontMatrix: [0.015625, 0, 0, 0.015625, 0, 0] }, {}, {}] } }],
   ] as const)('accepts %s', (_, options) => {
     expect(() => {
@@ -219,6 +220,8 @@ describe('checkCffTable', () => {
       ['the reserved byte 22', [22], 1],
       ['the reserved byte 27', [27], 1],
       ['an empty real number', [30, 0xff, 14], 3],
+      ['a real number past the largest double', [30, 0x1b, 0x30, 0x9f, 12, 2], 6],
+      ['a real number of exponent 999', [30, 0x1b, 0x99, 0x9f, 12, 2], 6],
       ['the reserved byte 31', [31], 1],
       ['the reserved byte 255', [255], 1],
       ['a shortint that does not end', [28, 1], 2],

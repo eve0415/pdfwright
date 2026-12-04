@@ -135,6 +135,10 @@ const readReal = (table: Uint8Array, at: number, end: number, what: string): rea
         if (text === '' || Number.isNaN(value)) {
           throw invalid(`a real number of the ${what} does not spell a number`, at);
         }
+        // A value no double can hold, such as 1E999, reads as an infinity.
+        if (!Number.isFinite(value)) {
+          throw invalid(`a real number of the ${what} is past the range of a double`, at);
+        }
         return [value, offset + 1];
       }
       const part = REAL_NIBBLES[nibble];
