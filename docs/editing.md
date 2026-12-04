@@ -109,6 +109,8 @@ A full rewrite gives every object number from 0 to the highest an entry. With `'
 
 A rewrite that writes a cross-reference stream raises a header below 1.5 to 1.5. New content that uses transparency sets the catalog `Version` to 1.4 when the file declares less. `save()` reports either as a `version-raised` warning. Placing optional content requires PDF 1.5, or PDF 1.6 when it writes visibility expressions or locked groups.
 
+Drawing a progressive JPEG requires PDF 1.3. When a loaded file declares less, a full or incremental save sets the catalog `/Version` to `/1.4`, the first PDF version that supports the entry, and reports a `version-raised` warning.
+
 ## Comparing documents
 
 `compareDocuments` reports what differs between two documents by page count, page box, content, resources, fonts, page and document attributes and page-piece data, never by object number. Its `include` option selects those areas. A page's `Resources` that cannot be parsed is reported only when `include` names `resources`, `fonts`, `pieceInfo` or `lastModified`, the areas that use it.

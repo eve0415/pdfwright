@@ -458,6 +458,7 @@ describe('JPEG image registration', () => {
         const colorSpace = components === 1 ? 'DeviceGray' : components === 3 ? 'DeviceRGB' : 'DeviceCMYK';
         const source = prepareJpegImage({ width: 8, height: 8, components, bitsPerComponent: 8, data });
         const written = reload(save({ source, colorSpace }));
+        expect([written.structure.headerVersion, written.catalog().get(pdfName('Version').bytes)]).toStrictEqual(['1.7', undefined]);
         const image = pageResource(written, 0, 'XObject', 'Im1');
         if (image.kind !== 'stream') {
           throw new Error('missing JPEG image');
