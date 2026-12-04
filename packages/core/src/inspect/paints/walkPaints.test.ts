@@ -2509,6 +2509,18 @@ describe('forms walked once for each state', () => {
   it('refuses a forms mode outside its type', () => {
     expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([['forms', 'once']]))).toThrow(InvalidArgumentError);
   });
+
+  // Neither a bigint nor an array that contains itself can be written as JSON.
+  const circular: Array<unknown> = [];
+  circular.push(circular);
+  it.each([
+    ['forms', 10n],
+    ['forms', circular],
+    ['optionalContent', 10n],
+    ['optionalContent', circular],
+  ])('refuses %s %s, which JSON cannot show, with InvalidArgumentError', (option, value) => {
+    expect(() => walkPaints(twoFills(), 0, none, Object.fromEntries([[option, value]]))).toThrow(InvalidArgumentError);
+  });
 });
 
 describe('properties', () => {

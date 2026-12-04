@@ -12,6 +12,7 @@ import { unreadable } from '../../content/unreadable.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { structureBytesBudget } from '../../error/workBudget.ts';
 import { decodeStreamBytes } from '../../filter/decodeStream.ts';
@@ -584,7 +585,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
     throw new InvalidArgumentError('placePage: box must name a page boundary');
   }
   if (!groupPolicies.has(policy)) {
-    throw new InvalidArgumentError(`placePage: unsupported group policy ${JSON.stringify(policy)}`);
+    throw new InvalidArgumentError(`placePage: unsupported group policy ${shownValue(policy)}`);
   }
   if (!optionalContentPolicies.has(optionalContent)) {
     throw new InvalidArgumentError('placePage: optionalContent must be merge or refuse');

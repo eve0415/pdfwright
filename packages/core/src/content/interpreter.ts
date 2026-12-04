@@ -22,6 +22,7 @@ import { currentMeter } from '../document/operation.ts';
 import { ancestorsOf } from '../document/pageTree.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { shownValue } from '../error/shownValue.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nullEntriesOf, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
@@ -401,10 +402,8 @@ const FORM_MODES: ReadonlyArray<NonNullable<InterpretOptions['forms']>> = ['ever
 /** The limits of the content interpreter, each a non-negative safe integer. */
 export type InterpreterLimits = Required<Pick<InterpretOptions, 'maxContentBytes' | 'maxOperations'>>;
 
-const refusedLimit = (caller: string, name: string, value: unknown): InvalidArgumentError => {
-  const shown = typeof value === 'number' || typeof value === 'string' ? JSON.stringify(String(value)) : typeof value;
-  return new InvalidArgumentError(`${caller}: ${name} ${shown} is not a non-negative safe integer`);
-};
+const refusedLimit = (caller: string, name: string, value: unknown): InvalidArgumentError =>
+  new InvalidArgumentError(`${caller}: ${name} ${shownValue(value)} is not a non-negative safe integer`);
 
 /**
  * The limits of the content interpreter, with defaults applied: `maxOperations` and `maxContentBytes` from `options`, or MAX_OPERATIONS and MAX_CONTENT_BYTES.
@@ -2929,14 +2928,14 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   const annotations = options.annotations ?? 'none';
   // A mode outside the type, as a caller without type checking can pass, is refused rather than drawn as 'all'.
   if (!ANNOTATION_MODES.includes(annotations)) {
-    throw new InvalidArgumentError(`annotations ${JSON.stringify(annotations)} is not one of ${ANNOTATION_MODES.join(', ')}`);
+    throw new InvalidArgumentError(`annotations ${shownValue(annotations)} is not one of ${ANNOTATION_MODES.join(', ')}`);
   }
   if (options.maxGlyphs !== undefined && (!Number.isSafeInteger(options.maxGlyphs) || options.maxGlyphs < 0)) {
     throw new InvalidArgumentError('maxGlyphs must be a non-negative safe integer');
   }
   const forms = options.forms ?? 'every-draw';
   if (!FORM_MODES.includes(forms)) {
-    throw new InvalidArgumentError(`forms ${JSON.stringify(forms)} is not one of ${FORM_MODES.join(', ')}`);
+    throw new InvalidArgumentError(`forms ${shownValue(forms)} is not one of ${FORM_MODES.join(', ')}`);
   }
   // A skipped draw makes none of these events, and the key leaves out what they report beyond paints, such as whether a selection is skippable.
   if (forms === 'once-per-state' && [options.select, options.text, options.cover, options.fontKey, options.glyph].some(handler => handler !== undefined)) {

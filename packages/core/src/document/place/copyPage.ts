@@ -12,6 +12,7 @@ import { isUint8Array } from '../../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { shownValue } from '../../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { nextTag } from '../../font/embed/fontNames.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
@@ -967,7 +968,7 @@ export const preparePageCopy = <Boxes, T>(
   const streamData = options.streamData ?? 'view';
   // A caller without type checking can pass any value.
   if (!STREAM_DATA.has(streamData)) {
-    throw new InvalidArgumentError(`copyPage: streamData ${JSON.stringify(streamData)} is neither 'view' nor 'copy'`);
+    throw new InvalidArgumentError(`copyPage: streamData ${shownValue(streamData)} is neither 'view' nor 'copy'`);
   }
   const edited = internals.objects;
   const maxObjects = positiveCount(options.maxCopiedObjects, DEFAULT_MAX_OBJECTS, 'maxCopiedObjects');
