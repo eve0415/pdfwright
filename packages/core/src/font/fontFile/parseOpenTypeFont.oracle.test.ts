@@ -15,18 +15,24 @@ import { listFontFaces } from './listFontFaces.ts';
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 import { woffFile } from './woffFile.ts';
 
-// The devcontainer and the CI oracle job install fonts-ipafont-gothic and fonts-noto-cjk.
+// The devcontainer and the CI oracle job install fonts-ipafont-gothic and fonts-noto-cjk, and Ghostscript, whose libgs10-common depends on fonts-urw-base35.
 const IPA_GOTHIC = '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf';
 const IPA_P_GOTHIC = '/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf';
+// Collections of CID-keyed CFF faces that share one CFF table.
 const NOTO_SANS_CJK = '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc';
+const NOTO_SERIF_CJK_BOLD = '/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc';
+// Name-keyed CFF fonts.
+const NIMBUS_SANS = '/usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf';
+const C059 = '/usr/share/fonts/opentype/urw-base35/C059-Roman.otf';
 
 // ASCII, kana, kanji, fullwidth forms, the astral kanji U+20B9F and U+2000B, and U+1F600, which neither IPA font maps.
 const CODE_POINTS = [
   0x20, 0x30, 0x41, 0x57, 0x69, 0x6c, 0x30_42, 0x30_ab, 0x30_fc, 0x4e_00, 0x5b_57, 0x6f_22, 0xff_01, 0xff_21, 0x2_0b_9f, 0x2_00_0b, 0x1_f6_00,
 ];
 
-/** What FreeType reports for a face: FT_FaceRec units_per_EM, ascender, descender, height and num_glyphs, and per code point FT_Get_Char_Index and FT_Get_Advance with FT_LOAD_NO_SCALE. */
+/** What FreeType reports for a face: FT_Get_Postscript_Name, FT_FaceRec units_per_EM, ascender, descender, height, num_glyphs and num_faces, and per code point FT_Get_Char_Index and FT_Get_Advance with FT_LOAD_NO_SCALE. */
 interface FreeTypeFace {
+  readonly postScriptName: string;
   readonly unitsPerEm: number;
   readonly ascender: number;
   readonly descender: number;
@@ -36,7 +42,7 @@ interface FreeTypeFace {
   readonly glyphs: ReadonlyArray<readonly [number, number]>;
 }
 
-// FreeType through Python's ctypes, from the libfreetype6 that Ghostscript and MuPDF use; the FT_FaceRec fields up to height are declared in the order freetype.h gives them.
+// FreeType through Python's ctypes, from the libfreetype6 that Ghostscript and MuPDF use; the FT_FaceRec fields up to height are declared in the order freetype.h gives them, and the face index is FT_New_Face's third argument.
 const FREETYPE_SCRIPT = String.raw`
 import ctypes, ctypes.util, json, sys
 library = ctypes.util.find_library('freetype')
@@ -53,11 +59,12 @@ handle = ctypes.c_void_p()
 if ft.FT_Init_FreeType(ctypes.byref(handle)) != 0:
     sys.exit('FT_Init_FreeType failed')
 face = ctypes.POINTER(Face)()
-if ft.FT_New_Face(handle, sys.argv[1].encode(), 0, ctypes.byref(face)) != 0:
+if ft.FT_New_Face(handle, sys.argv[1].encode(), ctypes.c_long(int(sys.argv[2])), ctypes.byref(face)) != 0:
     sys.exit('FT_New_Face failed')
 ft.FT_Get_Char_Index.restype = ctypes.c_uint
+ft.FT_Get_Postscript_Name.restype = ctypes.c_char_p
 glyphs = []
-for code_point in sys.argv[2:]:
+for code_point in sys.argv[3:]:
     index = ft.FT_Get_Char_Index(face, ctypes.c_ulong(int(code_point)))
     advance = ctypes.c_long()
     # FT_LOAD_NO_SCALE (1) gives the advance in font units.
@@ -65,14 +72,14 @@ for code_point in sys.argv[2:]:
         sys.exit('FT_Get_Advance failed')
     glyphs.append([index, advance.value])
 record = face.contents
-print(json.dumps({'unitsPerEm': record.units_per_EM, 'ascender': record.ascender, 'descender': record.descender, 'height': record.height, 'numGlyphs': record.num_glyphs, 'numFaces': record.num_faces, 'glyphs': glyphs}))
+print(json.dumps({'postScriptName': ft.FT_Get_Postscript_Name(face).decode(), 'unitsPerEm': record.units_per_EM, 'ascender': record.ascender, 'descender': record.descender, 'height': record.height, 'numGlyphs': record.num_glyphs, 'numFaces': record.num_faces, 'glyphs': glyphs}))
 `;
 
 const isFace = (value: unknown): value is FreeTypeFace =>
   typeof value === 'object' && value !== null && 'unitsPerEm' in value && 'glyphs' in value && Array.isArray(value.glyphs);
 
-const freeType = async (file: string, codePoints: ReadonlyArray<number> = []): Promise<FreeTypeFace> => {
-  const child = spawn('python3', ['-I', '-c', FREETYPE_SCRIPT, file, ...codePoints.map(String)]);
+const freeType = async (file: string, codePoints: ReadonlyArray<number> = [], face = 0): Promise<FreeTypeFace> => {
+  const child = spawn('python3', ['-I', '-c', FREETYPE_SCRIPT, file, String(face), ...codePoints.map(String)]);
   const [stdout, stderr] = await Promise.all([streamText(child.stdout), streamText(child.stderr), once(child, 'close')]);
   if (child.exitCode !== 0) {
     throw new Error(`FreeType could not read ${file}: ${stderr}`);
@@ -84,13 +91,14 @@ const freeType = async (file: string, codePoints: ReadonlyArray<number> = []): P
   return parsed;
 };
 
-const ours = (font: OpenTypeFont, codePoints: ReadonlyArray<number>): FreeTypeFace => ({
+const ours = (font: OpenTypeFont, codePoints: ReadonlyArray<number>, numFaces = 1): FreeTypeFace => ({
+  postScriptName: font.postScriptName ?? '',
   unitsPerEm: font.unitsPerEm,
   ascender: font.ascent,
   descender: font.descent,
   height: font.ascent - font.descent + font.lineGap,
   numGlyphs: font.glyphCount,
-  numFaces: 1,
+  numFaces,
   glyphs: codePoints.map(codePoint => [font.glyphId(codePoint), font.advanceWidth(font.glyphId(codePoint))] as const),
 });
 
@@ -145,16 +153,29 @@ describe('TrueType font files against FreeType', () => {
       expect(ours(parseOpenTypeFont(bytes), [0x41])).toStrictEqual(reference);
     }
   });
+});
 
-  it('requires a face of the Noto Sans CJK collection that FreeType reads as several faces, and refuses its CFF faces', async () => {
-    const reference = await freeType(NOTO_SANS_CJK);
-    const bytes = new Uint8Array(await readFile(NOTO_SANS_CJK));
+describe('CFF font files against FreeType', () => {
+  it.each([NOTO_SANS_CJK, NOTO_SERIF_CJK_BOLD])('reads every face of %s', async file => {
+    const bytes = new Uint8Array(await readFile(file));
     const faces = listFontFaces(bytes);
-    expect([faces.length, new Set(faces.map(face => face.outlines))]).toStrictEqual([reference.numFaces, new Set(['cff'])]);
-    expect(reference.numFaces).toBeGreaterThan(1);
-    expect(() => parseOpenTypeFont(bytes)).toThrow(expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face-required' }));
-    for (const face of [0, faces.at(-1)?.postScriptName ?? '']) {
-      expect(() => parseOpenTypeFont(bytes, { face })).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff' }));
+    expect(faces.length).toBeGreaterThan(1);
+    for (const { index } of faces) {
+      const font = parseOpenTypeFont(bytes, { face: index });
+      const reference = await freeType(file, CODE_POINTS, index);
+      expect([font.outlines, ours(font, CODE_POINTS, faces.length)]).toStrictEqual(['cff', reference]);
     }
+  });
+
+  it.each([NIMBUS_SANS, C059])('reads the name-keyed font %s and its WOFF 1.0 wrapping', async file => {
+    const bytes = new Uint8Array(await readFile(file));
+    const font = parseOpenTypeFont(bytes);
+    const reference = await freeType(file, CODE_POINTS);
+    expect([font.outlines, ours(font, CODE_POINTS)]).toStrictEqual(['cff', reference]);
+    // The Latin sample gives glyphs of different advances, so a fixed advance does not pass.
+    expect(new Set(reference.glyphs.map(([, advance]) => advance)).size).toBeGreaterThan(3);
+    const woff = woffFile(bytes);
+    const wrapped = await withTemporary(woff, 'font.woff', async temporary => freeType(temporary, CODE_POINTS));
+    expect([parseOpenTypeFont(woff).format, ours(parseOpenTypeFont(woff), CODE_POINTS)]).toStrictEqual(['woff', wrapped]);
   });
 });
