@@ -842,6 +842,12 @@ describe('options and arguments', () => {
         }),
       ),
     ).toStrictEqual(['accepted', 'InvalidArgumentError', 'InvalidArgumentError', 'InvalidArgumentError']);
+    expect(
+      attempt(() => {
+        // @ts-expect-error -- a caller without type checking can pass an object with no prototype, which cannot index the pages.
+        document.page({ __proto__: null });
+      }),
+    ).toBe('InvalidArgumentError');
   });
 });
 
