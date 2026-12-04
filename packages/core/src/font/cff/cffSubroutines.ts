@@ -92,6 +92,7 @@ export const reachableCharstringBytes = (table: Uint8Array, layout: CffLayout, g
 
 /**
  * The steps planSubroutines may take walking the glyphs of one subset, the subroutines they call included: 4,096 plus 64 for each byte they can reach (reachableCharstringBytes), the rule charstringStepLimit applies to one glyph's own bytes, so the budget is never smaller than the limit of any one glyph it walks.
+ * The bytes are those of every subroutine of the Global Subr INDEX and of the local Subr INDEXes of the Font DICTs the glyphs select, whether or not a glyph calls it, so a font that holds subroutine data no glyph calls raises the budget. Planning one subset therefore takes at most the smaller of the sum of its glyphs' charstringStepLimit and this budget, plus the one step that passes it.
  * Real fonts stay far under it: walking every glyph of Noto Sans CJK JP Regular takes 17,110,195 steps over 15,124,410 such bytes, 1.1 per byte, the most of the Noto CJK, URW base35, Loma and Unifont faces is 2.3 per byte for all of NimbusMonoPS-Regular's glyphs, and no subset of those faces can take more than 5.7 per byte.
  */
 export const subsetStepBudget = (bytes: number): number => 4096 + 64 * bytes;
