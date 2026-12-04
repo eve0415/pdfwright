@@ -630,6 +630,7 @@ describe('TrueType font handles', () => {
       { maxFontTables: Number.NaN },
       { maxFontFaces: 0 },
       { maxFontFaces: 2.5 },
+      { maxFontNameRecords: 0 },
     ]) {
       expect(() => parseTrueTypeFont(FONT, options)).toThrow(InvalidArgumentError);
     }

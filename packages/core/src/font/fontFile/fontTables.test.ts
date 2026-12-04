@@ -28,7 +28,7 @@ const FONT = syntheticTrueType({
 
 const TAGS = ['OS/2', 'cmap', 'glyf', 'head', 'hhea', 'hmtx', 'loca', 'maxp', 'name', 'post', 'vhea', 'vmtx'];
 
-const LIMITS: FontFileLimits = { maxFontBytes: 1024 * 1024, maxFontTables: 64, maxFontFaces: 16, copyInput: true };
+const LIMITS: FontFileLimits = { maxFontBytes: 1024 * 1024, maxFontTables: 64, maxFontFaces: 16, maxFontNameRecords: 1024 * 1024, copyInput: true };
 
 const read16 = (data: Uint8Array, offset: number): number => (data[offset] ?? 0) * 256 + (data[offset + 1] ?? 0);
 const read32 = (data: Uint8Array, offset: number): number => read16(data, offset) * 65_536 + read16(data, offset + 2);
@@ -463,6 +463,27 @@ describe('font collections', () => {
     const second = recordOf(COLLECTION, 1, 'name');
     const within = patched(patched(COLLECTION, second + 8, inside), second + 12, read32(COLLECTION, name + 12) - 4);
     expect(parseFailure(() => listFontFaces(within))).toStrictEqual(['font-name-overlap', inside]);
+  });
+
+  it('limits the name records read to select a face by name, counting a table that faces list at one range once', () => {
+    // Each synthetic name table holds 10 records, and selection by name reads every face's.
+    expect(faceTables(COLLECTION, 'CollectionAlternate', { ...LIMITS, maxFontNameRecords: 30 })).toStrictEqual(alternateTables);
+    expect(() => readFontTables(COLLECTION, { ...LIMITS, maxFontNameRecords: 29 }, 'CollectionAlternate')).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-name-records' }),
+    );
+    expect(Object.fromEntries(readFontTables(FONT, { ...LIMITS, maxFontNameRecords: 10 }, 'PdfwrightTest').tables)).toStrictEqual(sfntTables());
+    expect(() => readFontTables(FONT, { ...LIMITS, maxFontNameRecords: 9 }, 'PdfwrightTest')).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-name-records' }),
+    );
+    // 256 faces listing one table of 65,535 records at one range read its records once.
+    const shared = sharedNameCollection(0);
+    const limits = { ...LIMITS, maxFontFaces: NAME_FACES };
+    expect(() => readFontTables(shared, { ...limits, maxFontNameRecords: NAME_RECORDS }, 'Missing')).toThrow(
+      expect.objectContaining({ name: 'InvalidArgumentError', reason: 'font-face' }),
+    );
+    expect(() => readFontTables(shared, { ...limits, maxFontNameRecords: NAME_RECORDS - 1 }, 'Missing')).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-name-records' }),
+    );
   });
 
   it('treats a single font as face 0', () => {

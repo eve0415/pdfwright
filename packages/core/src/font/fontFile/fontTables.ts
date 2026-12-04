@@ -14,6 +14,7 @@ export interface FontFileLimits {
   readonly maxFontBytes: number;
   readonly maxFontTables: number;
   readonly maxFontFaces: number;
+  readonly maxFontNameRecords: number;
   readonly copyInput: boolean;
 }
 
@@ -22,12 +23,14 @@ export interface FontFileLimitOptions {
   readonly maxFontBytes?: number | undefined;
   readonly maxFontTables?: number | undefined;
   readonly maxFontFaces?: number | undefined;
+  readonly maxFontNameRecords?: number | undefined;
   readonly copyInput?: boolean | undefined;
 }
 
 const DEFAULT_MAX_FONT_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_FONT_TABLES = 256;
 const DEFAULT_MAX_FONT_FACES = 256;
+const DEFAULT_MAX_FONT_NAME_RECORDS = 1024 * 1024;
 
 const positiveInteger = (value: number, name: string): number => {
   if (!Number.isSafeInteger(value) || value < 1) {
@@ -41,6 +44,7 @@ export const fontFileLimits = (options: FontFileLimitOptions): FontFileLimits =>
   maxFontBytes: positiveInteger(options.maxFontBytes ?? DEFAULT_MAX_FONT_BYTES, 'maxFontBytes'),
   maxFontTables: positiveInteger(options.maxFontTables ?? DEFAULT_MAX_FONT_TABLES, 'maxFontTables'),
   maxFontFaces: positiveInteger(options.maxFontFaces ?? DEFAULT_MAX_FONT_FACES, 'maxFontFaces'),
+  maxFontNameRecords: positiveInteger(options.maxFontNameRecords ?? DEFAULT_MAX_FONT_NAME_RECORDS, 'maxFontNameRecords'),
   copyInput: options.copyInput ?? true,
 });
 
@@ -460,15 +464,16 @@ const checkNameRanges = (data: Uint8Array, tables: ReadonlyArray<Uint8Array>): v
 
 /**
  * The PostScript and family names of each face of `data`, from its `name` table; a table that several faces list at the same offset and length is read once.
- * Two faces' `name` tables that overlap without coinciding throw ParseError with reason `font-name-overlap` before any is read.
+ * Two faces' `name` tables that overlap without coinciding throw ParseError with reason `font-name-overlap` before any is read, and the records of the tables read count against maxFontNameRecords before each is read.
  */
-export const faceNames = (data: Uint8Array, faces: ReadonlyArray<FontTables>): ReadonlyArray<NameTable | undefined> => {
+export const faceNames = (data: Uint8Array, faces: ReadonlyArray<FontTables>, limits: FontFileLimits): ReadonlyArray<NameTable | undefined> => {
   const tables = faces.map(face => face.tables.get('name'));
   checkNameRanges(
     data,
     tables.filter(table => table !== undefined),
   );
   const read = new Map<string, NameTable>();
+  let records = 0;
   return tables.map(table => {
     if (table === undefined) {
       return undefined;
@@ -477,6 +482,14 @@ export const faceNames = (data: Uint8Array, faces: ReadonlyArray<FontTables>): R
     const known = read.get(key);
     if (known !== undefined) {
       return known;
+    }
+    // OpenType 1.9.1, name: count at 2; a table too short to hold it is refused by readName.
+    records += table.length >= 4 ? (table[2] ?? 0) * 256 + (table[3] ?? 0) : 0;
+    if (records > limits.maxFontNameRecords) {
+      throw new ResourceLimitError(
+        'max-font-name-records',
+        `the name tables read hold ${String(records)} records, more than maxFontNameRecords (${String(limits.maxFontNameRecords)})`,
+      );
     }
     const names = readName(table);
     read.set(key, names);
@@ -495,7 +508,7 @@ const faceMissing = (face: FontFaceSelector, count: number): InvalidArgumentErro
 /**
  * The tables of one font with TrueType outlines, from an sfnt, a WOFF 1.0 file or a font collection.
  * A collection needs `face`, an index from 0 or a PostScript name, and throws InvalidArgumentError with reason `font-face-required` without one; a single font is face 0. A face the file does not have throws InvalidArgumentError with reason `font-face`.
- * Selecting by name reads every face's table directory and `name` table and takes the first face whose PostScript name equals `face`; selecting by index reads only that face's directory.
+ * Selecting by name reads every face's table directory and `name` table, at most maxFontFaces × maxFontTables directory records and maxFontNameRecords name records, and takes the first face whose PostScript name equals `face`; selecting by index reads only that face's directory.
  * WOFF2 files and fonts with CFF outlines throw UnsupportedFeatureError; a malformed container throws ParseError with a `font-*` reason and the byte offset in the file.
  */
 export const readFontTables = (data: Uint8Array, limits: FontFileLimits, face?: FontFaceSelector): FontTables => {
@@ -517,7 +530,7 @@ export const readFontTables = (data: Uint8Array, limits: FontFileLimits, face?: 
       selected = at === undefined ? undefined : readCollectionFace(data, at, limits);
     } else {
       const faces = offsets.map(at => readCollectionFace(data, at, limits));
-      const names = faceNames(data, faces);
+      const names = faceNames(data, faces, limits);
       selected = faces.find((_, index) => names[index]?.postScriptName === face);
     }
     if (selected === undefined) {
@@ -529,7 +542,7 @@ export const readFontTables = (data: Uint8Array, limits: FontFileLimits, face?: 
     return { ...selected, tables: owned(selected.tables, limits) };
   }
   const single = readSingleFont(data, signature, limits, 'refuse');
-  if (face !== undefined && face !== 0 && (typeof face === 'number' || faceNames(data, [single])[0]?.postScriptName !== face)) {
+  if (face !== undefined && face !== 0 && (typeof face === 'number' || faceNames(data, [single], limits)[0]?.postScriptName !== face)) {
     throw faceMissing(face, 1);
   }
   // readWoff copies or inflates every table it returns.

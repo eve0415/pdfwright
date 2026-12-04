@@ -17,7 +17,7 @@ import { isVariationSelector, registerTrueTypeInternals } from './trueTypeIntern
 export interface ParseTrueTypeFontOptions {
   /**
    * The face to read: an index from 0, or a PostScript name (`name` ID 6) compared exactly, which selects the first face that has it. A font collection needs one; a single font is face 0.
-   * Selecting by name reads every face's table directory and `name` table, as `listFontFaces` does; selecting by index reads only that face's directory.
+   * Selecting by name reads every face's table directory and `name` table, as `listFontFaces` does, which is at most maxFontFaces × maxFontTables directory records and maxFontNameRecords name records; selecting by index reads only that face's directory.
    */
   readonly face?: number | string;
   /** Largest size accepted for the font's tables after unwrapping, in bytes: the file's length for an sfnt or a collection, and both the totalSfntSize field and the size its tables need for a WOFF file, checked before any table is inflated; 64 MiB by default. */
@@ -26,6 +26,8 @@ export interface ParseTrueTypeFontOptions {
   readonly maxFontTables?: number;
   /** Largest number of fonts accepted in a collection header, checked before its offset array is read; 256 by default. */
   readonly maxFontFaces?: number;
+  /** Largest number of `name` records read across the faces' `name` tables to select a face by name, a table that several faces list at one offset and length counted once; 1,048,576 by default. */
+  readonly maxFontNameRecords?: number;
   /** Whether the handle keeps a copy of the input; true by default. With false the handle reads the caller's buffer, which must not change while the handle is in use. A face of a collection copies only its own tables. */
   readonly copyInput?: boolean;
 }
@@ -170,7 +172,7 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
 /**
  * Reads a TrueType font file, a raw sfnt, a W3C WOFF File Format 1.0 file or one face of a font collection (`ttcf`) that `face` selects, and returns a handle for measuring text with it.
  * The font needs the `head`, `hhea`, `hmtx`, `maxp`, `cmap`, `loca` and `glyf` tables, and reads `OS/2`, `post` and `name` when present; the tables are decoded once at load and never scanned again: glyphId is a binary search over the decoded `cmap` ranges plus, for a format 4 segment that uses glyphIdArray, one two-byte read, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
- * Malformed files throw ParseError with a `font-*` reason; CFF outlines, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables` or `maxFontFaces`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
+ * Malformed files throw ParseError with a `font-*` reason; CFF outlines, WOFF2 and fonts with no Unicode `cmap` subtable throw UnsupportedFeatureError; a collection without `face` throws InvalidArgumentError with reason `font-face-required`, and a face the file does not have with reason `font-face`; a font past `maxFontBytes`, `maxFontTables`, `maxFontFaces` or `maxFontNameRecords`, or a format 14 `cmap` subtable of more than 16,384 selector records, ranges and mappings, throws ResourceLimitError.
  */
 export const parseTrueTypeFont = (data: Uint8Array, options: ParseTrueTypeFontOptions = {}): TrueTypeFont<ArrayBuffer> => {
   const { format, tables } = readFontTables(data, fontFileLimits(options), options.face);

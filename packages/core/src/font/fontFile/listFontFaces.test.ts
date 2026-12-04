@@ -72,6 +72,12 @@ describe('listFontFaces', () => {
       expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-bytes' }),
     );
     expect(() => listFontFaces(COLLECTION, { maxFontFaces: 0 })).toThrow(InvalidArgumentError);
+    // Four faces have a name table of 10 records.
+    expect(listFontFaces(COLLECTION, { maxFontNameRecords: 40 })).toHaveLength(5);
+    expect(() => listFontFaces(COLLECTION, { maxFontNameRecords: 39 })).toThrow(
+      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-font-name-records' }),
+    );
+    expect(() => listFontFaces(COLLECTION, { maxFontNameRecords: 0 })).toThrow(InvalidArgumentError);
   });
 
   it('refuses a face whose name table is damaged', () => {
