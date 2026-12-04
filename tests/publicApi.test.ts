@@ -62,6 +62,7 @@ describe('public API', () => {
     // A rename or removal here breaks dependents, so the list changes only on purpose.
     expect(Object.fromEntries(Object.entries(entries).map(([name, entry]) => [name, Object.keys(entry).toSorted()]))).toStrictEqual({
       '@pdfwright/core': [
+        'CHARGE_REVISION',
         'CORE_BOX_TOLERANCE',
         'DEFAULT_FRACTION_DIGITS',
         'EncryptedDocumentError',
