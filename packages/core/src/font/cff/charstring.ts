@@ -141,8 +141,9 @@ const discriminantRoots = (a: number, b: number, c: number): Array<number> => {
   if (discriminant < 0) {
     return [];
   }
-  const root = Math.sqrt(discriminant);
-  return [(-b - root) / (2 * a), (-b + root) / (2 * a)];
+  // q = −(b + sign(b)√discriminant) / 2 adds two numbers of one sign, so neither root (q / a and c / q) is the difference of nearly equal numbers that −b ± √discriminant cancels to when a is small beside b and c. Where q is 0, b and c are 0 and the double root is t = 0, outside (0, 1).
+  const q = -(b + (b < 0 ? -1 : 1) * Math.sqrt(discriminant)) / 2;
+  return q === 0 ? [] : [q / a, c / q];
 };
 
 const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): number => {

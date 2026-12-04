@@ -265,6 +265,17 @@ describe('walkGlyph', () => {
       expect(walked(0, 0, 'rmoveto', 100, 0, 0, 100, -100, 0, 'rrcurveto', 'endchar').bounds).toStrictEqual([0, 0, 75, 100]);
     });
 
+    it('keeps a turning point whose quadratic coefficient is a few ulps of its others', () => {
+      // x(t) runs 0, −10,000, 0 and 30,000 + 2^−38, the last made with mul and add from 16.16 fixed numbers: 2^−16 × 2^−16 × 2^−6. The derivative's quadratic coefficient is 2^−38, and its root at t = 0.25, where x is −3,750, cancels to 0 in the textbook formula.
+      const unit = { raw: [255, 0, 0, 0, 1] };
+      const sixtyFourth = { raw: [255, 0, 0, 4, 0] };
+      const epsilon = [30_000, unit, unit, 'mul', sixtyFourth, 'mul', 'add'] as const;
+      expect(walked(0, 0, 'rmoveto', -10_000, 0, 10_000, 0, ...epsilon, 0, 'rrcurveto', 'endchar').bounds).toStrictEqual([-3750, 0, 30_000.000_000_000_004, 0]);
+      expect(
+        walked(0, 0, 'rmoveto', -100, 0, 100, 0, 300, unit, unit, 'mul', { raw: [255, 0, 0, 0, 16] }, 'mul', 'add', 0, 'rrcurveto', 'endchar').bounds,
+      ).toStrictEqual([-37.5, 0, 300.000_000_000_000_06, 0]);
+    });
+
     it('bounds what it draws, not where it moves, and reports a glyph that draws nothing as empty', () => {
       expect(walked(-50, -50, 'rmoveto', 100, 100, 'rmoveto', 10, 'hlineto', 'endchar').bounds).toStrictEqual([50, 50, 60, 50]);
       expect(walked(-50, -50, 'rmoveto', 'endchar').bounds).toBe('empty');
