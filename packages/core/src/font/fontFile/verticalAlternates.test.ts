@@ -195,6 +195,33 @@ const outcome = (call: () => number): number | string => {
   }
 };
 
+// A GSUB table of one vert feature, whose lookup maps glyph 1 to 2, at byte 10, the LookupList at 24 and the ScriptList at 50, which lists DFLT, whose Script table at 64 names a default language system requiring the feature, and kana, whose record holds `kanaOffset` and whose Script table, `kana`, is written from byte 76 on.
+const withKana = (kana: ReadonlyArray<number>, kanaOffset = 26): Array<number> => [
+  ...u16(1, 0, 50, 10, 24, 1),
+  ...tag('vert'),
+  ...u16(8, 0, 1, 0),
+  ...u16(1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1),
+  ...u16(2),
+  ...tag('DFLT'),
+  ...u16(14),
+  ...tag('kana'),
+  ...u16(kanaOffset, 4, 0, 0, 0xff_ff, 1, 0),
+  ...kana,
+];
+
+// The outcomes of a kana call and a call with no script on a font with this GSUB table, in that order of calls and the reverse.
+const kanaAndDefault = (gsub: ReadonlyArray<number>, options: VerticalAlternateOptions): Array<number | string> => {
+  const kanaFirst = trueType(gsub);
+  const defaultFirst = trueType(gsub);
+  const defaultOutcome = outcome(() => defaultFirst.verticalAlternate(1));
+  return [
+    outcome(() => kanaFirst.verticalAlternate(1, options)),
+    outcome(() => kanaFirst.verticalAlternate(1)),
+    outcome(() => defaultFirst.verticalAlternate(1, options)),
+    defaultOutcome,
+  ];
+};
+
 // The outcome of selecting each script of `overlappingLanguages(count)` in the order given, by script.
 const outcomesInOrder = (count: number, order: ReadonlyArray<number>): Record<string, number | string> => {
   const font = trueType(overlappingLanguages(count));
@@ -581,9 +608,11 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     expect(reading(sharedLists(2))).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 10 }));
   });
 
-  it('refuses Script tables that overlap once the tables take more bytes than GSUB holds', () => {
-    expect(reading(overlappingScripts(5))()).toBe(1);
-    expect(reading(overlappingScripts(6))).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 58 }));
+  it('refuses Script tables that overlap once the tables take more bytes than GSUB holds, each only for the calls that select it', () => {
+    expect(trueType(overlappingScripts(5)).verticalAlternate(1, { script: 's4' })).toBe(1);
+    const font = trueType(overlappingScripts(6));
+    expect(() => font.verticalAlternate(1, { script: 's5' })).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 58 }));
+    expect(font.verticalAlternate(1, { script: 's4' })).toBe(1);
   });
 
   it('refuses Lookup tables that overlap once the tables take more bytes than GSUB holds', () => {
@@ -591,15 +620,48 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     expect(reading(overlappingLookups(4))).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 66 }));
   });
 
-  it('refuses overlapping language systems whatever the first call selects, once the tables take more bytes than GSUB holds', () => {
+  it('refuses the language systems counted once the tables take more bytes than GSUB holds, only for the calls that select them, whatever the first call selects', () => {
     // The lists, the Feature and Lookup tables and the ScriptList take 28 + 6 × count bytes, and each script's Script and LangSys tables 10 more, against the 56 + 12 × count bytes of the table: 140 of 140 for 7 scripts, and 156 of 152 for 8, where the LangSys table of s7, at byte 106, passes the length.
     const forward = [0, 1, 2, 3, 4, 5, 6, 7];
     const accepted = { s0: 2, s1: 2, s2: 2, s3: 2, s4: 2, s5: 2, s6: 2 };
     expect(outcomesInOrder(7, forward.slice(0, 7))).toStrictEqual(accepted);
     expect(outcomesInOrder(7, forward.slice(0, 7).toReversed())).toStrictEqual(accepted);
-    const refused = Object.fromEntries(forward.map(index => [`s${String(index)}`, 'font-invalid at 106']));
+    const refused = { ...accepted, s7: 'font-invalid at 106' };
     expect(outcomesInOrder(8, forward)).toStrictEqual(refused);
     expect(outcomesInOrder(8, forward.toReversed())).toStrictEqual(refused);
+  });
+
+  it('refuses a Script or LangSys table that does not read only for the calls that select it, in either order of calls', () => {
+    const kana = { script: 'kana' };
+    const japanese = { script: 'kana', language: 'JAN' };
+    // Each case lists the kana call and the call with no script, made kana first and then with the call with no script first.
+    const languages = Array.from({ length: 40 }, (_, index) => [...tag(`L${String(index).padStart(2, '0')} `), ...u16(4 + 240 + 2 * index)]).flat();
+    expect([
+      // A LangSys record whose offset runs past the end of the table.
+      kanaAndDefault(withKana([...u16(0, 1), ...tag('JAN '), ...u16(0x2_00)]), japanese),
+      // A default LangSys table whose feature indices run past the end of the table.
+      kanaAndDefault(withKana([...u16(4, 0, 0, 0xff_ff, 50, 0)]), kana),
+      // A Script record whose offset runs past the end of the table.
+      kanaAndDefault(withKana([], 0x3_00), kana),
+      // 40 language systems 2 bytes apart in one run of zero words, each requiring feature 0: those from the 19th, at byte 356, on pass the length of the table.
+      kanaAndDefault(withKana([...u16(0, 40), ...languages, ...u16(...Array.from({ length: 42 }, () => 0))]), { script: 'kana', language: 'L39' }),
+      kanaAndDefault(withKana([...u16(0, 40), ...languages, ...u16(...Array.from({ length: 42 }, () => 0))]), { script: 'kana', language: 'L17' }),
+      // A language system naming feature 7 of 1 before feature 0, which is skipped.
+      kanaAndDefault(withKana([...u16(4, 0, 0, 0xff_ff, 2, 7, 0)]), kana),
+      // A NULL LangSys record offset, read as no language system, so the default one, which requires no feature, applies.
+      kanaAndDefault(withKana([...u16(10, 1), ...tag('JAN '), ...u16(0, 0, 0xff_ff, 0)]), japanese),
+      // A NULL Script record offset, read as no Script table, so kana falls back to DFLT.
+      kanaAndDefault(withKana([], 0), kana),
+    ]).toStrictEqual([
+      ['font-truncated at 84', 2, 'font-truncated at 84', 2],
+      ['font-truncated at 84', 2, 'font-truncated at 84', 2],
+      ['font-truncated at 62', 2, 'font-truncated at 62', 2],
+      ['font-invalid at 398', 2, 'font-invalid at 398', 2],
+      [2, 2, 2, 2],
+      [2, 2, 2, 2],
+      [1, 2, 1, 2],
+      [2, 2, 2, 2],
+    ]);
   });
 
   it('reads a required feature index past the FeatureList as no required feature', () => {
@@ -611,7 +673,7 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     ]).toStrictEqual([3, 2, 1]);
   });
 
-  it('refuses a feature that names a lookup the LookupList lacks and a language system that names a feature the FeatureList lacks', () => {
+  it('refuses a feature that names a lookup the LookupList lacks, and skips a feature index past the FeatureList', () => {
     const twoLookups = [lookup([1, 2]), lookup([2, 3])];
     expect(reading(layout([{ tag: 'vert', lookups: [1] }], twoLookups))()).toBe(1);
     const missingLookup = syntheticGsub(layout([{ tag: 'vert', lookups: [0, 1, 2] }], twoLookups));
@@ -623,20 +685,9 @@ describe('verticalAlternate with a malformed GSUB table', () => {
       { tag: 'vert', lookups: [1] },
     ];
     expect(reading(layout(twoFeatures, twoLookups, { features: [0, 1] }))()).toBe(3);
-    const missingFeature = syntheticGsub(layout(twoFeatures, twoLookups, { features: [0, 2] }));
-    expect(reading(missingFeature)).toThrow(
-      expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(missingFeature, u16(0, 0xff_ff, 2, 0, 2)) + 8 }),
-    );
-    // A language system of a script the call does not select is checked on the first call too.
-    const otherScript = syntheticGsub({
-      scripts: [
-        { tag: 'DFLT', defaultLangSys: { features: [0] } },
-        { tag: 'kana', defaultLangSys: { features: [0, 0x1_93] } },
-      ],
-      features: [{ tag: 'vert', lookups: [0] }],
-      lookups: [lookup([1, 2])],
-    });
-    expect(reading(otherScript)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(otherScript, u16(0x1_93)) }));
+    // A language system's feature indices at and past featureCount name no feature, as HarfBuzz reads them.
+    expect(reading(layout(twoFeatures, twoLookups, { features: [0, 2] }))()).toBe(2);
+    expect(reading(layout([{ tag: 'vert', lookups: [0] }], twoLookups, { features: [7, 0] }))()).toBe(2);
   });
 });
 
