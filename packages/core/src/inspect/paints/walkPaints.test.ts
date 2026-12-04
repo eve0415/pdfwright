@@ -1418,6 +1418,8 @@ describe('options and limits', () => {
         walkPaints(loaded, 0, none, Object.fromEntries(Object.entries(options ?? {})));
       };
     expect(() => walkPaints(loaded, 1, none)).toThrow(InvalidArgumentError);
+    // @ts-expect-error -- a caller without type checking can pass an object with no prototype, which String cannot convert.
+    expect(() => walkPaints(loaded, { __proto__: null }, none)).toThrow(InvalidArgumentError);
     // @ts-expect-error -- a caller without type checking can pass a callback that is not a function.
     expect(() => walkPaints(loaded, 0, null)).toThrow(InvalidArgumentError);
     expect(bad({ optionalContent: 'hidden' })).toThrow(InvalidArgumentError);

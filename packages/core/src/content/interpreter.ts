@@ -2923,7 +2923,7 @@ const pageResources = (
 export const interpretPage = (document: DocumentInternals, pageIndex: number, options: InterpretOptions = {}): InterpretResult => {
   const page = Number.isInteger(pageIndex) ? document.pages[pageIndex] : undefined;
   if (page === undefined) {
-    throw new InvalidArgumentError(`page index ${String(pageIndex)} is not a page of this document, which has ${String(document.pages.length)}`);
+    throw new InvalidArgumentError(`page index ${shownValue(pageIndex)} is not a page of this document, which has ${String(document.pages.length)}`);
   }
   const annotations = options.annotations ?? 'none';
   // A mode outside the type, as a caller without type checking can pass, is refused rather than drawn as 'all'.
