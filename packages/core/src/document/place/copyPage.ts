@@ -961,9 +961,10 @@ export const preparePageCopy = <Boxes, T>(
   if (fontHost === undefined) {
     throw new InvalidArgumentError('copyPage: the target was not made by createDocument or loadDocument');
   }
-  const entry = internals.pages[pageIndex];
-  if (!Number.isSafeInteger(pageIndex) || entry === undefined) {
-    throw new InvalidArgumentError(`copyPage: page index ${String(pageIndex)} is outside 0 to ${String(internals.pages.length - 1)}`);
+  // A value that is not an integer is checked before it indexes the pages, which would convert it to a key.
+  const entry = Number.isSafeInteger(pageIndex) ? internals.pages[pageIndex] : undefined;
+  if (entry === undefined) {
+    throw new InvalidArgumentError(`copyPage: page index ${shownValue(pageIndex)} is outside 0 to ${String(internals.pages.length - 1)}`);
   }
   const streamData = options.streamData ?? 'view';
   // A caller without type checking can pass any value.
