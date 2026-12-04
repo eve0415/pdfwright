@@ -77,6 +77,13 @@ const blankRun = (): [Uint8Array, Uint8Array<ArrayBuffer>, Uint8Array] => [
   encode(' b endstream'),
 ];
 
+// A keyword followed by spaces and a comment to 16 bytes into the second block, the rest of the comment in a segment of its own, and endobj in a third.
+const commentRun = (): [Uint8Array, Uint8Array<ArrayBuffer>, Uint8Array] => [
+  encode(`endstream${' '.repeat(BLOCK_BYTES - 9)}%${'c'.repeat(15)}`),
+  new Uint8Array(4096).fill(0x63),
+  encode('\nendobj'),
+];
+
 describe('endstream index', () => {
   it('prefers the second of two keywords when endobj follows only it, and else takes the first', () => {
     // Keywords at 2, 15, 33 and 43, and endobj after the second only.
@@ -206,17 +213,41 @@ describe('endstream index', () => {
 
   it('reads white space and comments from an offset once, charging the bytes read the first time', () => {
     const index = new EndstreamIndex(new ByteSource(encode('endstream  % note\n  endobj')));
-    expect([index.commentEnd(9), index.commentEnd(9)]).toStrictEqual([
+    expect([index.commentEnd(9, unlimited()), index.commentEnd(9, unlimited())]).toStrictEqual([
       { end: 20, read: 11 },
       { end: 20, read: 0 },
     ]);
+  });
+
+  it('reads white space and comments from an offset no further than the budget charges, and keeps nothing of a read it refuses', () => {
+    // Everything from the end of the keyword to endobj, which starts 7 bytes before the end.
+    const read = BLOCK_BYTES + 16 + 4096 + 1 - 9;
+    const reach = (budget: number, index = new EndstreamIndex(new ByteSource(commentRun()))): number | string => {
+      try {
+        return index.commentEnd(9, processedBytesBudget(budget)).read;
+      } catch (error: unknown) {
+        return error instanceof ResourceLimitError ? error.reason : 'other';
+      }
+    };
+    const refused = new EndstreamIndex(new ByteSource(commentRun()));
+    expect([reach(read), reach(read - 1), reach(read - 1, refused), reach(read, refused)]).toStrictEqual([
+      read,
+      'max-processed-bytes',
+      'max-processed-bytes',
+      read,
+    ]);
+    // With the rest of the comment detached, a read that went past the 1,030 bytes the budget leaves and the byte after them would throw for the detached input rather than for the budget.
+    const [head, rest, tail] = commentRun();
+    const index = new EndstreamIndex(new ByteSource([head, rest, tail]));
+    rest.buffer.transfer();
+    expect(reach(BLOCK_BYTES + 6, index)).toBe('max-processed-bytes');
   });
 
   it('reads keywords, runs of white space and comments without a charge when it is made to', () => {
     const source = new ByteSource(encode(`a endstream${' '.repeat(3000)}b endstream`));
     const index = new EndstreamIndex(source, 'uncharged');
     const meter = unlimited();
-    expect([index.search(0, meter), meter.used, index.blankEnd(100, meter), index.commentEnd(11)]).toStrictEqual([
+    expect([index.search(0, meter), meter.used, index.blankEnd(100, meter), index.commentEnd(11, meter)]).toStrictEqual([
       2,
       0,
       { end: 3011, read: 0 },
@@ -290,7 +321,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(input, ({ text, segments, starts }) => {
         const index = new EndstreamIndex(new ByteSource(segments));
-        expect(starts.map(start => [index.blankEnd(start, unlimited()).end, index.commentEnd(start).end])).toStrictEqual(
+        expect(starts.map(start => [index.blankEnd(start, unlimited()).end, index.commentEnd(start, unlimited()).end])).toStrictEqual(
           starts.map(start => [expectedBlankEnd(text, start, false), expectedBlankEnd(text, start, true)]),
         );
       }),
@@ -304,12 +335,12 @@ describe('properties', () => {
         searches(index.source, starts, index);
         for (const start of starts) {
           index.blankEnd(start, unlimited());
-          index.commentEnd(start);
+          index.commentEnd(start, unlimited());
         }
         const again = [...starts].toReversed();
         expect([
           searches(index.source, again, index).map(([, charged]) => charged),
-          again.map(start => index.blankEnd(start, unlimited()).read + index.commentEnd(start).read),
+          again.map(start => index.blankEnd(start, unlimited()).read + index.commentEnd(start, unlimited()).read),
         ]).toStrictEqual([again.map(() => 0), again.map(() => 0)]);
       }),
     );

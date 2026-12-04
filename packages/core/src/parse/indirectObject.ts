@@ -352,9 +352,7 @@ const endingAfter = (
     if (endstreams === undefined) {
       return blankEnd(source, offset, meter);
     }
-    const reach = endstreams.commentEnd(offset);
-    meter.charge(reach.read);
-    return reach.end;
+    return endstreams.commentEnd(offset, meter).end;
   };
   // ISO 32000-1:2008, 7.3.10: endobj closes the object, and a missing one is repaired where the next structure starts.
   const closing = tokenAt(source, window, blank(endstreamEnd), context, meter);
