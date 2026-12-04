@@ -13,7 +13,7 @@ import { openTypeInternalsOf } from '../font/fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
-import { syntheticCff } from '../testing/syntheticCff.ts';
+import { charstringAt, syntheticCff } from '../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
 import { loadDocument } from './loadDocument.ts';
@@ -576,6 +576,22 @@ describe('combining marks in show with a CFF font', () => {
     expect(origins(page)).toStrictEqual(expected);
     expect(origins(showIn(TRUE_TYPE, input))).toStrictEqual(expected);
     expect(sources(page)).toBe(input);
+  });
+
+  it.each([
+    ['above', [], Array.from({ length: 62 }, () => 30_000)],
+    ['right of', Array.from({ length: 62 }, () => 30_000), []],
+  ] as const)('places a mark whose ink lies more than 16 ems %s the origin as a mark without ink', (_where, x, y) => {
+    // The acute draws a 100-unit square at 30,000^62, about 3.8 × 10^277, so it is centred on Q's ink (100 to 580) by half its advance of 1,000 at the baseline.
+    const far = glyphs.map((glyph, index) => (index === 2 ? { advance: 1000, data: charstringAt(x, y) } : glyph));
+    const font = parseOpenTypeFont(syntheticCff({ name: 'Cff-Marks', glyphs: far, characters, keying: { kind: 'cid', fontDicts: [{}] } }));
+    const page = showIn(font, 'Q́a');
+    expect(origins(page)).toStrictEqual([
+      [16.8, 40],
+      [20, 40],
+      [34.4, 40],
+    ]);
+    expect(sources(page)).toBe('Q́a');
   });
 
   it('places the marks of a font of 2,048 units to the em from its ink in ems, as from a TrueType font of 2,048 units to the em', () => {

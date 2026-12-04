@@ -1,5 +1,5 @@
 import type { CffLayout } from './cffTable.ts';
-import type { CharstringVisitor, SubroutineCall } from './charstring.ts';
+import type { CffGlyphWalks, CharstringVisitor, SubroutineCall } from './charstring.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -181,6 +181,12 @@ const zeros = (count: number): Array<number> => Array.from({ length: count }, ()
 // The subroutine returns at once, so the bytes after its return are never walked.
 const long = (length: number): Font => fontOf(program(-107, 'callgsubr', 'endchar'), { globals: [[11, ...Array.from({ length: length - 1 }, () => 139)]] });
 const wide = (width: number, height: number): Font => fontOf(program(0, 0, 'rmoveto', width, height, 'rlineto', 'endchar'));
+
+// The bounds cffGlyphWalks gives, at 1,000 units to the em, for a glyph that moves to (x, y) and draws a line by (width, height).
+const boundsOf = (x: number, y: number, width: number, height: number): ReturnType<CffGlyphWalks['bounds']> => {
+  const placed = fontOf(program(x, y, 'rmoveto', width, height, 'rlineto', 'endchar'));
+  return cffGlyphWalks(placed.table, placed.layout, 1000).bounds(1);
+};
 
 // The glyph calls a subroutine that draws a line of the length the glyph pushes before each call, for lengths 1 to `count`, then makes the same calls again. A call walked in full takes 5 steps (the length, the number, callgsubr, hlineto and return) and a reused one 3, and a walk that may reuse calls one more for the length on the stack when it calls.
 // The glyph calls a subroutine that declares 24 stems `count` times.
@@ -752,6 +758,20 @@ describe('cffGlyphWalks', () => {
     expect(cffGlyphWalks(wide(16_000, 16_000).table, wide(16_000, 16_000).layout, 1000).bounds(1)).toStrictEqual([0, 0, 16, 16]);
     expect(cffGlyphWalks(wide(16_001, 0).table, wide(16_001, 0).layout, 1000).bounds(1)).toBeUndefined();
     expect(cffGlyphWalks(wide(0, 16_001).table, wide(0, 16_001).layout, 1000).bounds(1)).toBeUndefined();
+  });
+
+  it('gives a box whose edges lie within 16 ems of the origin and nothing for one with an edge one unit further, or wider or taller than 16 ems within them', () => {
+    expect([
+      boundsOf(15_000, 15_000, 1000, 1000),
+      boundsOf(-16_000, -16_000, 1000, 1000),
+      boundsOf(15_001, 0, 1000, 1000),
+      boundsOf(0, 15_001, 1000, 1000),
+      boundsOf(-16_001, 0, 1000, 1000),
+      boundsOf(0, -16_001, 1000, 1000),
+      boundsOf(-8000, -8000, 16_000, 16_000),
+      boundsOf(-8000, 0, 16_001, 0),
+      boundsOf(0, -8000, 0, 16_001),
+    ]).toStrictEqual([[15, 15, 16, 16], [-16, -16, -15, -15], undefined, undefined, undefined, undefined, [-8, -8, 8, 8], undefined, undefined]);
   });
 
   it('gives nothing for a glyph that uses random', () => {
