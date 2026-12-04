@@ -44,6 +44,17 @@ The prepared source keeps only encoded bytes after the call returns. The returne
 
 See [writing images](../packages/core/README.md#writing-images) for component layouts, validation and buffer ownership.
 
+## Embedding CFF fonts
+
+`embedFont` writes a font with CFF outlines as a CID-keyed CFF program that keeps only the subroutines its shown glyphs reach, which it finds by walking each glyph's charstring. A walk can stop before a glyph's end, at a charstring Adobe Technical Note #5177 does not allow, at calls nested more than 10 deep or past its step budget, and the two kinds of font then part:
+
+| Font       | A glyph shown whose walk stops before its end                                                                                                                                         | A glyph that ends with the seac form of `endchar`, or calls a subroutine by a computed number |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| CID-keyed  | Embedded: the program keeps every subroutine whole and every charstring as the font has it                                                                                            | Embedded the same way                                                                         |
+| Name-keyed | Refused when content first shows it, or first shows the font for its `.notdef`: `ParseError` `'font-invalid'`, or `ResourceLimitError` `'font-charstring-steps'` past the step budget | Refused in the same way: `UnsupportedFeatureError` `'font-cff-seac'`                          |
+
+A name-keyed font is refused there because its program becomes CID-keyed, where a seac form composes whichever glyphs hold its StandardEncoding codes as CIDs, and a walk that stops cannot tell whether one follows. A refused show records nothing, so the document saves as if it had not been tried. [Embedding fonts](../packages/core/README.md#embedding-fonts) lists every condition.
+
 ## Drawing a positioned run
 
 Use `glyphClustersFromShaping` to turn positioned glyphs from one run into clusters for `drawGlyphs`. Resolve direction and font first, then pass one run at a time with its range. The range starts at `start` and ends just before `end`, both UTF-16 code-unit offsets into the source string. Omit the range if the run spans the whole string.
