@@ -36,6 +36,7 @@ import { wholePlan } from '../cff/cffSubroutines.ts';
 import { cffSubset, hasUnitsPerEmScale } from '../cff/cffSubset.ts';
 import { checkCffTable, objectAt } from '../cff/cffTable.ts';
 import { walkGlyph } from '../cff/charstring.ts';
+import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
@@ -1383,6 +1384,36 @@ describe('embedFont with CFF outlines', () => {
       const program = streamData(cffObjectsOf(shapePage(font))[3] ?? { kind: 'null' });
       const layout = checkCffTable(program, 3);
       expect([layout.globalSubrs.count, program.length < wholeShapeProgram(font).length]).toStrictEqual([1, true]);
+    });
+  });
+
+  describe('the step budget of a subset', () => {
+    it('walks no more glyphs on each read after an append than the budget of the subset built allows', () => {
+      // 400 glyphs of `0 0 rmoveto −107 callgsubr endchar`, 6 bytes each, call global 0 of 4,473 dotsections, so each walk takes its whole 4,480 steps; global 1 is a return. A subset of n glyphs reaches 1 + 6n + 8,947 + 1 bytes, a budget of 4,096 + 64 × (6n + 8,949) steps, of which .notdef's walk takes 1: 100 glyphs fit it, and of 200, 300 and 400 the walks of 145, 154 and 163 glyphs do before the next stops.
+      const font = parseOpenTypeFont(
+        syntheticCff({
+          name: 'Budget-Regular',
+          unitsPerEm: 1000,
+          glyphs: [{ advance: 500, data: [14] }, ...Array.from({ length: 400 }, () => ({ advance: 1000, data: [139, 139, 21, 32, 29, 14] }))],
+          characters: Array.from({ length: 400 }, (_, index) => [0x4e_00 + index, index + 1] as const),
+          globalSubrs: [[...Array.from({ length: 4473 }, () => [12, 0]).flat(), 11], [11]],
+          keying: { kind: 'cid', fontDicts: [{}] },
+        }),
+      );
+      const internals = openTypeInternalsOf(font);
+      const operators = internals?.outlines === 'cff' ? internals.cff.fontDicts[0]?.privateDict.operators : undefined;
+      expect(operators).toBeDefined();
+      const reads = operators === undefined ? undefined : vi.spyOn(operators, 'get');
+      const document = loadDocument(sourcePdf());
+      const handle = embedFont(document, font);
+      // Each walk reads defaultWidthX (20) from the Private DICT once.
+      const walksPerRead = [0, 1, 2, 3].map(round => {
+        reads?.mockClear();
+        appendText(document, handle, String.fromCodePoint(...Array.from({ length: 100 }, (_, index) => 0x4e_00 + 100 * round + index)));
+        document.save();
+        return reads?.mock.calls.filter(([key]) => key === 20).length;
+      });
+      expect(walksPerRead).toStrictEqual([101, 147, 156, 165]);
     });
   });
 

@@ -29,7 +29,7 @@ export const MAX_REUSED_WALKS = 1024;
 /** Why walkGlyph stops before the end of a glyph: `invalid` for a charstring that breaks a rule of Adobe Technical Note #5177, `seac` for endchar with the four arguments of the deprecated seac form (Appendix C), `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH, and `steps` for a walk past charstringStepLimit. */
 export type CharstringRefusalKind = 'invalid' | 'seac' | 'depth' | 'steps';
 
-/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped. Library internal: a CID-keyed font's program keeps its subroutines whole when a glyph it holds is refused (planSubroutines), and a name-keyed font refuses the glyph to content (fontObjects). */
+/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped. Library internal: a font's program keeps its subroutines whole when a glyph it holds is refused or the walks of its glyphs run past their budget together (planSubroutines), and a name-keyed font refuses the glyph to content (fontObjects). */
 export class CharstringRefusalError extends Error {
   readonly kind: CharstringRefusalKind;
   readonly offset: number;
@@ -166,16 +166,23 @@ const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): numb
  * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
  * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
  * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
- * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit.
+ * `budget` caps the steps below charstringStepLimit, for a caller that bounds the walks of many glyphs together.
+ * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit or `budget`, whichever is smaller.
  */
-export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor = {}): GlyphWalk => {
+export const walkGlyph = (
+  table: Uint8Array,
+  layout: CffLayout,
+  glyph: number,
+  visitor: CharstringVisitor = {},
+  budget: number = Number.POSITIVE_INFINITY,
+): GlyphWalk => {
   const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
   const privateOperators = dict?.privateDict.operators;
   const defaultWidth = privateOperators?.get(DEFAULT_WIDTH_X)?.operands[0] ?? 0;
   const nominalWidth = privateOperators?.get(NOMINAL_WIDTH_X)?.operands[0] ?? 0;
   const locals = dict?.privateDict.subrs;
   const [glyphStart, glyphEnd] = objectAt(table, layout.charStrings, glyph);
-  const limit = charstringStepLimit(glyphEnd - glyphStart);
+  const limit = Math.min(charstringStepLimit(glyphEnd - glyphStart), budget);
   const reuse = visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
   const summaries = new Map<string, Summary>();
 

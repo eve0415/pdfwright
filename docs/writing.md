@@ -54,7 +54,7 @@ See [writing images](../packages/core/README.md#writing-images) for component la
 | CID-keyed  | Embedded: the program keeps every subroutine whole and every charstring as the font has it                                                                                            | Embedded the same way                                                                         |
 | Name-keyed | Refused when content first shows it, or first shows the font for its `.notdef`: `ParseError` `'font-invalid'`, or `ResourceLimitError` `'font-charstring-steps'` past the step budget | Refused in the same way: `UnsupportedFeatureError` `'font-cff-seac'`                          |
 
-A name-keyed font is refused there because its program becomes CID-keyed, where a seac form composes whichever glyphs hold its StandardEncoding codes as CIDs, and a walk that stops cannot tell whether one follows. A refused show records nothing, so the document saves as if it had not been tried. [Embedding fonts](../packages/core/README.md#embedding-fonts) lists every condition.
+A name-keyed font is refused there because its program becomes CID-keyed, where a seac form composes whichever glyphs hold its StandardEncoding codes as CIDs, and a walk that stops cannot tell whether one follows. A refused show records nothing, so the document saves as if it had not been tried. The walks of one build share a budget of 4,096 steps plus 64 for each byte of the charstrings and subroutines the glyphs can reach; past it, the program of a font keyed either way keeps every subroutine whole, as for a CID-keyed glyph whose walk stops, and nothing is refused. [Embedding fonts](../packages/core/README.md#embedding-fonts) lists every condition.
 
 ## Vertical writing
 

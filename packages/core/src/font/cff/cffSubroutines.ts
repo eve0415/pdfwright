@@ -49,27 +49,61 @@ const numbering = (kept: ReadonlyArray<number>): ReadonlyMap<number, number> => 
 
 const all = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
 
-// Whether walkGlyph walks the glyph to its end, reporting to `visitor`, rather than refusing it.
-const walks = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor): boolean => {
+// The steps walkGlyph takes to walk the glyph to its end, reporting to `visitor`, within `budget` steps, or undefined when it refuses the glyph.
+const walkSteps = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor, budget: number): number | undefined => {
   try {
-    walkGlyph(table, layout, glyph, visitor);
-    return true;
+    return walkGlyph(table, layout, glyph, visitor, budget).steps;
   } catch (error) {
     if (error instanceof CharstringRefusalError) {
-      return false;
+      return undefined;
     }
     throw error;
   }
 };
+
+// An INDEX's object data, which starts the byte after its base (Adobe Technical Note #5176, 5); a count-0 INDEX has none.
+const indexBytes = (index: CffIndex): number => index.end - index.base - 1;
+
+/**
+ * The bytes the walks of a subset of `glyphs`, .notdef included, can reach: the charstring of each distinct glyph, the data of the Global Subr INDEX and the data of each distinct local Subr INDEX of the Font DICTs those glyphs select.
+ * The work is one lookup per glyph.
+ */
+export const reachableCharstringBytes = (table: Uint8Array, layout: CffLayout, glyphs: ReadonlyArray<number>): number => {
+  const locals = new Set<CffIndex>();
+  let bytes = indexBytes(layout.globalSubrs);
+  for (const glyph of new Set([0, ...glyphs])) {
+    const [start, end] = objectAt(table, layout.charStrings, glyph);
+    bytes += end - start;
+    const subrs = localsOf(table, layout, glyph);
+    if (subrs !== undefined && !locals.has(subrs)) {
+      locals.add(subrs);
+      bytes += indexBytes(subrs);
+    }
+  }
+  return bytes;
+};
+
+/**
+ * The steps planSubroutines may take walking the glyphs of one subset, the subroutines they call included: 4,096 plus 64 for each byte they can reach (reachableCharstringBytes), the rule charstringStepLimit applies to one glyph's own bytes, so the budget is never smaller than the limit of any one glyph it walks.
+ * Real fonts stay far under it: walking every glyph of Noto Sans CJK JP Regular takes 17,110,195 steps over 15,124,410 such bytes, 1.1 per byte, the most of the Noto CJK, URW base35, Loma and Unifont faces is 2.3 per byte for all of NimbusMonoPS-Regular's glyphs, and no subset of those faces can take more than 5.7 per byte.
+ */
+export const subsetStepBudget = (bytes: number): number => 4096 + 64 * bytes;
 
 /**
  * Plans the subroutines of a subset of `glyphs` (Adobe Technical Note #5177, 2.3 and 4.7) by walking each distinct glyph, .notdef included, with walkGlyph: only the global subroutines and the local subroutines of each Subr INDEX that the walks reach are kept, numbered in source order, and each call's operand is rewritten for the new number and the bias of the new count.
  * A global subroutine's call of a local one names a subroutine of the Subr INDEX of the glyph's Font DICT, so where glyphs whose Font DICTs have different local Subr INDEXes reach one global subroutine that calls local ones, each of those INDEXes is kept whole under its own numbers and that subroutine's local calls are left as they are.
  * Every subroutine is kept under its own number when a renumbered program could not be written exactly: when a call's subroutine number is not the integer written just before it in the same charstring, which a number written in the 16.16 fixed form is not, when one charstring is walked with hint masks of different lengths at one offset, so that its bytes parse differently from different callers, or when a rewritten charstring would be longer than 65,535 bytes.
  * So is it when walkGlyph refuses any of the glyphs, for whatever reason, as a reader that draws what the font has can still draw a program that holds it whole; each walk costs at most charstringStepLimit steps, past which it is refused. A name-keyed font's glyphs reach a plan only after content has shown them, which refuses a glyph whose walk stops (fontObjects).
+ * So is it, for a font keyed either way, when the walks together would take more than `budget` steps, by default subsetStepBudget of the bytes they can reach: the walk that would pass it stops there, so planning takes at most that many steps, and nothing is refused for it.
  */
-export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: ReadonlyArray<number>): SubroutinePlan => {
+export const planSubroutines = (
+  table: Uint8Array,
+  layout: CffLayout,
+  glyphs: ReadonlyArray<number>,
+  budget: number = subsetStepBudget(reachableCharstringBytes(table, layout, glyphs)),
+): SubroutinePlan => {
   const distinct = [...new Set([0, ...glyphs])];
+  let remaining = budget;
   const sites = new Map<string, Map<number, Site>>();
   const masks = new Map<string, number>();
   const globals = new Set<number>();
@@ -79,8 +113,11 @@ export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: Re
   let exact = true;
   for (const glyph of distinct) {
     const subrs = localsOf(table, layout, glyph);
-    if (
-      !walks(table, layout, glyph, {
+    const steps = walkSteps(
+      table,
+      layout,
+      glyph,
+      {
         mask: (_, owner, at, bytes) => {
           const key = `${ownerKey(owner)}@${String(at)}`;
           if ((masks.get(key) ?? bytes.length) !== bytes.length) {
@@ -111,10 +148,13 @@ export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: Re
             }
           }
         },
-      })
-    ) {
+      },
+      remaining,
+    );
+    if (steps === undefined) {
       return wholePlan(table, layout, distinct);
     }
+    remaining -= steps;
   }
   const whole = new Set<CffIndex>();
   for (const under of globalLocals.values()) {

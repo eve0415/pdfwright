@@ -1,11 +1,12 @@
+import type { SubroutinePlan } from './cffSubroutines.ts';
 import type { CffLayout } from './cffTable.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 
-import { planSubroutines } from './cffSubroutines.ts';
+import { planSubroutines, reachableCharstringBytes, subsetStepBudget, wholePlan } from './cffSubroutines.ts';
 import { cffSubset } from './cffSubset.ts';
 import { checkCffTable, objectAt } from './cffTable.ts';
 import { walkGlyph } from './charstring.ts';
@@ -122,6 +123,20 @@ const lengthenedData = (repeats: number, length: number): Array<number> => {
 // Fonts with such a charstring as glyph 1 and as .notdef.
 const lengthened = (repeats: number, length: number): Font => fontOf([{ data: lengthenedData(repeats, length) }], bars);
 const notdefLengthened = (length: number): Font => fontOf([{ data: [ENDCHAR] }], bars, [[], []], lengthenedData(10, length));
+
+// `count` dotsections, each two bytes and one step.
+const dots = (count: number): Array<number> => Array.from({ length: count }, () => [12, 0]).flat();
+
+// 142 glyphs of `0 0 rmoveto −107 callgsubr endchar`, 6 bytes each, that call global 0 of `dotsections` dotsections and return, after a .notdef of `notdefDotsections` dotsections and endchar; global 1, a return no glyph reaches, is the one subroutine a pruned program leaves out. Each glyph takes 7 steps and global 0 one per dotsection, so the walks take 142 × (dotsections + 7) + notdefDotsections + 1 steps of a budget of 4,096 + 64 × (142 × 6 + 2 × notdefDotsections + 1 + 2 × dotsections + 2).
+const budgeted = (dotsections: number, notdefDotsections: number) => {
+  const font = fontOf(
+    Array.from({ length: 142 }, () => ({ data: [...start, ...integer(-107), CALLGSUBR, ENDCHAR] })),
+    [[...dots(dotsections), RETURN], [RETURN]],
+    [[], []],
+    [...dots(notdefDotsections), ENDCHAR],
+  );
+  return { font, glyphs: Array.from({ length: 142 }, (_, index) => index + 1) };
+};
 
 describe('planSubroutines', () => {
   it('keeps the subroutines the glyphs reach, numbered in source order, and rewrites every call for the new number and bias', () => {
@@ -415,6 +430,67 @@ describe('planSubroutines', () => {
       expect([plan.renumbered, plan.globals.length, plan.charstring({ kind: 'glyph', index: 0 }).length]).toStrictEqual([true, 1240, 65_535]);
       const past = notdefLengthened(65_526);
       expect(planSubroutines(past.table, past.layout, [1]).renumbered).toBe(false);
+    });
+  });
+
+  describe('the step budget of a subset', () => {
+    it('counts the charstrings of the glyphs, .notdef included, the global subroutines and the local subroutines of the Font DICTs they select', () => {
+      const locals = [[line(1), line(2)], [line(3)]] as const;
+      const font = fontOf(
+        [{ data: [ENDCHAR, ENDCHAR] }, { data: [ENDCHAR], fd: 1 }, { data: [ENDCHAR, ENDCHAR, ENDCHAR] }],
+        [line(4), line(5), line(6)],
+        locals,
+        [ENDCHAR],
+      );
+      // Each line subroutine takes 3 bytes; .notdef 1, glyph 1 2, glyph 2 1 and glyph 3 3.
+      expect([[1], [1, 3, 1], [2], [1, 2], []].map(glyphs => reachableCharstringBytes(font.table, font.layout, glyphs))).toStrictEqual([
+        1 + 2 + 9 + 6,
+        1 + 2 + 3 + 9 + 6,
+        1 + 1 + 9 + 6 + 3,
+        1 + 2 + 1 + 9 + 6 + 3,
+        1 + 9 + 6,
+      ]);
+      expect([subsetStepBudget(0), subsetStepBudget(1), subsetStepBudget(9377)]).toStrictEqual([4096, 4160, 604_224]);
+    });
+
+    it('keeps only the subroutines the walks reach when they take the whole budget, and every subroutine when they take one step more, with no error', () => {
+      // 4,248 and 13 dotsections: 604,224 steps of a budget of 4,096 + 64 × 9,377 = 604,224. 4,239 and 12: 602,945 steps of 4,096 + 64 × 9,357 = 602,944.
+      const atBudget = budgeted(4248, 13);
+      const pastBudget = budgeted(4239, 12);
+      const written = ({ font, glyphs }: ReturnType<typeof budgeted>) => {
+        const plan = planSubroutines(font.table, font.layout, glyphs);
+        return [plan.renumbered, plan.globals, cffSubset(font.table, font.layout, 'Prune', Uint16Array.from(glyphs), plan).bytes];
+      };
+      const program = ({ font, glyphs }: ReturnType<typeof budgeted>, plan: SubroutinePlan) =>
+        cffSubset(font.table, font.layout, 'Prune', Uint16Array.from(glyphs), plan).bytes;
+      expect(written(atBudget)).toStrictEqual([
+        true,
+        [0],
+        program(atBudget, planSubroutines(atBudget.font.table, atBudget.font.layout, atBudget.glyphs, Number.POSITIVE_INFINITY)),
+      ]);
+      expect(written(pastBudget)).toStrictEqual([
+        false,
+        [0, 1],
+        program(pastBudget, wholePlan(pastBudget.font.table, pastBudget.font.layout, pastBudget.glyphs)),
+      ]);
+      expect(planSubroutines(pastBudget.font.table, pastBudget.font.layout, pastBudget.glyphs, 602_945).renumbered).toBe(true);
+    });
+
+    it('stops planning at the walk that would pass the budget', () => {
+      const { font, glyphs } = budgeted(4248, 13);
+      const operators = font.layout.fontDicts[0]?.privateDict.operators;
+      expect(operators).toBeDefined();
+      const reads = operators === undefined ? undefined : vi.spyOn(operators, 'get');
+      // Each walk reads defaultWidthX (20) from the Private DICT once. .notdef takes 14 steps and each glyph 4,255, so a budget of 14 + n × 4,255 walks n glyphs in full and stops at the first step of the next.
+      const walks = (budget: number) => {
+        reads?.mockClear();
+        const { renumbered } = planSubroutines(font.table, font.layout, glyphs, budget);
+        return [renumbered, reads?.mock.calls.filter(([key]) => key === 20).length];
+      };
+      expect([walks(14 + 2 * 4255), walks(14 + 3 * 4255)]).toStrictEqual([
+        [false, 4],
+        [false, 5],
+      ]);
     });
   });
 
