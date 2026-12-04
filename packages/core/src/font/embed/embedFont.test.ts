@@ -1460,7 +1460,7 @@ describe('embedFont with CFF outlines', () => {
       ['a Top DICT FontMatrix sheared in its second entry', { extraDict: { top: matrixBytes([1 / 2048, 0.1 / 2048, 0, 1 / 2048, 0, 0]) } }],
       [
         'a Top DICT FontMatrix sheared by the next double past 10^−6 at 1,000 units to the em',
-        { unitsPerEm: 1000, extraDict: { top: matrixBytes([0.001, 1.000_000_000_000_000_2e-6, 0, 0.001, 0, 0]) } },
+        { unitsPerEm: 1000, extraDict: { top: matrixBytes([0.001, 1.0000000000000002e-6, 0, 0.001, 0, 0]) } },
       ],
       [
         'a Font DICT FontMatrix of 0.0005 at 1,000 units to the em',
