@@ -1,8 +1,24 @@
 // A font for vertical text: 1000 units to the em, vhea and vmtx, and a GSUB table whose vert lookups differ by script and language system.
 
+import type { SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
 
 import { syntheticGsub } from '../../testing/syntheticGsub.ts';
+
+export const verticalCffOptions: SyntheticCffOptions = {
+  name: 'VerticalCff-Regular',
+  characters: [
+    [0x41, 1],
+    [0x42, 2],
+  ],
+  os2: { typoAscender: 800 },
+  vertical: true,
+  glyphs: [
+    { advance: 1000 },
+    { advance: 600, box: [20, -100, 570, 500], vertical: { advance: 1000, topSideBearing: 100 } },
+    { advance: 800, box: [80, 0, 530, 750], vertical: { advance: 1000, topSideBearing: -50 } },
+  ],
+};
 
 /** Glyph IDs of the font, by the character each draws; the `vert` glyphs are vertical alternates. */
 export const VERTICAL_GLYPHS = {

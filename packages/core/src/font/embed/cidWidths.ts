@@ -1,4 +1,5 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { formatNumber } from '../../number/formatNumber.ts';
 import { lockedRealPrecision, pdfArray, pdfInteger, pdfReal } from '../../object/pdfObject.ts';
@@ -20,6 +21,15 @@ export interface GlyphVerticalMetrics {
   readonly w1: number;
   readonly vy: number;
 }
+
+/** Scales the vertical font's metrics to 1000 units per em. */
+export const glyphVerticalMetrics = (font: OpenTypeFont, glyph: number, scale: number): GlyphVerticalMetrics => {
+  const metrics = font.verticalMetrics(glyph);
+  if (metrics === undefined) {
+    throw new Error('a vertical font must have vertical metrics');
+  }
+  return { w1: -metrics.advanceHeight * scale, vy: metrics.originY * scale };
+};
 
 interface Piece {
   readonly start: number;

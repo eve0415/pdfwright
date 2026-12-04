@@ -1,6 +1,6 @@
 import type { TrueTypeCmap } from '../trueType/cmapTable.ts';
 import type { HheaTable, OpenTypeVerticalMetrics, Os2Table } from './fontMetrics.ts';
-import type { OpenTypeInternals } from './openTypeInternals.ts';
+import type { CffOutlineInternals, OpenTypeInternals } from './openTypeInternals.ts';
 import type { TextOptions } from './textOptions.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
@@ -8,6 +8,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { checkCffTable } from '../cff/cffTable.ts';
+import { cffGlyphWalks } from '../cff/charstring.ts';
 import { readCmapTable } from '../trueType/cmapTable.ts';
 
 import {
@@ -131,8 +132,8 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    * For TrueType, the origin is the glyph’s `glyf` yMax plus its top side bearing, using zero for yMax when the glyph has no outline data.
    * For composite glyphs with `USE_MY_METRICS`, the values still come from the composite’s own `vmtx` metrics and `glyf` bounds.
    * OpenType 1.9.1, `glyf`, Composite Glyph Description, limits the flag to horizontal metrics, so a rasteriser that applies it vertically can report different values.
-   * For CFF, the origin comes from `VORG` when present. Without `VORG`, the origin falls back to the `OS/2` typographic ascender (sTypoAscender), or is undefined when that field is unavailable.
-   * The fallback leaves the glyph’s charstring unread and can differ from the glyph’s top edge plus its top side bearing. The result does not identify the origin’s source.
+   * For CFF, the origin comes from `VORG` when present, otherwise from the charstring’s yMax scaled to font units by its FontMatrix plus its top side bearing, using zero for yMax when the outline is empty.
+   * The origin falls back to the `OS/2` typographic ascender (sTypoAscender), then the `hhea` ascender, for a refused charstring walk, a charstring that uses `random`, a scaled box wider or taller than 16 ems, or a FontMatrix other than positive axis scales without translation.
    * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1, or ParseError with reason `font-truncated` for a nonempty TrueType glyph with an incomplete header.
    */
   readonly verticalMetrics: (glyphId: number) => OpenTypeVerticalMetrics | undefined;
@@ -212,6 +213,11 @@ const readCmap = (table: Uint8Array): TrueTypeCmap => {
   return reading.cmap;
 };
 
+const readCffOutlines = (table: Uint8Array, glyphCount: number, unitsPerEm: number): Pick<CffOutlineInternals, 'cff' | 'cffWalks'> => {
+  const cff = checkCffTable(table, glyphCount);
+  return { cff, cffWalks: cffGlyphWalks(table, cff, unitsPerEm) };
+};
+
 /**
  * Reads an OpenType font file with TrueType or CFF outlines, a raw sfnt, a W3C WOFF File Format 1.0 file or one face of a font collection (`ttcf`) that `face` selects, and returns a handle for measuring text with it.
  * The font needs the `head`, `hhea`, `hmtx`, `maxp` and `cmap` tables, `loca` and `glyf` for TrueType outlines and `CFF ` for CFF outlines, and reads `OS/2`, `post` and `name` when present. Glyph lookup searches the decoded `cmap` ranges and reads one additional field for format 4 glyphIdArray entries, advanceWidth reads a decoded array, and textWidth maps and measures the glyphs of each cluster.
@@ -226,14 +232,14 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
   const glyphCount = readGlyphCount(requiredTable(tables, 'maxp'), outlines);
   const hhea = readHhea(requiredTable(tables, 'hhea'), glyphCount);
   const advances = readAdvances(requiredTable(tables, 'hmtx'), hhea, glyphCount);
-  const cff = outlines === 'truetype' ? undefined : checkCffTable(requiredTable(tables, 'CFF '), glyphCount);
+  const cff = outlines === 'truetype' ? undefined : readCffOutlines(requiredTable(tables, 'CFF '), glyphCount, headValues.unitsPerEm);
   if (outlines === 'truetype') {
     checkGlyphLocations(requiredTable(tables, 'loca'), requiredTable(tables, 'glyf'), headValues, glyphCount);
   }
   const cmap = readCmap(requiredTable(tables, 'cmap'));
   const os2Table = tables.get('OS/2');
   const os2 = os2Table === undefined ? undefined : readOs2(os2Table);
-  const verticalMetrics = readVerticalMetrics(tables, glyphCount, outlines, headValues.longOffsets, os2?.typo?.ascender);
+  const verticalMetrics = readVerticalMetrics(tables, glyphCount, outlines, headValues.longOffsets, os2?.typo?.ascender ?? hhea.ascender, cff?.cffWalks.yMax);
   const postTable = tables.get('post');
   const post = postTable === undefined ? undefined : readPost(postTable);
   const nameTable = tables.get('name');
@@ -253,7 +259,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
   const internals: OpenTypeInternals =
     cff === undefined
       ? { outlines: 'truetype', tables, cmap, longOffsets: headValues.longOffsets, longMetrics: hhea.longMetrics, verticalAlternates }
-      : { outlines: 'cff', tables, cmap, longMetrics: hhea.longMetrics, cff, verticalAlternates };
+      : { outlines: 'cff', tables, cmap, longMetrics: hhea.longMetrics, ...cff, verticalAlternates };
   const font: OpenTypeFont<ArrayBuffer> = Object.freeze({
     format,
     outlines,

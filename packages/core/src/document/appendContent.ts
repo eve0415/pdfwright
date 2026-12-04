@@ -119,6 +119,12 @@ const blendingSpace = (context: ContentContext, page: PageEntry): BlendingSpace 
 // A font's block is reserved once, its first object for the Type 0 font of its horizontal handle when the record draws that, else of its vertical one; a Type 0 font of the other writing mode drawn then or later is one object reserved after the blocks. A font's CIDFont and program are never reserved twice.
 const place = (context: ContentContext, record: ResourceRecord, forms: FormObjects): void => {
   const { objects, placed } = context;
+  const horizontalFonts = new Set<FontRecord>();
+  for (const face of record.fonts.keys()) {
+    if (face.writingMode === 'horizontal') {
+      horizontalFonts.add(face.font);
+    }
+  }
   for (const face of record.fonts.keys()) {
     const font = face.font;
     if (!placed.fontNumbers.has(font)) {
@@ -126,8 +132,10 @@ const place = (context: ContentContext, record: ResourceRecord, forms: FormObjec
       for (let index = 0; index < font.objectCount; index++) {
         objects.add({ kind: 'null' });
       }
-      const horizontal = [...record.fonts.keys()].some(other => other.font === font && other.writingMode === 'horizontal');
-      placed.fontNumbers.set(font, horizontal ? { first, horizontal: first, vertical: undefined } : { first, horizontal: undefined, vertical: first });
+      placed.fontNumbers.set(
+        font,
+        horizontalFonts.has(font) ? { first, horizontal: first, vertical: undefined } : { first, horizontal: undefined, vertical: first },
+      );
     }
   }
   for (const face of record.fonts.keys()) {

@@ -154,6 +154,30 @@ interface ClusterMapping {
 
 const hasAttachedMarks = (units: ReadonlyArray<SourceUnit>): boolean => units.some((unit, index) => index > 0 && markClass(unit.codePoint) > 1);
 
+// UAX #15, sections 1.3 and 5.1: canonical ordering preserves the order of equal combining classes, and an earlier uncomposed mark of the same class blocks composition.
+// Match each character's canonical decomposition to its source components in occurrence order, even when NFC reorders marks or absorbs an earlier occurrence.
+const composedSourceIndexes = (units: ReadonlyArray<SourceUnit>, normalized: ReadonlyArray<string>): Array<number | undefined> => {
+  const sources = new Map<string, Array<number>>();
+  for (const unit of units.toReversed()) {
+    for (const component of unit.text.normalize('NFD')) {
+      const indexes = sources.get(component);
+      if (indexes === undefined) {
+        sources.set(component, [unit.index]);
+      } else {
+        indexes.push(unit.index);
+      }
+    }
+  }
+  return normalized.map(text => {
+    let index: number | undefined;
+    for (const component of text.normalize('NFD')) {
+      const source = sources.get(component)?.pop();
+      index ??= source;
+    }
+    return index;
+  });
+};
+
 /** Gives font selection one unit per nominal glyph, or the full cluster when placing attached nonspacing and enclosing marks. */
 export function* fontCoverageClusters(text: string, perGlyph: boolean): Generator<SourceCluster> {
   for (const cluster of sourceClusters(text)) {
@@ -186,9 +210,10 @@ export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: OpenTypeFont,
         .normalize('NFC'),
     );
     if (normalized[0] !== base.text) {
-      const glyphs = normalized.map((text, index): ClusterGlyph => {
+      const indexes = normalized.length === 1 ? [base.index] : composedSourceIndexes(units, normalized);
+      const glyphs = normalized.map((text, position): ClusterGlyph => {
         const codePoint = text.codePointAt(0) ?? 0;
-        return { text, codePoint, index: base.index, glyph: baseGlyph(font, codePoint), mark: index > 0 && markClass(codePoint) > 1 };
+        return { text, codePoint, index: indexes[position] ?? base.index, glyph: baseGlyph(font, codePoint), mark: position > 0 && markClass(codePoint) > 1 };
       });
       if (glyphs.every(glyph => glyph.glyph !== 0)) {
         return { glyphs, exact: true, composed: true };

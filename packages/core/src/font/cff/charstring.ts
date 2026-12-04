@@ -1,6 +1,7 @@
 import type { Rectangle } from '../fontModel.ts';
 import type { CffIndex, CffLayout } from './cffTable.ts';
 
+import { cffFontMatrixReader } from './cffFontMatrix.ts';
 import { fdIndexOf, objectAt } from './cffTable.ts';
 
 // A Type 2 charstring interpreter (Adobe Technical Note #5177, The Type 2 Charstring Format). Every offset an error reports is in the CFF table.
@@ -813,6 +814,8 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
 // A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes.
 const MAX_GLYPH_EMS = 16;
 
+const boxFits = (box: Rectangle, maxWidth: number, maxHeight: number): boolean => box[2] - box[0] <= maxWidth && box[3] - box[1] <= maxHeight;
+
 /** Why and where walkGlyph stops before the end of a glyph. */
 export interface CharstringRefusal {
   readonly kind: CharstringRefusalKind;
@@ -824,6 +827,8 @@ export interface CharstringRefusal {
 export interface CffGlyphWalks {
   /** The glyph's bounds in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems. */
   readonly bounds: (glyph: number) => Rectangle | 'empty' | undefined;
+  /** The box's yMax in font units after applying the FontMatrix's scale, or zero for an empty outline. Requires positive axis scales without translation and a scaled box no wider or taller than 16 ems. */
+  readonly yMax: (glyph: number) => number | undefined;
   /** Why walkGlyph refuses the glyph, or undefined when it walks the glyph to its end or the index is past the glyph count. */
   readonly refusal: (glyph: number) => CharstringRefusal | undefined;
   /** The offset of the first callsubr or callgsubr the glyph's walk executes whose subroutine number is not an integer written just before it in the same charstring (SubroutineCall `operand`), or undefined when there is none, the walk is refused or the index is past the glyph count. */
@@ -832,9 +837,11 @@ export interface CffGlyphWalks {
 
 /**
  * Walks the glyphs of a CFF font as they are asked for, each at most once for the life of the returned lookups.
- * What it keeps is at most one entry per glyph of the font, a CharStrings INDEX of at most 65,535, each a box of four numbers, a refusal or a call's offset; a font record holds one for as long as it lives, so a glyph content shows again is not walked again.
+ * It retains at most one entry per glyph of the parsed font (at most 65,535), with a box of four numbers or an empty or unavailable result, plus any refusal or computed call offset.
+ * The entries are shared by vertical metrics, mark placement and glyph validation, and are released with the parsed font and its embedded handles.
  */
 export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: number): CffGlyphWalks => {
+  const matrixFor = cffFontMatrixReader(layout);
   const walks = new Map<
     number,
     { readonly box: Rectangle | 'empty' | undefined; readonly refusal: CharstringRefusal | undefined; readonly computedCall: number | undefined }
@@ -854,12 +861,7 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
             }
           },
         });
-        const box =
-          bounds === 'empty'
-            ? 'empty'
-            : bounds !== 'undetermined' && bounds[2] - bounds[0] <= MAX_GLYPH_EMS * unitsPerEm && bounds[3] - bounds[1] <= MAX_GLYPH_EMS * unitsPerEm
-              ? ([bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm] as const)
-              : undefined;
+        const box = bounds === 'undetermined' ? undefined : bounds;
         walk = { box, refusal: undefined, computedCall };
       } catch (error) {
         if (!(error instanceof CharstringRefusalError)) {
@@ -871,5 +873,28 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
     }
     return walk;
   };
-  return { bounds: glyph => walkOf(glyph)?.box, refusal: glyph => walkOf(glyph)?.refusal, computedCall: glyph => walkOf(glyph)?.computedCall };
+  return {
+    bounds: glyph => {
+      const box = walkOf(glyph)?.box;
+      if (box === undefined || box === 'empty') {
+        return box;
+      }
+      const limit = MAX_GLYPH_EMS * unitsPerEm;
+      return boxFits(box, limit, limit) ? [box[0] / unitsPerEm, box[1] / unitsPerEm, box[2] / unitsPerEm, box[3] / unitsPerEm] : undefined;
+    },
+    yMax: glyph => {
+      const box = walkOf(glyph)?.box;
+      if (box === undefined || box === 'empty') {
+        return box === 'empty' ? 0 : undefined;
+      }
+      const matrix = matrixFor(fdIndexOf(table, layout, glyph));
+      if (matrix === undefined || matrix[1] !== 0 || matrix[2] !== 0 || matrix[0] <= 0 || matrix[3] <= 0) {
+        return undefined;
+      }
+      const top = box[3] * (matrix[3] * unitsPerEm);
+      return Number.isFinite(top) && boxFits(box, MAX_GLYPH_EMS / matrix[0], MAX_GLYPH_EMS / matrix[3]) ? top : undefined;
+    },
+    refusal: glyph => walkOf(glyph)?.refusal,
+    computedCall: glyph => walkOf(glyph)?.computedCall,
+  };
 };
