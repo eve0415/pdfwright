@@ -77,13 +77,13 @@ class GsubReader {
     this.table = table;
   }
 
-  // Checks a list or table of `length` bytes at `offset` like `need`, and counts it. Tables that do not overlap take at most the table's bytes in all, so a count past them means tables overlap without coinciding, which would make the reads grow faster than the table.
+  // Checks a list or table of `length` bytes at `offset` like `need`, and counts it. Tables that do not overlap take at most the table's bytes in all, so a count past them means tables overlap without coinciding, which would make the reads grow faster than the table. A table that would take the count past them is refused and not counted, so it leaves room for the tables counted after it.
   structure(offset: number, length: number, what: string, at: number): void {
     this.need(offset, length, what, at);
-    this.structureBytes += length;
-    if (this.structureBytes > this.table.length) {
+    if (this.structureBytes + length > this.table.length) {
       throw invalid(`the GSUB ${what} at byte ${String(offset)} overlaps another table, so the tables read take more bytes than GSUB holds`, offset);
     }
+    this.structureBytes += length;
   }
 
   // Throws font-truncated unless `length` bytes from `offset` lie inside the table; `at` is the field that gave the offset.
@@ -298,7 +298,7 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
 
 // Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
 // Each Script and LangSys table is checked and counted once, the first time a record names its offset, and a table that fails is refused by the calls that select it and by no other, so that a call is never refused over a table it does not read.
-// The tables are counted in record order on the first call, whatever it selects, so a table counted after the sum passes the length of GSUB is refused whichever selections come first.
+// The tables are counted in record order on the first call, whatever it selects, so a table that would take the sum past the length of GSUB is refused whichever selections come first, and, since it is not counted, a later table is refused only if it does not fit itself.
 interface ScriptWalk {
   readonly read: GsubReader;
   readonly refusedLangSys: Map<number, ParseError>;

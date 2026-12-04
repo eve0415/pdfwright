@@ -223,6 +223,25 @@ const kanaAndDefault = (gsub: ReadonlyArray<number>, options: VerticalAlternateO
   ];
 };
 
+// Two scripts: hani, whose default LangSys table at byte 28 names 26 feature indices that run over kana's Script and LangSys tables and the rest of the table to its end at byte 86, and kana, whose Script table at 34 names a default LangSys table at 38 that lists feature 0, a vert feature whose lookup maps glyph 1 to 2. The FeatureList, LookupList, Feature and Lookup tables and the ScriptList take 40 bytes and the Script tables 4 each; hani's LangSys table takes 58 and kana's 8, so hani's would take the sum past 86 whichever is counted first, and kana's fits once hani's is refused. `haniFirst` lists hani's ScriptRecord first.
+const refusedBeforeFitting = (haniFirst: boolean): Array<number> => {
+  const records = [
+    [...tag('hani'), ...u16(14)],
+    [...tag('kana'), ...u16(24)],
+  ];
+  return [
+    ...u16(1, 0, 10, 46, 60),
+    ...u16(2),
+    ...(haniFirst ? records : records.toReversed()).flat(),
+    ...u16(4, 0, 0, 0xff_ff, 26),
+    ...u16(4, 0, 0, 0xff_ff, 1, 0),
+    ...u16(1),
+    ...tag('vert'),
+    ...u16(8, 0, 1, 0),
+    ...u16(1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1),
+  ];
+};
+
 // The outcome of selecting each script of `overlappingLanguages(count)` in the order given, by script.
 const outcomesInOrder = (count: number, order: ReadonlyArray<number>): Record<string, number | string> => {
   const font = trueType(overlappingLanguages(count));
@@ -735,6 +754,22 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     const refused = { ...accepted, s7: 'font-invalid at 106' };
     expect(outcomesInOrder(8, forward)).toStrictEqual(refused);
     expect(outcomesInOrder(8, forward.toReversed())).toStrictEqual(refused);
+  });
+
+  it('counts nothing for a LangSys table refused for the bytes the tables take, so a later table that fits is read, in either order of records and of calls', () => {
+    const table = refusedBeforeFitting(true);
+    expect(table).toHaveLength(86);
+    const outcomes = (haniFirst: boolean, calls: ReadonlyArray<string>): Record<string, number | string> => {
+      const font = trueType(refusedBeforeFitting(haniFirst));
+      return Object.fromEntries(calls.map(script => [script, outcome(() => font.verticalAlternate(1, { script }))]));
+    };
+    const expected = { hani: 'font-invalid at 28', kana: 2 };
+    expect([
+      outcomes(true, ['hani', 'kana']),
+      outcomes(true, ['kana', 'hani']),
+      outcomes(false, ['hani', 'kana']),
+      outcomes(false, ['kana', 'hani']),
+    ]).toStrictEqual([expected, expected, expected, expected]);
   });
 
   it('refuses a Script or LangSys table that does not read only for the calls that select it, in either order of calls', () => {
