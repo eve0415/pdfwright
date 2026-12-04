@@ -618,7 +618,7 @@ Each call has its own budgets, so a caller that loops over streams sets any comb
 | `budget.bothEntries`            | The same budget after a second entry for `extractText` of that page.                                                                                                                                                                                                                |
 | `budget.refusedInside`          | A budget whose entry holds an entry of a second budget with a limit 100 bytes below the charge of `decodeStream` with FlateDecode, which refuses the decode part-way and charges the first budget one byte past the second's limit.                                                 |
 
-The revision is raised when a change moves a figure that the charge revision test pins, including when it corrects an undercount or an overcharge. A caller that has measured its limits against the library measures them again when the revision changes.
+The revision is raised whenever identical input and options are charged differently, including to correct an undercount or an overcharge; a change to a charge that no pinned figure reaches adds a figure with it. A caller that has measured its limits against the library measures them again when the revision changes.
 
 ### When a call is refused part way
 
