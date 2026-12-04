@@ -20,6 +20,8 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBui
 
 import { cmyk } from './color.ts';
 import { internalsOf } from './documentInternals.ts';
+import { prepareJpegImage } from './encodedImage.ts';
+import { imageJpeg } from './encodedImageFixture.ts';
 import { entry, keys, objectText, pageContent, resolved, streamBytes } from './inspectSaved.ts';
 import { loadDocument } from './loadDocument.ts';
 import { rect } from './rect.ts';
@@ -201,6 +203,48 @@ describe('appending page content', () => {
       ['version-raised'],
       pdfName('1.4'),
     ]);
+  });
+
+  it.each(['full', 'incremental'] as const)('raises the catalog version for a drawn progressive JPEG as needed when saving in %s mode', mode => {
+    const baseline = prepareJpegImage({ width: 8, height: 8, components: 1, bitsPerComponent: 8, data: imageJpeg(1) });
+    const progressive = prepareJpegImage({ width: 8, height: 8, components: 1, bitsPerComponent: 8, data: imageJpeg(1, true) }, { validateJpeg: false });
+    const cases = [
+      { header: '1.2', source: baseline },
+      { header: '1.2', source: progressive, undrawn: true },
+      { header: '1.2', source: progressive, raised: '1.4' },
+      { header: '1.3', source: progressive },
+      { header: '1.6', source: progressive },
+      { header: '1.2', source: progressive, catalog: '1.6' },
+    ];
+    for (const { header, source, undrawn, raised, catalog } of cases) {
+      const catalogVersion = catalog === undefined ? '' : `/Version/${catalog}`;
+      const document = loadDocument(
+        buildPdf(
+          [
+            {
+              xref: 'classic',
+              objects: [{ number: 1, body: `<</Type/Catalog/Pages 2 0 R${catalogVersion}>>` }, ...page('/Resources<<>>')],
+              trailer: '/Root 1 0 R',
+            },
+          ],
+          { header: `%PDF-${header}` },
+        ).bytes,
+      );
+      const image = document.image({ source, colorSpace: 'DeviceGray' });
+      if (undrawn !== true) {
+        document.page(0).appendContent(builder => {
+          builder.image(image, [8, 0, 0, 8, 0, 0]);
+        });
+      }
+      const saved = document.save({ mode });
+      const written = loadDocument(saved.chunks);
+      const expectedVersion = raised ?? catalog;
+      expect([written.structure.headerVersion, written.catalog().get(pdfName('Version').bytes), saved.warnings.map(warning => warning.code)]).toStrictEqual([
+        header,
+        expectedVersion === undefined ? undefined : pdfName(expectedVersion),
+        raised === undefined ? [] : ['version-raised'],
+      ]);
+    }
   });
 
   it('writes an image once however often content draws it', () => {

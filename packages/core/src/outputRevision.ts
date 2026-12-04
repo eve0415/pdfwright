@@ -7,6 +7,7 @@
  * - `edited` and `editedPacked` fully rewrite a PDF 1.4 file with metadata and content edits and a derived ID, using a classic table and generated object streams, respectively.
  * - `preservedObjectStreams` rewrites a PDF with an existing object stream.
  * - `incrementalClassic` appends an edit after a classic table and `incrementalXrefStream` appends a produced stream and a freed object after a cross-reference stream.
+ * - `progressiveJpegEdit` appends a progressive JPEG and raises the catalog version of a PDF 1.2 file.
  * - `cmykPdfX` streams a PDF/X-4 save after CMYK conversion of fills, images, forms, transparency groups, a luminosity mask and axial shading.
  * - `cmykMesh` converts Coons patch shading to CMYK.
  *
