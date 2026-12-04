@@ -1171,26 +1171,33 @@ describe('embedFont with CFF outlines', () => {
       const extreme = fc.constantFrom(0, -1, 107, 108, 1131, 1132, 32_767, -32_768, 2_147_483_647, -2_147_483_648, 0.5, 1e-30, 1e30, -1e30, 1e300, -1e300);
       const operator = (key: ReadonlyArray<number>, count: number) =>
         fc.array(extreme, { minLength: count, maxLength: count }).map(values => [...values.flatMap(dictNumber), ...key]);
-      // Top DICT: ItalicAngle, UnderlinePosition, StrokeWidth and FontBBox; Font DICT: PaintType; Private DICT: StdVW, StdHW, BlueValues, BlueScale, defaultWidthX and nominalWidthX.
+      // Top DICT: ItalicAngle, UnderlinePosition, StrokeWidth, FontBBox, and either no FontMatrix after the generator's 1 / 2,048 or one of extreme values; Font DICT: PaintType; Private DICT: StdVW, StdHW, BlueValues, BlueScale, defaultWidthX and nominalWidthX.
       const dicts = fc.record({
-        top: fc.tuple(operator([12, 2], 1), operator([12, 3], 1), operator([12, 8], 1), operator([5], 4)).map(parts => parts.flat()),
+        top: fc
+          .tuple(operator([12, 2], 1), operator([12, 3], 1), operator([12, 8], 1), operator([5], 4), fc.oneof(fc.constant([]), operator([12, 7], 6)))
+          .map(parts => parts.flat()),
         font: operator([12, 5], 1),
         private: fc
           .tuple(operator([11], 1), operator([10], 1), operator([6], 2), operator([12, 9], 1), operator([20], 1), operator([21], 1))
           .map(parts => parts.flat()),
       });
 
-      it('saves every document in which embedding a font and showing text with it succeeded', () => {
+      it('refuses such a font only for its FontMatrix, and saves every document in which embedding it and showing text with it succeeded', () => {
         fc.assert(
           fc.property(dicts, extraDict => {
+            const font = cffFontOf({ extraDict });
             const document = createDocument();
             try {
-              const handle = embedFont(document, cffFontOf({ extraDict }));
+              const handle = embedFont(document, font);
               drawCff(document, handle, writer => {
                 writer.show('AB');
               });
-            } catch {
-              return;
+            } catch (error) {
+              // The one refusal these operands can cause; any other error fails the property.
+              if (error instanceof UnsupportedFeatureError && error.reason === 'font-cff-font-matrix') {
+                return;
+              }
+              throw error;
             }
             const saved = loadDocument(document.save().toBytes());
             expect(extractText(saved, 0).glyphs.map(glyph => glyph.text)).toStrictEqual(['A', 'B']);
