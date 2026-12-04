@@ -132,8 +132,8 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    * For TrueType, the origin is the glyph’s `glyf` yMax plus its top side bearing, using zero for yMax when the glyph has no outline data.
    * For composite glyphs with `USE_MY_METRICS`, the values still come from the composite’s own `vmtx` metrics and `glyf` bounds.
    * OpenType 1.9.1, `glyf`, Composite Glyph Description, limits the flag to horizontal metrics, so a rasteriser that applies it vertically can report different values.
-   * For CFF, the origin comes from `VORG` when present, otherwise from the charstring’s yMax plus its top side bearing, using zero for an empty outline.
-   * If the charstring walk cannot determine the bounds, the origin is the `OS/2` typographic ascender (sTypoAscender), or undefined when that field is unavailable.
+   * For CFF, the origin comes from `VORG` when present, otherwise from the charstring’s yMax scaled to font units by its FontMatrix plus its top side bearing, using zero for yMax when the outline is empty.
+   * The origin falls back to the `OS/2` typographic ascender (sTypoAscender), then the `hhea` ascender, for a refused charstring walk, a charstring that uses `random`, a scaled box wider or taller than 16 ems, or a FontMatrix other than positive axis scales without translation.
    * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1, or ParseError with reason `font-truncated` for a nonempty TrueType glyph with an incomplete header.
    */
   readonly verticalMetrics: (glyphId: number) => OpenTypeVerticalMetrics | undefined;
@@ -239,7 +239,7 @@ export const parseOpenTypeFont = (data: Uint8Array, options: ParseOpenTypeFontOp
   const cmap = readCmap(requiredTable(tables, 'cmap'));
   const os2Table = tables.get('OS/2');
   const os2 = os2Table === undefined ? undefined : readOs2(os2Table);
-  const verticalMetrics = readVerticalMetrics(tables, glyphCount, outlines, headValues.longOffsets, os2?.typo?.ascender, cff?.cffWalks.yMax);
+  const verticalMetrics = readVerticalMetrics(tables, glyphCount, outlines, headValues.longOffsets, os2?.typo?.ascender ?? hhea.ascender, cff?.cffWalks.yMax);
   const postTable = tables.get('post');
   const post = postTable === undefined ? undefined : readPost(postTable);
   const nameTable = tables.get('name');

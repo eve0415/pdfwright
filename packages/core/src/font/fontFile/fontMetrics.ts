@@ -136,8 +136,8 @@ export interface OpenTypeVerticalMetrics {
   readonly advanceHeight: number;
   /** Signed `vmtx` topSideBearing. */
   readonly topSideBearing: number;
-  /** The Y coordinate of the vertical origin, measured upward from the horizontal baseline, or undefined when unavailable. */
-  readonly originY: number | undefined;
+  /** The Y coordinate of the vertical origin, measured upward from the horizontal baseline. */
+  readonly originY: number;
 }
 
 const trueTypeYMax = (tables: ReadonlyMap<string, Uint8Array>, longOffsets: boolean): ((glyph: number) => number) => {
@@ -194,7 +194,7 @@ export const readVerticalMetrics = (
   glyphCount: number,
   outlines: 'truetype' | 'cff',
   longOffsets: boolean,
-  typoAscender: number | undefined,
+  cffAscender: number,
   cffYMax: ((glyph: number) => number | undefined) | undefined,
 ): ((glyph: number) => OpenTypeVerticalMetrics) | undefined => {
   const vhea = tables.get('vhea');
@@ -232,7 +232,7 @@ export const readVerticalMetrics = (
     // OpenType 1.9.1, vmtx, Vertical origin and advance height: without VORG, the origin is yMax plus topSideBearing.
     const fromVorg = verticalOrigin?.(glyph);
     const top = fromVorg === undefined ? yMax?.(glyph) : undefined;
-    const originY = top === undefined ? (fromVorg ?? typoAscender) : top + topSideBearing;
+    const originY = top === undefined ? (fromVorg ?? cffAscender) : top + topSideBearing;
     return Object.freeze({ advanceHeight, topSideBearing, originY });
   };
 };

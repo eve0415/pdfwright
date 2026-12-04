@@ -124,16 +124,14 @@ describe('embedFont with writingMode', () => {
     expect(fontHostOf(document)?.fonts).toHaveLength(1);
   });
 
-  it('refuses a vertical handle when a CFF font has no origin for .notdef and records nothing', () => {
+  it('embeds a vertical CFF font when the .notdef walk is refused and there is no typographic ascender', () => {
     const font = parseOpenTypeFont(
-      syntheticCff({ ...verticalCffOptions, omit: ['OS/2'], glyphs: [{ advance: 1000, data: [0] }, ...verticalCffOptions.glyphs.slice(1)] }),
+      syntheticCff({ ...verticalCffOptions, ascender: 920, omit: ['OS/2'], glyphs: [{ advance: 1000, data: [0] }, ...verticalCffOptions.glyphs.slice(1)] }),
     );
     const document = createDocument();
-    const embed = () => embedFont(document, font, { writingMode: 'vertical' });
+    embedFont(document, font, { writingMode: 'vertical' });
+    expect(font.verticalMetrics(0)?.originY).toBe(920);
     expect(font.verticalMetrics(1)?.originY).toBe(600);
-    expect(embed).toThrow(UnsupportedFeatureError);
-    expect(embed).toThrow(expect.objectContaining({ reason: 'font-no-vertical-metrics' }));
-    expect(fontHostOf(document)?.fonts).toHaveLength(0);
   });
   it('reads the vert substitutions when a vertical handle is made, so that a malformed GSUB throws there and records nothing', () => {
     // A GSUB header whose ScriptList, FeatureList and LookupList offsets lie past the six-byte table.
@@ -342,26 +340,28 @@ describe('vertical show', () => {
 });
 
 describe('vertical drawGlyphs', () => {
-  it('uses the written default origin when a CFF glyph has bounds unavailable and no typographic ascender', () => {
+  it('writes the hhea ascender for a CFF glyph that uses random and uses it to position the glyph', () => {
     const font = parseOpenTypeFont(
       syntheticCff({
         ...verticalCffOptions,
-        keying: { kind: 'cid', fontDicts: [{}] },
+        ascender: 920,
         omit: ['OS/2'],
-        glyphs: [{ advance: 1000 }, { advance: 600, data: [0] }],
-        characters: [[0x41, 1]],
+        // The glyph moves to (0, 0), draws a line of random length, then draws 100 units up.
+        glyphs: verticalCffOptions.glyphs.map((glyph, id) => (id === 1 ? { ...glyph, data: [139, 139, 21, 12, 23, 139, 5, 139, 239, 5, 14] } : glyph)),
       }),
     );
     const document = saved(
       (text, _horizontal, vertical) => {
         text.drawGlyphs(vertical, [{ text: 'A', glyphs: [placed(1, -1000)] }], { size: 10, matrix: [1, 0, 0, 1, 100, 200] });
+        text.show('B');
       },
       undefined,
       font,
     );
     const cidFont = descendant(document, pageResource(document, 0, 'Font', 'F1'));
-    expect(objectText(entry(document, cidFont, 'DW2'))).toBe('[880 -1000]');
-    expect(pageContent(document, 0)).toContain('1 0 0 1 103 208.8 Tm\n<0001> Tj\n1 0 0 1 100 190 Tm\n');
+    expect(objectText(entry(document, cidFont, 'DW2'))).toBe('[920 -1000]');
+    expect(objectText(entry(document, cidFont, 'W2'))).toBe('[2 [-1000 400 700]]');
+    expect(pageContent(document, 0)).toContain('1 0 0 1 103 209.2 Tm\n<0001> Tj\n1 0 0 1 100 190 Tm\n<0002> Tj\n');
   });
 
   it("adds each glyph's position vector to its text matrix, substitutes nothing, and leaves the pen at the sum of advances", () => {

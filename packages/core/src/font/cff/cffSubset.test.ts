@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 
-import { cffSubset, hasUnitsPerEmScale } from './cffSubset.ts';
+import { hasUnitsPerEmScale } from './cffFontMatrix.ts';
+import { cffSubset } from './cffSubset.ts';
 import { checkCffTable, fdIndexOf, objectAt } from './cffTable.ts';
 
 // A CID-keyed font of 2,048 units to the em, so the Top DICT has a FontMatrix, with CIDs apart from glyph indexes and four Font DICTs: FD 1 has an identity FontMatrix, applied after the Top DICT's, and two local subroutines of its own, of which its glyphs reach the first through the global subroutine, FD 2 none, FD 3 an empty Subr INDEX, and the glyphs of FD 2 and FD 3 draw nothing; FD 0 holds only glyph 2, which no fixture below shows.

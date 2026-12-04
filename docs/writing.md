@@ -71,7 +71,7 @@ A vertical `show` throws `VerticalTextError`, with the character's `codePoint` a
 
 Noto Sans CJK JP draws ！？； and the curly quotes ‘ ’ “ ” with their ordinary glyphs. IPAGothic draws ！？：； with their ordinary glyphs and substitutes vertical forms for the curly quotes. Neither font raises `vertical-text-form`. WenQuanYi Zen Hei has vertical metrics and lacks `vert`, so it refuses every Tu and Tr character, including 、。 and ー. Its vertical metrics give most glyphs, including kanji, an advance height of 0, so a vertical `show` stacks them. Use `drawGlyphs` with explicit advances to place them down a column.
 
-Only a font with `vhea` and `vmtx` and a vertical origin for glyph 0 makes a vertical handle. DejaVu, Liberation, the URW base35 fonts and WenQuanYi Zen Hei Mono have no vertical metrics, and `embedFont` refuses them with `UnsupportedFeatureError` reason `font-no-vertical-metrics`.
+Only a font with `vhea` and `vmtx` makes a vertical handle. DejaVu, Liberation, the URW base35 fonts and WenQuanYi Zen Hei Mono have no vertical metrics, and `embedFont` refuses them with `UnsupportedFeatureError` reason `font-no-vertical-metrics`. Every glyph gets an origin from the font. For CFF without `VORG`, a glyph’s scaled yMax and top side bearing give its origin when the bounds are usable. Otherwise the origin is the `OS/2` typographic ascender or, when that field is absent, the `hhea` ascender.
 
 [Vertical writing](../packages/core/README.md#vertical-writing) in the core README gives the advances, the position vectors `drawGlyphs` adds and the objects written.
 

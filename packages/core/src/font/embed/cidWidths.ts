@@ -22,13 +22,13 @@ export interface GlyphVerticalMetrics {
   readonly vy: number;
 }
 
-/** Scales the font's metrics to 1000 units per em, with the defaults of ISO 32000-1:2008, 9.7.4.3 for unavailable values. */
+/** Scales the vertical font's metrics to 1000 units per em. */
 export const glyphVerticalMetrics = (font: OpenTypeFont, glyph: number, scale: number): GlyphVerticalMetrics => {
   const metrics = font.verticalMetrics(glyph);
-  return {
-    w1: metrics === undefined ? -1000 : -metrics.advanceHeight * scale,
-    vy: metrics?.originY === undefined ? 880 : metrics.originY * scale,
-  };
+  if (metrics === undefined) {
+    throw new Error('a vertical font must have vertical metrics');
+  }
+  return { w1: -metrics.advanceHeight * scale, vy: metrics.originY * scale };
 };
 
 interface Piece {
