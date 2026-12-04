@@ -260,8 +260,8 @@ const inflate = (data: StreamBytes, context: DecodeContext, limit: number): Filt
       }
       throw error;
     } finally {
-      // Output produced before a failure was work done, so it is charged too.
-      context.meter.charge(output.length);
+      // Output produced before a failure was work done, so it is charged too, once.
+      context.meter.charge(output.uncharged);
     }
   })();
   for (const warning of inflated.warnings) {
@@ -281,7 +281,7 @@ const bounded = (
   try {
     return decode(output);
   } finally {
-    context.meter.charge(output.length);
+    context.meter.charge(output.uncharged);
   }
 };
 

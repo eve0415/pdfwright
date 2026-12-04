@@ -352,6 +352,37 @@ const flateWith = (data: Uint8Array, parameters: Array<[string, PdfDirectObject]
 
 const filterRefused: unknown = expect.objectContaining({ reason: 'stream-filter' });
 
+// The 256 byte values once each, which no deflate match can shorten, so a decoder writes them one at a time, deflated and in ASCIIHex.
+const distinct = Uint8Array.from({ length: 256 }, (_, index) => index);
+const meteredStreams = [
+  ['FlateDecode', deflateZlib(distinct)],
+  ['ASCIIHexDecode', latin1Bytes(`${distinct.toHex()}>`)],
+] as const;
+
+// A decode charges its input and then its output; its meter lies inside an outer budget with room to spare.
+const charged = (filter: string, data: Uint8Array, limits: { readonly maxDecodedBytes: number; readonly meter: number }) => {
+  const outer = processedBytesBudget(1_000_000);
+  const meter = processedBytesBudget(limits.meter, [outer]);
+  const result = outcome(() => decodeStream(stream(data, [['Filter', pdfName(filter)]]), { maxDecodedBytes: limits.maxDecodedBytes, warn: ignore, meter }));
+  return ['value' in result ? result.value : result.reason, outer.used];
+};
+
+describe('charges when a decode is refused', () => {
+  it.each(meteredStreams)('charges a refused %s decode one byte past the room it had, counting the bytes it produced once', (filter, data) => {
+    const cost = data.length + distinct.length;
+    expect(charged(filter, data, { maxDecodedBytes: 1_048_576, meter: cost })).toStrictEqual([distinct, cost]);
+    expect(charged(filter, data, { maxDecodedBytes: 1_048_576, meter: cost - 1 })).toStrictEqual(['max-processed-bytes', cost]);
+    expect(charged(filter, data, { maxDecodedBytes: 1_048_576, meter: cost - 100 })).toStrictEqual(['max-processed-bytes', cost - 99]);
+  });
+
+  it.each(meteredStreams)('charges a %s decode refused for maxDecodedBytes the bytes it produced', (filter, data) => {
+    expect(charged(filter, data, { maxDecodedBytes: distinct.length - 1, meter: 1_000_000 })).toStrictEqual([
+      'max-decoded-bytes',
+      data.length + distinct.length - 1,
+    ]);
+  });
+});
+
 describe('decode parameters given by reference', () => {
   // ISO 32000-1:2008, 7.3.10: "Any object in a PDF file may be labelled as an indirect object", and a decode parameter is read through one reference as the other entries of DecodeParms are.
   it.each([

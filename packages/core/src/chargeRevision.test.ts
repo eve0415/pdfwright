@@ -535,6 +535,15 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     budget.run(() => extractText(document, 0));
     return [first, budget.processedBytes.spent];
   })();
+  // A budget whose entry holds an entry of a second budget with room for all of the Flate stream's decode but its last 100 bytes, which refuses it.
+  const refusedInside = (() => {
+    const document = loadDocument(inputs.filtersSource);
+    const budget = createBudget([document]);
+    budget.run(() =>
+      refusedForBytes(() => createBudget([document], { maxProcessedBytes: 2196 }).run(() => document.decodeStream(pdfReference(FILTERS.flate, 0)))),
+    );
+    return budget.processedBytes.spent;
+  })();
   const charges = {
     'loadDocument.paints': loadCharge(paints),
     'loadDocument.objectStreams': loadCharge(inputs.objectsSource),
@@ -642,6 +651,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     ),
     'budget.firstEntry': twoEntries[0],
     'budget.bothEntries': twoEntries[1],
+    'budget.refusedInside': refusedInside,
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

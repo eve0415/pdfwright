@@ -50,6 +50,7 @@
     "prepareFlateImage.png": 50,
     "prepareJpegImage.rgb": 185,
     "budget.firstEntry": 36008,
-    "budget.bothEntries": 66453
+    "budget.bothEntries": 66453,
+    "budget.refusedInside": 2197
   }
 }

@@ -158,7 +158,7 @@ const flateEncoding = (data: Uint8Array, input: ImageInput, layout: ImageLayout,
     }
     throw error;
   } finally {
-    context.meter.charge(output.length);
+    context.meter.charge(output.uncharged);
   }
   if (inflated.warnings.length > 0) {
     throw new InvalidArgumentError('image zlib wrapper is incomplete, damaged or has trailing data', 'invalid-image-data');
