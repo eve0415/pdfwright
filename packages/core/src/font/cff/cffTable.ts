@@ -1,0 +1,513 @@
+import { ParseError } from '../../error/parseError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+
+// The structure of a CFF table as Adobe Technical Note #5176 (The Compact Font Format Specification) lays it out. Every offset an error reports is in the table.
+
+/** The most operands one DICT operator may take (Adobe Technical Note #5176, 4). */
+export const MAX_DICT_OPERANDS = 48;
+
+/** The most Font DICTs an FDArray may hold, since FDSelect stores each FD index in a Card8 (Adobe Technical Note #5176, 19). */
+export const MAX_FONT_DICTS = 256;
+
+// Adobe Technical Note #5176, Appendix C: the predefined charsets ISOAdobe (0), Expert (1) and ExpertSubset (2) name 229, 166 and 87 glyphs, .notdef included.
+const PREDEFINED_CHARSET_GLYPHS = [229, 166, 87] as const;
+
+// Adobe Technical Note #5176, 10: SIDs 0 to 390 name the standard strings, and SID 391 is the first string of the String INDEX.
+const STANDARD_STRINGS = 391;
+
+const ESCAPE = 12;
+
+// The keys of two-byte operators are 1200 plus their second byte.
+const escaped = (operator: number): number => 1200 + operator;
+
+const CHARSET = 15;
+const ENCODING = 16;
+const CHAR_STRINGS = 17;
+const PRIVATE = 18;
+const SUBRS = 19;
+const CHARSTRING_TYPE = escaped(6);
+const SYNTHETIC_BASE = escaped(20);
+const ROS = escaped(30);
+const FD_ARRAY = escaped(36);
+const FD_SELECT = escaped(37);
+
+// The operand counts of the Top DICT, Font DICT and Private DICT operators that take a fixed number of operands (Adobe Technical Note #5176, Tables 9, 10 and 23); arrays of any length (XUID, BaseFontBlend, BlueValues, OtherBlues, FamilyBlues, FamilyOtherBlues, StemSnapH, StemSnapV) and unknown operators are not counted.
+// The two sets of one-byte and of escaped operators do not overlap, so one table serves every DICT.
+const OPERAND_COUNTS = new Map<number, number>([
+  ...[0, 1, 2, 3, 4, 10, 11, 13, 15, 16, 17, 19, 20, 21].map(operator => [operator, 1] as const),
+  [5, 4],
+  [PRIVATE, 2],
+  ...[0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 14, 17, 18, 19, 20, 21, 22, 31, 32, 33, 34, 35, 36, 37, 38].map(operator => [escaped(operator), 1] as const),
+  [escaped(7), 6],
+  [ROS, 3],
+]);
+
+const truncated = (what: string, offset: number): ParseError => new ParseError(`${what} runs past the end of the CFF table`, offset, 'font-truncated');
+
+const invalid = (message: string, offset: number): ParseError => new ParseError(message, offset, 'font-invalid');
+
+const byteAt = (table: Uint8Array, offset: number): number => table[offset] ?? 0;
+
+const card16 = (table: Uint8Array, offset: number): number => byteAt(table, offset) * 256 + byteAt(table, offset + 1);
+
+const offsetAt = (table: Uint8Array, offset: number, size: number): number => {
+  let value = 0;
+  for (let index = 0; index < size; index++) {
+    value = value * 256 + byteAt(table, offset + index);
+  }
+  return value;
+};
+
+/** An INDEX: its count, where its offset array starts, the width of each offset, the byte before its object data that the offsets count from, and the end of its data. */
+interface CffIndex {
+  readonly count: number;
+  readonly offsets: number;
+  readonly offSize: number;
+  readonly base: number;
+  readonly end: number;
+}
+
+/**
+ * An INDEX (Adobe Technical Note #5176, 5): a Card16 count, then, unless the count is 0, an OffSize from 1 to 4 and count + 1 offsets counted from the byte before the object data. The first offset is 1, the offsets never decrease, and the last one ends the data.
+ * The work is one read of each offset.
+ */
+const readIndex = (table: Uint8Array, at: number, what: string): CffIndex => {
+  if (at + 2 > table.length) {
+    throw truncated(`the ${what} INDEX`, at);
+  }
+  const count = card16(table, at);
+  if (count === 0) {
+    return { count, offsets: at + 2, offSize: 1, base: at + 1, end: at + 2 };
+  }
+  if (at + 3 > table.length) {
+    throw truncated(`the ${what} INDEX`, at);
+  }
+  const offSize = byteAt(table, at + 2);
+  if (offSize < 1 || offSize > 4) {
+    throw invalid(`the ${what} INDEX offSize ${String(offSize)} is not from 1 to 4`, at + 2);
+  }
+  const offsets = at + 3;
+  const base = offsets + (count + 1) * offSize - 1;
+  if (base + 1 > table.length) {
+    throw truncated(`the ${what} INDEX offset array`, offsets);
+  }
+  if (offsetAt(table, offsets, offSize) !== 1) {
+    throw invalid(`the first offset of the ${what} INDEX is not 1`, offsets);
+  }
+  let previous = 1;
+  for (let index = 1; index <= count; index++) {
+    const field = offsets + index * offSize;
+    const offset = offsetAt(table, field, offSize);
+    if (offset < previous) {
+      throw invalid(`offset ${String(index)} of the ${what} INDEX is below the one before it`, field);
+    }
+    previous = offset;
+  }
+  if (base + previous > table.length) {
+    throw truncated(`the ${what} INDEX data`, offsets + count * offSize);
+  }
+  return { count, offsets, offSize, base, end: base + previous };
+};
+
+/** The bytes of object `index` of an INDEX, as start and end offsets in the table. */
+const objectAt = (table: Uint8Array, index: CffIndex, object: number): readonly [number, number] => [
+  index.base + offsetAt(table, index.offsets + object * index.offSize, index.offSize),
+  index.base + offsetAt(table, index.offsets + (object + 1) * index.offSize, index.offSize),
+];
+
+/** An operator of a DICT: its operands, and the offset of the operator in the table. */
+interface DictEntry {
+  readonly operands: ReadonlyArray<number>;
+  readonly at: number;
+}
+
+// Adobe Technical Note #5176, 4, Table 5: a real number is a sequence of nibbles, digits 0 to 9, a decimal point (a), E (b), E- (c), a minus sign (e) and the end of the number (f); d is reserved.
+const REAL_NIBBLES = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', 'E', 'E-', undefined, '-'] as const;
+
+/** A real number's value and the offset after its last byte. */
+const readReal = (table: Uint8Array, at: number, end: number, what: string): readonly [number, number] => {
+  let text = '';
+  for (let offset = at + 1; offset < end; offset++) {
+    const byte = byteAt(table, offset);
+    for (const nibble of [byte >> 4, byte & 0xf]) {
+      if (nibble === 0xf) {
+        const value = Number(text);
+        if (text === '' || Number.isNaN(value)) {
+          throw invalid(`a real number of the ${what} does not spell a number`, at);
+        }
+        // A value no double can hold, such as 1E999, reads as an infinity.
+        if (!Number.isFinite(value)) {
+          throw invalid(`a real number of the ${what} is past the range of a double`, at);
+        }
+        return [value, offset + 1];
+      }
+      const part = REAL_NIBBLES[nibble];
+      if (part === undefined) {
+        throw invalid(`a real number of the ${what} has the reserved nibble d`, offset);
+      }
+      text += part;
+    }
+  }
+  throw invalid(`a real number of the ${what} does not end inside it`, at);
+};
+
+/**
+ * The operators of the DICT from `start` to `end` (Adobe Technical Note #5176, 4, Tables 3 and 4), each with its operands; when an operator appears twice, the later one is kept.
+ * Bytes 0 to 21 are operators, 12 escaping a second byte, and 28 to 30 and 32 to 254 begin operands; 22 to 27, 31 and 255 are reserved. An operator that takes a fixed number of operands must have exactly that many, no operator may have more than MAX_DICT_OPERANDS, and the DICT must end with an operator.
+ */
+const readDict = (table: Uint8Array, start: number, end: number, what: string): ReadonlyMap<number, DictEntry> => {
+  const entries = new Map<number, DictEntry>();
+  let operands: Array<number> = [];
+  const operand = (value: number, at: number): void => {
+    if (operands.length === MAX_DICT_OPERANDS) {
+      throw invalid(`an operator of the ${what} has more than ${String(MAX_DICT_OPERANDS)} operands`, at);
+    }
+    operands.push(value);
+  };
+  const need = (at: number, length: number): void => {
+    if (at + length > end) {
+      throw invalid(`an operand of the ${what} does not end inside it`, at);
+    }
+  };
+  let at = start;
+  while (at < end) {
+    const byte = byteAt(table, at);
+    if (byte <= 21) {
+      let key = byte;
+      if (byte === ESCAPE) {
+        if (at + 2 > end) {
+          throw invalid(`the ${what} ends with an escape byte and no second operator byte`, at);
+        }
+        key = escaped(byteAt(table, at + 1));
+      }
+      const count = OPERAND_COUNTS.get(key);
+      if (count !== undefined && operands.length !== count) {
+        throw invalid(`an operator of the ${what} has ${String(operands.length)} operands, not ${String(count)}`, at);
+      }
+      entries.set(key, { operands, at });
+      operands = [];
+      at += byte === ESCAPE ? 2 : 1;
+    } else if (byte === 28) {
+      need(at, 3);
+      const value = card16(table, at + 1);
+      operand(value >= 0x80_00 ? value - 0x1_00_00 : value, at);
+      at += 3;
+    } else if (byte === 29) {
+      need(at, 5);
+      const value = offsetAt(table, at + 1, 4);
+      operand(value >= 0x80_00_00_00 ? value - 0x1_00_00_00_00 : value, at);
+      at += 5;
+    } else if (byte === 30) {
+      const [value, next] = readReal(table, at, end, what);
+      operand(value, at);
+      at = next;
+    } else if (byte >= 32 && byte <= 246) {
+      operand(byte - 139, at);
+      at += 1;
+    } else if (byte >= 247 && byte <= 254) {
+      need(at, 2);
+      const magnitude = (byte - (byte <= 250 ? 247 : 251)) * 256 + byteAt(table, at + 1) + 108;
+      operand(byte <= 250 ? magnitude : -magnitude, at);
+      at += 2;
+    } else {
+      throw invalid(`the ${what} has the reserved byte ${String(byte)}`, at);
+    }
+  }
+  if (operands.length > 0) {
+    throw invalid(`the ${what} ends with operands and no operator`, end);
+  }
+  return entries;
+};
+
+/** The value of an operator that holds an offset into the table, checked to be an integer inside it, or undefined when the DICT does not have the operator. */
+const offsetOperand = (entries: ReadonlyMap<number, DictEntry>, key: number, what: string, length: number): number | undefined => {
+  const entry = entries.get(key);
+  if (entry === undefined) {
+    return undefined;
+  }
+  const value = entry.operands[0] ?? 0;
+  if (!Number.isInteger(value) || value < 0 || value >= length) {
+    throw invalid(`the ${what} offset ${String(value)} is not inside the CFF table`, entry.at);
+  }
+  return value;
+};
+
+/** A Private DICT named by a Private operator: its size and offset, and the offset of that operator. */
+interface PrivateRange {
+  readonly size: number;
+  readonly offset: number;
+  readonly at: number;
+}
+
+// Adobe Technical Note #5176, Table 9: Private takes the size and the offset of the Private DICT, which lies inside the table.
+const privateRange = (entries: ReadonlyMap<number, DictEntry>, what: string, length: number, dict: number): PrivateRange => {
+  const entry = entries.get(PRIVATE);
+  if (entry === undefined) {
+    throw invalid(`the ${what} has no Private operator`, dict);
+  }
+  const [size = 0, offset = 0] = entry.operands;
+  if (!Number.isInteger(size) || !Number.isInteger(offset) || size < 0 || offset < 0 || offset > length) {
+    throw invalid(
+      `the ${what} Private operator holds a size of ${String(size)} and an offset of ${String(offset)}, which are not inside the CFF table`,
+      entry.at,
+    );
+  }
+  if (offset + size > length) {
+    throw truncated('the Private DICT', entry.at);
+  }
+  return { size, offset, at: entry.at };
+};
+
+// Ranges that coincide are read once and ranges that overlap otherwise are refused, so that however many Font DICTs name them, the bytes they cover are read at most once.
+const checkDisjoint = (ranges: ReadonlyArray<readonly [number, number, number]>, what: string): void => {
+  let end = 0;
+  let previous: readonly [number, number, number] | undefined;
+  for (const range of ranges.toSorted((left, right) => left[0] - right[0] || left[1] - right[1])) {
+    const [start, stop, at] = range;
+    if (previous !== undefined && start === previous[0] && stop === previous[1]) {
+      continue;
+    }
+    if (start < end) {
+      throw invalid(`two ${what} overlap without coinciding`, at);
+    }
+    end = Math.max(end, stop);
+    previous = range;
+  }
+};
+
+/**
+ * Checks the Private DICTs the ranges name and the local Subr INDEXes they point to (Adobe Technical Note #5176, 15 and 16): each distinct Private DICT is read once, and its Subrs offset counts from the start of that Private DICT.
+ */
+const checkPrivates = (table: Uint8Array, ranges: ReadonlyArray<PrivateRange>): void => {
+  checkDisjoint(
+    ranges.flatMap(range => (range.size > 0 ? [[range.offset, range.offset + range.size, range.at] as const] : [])),
+    'Private DICTs',
+  );
+  const subrs = new Map<number, number>();
+  const read = new Set<string>();
+  for (const range of ranges) {
+    const key = `${String(range.offset)}:${String(range.size)}`;
+    if (read.has(key)) {
+      continue;
+    }
+    read.add(key);
+    const entries = readDict(table, range.offset, range.offset + range.size, 'Private DICT');
+    const entry = entries.get(SUBRS);
+    if (entry !== undefined) {
+      const relative = entry.operands[0] ?? 0;
+      const offset = range.offset + relative;
+      if (!Number.isInteger(relative) || relative < 0 || offset >= table.length) {
+        throw invalid(`the Subrs offset ${String(relative)} is not inside the CFF table`, entry.at);
+      }
+      subrs.set(offset, entry.at);
+    }
+  }
+  // A Subr INDEX's work is its offset array, so the arrays of distinct INDEXes may not overlap.
+  const arrays = [...subrs].map(([offset, at]) => {
+    const count = offset + 2 <= table.length ? card16(table, offset) : 0;
+    const width = count > 0 && offset + 3 <= table.length ? byteAt(table, offset + 2) : 0;
+    return [offset, count === 0 ? offset + 2 : offset + 3 + (count + 1) * width, at] as const;
+  });
+  checkDisjoint(arrays, 'local Subr INDEXes');
+  for (const offset of subrs.keys()) {
+    readIndex(table, offset, 'local Subr');
+  }
+};
+
+/**
+ * Checks a charset (Adobe Technical Note #5176, 13): offsets 0 to 2 name a predefined charset, which must name every glyph and which "CID fonts must not use"; otherwise format 0 lists an identifier for each glyph after .notdef, and formats 1 and 2 cover them with ranges of a first identifier and a Card8 or Card16 count of those that follow, read "until all glyphs in the font are covered", so that only the identifiers of glyphs the font has are checked.
+ * A name-keyed font's identifiers are SIDs, which must name a standard string or one of the String INDEX; a CID-keyed font's are CIDs.
+ */
+const checkCharset = (table: Uint8Array, offset: number, glyphCount: number, sids: number | undefined, at: number): void => {
+  const predefined = PREDEFINED_CHARSET_GLYPHS[offset];
+  if (predefined !== undefined && sids === undefined) {
+    throw invalid(`a CID-keyed font names the predefined charset ${String(offset)}`, at);
+  }
+  if (predefined !== undefined) {
+    if (glyphCount > predefined) {
+      throw invalid(`the predefined charset ${String(offset)} names ${String(predefined)} glyphs, fewer than the font's ${String(glyphCount)}`, at);
+    }
+    return;
+  }
+  const checkId = (id: number, field: number): void => {
+    if (sids !== undefined && id >= sids) {
+      throw invalid(`the charset names SID ${String(id)}, which is past the last string`, field);
+    }
+  };
+  const format = byteAt(table, offset);
+  const glyphs = glyphCount - 1;
+  if (format === 0) {
+    if (offset + 1 + 2 * glyphs > table.length) {
+      throw truncated('the charset', offset);
+    }
+    for (let glyph = 0; glyph < glyphs; glyph++) {
+      checkId(card16(table, offset + 1 + 2 * glyph), offset + 1 + 2 * glyph);
+    }
+    return;
+  }
+  if (format !== 1 && format !== 2) {
+    throw invalid(`charset format ${String(format)} is not 0, 1 or 2`, offset);
+  }
+  const width = format === 1 ? 1 : 2;
+  let covered = 0;
+  let field = offset + 1;
+  while (covered < glyphs) {
+    if (field + 2 + width > table.length) {
+      throw truncated('the charset', field);
+    }
+    const first = card16(table, field);
+    // A last range may run past the last glyph; only the identifiers of glyphs the font has count.
+    const used = Math.min(offsetAt(table, field + 2, width), glyphs - covered - 1);
+    if (first + used > 0xff_ff) {
+      throw invalid(`a charset range from ${String(first)} runs past identifier 65535`, field);
+    }
+    checkId(first + used, field);
+    covered += used + 1;
+    field += 2 + width;
+  }
+};
+
+/**
+ * Checks an FDSelect (Adobe Technical Note #5176, 19): format 0 holds one FD index per glyph, and format 3 holds ranges whose first glyphs start at 0 and increase, each with an FD index, and a sentinel equal to the glyph count. Every FD index must name a Font DICT.
+ */
+const checkFdSelect = (table: Uint8Array, offset: number, glyphCount: number, fonts: number): void => {
+  const checkFd = (field: number): void => {
+    if (byteAt(table, field) >= fonts) {
+      throw invalid(`the FDSelect names FD ${String(byteAt(table, field))} of an FDArray of ${String(fonts)}`, field);
+    }
+  };
+  const format = byteAt(table, offset);
+  if (format === 0) {
+    if (offset + 1 + glyphCount > table.length) {
+      throw truncated('the FDSelect', offset);
+    }
+    for (let glyph = 0; glyph < glyphCount; glyph++) {
+      checkFd(offset + 1 + glyph);
+    }
+    return;
+  }
+  if (format !== 3) {
+    throw invalid(`FDSelect format ${String(format)} is neither 0 nor 3`, offset);
+  }
+  if (offset + 3 > table.length) {
+    throw truncated('the FDSelect', offset);
+  }
+  const ranges = card16(table, offset + 1);
+  const sentinel = offset + 3 + 3 * ranges;
+  if (sentinel + 2 > table.length) {
+    throw truncated('the FDSelect', offset);
+  }
+  if (ranges === 0) {
+    throw invalid('the FDSelect has no ranges', offset + 1);
+  }
+  let previous = -1;
+  for (let range = 0; range < ranges; range++) {
+    const field = offset + 3 + 3 * range;
+    const first = card16(table, field);
+    if (range === 0 ? first !== 0 : first <= previous) {
+      throw invalid(
+        range === 0 ? 'the first FDSelect range does not start at glyph 0' : `FDSelect range ${String(range)} does not start after the one before it`,
+        field,
+      );
+    }
+    checkFd(field + 2);
+    previous = first;
+  }
+  if (card16(table, sentinel) !== glyphCount) {
+    throw invalid(`the FDSelect sentinel is ${String(card16(table, sentinel))}, not the glyph count ${String(glyphCount)}`, sentinel);
+  }
+  if (previous >= glyphCount) {
+    throw invalid('the last FDSelect range does not start before the sentinel', sentinel - 3);
+  }
+};
+
+/**
+ * Checks the CFF table of an OpenType font with CFF outlines and `glyphCount` glyphs, reading no charstring: the header (major version 1, hdrSize of at least 4, an offSize from 1 to 4), a Name INDEX and a Top DICT INDEX of one entry each as the OpenType CFF chapter requires, the String and Global Subr INDEXes, the Top DICT, a CharStrings INDEX of one charstring per glyph, the charset, and either the Private DICT of a name-keyed font or the FDArray, FDSelect and each Font DICT's Private DICT of a CID-keyed one, with every local Subr INDEX.
+ * The work is linear in the table, since Private DICTs and local Subr INDEXes named more than once are read once and ones that overlap without coinciding are refused.
+ * A malformed table throws ParseError with reason `font-invalid` or `font-truncated` and the offset in the table; a CFF2 header throws UnsupportedFeatureError with reason `font-cff2`, and a synthetic font (SyntheticBase) with reason `font-cff-synthetic`.
+ */
+export const checkCffTable = (table: Uint8Array, glyphCount: number): void => {
+  if (table.length < 4) {
+    throw truncated('the CFF header', table.length);
+  }
+  // Adobe Technical Note #5176, 6: major, minor, hdrSize and offSize; the OpenType CFF2 chapter gives CFF2 data major version 2.
+  const major = byteAt(table, 0);
+  if (major === 2) {
+    throw new UnsupportedFeatureError('the CFF table holds CFF2 data, which is not read', 'font-cff2');
+  }
+  if (major !== 1) {
+    throw invalid(`the CFF major version ${String(major)} is not 1`, 0);
+  }
+  const headerSize = byteAt(table, 2);
+  if (headerSize < 4) {
+    throw invalid(`the CFF hdrSize ${String(headerSize)} is less than 4`, 2);
+  }
+  if (headerSize > table.length) {
+    throw truncated('the CFF header', table.length);
+  }
+  const offSize = byteAt(table, 3);
+  if (offSize < 1 || offSize > 4) {
+    throw invalid(`the CFF header offSize ${String(offSize)} is not from 1 to 4`, 3);
+  }
+  // Adobe Technical Note #5176, 2 and 7 to 10: the Name, Top DICT, String and Global Subr INDEXes follow the header in that order. The OpenType CFF chapter requires one font in a CFF table.
+  const names = readIndex(table, headerSize, 'Name');
+  if (names.count !== 1) {
+    throw invalid(`the Name INDEX holds ${String(names.count)} names, not 1`, headerSize);
+  }
+  const tops = readIndex(table, names.end, 'Top DICT');
+  if (tops.count !== 1) {
+    throw invalid(`the Top DICT INDEX holds ${String(tops.count)} DICTs, not 1`, names.end);
+  }
+  const strings = readIndex(table, tops.end, 'String');
+  readIndex(table, strings.end, 'Global Subr');
+  const [topStart, topEnd] = objectAt(table, tops, 0);
+  const top = readDict(table, topStart, topEnd, 'Top DICT');
+  // Adobe Technical Note #5176, Table 9 and 20: SyntheticBase makes a synthetic font of another font in the set.
+  if (top.has(SYNTHETIC_BASE)) {
+    throw new UnsupportedFeatureError('the CFF font is a synthetic font', 'font-cff-synthetic');
+  }
+  // The OpenType CFF chapter: CharstringType, 2 by default, must be 2.
+  const charstringType = top.get(CHARSTRING_TYPE);
+  if (charstringType !== undefined && charstringType.operands[0] !== 2) {
+    throw invalid(`the CharstringType ${String(charstringType.operands[0])} is not 2`, charstringType.at);
+  }
+  const charStringsAt = offsetOperand(top, CHAR_STRINGS, 'CharStrings', table.length);
+  if (charStringsAt === undefined) {
+    throw invalid('the Top DICT has no CharStrings offset', topStart);
+  }
+  const charStrings = readIndex(table, charStringsAt, 'CharStrings');
+  if (charStrings.count !== glyphCount) {
+    throw invalid(`the CharStrings INDEX holds ${String(charStrings.count)} charstrings, not maxp numGlyphs (${String(glyphCount)})`, charStringsAt);
+  }
+  // Adobe Technical Note #5176, 18: ROS, the first operator of a CIDFont's Top DICT, makes the font CID-keyed, with an FDArray and an FDSelect in place of the Top DICT's Private DICT.
+  const cidKeyed = top.has(ROS);
+  const charset = top.get(CHARSET);
+  checkCharset(
+    table,
+    offsetOperand(top, CHARSET, 'charset', table.length) ?? 0,
+    glyphCount,
+    cidKeyed ? undefined : STANDARD_STRINGS + strings.count,
+    charset?.at ?? topStart,
+  );
+  if (!cidKeyed) {
+    // Adobe Technical Note #5176, 12: Encoding offsets 0 and 1 name the predefined Standard and Expert encodings, and any other lies inside the table.
+    offsetOperand(top, ENCODING, 'Encoding', table.length);
+    checkPrivates(table, [privateRange(top, 'Top DICT', table.length, topStart)]);
+    return;
+  }
+  const fdArrayAt = offsetOperand(top, FD_ARRAY, 'FDArray', table.length);
+  const fdSelectAt = offsetOperand(top, FD_SELECT, 'FDSelect', table.length);
+  if (fdArrayAt === undefined || fdSelectAt === undefined) {
+    throw invalid('the Top DICT of a CID-keyed font has no FDArray or no FDSelect', topStart);
+  }
+  const fonts = readIndex(table, fdArrayAt, 'FDArray');
+  if (fonts.count === 0 || fonts.count > MAX_FONT_DICTS) {
+    throw invalid(`the FDArray holds ${String(fonts.count)} Font DICTs, not from 1 to ${String(MAX_FONT_DICTS)}`, fdArrayAt);
+  }
+  const privates = Array.from({ length: fonts.count }, (_, index) => {
+    const [start, end] = objectAt(table, fonts, index);
+    return privateRange(readDict(table, start, end, 'Font DICT'), 'Font DICT', table.length, start);
+  });
+  checkFdSelect(table, fdSelectAt, glyphCount, fonts.count);
+  checkPrivates(table, privates);
+};

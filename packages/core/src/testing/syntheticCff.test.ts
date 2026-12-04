@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { syntheticCff } from './syntheticCff.ts';
+import { syntheticCff, syntheticCffTable } from './syntheticCff.ts';
 
 const viewOf = (bytes: Uint8Array): DataView => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
@@ -398,5 +398,144 @@ describe('syntheticCff', () => {
       [14],
       [139, 139, 21, 140, 139, 139, 141, 138, 139, 139, 137, 5],
     ]);
+  });
+
+  it('reports where each structure starts and where each offset value is written', () => {
+    const options = {
+      ...fixture,
+      glyphs: [{ advance: 500 }, { advance: 610, cid: 90, fd: 1 }, { advance: 450, cid: 91, fd: 0 }],
+      characters: [[65, 1]],
+      keying: { kind: 'cid', fdSelect: 0, fontDicts: [{ defaultWidthX: 500 }, { defaultWidthX: 1610, nominalWidthX: 500 }] },
+      subroutineDepth: 2,
+    } as const;
+    const { bytes, layout } = syntheticCffTable(options);
+    const { cff, dict } = unpack(readTables(syntheticCff(options)));
+    expect(bytes).toStrictEqual(cff);
+    const top = readIndex(cff, readIndex(cff, 4).end);
+    const [topStart, topEnd] = [top.end - (top.objects[0]?.length ?? 0), top.end];
+    const fdArray = need(dict, 1236)[0] ?? 0;
+    const fonts = readIndex(cff, fdArray);
+    // The two Font DICTs are the last bytes of the FDArray INDEX.
+    const [first = 0, second = 0] = fonts.objects.map(object => object.length);
+    const fontsStart = fonts.end - first - second;
+    const privates = fonts.objects.map(object => need(readDict(object), 18));
+    const value = (at: number): number => viewOf(cff).getInt32(at);
+    expect({
+      topDict: layout.topDict,
+      charset: layout.charset,
+      charStrings: layout.charStrings,
+      auxiliary: layout.auxiliary,
+      fdArray: layout.fdArray,
+      fontDicts: layout.fontDicts,
+      privateDicts: layout.privateDicts,
+      localSubrs: layout.localSubrs,
+      topOffsets: [...layout.topOffsets].map(([key, at]) => [key, value(at)]),
+      fontPrivateOffsets: layout.fontPrivateOffsets.map(value),
+      subrsOffsets: layout.subrsOffsets.map(value),
+    }).toStrictEqual({
+      topDict: [topStart, topEnd],
+      charset: need(dict, 15)[0],
+      charStrings: need(dict, 17)[0],
+      auxiliary: need(dict, 1237)[0],
+      fdArray,
+      fontDicts: [
+        [fontsStart, fontsStart + first],
+        [fontsStart + first, fonts.end],
+      ],
+      privateDicts: privates.map(([size = 0, offset = 0]) => [offset, offset + size]),
+      localSubrs: privates.map(([size = 0, offset = 0]) => offset + size),
+      topOffsets: [
+        [15, need(dict, 15)[0]],
+        [17, need(dict, 17)[0]],
+        [1236, fdArray],
+        [1237, need(dict, 1237)[0]],
+      ],
+      fontPrivateOffsets: privates.map(([, offset]) => offset),
+      subrsOffsets: privates.map(([size = 0, offset = 0]) => readDict(cff.subarray(offset, offset + size)).get(19)?.[0]),
+    });
+    // The two Private DICTs differ in length, so a layout that assumed equal lengths would place the second one wrongly.
+    expect(new Set(privates.map(([size]) => size)).size).toBe(2);
+  });
+
+  it('pads a larger hdrSize and writes every INDEX with at least the OffSize asked for', () => {
+    const { bytes } = syntheticCffTable({ ...fixture, headerSize: 6, offSize: 3, subroutineDepth: 2 });
+    const name = readIndex(bytes, 6);
+    const top = readIndex(bytes, name.end);
+    const strings = readIndex(bytes, top.end);
+    const globals = readIndex(bytes, strings.end);
+    const dict = readDict(top.objects[0] ?? new Uint8Array());
+    const charStrings = need(dict, 17)[0] ?? 0;
+    const [size = 0, offset = 0] = need(dict, 18);
+    expect({
+      header: [...bytes.subarray(0, 6)],
+      names: name.objects.map(textOf),
+      // The fixture's glyphs name standard strings, so the String INDEX is empty and has no OffSize.
+      offSizes: [6, name.end, strings.end, charStrings, offset + size].map(at => bytes[at + 2]),
+      strings: strings.objects.length,
+      globals: globals.objects.length,
+      charStrings: readIndex(bytes, charStrings).objects.length,
+    }).toStrictEqual({ header: [1, 0, 6, 4, 0, 0], names: ['FixtureCFF'], offSizes: [3, 3, 3, 3, 3], strings: 0, globals: 1, charStrings: 4 });
+  });
+
+  it('leaves out the operators named and appends DICT bytes', () => {
+    const extraDict = { top: [139, 14], font: [140, 12, 8], private: [150, 10] } as const;
+    const name = unpack(readTables(syntheticCff({ ...fixture, omitOperators: [17, 1206], extraDict })));
+    expect([[...name.dict.keys()], name.dict.get(14), readPrivate(name.cff, name.dict).values]).toStrictEqual([
+      [5, 15, 16, 18, 14],
+      [0],
+      [
+        [20, [0]],
+        [21, [0]],
+        [10, [11]],
+      ],
+    ]);
+    const cid = unpack(
+      readTables(
+        syntheticCff({
+          ...fixture,
+          glyphs: [{ advance: 0 }, { advance: 0 }],
+          characters: [[65, 1]],
+          keying: { kind: 'cid', fontDicts: [{}] },
+          omitOperators: [1237, 18],
+          extraDict,
+        }),
+      ),
+    );
+    const fonts = readIndex(cid.cff, need(cid.dict, 1236)[0] ?? 0).objects.map(object => [...readDict(object)]);
+    expect([[...cid.dict.keys()], fonts]).toStrictEqual([[1230, 1206, 5, 15, 17, 1234, 1236, 14], [[[1208, [1]]]]]);
+  });
+
+  it.each([
+    { malformed: 'two-names', counts: [2, 1] },
+    { malformed: 'two-top-dicts', counts: [1, 2] },
+  ] as const)('writes the malformed $malformed', ({ malformed, counts }) => {
+    const { bytes, layout } = syntheticCffTable({ ...fixture, malformed });
+    const name = readIndex(bytes, 4);
+    const top = readIndex(bytes, name.end);
+    const dict = readDict(top.objects.at(-1) ?? new Uint8Array());
+    expect([
+      name.objects.length,
+      top.objects.length,
+      need(dict, 17)[0],
+      top.objects.every(object => textOf(object) === textOf(top.objects[0] ?? new Uint8Array())),
+    ]).toStrictEqual([...counts, layout.charStrings, true]);
+  });
+
+  it('writes an FDArray of more Font DICTs than FDSelect can name', () => {
+    const { bytes, layout } = syntheticCffTable({
+      ...fixture,
+      glyphs: [{ advance: 0 }],
+      characters: [],
+      keying: { kind: 'cid', fontDicts: Array.from({ length: 257 }, () => ({})) },
+    });
+    expect(readIndex(bytes, layout.fdArray ?? 0).objects.length).toBe(257);
+    expect(() =>
+      syntheticCffTable({
+        ...fixture,
+        glyphs: [{ advance: 0 }],
+        characters: [],
+        keying: { kind: 'cid', fontDicts: Array.from({ length: 65_536 }, () => ({})) },
+      }),
+    ).toThrow(RangeError);
   });
 });

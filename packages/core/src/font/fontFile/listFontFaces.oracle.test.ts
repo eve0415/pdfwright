@@ -1,4 +1,4 @@
-import type { TrueTypeFont } from './parseTrueTypeFont.ts';
+import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
 import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,7 +15,7 @@ import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { embedFont } from '../embed/embedFont.ts';
 
 import { listFontFaces } from './listFontFaces.ts';
-import { parseTrueTypeFont } from './parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 
 // The devcontainer and the CI oracle job install fonts-wqy-zenhei, a TrueType collection of three faces that share their glyf, loca and hmtx tables.
 const ZEN_HEI = '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc';
@@ -80,7 +80,7 @@ const freeType = async (face: number): Promise<FreeTypeFace> => {
   return parsed;
 };
 
-const ours = (font: TrueTypeFont, numFaces: number): FreeTypeFace => ({
+const ours = (font: OpenTypeFont, numFaces: number): FreeTypeFace => ({
   numFaces,
   postScriptName: font.postScriptName ?? '',
   familyName: font.familyName ?? '',
@@ -92,7 +92,7 @@ const ours = (font: TrueTypeFont, numFaces: number): FreeTypeFace => ({
 const bytes = new Uint8Array(await readFile(ZEN_HEI));
 
 // A page showing one line in each font given, or a blank page.
-const textPdf = (fonts: ReadonlyArray<TrueTypeFont>): Uint8Array => {
+const textPdf = (fonts: ReadonlyArray<OpenTypeFont>): Uint8Array => {
   const document = createDocument();
   const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(240), pt(110)) });
   const handles = fonts.map(font => embedFont(document, font));
@@ -110,9 +110,9 @@ const textPdf = (fonts: ReadonlyArray<TrueTypeFont>): Uint8Array => {
 
 // Face 0 selected by index, and the Mono and Sharp faces selected by name.
 const PDF = textPdf([
-  parseTrueTypeFont(bytes, { face: 0 }),
-  parseTrueTypeFont(bytes, { face: 'WenQuanYiZenHeiMono' }),
-  parseTrueTypeFont(bytes, { face: 'WenQuanYiZenHeiSharp' }),
+  parseOpenTypeFont(bytes, { face: 0 }),
+  parseOpenTypeFont(bytes, { face: 'WenQuanYiZenHeiMono' }),
+  parseOpenTypeFont(bytes, { face: 'WenQuanYiZenHeiSharp' }),
 ]);
 const BLANK = textPdf([]);
 
@@ -162,8 +162,8 @@ describe('font collections against FreeType, pdffonts, MuPDF and Ghostscript', (
 
   it.each([0, 1, 2])('reads face %i by index and by name as FreeType reads it', async face => {
     const reference = await freeType(face);
-    const byIndex = parseTrueTypeFont(bytes, { face });
-    const byName = parseTrueTypeFont(bytes, { face: reference.postScriptName });
+    const byIndex = parseOpenTypeFont(bytes, { face });
+    const byName = parseOpenTypeFont(bytes, { face: reference.postScriptName });
     expect([ours(byIndex, 3), ours(byName, 3)]).toStrictEqual([reference, reference]);
   });
 

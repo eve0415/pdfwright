@@ -2,12 +2,12 @@ import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { createDocument, embedFont, extractText, glyphClustersFromShaping, loadDocument, parseTrueTypeFont, pt, rect } from '@pdfwright/core';
+import { createDocument, embedFont, extractText, glyphClustersFromShaping, loadDocument, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
 import { expect, it } from 'vitest';
 
 import { runChecked, runText } from '../../../../../scripts/readerOracle.ts';
 
-const face = parseTrueTypeFont(new Uint8Array(await readFile('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')));
+const face = parseOpenTypeFont(new Uint8Array(await readFile('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')));
 
 // HarfBuzz 10.2.0 produced these glyph records with hb_shape and DejaVu Sans at its default scale of 2048 units per em.
 // Each reference origin is the original run pen position plus the glyph offset.

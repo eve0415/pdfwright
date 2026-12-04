@@ -1,4 +1,4 @@
-import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -17,14 +17,14 @@ const WE_HAVE_AN_X_AND_Y_SCALE = 0x00_40;
 const WE_HAVE_A_TWO_BY_TWO = 0x00_80;
 const WE_HAVE_INSTRUCTIONS = 0x01_00;
 
-/** The byte range of each glyph's data in `glyf`, from `loca`, which `parseTrueTypeFont` has checked to never decrease and to end within `glyf`. */
+/** The byte range of each glyph's data in `glyf`, from `loca`, which `parseOpenTypeFont` has checked to never decrease and to end within `glyf`. */
 export interface GlyphLocations {
   readonly start: (glyph: number) => number;
   readonly end: (glyph: number) => number;
 }
 
 // OpenType loca: numGlyphs + 1 offsets, Offset16 values holding half the offset or Offset32 values.
-export const glyphLocations = (internals: TrueTypeInternals): GlyphLocations => {
+export const glyphLocations = (internals: TrueTypeOutlineInternals): GlyphLocations => {
   const loca = internals.tables.get('loca') ?? new Uint8Array();
   const view = new DataView(loca.buffer, loca.byteOffset, loca.byteLength);
   const offset = internals.longOffsets ? (index: number): number => view.getUint32(4 * index) : (index: number): number => 2 * view.getUint16(2 * index);
@@ -61,7 +61,7 @@ interface Marks {
  * The walk is depth first without recursion and expands each glyph once, so the work is linear in the glyph data it reads; a glyph already finished in `marks` is not read again.
  * Component records are read by their flags within the glyph's own `loca` range. A record or the instructions after the last one running past its glyph, a component glyph ID at or past numGlyphs, a composite that places itself, and a glyph shorter than its header throw ParseError reason `font-invalid` with the offset in `glyf`; nesting deeper than MAX_COMPONENT_DEPTH throws ResourceLimitError reason `glyph-component-depth`.
  */
-const walk = (internals: TrueTypeInternals, glyphCount: number, roots: Iterable<number>, marks: Marks, touched: Array<number>): void => {
+const walk = (internals: TrueTypeOutlineInternals, glyphCount: number, roots: Iterable<number>, marks: Marks, touched: Array<number>): void => {
   const glyf = internals.tables.get('glyf') ?? new Uint8Array();
   const view = new DataView(glyf.buffer, glyf.byteOffset, glyf.byteLength);
   const locations = glyphLocations(internals);
@@ -135,7 +135,7 @@ const walk = (internals: TrueTypeInternals, glyphCount: number, roots: Iterable<
 };
 
 /** The glyphs a subset keeps: glyph 0, the roots, and every glyph their composite descriptions place, directly or through other composites, sorted; `walk` describes the checks and their errors. */
-export const glyphClosure = (internals: TrueTypeInternals, glyphCount: number, roots: Iterable<number>): Array<number> => {
+export const glyphClosure = (internals: TrueTypeOutlineInternals, glyphCount: number, roots: Iterable<number>): Array<number> => {
   const marks = { state: new Uint8Array(glyphCount), depth: new Uint8Array(glyphCount) };
   walk(internals, glyphCount, roots, marks, []);
   const kept: Array<number> = [];
@@ -151,7 +151,7 @@ export const glyphClosure = (internals: TrueTypeInternals, glyphCount: number, r
  * Checks glyphs as `glyphClosure` would keep them, remembering across calls the glyphs already found sound, so that checking each glyph of a font as text first shows it reads every glyph once in all.
  * A check that throws forgets what it marked, so the next check starts from the glyphs found sound before it.
  */
-export const createGlyphCheck = (internals: TrueTypeInternals, glyphCount: number): ((roots: Iterable<number>) => void) => {
+export const createGlyphCheck = (internals: TrueTypeOutlineInternals, glyphCount: number): ((roots: Iterable<number>) => void) => {
   const marks = { state: new Uint8Array(glyphCount), depth: new Uint8Array(glyphCount) };
   return roots => {
     const touched: Array<number> = [];

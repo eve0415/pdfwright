@@ -3,7 +3,7 @@ import type { PdfGroup } from '../../document/group.ts';
 import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { SyntheticFontOptions } from '../../testing/syntheticTrueType.ts';
-import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -16,6 +16,7 @@ import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { ValidationError } from '../../error/validationError.ts';
 import { inflateZlib } from '../../flate/inflate.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
@@ -25,9 +26,10 @@ import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { serializeObject } from '../../serialize/serializeObject.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { embedFont } from './embedFont.ts';
@@ -70,7 +72,7 @@ const OPTIONS: SyntheticFontOptions = {
   ],
 };
 
-const fontOf = (options: Partial<SyntheticFontOptions> = {}): TrueTypeFont => parseTrueTypeFont(syntheticTrueType({ ...OPTIONS, ...options }));
+const fontOf = (options: Partial<SyntheticFontOptions> = {}): OpenTypeFont => parseOpenTypeFont(syntheticTrueType({ ...OPTIONS, ...options }));
 
 const FONT = fontOf();
 
@@ -108,7 +110,7 @@ const fontReference = (document: LoadedDocument, name = 'F1'): PdfReference => {
   return font;
 };
 
-const drawn = (text: string, font: TrueTypeFont = FONT): LoadedDocument => {
+const drawn = (text: string, font: OpenTypeFont = FONT): LoadedDocument => {
   const document = createDocument();
   const handle = embedFont(document, font);
   document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) }).draw(content => {
@@ -122,7 +124,7 @@ const drawn = (text: string, font: TrueTypeFont = FONT): LoadedDocument => {
 };
 
 // The saved bytes of a created page that shows AB in the font.
-const savedWith = (font: TrueTypeFont): Uint8Array => {
+const savedWith = (font: OpenTypeFont): Uint8Array => {
   const document = createDocument();
   const handle = embedFont(document, font);
   document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) }).draw(content => {
@@ -332,8 +334,8 @@ describe('embedFont', () => {
       characters: OPTIONS.characters.map(([codePoint, glyph]) => [codePoint, swapped.get(codePoint) ?? glyph] as const),
     });
     const collection = syntheticCollection([syntheticTrueType(OPTIONS), alternate]);
-    const [first, second] = [0, 'EmbedTest-Alternate'].map(face => savedWith(parseTrueTypeFont(collection, { face })));
-    expect([first, second]).toStrictEqual([savedWith(FONT), savedWith(parseTrueTypeFont(alternate))]);
+    const [first, second] = [0, 'EmbedTest-Alternate'].map(face => savedWith(parseOpenTypeFont(collection, { face })));
+    expect([first, second]).toStrictEqual([savedWith(FONT), savedWith(parseOpenTypeFont(alternate))]);
     expect(first).not.toStrictEqual(second);
   });
 
@@ -380,6 +382,18 @@ describe('embedFont', () => {
     it('refuses a document or a font this library did not make', () => {
       expect(() => embedFont({ ...createDocument() }, FONT)).toThrow(InvalidArgumentError);
       expect(() => embedFont(createDocument(), { ...FONT })).toThrow(InvalidArgumentError);
+    });
+
+    it('refuses a font with CFF outlines by kind and records nothing', () => {
+      const cff = parseOpenTypeFont(
+        syntheticCff({ name: 'EmbedCff', glyphs: [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 700] }], characters: [[0x41, 1]] }),
+      );
+      const document = createDocument();
+      for (const options of [{}, { embeddingRights: 'granted' } as const]) {
+        expect(() => embedFont(document, cff, options)).toThrow(UnsupportedFeatureError);
+        expect(() => embedFont(document, cff, options)).toThrow(expect.objectContaining({ reason: 'font-cff-embedding' }));
+      }
+      expect([fontHostOf(document)?.fonts.length, document.save().toBytes()]).toStrictEqual([0, createDocument().save().toBytes()]);
     });
 
     it('refuses to show text with a font embedded in another document', () => {
@@ -462,7 +476,7 @@ describe('embedFont', () => {
       // 255 base characters, each alone and with each of 256 variation selectors, are 65,535 distinct characters.
       const bases = Array.from({ length: 256 }, (_, index) => 0x4e_00 + index);
       const selectors = [...Array.from({ length: 16 }, (_, index) => 0xfe_00 + index), ...Array.from({ length: 240 }, (_, index) => 0xe_01_00 + index)];
-      const font = parseTrueTypeFont(
+      const font = parseOpenTypeFont(
         syntheticTrueType({
           name: 'Many',
           glyphs: [{ advance: 500 }, { advance: 1000, box: [0, 0, 900, 900] }],

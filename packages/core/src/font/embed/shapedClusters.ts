@@ -1,4 +1,4 @@
-import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import type { GlyphCluster, PositionedGlyph } from './glyphRun.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -171,7 +171,7 @@ export const clustersFromRun = (text: unknown, glyphs: unknown, font: unknown, d
 export const glyphClustersFromShaping: (
   text: string,
   glyphs: ReadonlyArray<ShapedGlyph>,
-  font: Pick<TrueTypeFont, 'glyphCount'>,
+  font: Pick<OpenTypeFont, 'glyphCount'>,
   direction: ShapingDirection,
   options?: ShapingOptions,
 ) => Array<GlyphCluster> = clustersFromRun;

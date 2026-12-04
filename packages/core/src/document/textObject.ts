@@ -6,8 +6,8 @@ import type { DrawGlyphsOptions } from './drawGlyphs.ts';
 import type { PdfFont } from './fontRecord.ts';
 
 import { ValidationError } from '../error/validationError.ts';
+import { isVariationSelector } from '../font/fontFile/openTypeInternals.ts';
 import { shouldPlaceMarks } from '../font/fontFile/textOptions.ts';
-import { isVariationSelector } from '../font/fontFile/trueTypeInternals.ts';
 import { add, pt } from '../length/length.ts';
 
 import { actualTextStart, glyphCommands } from './drawGlyphs.ts';

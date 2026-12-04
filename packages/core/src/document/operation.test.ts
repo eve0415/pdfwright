@@ -17,7 +17,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { structureBytesBudget } from '../error/workBudget.ts';
 import { deflateZlib } from '../flate/deflate.ts';
 import { inflateZlib } from '../flate/inflate.ts';
-import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { listColorants } from '../inspect/colorants/listColorants.ts';
 import { walkPaints } from '../inspect/paints/walkPaints.ts';
 import { extractText } from '../inspect/text/extractText.ts';
@@ -514,7 +514,7 @@ describe('every public entry point that takes a document', () => {
   const pdf = fixture('n');
   const variant = fixture('W n');
   const date = pdfDate({ year: 2025, month: 6, day: 30, hour: 12, minute: 0, second: 0, offset: 'Z' });
-  const font = parseTrueTypeFont(syntheticTrueType({ name: 'Budget', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] }));
+  const font = parseOpenTypeFont(syntheticTrueType({ name: 'Budget', glyphs: [{ advance: 500 }, { advance: 600 }], characters: [[0x41, 1]] }));
 
   const documentRows = {
     structure: { exempt: 'a copy of the structure loading read' },
@@ -651,7 +651,7 @@ describe('every public entry point that takes a document', () => {
     'orderGlyphs',
     'parseIccProfile',
     'parsePdfDate',
-    'parseTrueTypeFont',
+    'parseOpenTypeFont',
     'pdfArray',
     'pdfDate',
     'pdfDateFromDate',

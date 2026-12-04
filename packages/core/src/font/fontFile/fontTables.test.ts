@@ -9,7 +9,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
-import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { readFontTables } from './fontTables.ts';
@@ -125,9 +125,8 @@ describe('sfnt font files', () => {
 
   it('accepts the Apple TrueType version and refuses other signatures by kind', () => {
     expect(tablesOf(withBytes(FONT, 0, [0x74, 0x72, 0x75, 0x65]))).toStrictEqual(sfntTables());
-    expect(() => readFontTables(withBytes(FONT, 0, [0x4f, 0x54, 0x54, 0x4f]), LIMITS)).toThrow(
-      expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff' }),
-    );
+    const otto = readFontTables(withBytes(FONT, 0, [0x4f, 0x54, 0x54, 0x4f]), LIMITS);
+    expect([otto.outlines, Object.fromEntries(otto.tables)]).toStrictEqual(['cff', sfntTables()]);
     // A 'ttcf' signature is read as a collection header, whose version field here holds numTables and searchRange.
     expect(parseFailure(() => readFontTables(withBytes(FONT, 0, [0x74, 0x74, 0x63, 0x66]), LIMITS))).toStrictEqual(['font-invalid', 4]);
     expect(() => readFontTables(withBytes(FONT, 0, [0x77, 0x4f, 0x46, 0x32]), LIMITS)).toThrow(
@@ -271,9 +270,8 @@ describe('WOFF 1.0 font files', () => {
 
   it('refuses each unsupported flavor by kind', () => {
     expect(tablesOf(patched(WOFF, 4, 0x74_72_75_65))).toStrictEqual(sfntTables());
-    expect(() => readFontTables(patched(WOFF, 4, 0x4f_54_54_4f), LIMITS)).toThrow(
-      expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff' }),
-    );
+    const otto = readFontTables(patched(WOFF, 4, 0x4f_54_54_4f), LIMITS);
+    expect([otto.format, otto.outlines, Object.fromEntries(otto.tables)]).toStrictEqual(['woff', 'cff', sfntTables()]);
     expect(() => readFontTables(patched(WOFF, 4, 0x74_74_63_66), LIMITS)).toThrow(
       expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-collection' }),
     );
@@ -434,9 +432,23 @@ describe('font collections', () => {
     expect(() => readFontTables(COLLECTION, LIMITS, 3)).toThrow(InvalidArgumentError);
   });
 
-  it('refuses a face with CFF outlines by index and by name', () => {
+  it('reads a face with CFF outlines by index and by name, and refuses one with CFF2 outlines', () => {
+    const alone = Object.fromEntries(readFontTables(CFF, LIMITS).tables);
     for (const face of [2, 'CollectionCff']) {
-      expect(() => readFontTables(COLLECTION, LIMITS, face)).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff' }));
+      const { format, outlines, tables } = readFontTables(COLLECTION, LIMITS, face);
+      expect([format, outlines, Object.fromEntries(tables)]).toStrictEqual(['collection', 'cff', alone]);
+    }
+    const cff2 = syntheticSfnt(
+      [...syntheticFontTables({ name: 'CollectionCff2', glyphs: GLYPHS, characters: [[0x41, 1]] }, 'cff', false), ['CFF2', [2, 0, 5, 0, 0]]],
+      'cff',
+    );
+    for (const [data, face] of [
+      [syntheticCollection([REGULAR, cff2]), 1],
+      [syntheticCollection([REGULAR, cff2]), 'CollectionCff2'],
+      [cff2, undefined],
+      [woffFile(cff2), undefined],
+    ] as const) {
+      expect(() => readFontTables(data, LIMITS, face)).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff2' }));
     }
   });
 

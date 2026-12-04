@@ -5,8 +5,8 @@ import { describe, expect, it } from 'vitest';
 
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { checkGlyphLocations, readAdvances, readGlyphCount, readHead, readHhea } from '../fontFile/fontMetrics.ts';
-import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
-import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
+import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
+import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { glyphClosure } from './glyphClosure.ts';
@@ -24,10 +24,10 @@ const HINTING: SyntheticFontOptions['extraTables'] = [
 
 const embedded = (options: SyntheticFontOptions) => {
   const source = syntheticTrueType(options);
-  const font = parseTrueTypeFont(source);
-  const internals = trueTypeInternalsOf(font);
-  if (internals === undefined) {
-    throw new Error('the font has no internals');
+  const font = parseOpenTypeFont(source);
+  const internals = openTypeInternalsOf(font);
+  if (internals?.outlines !== 'truetype') {
+    throw new Error('the font has no TrueType internals');
   }
   return { internals, glyphCount: font.glyphCount, source };
 };
@@ -52,10 +52,10 @@ const tags = (program: Uint8Array): Array<string> => {
 
 const u16 = (bytes: Uint8Array, offset: number): number => new DataView(bytes.buffer, bytes.byteOffset).getUint16(offset);
 
-// The library's own table readers, as parseTrueTypeFont applies them; parseTrueTypeFont itself needs a cmap table, which a subset never has.
+// The library's own table readers, as parseOpenTypeFont applies them; parseOpenTypeFont itself needs a cmap table, which a subset never has.
 const metrics = (program: Uint8Array) => {
   const head = readHead(tableOf(program, 'head'));
-  const glyphCount = readGlyphCount(tableOf(program, 'maxp'));
+  const glyphCount = readGlyphCount(tableOf(program, 'maxp'), 'truetype');
   const hhea = readHhea(tableOf(program, 'hhea'), glyphCount);
   const advances = readAdvances(tableOf(program, 'hmtx'), hhea, glyphCount);
   checkGlyphLocations(tableOf(program, 'loca'), tableOf(program, 'glyf'), head, glyphCount);
@@ -183,7 +183,7 @@ describe('subsetProgram', () => {
             const shared = glyphs.map((item, index) => (index < count ? item : { ...item, advance: glyphs[count - 1]?.advance ?? 0 }));
             const roots = picks.map(pick => pick % glyphs.length);
             const { internals, glyphCount } = embedded({ name: 'SubsetTest', glyphs: shared, characters: [[0x41, 1]], longMetrics: count });
-            const font = parseTrueTypeFont(syntheticTrueType({ name: 'SubsetTest', glyphs: shared, characters: [[0x41, 1]], longMetrics: count }));
+            const font = parseOpenTypeFont(syntheticTrueType({ name: 'SubsetTest', glyphs: shared, characters: [[0x41, 1]], longMetrics: count }));
             const kept = glyphClosure(internals, glyphCount, roots);
             const read = metrics(subsetProgram(internals, glyphCount, kept));
             expect(kept.map(item => read.advances(item))).toStrictEqual(kept.map(item => font.advanceWidth(item)));

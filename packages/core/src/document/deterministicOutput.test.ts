@@ -5,7 +5,7 @@ import srgbBytes from '../../../../tests/fixtures/icc/sRGB.icm?icc-bytes';
 import { convertToCmyk } from '../colorConvert/convertToCmyk.ts';
 import { pdfDate } from '../date/pdfDate.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
-import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { pt } from '../length/length.ts';
 import { setMetadata } from '../metadata/setMetadata.ts';
@@ -68,7 +68,7 @@ const fontPdfs = (): readonly [Uint8Array, Uint8Array] => {
     ],
   });
   const created = createDocument();
-  const fonts = [embedFont(created, parseTrueTypeFont(bytes)), embedFont(created, parseTrueTypeFont(bytes))];
+  const fonts = [embedFont(created, parseOpenTypeFont(bytes)), embedFont(created, parseOpenTypeFont(bytes))];
   created.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(100)) }).draw(content => {
     for (const font of fonts) {
       content.text(writer => {
@@ -79,7 +79,7 @@ const fontPdfs = (): readonly [Uint8Array, Uint8Array] => {
     }
   });
   const loaded = loadDocument(created.save().toBytes());
-  const font = embedFont(loaded, parseTrueTypeFont(bytes));
+  const font = embedFont(loaded, parseOpenTypeFont(bytes));
   loaded.page(0).appendContent(content => {
     content.text(writer => {
       writer.font(font, 9);

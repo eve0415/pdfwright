@@ -1,5 +1,5 @@
 import type { PdfReference } from '../../object/pdfObject.ts';
-import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,7 +16,7 @@ import { md5 } from '../../hash/md5.ts';
 import { pt } from '../../length/length.ts';
 import { pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../../object/streamBytes.ts';
-import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { embedFont } from './embedFont.ts';
 
@@ -27,12 +27,12 @@ const IPA_GOTHIC = '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf';
 const LINES = ['Proof 校正 OK', 'テスト ＡＢＣ 校'] as const;
 
 const source = new Uint8Array(await readFile(IPA_GOTHIC));
-const FONT = parseTrueTypeFont(source);
+const FONT = parseOpenTypeFont(source);
 
 const digest = (bytes: Uint8Array): string => [...md5(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
 // A page showing the two lines in the font, or nothing.
-const textPdf = (font: TrueTypeFont | undefined): Uint8Array => {
+const textPdf = (font: OpenTypeFont | undefined): Uint8Array => {
   const document = createDocument();
   const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(240), pt(80)) });
   if (font !== undefined) {
