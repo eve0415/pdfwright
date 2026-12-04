@@ -104,10 +104,15 @@ const invalid = (message: string, offset: number): ParseError => new ParseError(
 /** The substitutions of one lookup: a covered glyph to its substitute, the first subtable that covers the glyph deciding. */
 type LookupMap = ReadonlyMap<number, number>;
 
-/** The vertical lookups of the font, read once: the lookups of every `vert` feature, and each such feature's distinct lookup indices in increasing order. */
+// Common, ScriptList table: ScriptRecords of scriptTag and an offset from the ScriptList, the first record of a tag taken; a Script table holds defaultLangSysOffset (NULL for none) and LangSysRecords of langSysTag and an offset from the Script table, the first record of a tag taken.
+interface ScriptTable {
+  readonly defaultLangSys: number | undefined;
+  readonly languages: ReadonlyMap<number, number>;
+}
+
+/** The structure of the font's `GSUB` table, read once: the Script tables by tag, the lookups of every `vert` feature by feature index, each such feature's distinct lookup indices in increasing order, and the substitutions of each lookup. */
 interface VerticalLayout {
-  readonly scriptList: number;
-  readonly featureList: number;
+  readonly scripts: ReadonlyMap<number, ScriptTable>;
   readonly featureCount: number;
   readonly lookupsOf: ReadonlyMap<number, ReadonlyArray<number>>;
   readonly lookups: ReadonlyMap<number, LookupMap>;
@@ -280,6 +285,73 @@ const readLookup = (read: GsubReader, offset: number, at: number, glyphCount: nu
   return map;
 };
 
+// Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
+// Checks a LangSys table the first time a Script table names its offset, counts it, and refuses a feature index past the FeatureList.
+const checkLangSys = (read: GsubReader, langSys: number, at: number, featureCount: number, counted: Set<number>): void => {
+  if (counted.has(langSys)) {
+    return;
+  }
+  counted.add(langSys);
+  read.need(langSys, 6, 'LangSys table', at);
+  const count = read.u16(langSys + 4);
+  read.structure(langSys, 6 + 2 * count, 'LangSys table', langSys + 4);
+  for (let position = -1; position < count; position++) {
+    const field = position < 0 ? langSys + 2 : langSys + 6 + 2 * position;
+    const index = read.u16(field);
+    if (index >= featureCount && !(position < 0 && index === NO_REQUIRED_FEATURE)) {
+      throw invalid(`a language system names feature ${String(index)} of ${String(featureCount)}`, field);
+    }
+  }
+};
+
+const readScript = (read: GsubReader, scriptTable: number, at: number, featureCount: number, counted: Set<number>): ScriptTable => {
+  read.need(scriptTable, 4, 'Script table', at);
+  const count = read.u16(scriptTable + 2);
+  read.structure(scriptTable, 4 + 6 * count, 'Script table', scriptTable + 2);
+  const defaultOffset = read.u16(scriptTable);
+  const defaultLangSys = defaultOffset === 0 ? undefined : scriptTable + defaultOffset;
+  if (defaultLangSys !== undefined) {
+    checkLangSys(read, defaultLangSys, scriptTable, featureCount, counted);
+  }
+  const languages = new Map<number, number>();
+  for (let index = 0; index < count; index++) {
+    const record = scriptTable + 4 + 6 * index;
+    const tag = read.u32(record);
+    if (!languages.has(tag)) {
+      const langSys = scriptTable + read.u16(record + 4);
+      checkLangSys(read, langSys, record + 4, featureCount, counted);
+      languages.set(tag, langSys);
+    }
+  }
+  return { defaultLangSys, languages };
+};
+
+// Every Script table a tag selects and every LangSys table they name is checked and counted here, once per offset, whichever selection a call asks for, so that a malformed table, or one whose structures overlap, is refused on the first call whatever it selects.
+const readScripts = (read: GsubReader, scriptList: number, featureCount: number): ReadonlyMap<number, ScriptTable> => {
+  const scripts = new Map<number, ScriptTable>();
+  if (scriptList === 0) {
+    return scripts;
+  }
+  const count = read.u16(scriptList);
+  read.structure(scriptList, 2 + 6 * count, 'ScriptList', scriptList);
+  const tables = new Map<number, ScriptTable>();
+  const counted = new Set<number>();
+  for (let index = 0; index < count; index++) {
+    const record = scriptList + 2 + 6 * index;
+    const tag = read.u32(record);
+    if (!scripts.has(tag)) {
+      const offset = scriptList + read.u16(record + 4);
+      let table = tables.get(offset);
+      if (table === undefined) {
+        table = readScript(read, offset, record + 4, featureCount, counted);
+        tables.set(offset, table);
+      }
+      scripts.set(tag, table);
+    }
+  }
+  return scripts;
+};
+
 // GSUB, GSUB Header: majorVersion 1 with minorVersion 0 is 10 bytes of version and the ScriptList, FeatureList and LookupList offsets; minorVersion 1 adds an Offset32 to a FeatureVariations table, which this reader checks lies inside the table and does not read, so the default feature tables apply.
 // The OpenType font file chapter, Table Version Numbers, makes a later minor version a compatible extension, so it is read as version 1.1.
 const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayoutLimits): VerticalLayout => {
@@ -357,67 +429,22 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
     }
     lookups.set(lookup, map);
   }
-  return { scriptList, featureList, featureCount, lookupsOf, lookups };
+  return { scripts: readScripts(read, scriptList, featureCount), featureCount, lookupsOf, lookups };
 };
 
-// Common, ScriptList table: ScriptRecords of scriptTag and an offset from the ScriptList, the first record of a tag taken; a Script table holds defaultLangSysOffset (NULL for none) and LangSysRecords of langSysTag and an offset from the Script table.
-interface ScriptTable {
-  readonly defaultLangSys: number | undefined;
-  readonly languages: ReadonlyMap<number, number>;
-}
-
-const readScripts = (read: GsubReader, scriptList: number): ReadonlyMap<number, number> => {
-  const scripts = new Map<number, number>();
-  if (scriptList === 0) {
-    return scripts;
-  }
-  const count = read.u16(scriptList);
-  read.structure(scriptList, 2 + 6 * count, 'ScriptList', scriptList);
-  for (let index = 0; index < count; index++) {
-    const record = scriptList + 2 + 6 * index;
-    const tag = read.u32(record);
-    if (!scripts.has(tag)) {
-      scripts.set(tag, scriptList + read.u16(record + 4));
-    }
-  }
-  return scripts;
-};
-
-const readScript = (read: GsubReader, scriptTable: number): ScriptTable => {
-  read.need(scriptTable, 4, 'Script table', scriptTable);
-  const count = read.u16(scriptTable + 2);
-  read.structure(scriptTable, 4 + 6 * count, 'Script table', scriptTable + 2);
-  const languages = new Map<number, number>();
-  for (let index = 0; index < count; index++) {
-    const record = scriptTable + 4 + 6 * index;
-    const tag = read.u32(record);
-    if (!languages.has(tag)) {
-      languages.set(tag, scriptTable + read.u16(record + 4));
-    }
-  }
-  const defaultOffset = read.u16(scriptTable);
-  return { defaultLangSys: defaultOffset === 0 ? undefined : scriptTable + defaultOffset, languages };
-};
-
-// Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
 // GSUB, Lookup table: lookups are applied in LookupList order, each once.
+// The LangSys table was checked and counted when the layout was read, so its lookups are resolved without a check.
 const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: number): ReadonlyArray<LookupMap> => {
-  read.need(langSys, 6, 'LangSys table', langSys);
   const required = read.u16(langSys + 2);
   const count = read.u16(langSys + 4);
-  read.structure(langSys, 6 + 2 * count, 'LangSys table', langSys + 4);
-  const indices: Array<readonly [number, number]> = required === NO_REQUIRED_FEATURE ? [] : [[required, langSys + 2]];
+  const indices = required === NO_REQUIRED_FEATURE ? [] : [required];
   for (let position = 0; position < count; position++) {
-    const field = langSys + 6 + 2 * position;
-    indices.push([read.u16(field), field]);
+    indices.push(read.u16(langSys + 6 + 2 * position));
   }
   const wanted = new Set<number>();
   // Records that name one Feature table share its lookups array, so a table that several listed features name adds its lookups once, and the work is linear in the LangSys and Feature tables.
   const seen = new Set<ReadonlyArray<number>>();
-  for (const [index, field] of indices) {
-    if (index >= layout.featureCount) {
-      throw invalid(`a language system names feature ${String(index)} of ${String(layout.featureCount)}`, field);
-    }
+  for (const index of indices) {
     const lookups = layout.lookupsOf.get(index);
     if (lookups !== undefined && !seen.has(lookups)) {
       seen.add(lookups);
@@ -442,21 +469,13 @@ export const verticalAlternateReader = (
 ): ((glyph: number, options?: VerticalAlternateOptions) => number) => {
   const read = table === undefined ? undefined : new GsubReader(table);
   let layout: VerticalLayout | Error | undefined;
-  // The Script tables by tag, each Script table and each language system's lookups by offset, read once each, so that a call reads no list it has read before.
-  let scripts: ReadonlyMap<number, number> | undefined;
-  const scriptTables = new Map<number, ScriptTable>();
-  const resolved = new Map<number, ReadonlyArray<LookupMap> | Error>();
+  // Each language system's lookups by offset, read on the first call that selects it.
+  const resolved = new Map<number, ReadonlyArray<LookupMap>>();
   // The DFLT Script table is used when the font has no Script table for the requested script, and the latn one when it has no DFLT one either, as HarfBuzz falls back for fonts that put their features under latn alone; within the Script table, the default language system when it lists no requested one.
   const select = (current: VerticalLayout, reader: GsubReader, script: number, language: number | undefined): ReadonlyArray<LookupMap> => {
-    scripts ??= readScripts(reader, current.scriptList);
-    const scriptTable = scripts.get(script) ?? scripts.get(DFLT) ?? scripts.get(LATN);
-    if (scriptTable === undefined) {
-      return [];
-    }
-    let parsed = scriptTables.get(scriptTable);
+    const parsed = current.scripts.get(script) ?? current.scripts.get(DFLT) ?? current.scripts.get(LATN);
     if (parsed === undefined) {
-      parsed = readScript(reader, scriptTable);
-      scriptTables.set(scriptTable, parsed);
+      return [];
     }
     const langSys = (language === undefined ? undefined : parsed.languages.get(language)) ?? parsed.defaultLangSys;
     if (langSys === undefined) {
@@ -464,19 +483,8 @@ export const verticalAlternateReader = (
     }
     let lookups = resolved.get(langSys);
     if (lookups === undefined) {
-      try {
-        lookups = langSysLookups(reader, current, langSys);
-      } catch (error) {
-        // A language system that failed to read fails the same way on every later call that selects it, without being read again.
-        if (error instanceof Error) {
-          resolved.set(langSys, error);
-        }
-        throw error;
-      }
+      lookups = langSysLookups(reader, current, langSys);
       resolved.set(langSys, lookups);
-    }
-    if (lookups instanceof Error) {
-      throw lookups;
     }
     return lookups;
   };

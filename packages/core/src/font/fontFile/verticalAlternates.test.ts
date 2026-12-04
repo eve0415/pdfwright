@@ -127,6 +127,40 @@ const overlapping = (records: number): Array<number> => {
   ];
 };
 
+// `count` scripts s0, s1 and on, whose Script tables each name a default LangSys table 2 bytes after the one before in one run of zero words, so that each LangSys table, which requires feature 0, overlaps the next; feature 0 is vert, whose one lookup maps glyph 1 to 2.
+const overlappingLanguages = (count: number): Array<number> => {
+  const scriptList = 10;
+  const scripts = scriptList + 2 + 6 * count;
+  const run = scripts + 4 * count;
+  const featureList = run + 2 * (count + 2);
+  return [
+    ...u16(1, 0, scriptList, featureList, featureList + 14),
+    ...u16(count),
+    ...Array.from({ length: count }, (_, index) => [...tag(`s${String(index)}  `), ...u16(2 + 6 * count + 4 * index)]).flat(),
+    ...Array.from({ length: count }, (_, index) => u16(run - scripts - 2 * index, 0)).flat(),
+    ...u16(...Array.from({ length: count + 2 }, () => 0)),
+    ...u16(1),
+    ...tag('vert'),
+    ...u16(8, 0, 1, 0),
+    ...u16(1, 4, 1, 0, 1, 8, 2, 8, 1, 2, 1, 1, 1),
+  ];
+};
+
+// What a call returns, or the reason and offset of the ParseError it throws.
+const outcome = (call: () => number): number | string => {
+  try {
+    return call();
+  } catch (error) {
+    return error instanceof ParseError ? `${String(error.reason)} at ${String(error.offset)}` : String(error);
+  }
+};
+
+// The outcome of selecting each script of `overlappingLanguages(count)` in the order given, by script.
+const outcomesInOrder = (count: number, order: ReadonlyArray<number>): Record<string, number | string> => {
+  const font = trueType(overlappingLanguages(count));
+  return Object.fromEntries(order.map(index => [`s${String(index)}`, outcome(() => font.verticalAlternate(1, { script: `s${String(index)}` }))]));
+};
+
 const range = (first: number, last: number): SyntheticSubtable => ({ format: 1, coverage: { format: 2, ranges: [[first, last]] }, delta: 0x2_00 });
 
 describe('verticalAlternate', () => {
@@ -472,6 +506,17 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     expect(reading(table)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: 30 + 2 + 6 * 40 + 6 }));
   });
 
+  it('refuses overlapping language systems whatever the first call selects, once the tables take more bytes than GSUB holds', () => {
+    // The lists, the Feature and Lookup tables and the ScriptList take 28 + 6 × count bytes, and each script's Script and LangSys tables 10 more, against the 56 + 12 × count bytes of the table: 140 of 140 for 7 scripts, and 156 of 152 for 8, where the LangSys table of s7, at byte 106, passes the length.
+    const forward = [0, 1, 2, 3, 4, 5, 6, 7];
+    const accepted = { s0: 2, s1: 2, s2: 2, s3: 2, s4: 2, s5: 2, s6: 2 };
+    expect(outcomesInOrder(7, forward.slice(0, 7))).toStrictEqual(accepted);
+    expect(outcomesInOrder(7, forward.slice(0, 7).toReversed())).toStrictEqual(accepted);
+    const refused = Object.fromEntries(forward.map(index => [`s${String(index)}`, 'font-invalid at 106']));
+    expect(outcomesInOrder(8, forward)).toStrictEqual(refused);
+    expect(outcomesInOrder(8, forward.toReversed())).toStrictEqual(refused);
+  });
+
   it('refuses a feature that names a lookup the LookupList lacks and a language system that names a feature the FeatureList lacks', () => {
     const missingLookup = syntheticGsub(layout([{ tag: 'vert', lookups: [0, 0x1_91] }], [lookup([1, 2])]));
     expect(reading(missingLookup)).toThrow(
@@ -481,6 +526,16 @@ describe('verticalAlternate with a malformed GSUB table', () => {
     expect(reading(missingFeature)).toThrow(
       expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(missingFeature, u16(0x1_92)) }),
     );
+    // A language system of a script the call does not select is checked on the first call too.
+    const otherScript = syntheticGsub({
+      scripts: [
+        { tag: 'DFLT', defaultLangSys: { features: [0] } },
+        { tag: 'kana', defaultLangSys: { required: 0x1_93, features: [0] } },
+      ],
+      features: [{ tag: 'vert', lookups: [0] }],
+      lookups: [lookup([1, 2])],
+    });
+    expect(reading(otherScript)).toThrow(expect.objectContaining({ name: 'ParseError', reason: 'font-invalid', offset: offsetOf(otherScript, u16(0x1_93)) }));
   });
 });
 
