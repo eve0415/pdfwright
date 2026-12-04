@@ -1622,6 +1622,41 @@ describe('embedFont with CFF outlines', () => {
       expect(fontHostOf(document)?.fonts[0]?.unitCount()).toBe(codes + 1);
     });
 
+    it('charges the horizontal and vertical handles of a font against one program budget', () => {
+      // As above, with vertical metrics: the horizontal handle fills the budget, and the vertical one cannot add a code past it.
+      const options: SyntheticCffOptions = {
+        ...CFF_OPTIONS,
+        glyphs: [
+          { advance: 500, data: [14] },
+          { advance: 1000, data: [14] },
+          { advance: 1000, data: charstringOf(1000) },
+        ],
+        characters: [[0x41, 2], ...Array.from({ length: 400 }, (_, index) => [0x4e_00 + index, 1] as const)],
+        subroutineDepth: 0,
+        keying: { kind: 'cid', fontDicts: [{}] },
+        vertical: true,
+      };
+      const codes = syntheticCffTable(options).bytes.length - 1 - 1000;
+      const document = createDocument();
+      const font = parseOpenTypeFont(syntheticCff(options));
+      const horizontal = embedFont(document, font);
+      const vertical = embedFont(document, font, { writingMode: 'vertical' });
+      drawCff(document, horizontal, writer => {
+        writer.show(`A${kanji(codes)}`);
+      });
+      expect(() => {
+        drawCff(document, vertical, writer => {
+          writer.show(kanji(1, codes));
+        });
+      }).toThrow(expect.objectContaining({ reason: 'font-program-bytes' }));
+      // The codes the horizontal handle recorded show through the vertical one too.
+      drawCff(document, vertical, writer => {
+        writer.show(kanji(codes));
+      });
+      expect(fontHostOf(document)?.fonts).toHaveLength(1);
+      expect(fontHostOf(document)?.fonts[0]?.unitCount()).toBe(codes + 1);
+    });
+
     it('gives back the budget of codes content that failed recorded, so another code fits', () => {
       const { font, codes } = budgetFont();
       const document = createDocument();

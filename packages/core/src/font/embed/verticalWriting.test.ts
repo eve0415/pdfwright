@@ -1,6 +1,7 @@
 import type { PdfFont } from '../../document/fontRecord.ts';
 import type { TextBuilder } from '../../document/textObject.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
+import type { SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -15,6 +16,7 @@ import { UnsupportedFeatureError, VerticalTextError } from '../../error/unsuppor
 import { extractText } from '../../inspect/text/extractText.ts';
 import { pt } from '../../length/length.ts';
 import { buildPdf } from '../../testing/pdfBuilder.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
@@ -83,6 +85,12 @@ describe('embedFont with writingMode', () => {
     expect(() => embedFont(document, FONT, { writingMode: 'vertical', language: 'KOR' })).toThrow(expect.objectContaining({ reason: 'font-language' }));
     expect(() => embedFont(createDocument(), FONT, { language: 'JAN' })).toThrow(InvalidArgumentError);
     expect(() => embedFont(createDocument(), FONT, { language: 'JAN' })).toThrow(expect.objectContaining({ reason: 'font-language' }));
+    for (const language of ['', 'JAPAN', 7]) {
+      // @ts-expect-error A caller without type checking can pass any language.
+      expect(() => embedFont(document, FONT, { writingMode: 'vertical', language })).toThrow(
+        expect.objectContaining({ name: 'InvalidArgumentError', reason: 'layout-tag' }),
+      );
+    }
   });
 
   it('refuses an unknown writing mode', () => {
@@ -98,6 +106,25 @@ describe('embedFont with writingMode', () => {
     expect(fontHostOf(document)?.fonts).toHaveLength(0);
     embedFont(document, flat);
     expect(fontHostOf(document)?.fonts).toHaveLength(1);
+  });
+
+  it('refuses a vertical handle for a CFF font with vmtx but no vertical origin, and accepts one whose OS/2 gives the origin', () => {
+    const options: SyntheticCffOptions = {
+      name: 'NoOrigin-Regular',
+      unitsPerEm: 1000,
+      glyphs: [
+        { advance: 1000, box: [100, -120, 900, 880] },
+        { advance: 1000, box: [50, -120, 950, 880] },
+      ],
+      characters: [[0x6f_22, 1]],
+      vertical: true,
+    };
+    const withoutOrigin = parseOpenTypeFont(syntheticCff({ ...options, os2: { version: 0, length: 68 } }));
+    expect(() => embedFont(createDocument(), withoutOrigin, { writingMode: 'vertical' })).toThrow(
+      expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-no-vertical-metrics' }),
+    );
+    const withOrigin = parseOpenTypeFont(syntheticCff(options));
+    expect(embedFont(createDocument(), withOrigin, { writingMode: 'vertical' })).toStrictEqual({ kind: 'PdfFont' });
   });
 });
 
@@ -148,6 +175,24 @@ describe('vertical show', () => {
       text.show('かー');
     }, 'JAN');
     expect(glyphs(document).map(glyph => glyph.gid)).toStrictEqual([VERTICAL_GLYPHS.ka, VERTICAL_GLYPHS.barVertHani]);
+  });
+
+  it('resolves the script of a character after one beyond the BMP', () => {
+    const astral = parseOpenTypeFont(
+      syntheticTrueType({ ...verticalFontOptions, characters: [...verticalFontOptions.characters, [0x2_00_0b, VERTICAL_GLYPHS.kan]] }),
+    );
+    const document = saved(
+      (text, _horizontal, vertical) => {
+        text.font(vertical, 10);
+        text.show('𠀋ー');
+      },
+      undefined,
+      astral,
+    );
+    expect(glyphs(document).map(glyph => [glyph.gid, glyph.text])).toStrictEqual([
+      [VERTICAL_GLYPHS.kan, '𠀋'],
+      [VERTICAL_GLYPHS.barVertHani, 'ー'],
+    ]);
   });
 
   it('refuses a transformed character the font gives no vertical alternate and draws it horizontally', () => {
@@ -210,6 +255,23 @@ describe('vertical drawGlyphs', () => {
   });
 });
 
+describe('vertical drawGlyphs under a rotated and scaled matrix', () => {
+  it('maps the position vector through the matrix', () => {
+    const document = saved((text, _horizontal, vertical) => {
+      text.drawGlyphs(
+        vertical,
+        [
+          { text: 'A', glyphs: [placed(VERTICAL_GLYPHS.latinA, -1250)] },
+          { text: '、', glyphs: [placed(VERTICAL_GLYPHS.comma, -1000)] },
+        ],
+        { size: 10, matrix: [0, 2, -1, 0, 100, 200] },
+      );
+    });
+    // A's vector (300, 880) maps to (−8.8, 6) and 、's (500, 880) to (−8.8, 10); the pen moves by (12.5, 0) after A and ends at (122.5, 200).
+    expect(pageContent(document, 0)).toContain('0 2 -1 0 91.2 206 Tm\n<0001> Tj\n0 2 -1 0 103.7 210 Tm\n<0002> Tj\n0 2 -1 0 122.5 200 Tm\n');
+  });
+});
+
 describe('fonts drawn in both writing modes', () => {
   it('writes two Type 0 fonts over one CIDFont, program and ToUnicode CMap', () => {
     const document = saved((text, horizontal, vertical) => {
@@ -230,30 +292,41 @@ describe('fonts drawn in both writing modes', () => {
     ]);
   });
 
-  it('writes the vertical Type 0 font when a loaded document draws a font vertically after drawing it horizontally', () => {
+  it.each([
+    ['horizontal', 'vertical'],
+    ['vertical', 'horizontal'],
+  ] as const)('writes the second Type 0 font when a loaded document draws a font %s, reads it, then draws it %s', (first, second) => {
     const document = loadDocument(sourcePdf());
-    const horizontal = embedFont(document, FONT);
-    const vertical = embedFont(document, FONT, { writingMode: 'vertical' });
-    document.page(0).appendContent(content => {
-      content.text(text => {
-        text.font(horizontal, 10);
-        text.show('漢');
+    const handles = { horizontal: embedFont(document, FONT), vertical: embedFont(document, FONT, { writingMode: 'vertical' }) };
+    const append = (mode: 'horizontal' | 'vertical'): void => {
+      document.page(0).appendContent(content => {
+        content.text(text => {
+          text.font(handles[mode], 10);
+          text.show('漢');
+        });
       });
-    });
+    };
+    append(first);
     // Reading the page builds the font's objects, so that the next append adds a Type 0 font to a font already built.
     expect(extractText(document, 0).glyphs).toHaveLength(1);
-    document.page(0).appendContent(content => {
-      content.text(text => {
-        text.font(vertical, 10);
-        text.show('漢');
-      });
-    });
+    append(second);
     const reloaded = loadDocument(document.save({ mode: 'full' }).toBytes());
-    expect(glyphs(reloaded).map(glyph => [glyph.gid, glyph.text, glyph.writingMode])).toStrictEqual([
-      [VERTICAL_GLYPHS.kan, '漢', 0],
-      [VERTICAL_GLYPHS.kan, '漢', 1],
+    const modes = { horizontal: 0, vertical: 1 } as const;
+    expect(extractText(reloaded, 0).glyphs.map(glyph => [glyph.gid, glyph.text, glyph.writingMode])).toStrictEqual([
+      [VERTICAL_GLYPHS.kan, '漢', modes[first]],
+      [VERTICAL_GLYPHS.kan, '漢', modes[second]],
     ]);
-    const fonts = extractText(reloaded, 0).glyphs.map(glyph => glyph.font);
-    expect(new Set(fonts).size).toBe(2);
+  });
+
+  it.each(['horizontal', 'vertical'] as const)('writes a Type 0 font for a %s handle that content selects and shows nothing with', idle => {
+    const document = saved((text, horizontal, vertical) => {
+      const handles = { horizontal, vertical };
+      text.font(handles[idle], 10);
+      text.font(handles[idle === 'horizontal' ? 'vertical' : 'horizontal'], 10);
+      text.show('漢');
+    });
+    const encodings = ['F1', 'F2'].map(name => objectText(entry(document, pageResource(document, 0, 'Font', name), 'Encoding')));
+    expect(encodings).toStrictEqual(idle === 'horizontal' ? ['/Identity-H', '/Identity-V'] : ['/Identity-V', '/Identity-H']);
+    expect(glyphs(document).map(glyph => glyph.gid)).toStrictEqual([VERTICAL_GLYPHS.kan]);
   });
 });
