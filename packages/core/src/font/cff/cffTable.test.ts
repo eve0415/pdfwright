@@ -420,6 +420,9 @@ describe('checkCffTable', () => {
         checkCffTable(patched(bytes, field, int32(second - start)), GLYPHS);
       }).not.toThrow();
       expect(failure(patched(bytes, field, int32(second + 1 - start)))).toStrictEqual(['font-invalid', field + 4]);
+      // The second INDEX holds one subroutine with an offSize of 1, so its offset array runs from its fourth byte to its fifth; one starting at the fifth overlaps that array and not the count.
+      expect(bytes[second + 2]).toBe(1);
+      expect(failure(patched(bytes, field, int32(second + 4 - start)))).toStrictEqual(['font-invalid', field + 4]);
     });
   });
 
