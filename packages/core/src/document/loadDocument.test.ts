@@ -741,7 +741,40 @@ const triesUnder = (bytes: Uint8Array, budget: number, tries: number): Array<rea
   return results;
 };
 
+// A cross-reference row for an object at `offset`.
+const row = (offset: number): string => `${String(offset).padStart(10, '0')} 00000 n\r\n`;
+// A file whose object 3, after its end-of-file marker, is a stream whose Length is wrong and whose endstream is followed by `spaces` spaces to the end of the file.
+const spacesToTheEnd = (spaces: number): Uint8Array => {
+  const head = `%PDF-1.7\n1 0 obj\n${catalog.body}\nendobj\n`;
+  const second = `2 0 obj\n${pages.body}\nendobj\n`;
+  const trailer = (third: number): string =>
+    `xref\n0 4\n0000000000 65535 f\r\n${row(head.length)}${row(head.length + second.length)}${row(third)}trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n${String(head.length + second.length)}\n%%EOF\n`;
+  const third = head.length + second.length + trailer(0).length;
+  return latin1Bytes(`${head}${second}${trailer(third)}3 0 obj <</Length 1>>stream\nabc\nendstream${' '.repeat(spaces)}`);
+};
+
+// How many tries at getting object 3 under a budget of `budget` bytes, each on a budget of its own, it takes to read it; undefined when `tries` are all refused.
+const triesToRead = (bytes: Uint8Array, budget: number, tries: number): number | undefined => {
+  const document = loadDocument(bytes);
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    try {
+      createBudget([document], { maxProcessedBytes: budget }).run(() => document.get(pdfReference(3, 0)));
+      return attempt;
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError)) {
+        throw error;
+      }
+    }
+  }
+  return undefined;
+};
+
 describe('streams whose Lengths do not hold, under a budget smaller than the file', () => {
+  it('reads on under the same budget past white space after a found endstream that runs to the end of the file', () => {
+    // At these sizes a refused read of the spaces ends exactly at the end of the file; the next try reads on from there.
+    expect([2978, 4979].map(spaces => triesToRead(spacesToTheEnd(spaces), 2000, 60))).toStrictEqual([3, 4]);
+  });
+
   it('reads on under the same budget past white space after a found endstream that one call cannot charge', () => {
     const bytes = spacesAfterEndstream(1);
     const tries = triesUnder(bytes, 8192, 20);

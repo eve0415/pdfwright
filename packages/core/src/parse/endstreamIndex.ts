@@ -160,8 +160,8 @@ export class EndstreamIndex {
     // The byte that ends the read is looked at without a charge, so the room holds one byte more than the meter has left.
     const room = Math.min(length, from.end + charged.remaining + 1);
     const run = this.source.blankRun(from.end, true, room, from.comment);
-    if (run.end === room && room < length) {
-      // White space or a comment fills the room and goes on, so the charge below, one byte more than the meter has left, refuses the read after this keeps it.
+    if (run.end === room) {
+      // White space or a comment fills the room, so the charge below can be one byte more than the meter has left, which refuses the read after this keeps it; the room can end at the end of the source, and the next read then ends there. A read that the charge does not refuse drops what this keeps.
       this.commentsReached.set(offset, run);
     }
     charged.charge(run.end - from.end);

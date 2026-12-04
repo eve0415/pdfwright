@@ -1,3 +1,5 @@
+import type { BlankReach } from './endstreamIndex.ts';
+
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
@@ -267,6 +269,19 @@ describe('endstream index', () => {
     expect(index.commentEnd(9, processedBytesBudget(0))).toStrictEqual({ end: 5137, read: 0 });
   });
 
+  it('keeps how far a refused read of white space got when it reaches the end of the source, so that the next read ends there', () => {
+    // Four spaces end the source; a budget of 3 bytes cannot charge them, and they and the end are read.
+    const index = new EndstreamIndex(new ByteSource(encode('endstream    ')));
+    const reach = (): BlankReach | string => {
+      try {
+        return index.commentEnd(9, processedBytesBudget(3));
+      } catch (error: unknown) {
+        return error instanceof ResourceLimitError ? error.reason : 'other';
+      }
+    };
+    expect([reach(), reach()]).toStrictEqual(['max-processed-bytes', { end: 13, read: 0 }]);
+  });
+
   it('reads keywords, runs of white space and comments without a charge when it is made to', () => {
     const source = new ByteSource(encode(`a endstream${' '.repeat(3000)}b endstream`));
     const index = new EndstreamIndex(source, 'uncharged');
@@ -349,6 +364,40 @@ describe('properties', () => {
           starts.map(start => [expectedBlankEnd(text, start, false), expectedBlankEnd(text, start, true)]),
         );
       }),
+    );
+  });
+
+  it('reads white space and comments after a keyword, retried under any budgets, to where a read of the whole text ends, charging each byte once', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.constantFrom(' ', '%', 'c', '\n', '\r', 'x'), { maxLength: 6 }),
+        fc.boolean(),
+        fc.array(fc.nat(4), { minLength: 1, maxLength: 4 }),
+        fc.nat(),
+        (tail, followed, budgets, cut) => {
+          // The tail runs to the end of the source, or a byte follows it.
+          const text = `endstream${tail.join('')}${followed ? 'y' : ''}`;
+          const bytes = encode(text);
+          const at = cut % (bytes.length + 1);
+          const index = new EndstreamIndex(new ByteSource([bytes.subarray(0, at), bytes.subarray(at)]));
+          const end = expectedBlankEnd(text, 9, true);
+          // Each refused read charges at least a byte it has not charged before, so the reads end within as many tries as the tail has bytes, and together charge each byte of it once.
+          let found: number | undefined;
+          let charged = 0;
+          for (let attempt = 0; found === undefined && attempt <= text.length; attempt++) {
+            const meter = processedBytesBudget(budgets[attempt % budgets.length] ?? 0);
+            try {
+              found = index.commentEnd(9, meter).end;
+            } catch (error: unknown) {
+              if (!(error instanceof ResourceLimitError)) {
+                throw error;
+              }
+            }
+            charged += meter.used;
+          }
+          expect([found, charged]).toStrictEqual([end, end - 9]);
+        },
+      ),
     );
   });
 
