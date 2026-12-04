@@ -401,12 +401,14 @@ describe('checkCffTable', () => {
 
     it('reads a Private DICT that two Font DICTs name once and refuses two that overlap', () => {
       const { bytes, layout } = tableOf(TWIN);
-      const [first = 0] = layout.privateDicts[0] ?? [];
+      const [first = 0, end = 0] = layout.privateDicts[0] ?? [];
       const [, second = 0] = layout.fontPrivateOffsets;
       expect(() => {
         checkCffTable(patched(bytes, second, int32(first)), GLYPHS);
       }).not.toThrow();
       expect(failure(patched(bytes, second, int32(first + 1)))).toStrictEqual(['font-invalid', second + 4]);
+      // The second Private DICT then shares only the first one's last byte.
+      expect(failure(patched(bytes, second, int32(end - 1)))).toStrictEqual(['font-invalid', second + 4]);
     });
 
     it('reads a local Subr INDEX that two Private DICTs name once and refuses two that overlap', () => {
