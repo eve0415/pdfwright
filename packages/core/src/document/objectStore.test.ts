@@ -1169,6 +1169,7 @@ describe('object store', () => {
     { length: 'a negative integer', reference: '2 0 R', value: '-1' },
     { length: 'a real', reference: '2 0 R', value: '11.0' },
     { length: 'a name', reference: '2 0 R', value: '/Eleven' },
+    { length: 'a reference naming another generation', reference: '2 1 R', value: '11' },
   ])('recovers a stream whose indirect Length is $length', ({ reference, value }) => {
     const { store, warnings } = storeOf([
       { number: 1, body: `<</Length ${reference}>>\nstream\nhello world\nendstream` },
@@ -1177,25 +1178,22 @@ describe('object store', () => {
     expect([data(store.resolve(1, 0)), warnings.map(warning => warning.code)]).toStrictEqual(['hello world', ['stream-length-recovered']]);
   });
 
+  // ISO 32000-1:2008, 7.5.8.3, Table 18: an object-stream member has generation 0, so 3 1 R names no object in use, as 4 1 R does for an object of the file.
   it.each([
-    { holder: 'an object-stream member', stream: 1, holderNumber: 3, offset: (_pdf: TestPdf) => 0 },
-    { holder: 'an object of the file', stream: 2, holderNumber: 4, offset: (pdf: TestPdf) => pdf.offsets.get(4) },
-    { holder: 'the stream being read', stream: 6, holderNumber: 6, offset: (pdf: TestPdf) => pdf.offsets.get(6) },
-  ])('applies the generation policy to an indirect Length naming another generation of $holder', ({ stream, holderNumber, offset }) => {
+    { holder: 'an object-stream member', stream: 1 },
+    { holder: 'an object of the file', stream: 2 },
+    { holder: 'the stream being read', stream: 6 },
+  ])('recovers a stream whose indirect Length names another generation of $holder under either generation policy', ({ stream }) => {
     const pdf = lengthsOfBothKinds();
-    const strict = storeFrom(pdf.bytes, lastSection(pdf.sections));
-    // The same holders named at their own generation give the Length with no warning.
-    expect([data(strict.store.resolve(7, 0)), data(strict.store.resolve(8, 0)), strict.warnings]).toStrictEqual(['hello world', 'hello world', []]);
-    expect(() => strict.store.resolve(stream, 0)).toThrow(GenerationMismatchError);
-    expect(() => strict.store.resolve(stream, 0)).toThrow(expect.objectContaining({ offset: offset(pdf) }));
-    const tolerant = storeFrom(pdf.bytes, lastSection(pdf.sections), { generationMismatch: 'null' });
-    expect([data(tolerant.store.resolve(stream, 0)), tolerant.warnings.map(warning => [warning.code, warning.objectNumber])]).toStrictEqual([
-      'hello world',
-      [
-        ['generation-mismatch', holderNumber],
-        ['stream-length-recovered', stream],
-      ],
-    ]);
+    for (const generationMismatch of ['error', 'null'] as const) {
+      const { store, warnings } = storeFrom(pdf.bytes, lastSection(pdf.sections), { generationMismatch });
+      // The same holders named at their own generation give the Length with no warning.
+      expect([data(store.resolve(7, 0)), data(store.resolve(8, 0)), warnings]).toStrictEqual(['hello world', 'hello world', []]);
+      expect([data(store.resolve(stream, 0)), warnings.map(warning => [warning.code, warning.objectNumber])]).toStrictEqual([
+        'hello world',
+        [['stream-length-recovered', stream]],
+      ]);
+    }
   });
 
   it('reads an object stream whose Length is one of its own members as unresolvable', () => {

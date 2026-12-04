@@ -358,21 +358,22 @@ export class ObjectStore {
   // ISO 32000-1:2008, 7.3.10, EXAMPLE 3: a stream's Length may be an indirect object, even one that follows the stream. A Length whose resolution is already in progress cannot be used.
   private resolveLength(objectNumber: number, generation: number): number | undefined {
     const entry = this.index.get(objectNumber);
-    if (entry.type !== IN_FILE && entry.type !== COMPRESSED) {
-      return undefined;
-    }
-    // A Length that names another generation is read as `resolve` reads the reference, from the index alone: it throws under the default policy and otherwise reads as null, which gives no length.
-    const expected = entry.type === IN_FILE ? entry.generation : 0;
-    if (generation !== expected) {
-      this.mismatched(objectNumber, generation, expected, entry.type === IN_FILE ? entry.location : 0);
-      return undefined;
-    }
     // ISO 32000-1:2008, 7.5.7 forbids storing "An object representing the value of the Length entry in an object stream dictionary" in an object stream; such a Length is read as unresolvable.
     if (this.inProgress(objectNumber) || (entry.type === COMPRESSED && this.inProgress(entry.location))) {
       return undefined;
     }
+    if (!this.namesInUse(objectNumber, generation)) {
+      return undefined;
+    }
     const value = this.load(objectNumber)?.value;
     return value?.kind === 'integer' && value.value >= 0 ? value.value : undefined;
+  }
+
+  // Whether `objectNumber generation R` names the object in use: an object of the file at its generation, or a member of an object stream at generation 0 (ISO 32000-1:2008, 7.5.8.3, Table 18).
+  // A stream's indirect Length that names another generation is not used, under either generationMismatch policy, so that a Length reference never makes a read fail: the stream's end is recovered as for any unusable Length.
+  private namesInUse(objectNumber: number, generation: number): boolean {
+    const entry = this.index.get(objectNumber);
+    return entry.type === IN_FILE ? entry.generation === generation : entry.type === COMPRESSED && generation === 0;
   }
 
   // Whether object `objectNumber` is being parsed, or decoded as an object stream.
