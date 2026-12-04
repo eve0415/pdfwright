@@ -9,13 +9,17 @@ import { describe, expect, it } from 'vitest';
 import { GenerationMismatchError } from '../error/generationMismatchError.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { listColorants } from '../inspect/colorants/listColorants.ts';
+import { listFonts } from '../inspect/fonts/listFonts.ts';
+import { walkPaints } from '../inspect/paints/walkPaints.ts';
+import { extractText } from '../inspect/text/extractText.ts';
 import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 import { ByteSource } from '../parse/byteSource.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
-import { buildPdf } from '../testing/pdfBuilder.ts';
+import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { ObjectIndex } from '../xref/objectIndex.ts';
 
 import { internalsOf } from './documentInternals.ts';
@@ -308,6 +312,67 @@ describe('object changes', () => {
       [
         ['generation-mismatch', 5],
         ['generation-mismatch', tolerantAdded.objectNumber],
+      ],
+    ]);
+  });
+
+  // The catalog's Extra entry names generation 1 of object 6, which nothing below reads; the page's content stream, its font and object 6 are changed and an object is added.
+  it('loads, inspects and saves a document with edited objects as under the lenient policy, while nothing reads one at another generation', () => {
+    const pdf = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R/Extra 6 1 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>' },
+          { number: 4, body: streamBody('', 'BT /F1 12 Tf (Hi) Tj ET 0.5 g 0 0 10 10 re f') },
+          { number: 5, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+          { number: 6, body: '(extra)' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]);
+    const courier = pdfDictionary(
+      new PdfDictionaryEntries([
+        [name('Type'), pdfName('Font')],
+        [name('Subtype'), pdfName('Type1')],
+        [name('BaseFont'), pdfName('Courier')],
+      ]),
+    );
+    const run = (generationMismatch: 'error' | 'null') => {
+      const document = loadDocument(pdf.bytes, { generationMismatch });
+      document.replaceStreamData(ref(4), latin1Bytes('1 0 0 rg BT /F1 12 Tf (Hello) Tj ET 0 0 20 20 re f'), { filter: 'FlateDecode' });
+      document.set(ref(5), courier);
+      document.set(ref(6), pdfInteger(6));
+      const added = document.object(pdfInteger(7));
+      const paints: Array<unknown> = [];
+      const walk = walkPaints(document, 0, paint => {
+        paints.push(paint);
+      });
+      const text = extractText(document, 0);
+      const fonts = listFonts(document);
+      const saved = [document.save({ mode: 'full' }).toBytes(), document.save({ mode: 'incremental' }).toBytes()].map(bytes => {
+        const reloaded = loadDocument(bytes);
+        return [reloaded.get(ref(5)), reloaded.get(ref(6)), reloaded.get(added)];
+      });
+      return {
+        inspected: [walk, paints, text, listColorants(document), fonts, document.get(added)],
+        text: text.glyphs.map(glyph => glyph.text).join(''),
+        fontNames: fonts.fonts.map(font => (font.name === undefined ? undefined : latin1Text(font.name))),
+        saved,
+        warnings: document.warnings.map(warning => warning.code),
+      };
+    };
+    const strict = run('error');
+    expect(strict).toStrictEqual(run('null'));
+    expect(strict.warnings).not.toContain('generation-mismatch');
+    // The inspections and both saves see the edits.
+    expect([strict.text, strict.fontNames, strict.saved]).toStrictEqual([
+      'Hello',
+      ['Courier'],
+      [
+        [courier, pdfInteger(6), pdfInteger(7)],
+        [courier, pdfInteger(6), pdfInteger(7)],
       ],
     ]);
   });
