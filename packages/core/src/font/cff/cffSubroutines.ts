@@ -1,8 +1,8 @@
 import type { CffIndex, CffLayout } from './cffTable.ts';
-import type { CharstringOwner } from './charstring.ts';
+import type { CharstringOwner, CharstringVisitor } from './charstring.ts';
 
 import { fdIndexOf, objectAt } from './cffTable.ts';
-import { subroutineBias, walkGlyph } from './charstring.ts';
+import { CharstringRefusalError, subroutineBias, walkGlyph } from './charstring.ts';
 
 /**
  * The subroutines a subset keeps and how its charstrings call them: the global subroutines and the subroutines of each local Subr INDEX kept, by source index in their new order, and each kept charstring with its calls renumbered.
@@ -49,11 +49,24 @@ const numbering = (kept: ReadonlyArray<number>): ReadonlyMap<number, number> => 
 
 const all = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
 
+// Whether walkGlyph walks the glyph to its end, reporting to `visitor`, rather than refusing it.
+const walks = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor): boolean => {
+  try {
+    walkGlyph(table, layout, glyph, visitor);
+    return true;
+  } catch (error) {
+    if (error instanceof CharstringRefusalError) {
+      return false;
+    }
+    throw error;
+  }
+};
+
 /**
  * Plans the subroutines of a subset of `glyphs` (Adobe Technical Note #5177, 2.3 and 4.7) by walking each distinct glyph, .notdef included, with walkGlyph: only the global subroutines and the local subroutines of each Subr INDEX that the walks reach are kept, numbered in source order, and each call's operand is rewritten for the new number and the bias of the new count.
  * A global subroutine's call of a local one names a subroutine of the Subr INDEX of the glyph's Font DICT, so where glyphs whose Font DICTs have different local Subr INDEXes reach one global subroutine that calls local ones, each of those INDEXes is kept whole under its own numbers and that subroutine's local calls are left as they are.
  * Every subroutine is kept under its own number when a renumbered program could not be written exactly: when a call's subroutine number is not the integer written just before it in the same charstring, which a number written in the 16.16 fixed form is not, when one charstring is walked with hint masks of different lengths at one offset, so that its bytes parse differently from different callers, or when a rewritten charstring would be longer than 65,535 bytes.
- * The walks throw what walkGlyph throws; each costs at most charstringStepLimit steps.
+ * So is it when walkGlyph refuses any of the glyphs, for whatever reason, as a reader that draws what the font has can still draw a program that holds it whole; each walk costs at most charstringStepLimit steps, past which it is refused.
  */
 export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: ReadonlyArray<number>): SubroutinePlan => {
   const distinct = [...new Set([0, ...glyphs])];
@@ -66,38 +79,42 @@ export const planSubroutines = (table: Uint8Array, layout: CffLayout, glyphs: Re
   let exact = true;
   for (const glyph of distinct) {
     const subrs = localsOf(table, layout, glyph);
-    walkGlyph(table, layout, glyph, {
-      mask: (_, owner, at, bytes) => {
-        const key = `${ownerKey(owner)}@${String(at)}`;
-        if ((masks.get(key) ?? bytes.length) !== bytes.length) {
-          exact = false;
-        }
-        masks.set(key, bytes.length);
-      },
-      call: ({ owner, at, operand, kind, index }) => {
-        if (operand === undefined) {
-          exact = false;
-          return;
-        }
-        const key = ownerKey(owner);
-        const owned = sites.get(key) ?? new Map<number, Site>();
-        sites.set(key, owned);
-        // One parse of a charstring, which equal hint mask lengths make sure of, puts its calls and their operands at the same offsets.
-        owned.set(at, { operand, kind, index });
-        if (kind === 'global') {
-          globals.add(index);
-        } else if (subrs !== undefined) {
-          const reached = locals.get(subrs) ?? new Set<number>();
-          reached.add(index);
-          locals.set(subrs, reached);
-          if (owner.kind === 'global') {
-            const under = globalLocals.get(owner.index) ?? new Set<CffIndex>();
-            under.add(subrs);
-            globalLocals.set(owner.index, under);
+    if (
+      !walks(table, layout, glyph, {
+        mask: (_, owner, at, bytes) => {
+          const key = `${ownerKey(owner)}@${String(at)}`;
+          if ((masks.get(key) ?? bytes.length) !== bytes.length) {
+            exact = false;
           }
-        }
-      },
-    });
+          masks.set(key, bytes.length);
+        },
+        call: ({ owner, at, operand, kind, index }) => {
+          if (operand === undefined) {
+            exact = false;
+            return;
+          }
+          const key = ownerKey(owner);
+          const owned = sites.get(key) ?? new Map<number, Site>();
+          sites.set(key, owned);
+          // One parse of a charstring, which equal hint mask lengths make sure of, puts its calls and their operands at the same offsets.
+          owned.set(at, { operand, kind, index });
+          if (kind === 'global') {
+            globals.add(index);
+          } else if (subrs !== undefined) {
+            const reached = locals.get(subrs) ?? new Set<number>();
+            reached.add(index);
+            locals.set(subrs, reached);
+            if (owner.kind === 'global') {
+              const under = globalLocals.get(owner.index) ?? new Set<CffIndex>();
+              under.add(subrs);
+              globalLocals.set(owner.index, under);
+            }
+          }
+        },
+      })
+    ) {
+      return wholePlan(table, layout, distinct);
+    }
   }
   const whole = new Set<CffIndex>();
   for (const under of globalLocals.values()) {

@@ -1,14 +1,16 @@
 import type { FontObjects } from '../../document/fontRecord.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { CharstringRefusalKind } from '../cff/charstring.ts';
 import type { CffOutlineInternals, TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
 import { objectAt } from '../cff/cffTable.ts';
-import { walkGlyph } from '../cff/charstring.ts';
+import { CharstringRefusalError, walkGlyph } from '../cff/charstring.ts';
 
 import { cidWidths } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
@@ -214,10 +216,23 @@ export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutli
   build: (units, firstNumber, taken, fractionDigits) => trueTypeObjects(font, internals, units, firstNumber, taken, fractionDigits),
 });
 
+// Why walkGlyph refuses a glyph, or undefined when it walks to its end.
+const refusalOf = (table: Uint8Array, layout: CffOutlineInternals['cff'], glyph: number): CharstringRefusalKind | undefined => {
+  try {
+    walkGlyph(table, layout, glyph);
+    return undefined;
+  } catch (error) {
+    if (error instanceof CharstringRefusalError) {
+      return error.kind;
+    }
+    throw error;
+  }
+};
+
 /**
  * The program of a font with CFF outlines, written as five objects: those compositeObjects writes, with a CIDFontType0 descendant, which has no CIDToGIDMap (Table 117), and the program as FontFile3 with Subtype CIDFontType0C (9.9, Tables 126 and 127).
  * The program is the CID-keyed CFF subset of cffSubset, whose glyph c is CID c, so a glyph shown by several CIDs is copied once for each; those copies, .notdef's included, may take at most the source `CFF ` table's length as the font holds them; renumbered subroutine calls lengthen them to at most twice that. A name-keyed font becomes CID-keyed in it, and it keeps only the subroutines its glyphs reach.
- * Each glyph's charstring, and .notdef's, is walked with the subroutines it calls when content first shows it (walkGlyph), so a malformed charstring refuses that content and a build has nothing to refuse.
+ * A build walks each glyph's charstring, and .notdef's, with the subroutines it calls (walkGlyph) to plan the subroutines, and when it refuses one, for whatever reason, keeps every subroutine whole as the font has it, so a build has nothing to refuse. Content that first shows a glyph of a name-keyed font walks it, and .notdef, and throws UnsupportedFeatureError reason `font-cff-seac` when the walk ends in the deprecated seac form of endchar, whose StandardEncoding codes the CID-keyed program cannot resolve; no other charstring is refused.
  * It carries a subset tag (9.6.4) that `taken` does not hold, computed from the finished program, and BaseFont is its CFF name with that tag (Table 117). StemV is the StdVW of the first Font DICT written whose StdVW gives a StemV from 0 to 1,000, else the estimate from usWeightClass; CapHeight is `OS/2` sCapHeight, else the ascent.
  * Every other number the descriptor and widths hold comes from an sfnt table field of 16 bits or a 16.16 fixed value, and every number the program holds is copied as the source's bytes or written by cffSubset from counts and offsets, so a build has no number to refuse.
  */
@@ -225,7 +240,7 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
   const table = internals.tables.get('CFF ') ?? new Uint8Array();
   const { cff } = internals;
   const stems = stemVs(internals, font.unitsPerEm);
-  // The glyphs whose walks succeeded; a walk depends on the glyph alone, so none is walked twice.
+  // The glyphs of a name-keyed font found not to end in seac; a walk depends on the glyph alone, so none is walked twice.
   const checked = new Set<number>();
   return {
     objectCount: 5,
@@ -237,14 +252,22 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
       },
       limit: table.length,
     },
-    checkGlyphs: glyphs => {
-      for (const glyph of [0, ...glyphs]) {
-        if (!checked.has(glyph)) {
-          walkGlyph(table, cff, glyph);
-          checked.add(glyph);
-        }
-      }
-    },
+    checkGlyphs:
+      cff.keying === 'cid'
+        ? () => undefined
+        : glyphs => {
+            for (const glyph of [0, ...glyphs]) {
+              if (!checked.has(glyph)) {
+                if (refusalOf(table, cff, glyph) === 'seac') {
+                  throw new UnsupportedFeatureError(
+                    'a glyph of a name-keyed CFF font ends with the deprecated seac form of endchar, which composes glyphs by StandardEncoding codes',
+                    'font-cff-seac',
+                  );
+                }
+                checked.add(glyph);
+              }
+            }
+          },
     build: (units, firstNumber, taken, fractionDigits) => {
       const name = baseFontName(font.postScriptName, font.familyName);
       const subset = cffSubset(table, cff, name, units.glyphs);

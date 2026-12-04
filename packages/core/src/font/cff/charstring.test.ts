@@ -3,13 +3,18 @@ import type { CharstringVisitor, SubroutineCall } from './charstring.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { ParseError } from '../../error/parseError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 
 import { checkCffTable, objectAt } from './cffTable.ts';
-import { cffGlyphBoxes, charstringStepLimit, MAX_CHARSTRING_LENGTH, MAX_REUSED_WALKS, subroutineBias, walkGlyph } from './charstring.ts';
+import {
+  cffGlyphBoxes,
+  CharstringRefusalError,
+  charstringStepLimit,
+  MAX_CHARSTRING_LENGTH,
+  MAX_REUSED_WALKS,
+  subroutineBias,
+  walkGlyph,
+} from './charstring.ts';
 
 // Adobe Technical Note #5177, Appendix A: the operators by name, each one byte or 12 and a second byte.
 const OPERATORS = {
@@ -125,27 +130,21 @@ const record = ({ table, layout }: Font, extra: CharstringVisitor = {}) => {
 
 const walked = (...tokens: ReadonlyArray<Token>) => record(fontOf(program(...tokens)));
 
-// What a walk of glyph 1 throws: the error's class and reason, and its offset counted from the start of the charstring `from` names.
+// What a walk of glyph 1 throws, a CharstringRefusalError: its kind, and its offset counted from the start of the charstring `from` names.
 const refusal = (font: Font, from: 'glyph' | 'global' = 'glyph', visitor: CharstringVisitor = {}) => {
   const start = from === 'glyph' ? objectAt(font.table, font.layout.charStrings, 1)[0] : objectAt(font.table, font.layout.globalSubrs, 0)[0];
   try {
     walkGlyph(font.table, font.layout, 1, visitor);
   } catch (error) {
-    if (error instanceof ParseError) {
-      return { error: 'ParseError', reason: error.reason, at: error.offset - start };
-    }
-    if (error instanceof ResourceLimitError) {
-      return { error: 'ResourceLimitError', reason: error.reason, at: (error.offset ?? 0) - start };
-    }
-    if (error instanceof UnsupportedFeatureError) {
-      return { error: 'UnsupportedFeatureError', reason: error.reason };
+    if (error instanceof CharstringRefusalError) {
+      return { kind: error.kind, at: error.offset - start };
     }
     throw error;
   }
   return undefined;
 };
 
-const invalidAt = (at: number) => ({ error: 'ParseError', reason: 'font-invalid', at });
+const invalidAt = (at: number) => ({ kind: 'invalid', at });
 
 const ones = (count: number): Array<number> => Array.from({ length: 2 * count }, () => 1);
 
@@ -270,10 +269,10 @@ describe('walkGlyph', () => {
       const unit = { raw: [255, 0, 0, 0, 1] };
       const sixtyFourth = { raw: [255, 0, 0, 4, 0] };
       const epsilon = [30_000, unit, unit, 'mul', sixtyFourth, 'mul', 'add'] as const;
-      expect(walked(0, 0, 'rmoveto', -10_000, 0, 10_000, 0, ...epsilon, 0, 'rrcurveto', 'endchar').bounds).toStrictEqual([-3750, 0, 30_000.000_000_000_004, 0]);
+      expect(walked(0, 0, 'rmoveto', -10_000, 0, 10_000, 0, ...epsilon, 0, 'rrcurveto', 'endchar').bounds).toStrictEqual([-3750, 0, 30_000 + 2 ** -38, 0]);
       expect(
         walked(0, 0, 'rmoveto', -100, 0, 100, 0, 300, unit, unit, 'mul', { raw: [255, 0, 0, 0, 16] }, 'mul', 'add', 0, 'rrcurveto', 'endchar').bounds,
-      ).toStrictEqual([-37.5, 0, 300.000_000_000_000_06, 0]);
+      ).toStrictEqual([-37.5, 0, 300 + 2 ** -44, 0]);
     });
 
     it('bounds what it draws, not where it moves, and reports a glyph that draws nothing as empty', () => {
@@ -470,7 +469,7 @@ describe('walkGlyph', () => {
     ] as const)('nests calls 10 deep and refuses an 11th level when the subroutine at the bottom is %s', (_, visitor) => {
       // The chain of 5 runs from depth 1 to 5 when the glyph calls it, and from 6 to 10 below a prefix of 5, or 7 to 11 below a prefix of 6.
       expect(refusal(chain(5, 5), 'glyph', visitor)).toBeUndefined();
-      expect(refusal(chain(5, 6), 'glyph', visitor)).toStrictEqual(expect.objectContaining({ error: 'ResourceLimitError', reason: 'font-charstring-depth' }));
+      expect(refusal(chain(5, 6), 'glyph', visitor)).toStrictEqual(expect.objectContaining({ kind: 'depth' }));
     });
   });
 
@@ -499,7 +498,7 @@ describe('walkGlyph', () => {
       const atLimit = budgeted(2141, 2);
       expect(walkGlyph(atLimit.table, atLimit.layout, 1).steps).toBe(4288);
       // The step past the limit is the glyph's endchar.
-      expect(refusal(budgeted(2141, 3))).toStrictEqual({ error: 'ResourceLimitError', reason: 'font-charstring-steps', at: 2 });
+      expect(refusal(budgeted(2141, 3))).toStrictEqual({ kind: 'steps', at: 2 });
     });
   });
 
@@ -548,7 +547,7 @@ describe('walkGlyph', () => {
       ['transient element −1', [-1, 'get', 'endchar'], 1],
       ['an operator with too few arguments', [1, 'add', 'endchar'], 1],
       ['a result no double holds', [32_767, ...Array.from({ length: 7 }, () => ['dup', 'mul'] as const).flat(), 'endchar'], 29],
-    ] as const)('refuses %s with font-invalid at its offset', (_, tokens, at) => {
+    ] as const)('refuses %s as invalid at its offset', (_, tokens, at) => {
       expect(refusal(fontOf(program(...tokens), { globals: [program(1, 'hlineto', 'return')] }))).toStrictEqual(invalidAt(at));
     });
 
@@ -568,10 +567,10 @@ describe('walkGlyph', () => {
     });
 
     it.each([
-      ['four endchar arguments', [1, 2, 3, 4, 'endchar']],
-      ['four endchar arguments after a width', [7, 1, 2, 3, 4, 'endchar']],
-    ] as const)('refuses the seac form of endchar, %s, with font-cff-seac', (_, tokens) => {
-      expect(refusal(fontOf(program(...tokens)))).toStrictEqual({ error: 'UnsupportedFeatureError', reason: 'font-cff-seac' });
+      ['four endchar arguments', [1, 2, 3, 4, 'endchar'], 4],
+      ['four endchar arguments after a width', [7, 1, 2, 3, 4, 'endchar'], 5],
+    ] as const)('refuses the seac form of endchar, %s, as seac at the endchar', (_, tokens, at) => {
+      expect(refusal(fontOf(program(...tokens)))).toStrictEqual({ kind: 'seac', at });
     });
   });
 });

@@ -1,11 +1,6 @@
 import type { Rectangle } from '../fontModel.ts';
 import type { CffIndex, CffLayout } from './cffTable.ts';
 
-import { ParseError } from '../../error/parseError.ts';
-import { PdfwrightError } from '../../error/pdfwrightError.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-
 import { fdIndexOf, objectAt } from './cffTable.ts';
 
 // A Type 2 charstring interpreter (Adobe Technical Note #5177, The Type 2 Charstring Format). Every offset an error reports is in the CFF table.
@@ -30,6 +25,22 @@ export const charstringStepLimit = (length: number): number => 4096 + 64 * lengt
 
 /** The most subroutine walks one glyph's walk keeps for reuse; each holds at most MAX_CHARSTRING_ARGUMENTS arguments, so what a walk retains is bounded whatever its step budget. Past it, calls are walked in full, within the step budget. */
 export const MAX_REUSED_WALKS = 1024;
+
+/** Why walkGlyph stops before the end of a glyph: `invalid` for a charstring that breaks a rule of Adobe Technical Note #5177, `seac` for endchar with the four arguments of the deprecated seac form (Appendix C), `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH, and `steps` for a walk past charstringStepLimit. */
+export type CharstringRefusalKind = 'invalid' | 'seac' | 'depth' | 'steps';
+
+/** What walkGlyph throws for a glyph it does not walk to its end, with the offset in the CFF table where it stopped. Library internal: a font program keeps its subroutines whole when a glyph it holds is refused (planSubroutines), and only a name-keyed font's seac reaches content, as UnsupportedFeatureError reason `font-cff-seac`. */
+export class CharstringRefusalError extends Error {
+  readonly kind: CharstringRefusalKind;
+  readonly offset: number;
+
+  constructor(kind: CharstringRefusalKind, message: string, offset: number) {
+    super(message);
+    this.name = 'CharstringRefusalError';
+    this.kind = kind;
+    this.offset = offset;
+  }
+}
 
 /** The bias added to a subroutine number to give its index in an INDEX of `count` subroutines (Adobe Technical Note #5177, 4.7). */
 export const subroutineBias = (count: number): number => (count < 1240 ? 107 : count < 33_900 ? 1131 : 32_768);
@@ -100,7 +111,7 @@ interface Frame {
   depth: number;
 }
 
-const invalid = (message: string, offset: number): ParseError => new ParseError(message, offset, 'font-invalid');
+const invalid = (message: string, offset: number): CharstringRefusalError => new CharstringRefusalError('invalid', message, offset);
 
 // Adobe Technical Note #5177, 4.1: the arguments of hflex (12 34), flex (12 35), hflex1 (12 36) and flex1 (12 37).
 const FLEX_ARGUMENTS = new Map([
@@ -155,7 +166,7 @@ const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): numb
  * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
  * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
  * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
- * Throws ParseError reason `font-invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; UnsupportedFeatureError reason `font-cff-seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and ResourceLimitError reason `font-charstring-depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `font-charstring-steps` past charstringStepLimit.
+ * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit.
  */
 export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor = {}): GlyphWalk => {
   const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
@@ -191,7 +202,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
   const charge = (count: number, at: number): void => {
     steps += count;
     if (steps > limit) {
-      throw new ResourceLimitError('font-charstring-steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
+      throw new CharstringRefusalError('steps', `the walk of glyph ${String(glyph)} takes more than ${String(limit)} steps`, at);
     }
   };
 
@@ -370,7 +381,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     }
     visitor.call?.({ owner: frame.owner, at, operand, kind, index });
     if (frames.length > MAX_SUBROUTINE_DEPTH) {
-      throw new ResourceLimitError('font-charstring-depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
+      throw new CharstringRefusalError('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
     }
     const owner: CharstringOwner = kind === 'local' ? { kind, subrs, index } : { kind, index };
     const key = reuse
@@ -381,7 +392,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     const summary = key === undefined ? undefined : summaries.get(key);
     if (summary !== undefined) {
       if (frames.length + summary.depth > MAX_SUBROUTINE_DEPTH) {
-        throw new ResourceLimitError('font-charstring-depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
+        throw new CharstringRefusalError('depth', `subroutine calls are nested more than ${String(MAX_SUBROUTINE_DEPTH)} deep`, at);
       }
       frame.depth = Math.max(frame.depth, summary.depth + 1);
       if (summary.box !== undefined) {
@@ -577,10 +588,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
       case 14: {
         readWidth(stack.length === 1 || stack.length === 5);
         if (stack.length === 4) {
-          throw new UnsupportedFeatureError(
-            'a charstring ends with the deprecated seac form of endchar, which composes standard-encoded glyphs',
-            'font-cff-seac',
-          );
+          throw new CharstringRefusalError('seac', 'a charstring ends with the deprecated seac form of endchar, which composes standard-encoded glyphs', at);
         }
         expect(count => count === 0, 'endchar', at);
         ended = true;
@@ -806,7 +814,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
 const MAX_GLYPH_EMS = 16;
 
 /**
- * Looks up the bounds of glyphs of a CFF font in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph whose walk throws or uses random, and a box wider or taller than 16 ems.
+ * Looks up the bounds of glyphs of a CFF font in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems.
  * Each glyph is walked at most once per lookup function.
  */
 export const cffGlyphBoxes = (table: Uint8Array, layout: CffLayout, unitsPerEm: number): ((glyph: number) => Rectangle | 'empty' | undefined) => {
@@ -827,7 +835,7 @@ export const cffGlyphBoxes = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
         box = [bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm];
       }
     } catch (error) {
-      if (!(error instanceof PdfwrightError)) {
+      if (!(error instanceof CharstringRefusalError)) {
         throw error;
       }
     }

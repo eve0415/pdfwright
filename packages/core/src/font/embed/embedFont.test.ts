@@ -32,6 +32,7 @@ import { buildPdf } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { wholePlan } from '../cff/cffSubroutines.ts';
 import { cffSubset, hasUnitsPerEmScale } from '../cff/cffSubset.ts';
 import { checkCffTable, objectAt } from '../cff/cffTable.ts';
 import { walkGlyph } from '../cff/charstring.ts';
@@ -987,6 +988,29 @@ const paths = (program: Uint8Array, glyphCount: number): Array<Array<string>> =>
   });
 };
 
+// Shows B, then A with the CFF font, and draws A again with drawGlyphs.
+const shapePage = (font: OpenTypeFont): LoadedDocument => {
+  const document = createDocument();
+  const handle = embedFont(document, font);
+  document.addPage({ mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) }).draw(content => {
+    content.text(writer => {
+      writer.font(handle, 72);
+      writer.matrix(1, 0, 0, 1, 50, 100);
+      writer.show('BA');
+      writer.drawGlyphs(handle, [{ text: 'A', glyphs: [{ glyphId: 1, xAdvance: 600, yAdvance: 0, xOffset: 0, yOffset: 0 }] }], {
+        size: 72,
+        matrix: [1, 0, 0, 1, 50, 20],
+      });
+    });
+  });
+  return loadDocument(document.save().toBytes());
+};
+// The program cffSubset writes for B and A with every subroutine kept whole under its own number.
+const wholeShapeProgram = (font: OpenTypeFont): Uint8Array => {
+  const table = font.table('CFF ') ?? new Uint8Array();
+  const layout = checkCffTable(table, 3);
+  return cffSubset(table, layout, 'Shape-Regular', Uint16Array.of(2, 1), wholePlan(table, layout, [2, 1])).bytes;
+};
 describe('embedFont with CFF outlines', () => {
   it('writes the Type 0 font, a CIDFontType0 without CIDToGIDMap, the descriptor, the CFF program as FontFile3 and the ToUnicode CMap as objects 5 to 9', () => {
     const document = drawn('ABA', CFF_FONT);
@@ -1144,29 +1168,98 @@ describe('embedFont with CFF outlines', () => {
         [0, 2].map(glyph => SOURCE_CHARSTRINGS[glyph]),
       );
     });
+  });
 
-    it.each([
-      ['a glyph shown', 1, 'A'],
-      ['.notdef, which the first content checks', 0, 'B'],
-    ] as const)('refuses content when the charstring of %s is malformed, recording nothing, so that a build cannot fail on it', (_, glyph, text) => {
-      // A line before the first moveto, at the start of the charstring.
-      const glyphs = CFF_OPTIONS.glyphs.map((entry, index) => (index === glyph ? { ...entry, data: [139, 139, 5, 14] } : entry));
-      const font = cffFontOf({ glyphs });
-      const table = font.table('CFF ') ?? new Uint8Array();
-      const start = objectAt(table, checkCffTable(table, 5).charStrings, glyph)[0];
-      const document = createDocument();
-      const handle = embedFont(document, font);
-      expect(() => {
-        drawCff(document, handle, writer => {
-          writer.show(text);
-        });
-      }).toThrow(ParseError);
-      expect(() => {
-        drawCff(document, handle, writer => {
-          writer.show(text);
-        });
-      }).toThrow(expect.objectContaining({ reason: 'font-invalid', offset: start + 2 }));
-      expect([fontHostOf(document)?.fonts[0]?.unitCount(), listFonts(loadDocument(document.save().toBytes())).fonts]).toStrictEqual([0, []]);
+  describe('a charstring the walk stops in', () => {
+    // 500, −500, the square they draw from the current point, and a moveto to the origin.
+    const P = [248, 136];
+    const N = [252, 136];
+    const SQUARE = [...P, ...P, ...N, 6];
+    const MOVE = [139, 139, 21];
+    // Three global subroutines and two local ones that each draw a line; B calls global 2 and local 1, so that a pruned program would leave the others out and renumber its calls.
+    const GLOBALS = [
+      [...P, 6, 11],
+      [...P, 7, 11],
+      [...N, 6, 11],
+    ];
+    const LOCALS = [
+      [...P, 6, 11],
+      [...N, 6, 11],
+    ];
+    // A chain of `depth` global subroutines after the three above, each calling the next and the last drawing a line; A calls its first, global 3.
+    const chain = (depth: number): Array<Array<number>> =>
+      Array.from({ length: depth }, (_, index) => (index === depth - 1 ? [...P, 6, 11] : [36 + index, 29, 11]));
+    const SHAPES: ReadonlyArray<
+      readonly [string, { readonly a: ReadonlyArray<number>; readonly notdef?: ReadonlyArray<number>; readonly globals?: ReadonlyArray<ReadonlyArray<number>> }]
+    > = [
+      ['calls nested 11 deep', { a: [...MOVE, 35, 29, ...SQUARE, 14], globals: [...GLOBALS, ...chain(11)] }],
+      ['calls nested 16 deep', { a: [...MOVE, 35, 29, ...SQUARE, 14], globals: [...GLOBALS, ...chain(16)] }],
+      ['a subroutine with no return', { a: [...MOVE, 35, 29, ...P, 7, 14], globals: [...GLOBALS, [...P, 6]] }],
+      ['a glyph with no endchar', { a: [...MOVE, ...SQUARE] }],
+      ['reserved operator 2', { a: [...MOVE, 2, ...SQUARE, 14] }],
+      ['reserved operator 12 8', { a: [...MOVE, 12, 8, ...SQUARE, 14] }],
+      ['hstem after the first moveto, before any segment', { a: [...MOVE, 149, 159, 1, ...SQUARE, 14] }],
+      ['vstem after the first hintmask', { a: [149, 159, 18, 19, 0x80, 149, 159, 3, ...MOVE, ...SQUARE, 14] }],
+      ['a line before the first moveto', { a: [...SQUARE, 14] }],
+      ['a .notdef with no endchar', { a: [...MOVE, ...SQUARE, 14], notdef: [...MOVE, ...SQUARE] }],
+      ['a .notdef with a reserved operator', { a: [...MOVE, ...SQUARE, 14], notdef: [...MOVE, 2, ...SQUARE, 14] }],
+      ['endchar with nine arguments', { a: [...MOVE, ...SQUARE, 140, 141, 142, 143, 144, 145, 146, 147, 148, 14] }],
+      ['endchar with two arguments', { a: [...MOVE, ...SQUARE, 140, 141, 14] }],
+      ['rlineto with three arguments', { a: [...MOVE, 140, 141, 142, 5, ...SQUARE, 14] }],
+      // 6 bytes, so 4,480 steps, calling a global subroutine of 1,500 lines of three steps each.
+      ['a walk past its step budget', { a: [...MOVE, 35, 29, 14], globals: [...GLOBALS, [...Array.from({ length: 1500 }, () => [140, 140, 5]).flat(), 11]] }],
+    ];
+    const shapeFont = (shape: (typeof SHAPES)[number][1], keying: 'cid' | 'name', a = shape.a): OpenTypeFont =>
+      parseOpenTypeFont(
+        syntheticCff({
+          name: 'Shape-Regular',
+          unitsPerEm: 1000,
+          glyphs: [
+            { advance: 500, data: shape.notdef ?? [...MOVE, ...SQUARE, 14] },
+            { advance: 600, box: [0, 0, 500, 500], data: a },
+            // A name-keyed font has no local subroutines here, so B calls only global 2.
+            { advance: 700, box: [-500, 0, 0, 500], data: keying === 'cid' ? [...MOVE, 34, 29, ...P, 7, 33, 10, 14] : [...MOVE, 34, 29, ...P, 7, 14] },
+          ],
+          characters: [
+            [0x41, 1],
+            [0x42, 2],
+          ],
+          globalSubrs: shape.globals ?? GLOBALS,
+          keying: keying === 'cid' ? { kind: 'cid', fontDicts: [{ localSubrs: LOCALS }] } : { kind: 'name' },
+        }),
+      );
+    // The content the same page had when a CFF font's charstrings were copied unread.
+    const CONTENT =
+      'q\nBT\n/F1 72 Tf\n1 0 0 1 50 100 Tm\n<00010002> Tj\n/F1 72 Tf\n0 Tc\n100 Tz\n0 Ts\n0 Tr\n1 0 0 1 50 20 Tm\n<0002> Tj\n1 0 0 1 93.2 20 Tm\nET\nQ\n';
+
+    it.each(SHAPES)('embeds a CID-keyed font whose glyph has %s, with every subroutine whole and the content it was drawn with before', (_, shape) => {
+      const font = shapeFont(shape, 'cid');
+      const document = shapePage(font);
+      expect([streamData(cffObjectsOf(document)[3] ?? { kind: 'null' }), ascii(streamData(document.get(pdfReference(4, 0))))]).toStrictEqual([
+        wholeShapeProgram(font),
+        CONTENT,
+      ]);
+    });
+
+    it.each(SHAPES)('embeds a name-keyed font whose glyph has %s, with every subroutine whole', (_, shape) => {
+      const font = shapeFont(shape, 'name');
+      expect(streamData(cffObjectsOf(shapePage(font))[3] ?? { kind: 'null' })).toStrictEqual(wholeShapeProgram(font));
+    });
+
+    it('embeds a CID-keyed font whose glyph ends with the seac form of endchar, as the font has it', () => {
+      const font = shapeFont({ a: [...MOVE, ...SQUARE, 139, 139, 172, 204, 14] }, 'cid');
+      const document = shapePage(font);
+      expect([streamData(cffObjectsOf(document)[3] ?? { kind: 'null' }), ascii(streamData(document.get(pdfReference(4, 0))))]).toStrictEqual([
+        wholeShapeProgram(font),
+        CONTENT,
+      ]);
+    });
+
+    it('prunes the subroutines of the same font when its glyphs walk to their ends', () => {
+      const font = shapeFont({ a: [...MOVE, ...SQUARE, 14] }, 'cid');
+      const program = streamData(cffObjectsOf(shapePage(font))[3] ?? { kind: 'null' });
+      const layout = checkCffTable(program, 3);
+      expect([layout.globalSubrs.count, program.length < wholeShapeProgram(font).length]).toStrictEqual([1, true]);
     });
   });
 

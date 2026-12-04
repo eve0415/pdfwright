@@ -235,6 +235,35 @@ describe('planSubroutines', () => {
       expect(walks[1]?.[0].events).toStrictEqual(['M 0 0', 'L 8 0']);
     });
 
+    it.each([
+      ['a glyph shown', [1, 2]],
+      ['.notdef', [2]],
+    ] as const)('keeps them when the walk of %s stops before its end, here at calls nested 11 deep', (_, shown) => {
+      // Globals 0 to 10 chain down to a line, 11 levels below glyph 1 and .notdef; glyph 2 calls global 12 alone.
+      const deep = Array.from({ length: 11 }, (_, index) => (index === 10 ? line(11) : [...integer(index + 1 - 107), CALLGSUBR, RETURN]));
+      const all = [...deep, line(12), line(13)];
+      const table = syntheticCffTable({
+        name: 'Prune',
+        characters: [],
+        glyphs: [
+          { advance: 0, data: shown.length === 1 ? [...start, ...integer(-107), CALLGSUBR, ENDCHAR] : [ENDCHAR] },
+          { advance: 0, data: [...start, ...integer(-107), CALLGSUBR, ENDCHAR] },
+          { advance: 0, data: [...start, ...integer(12 - 107), CALLGSUBR, ENDCHAR] },
+        ],
+        keying: { kind: 'cid', fontDicts: [{ localSubrs: 'none' }] },
+        globalSubrs: all,
+      }).bytes;
+      const font = { table, layout: checkCffTable(table, 3) };
+      const plan = planSubroutines(font.table, font.layout, shown);
+      expect([plan.renumbered, plan.globals]).toStrictEqual([false, all.map((__, index) => index)]);
+      const subset = cffSubset(table, font.layout, 'Prune', Uint16Array.from(shown));
+      const layout = checkCffTable(subset.bytes, shown.length + 1);
+      expect([charstrings(subset.bytes, layout.charStrings), charstrings(subset.bytes, layout.globalSubrs)]).toStrictEqual([
+        charstrings(table, font.layout.charStrings).filter((__, glyph) => glyph === 0 || shown.some(index => index === glyph)),
+        all,
+      ]);
+    });
+
     it('keeps them when the glyphs that call one subroutine give its hint mask different lengths', () => {
       // Global 0 is a hint mask and return: one mask byte after eight stems, two after nine, the second the return byte, followed by another.
       const masked = fontOf(
@@ -343,12 +372,12 @@ describe('planSubroutines', () => {
             const { subset, layout, walks } = subsetOf(font, shown);
             expect(walks.map(([written]) => written)).toStrictEqual(walks.map(([, source]) => source));
             const reached = new Set<number>();
-            let fixed = false;
+            const seen = { fixed: false };
             for (const glyph of [0, ...shown]) {
               walkGlyph(font.table, font.layout, glyph, {
                 lineTo: () => undefined,
                 call: call => {
-                  fixed ||= call.operand === undefined || font.table[call.operand[0]] === 255;
+                  seen.fixed ||= call.operand === undefined || font.table[call.operand[0]] === 255;
                   if (call.kind === 'global') {
                     reached.add(call.index);
                   }
@@ -356,7 +385,7 @@ describe('planSubroutines', () => {
               });
             }
             // A call whose number is written as a Fixed keeps every subroutine under its own number.
-            expect([subset.renumbered, layout.globalSubrs.count]).toStrictEqual(fixed ? [false, globals.length] : [true, reached.size]);
+            expect([subset.renumbered, layout.globalSubrs.count]).toStrictEqual(seen.fixed ? [false, globals.length] : [true, reached.size]);
           },
         ),
       );
