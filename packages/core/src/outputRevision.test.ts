@@ -47,7 +47,7 @@ const expectedInputs = {
   progressiveJpegSource: 'c572ed969c98d830584e60158e61fb8be7e4b740a640274c6e40d48c3a7f23e0',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
-  cffFontProgram: '1c765fe00d0255b1089a126d20ade617023fe158e144ddba6cf01ee11cdf4573',
+  cffFontProgram: '2dd94ad1c40fbfaaf815e02dfb9a4e6ea810896dd3f850a90d25c567af15af3e',
 };
 const mediaBox = rect(pt(0), pt(0), pt(100), pt(80));
 const date = pdfDate({ year: 2026, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
@@ -147,7 +147,7 @@ const combiningMarks = (): Uint8Array<ArrayBuffer> => {
   return document.save().toBytes();
 };
 
-// A CID-keyed CFF font of 2,048 units to the em with CIDs apart from glyph indexes, two Font DICTs, one with an identity FontMatrix applied after the Top DICT's, and global and local subroutines.
+// A CID-keyed CFF font of 2,048 units to the em with CIDs apart from glyph indexes, two Font DICTs, one with an identity FontMatrix applied after the Top DICT's, and global and local subroutines. Global 0 calls local 0 of the glyph's Font DICT, from glyphs of both, so both local Subr INDEXes are kept whole; the space calls global 2 and nothing calls global 1, which the program leaves out, renumbering the space's call.
 const cffFontProgram = () =>
   syntheticCff({
     name: 'Cff-Regular',
@@ -156,7 +156,7 @@ const cffFontProgram = () =>
       { advance: 1024, box: [100, 0, 900, 1400] },
       { advance: 1229, box: [20, 0, 1200, 1434], cid: 40, fd: 1 },
       { advance: 1024, box: [100, 0, 950, 1434], cid: 41 },
-      { advance: 512, cid: 3 },
+      { advance: 512, cid: 3, data: [248, 148, 139, 139, 21, 34, 29, 14] },
       { advance: 2048, box: [50, -200, 2000, 1800], cid: 9000, fd: 1 },
     ],
     characters: [
@@ -166,6 +166,11 @@ const cffFontProgram = () =>
       [0x84_5b, 4],
     ],
     subroutineDepth: 2,
+    globalSubrs: [
+      [32, 10, 11],
+      [144, 6, 11],
+      [145, 6, 11],
+    ],
     keying: {
       kind: 'cid',
       fontDicts: [
