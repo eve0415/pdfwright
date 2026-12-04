@@ -9,7 +9,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 
 import { checkCffTable, objectAt } from './cffTable.ts';
-import { cffGlyphBoxes, charstringStepLimit, MAX_CHARSTRING_LENGTH, subroutineBias, walkGlyph } from './charstring.ts';
+import { cffGlyphBoxes, charstringStepLimit, MAX_CHARSTRING_LENGTH, MAX_REUSED_WALKS, subroutineBias, walkGlyph } from './charstring.ts';
 
 // Adobe Technical Note #5177, Appendix A: the operators by name, each one byte or 12 and a second byte.
 const OPERATORS = {
@@ -182,6 +182,12 @@ const zeros = (count: number): Array<number> => Array.from({ length: count }, ()
 // The subroutine returns at once, so the bytes after its return are never walked.
 const long = (length: number): Font => fontOf(program(-107, 'callgsubr', 'endchar'), { globals: [[11, ...Array.from({ length: length - 1 }, () => 139)]] });
 const wide = (width: number, height: number): Font => fontOf(program(0, 0, 'rmoveto', width, height, 'rlineto', 'endchar'));
+
+// The glyph calls a subroutine that draws a line of the length the glyph pushes before each call, for lengths 1 to `count`, then makes the same calls again. A call walked in full takes 5 steps (the length, the number, callgsubr, hlineto and return) and a reused one 3.
+const repeated = (count: number): Font => {
+  const calls = Array.from({ length: count }, (_, index) => program(index + 1, -107, 'callgsubr')).flat();
+  return fontOf([139, 139, 21, ...calls, ...calls, 14], { globals: [program('hlineto', 'return')] });
+};
 
 describe('walkGlyph', () => {
   describe('numbers', () => {
@@ -439,6 +445,25 @@ describe('walkGlyph', () => {
       expect(refusal(chain(5, 5), 'glyph', visitor)).toBeUndefined();
       expect(refusal(chain(5, 6), 'glyph', visitor)).toStrictEqual(expect.objectContaining({ error: 'ResourceLimitError', reason: 'font-charstring-depth' }));
     });
+  });
+
+  describe('the reused walks kept', () => {
+    it.each([
+      [1024, 1024, 0],
+      [1025, 1024, 1],
+    ])(
+      'keeps %i calls in different states as at most %i reused walks, walking the rest in full each time, with the same bounds as a walk that reuses nothing',
+      (count, kept, unkept) => {
+        const font = repeated(count);
+        const walk = walkGlyph(font.table, font.layout, 1);
+        const full = walkGlyph(font.table, font.layout, 1, { lineTo: () => undefined });
+        // The moveto and endchar take 4 steps.
+        expect([walk.reusable, walk.steps, full.steps, full.reusable]).toStrictEqual([kept, 4 + 5 * count + 3 * kept + 5 * unkept, 4 + 10 * count, 0]);
+        expect(walk.bounds).toStrictEqual([0, 0, count * (count + 1), 0]);
+        expect(full.bounds).toStrictEqual(walk.bounds);
+        expect(MAX_REUSED_WALKS).toBe(1024);
+      },
+    );
   });
 
   describe('the step limit', () => {

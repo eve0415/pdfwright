@@ -28,6 +28,9 @@ const TRANSIENT_ELEMENTS = 32;
 /** The steps the walk of a glyph may take: 4,096 plus 64 for each byte of its own charstring. A step is a number, an operator, a byte of a hint mask, or a subroutine call whose walk is reused. */
 export const charstringStepLimit = (length: number): number => 4096 + 64 * length;
 
+/** The most subroutine walks one glyph's walk keeps for reuse; each holds at most MAX_CHARSTRING_ARGUMENTS arguments, so what a walk retains is bounded whatever its step budget. Past it, calls are walked in full, within the step budget. */
+export const MAX_REUSED_WALKS = 1024;
+
 /** The bias added to a subroutine number to give its index in an INDEX of `count` subroutines (Adobe Technical Note #5177, 4.7). */
 export const subroutineBias = (count: number): number => (count < 1240 ? 107 : count < 33_900 ? 1131 : 32_768);
 
@@ -59,11 +62,12 @@ export interface CharstringVisitor {
   readonly call?: (call: SubroutineCall) => void;
 }
 
-/** A glyph's advance width in glyph-space units, the bounding box of the curves and lines it draws, [xMin yMin xMax yMax], or `empty` when it draws none, or `undetermined` when it uses the random operator, and the steps its walk took. */
+/** A glyph's advance width in glyph-space units, the bounding box of the curves and lines it draws, [xMin yMin xMax yMax], or `empty` when it draws none, or `undetermined` when it uses the random operator, the steps its walk took, and the subroutine walks it kept for reuse. */
 export interface GlyphWalk {
   readonly width: number;
   readonly bounds: readonly [number, number, number, number] | 'empty' | 'undetermined';
   readonly steps: number;
+  readonly reusable: number;
 }
 
 type Box = [number, number, number, number];
@@ -148,7 +152,7 @@ const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): numb
 /**
  * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
  * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
- * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width and a moveto have been read, is not walked again: its effect is reused, unless it used the transient array or random.
+ * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width and a moveto have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
  * Throws ParseError reason `font-invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; UnsupportedFeatureError reason `font-cff-seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and ResourceLimitError reason `font-charstring-depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `font-charstring-steps` past charstringStepLimit.
  */
 export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor = {}): GlyphWalk => {
@@ -321,7 +325,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
       caller.box = unionBox(caller.box, frame.box);
       caller.depth = Math.max(caller.depth, frame.depth + 1);
     }
-    if (frame.key !== undefined && frame.pure) {
+    if (frame.key !== undefined && frame.pure && summaries.size < MAX_REUSED_WALKS) {
       summaries.set(frame.key, {
         box: frame.box === undefined ? undefined : [frame.box[0] - frame.x, frame.box[1] - frame.y, frame.box[2] - frame.x, frame.box[3] - frame.y],
         dx: x - frame.x,
@@ -782,7 +786,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
   while (frames.length > 0) {
     leave();
   }
-  return { width: width ?? defaultWidth, bounds: determined() ? (rootBox ?? 'empty') : 'undetermined', steps };
+  return { width: width ?? defaultWidth, bounds: determined() ? (rootBox ?? 'empty') : 'undetermined', steps, reusable: summaries.size };
 };
 
 // A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes.
