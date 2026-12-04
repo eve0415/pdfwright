@@ -234,10 +234,7 @@ export class EndstreamIndex {
     const end = Math.min(start + BLOCK, this.source.length);
     const room = Math.min(end, start + meter.remaining);
     const blank = this.source.blankEnd(start, false, room);
-    if (blank === room && room < end) {
-      // White space fills the room and the block goes on, so reading it needs at least one byte more than the meter has left, which refuses it.
-      meter.charge(room - start + 1);
-    }
+    // When white space fills the room and the block goes on, the read counts the byte after the room too, one more than the meter has left, which refuses it.
     const read = blank < end ? blank + 1 - start : end - start;
     meter.charge(read);
     blocks[block] = blank < end ? -1 : block + 1;
