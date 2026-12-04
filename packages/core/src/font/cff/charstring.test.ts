@@ -183,6 +183,12 @@ const long = (length: number): Font => fontOf(program(-107, 'callgsubr', 'endcha
 const wide = (width: number, height: number): Font => fontOf(program(0, 0, 'rmoveto', width, height, 'rlineto', 'endchar'));
 
 // The glyph calls a subroutine that draws a line of the length the glyph pushes before each call, for lengths 1 to `count`, then makes the same calls again. A call walked in full takes 5 steps (the length, the number, callgsubr, hlineto and return) and a reused one 3, and a walk that may reuse calls one more for the length on the stack when it calls.
+// The glyph calls a subroutine that declares 24 stems `count` times.
+const stemCalls = (count: number): Font =>
+  fontOf(program(...Array.from({ length: count }, () => [-107, 'callgsubr'] as const).flat(), 'endchar'), {
+    globals: [program(...ones(24), 'hstemhm', 'return')],
+  });
+
 const repeated = (count: number): Font => {
   const calls = Array.from({ length: count }, (_, index) => program(index + 1, -107, 'callgsubr')).flat();
   return fontOf([139, 139, 21, ...calls, ...calls, 14], { globals: [program('hlineto', 'return')] });
@@ -264,6 +270,15 @@ describe('walkGlyph', () => {
       expect(walked(0, 0, 'rmoveto', 100, 0, 0, 100, -100, 0, 'rrcurveto', 'endchar').bounds).toStrictEqual([0, 0, 75, 100]);
     });
 
+    it('leaves out the turning points that fall outside a curve', () => {
+      // x(t) = 3t + 84t² − 56t³ turns at t ≈ −0.0175 and t ≈ 1.0175, where it passes 0 and 31; between them it rises from 0 to 31.
+      expect(walked(0, 0, 'rmoveto', 1, 0, 29, 0, 1, 0, 'rrcurveto', 'endchar').bounds).toStrictEqual([0, 0, 31, 0]);
+    });
+
+    it('bounds a curve from its start at a moveto', () => {
+      expect(walked(0, 0, 'rmoveto', 10, 10, 10, 10, 10, 10, 'rrcurveto', 'endchar').bounds).toStrictEqual([0, 0, 30, 30]);
+    });
+
     it('keeps a turning point whose quadratic coefficient is a few ulps of its others', () => {
       // x(t) runs 0, −10,000, 0 and 30,000 + 2^−38, the last made with mul and add from 16.16 fixed numbers: 2^−16 × 2^−16 × 2^−6. The derivative's quadratic coefficient is 2^−38, and its root at t = 0.25, where x is −3,750, cancels to 0 in the textbook formula.
       const unit = { raw: [255, 0, 0, 0, 1] };
@@ -328,6 +343,14 @@ describe('walkGlyph', () => {
       expect(walked(...ninetySix, 'endchar').events).toHaveLength(96);
       expect(refusal(fontOf(program(...ninetySix, 1, 1, 'vstemhm', 'endchar')))).toStrictEqual(invalidAt(198));
     });
+
+    it('takes a step for each byte of a hint mask', () => {
+      // Three numbers and operators, the hint mask operator and its byte, and endchar; then nine numbers and operators, eleven, the operator and two bytes, and endchar.
+      expect([
+        steps(fontOf(program(1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 'endchar'))),
+        steps(fontOf(program(...ones(4), 'hstemhm', ...ones(5), 'vstemhm', 'hintmask', { raw: [0xff, 0x80] }, 'endchar'))),
+      ]).toStrictEqual([6, 24]);
+    });
   });
 
   describe('arithmetic, storage and conditional operators', () => {
@@ -353,6 +376,7 @@ describe('walkGlyph', () => {
       ['ifelse with v1 ≤ v2', [1, 2, 4, 4, 'ifelse', 9], [1, 9]],
       ['ifelse with v1 > v2', [1, 2, 5, 4, 'ifelse', 9], [2, 9]],
       ['put and get', [5, 3, 'put', 6, 3, 'get'], [6, 5]],
+      ['put and get of the last transient element, 31', [5, 31, 'put', 6, 31, 'get'], [6, 5]],
       ['dotsection, which clears the stack', [1, 2, 'dotsection', 3, 4], [3, 4]],
     ] as const)('computes %s', (_, tokens, [x, y]) => {
       expect(walked(...tokens, 'rmoveto', 'endchar').events).toStrictEqual([`M ${String(x)} ${String(y)}`]);
@@ -428,6 +452,14 @@ describe('walkGlyph', () => {
       ]);
     });
 
+    it('reports a call with no operand when other numbers and operators were written between its number and it', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', -107, 0, 'drop', 'callgsubr', 'endchar'), { globals: [program(1, 'hlineto', 'return')] });
+      const calls: Array<SubroutineCall> = [];
+      walkGlyph(font.table, font.layout, 1, { call: call => calls.push(call) });
+      const glyph = objectAt(font.table, font.layout.charStrings, 1)[0];
+      expect(calls).toStrictEqual([{ owner: { kind: 'glyph', index: 1 }, at: glyph + 7, operand: undefined, kind: 'global', index: 0 }]);
+    });
+
     it('reports a call whose number a caller pushed with no operand', () => {
       const font = fontOf(program(0, 0, 'rmoveto', -107, -107, 'callsubr', 'endchar'), {
         globals: [program(1, 'hlineto', 'return')],
@@ -461,6 +493,80 @@ describe('walkGlyph', () => {
         globals: [program(0, 'get', 0, 'rlineto', 'return')],
       });
       expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual([0, 0, 16, 0]);
+    });
+
+    it('walks a subroutine that writes the transient array again', () => {
+      // The subroutine stores its argument in element 0, and between its two calls with 5 the glyph stores 6 there.
+      const font = fontOf(
+        program(0, 0, 'rmoveto', 5, -107, 'callgsubr', 0, 'get', 0, 'rlineto', 6, 0, 'put', 5, -107, 'callgsubr', 0, 'get', 0, 'rlineto', 'endchar'),
+        { globals: [program(0, 'put', 'return')] },
+      );
+      expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual([0, 0, 10, 0]);
+    });
+
+    it('walks a subroutine that uses random again, which gives its next value', () => {
+      // The values are 16,807 and 16,807² over 2³¹ − 1, and the second, after nominalWidthX, is the width.
+      const font = fontOf(program(-107, 'callgsubr', 'drop', -107, 'callgsubr', 'endchar'), { globals: [program('random', 'return')] });
+      expect(walkGlyph(font.table, font.layout, 1).width).toBe(100 + 282_475_249 / 2_147_483_647);
+    });
+
+    it('leaves the arguments a reused walk returns on the stack', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', 'rlineto', -107, 'callgsubr', 'rlineto', 'endchar'), {
+        globals: [program(3, 4, 'return')],
+      });
+      expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual([0, 0, 6, 8]);
+    });
+
+    it('walks a subroutine again once a moveto has been read', () => {
+      // The subroutine returns at once; the width is read before its first call, so only the moveto tells the two calls apart.
+      const font = fontOf(program(1, 2, 'hstem', -107, 'callgsubr', 0, 0, 'rmoveto', -107, 'callgsubr', 10, 'hlineto', 'endchar'), {
+        globals: [program('return')],
+      });
+      expect(walkGlyph(font.table, font.layout, 1).bounds).toStrictEqual([0, 0, 10, 0]);
+    });
+
+    it('walks a subroutine again once a hint mask has been read, so a stem after the mask is refused', () => {
+      const font = fontOf(program(1, 2, 'hstemhm', -107, 'callgsubr', 'hintmask', { raw: [0x80] }, -107, 'callgsubr', 3, 4, 'vstem', 'endchar'), {
+        globals: [program('return')],
+      });
+      expect(refusal(font)).toStrictEqual(invalidAt(11));
+    });
+
+    it('counts the stems of a reused walk toward the 96 a glyph may declare', () => {
+      // The third call is the first in the state of an earlier one, the second, as the first reads the width; the fifth declares the 97th stem.
+      expect(refusal(stemCalls(4))).toBeUndefined();
+      expect(refusal(stemCalls(5), 'global')).toStrictEqual(invalidAt(48));
+    });
+
+    it('carries the depth below a reused walk to the walks that call it', () => {
+      // Global 2 calls global 1, which calls global 0. The glyph calls 1, then 2, which reuses the walk of 1, then `first`: globals 3 to 9 call the next and global 10 calls global 2, so that global 0 is 11 levels below the glyph from 3 and 10 from 4.
+      const globals = [
+        program(1, 'hlineto', 'return'),
+        program(-107, 'callgsubr', 'return'),
+        program(1 - 107, 'callgsubr', 'return'),
+        ...Array.from({ length: 7 }, (_, index) => program(index + 4 - 107, 'callgsubr', 'return')),
+        program(2 - 107, 'callgsubr', 'return'),
+      ];
+      const from = (first: number): Font =>
+        fontOf(program(0, 0, 'rmoveto', 1 - 107, 'callgsubr', 2 - 107, 'callgsubr', first - 107, 'callgsubr', 'endchar'), { globals });
+      expect(refusal(from(4))).toBeUndefined();
+      expect(refusal(from(3))).toStrictEqual(expect.objectContaining({ kind: 'depth' }));
+      expect(refusal(from(3), 'glyph', { lineTo: () => undefined })).toStrictEqual(expect.objectContaining({ kind: 'depth' }));
+    });
+
+    it('walks every call for a visitor with only a moveto or only a curve callback', () => {
+      // The glyph calls the subroutine, which moves 5 across and draws a curve, twice in one state.
+      const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', -107, 'callgsubr', 'endchar'), {
+        globals: [program(5, 0, 'rmoveto', 1, 1, 1, 1, 1, 1, 'rrcurveto', 'return')],
+      });
+      const moves: Array<string> = [];
+      const curves: Array<string> = [];
+      walkGlyph(font.table, font.layout, 1, { moveTo: (x, y) => moves.push(`M ${String(x)} ${String(y)}`) });
+      walkGlyph(font.table, font.layout, 1, { curveTo: (...points) => curves.push(`C ${points.join(' ')}`) });
+      expect([moves, curves]).toStrictEqual([
+        ['M 0 0', 'M 5 0', 'M 13 3'],
+        ['C 6 1 7 2 8 3', 'C 14 4 15 5 16 6'],
+      ]);
     });
 
     it.each([
