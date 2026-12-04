@@ -823,7 +823,7 @@ export const walkGlyph = (
   return { width: width ?? defaultWidth, bounds: determined() ? (rootBox ?? 'empty') : 'undetermined', steps, reusable: summaries.size };
 };
 
-// A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes, and so is one with an edge further than this from the origin.
+// A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes, and so is one with an edge, or a top, further than this from the origin.
 const MAX_GLYPH_EMS = 16;
 
 const boxFits = (box: Rectangle, maxWidth: number, maxHeight: number): boolean => box[2] - box[0] <= maxWidth && box[3] - box[1] <= maxHeight;
@@ -839,7 +839,7 @@ export interface CharstringRefusal {
 export interface CffGlyphWalks {
   /** The glyph's bounds in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems or with an edge more than 16 ems from the origin. */
   readonly bounds: (glyph: number) => Rectangle | 'empty' | undefined;
-  /** The box's yMax in font units after applying the FontMatrix's scale, or zero for an empty outline. Requires positive axis scales without translation and a scaled box no wider or taller than 16 ems. */
+  /** The box's yMax in font units after applying the FontMatrix's scale, or zero for an empty outline. Requires positive axis scales without translation, a scaled box no wider or taller than 16 ems, and a yMax no more than 16 ems from the baseline. */
   readonly yMax: (glyph: number) => number | undefined;
   /** Why walkGlyph refuses the glyph, or undefined when it walks the glyph to its end or the index is past the glyph count. */
   readonly refusal: (glyph: number) => CharstringRefusal | undefined;
@@ -906,7 +906,7 @@ export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: 
         return undefined;
       }
       const top = box[3] * (matrix[3] * unitsPerEm);
-      return Number.isFinite(top) && boxFits(box, MAX_GLYPH_EMS / matrix[0], MAX_GLYPH_EMS / matrix[3]) ? top : undefined;
+      return Math.abs(top) <= MAX_GLYPH_EMS * unitsPerEm && boxFits(box, MAX_GLYPH_EMS / matrix[0], MAX_GLYPH_EMS / matrix[3]) ? top : undefined;
     },
     refusal: glyph => walkOf(glyph)?.refusal,
     computedCall: glyph => walkOf(glyph)?.computedCall,

@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { charstringAt, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticCollection } from '../../testing/syntheticCollection.ts';
 import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
@@ -849,6 +849,53 @@ describe('vertical glyph metrics', () => {
       { advanceHeight: 2048, topSideBearing: 100, originY: 100 },
       { advanceHeight: 2048, topSideBearing: 100, originY: 2100 },
       { advanceHeight: 2048, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it.each([1000, 2048])('uses a CFF top up to 16 ems above or below the baseline with %i head units per em and falls back past it', unitsPerEm => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, box: [0, 15_900, 100, 16_000], vertical },
+      { advance: 500, box: [0, 15_901, 100, 16_001], vertical },
+      { advance: 500, box: [0, -16_100, 100, -16_000], vertical },
+      { advance: 500, box: [0, -16_101, 100, -16_001], vertical },
+    ] as const;
+    expect(allVerticalMetrics(syntheticCff({ ...options, unitsPerEm, topFontMatrix: false, glyphs, vertical: true }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 16 * unitsPerEm + 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: -16 * unitsPerEm + 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it('falls back for a CFF box placed far from the baseline by mul and for a top that overflows once scaled to 1,000 units to the em', () => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, data: charstringAt([], [30_000, 30_000]), vertical },
+      { advance: 500, data: charstringAt([], [30_000, 30_000, 30_000]), vertical },
+      {
+        advance: 500,
+        data: charstringAt(
+          [],
+          Array.from({ length: 62 }, () => 30_000),
+        ),
+        vertical,
+      },
+    ] as const;
+    expect(allVerticalMetrics(syntheticCff({ ...options, glyphs, vertical: true }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+    ]);
+    // At 500 units to the em the top, about 1.1 × 10^308, is finite in font units and infinite at 1,000 units to the em.
+    const overflowing = [glyphs[0], { advance: 500, data: charstringAt([], [...Array.from({ length: 68 }, () => 30_000), 3956]), vertical }];
+    expect(allVerticalMetrics(syntheticCff({ ...options, unitsPerEm: 500, glyphs: overflowing, vertical: true }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
     ]);
   });
 
