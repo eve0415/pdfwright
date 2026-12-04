@@ -938,26 +938,38 @@ describe('vertical glyph metrics', () => {
     ]);
   });
 
-  it('uses a CFF box under a FontMatrix that shears within a thousandth of 1 / unitsPerEm, raising its top by the shear, and falls back past it', () => {
+  it('uses a CFF box under a FontMatrix that shears within a thousandth of 1 / unitsPerEm, moving its top by the shear, and falls back past it', () => {
     const vertical = { advance: 1000, topSideBearing: 100 };
     const glyph = { advance: 500, box: [0, 0, 500, 700], vertical } as const;
-    // Font DICT 0 shears x by y within the tolerance of 10^−6, which moves no y, and Font DICT 1 one past it.
+    // The tolerance at 1,000 units to the em is 10^−6. Font DICT 0 shears x by y within it, which moves no y, and Font DICT 1 past it; Font DICT 2 shears y by x by exactly 10^−6, which moves the top by 10^−6 × 500 font units, and Font DICT 3 by the next double past it.
     const thousand = syntheticCff({
       ...options,
       glyphs: [
         { advance: 500, vertical },
         { ...glyph, fd: 0 },
         { ...glyph, fd: 1 },
+        { ...glyph, fd: 2 },
+        { ...glyph, fd: 3 },
       ],
       vertical: true,
-      keying: { kind: 'cid', fontDicts: [{ fontMatrix: [0.001, 0, 1e-9, 0.001, 0, 0] }, { fontMatrix: [0.001, 0, 1.1e-6, 0.001, 0, 0] }] },
+      keying: {
+        kind: 'cid',
+        fontDicts: [
+          { fontMatrix: [0.001, 0, 1e-9, 0.001, 0, 0] },
+          { fontMatrix: [0.001, 0, 1.1e-6, 0.001, 0, 0] },
+          { fontMatrix: [0.001, 1e-6, 0, 0.001, 0, 0] },
+          { fontMatrix: [0.001, 1.000_000_000_000_000_2e-6, 0, 0.001, 0, 0] },
+        ],
+      },
     });
     expect(allVerticalMetrics(thousand)).toStrictEqual([
       { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
       { advanceHeight: 1000, topSideBearing: 100, originY: 800 },
       { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 800.5 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
     ]);
-    // At 1,024 units to the em the tolerance is about 9.77 × 10^−7: Font DICTs 0 and 1 shear y by x by 2^−20 up and down, which raises the top by the shear times the right or the left edge, and Font DICT 2 by 9.8 × 10^−7.
+    // At 1,024 units to the em the tolerance is about 9.77 × 10^−7: Font DICTs 0 and 1 shear y by x by 2^−20 up and down, which moves the top by the shear times the right or the left edge, and Font DICT 2 by 9.8 × 10^−7.
     const box = { advance: 500, box: [-512, 0, 1024, 512], vertical } as const;
     const scale = 2 ** -10;
     const sheared = syntheticCff({

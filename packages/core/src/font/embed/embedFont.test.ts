@@ -1438,6 +1438,8 @@ describe('embedFont with CFF outlines', () => {
       ['a Top DICT FontMatrix written to three significant digits', { extraDict: { top: fontMatrix(0.000488) } }],
       ['a Top DICT FontMatrix nine ten-thousandths larger than 1 / 2,048', { extraDict: { top: fontMatrix(1.0009 / 2048) } }],
       ['no FontMatrix at 1,000 units to the em', { unitsPerEm: 1000, keying: { kind: 'cid', fontDicts: [{}, {}] } }],
+      // At 1,000 units to the em the shear tolerance is 10^−6, which this matrix meets exactly.
+      ['a Top DICT FontMatrix sheared by 10^−6 at 1,000 units to the em', { unitsPerEm: 1000, extraDict: { top: matrixBytes([0.001, 1e-6, 0, 0.001, 0, 0]) } }],
       // Unifont's shape: 64 units to the em, no Top DICT FontMatrix, and 1 / 64 in each Font DICT.
       [
         'no Top DICT FontMatrix and 1 / 64 in each Font DICT at 64 units to the em',
@@ -1456,6 +1458,10 @@ describe('embedFont with CFF outlines', () => {
       ['a Top DICT FontMatrix eleven ten-thousandths larger than 1 / 2,048', { extraDict: { top: fontMatrix(1.0011 / 2048) } }],
       ['a Top DICT FontMatrix twice as tall as it is wide', { extraDict: { top: matrixBytes([1 / 2048, 0, 0, 2 / 2048, 0, 0]) } }],
       ['a Top DICT FontMatrix sheared in its second entry', { extraDict: { top: matrixBytes([1 / 2048, 0.1 / 2048, 0, 1 / 2048, 0, 0]) } }],
+      [
+        'a Top DICT FontMatrix sheared by the next double past 10^−6 at 1,000 units to the em',
+        { unitsPerEm: 1000, extraDict: { top: matrixBytes([0.001, 1.000_000_000_000_000_2e-6, 0, 0.001, 0, 0]) } },
+      ],
       [
         'a Font DICT FontMatrix of 0.0005 at 1,000 units to the em',
         { unitsPerEm: 1000, keying: { kind: 'cid', fontDicts: [{}, { fontMatrix: [0.0005, 0, 0, 0.0005, 0, 0] }] } },
