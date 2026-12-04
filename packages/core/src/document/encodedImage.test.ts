@@ -314,6 +314,25 @@ describe('encoded image ownership and limits', () => {
     },
   );
 
+  // As LoadOptions and the content limits read them, null takes the default.
+  it.each(['validateJpeg', 'maxDecodedBytes', 'maxProcessedBytes', 'maxRowBytes', 'maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)(
+    'reads a %s of null as absent for Flate and JPEG input',
+    field => {
+      const limits: PrepareImageLimits = {};
+      Object.assign(limits, { [field]: null });
+      const jpeg = { width: 8, height: 8, components: 3, bitsPerComponent: 8, data: imageJpeg(3, true) } as const;
+      const written = (flateLimits: PrepareImageLimits, jpegLimits: PrepareImageLimits) => [
+        save({ source: prepareFlateImage(flate, flateLimits), colorSpace: 'DeviceGray' }).toBytes(),
+        save({ source: prepareJpegImage(jpeg, jpegLimits), colorSpace: 'DeviceRGB' }).toBytes(),
+      ];
+      expect(written(limits, limits)).toStrictEqual(written({}, {}));
+      // A null validateJpeg validates, as the default does, so a JPEG whose scans are damaged is refused.
+      const damaged = () => prepareJpegImage({ ...jpeg, data: damagedImageJpeg('ac') }, limits);
+      expect(damaged).toThrow(InvalidArgumentError);
+      expect(damaged).toThrow(expect.objectContaining({ reason: 'invalid-image-data' }));
+    },
+  );
+
   it('counts the mask and main image against one validation budget', () => {
     const options: PrepareFlateImageOptions = { ...flate, softMask: { width: 2, height: 2, data: flate.data, filter: 'FlateDecode' } };
     const cost = 2 * (flate.data.length + samples.length);
