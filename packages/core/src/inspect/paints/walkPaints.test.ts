@@ -1426,17 +1426,15 @@ describe('options and limits', () => {
     // Without the CMap the string cannot be split, and shows no glyph to count.
     expect(walkPaints(loaded, 0, none, { maxGlyphs: 0 }).paints).toBe(1);
     expect(walkPaints(loaded, 0, none, { maxGlyphs: 1, cmapProvider }).paints).toBe(1);
-    expect(() => walkPaints(loaded, 0, none, { maxGlyphs: 0, cmapProvider })).toThrow(
-      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-glyphs' }),
-    );
+    expect(() => walkPaints(loaded, 0, none, { maxGlyphs: 0, cmapProvider })).toThrow(ResourceLimitError);
+    expect(() => walkPaints(loaded, 0, none, { maxGlyphs: 0, cmapProvider })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   it('allows maxOperations operations and refuses one more', () => {
     // re f re f: four operations.
     expect(walkPaints(twoFills(), 0, none, { maxOperations: 4 }).operations).toBe(4);
-    expect(() => walkPaints(twoFills(), 0, none, { maxOperations: 3 })).toThrow(
-      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-operations' }),
-    );
+    expect(() => walkPaints(twoFills(), 0, none, { maxOperations: 3 })).toThrow(ResourceLimitError);
+    expect(() => walkPaints(twoFills(), 0, none, { maxOperations: 3 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
   });
 
   it('evaluates the tint transform of a colour once for every glyph of a d1 font that paints in it', () => {
@@ -1459,9 +1457,8 @@ describe('options and limits', () => {
   it('allows maxContentBytes bytes of content and refuses one fewer', () => {
     const length = `${FILL} ${FILL}`.length;
     expect(walkPaints(twoFills(), 0, none, { maxContentBytes: length }).paints).toBe(2);
-    expect(() => walkPaints(twoFills(), 0, none, { maxContentBytes: length - 1 })).toThrow(
-      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-content-bytes' }),
-    );
+    expect(() => walkPaints(twoFills(), 0, none, { maxContentBytes: length - 1 })).toThrow(ResourceLimitError);
+    expect(() => walkPaints(twoFills(), 0, none, { maxContentBytes: length - 1 })).toThrow(expect.objectContaining({ reason: 'max-content-bytes' }));
   });
 
   it("charges each evaluation of a tint transform to the document's maxProcessedBytes", () => {
@@ -1476,9 +1473,8 @@ describe('options and limits', () => {
         { maxProcessedBytes: program.length * 5 },
       );
     expect(walkPaints(loaded(spotSpaces('T', 'S')), 0, none).paints).toBe(10);
-    expect(() => walkPaints(loaded(spotSpaces('S', 'T')), 0, none)).toThrow(
-      expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }),
-    );
+    expect(() => walkPaints(loaded(spotSpaces('S', 'T')), 0, none)).toThrow(ResourceLimitError);
+    expect(() => walkPaints(loaded(spotSpaces('S', 'T')), 0, none)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
   });
 
   it('evaluates a tint transform once for each tint however often a colour operator sets it', () => {
@@ -1827,7 +1823,9 @@ describe('forms walked once for each state', () => {
         formReuse: { skipped: 9999, pastBounds: 0 },
       });
       const reason = limit === 'maxOperations' ? 'max-operations' : 'max-content-bytes';
+      expect(() => walked('once-per-state', exact - 1)).toThrow(ResourceLimitError);
       expect(() => walked('once-per-state', exact - 1)).toThrow(expect.objectContaining({ reason }));
+      expect(() => walked('every-draw', exact)).toThrow(ResourceLimitError);
       expect(() => walked('every-draw', exact)).toThrow(expect.objectContaining({ reason }));
     },
   );
@@ -2100,6 +2098,7 @@ describe('forms walked once for each state', () => {
       warnings: [],
       formReuse: { skipped: 24, pastBounds: 0 },
     });
+    expect(() => walkPaints(loadDocument(bytes), 0, none, { maxOperations: 1000 })).toThrow(ResourceLimitError);
     expect(() => walkPaints(loadDocument(bytes), 0, none, { maxOperations: 1000 })).toThrow(expect.objectContaining({ reason: 'max-operations' }));
   });
 
@@ -2170,7 +2169,9 @@ describe('forms walked once for each state', () => {
         return currentMeter().used;
       });
       expect(capped(loadDocument(bytes), used, 'once-per-state')).toBe(1);
+      expect(() => capped(loadDocument(bytes), used - 1, 'once-per-state')).toThrow(ResourceLimitError);
       expect(() => capped(loadDocument(bytes), used - 1, 'once-per-state')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+      expect(() => capped(loadDocument(bytes), used, 'every-draw')).toThrow(ResourceLimitError);
       expect(() => capped(loadDocument(bytes), used, 'every-draw')).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     },
   );
