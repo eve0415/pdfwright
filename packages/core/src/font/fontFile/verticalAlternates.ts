@@ -7,7 +7,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 /** The script and language system whose `vert` feature `verticalAlternate` applies, as OpenType tags of one to four printable ASCII characters; a shorter tag is padded with spaces. */
 export interface VerticalAlternateOptions {
-  /** The script tag of the text, such as `kana` for kana, `hani` for kanji or `latn` for Latin; `DFLT` by default. A font that has no Script table for it is read through its `DFLT` Script table, and a font with neither through its `latn` one. */
+  /** The script tag of the text, such as `kana` for kana, `hani` for kanji or `latn` for Latin; `DFLT` by default. A font that has no Script table for it is read through its `DFLT` Script table, a font with neither through its `latn` one, and a font with none of the three through its first `vert` feature. */
   readonly script?: string;
   /** The language system tag, such as `JAN` for Japanese or `ZHS` for Simplified Chinese; the script's default language system by default and when the script lists no such tag. */
   readonly language?: string;
@@ -52,6 +52,8 @@ const DFLT = 0x44_46_4c_54;
 const LATN = 0x6c_61_74_6e;
 // Common, LangSys table: requiredFeatureIndex 0xFFFF means the language system has no required feature.
 const NO_REQUIRED_FEATURE = 0xff_ff;
+// A language system is named by the offset of its LangSys table in GSUB, which no LangSys table can have, so offset 0 names the empty language system: no LangSys table, or a NULL LangSys offset, which is read as a language system that names no feature, as HarfBuzz reads it.
+const EMPTY_LANG_SYS = 0;
 
 const tagOption = (value: unknown, name: string): number | undefined => {
   if (value === undefined) {
@@ -106,9 +108,12 @@ type LookupMap = ReadonlyMap<number, number>;
 
 // Common, ScriptList table: ScriptRecords of scriptTag and an offset from the ScriptList, the first record of a tag taken; a Script table holds defaultLangSysOffset (NULL for none) and LangSysRecords of langSysTag and an offset from the Script table, the first record of a tag taken.
 interface ScriptTable {
-  readonly defaultLangSys: number | undefined;
+  readonly defaultLangSys: number;
   readonly languages: ReadonlyMap<number, number>;
 }
+
+// A NULL Script offset is read as a Script table with no language systems, as HarfBuzz reads it.
+const EMPTY_SCRIPT: ScriptTable = { defaultLangSys: EMPTY_LANG_SYS, languages: new Map() };
 
 /** Each Script table by tag, or the error that refuses it, and the error that refuses each LangSys table that does not read, by offset. */
 interface ScriptLayout {
@@ -116,9 +121,10 @@ interface ScriptLayout {
   readonly refusedLangSys: ReadonlyMap<number, ParseError>;
 }
 
-/** The structure of the font's `GSUB` table, read once: its scripts, the lookups of every `vert` feature by feature index, each such feature's distinct lookup indices in increasing order, and the substitutions of each lookup. */
+/** The structure of the font's `GSUB` table, read once: its scripts, the lookups of every `vert` feature by feature index, each such feature's distinct lookup indices in increasing order, the index of the first `vert` feature, and the substitutions of each lookup. */
 interface VerticalLayout extends ScriptLayout {
   readonly lookupsOf: ReadonlyMap<number, ReadonlyArray<number>>;
+  readonly firstVert: number | undefined;
   readonly lookups: ReadonlyMap<number, LookupMap>;
 }
 
@@ -324,15 +330,15 @@ const checkLangSys = (walk: ScriptWalk, langSys: number, at: number): void => {
   }
 };
 
-// A NULL LangSys offset, in a LangSysRecord or as defaultLangSysOffset, is read as no language system, so the call reads the default one or none.
+// A NULL LangSys offset, in a LangSysRecord or as defaultLangSysOffset, is read as the empty language system, as HarfBuzz reads it, so a NULL record selects it rather than the default one.
 const readScript = (walk: ScriptWalk, scriptTable: number, at: number): ScriptTable => {
   const { read } = walk;
   read.need(scriptTable, 4, 'Script table', at);
   const count = read.u16(scriptTable + 2);
   read.structure(scriptTable, 4 + 6 * count, 'Script table', scriptTable + 2);
   const defaultOffset = read.u16(scriptTable);
-  const defaultLangSys = defaultOffset === 0 ? undefined : scriptTable + defaultOffset;
-  if (defaultLangSys !== undefined) {
+  const defaultLangSys = defaultOffset === 0 ? EMPTY_LANG_SYS : scriptTable + defaultOffset;
+  if (defaultLangSys !== EMPTY_LANG_SYS) {
     checkLangSys(walk, defaultLangSys, scriptTable);
   }
   const languages = new Map<number, number>();
@@ -340,15 +346,18 @@ const readScript = (walk: ScriptWalk, scriptTable: number, at: number): ScriptTa
     const record = scriptTable + 4 + 6 * index;
     const tag = read.u32(record);
     const offset = read.u16(record + 4);
-    if (offset !== 0 && !languages.has(tag)) {
-      checkLangSys(walk, scriptTable + offset, record + 4);
-      languages.set(tag, scriptTable + offset);
+    if (!languages.has(tag)) {
+      const langSys = offset === 0 ? EMPTY_LANG_SYS : scriptTable + offset;
+      if (langSys !== EMPTY_LANG_SYS) {
+        checkLangSys(walk, langSys, record + 4);
+      }
+      languages.set(tag, langSys);
     }
   }
   return { defaultLangSys, languages };
 };
 
-// A NULL Script offset is read as no Script table for the tag, so the call falls back as for a tag the font does not list.
+// A NULL Script offset is read as an empty Script table, as HarfBuzz reads it, so a call that selects its tag does not fall back to another script.
 const readScripts = (read: GsubReader, scriptList: number): ScriptLayout => {
   const scripts = new Map<number, ScriptTable | ParseError>();
   const walk: ScriptWalk = { read, refusedLangSys: new Map(), checkedLangSys: new Set() };
@@ -362,8 +371,8 @@ const readScripts = (read: GsubReader, scriptList: number): ScriptLayout => {
     const record = scriptList + 2 + 6 * index;
     const tag = read.u32(record);
     const offset = read.u16(record + 4);
-    if (offset !== 0 && !scripts.has(tag)) {
-      let table = tables.get(scriptList + offset);
+    if (!scripts.has(tag)) {
+      let table = offset === 0 ? EMPTY_SCRIPT : tables.get(scriptList + offset);
       if (table === undefined) {
         table = verdict(() => readScript(walk, scriptList + offset, record + 4));
         tables.set(scriptList + offset, table);
@@ -404,11 +413,13 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
   const features = new Map<number, ReadonlyArray<number>>();
   const lookupsOf = new Map<number, ReadonlyArray<number>>();
   const wanted = new Set<number>();
+  let firstVert: number | undefined;
   for (let index = 0; index < featureCount; index++) {
     const record = featureList + 2 + 6 * index;
     if (read.u32(record) !== VERT) {
       continue;
     }
+    firstVert ??= index;
     const feature = featureList + read.u16(record + 4);
     let lookups = features.get(feature);
     if (lookups === undefined) {
@@ -451,18 +462,20 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
     }
     lookups.set(lookup, map);
   }
-  return { ...readScripts(read, scriptList), lookupsOf, lookups };
+  return { ...readScripts(read, scriptList), lookupsOf, firstVert, lookups };
 };
 
 // GSUB, Lookup table: lookups are applied in LookupList order, each once.
 // The LangSys table was checked and counted when the layout was read, so its lookups are resolved without a check.
 // A feature index past the FeatureList, required or listed, names no feature and adds no lookups, as HarfBuzz reads it: GNU Unifont's DFLT and thai language systems require feature 0 of an empty FeatureList.
+// A language system whose listed features include no vert feature also takes the first vert feature of the FeatureList, as HarfBuzz searches for vert globally (hb-ot-shape.cc, harfbuzz/harfbuzz issue 63); a required vert feature does not count, and is applied as well.
 const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: number): ReadonlyArray<LookupMap> => {
-  const required = read.u16(langSys + 2);
-  const count = read.u16(langSys + 4);
-  const indices = required === NO_REQUIRED_FEATURE ? [] : [required];
-  for (let position = 0; position < count; position++) {
-    indices.push(read.u16(langSys + 6 + 2 * position));
+  const required = langSys === EMPTY_LANG_SYS ? NO_REQUIRED_FEATURE : read.u16(langSys + 2);
+  const count = langSys === EMPTY_LANG_SYS ? 0 : read.u16(langSys + 4);
+  const listed = Array.from({ length: count }, (_, position) => read.u16(langSys + 6 + 2 * position));
+  const indices = required === NO_REQUIRED_FEATURE ? [...listed] : [required, ...listed];
+  if (layout.firstVert !== undefined && !listed.some(index => layout.lookupsOf.has(index))) {
+    indices.push(layout.firstVert);
   }
   const wanted = new Set<number>();
   // Records that name one Feature table share its lookups array, so a table that several listed features name adds its lookups once, and the work is linear in the LangSys and Feature tables.
@@ -495,18 +508,13 @@ export const verticalAlternateReader = (
   // Each language system's lookups by offset, read on the first call that selects it.
   const resolved = new Map<number, ReadonlyArray<LookupMap>>();
   // The DFLT Script table is used when the font has no Script table for the requested script, and the latn one when it has no DFLT one either, as HarfBuzz falls back for fonts that put their features under latn alone; within the Script table, the default language system when it lists no requested one.
+  // With none of the three Script tables, the call reads the empty language system, which takes the first vert feature.
   const select = (current: VerticalLayout, reader: GsubReader, script: number, language: number | undefined): ReadonlyArray<LookupMap> => {
-    const parsed = current.scripts.get(script) ?? current.scripts.get(DFLT) ?? current.scripts.get(LATN);
-    if (parsed === undefined) {
-      return [];
-    }
+    const parsed = current.scripts.get(script) ?? current.scripts.get(DFLT) ?? current.scripts.get(LATN) ?? EMPTY_SCRIPT;
     if (parsed instanceof ParseError) {
       throw parsed;
     }
     const langSys = (language === undefined ? undefined : parsed.languages.get(language)) ?? parsed.defaultLangSys;
-    if (langSys === undefined) {
-      return [];
-    }
     const refusal = current.refusedLangSys.get(langSys);
     if (refusal !== undefined) {
       throw refusal;

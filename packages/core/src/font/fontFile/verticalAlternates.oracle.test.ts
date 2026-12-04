@@ -1,22 +1,26 @@
+import type { SyntheticGsub } from '../../testing/syntheticGsub.ts';
 import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 import type { VerticalAlternateOptions } from './verticalAlternates.ts';
 
-import { readFile, realpath } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 import { runText } from '../../../../../scripts/readerOracle.ts';
+import { syntheticGsub } from '../../testing/syntheticGsub.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
 import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 
 // The devcontainer and the CI oracle job install fonts-noto-cjk and fonts-ipafont-gothic, which have vert features; the test reads every installed font that has one.
 const REQUIRED = ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf'];
 
-/** One selection of a face as HarfBuzz shapes it: a script and language system tag the face lists, or no script; whether the language system HarfBuzz selects lists vert; and every glyph that shaping top to bottom changes, with the glyph it gives. */
+/** One selection of a face as HarfBuzz shapes it: a script and language system tag the face lists, or no script, and every glyph that shaping top to bottom changes, with the glyph it gives. */
 interface HarfBuzzSelection {
   readonly script: string | null;
   readonly language: string | null;
-  readonly listsVert: boolean;
   readonly glyphs: ReadonlyArray<readonly [number, number]>;
 }
 
@@ -52,9 +56,6 @@ for name, restype, argtypes in [
     ('hb_ot_layout_table_get_script_tags', c_uint, [c_vp, c_u32, c_uint, ctypes.POINTER(c_uint), ctypes.POINTER(c_u32)]),
     ('hb_ot_layout_script_get_language_tags', c_uint, [c_vp, c_u32, c_uint, c_uint, ctypes.POINTER(c_uint), ctypes.POINTER(c_u32)]),
     ('hb_ot_layout_table_get_feature_tags', c_uint, [c_vp, c_u32, c_uint, ctypes.POINTER(c_uint), ctypes.POINTER(c_u32)]),
-    ('hb_ot_layout_table_select_script', ctypes.c_int, [c_vp, c_u32, c_uint, c_vp, ctypes.POINTER(c_uint), ctypes.POINTER(c_u32)]),
-    ('hb_ot_layout_language_get_required_feature', ctypes.c_int, [c_vp, c_u32, c_uint, c_uint, ctypes.POINTER(c_uint), ctypes.POINTER(c_u32)]),
-    ('hb_ot_layout_language_get_feature_indexes', c_uint, [c_vp, c_u32, c_uint, c_uint, c_uint, ctypes.POINTER(c_uint), ctypes.POINTER(c_uint)]),
     ('hb_ot_tag_to_script', c_u32, [c_u32]),
     ('hb_language_from_string', c_vp, [ctypes.c_char_p, ctypes.c_int]),
     ('hb_buffer_create', c_vp, []),
@@ -80,12 +81,6 @@ tag = lambda value: value.to_bytes(4, 'big').decode('latin-1')
 def listed(get, *args):
     count = c_uint(4096)
     values = (c_u32 * 4096)()
-    get(*args, 0, ctypes.byref(count), values)
-    return [values[index] for index in range(count.value)]
-
-def indexes(get, *args):
-    count = c_uint(65535)
-    values = (c_uint * 65535)()
     get(*args, 0, ctypes.byref(count), values)
     return [values[index] for index in range(count.value)]
 
@@ -139,13 +134,6 @@ def shape(font, count, script, language):
     hb.hb_buffer_destroy(buffer)
     return out
 
-def lists_vert(face, script_index, language_index, feature_tags):
-    chosen = indexes(hb.hb_ot_layout_language_get_feature_indexes, face, GSUB, script_index, language_index)
-    required = c_uint()
-    if hb.hb_ot_layout_language_get_required_feature(face, GSUB, script_index, language_index, ctypes.byref(required), None):
-        chosen.append(required.value)
-    return any(feature_tags[index] == VERT for index in chosen)
-
 result = []
 for file in sys.argv[1:]:
     blob = hb.hb_blob_create_from_file(file.encode())
@@ -157,10 +145,7 @@ for file in sys.argv[1:]:
         font = hb.hb_font_create_sub_font(hb.hb_font_create(face))
         hb.hb_font_set_funcs(font, funcs, None, None)
         count = hb.hb_face_get_glyph_count(face)
-        # The selection with no script, whose Script table HarfBuzz picks with no script tag to try.
-        script_index = c_uint()
-        hb.hb_ot_layout_table_select_script(face, GSUB, 0, None, ctypes.byref(script_index), None)
-        selections = [{'script': None, 'language': None, 'listsVert': lists_vert(face, script_index.value, DEFAULT_LANGUAGE, feature_tags), 'glyphs': shape(font, count, 0, None)}]
+        selections = [{'script': None, 'language': None, 'glyphs': shape(font, count, 0, None)}]
         for script_index, script_tag in enumerate(listed(hb.hb_ot_layout_table_get_script_tags, face, GSUB)):
             languages = listed(hb.hb_ot_layout_script_get_language_tags, face, GSUB, script_index)
             for language_index in [DEFAULT_LANGUAGE] + list(range(len(languages))):
@@ -168,7 +153,7 @@ for file in sys.argv[1:]:
                 # HarfBuzz reads the script tag and the language system tag back from these, and a language system tag the Script table does not list selects the default one.
                 script = hb.hb_ot_tag_to_script(script_tag)
                 language = hb.hb_language_from_string(('x-hbot' + (language_tag or 'QQQQ').strip()).encode(), -1)
-                selections.append({'script': tag(script_tag), 'language': language_tag, 'listsVert': lists_vert(face, script_index, language_index, feature_tags), 'glyphs': shape(font, count, script, language)})
+                selections.append({'script': tag(script_tag), 'language': language_tag, 'glyphs': shape(font, count, script, language)})
         result.append({'file': file, 'face': face_index, 'glyphCount': count, 'selections': selections})
 json.dump(result, sys.stdout)
 `;
@@ -190,6 +175,55 @@ const optionsOf = (selection: HarfBuzzSelection): VerticalAlternateOptions | und
 };
 
 const nameOf = (selection: HarfBuzzSelection): string => `${String(selection.script)}/${String(selection.language)}`;
+
+// Fonts whose selections reach no vert feature, where HarfBuzz applies the first vert feature of the FeatureList: feature 0, which maps glyph 5 to 8 and no language system names; features 1 and 2 map it to 6 and 7, and feature 3 maps glyph 4 to 3.
+const CRAFTED: ReadonlyArray<readonly [string, SyntheticGsub['scripts']]> = [
+  ['dflt-names-none', [{ tag: 'DFLT', defaultLangSys: { features: [] } }]],
+  ['jan-names-none', [{ tag: 'DFLT', defaultLangSys: { features: [1] }, languages: [['JAN', { features: [] }]] }]],
+  ['kana-only', [{ tag: 'kana', defaultLangSys: { features: [1] } }]],
+  [
+    'hani-and-kana',
+    [
+      { tag: 'hani', defaultLangSys: { features: [2] } },
+      { tag: 'kana', defaultLangSys: { features: [1] } },
+    ],
+  ],
+  [
+    'kana-null',
+    [
+      { tag: 'DFLT', defaultLangSys: { features: [1] } },
+      { tag: 'kana', table: 'NULL' },
+    ],
+  ],
+  ['jan-null', [{ tag: 'DFLT', defaultLangSys: { features: [1] }, languages: [['JAN', 'NULL']] }]],
+  [
+    'dflt-null',
+    [
+      { tag: 'DFLT', table: 'NULL' },
+      { tag: 'latn', defaultLangSys: { features: [2] } },
+    ],
+  ],
+  ['required-only', [{ tag: 'DFLT', defaultLangSys: { required: 3, features: [] } }]],
+];
+
+const craftedFont = (scripts: SyntheticGsub['scripts']): Uint8Array =>
+  syntheticTrueType({
+    name: 'PdfwrightCraftedVertical',
+    glyphs: Array.from({ length: 10 }, () => ({ advance: 1000 })),
+    characters: [[0x41, 1]],
+    gsub: syntheticGsub({
+      scripts,
+      features: [0, 1, 2, 3].map(index => ({ tag: 'vert', lookups: [index] })),
+      lookups: (
+        [
+          [5, 8],
+          [5, 6],
+          [5, 7],
+          [4, 3],
+        ] as const
+      ).map(([glyph, substitute]) => ({ subtables: [{ format: 2, coverage: { format: 1, glyphs: [glyph] }, substitutes: [substitute] }] })),
+    }),
+  });
 
 // Small kana and the punctuation, brackets and long vowel mark Japanese vertical text sets upright in their vertical forms, and Latin letters, which it rotates instead.
 const JAPANESE = [
@@ -232,8 +266,25 @@ const LATIN = ['A', 'B', 'C', 'X', 'Y', 'Z', 'a', 'b', 'c', 'x', 'y', 'z'];
 describe('verticalAlternate against HarfBuzz', async () => {
   const listed = (await runText('fc-list', ['--format', '%{file}\n'])).split('\n').filter(file => file !== '');
   const files = [...new Set(await Promise.all(listed.map(async file => realpath(file))))].toSorted();
-  const faces = await harfBuzz(files);
   const fonts = new Map<string, Uint8Array>();
+  // HarfBuzz reads the crafted fonts from a temporary directory, and the reader from the bytes kept here.
+  const directory = await mkdtemp(path.join(tmpdir(), 'pdfwright-vert-'));
+  let crafted: ReadonlyArray<HarfBuzzFace>;
+  try {
+    const craftedFiles = await Promise.all(
+      CRAFTED.map(async ([name, scripts]) => {
+        const file = path.join(directory, `${name}.ttf`);
+        const bytes = craftedFont(scripts);
+        await writeFile(file, bytes);
+        fonts.set(file, bytes);
+        return file;
+      }),
+    );
+    crafted = await harfBuzz(craftedFiles);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+  const faces = [...(await harfBuzz(files)), ...crafted];
   const fontOf = async (entry: HarfBuzzFace): Promise<OpenTypeFont> => {
     let bytes = fonts.get(entry.file);
     if (bytes === undefined) {
@@ -247,13 +298,88 @@ describe('verticalAlternate against HarfBuzz', async () => {
     expect(REQUIRED.filter(file => !faces.some(entry => entry.file === file))).toStrictEqual([]);
   });
 
-  // HarfBuzz looks for a vert feature in the whole FeatureList when the language system it selects lists none, which this reader does not, so every selection compared must list one.
-  it('finds a vert feature in every language system HarfBuzz selects', () => {
+  // Each selection of each crafted font, as HarfBuzz shapes glyphs 4 and 5; the reader is compared with it on every glyph below.
+  it('applies the first vert feature where the selection reaches none in HarfBuzz, on the crafted fonts', () => {
     expect(
-      faces.flatMap(entry =>
-        entry.selections.filter(selection => !selection.listsVert).map(selection => `${entry.file} ${String(entry.face)} ${nameOf(selection)}`),
-      ),
-    ).toStrictEqual([]);
+      crafted.map(entry => [
+        path.basename(entry.file, '.ttf'),
+        entry.selections.map(selection => [nameOf(selection), selection.glyphs.filter(([glyph]) => glyph === 4 || glyph === 5)]),
+      ]),
+    ).toStrictEqual([
+      [
+        'dflt-names-none',
+        [
+          ['null/null', [[5, 8]]],
+          ['DFLT/null', [[5, 8]]],
+        ],
+      ],
+      [
+        'jan-names-none',
+        [
+          ['null/null', [[5, 6]]],
+          ['DFLT/null', [[5, 6]]],
+          ['DFLT/JAN ', [[5, 8]]],
+        ],
+      ],
+      [
+        'kana-only',
+        [
+          ['null/null', [[5, 8]]],
+          ['kana/null', [[5, 6]]],
+        ],
+      ],
+      [
+        'hani-and-kana',
+        [
+          ['null/null', [[5, 8]]],
+          ['hani/null', [[5, 7]]],
+          ['kana/null', [[5, 6]]],
+        ],
+      ],
+      [
+        'kana-null',
+        [
+          ['null/null', [[5, 6]]],
+          ['DFLT/null', [[5, 6]]],
+          ['kana/null', [[5, 8]]],
+        ],
+      ],
+      [
+        'jan-null',
+        [
+          ['null/null', [[5, 6]]],
+          ['DFLT/null', [[5, 6]]],
+          ['DFLT/JAN ', [[5, 8]]],
+        ],
+      ],
+      [
+        'dflt-null',
+        [
+          ['null/null', [[5, 8]]],
+          ['DFLT/null', [[5, 8]]],
+          ['latn/null', [[5, 7]]],
+        ],
+      ],
+      [
+        'required-only',
+        [
+          [
+            'null/null',
+            [
+              [4, 3],
+              [5, 8],
+            ],
+          ],
+          [
+            'DFLT/null',
+            [
+              [4, 3],
+              [5, 8],
+            ],
+          ],
+        ],
+      ],
+    ]);
   });
 
   it.each(faces.map(entry => [`${entry.file.split('/').at(-1) ?? ''} face ${String(entry.face)}`, entry] as const))(

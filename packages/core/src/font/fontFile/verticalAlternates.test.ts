@@ -338,7 +338,8 @@ describe('verticalAlternate', () => {
       [1, 0x1_01],
       [3, 0x1_03],
     ]);
-    expect(substituted(font, { script: 'kana' })).toStrictEqual([]);
+    // kana's default language system lists vrt2 alone, so it takes the first vert feature.
+    expect(substituted(font, { script: 'kana' })).toStrictEqual([[1, 0x1_01]]);
     expect(substituted(font, { script: 'kana', language: 'JAN' })).toStrictEqual([
       [1, 0x1_01],
       [3, 0x1_03],
@@ -346,14 +347,14 @@ describe('verticalAlternate', () => {
     expect(substituted(font, { script: 'kana', language: 'KOR' })).toStrictEqual([[3, 0x1_03]]);
   });
 
-  it('selects the requested script, else DFLT, and within it the requested language system, else the default one', () => {
-    const lookups = [lookup([1, 0x1_00]), lookup([1, 0x1_01]), lookup([1, 0x1_02]), lookup([1, 0x1_03])];
+  it('selects the requested script, else DFLT, and within it the requested language system, else the default one, else the first vert feature', () => {
+    const lookups = [lookup([1, 0x1_00]), lookup([1, 0x1_01]), lookup([1, 0x1_02]), lookup([1, 0x1_03]), lookup([1, 0x1_04])];
     const features = lookups.map((_, index) => ({ tag: 'vert', lookups: [index] }));
     const gsub: SyntheticGsub = {
       scripts: [
         { tag: 'hani', languages: [['ZHS', { features: [3] }]] },
         { tag: 'kana', defaultLangSys: { features: [1] }, languages: [['JAN ', { features: [2] }]] },
-        { tag: 'DFLT', defaultLangSys: { features: [0] } },
+        { tag: 'DFLT', defaultLangSys: { features: [4] } },
       ],
       features,
       lookups,
@@ -370,22 +371,102 @@ describe('verticalAlternate', () => {
       alternate({ script: 'hani', language: 'ZHS' }),
       alternate({ script: 'hani' }),
       alternate({ script: 'latn', language: 'JAN' }),
-    ]).toStrictEqual([0x1_00, 0x1_00, 0x1_01, 0x1_02, 0x1_02, 0x1_01, 0x1_03, 1, 0x1_00]);
+    ]).toStrictEqual([0x1_04, 0x1_04, 0x1_01, 0x1_02, 0x1_02, 0x1_01, 0x1_03, 0x1_00, 0x1_04]);
   });
 
-  it('falls back from a script the font lacks, or no script, to DFLT, then to latn, then to no substitution', () => {
-    const lookups = [lookup([1, 0x1_00]), lookup([1, 0x1_01]), lookup([1, 0x1_02])];
+  it('falls back from a script the font lacks, or no script, to DFLT, then to latn, then to the first vert feature', () => {
+    const lookups = [lookup([1, 0x1_00]), lookup([1, 0x1_01]), lookup([1, 0x1_02]), lookup([1, 0x1_03])];
     const features = lookups.map((_, index) => ({ tag: 'vert', lookups: [index] }));
-    const kana = { tag: 'kana', defaultLangSys: { features: [0] } };
-    const latn = { tag: 'latn', defaultLangSys: { features: [1] } };
-    const dflt = { tag: 'DFLT', defaultLangSys: { features: [2] } };
+    const kana = { tag: 'kana', defaultLangSys: { features: [1] } };
+    const latn = { tag: 'latn', defaultLangSys: { features: [2] } };
+    const dflt = { tag: 'DFLT', defaultLangSys: { features: [3] } };
     const alternates = (scripts: SyntheticGsub['scripts']): Array<number> => {
       const font = trueType({ scripts, features, lookups });
       return [font.verticalAlternate(1), font.verticalAlternate(1, { script: 'hani' }), font.verticalAlternate(1, { script: 'kana' })];
     };
-    expect(alternates([kana, latn, dflt])).toStrictEqual([0x1_02, 0x1_02, 0x1_00]);
-    expect(alternates([kana, latn])).toStrictEqual([0x1_01, 0x1_01, 0x1_00]);
-    expect(alternates([kana])).toStrictEqual([1, 1, 0x1_00]);
+    expect(alternates([kana, latn, dflt])).toStrictEqual([0x1_03, 0x1_03, 0x1_01]);
+    expect(alternates([kana, latn])).toStrictEqual([0x1_02, 0x1_02, 0x1_01]);
+    expect(alternates([kana])).toStrictEqual([0x1_00, 0x1_00, 0x1_01]);
+  });
+
+  it('applies the first vert feature of the FeatureList when the selected language system lists no vert feature, with a required one as well', () => {
+    // Feature 0 is liga, the first vert feature is feature 1, whose lookup comes last in the LookupList, and the last is feature 3, which substitutes glyph 2 alone; feature 4 is a vert feature with no lookups.
+    const gsub: SyntheticGsub = {
+      scripts: [
+        {
+          tag: 'kana',
+          defaultLangSys: { features: [2] },
+          languages: [
+            ['JAN', { features: [0] }],
+            ['KOR', { required: 3, features: [] }],
+            ['ZHS', { features: [9] }],
+            ['ZHT', { features: [4] }],
+            ['VIT', { required: 3, features: [2] }],
+          ],
+        },
+      ],
+      features: [
+        { tag: 'liga', lookups: [3] },
+        { tag: 'vert', lookups: [2] },
+        { tag: 'vert', lookups: [0] },
+        { tag: 'vert', lookups: [1] },
+        { tag: 'vert', lookups: [] },
+      ],
+      lookups: [lookup([1, 0x1_00]), lookup([2, 0x1_01]), lookup([1, 0x1_02]), lookup([1, 0x1_03])],
+    };
+    const font = trueType(gsub);
+    expect(
+      [undefined, { script: 'hani' }, { script: 'kana' }, ...['JAN', 'KOR', 'ZHS', 'ZHT', 'VIT'].map(language => ({ script: 'kana', language }))].map(options =>
+        substituted(font, options),
+      ),
+    ).toStrictEqual([
+      [[1, 0x1_02]],
+      [[1, 0x1_02]],
+      [[1, 0x1_00]],
+      [[1, 0x1_02]],
+      [
+        [1, 0x1_02],
+        [2, 0x1_01],
+      ],
+      [[1, 0x1_02]],
+      [],
+      [
+        [1, 0x1_00],
+        [2, 0x1_01],
+      ],
+    ]);
+    expect(substituted(trueType({ ...gsub, scripts: [] }))).toStrictEqual([[1, 0x1_02]]);
+  });
+
+  it('reads a NULL Script or LangSys record offset as an empty table, which takes the first vert feature rather than another script or the default language system', () => {
+    // Feature 0, the first vert feature, maps glyph 1 to 0x100 and no language system names it; features 1 and 2 map it to 0x101 and 0x102.
+    const features = [0, 1, 2].map(index => ({ tag: 'vert', lookups: [index] }));
+    const lookups = [lookup([1, 0x1_00]), lookup([1, 0x1_01]), lookup([1, 0x1_02])];
+    const alternates = (scripts: SyntheticGsub['scripts'], calls: ReadonlyArray<VerticalAlternateOptions | undefined>): Array<number> => {
+      const font = trueType({ scripts, features, lookups });
+      return calls.map(options => font.verticalAlternate(1, options));
+    };
+    const dflt = { tag: 'DFLT', defaultLangSys: { features: [1] } };
+    expect([
+      alternates([dflt, { tag: 'kana', table: 'NULL' }], [undefined, { script: 'kana' }]),
+      alternates([{ ...dflt, languages: [['JAN', 'NULL']] }], [undefined, { script: 'kana', language: 'JAN' }]),
+      alternates(
+        [
+          { tag: 'DFLT', table: 'NULL' },
+          { tag: 'latn', defaultLangSys: { features: [2] } },
+        ],
+        [undefined, { script: 'latn' }],
+      ),
+      alternates(
+        [dflt, { tag: 'kana', defaultLangSys: { features: [2] }, languages: [['JAN', 'NULL']] }],
+        [{ script: 'kana' }, { script: 'kana', language: 'JAN' }],
+      ),
+    ]).toStrictEqual([
+      [0x1_01, 0x1_00],
+      [0x1_01, 0x1_00],
+      [0x1_00, 0x1_02],
+      [0x1_02, 0x1_00],
+    ]);
   });
 
   it('reads a single substitution wrapped in an extension lookup and skips lookups of other types', () => {
@@ -648,18 +729,12 @@ describe('verticalAlternate with a malformed GSUB table', () => {
       kanaAndDefault(withKana([...u16(0, 40), ...languages, ...u16(...Array.from({ length: 42 }, () => 0))]), { script: 'kana', language: 'L17' }),
       // A language system naming feature 7 of 1 before feature 0, which is skipped.
       kanaAndDefault(withKana([...u16(4, 0, 0, 0xff_ff, 2, 7, 0)]), kana),
-      // A NULL LangSys record offset, read as no language system, so the default one, which requires no feature, applies.
-      kanaAndDefault(withKana([...u16(10, 1), ...tag('JAN '), ...u16(0, 0, 0xff_ff, 0)]), japanese),
-      // A NULL Script record offset, read as no Script table, so kana falls back to DFLT.
-      kanaAndDefault(withKana([], 0), kana),
     ]).toStrictEqual([
       ['font-truncated at 84', 2, 'font-truncated at 84', 2],
       ['font-truncated at 84', 2, 'font-truncated at 84', 2],
       ['font-truncated at 62', 2, 'font-truncated at 62', 2],
       ['font-invalid at 398', 2, 'font-invalid at 398', 2],
       [2, 2, 2, 2],
-      [2, 2, 2, 2],
-      [1, 2, 1, 2],
       [2, 2, 2, 2],
     ]);
   });
@@ -805,7 +880,7 @@ const additionsForSharedFeature = (records: number): number => {
     ),
     lookups,
   });
-  expect(font.verticalAlternate(0x1_00)).toBe(0x1_00);
+  expect(font.verticalAlternate(0x1_00)).toBe(0x2_00);
   const additions = vi.spyOn(Set.prototype, 'add');
   try {
     expect(font.verticalAlternate(0x1_00, { script: 'kana' })).toBe(0x2_00);
