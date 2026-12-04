@@ -13,6 +13,7 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { findTable } from '../trueType/sfnt.ts';
 
 import { readFontTables } from './fontTables.ts';
+import { listFontFaces } from './listFontFaces.ts';
 import { woffFile } from './woffFile.ts';
 
 const FONT = syntheticTrueType({
@@ -359,6 +360,37 @@ const recordOf = (collection: Uint8Array, face: number, tag: string): number => 
   throw new Error(`face ${String(face)} has no ${tag} table`);
 };
 
+// A collection of 256 one-table faces whose name records all start at one offset, over one name table of 65,535 Unicode-platform ID 6 records whose 65,534-byte strings are the records themselves; each face's recorded length is `step` bytes longer than the face's before it.
+const NAME_FACES = 256;
+const NAME_RECORDS = 65_535;
+const NAME_AT = 12 + 4 * NAME_FACES + 28 * NAME_FACES;
+const sharedNameCollection = (step: number): Uint8Array => {
+  const length = 6 + 12 * NAME_RECORDS;
+  const file = new Uint8Array(NAME_AT + length + step * (NAME_FACES - 1));
+  const view = new DataView(file.buffer);
+  file.set([0x74, 0x74, 0x63, 0x66]);
+  view.setUint16(4, 1);
+  view.setUint32(8, NAME_FACES);
+  for (let face = 0; face < NAME_FACES; face++) {
+    const at = 12 + 4 * NAME_FACES + 28 * face;
+    view.setUint32(12 + 4 * face, at);
+    view.setUint32(at, 0x00_01_00_00);
+    view.setUint16(at + 4, 1);
+    file.set([0x6e, 0x61, 0x6d, 0x65], at + 12);
+    view.setUint32(at + 20, NAME_AT);
+    view.setUint32(at + 24, length + step * face);
+  }
+  view.setUint16(NAME_AT + 2, NAME_RECORDS);
+  view.setUint16(NAME_AT + 4, 6);
+  for (let record = 0; record < NAME_RECORDS; record++) {
+    const at = NAME_AT + 6 + 12 * record;
+    view.setUint16(at + 2, 3);
+    view.setUint16(at + 6, 6);
+    view.setUint16(at + 8, 65_534);
+  }
+  return file;
+};
+
 describe('font collections', () => {
   // Two TrueType faces with the same glyphs, which the collection stores once, and cmaps that map A to different glyphs, then a CFF face.
   const GLYPHS = [
@@ -416,6 +448,21 @@ describe('font collections', () => {
     const damaged = withBytes(COLLECTION, directory(COLLECTION, 2), [0x74, 0x74, 0x63, 0x66]);
     expect(faceTables(damaged, 1)).toStrictEqual(alternateTables);
     expect(parseFailure(() => readFontTables(damaged, LIMITS, 'CollectionAlternate'))).toStrictEqual(['font-invalid', directory(COLLECTION, 2)]);
+  });
+
+  it('refuses name tables of two faces that overlap without coinciding, before reading either', () => {
+    const overlapping = sharedNameCollection(1);
+    const limits = { ...LIMITS, maxFontFaces: NAME_FACES };
+    expect(parseFailure(() => readFontTables(overlapping, limits, 'Missing'))).toStrictEqual(['font-name-overlap', NAME_AT]);
+    expect(parseFailure(() => listFontFaces(overlapping))).toStrictEqual(['font-name-overlap', NAME_AT]);
+    // Index selection reads no name table.
+    expect(Object.keys(faceTables(overlapping, 0, limits))).toStrictEqual(['name']);
+    // A name table that lies inside another face's is refused where it begins.
+    const name = recordOf(COLLECTION, 0, 'name');
+    const inside = read32(COLLECTION, name + 8) + 4;
+    const second = recordOf(COLLECTION, 1, 'name');
+    const within = patched(patched(COLLECTION, second + 8, inside), second + 12, read32(COLLECTION, name + 12) - 4);
+    expect(parseFailure(() => listFontFaces(within))).toStrictEqual(['font-name-overlap', inside]);
   });
 
   it('treats a single font as face 0', () => {

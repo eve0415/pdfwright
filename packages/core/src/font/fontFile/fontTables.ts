@@ -444,15 +444,36 @@ export const readFontFaces = (data: Uint8Array, limits: FontFileLimits): Readonl
   return [readSingleFont(data, signature, limits, 'read')];
 };
 
-/** The PostScript and family names of each face, from its `name` table; a table that several faces of a collection list at the same offset and length is read once. */
-export const faceNames = (faces: ReadonlyArray<FontTables>): ReadonlyArray<NameTable | undefined> => {
+const nameKey = (table: Uint8Array): string => `${String(table.byteOffset)}:${String(table.length)}`;
+
+// Faces of a collection may list one name table at exactly one offset and length, which is then read once. Name tables that overlap otherwise would let one file make every face read the same records again, so they are refused before any is read, and the records read stay within the file's bytes.
+const checkNameRanges = (data: Uint8Array, tables: ReadonlyArray<Uint8Array>): void => {
+  const distinct = new Map(tables.flatMap(table => (table.length > 0 ? [[nameKey(table), table] as const] : [])));
+  let end = 0;
+  for (const table of [...distinct.values()].toSorted((left, right) => left.byteOffset - right.byteOffset || left.length - right.length)) {
+    if (table.byteOffset < end) {
+      throw new ParseError('the name tables of two fonts overlap without coinciding', table.byteOffset - data.byteOffset, 'font-name-overlap');
+    }
+    end = Math.max(end, table.byteOffset + table.length);
+  }
+};
+
+/**
+ * The PostScript and family names of each face of `data`, from its `name` table; a table that several faces list at the same offset and length is read once.
+ * Two faces' `name` tables that overlap without coinciding throw ParseError with reason `font-name-overlap` before any is read.
+ */
+export const faceNames = (data: Uint8Array, faces: ReadonlyArray<FontTables>): ReadonlyArray<NameTable | undefined> => {
+  const tables = faces.map(face => face.tables.get('name'));
+  checkNameRanges(
+    data,
+    tables.filter(table => table !== undefined),
+  );
   const read = new Map<string, NameTable>();
-  return faces.map(face => {
-    const table = face.tables.get('name');
+  return tables.map(table => {
     if (table === undefined) {
       return undefined;
     }
-    const key = `${String(table.byteOffset)}:${String(table.length)}`;
+    const key = nameKey(table);
     const known = read.get(key);
     if (known !== undefined) {
       return known;
@@ -496,7 +517,7 @@ export const readFontTables = (data: Uint8Array, limits: FontFileLimits, face?: 
       selected = at === undefined ? undefined : readCollectionFace(data, at, limits);
     } else {
       const faces = offsets.map(at => readCollectionFace(data, at, limits));
-      const names = faceNames(faces);
+      const names = faceNames(data, faces);
       selected = faces.find((_, index) => names[index]?.postScriptName === face);
     }
     if (selected === undefined) {
@@ -508,7 +529,7 @@ export const readFontTables = (data: Uint8Array, limits: FontFileLimits, face?: 
     return { ...selected, tables: owned(selected.tables, limits) };
   }
   const single = readSingleFont(data, signature, limits, 'refuse');
-  if (face !== undefined && face !== 0 && (typeof face === 'number' || faceNames([single])[0]?.postScriptName !== face)) {
+  if (face !== undefined && face !== 0 && (typeof face === 'number' || faceNames(data, [single])[0]?.postScriptName !== face)) {
     throw faceMissing(face, 1);
   }
   // readWoff copies or inflates every table it returns.
