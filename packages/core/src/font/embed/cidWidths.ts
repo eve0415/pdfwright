@@ -9,6 +9,18 @@ export interface CidWidths {
   readonly widths: Array<PdfDirectObject>;
 }
 
+/** A CIDFont's DW2 and W2 entries (ISO 32000-1:2008, 9.7.4.3 and Table 117). */
+export interface CidVerticalMetrics {
+  readonly defaultVertical: PdfDirectObject;
+  readonly verticals: Array<PdfDirectObject>;
+}
+
+/** A glyph's vertical metrics in glyph space (1000 units to the em): the vertical displacement w1y, negative downward, and the y of the position vector, the vertical origin above the horizontal one. */
+export interface GlyphVerticalMetrics {
+  readonly w1: number;
+  readonly vy: number;
+}
+
 interface Piece {
   readonly start: number;
   readonly range: boolean;
@@ -32,14 +44,9 @@ const defaultWidthOf = (widths: ReadonlyArray<number>): number => {
 
 // The shortest way to write one run of consecutive CIDs, as `c [w1 w2 …]` pieces and `cfirst clast w` pieces whose widths are written alike, counting the bytes of each written token and the spaces between them.
 // best[i] is the shortest writing of the run's first i CIDs. An array piece from j costs a term of j alone plus a term of i alone, so one running minimum over j serves every i; a range piece needs j within the stretch of equal tokens that ends at i − 1, so a second running minimum restarts with each stretch. The work is linear in the run.
-const writeRun = (
-  first: number,
-  widths: ReadonlyArray<number>,
-  tokens: ReadonlyArray<string>,
-  items: Array<PdfDirectObject>,
-  real: (width: number) => PdfDirectObject,
-): void => {
-  const count = widths.length;
+// Each CID's values are written as its token, the values written alike with a space between them, so a run's tokens decide the shortest writing whatever each value is.
+const writeRun = (first: number, values: ReadonlyArray<ReadonlyArray<PdfDirectObject>>, tokens: ReadonlyArray<string>, items: Array<PdfDirectObject>): void => {
+  const count = values.length;
   const digits = (index: number): number => String(first + index).length;
   const best = new Float64Array(count + 1);
   const choice: Array<Piece> = [];
@@ -84,9 +91,9 @@ const writeRun = (
   }
   for (const [start, end, range] of pieces.toReversed()) {
     if (range) {
-      items.push(pdfInteger(first + start), pdfInteger(first + end - 1), real(widths[start] ?? 0));
+      items.push(pdfInteger(first + start), pdfInteger(first + end - 1), ...(values[start] ?? []));
     } else {
-      items.push(pdfInteger(first + start), pdfArray(widths.slice(start, end).map(real)));
+      items.push(pdfInteger(first + start), pdfArray(values.slice(start, end).flat()));
     }
   }
 };
@@ -110,13 +117,68 @@ export const cidWidths = (widths: ReadonlyArray<number>, fractionDigits: number,
       const run = widths.slice(runStart, index);
       writeRun(
         runStart + 1,
-        run,
+        run.map(width => [real(width)]),
         run.map(width => formatNumber(width, fractionDigits)),
         items,
-        real,
       );
       runStart = -1;
     }
   }
   return { defaultWidth, widths: items };
+};
+
+const lockedReal = (value: number, digits: number): PdfDirectObject => ({ ...pdfReal(value), [lockedRealPrecision]: digits });
+
+/**
+ * DW2 and W2 for CIDs 1 to verticals.length, whose metrics are verticals[cid − 1] and whose horizontal displacements are written as writtenWidths[cid − 1], as `cidWidths` writes them.
+ * Every value is written locked to its precision, so that drawGlyphs can place a glyph by the position vector a reader takes from them: w1y and vy at fractionDigits, as W is written, and vx, half a written width, at one digit more, which writes it exactly up to the 10 digits a PDF real is written with at most.
+ * DW2 is the most frequent pair of written vy and w1y, ties going to the pair of the lowest CID, or the table's default of [880 −1000] with no CIDs. A CID is left to DW2 only when its written vy and w1y are DW2's, since DW2's vx of half the CID's width (9.7.4.3) is then its own; W2 lists every other CID, choosing between the two forms of 9.7.4.3 so that the array is as short as it is written.
+ */
+export const cidVerticalMetrics = (
+  verticals: ReadonlyArray<GlyphVerticalMetrics>,
+  writtenWidths: ReadonlyArray<number>,
+  fractionDigits: number,
+): CidVerticalMetrics => {
+  const halfDigits = Math.min(fractionDigits + 1, 10);
+  const keys = verticals.map(({ w1, vy }) => `${formatNumber(vy, fractionDigits)} ${formatNumber(w1, fractionDigits)}`);
+  // Each pair's count and its lowest CID − 1, in the order the pairs first appear.
+  const counts = new Map<string, { count: number; first: number }>();
+  for (const [index, key] of keys.entries()) {
+    const entry = counts.get(key);
+    counts.set(key, { count: (entry?.count ?? 0) + 1, first: entry?.first ?? index });
+  }
+  let best: number | undefined;
+  let bestCount = 0;
+  for (const { count, first } of counts.values()) {
+    if (count > bestCount) {
+      best = first;
+      bestCount = count;
+    }
+  }
+  const chosen = best === undefined ? undefined : verticals[best];
+  const defaultVertical = pdfArray(
+    chosen === undefined ? [pdfInteger(880), pdfInteger(-1000)] : [lockedReal(chosen.vy, fractionDigits), lockedReal(chosen.w1, fractionDigits)],
+  );
+  const defaultKey = best === undefined ? undefined : keys[best];
+  const items: Array<PdfDirectObject> = [];
+  let runStart = -1;
+  for (let index = 0; index <= verticals.length; index++) {
+    const listed = index < verticals.length && keys[index] !== defaultKey;
+    if (listed && runStart < 0) {
+      runStart = index;
+    }
+    if (!listed && runStart >= 0) {
+      const values: Array<ReadonlyArray<PdfDirectObject>> = [];
+      const tokens: Array<string> = [];
+      for (let cid = runStart; cid < index; cid++) {
+        const { w1, vy } = verticals[cid] ?? { w1: 0, vy: 0 };
+        const vx = (writtenWidths[cid] ?? 0) / 2;
+        values.push([lockedReal(w1, fractionDigits), lockedReal(vx, halfDigits), lockedReal(vy, fractionDigits)]);
+        tokens.push(`${formatNumber(w1, fractionDigits)} ${formatNumber(vx, halfDigits)} ${formatNumber(vy, fractionDigits)}`);
+      }
+      writeRun(runStart + 1, values, tokens, items);
+      runStart = -1;
+    }
+  }
+  return { defaultVertical, verticals: items };
 };
