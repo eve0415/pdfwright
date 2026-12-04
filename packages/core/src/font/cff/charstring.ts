@@ -81,6 +81,7 @@ interface Summary {
   readonly stems: number;
   readonly width: number | undefined;
   readonly moved: boolean;
+  readonly masked: boolean;
   readonly ended: boolean;
   readonly depth: number;
 }
@@ -152,8 +153,8 @@ const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): numb
 /**
  * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
  * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
- * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width and a moveto have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
- * Throws ParseError reason `font-invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; UnsupportedFeatureError reason `font-cff-seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and ResourceLimitError reason `font-charstring-depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `font-charstring-steps` past charstringStepLimit.
+ * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
+ * Throws ParseError reason `font-invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; UnsupportedFeatureError reason `font-cff-seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and ResourceLimitError reason `font-charstring-depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `font-charstring-steps` past charstringStepLimit.
  */
 export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, visitor: CharstringVisitor = {}): GlyphWalk => {
   const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
@@ -175,6 +176,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
   let stems = 0;
   let width: number | undefined;
   let moved = false;
+  let masked = false;
   let ended = false;
   let undetermined = false;
   let x = 0;
@@ -290,6 +292,10 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
   };
 
   const addStems = (direction: 'horizontal' | 'vertical', at: number): void => {
+    // Adobe Technical Note #5177, 3.1 and 4.3: "All hints must be declared at the beginning of the charstring program", and a mask holds a bit for each stem declared there; FreeType ignores stems declared after a mask or once a path has begun, so a later one would give a mask another length than it reads.
+    if (stack.length > 0 && (masked || moved)) {
+      throw invalid('a charstring declares stem hints after its first hint mask or moveto', at);
+    }
     if (stack.length % 2 !== 0) {
       throw invalid('a stem hint operator has an odd number of arguments', at);
     }
@@ -334,6 +340,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
         stems,
         width,
         moved,
+        masked,
         ended,
         depth: frame.depth,
       });
@@ -366,7 +373,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
     }
     const owner: CharstringOwner = kind === 'local' ? { kind, subrs, index } : { kind, index };
     const key = reuse
-      ? `${kind}:${String(index)}:${String(stems)}:${width === undefined ? '' : String(width)}:${moved ? '1' : '0'}:${stack.join(',')}`
+      ? `${kind}:${String(index)}:${String(stems)}:${width === undefined ? '' : String(width)}:${moved ? '1' : '0'}${masked ? '1' : '0'}:${stack.join(',')}`
       : undefined;
     const summary = key === undefined ? undefined : summaries.get(key);
     if (summary !== undefined) {
@@ -386,6 +393,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
       stems = summary.stems;
       width = summary.width;
       moved = summary.moved;
+      masked = summary.masked;
       ended = summary.ended;
       return;
     }
@@ -482,6 +490,7 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
           throw invalid('a hint mask runs past the end of its charstring', at);
         }
         charge(length, at);
+        masked = true;
         visitor.mask?.(code === 19 ? 'hintmask' : 'cntrmask', frame.owner, at, table.slice(next, next + length));
         return next + length;
       }

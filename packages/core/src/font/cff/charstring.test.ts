@@ -286,13 +286,29 @@ describe('walkGlyph', () => {
       expect(walk.events.slice(stems)).toStrictEqual([`hintmask ${mask.join(' ')}`, 'M 1 2']);
     });
 
-    it('declares vertical stems from the arguments of a mask operator', () => {
-      expect(walked(1, 2, 'hstemhm', 3, 4, 'hintmask', { raw: [0xc0] }, 5, 6, 'cntrmask', { raw: [0xe0] }, 'endchar').events).toStrictEqual([
+    it.each([
+      ['hintmask', 'hintmask 192'],
+      ['cntrmask', 'cntrmask 192'],
+    ] as const)('declares vertical stems from the arguments of a first %s', (operator, mask) => {
+      expect(walked(1, 2, 'hstemhm', 3, 4, operator, { raw: [0xc0] }, 'endchar').events).toStrictEqual(['horizontal 1 3', 'vertical 3 7', mask]);
+    });
+
+    it.each([
+      ['an hstem after a hint mask', [1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 3, 4, 'hstem', 'endchar'], 7],
+      ['a vstem after a counter mask', [1, 2, 'hstemhm', 'cntrmask', { raw: [0x80] }, 3, 4, 'vstem', 'endchar'], 7],
+      ['the arguments of a second hint mask', [1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 3, 4, 'hintmask', { raw: [0xc0] }, 'endchar'], 7],
+      ['an hstem after a moveto', [0, 0, 'rmoveto', 3, 4, 'hstem', 'endchar'], 5],
+      ['the arguments of a hint mask after a moveto', [1, 2, 'hstemhm', 0, 0, 'rmoveto', 3, 4, 'hintmask', { raw: [0xc0] }, 'endchar'], 8],
+    ] as const)('refuses stems declared after the first hint mask or moveto: %s', (_, tokens, at) => {
+      expect(refusal(fontOf(program(...tokens)))).toStrictEqual(invalidAt(at));
+    });
+
+    it('allows a hint mask without arguments after a moveto, and a second one after a hint mask', () => {
+      expect(walked(1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 0, 0, 'rmoveto', 'hintmask', { raw: [0] }, 'endchar').events).toStrictEqual([
         'horizontal 1 3',
-        'vertical 3 7',
-        'hintmask 192',
-        'vertical 5 11',
-        'cntrmask 224',
+        'hintmask 128',
+        'M 0 0',
+        'hintmask 0',
       ]);
     });
 
