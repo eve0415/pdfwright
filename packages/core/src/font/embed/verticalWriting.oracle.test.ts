@@ -18,9 +18,11 @@ import { VerticalTextError } from '../../error/unsupportedFeatureError.ts';
 import { extractText } from '../../inspect/text/extractText.ts';
 import { pt } from '../../length/length.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { syntheticCff } from '../../testing/syntheticCff.ts';
 import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { embedFont } from './embedFont.ts';
+import { verticalCffOptions } from './verticalFontFixture.ts';
 
 // The devcontainer and the CI oracle job install fonts-ipafont-gothic, whose IPAGothic has TrueType outlines, and fonts-noto-cjk, whose Noto Sans CJK JP is a CID-keyed CFF face of a collection.
 const fontNamed = async (postScriptName: string): Promise<OpenTypeFont> => {
@@ -306,6 +308,30 @@ const gridMargin = (placements: ReadonlyArray<Placement>): number =>
     }, Number.POSITIVE_INFINITY);
 
 const blank = await renders(blankPage());
+
+it('renders CFF glyphs without VORG at the origins given by their top edges and bearings', async () => {
+  const font = parseOpenTypeFont(syntheticCff(verticalCffOptions));
+  const [vertical, reference] = await Promise.all([
+    renders(verticalPage(font, 'AB', 'show')),
+    renders(
+      referencePage(font, 'AB', [
+        [START[0] - 3, START[1] - 6],
+        [START[0] - 4, START[1] - 17],
+      ]),
+    ),
+  ]);
+  expect([vertical.ghostscriptProblems, reference.ghostscriptProblems]).toStrictEqual([[], []]);
+  expect(perRenderer(renderer => differing(vertical.rasters[renderer], reference.rasters[renderer]))).toStrictEqual({
+    ghostscript: 0,
+    mupdf: 0,
+    poppler: 0,
+  });
+  expect(perRenderer(renderer => differing(vertical.rasters[renderer], blank.rasters[renderer]) > 0)).toStrictEqual({
+    ghostscript: true,
+    mupdf: true,
+    poppler: true,
+  });
+});
 
 describe.each(FACES.map((face, index) => [face.name, face.text, index] as const))(
   'vertical writing in %s against Ghostscript, MuPDF and Poppler',

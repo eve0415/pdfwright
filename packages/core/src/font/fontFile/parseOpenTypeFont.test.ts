@@ -792,21 +792,75 @@ describe('vertical glyph metrics', () => {
     expect(read(header)).toStrictEqual({ advanceHeight: 1200, topSideBearing: 40, originY: 640 });
   });
 
-  it('uses the CFF font’s sTypoAscender without VORG and leaves the origin absent without that field', () => {
-    const bytes = syntheticCff({ ...options, vertical: true });
-    expect(allVerticalMetrics(bytes)).toStrictEqual([
-      { advanceHeight: 40_000, topSideBearing: 21, originY: 790 },
-      { advanceHeight: 1100, topSideBearing: -30, originY: 790 },
-      { advanceHeight: 1100, topSideBearing: 46, originY: 790 },
+  it('uses the CFF bounds plus the bearing without VORG and falls back to the typographic or hhea ascender when a walk is refused', () => {
+    const glyphs = [...options.glyphs.slice(0, 3), { ...options.glyphs[3], data: [0] }];
+    const expected = [
+      { advanceHeight: 40_000, topSideBearing: 21, originY: 21 },
+      { advanceHeight: 1100, topSideBearing: -30, originY: 530 },
+      { advanceHeight: 1100, topSideBearing: 46, originY: 16 },
       { advanceHeight: 1450, topSideBearing: -12, originY: 790 },
+    ];
+    expect(allVerticalMetrics(syntheticCff({ ...options, glyphs, vertical: true }))).toStrictEqual(expected);
+    expect(allVerticalMetrics(syntheticCff({ ...options, glyphs, vertical: true, omit: ['OS/2'] }))).toStrictEqual([
+      ...expected.slice(0, 3),
+      { advanceHeight: 1450, topSideBearing: -12, originY: 920 },
     ]);
-    const withoutTypo = syntheticCff({ ...options, vertical: true, os2: { version: 0, length: 68 } });
-    expect(allVerticalMetrics(withoutTypo)).toStrictEqual([
-      { advanceHeight: 40_000, topSideBearing: 21, originY: undefined },
-      { advanceHeight: 1100, topSideBearing: -30, originY: undefined },
-      { advanceHeight: 1100, topSideBearing: 46, originY: undefined },
-      { advanceHeight: 1450, topSideBearing: -12, originY: undefined },
+  });
+
+  it.each([1000, 2048])('uses CFF boxes up to 16 ems with %i head units per em and falls back for larger boxes', unitsPerEm => {
+    const vertical = { advance: 1000, topSideBearing: 100 };
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 500, box: [0, 0, 100, 16_000], vertical },
+      { advance: 500, box: [0, 0, 100, 17_000], vertical },
+      { advance: 500, box: [0, 0, 16_000, 100], vertical },
+      { advance: 500, box: [0, 0, 17_000, 100], vertical },
+    ] as const;
+    expect(allVerticalMetrics(syntheticCff({ ...options, unitsPerEm, topFontMatrix: false, glyphs, vertical: true }))).toStrictEqual([
+      { advanceHeight: 1000, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 16 * unitsPerEm + 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: unitsPerEm / 10 + 100 },
+      { advanceHeight: 1000, topSideBearing: 100, originY: 790 },
     ]);
+  });
+
+  it('converts the CFF yMax to head units before adding the top side bearing', () => {
+    const glyphs = [{ advance: 500 }, { advance: 600, box: [0, 0, 500, 1000], vertical: { advance: 2048, topSideBearing: 100 } }] as const;
+    const font = parseOpenTypeFont(syntheticCff({ ...options, unitsPerEm: 2048, topFontMatrix: false, glyphs, vertical: true }));
+    expect(font.verticalMetrics(1)).toStrictEqual({ advanceHeight: 2048, topSideBearing: 100, originY: 2148 });
+  });
+
+  it('combines the CFF Top DICT and selected Font DICT scales and falls back for a sheared box', () => {
+    const vertical = { advance: 2048, topSideBearing: 100 };
+    const glyphs = [
+      { advance: 500, vertical },
+      { advance: 600, box: [0, 0, 500, 1000], vertical, fd: 1 },
+      { advance: 600, box: [0, 0, 500, 1000], vertical, fd: 0 },
+    ] as const;
+    const bytes = syntheticCff({
+      ...options,
+      unitsPerEm: 2048,
+      keying: { kind: 'cid', fontDicts: [{ fontMatrix: [1, 1, 0, 1, 0, 0] }, { fontMatrix: [1, 0, 0, 2, 0, 0] }] },
+      glyphs,
+      vertical: true,
+    });
+    expect(allVerticalMetrics(bytes)).toStrictEqual([
+      { advanceHeight: 2048, topSideBearing: 100, originY: 100 },
+      { advanceHeight: 2048, topSideBearing: 100, originY: 2100 },
+      { advanceHeight: 2048, topSideBearing: 100, originY: 790 },
+    ]);
+  });
+
+  it('reads a CFF charstring on the first origin lookup and reuses the bounds for the next lookup', () => {
+    const counted = countReads(syntheticCff({ ...options, vertical: true }));
+    const font = parseOpenTypeFont(counted.data, { copyInput: false });
+    const loaded = counted.reads();
+    expect(font.verticalMetrics(1)?.originY).toBe(530);
+    const afterFirst = counted.reads();
+    expect(afterFirst - loaded).toBeGreaterThan(4);
+    expect(font.verticalMetrics(1)?.originY).toBe(530);
+    expect(counted.reads() - afterFirst).toBe(4);
   });
 
   it.each([

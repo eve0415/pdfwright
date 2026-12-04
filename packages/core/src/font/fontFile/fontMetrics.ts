@@ -136,8 +136,8 @@ export interface OpenTypeVerticalMetrics {
   readonly advanceHeight: number;
   /** Signed `vmtx` topSideBearing. */
   readonly topSideBearing: number;
-  /** The Y coordinate of the vertical origin, measured upward from the horizontal baseline, or undefined when unavailable. */
-  readonly originY: number | undefined;
+  /** The Y coordinate of the vertical origin, measured upward from the horizontal baseline. */
+  readonly originY: number;
 }
 
 const trueTypeYMax = (tables: ReadonlyMap<string, Uint8Array>, longOffsets: boolean): ((glyph: number) => number) => {
@@ -194,7 +194,8 @@ export const readVerticalMetrics = (
   glyphCount: number,
   outlines: 'truetype' | 'cff',
   longOffsets: boolean,
-  typoAscender: number | undefined,
+  cffAscender: number,
+  cffYMax: ((glyph: number) => number | undefined) | undefined,
 ): ((glyph: number) => OpenTypeVerticalMetrics) | undefined => {
   const vhea = tables.get('vhea');
   const vmtx = tables.get('vmtx');
@@ -223,13 +224,15 @@ export const readVerticalMetrics = (
   // OpenType 1.9.1, VORG, Overview: ignore VORG in fonts with TrueType outlines.
   const vorg = outlines === 'cff' ? tables.get('VORG') : undefined;
   const verticalOrigin = vorg === undefined ? undefined : readVerticalOrigins(vorg, glyphCount);
-  const yMax = outlines === 'truetype' ? trueTypeYMax(tables, longOffsets) : undefined;
+  const yMax = outlines === 'truetype' ? trueTypeYMax(tables, longOffsets) : cffYMax;
   return glyph => {
     // OpenType 1.9.1, vmtx, advanceHeight: the last long record supplies the advance for every remaining glyph.
     const advanceHeight = metrics.u16(4 * Math.min(glyph, count - 1));
     const topSideBearing = signed(metrics.u16(glyph < count ? 4 * glyph + 2 : bearings + 2 * (glyph - count)));
     // OpenType 1.9.1, vmtx, Vertical origin and advance height: without VORG, the origin is yMax plus topSideBearing.
-    const originY = yMax === undefined ? (verticalOrigin?.(glyph) ?? typoAscender) : yMax(glyph) + topSideBearing;
+    const fromVorg = verticalOrigin?.(glyph);
+    const top = fromVorg === undefined ? yMax?.(glyph) : undefined;
+    const originY = top === undefined ? (fromVorg ?? cffAscender) : top + topSideBearing;
     return Object.freeze({ advanceHeight, topSideBearing, originY });
   };
 };

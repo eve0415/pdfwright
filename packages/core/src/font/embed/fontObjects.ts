@@ -14,10 +14,9 @@ import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
 import { objectAt } from '../cff/cffTable.ts';
-import { cffGlyphWalks } from '../cff/charstring.ts';
 import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
-import { cidVerticalMetrics, cidWidths } from './cidWidths.ts';
+import { cidVerticalMetrics, cidWidths, glyphVerticalMetrics } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
 import { createGlyphCheck, glyphClosure, glyphLocations } from './glyphClosure.ts';
 import { subsetProgram, wholeProgram } from './subsetProgram.ts';
@@ -144,10 +143,7 @@ const compositeObjects = (font: OpenTypeFont, units: ShownUnits, numbers: FontNu
   }
   if (vertical) {
     // 9.7.4.3: w1y is the vertical displacement, downward, and vy the vertical origin above the horizontal one; vmtx gives the advance height and the origin in font units.
-    const verticals = Array.from(units.glyphs, glyph => {
-      const metrics = font.verticalMetrics(glyph);
-      return { w1: -(metrics?.advanceHeight ?? 1000 / scale) * scale, vy: (metrics?.originY ?? 880 / scale) * scale };
-    });
+    const verticals = Array.from(units.glyphs, glyph => glyphVerticalMetrics(font, glyph, scale));
     const { defaultVertical, verticals: entries } = cidVerticalMetrics(
       verticals,
       advances.map(width => Number(formatNumber(width, fractionDigits))),
@@ -290,10 +286,8 @@ const nameKeyedCheck = (walks: CffGlyphWalks, glyph: number): void => {
  */
 export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternals): FontProgram => {
   const table = internals.tables.get('CFF ') ?? new Uint8Array();
-  const { cff } = internals;
+  const { cff, cffWalks: walks } = internals;
   const stems = stemVs(internals, font.unitsPerEm);
-  // The walks of the glyphs content shows, for the seac check and the ink bounds; at most one entry per glyph of the font, kept as long as the font record that holds this program.
-  const walks = cffGlyphWalks(table, cff, font.unitsPerEm);
   return {
     objectCount: 5,
     maxCodes: MAX_CFF_SUBSET_CODES,
