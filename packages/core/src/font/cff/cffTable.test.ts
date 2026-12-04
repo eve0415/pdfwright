@@ -8,7 +8,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 
-import { checkCffTable } from './cffTable.ts';
+import { checkCffTable, fdIndexOf, objectAt } from './cffTable.ts';
 
 // A name-keyed font whose glyphs after .notdef are named by three strings of the String INDEX, with local subroutines.
 const NAME: SyntheticCffOptions = {
@@ -427,6 +427,24 @@ describe('checkCffTable', () => {
       expect(bytes[second + 2]).toBe(1);
       expect(failure(patched(bytes, field, int32(second + 4 - start)))).toStrictEqual(['font-invalid', field + 4]);
     });
+
+    it('refuses a local Subr INDEX whose data the data of another overlaps, by one byte, and accepts one right after it', () => {
+      const { bytes, layout } = tableOf(TWIN);
+      const [firstField = 0, secondField = 0] = layout.subrsOffsets;
+      const [firstStart = 0] = layout.privateDicts[0] ?? [];
+      const [secondStart = 0] = layout.privateDicts[1] ?? [];
+      // At the end of the table: an INDEX of one one-byte subroutine, 0, from `end` to `end + 6`, then two zero bytes, so that a count-0 INDEX starts at `end + 5`, on that subroutine, and at `end + 6`, after it. Their offset arrays never overlap.
+      const end = bytes.length;
+      const outer = relocated(bytes, firstField, [0, 1, 1, 1, 2, 0, 0, 0]);
+      const pointed = (table: Uint8Array): Uint8Array => patched(table, firstField, int32(end - firstStart));
+      const inner = (at: number): Uint8Array => patched(pointed(outer), secondField, int32(at - secondStart));
+      expect(failure(inner(end + 5))).toStrictEqual(['font-invalid', secondField + 4]);
+      const layoutAfter = checkCffTable(inner(end + 6), GLYPHS);
+      expect(layoutAfter.fontDicts.map(dict => [dict.privateDict.subrs?.start, dict.privateDict.subrs?.end])).toStrictEqual([
+        [end, end + 6],
+        [end + 6, end + 8],
+      ]);
+    });
   });
 
   it('reads a Private DICT that every Font DICT names once', () => {
@@ -490,6 +508,93 @@ describe('checkCffTable', () => {
       ['format 3', [3, 0, 1, 0, 0, 0, 0]],
     ] as const)('refuses an FDSelect in %s cut short', (_, appended) => {
       expect(failure(relocated(bytes, need(layout.topOffsets.get(1237)), appended))).toStrictEqual(['font-truncated', bytes.length]);
+    });
+  });
+
+  describe('layout', () => {
+    // FD 1 has a FontMatrix and two local subroutines, FD 2 none, so a mix-up of Font DICTs or Private DICTs shows.
+    const MIXED: SyntheticCffOptions = {
+      ...CID,
+      keying: {
+        kind: 'cid',
+        fontDicts: [
+          { defaultWidthX: 500 },
+          {
+            nominalWidthX: 1500,
+            fontMatrix: [0.5, 0, 0, 0.5, 0, 0],
+            localSubrs: [
+              [139, 11],
+              [140, 141, 11],
+            ],
+          },
+          { localSubrs: 'none' },
+        ],
+      },
+    };
+
+    it('returns where each structure of a CID-keyed font is, its Private DICTs and local Subr INDEXes by Font DICT', () => {
+      const { bytes, layout } = tableOf(MIXED);
+      const found = checkCffTable(bytes, GLYPHS);
+      expect(found.keying).toBe('cid');
+      expect(found.fdSelect).toBe(layout.auxiliary);
+      expect([found.charStrings.start, found.charStrings.offsets, found.charStrings.count]).toStrictEqual([layout.charStrings, layout.charStrings + 3, GLYPHS]);
+      expect(found.fontDicts.map(dict => [dict.start, dict.end])).toStrictEqual(layout.fontDicts);
+      expect(found.fontDicts.map(dict => [dict.privateDict.start, dict.privateDict.end])).toStrictEqual(layout.privateDicts);
+      const subroutines = found.fontDicts.map(dict => {
+        const subrs = dict.privateDict.subrs;
+        return subrs === undefined ? undefined : Array.from({ length: subrs.count }, (_, index) => [...bytes.subarray(...objectAt(bytes, subrs, index))]);
+      });
+      expect(subroutines).toStrictEqual([
+        [[5, 11]],
+        [
+          [139, 11],
+          [140, 141, 11],
+        ],
+        undefined,
+      ]);
+      // Each operator's bytes run from its first operand to the end of the operator: FD 1's FontMatrix of six reals, and its Private offset as a 32-bit integer.
+      const fontMatrix = found.fontDicts[1]?.operators.get(1207);
+      const privateOffset = need(layout.fontPrivateOffsets[1]);
+      expect(fontMatrix === undefined ? undefined : [...bytes.subarray(fontMatrix.start, fontMatrix.end)].slice(-2)).toStrictEqual([12, 7]);
+      expect(fontMatrix?.operands).toStrictEqual([0.5, 0, 0, 0.5, 0, 0]);
+      expect(fontMatrix?.end).toBe(found.fontDicts[1]?.operators.get(18)?.start);
+      expect(found.fontDicts[1]?.operators.get(18)?.end).toBe(privateOffset + 5);
+      expect(found.fontDicts[1]?.end).toBe(privateOffset + 5);
+    });
+
+    it('keeps the later of two equal operators, with its own bytes', () => {
+      // FD 2's Private DICT, which has no Subrs: defaultWidthX 0 from the generator, then 600 appended at its end.
+      const { bytes, layout } = tableOf({ ...MIXED, extraDict: { private: [248, 236, 20] } });
+      const operator = checkCffTable(bytes, GLYPHS).fontDicts[2]?.privateDict.operators.get(20);
+      const [, end = 0] = layout.privateDicts[2] ?? [];
+      expect([operator?.operands, operator?.start, operator?.end]).toStrictEqual([[600], end - 3, end]);
+    });
+
+    it('gives Font DICTs that name one Private DICT the same one', () => {
+      const { bytes, layout } = tableOf(TWIN);
+      const [first = 0] = layout.privateDicts[0] ?? [];
+      const found = checkCffTable(patched(bytes, need(layout.fontPrivateOffsets[1]), int32(first)), GLYPHS);
+      expect(found.fontDicts[1]?.privateDict).toBe(found.fontDicts[0]?.privateDict);
+    });
+
+    it("returns a name-keyed font's Top DICT as its one Font DICT, which every glyph selects", () => {
+      const { bytes, layout } = tableOf(NAME);
+      const found = checkCffTable(bytes, GLYPHS);
+      expect([found.keying, found.fdSelect, found.fontDicts.map(dict => [dict.start, dict.end, dict.privateDict.start, dict.privateDict.end])]).toStrictEqual([
+        'name',
+        undefined,
+        [[...layout.topDict, ...(layout.privateDicts[0] ?? [])]],
+      ]);
+      expect(found.topDict).toBe(found.fontDicts[0]?.operators);
+      expect([0, 1, 2, 3].map(glyph => fdIndexOf(bytes, found, glyph))).toStrictEqual([0, 0, 0, 0]);
+    });
+
+    it.each([0, 3] as const)('gives each glyph the Font DICT FDSelect format %i names', format => {
+      // FDs 2, 0, 0, 1: glyph 0 is not in FD 0, and the ranges of format 3 start at 0, 1 and 3.
+      const glyphs = MIXED.glyphs.map((glyph, index) => ({ ...glyph, fd: [2, 0, 0, 1][index] ?? 0 }));
+      const { bytes } = tableOf({ ...MIXED, glyphs, keying: { kind: 'cid', fontDicts: [{}, {}, {}], fdSelect: format } });
+      const found = checkCffTable(bytes, GLYPHS);
+      expect([0, 1, 2, 3].map(glyph => fdIndexOf(bytes, found, glyph))).toStrictEqual([2, 0, 0, 1]);
     });
   });
 });

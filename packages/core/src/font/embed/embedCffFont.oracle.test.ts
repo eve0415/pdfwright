@@ -1,0 +1,268 @@
+import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { GlyphCluster } from './glyphRun.ts';
+
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+
+import { runChecked, runText, runTool } from '../../../../../scripts/readerOracle.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { createDocument } from '../../document/pdfDocument.ts';
+import { rect } from '../../document/rect.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { inflateZlib } from '../../flate/inflate.ts';
+import { md5 } from '../../hash/md5.ts';
+import { pt } from '../../length/length.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { contiguousStreamBytes } from '../../object/streamBytes.ts';
+import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
+
+import { embedFont } from './embedFont.ts';
+
+// The devcontainer and the CI oracle job install fonts-noto-cjk, collections of CID-keyed CFF faces, and Ghostscript, whose libgs10-common depends on fonts-urw-base35, whose CFF fonts are name-keyed.
+const NOTO_SANS_CJK = '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc';
+const NOTO_SERIF_CJK_BOLD = '/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc';
+const NIMBUS_SANS = '/usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf';
+
+// Kanji, kana and punctuation: the first line through show, the second through drawGlyphs, whose last cluster draws the glyph of 校 under the text Ｘ, so that the program holds that glyph for two CIDs.
+const SHOWN = '校正テスト、日本語の組版。';
+const DRAWN = '漢字かな交じり文';
+const LINES = [SHOWN, `${DRAWN}Ｘ`] as const;
+
+const FACES = [
+  ['Noto Sans CJK JP Regular', NOTO_SANS_CJK],
+  ['Noto Serif CJK JP Bold', NOTO_SERIF_CJK_BOLD],
+] as const;
+
+// Face 0 of each collection is the JP face.
+const fonts = await Promise.all(FACES.map(async ([, file]) => parseOpenTypeFont(new Uint8Array(await readFile(file)), { face: 0, copyInput: false })));
+
+const digest = (bytes: Uint8Array): string => [...md5(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+const glyphOf = (font: (typeof fonts)[number], character: string): number => font.glyphId(character.codePointAt(0) ?? 0);
+
+const clusters = (font: (typeof fonts)[number]): Array<GlyphCluster> =>
+  [...Array.from(DRAWN).map(text => [text, glyphOf(font, text)] as const), ['Ｘ', glyphOf(font, '校')] as const].map(([text, glyphId]) => ({
+    text,
+    glyphs: [{ glyphId, xAdvance: font.advanceWidth(glyphId), yAdvance: 0, xOffset: 0, yOffset: 0 }],
+  }));
+
+// The glyph each CID shows, in the order the font record assigns CIDs: one for each distinct pair of glyph and text, in first use.
+const glyphsByCid = (font: (typeof fonts)[number]): Array<number> => {
+  const pairs = new Map<string, number>();
+  for (const [text, glyph] of [
+    ...Array.from(SHOWN).map(text => [text, glyphOf(font, text)] as const),
+    ...clusters(font).map(cluster => [cluster.text, cluster.glyphs[0]?.glyphId ?? 0] as const),
+  ]) {
+    if (!pairs.has(`${String(glyph)}:${text}`)) {
+      pairs.set(`${String(glyph)}:${text}`, glyph);
+    }
+  }
+  return [...pairs.values()];
+};
+
+// A page of the two lines in the font, or of nothing.
+const textPdf = (font: (typeof fonts)[number] | undefined): Uint8Array => {
+  const document = createDocument();
+  const page = document.addPage({ mediaBox: rect(pt(0), pt(0), pt(300), pt(80)) });
+  if (font !== undefined) {
+    const handle = embedFont(document, font);
+    page.draw(content => {
+      content.text(writer => {
+        writer.font(handle, 18);
+        writer.matrix(1, 0, 0, 1, 10, 50);
+        writer.show(SHOWN);
+        writer.drawGlyphs(handle, clusters(font), { size: 18, matrix: [1, 0, 0, 1, 10, 20] });
+      });
+    });
+  }
+  return document.save().toBytes();
+};
+
+const entry = (object: PdfObject, key: string): PdfObject | undefined => (object.kind === 'dictionary' ? object.entries.get(pdfName(key).bytes) : undefined);
+
+const referenceIn = (object: PdfObject | undefined, key: string): PdfReference => {
+  const value = object === undefined ? undefined : entry(object, key);
+  if (value?.kind !== 'reference') {
+    throw new Error(`${key} is not a reference`);
+  }
+  return value;
+};
+
+/** The references of the page's content stream, its font's CIDFont and its program. */
+const parts = (document: LoadedDocument) => {
+  const page = document.get(pdfReference(3, 0));
+  const resources = entry(page, 'Resources');
+  const type0 = document.get(referenceIn(resources === undefined ? undefined : entry(resources, 'Font'), 'F1'));
+  const descendants = entry(type0, 'DescendantFonts');
+  const cidFont = descendants?.kind === 'array' ? descendants.items[0] : undefined;
+  if (cidFont?.kind !== 'reference') {
+    throw new Error('the font has no descendant');
+  }
+  const descriptor = referenceIn(document.get(cidFont), 'FontDescriptor');
+  return { contents: referenceIn(page, 'Contents'), cidFont, program: referenceIn(document.get(descriptor), 'FontFile3') };
+};
+
+const decoded = (object: PdfObject): Uint8Array => {
+  if (object.kind !== 'stream') {
+    throw new Error('the object is not a stream');
+  }
+  return inflateZlib(contiguousStreamBytes(object.data)).data;
+};
+
+/**
+ * The same page with the font's whole `CFF ` table, unfiltered, as its program, and each code in the content changed from the CID the subset gave it to the glyph ID that CID shows. The faces read are CID-keyed with CID c on glyph c, so the codes are the font's own CIDs, and `W` gives each the same width as the subset.
+ */
+const withWholeFont = (bytes: Uint8Array, font: (typeof fonts)[number]): Uint8Array => {
+  const document = loadDocument(bytes);
+  const { contents, cidFont, program } = parts(document);
+  const glyphs = glyphsByCid(font);
+  const content = new TextDecoder('latin1').decode(decoded(document.get(contents)));
+  // Every glyph is a one-glyph cluster or a character with a glyph of its own, so the content has no ActualText and its only hexadecimal strings are codes.
+  expect(content).not.toContain('BDC');
+  const rewritten = content.replaceAll(/<([0-9A-F]+)>/gu, (_, hex: string) => {
+    const codes = Array.from({ length: hex.length / 4 }, (__, index) => Number.parseInt(hex.slice(4 * index, 4 * index + 4), 16));
+    return `<${codes.map(code => (glyphs[code - 1] ?? 0).toString(16).padStart(4, '0')).join('')}>`;
+  });
+  document.replaceStreamData(
+    contents,
+    Uint8Array.from(rewritten, character => character.charCodeAt(0)),
+    { filter: 'FlateDecode' },
+  );
+  const dictionary = document.get(cidFont);
+  if (dictionary.kind !== 'dictionary') {
+    throw new Error('the CIDFont is not a dictionary');
+  }
+  const widths: Array<PdfDirectObject> = [...new Set(glyphs)]
+    .toSorted((left, right) => left - right)
+    .flatMap(glyph => [pdfInteger(glyph), pdfArray([pdfInteger((font.advanceWidth(glyph) * 1000) / font.unitsPerEm)])]);
+  dictionary.entries.set(pdfName('W').bytes, pdfArray(widths));
+  document.set(cidFont, dictionary);
+  document.set(program, {
+    kind: 'stream',
+    dictionary: new PdfDictionaryEntries([[pdfName('Subtype').bytes, pdfName('CIDFontType0C')]]),
+    data: font.table('CFF ') ?? new Uint8Array(),
+  });
+  return document.save({ mode: 'full' }).toBytes();
+};
+
+// A page whose program is cut to its first 200 bytes, which every renderer must refuse.
+const withBrokenFont = (bytes: Uint8Array): Uint8Array => {
+  const document = loadDocument(bytes);
+  const { program } = parts(document);
+  document.replaceStreamData(program, decoded(document.get(program)).slice(0, 200), { filter: 'FlateDecode' });
+  return document.save({ mode: 'full' }).toBytes();
+};
+
+const withFile = async <T>(bytes: Uint8Array, name: string, use: (file: string, directory: string) => Promise<T>): Promise<T> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-cff-'));
+  const file = path.join(directory.path, name);
+  await writeFile(file, bytes);
+  return await use(file, directory.path);
+};
+
+// Ghostscript exits 0 when it rejects an embedded font and draws another in its place; only its messages, which -q would hide, tell. These are the lines that report a font it could not use or a file it had to repair.
+const GHOSTSCRIPT_PROBLEMS = /embedded font is invalid|\(or substitute\)|can't find|errors were encountered|repaired or ignored/iu;
+
+/** Grayscale rasters without metadata, so that equal pixels give equal bytes, and the lines of Ghostscript's report that name a problem. */
+const renders = async (bytes: Uint8Array, dpi: number): Promise<{ readonly rasters: Record<string, string>; readonly ghostscriptProblems: Array<string> }> =>
+  withFile(bytes, 'page.pdf', async (file, directory) => {
+    const raster = path.join(directory, 'ghostscript.pgm');
+    const [ghostscript, mupdf, poppler] = await Promise.all([
+      runTool('gs', ['-dSAFER', '-dNOPAUSE', '-dBATCH', '-sDEVICE=pgmraw', `-r${String(dpi)}`, `-sOutputFile=${raster}`, file]),
+      runChecked('mutool', ['draw', '-q', '-r', String(dpi), '-c', 'gray', '-F', 'pgm', '-o', '-', file]),
+      runChecked('pdftoppm', ['-r', String(dpi), '-gray', '-singlefile', file]),
+    ]);
+    expect(ghostscript.code).toBe(0);
+    return {
+      rasters: { ghostscript: digest(await readFile(raster)), mupdf: digest(mupdf.stdout), poppler: digest(poppler.stdout) },
+      ghostscriptProblems: ghostscript.output.split('\n').filter(line => GHOSTSCRIPT_PROBLEMS.test(line)),
+    };
+  });
+
+// The lines of extracted text; pdftotext and MuPDF put blank lines or a form feed between blocks and pages.
+const lines = (text: string): Array<string> => text.split(/[\n\f]/u).filter(line => line.length > 0);
+
+describe.each(FACES.map(([name], index) => [name, index] as const))('embedFont with %s against qpdf, pdffonts, Ghostscript, MuPDF and Poppler', (_, index) => {
+  const font = fonts[index];
+  if (font === undefined) {
+    throw new Error('the face was not read');
+  }
+  const subset = textPdf(font);
+
+  it('writes a file qpdf checks without warnings, whose font pdffonts lists as an embedded CID Type 0C subset with ToUnicode', async () => {
+    const [check, listed] = await withFile(subset, 'check.pdf', async file => Promise.all([runText('qpdf', ['--check', file]), runText('pdffonts', [file])]));
+    expect(check).toContain('No syntax or stream encoding errors found');
+    // pdffonts prints a header of two lines, then name, type, encoding, emb, sub, uni and object ID; the name holds no space.
+    expect(
+      lines(listed)
+        .slice(2)
+        .map(line => /^\S+ (.+?) +(\S+) +(yes|no) +(yes|no) +(yes|no) +\d+ +\d+$/u.exec(line)?.slice(1)),
+    ).toStrictEqual([['CID Type 0C', 'Identity-H', 'yes', 'yes', 'yes']]);
+  });
+
+  // Tolerance: none; every raster must equal the reference's byte for byte.
+  it("renders the subset as each renderer renders the whole CFF table under the font's own CIDs, with no Ghostscript font message", async () => {
+    const [drawn, whole, blank] = await Promise.all([renders(subset, 150), renders(withWholeFont(subset, font), 150), renders(textPdf(undefined), 150)]);
+    expect([drawn.ghostscriptProblems, whole.ghostscriptProblems]).toStrictEqual([[], []]);
+    expect(drawn.rasters).toStrictEqual(whole.rasters);
+    // The text paints something in every renderer, so equal rasters are not two blank pages.
+    for (const renderer of ['ghostscript', 'mupdf', 'poppler'] as const) {
+      expect([renderer, drawn.rasters[renderer] === blank.rasters[renderer]]).toStrictEqual([renderer, false]);
+    }
+  });
+
+  it('extracts the text of both lines with pdftotext and MuPDF', async () => {
+    const [poppler, mupdf] = await withFile(subset, 'text.pdf', async file =>
+      Promise.all([runText('pdftotext', ['-raw', file, '-']), runText('mutool', ['draw', '-F', 'txt', '-o', '-', file])]),
+    );
+    expect(lines(poppler)).toStrictEqual([...LINES]);
+    expect(lines(mupdf)).toStrictEqual([...LINES]);
+  });
+});
+
+describe('a face other than the first', () => {
+  it("takes its name from the face, not from the CFF table the collection's faces share", async () => {
+    // Face 1 of Noto Sans CJK is the KR face, whose name ID 6 differs from the NotoSansCJKjp-Regular of the shared CFF table's Name INDEX.
+    const font = parseOpenTypeFont(new Uint8Array(await readFile(NOTO_SANS_CJK)), { face: 1, copyInput: false });
+    const document = createDocument();
+    const handle = embedFont(document, font);
+    document.addPage({ mediaBox: rect(pt(0), pt(0), pt(100), pt(40)) }).draw(content => {
+      content.text(writer => {
+        writer.font(handle, 18);
+        writer.matrix(1, 0, 0, 1, 10, 10);
+        writer.show('한국');
+      });
+    });
+    const listed = await withFile(document.save().toBytes(), 'face.pdf', async file => runText('pdffonts', [file]));
+    expect(
+      lines(listed)
+        .slice(2)
+        .map(line => line.split(' ')[0]?.slice(7)),
+    ).toStrictEqual(['NotoSansCJKkr-Regular-Identity-H']);
+  });
+});
+
+describe('the Ghostscript check', () => {
+  it('reports a font Ghostscript cannot use', async () => {
+    const font = fonts[0];
+    if (font === undefined) {
+      throw new Error('the face was not read');
+    }
+    const { ghostscriptProblems } = await renders(withBrokenFont(textPdf(font)), 72);
+    expect(ghostscriptProblems.length).toBeGreaterThan(0);
+    expect(ghostscriptProblems.some(line => line.includes('(or substitute)'))).toBe(true);
+  });
+});
+
+describe('a URW CFF font', () => {
+  it('is name-keyed, and embedFont refuses it with font-cff-name-keyed', async () => {
+    const font = parseOpenTypeFont(new Uint8Array(await readFile(NIMBUS_SANS)));
+    expect(() => embedFont(createDocument(), font)).toThrow(UnsupportedFeatureError);
+    expect(() => embedFont(createDocument(), font)).toThrow(expect.objectContaining({ reason: 'font-cff-name-keyed' }));
+  });
+});

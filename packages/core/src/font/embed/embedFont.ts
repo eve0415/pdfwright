@@ -15,9 +15,10 @@ import { shownValue } from '../../error/shownValue.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { MissingGlyphError, ValidationError } from '../../error/validationError.ts';
 import { listFonts } from '../../inspect/fonts/listFonts.ts';
+import { hasUnitsPerEmScale } from '../cff/cffSubset.ts';
 import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
 
-import { trueTypeFontProgram } from './fontObjects.ts';
+import { cffFontProgram, trueTypeFontProgram } from './fontObjects.ts';
 import { validateGlyphRun } from './glyphRun.ts';
 import { textRun } from './textRun.ts';
 
@@ -25,13 +26,10 @@ import { textRun } from './textRun.ts';
 export interface EmbedFontOptions {
   /**
    * `from-font`, the default, refuses a font whose `OS/2` fsType is Restricted License embedding or bitmap embedding only with ValidationError reason `font-embedding-restricted`, as OpenType's OS/2 chapter says writers "must not embed fonts which are not licensed to permit embedding"; a font without `OS/2` is embedded.
-   * `granted` states that the font's owner has given the permission those rights require, and embeds the font whatever fsType says.
+   * `granted` states that the font's owner has given the permission those rights require, and embeds the font whatever fsType says, except a font with CFF outlines whose fsType forbids subsetting (bit 8), which throws UnsupportedFeatureError reason `font-no-subsetting` with either value: such a font is always written as a subset, so no permission over embedding can let it be embedded as its fsType asks.
    */
   readonly embeddingRights?: 'from-font' | 'granted';
 }
-
-// Identity-H gives two-byte codes, and CID 0 is .notdef, which content never shows (ISO 32000-1:2008, 9.7.5.2, Table 118).
-const MAX_CHARACTER_CODES = 65_535;
 
 const RIGHTS = new Set<string>(['from-font', 'granted']);
 
@@ -52,11 +50,14 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
   const positioned = new Set<number>();
   let glyphs = new Uint16Array();
   let unicodeBytes = 0;
+  const { copies, maxCodes } = program;
+  let programBytes = copies?.bytes(0) ?? 0;
   // Stage pairs in first-use order; validation and content formatting may still refuse the call.
   const prepare = (units: ReadonlyArray<EncodedTextUnit>): PreparedCodes => {
     const fresh = new Map<string, number>();
     const additions: Array<EncodedTextUnit> = [];
     let bytes = unicodeBytes;
+    let copied = programBytes;
     const codes = new Uint8Array(2 * units.length);
     for (const [index, unit] of units.entries()) {
       // The first glyph for a source uses the source string itself as its key unless the code is for a positioned mark.
@@ -68,12 +69,18 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
       }
       if (cid === undefined) {
         cid = texts.length + additions.length + 1;
-        if (cid > MAX_CHARACTER_CODES) {
-          throw new ResourceLimitError('font-character-codes', 'the font exceeds 65,535 character codes');
+        if (cid > maxCodes) {
+          throw new ResourceLimitError('font-character-codes', `the font exceeds ${String(maxCodes)} character codes`);
         }
         bytes += 2 * unit.text.length;
         if (bytes > 1_048_576) {
           throw new ResourceLimitError('font-unicode-bytes', 'the font exceeds 1 MiB of UTF-16 mapping bytes');
+        }
+        if (copies !== undefined) {
+          copied += copies.bytes(unit.glyph);
+          if (copied > copies.limit) {
+            throw new ResourceLimitError('font-program-bytes', `the font's program would hold more than ${String(copies.limit)} bytes of glyph data`);
+          }
         }
         fresh.set(key, cid);
         additions.push(unit);
@@ -87,7 +94,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
       commit: (): void => {
         const count = texts.length + additions.length;
         if (count > glyphs.length) {
-          const grown = new Uint16Array(Math.min(MAX_CHARACTER_CODES, Math.max(count, glyphs.length * 2)));
+          const grown = new Uint16Array(Math.min(maxCodes, Math.max(count, glyphs.length * 2)));
           grown.set(glyphs);
           glyphs = grown;
         }
@@ -102,6 +109,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
           texts.push(unit.text);
         }
         unicodeBytes = bytes;
+        programBytes = copied;
       },
     };
   };
@@ -137,6 +145,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
         const key = positioned.delete(index + 1) ? markKey(glyph) : cids.get(text) === index + 1 ? text : alternateKey(text, glyph);
         cids.delete(key);
         unicodeBytes -= 2 * text.length;
+        programBytes -= copies?.bytes(glyph) ?? 0;
       }
       if (unitCount < texts.length && unitCount <= glyphs.length / 4) {
         glyphs = glyphs.slice(0, unitCount);
@@ -149,11 +158,13 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
 };
 
 /**
- * Embeds a font with TrueType outlines in a document as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
- * The font's objects are written once content shows text with it, and its program holds only the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs; a font whose fsType forbids subsetting is embedded whole. Each distinct pair of original glyph ID and source text gets the next CID from 1, so the ToUnicode CMap retains distinct sources for a shared glyph; multi-glyph clusters use ActualText in content, and marks positioned by `show` have their own codes.
- * Embedding the same font in the same document again returns the same handle. In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2) with a catalog Version of 1.4 and the warning `version-raised`.
+ * Embeds a font with TrueType outlines or CID-keyed CFF outlines in a document as a Type 0 font with Identity-H encoding (ISO 32000-1:2008, 9.7), and returns its handle for content drawn in that document.
+ * The font's objects are written once content shows text with it, and its program holds only the glyphs shown. Each distinct pair of original glyph ID and source text gets the next CID from 1, so the ToUnicode CMap retains distinct sources for a shared glyph; multi-glyph clusters use ActualText in content, and marks positioned by `show` have their own codes.
+ * A TrueType font has a CIDFontType2 descendant and a CIDToGIDMap; its program keeps the glyphs shown, with the glyphs their composite descriptions place, under their original glyph IDs, and a font whose fsType forbids subsetting is embedded whole.
+ * A CFF font has a CIDFontType0 descendant whose program is a CID-keyed CFF font in FontFile3 with Subtype CIDFontType0C (9.9, Table 126), in which glyph c draws CID c: a glyph shown under several CIDs is held once for each, with its global subroutines and the local subroutines of each Font DICT used kept whole. Such a font shows at most 65,534 pairs, and their charstrings, with .notdef's, may take at most the length of the font's `CFF ` table, past which content throws ResourceLimitError reason `font-program-bytes`. With `marks: 'place'`, no glyph bounds are read from its charstrings yet, so a mark is placed from the advances alone and a zero-advance mark can sit beside its base (see TextBuilder.show).
+ * Embedding the same font in the same document again returns the same handle. In a loaded document, appending content only records the characters it shows; the font's objects are built when the next call that may read the document starts, and a save raises a version below 1.3 (Table 126, FontFile2 and CIDFontType0C) with a catalog Version of 1.4 and the warning `version-raised`.
  * In a loaded document the first embedding lists the file's fonts, as `listFonts` does without reading content, so that no subset tag this writer chooses is one they hold; that is one operation under the document's limits.
- * Throws InvalidArgumentError for a document or font this library did not create or read, UnsupportedFeatureError reason `font-cff-embedding` for a font with CFF outlines, and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes.
+ * Throws InvalidArgumentError for a document or font this library did not create or read; UnsupportedFeatureError reason `font-cff-name-keyed` for a font with name-keyed CFF outlines, `font-cff-font-matrix` for a CFF font whose FontMatrix, or Top DICT and Font DICT FontMatrix together, scale its outlines otherwise than its `head` unitsPerEm within a thousandth or translate them, and `font-no-subsetting` for a CFF font whose fsType forbids subsetting, whatever `embeddingRights` says; and ValidationError reason `font-embedding-restricted` as `embeddingRights` describes. Nothing is recorded when it throws.
  */
 export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenTypeFont, options: EmbedFontOptions = {}): PdfFont => {
   const host = fontHostOf(document);
@@ -164,8 +175,16 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
   if (internals === undefined) {
     throw new InvalidArgumentError('the font was not read by parseOpenTypeFont');
   }
-  if (internals.outlines === 'cff') {
-    throw new UnsupportedFeatureError('embedding a font with CFF outlines is not supported', 'font-cff-embedding');
+  if (internals.outlines === 'cff' && internals.cff.keying === 'name') {
+    throw new UnsupportedFeatureError('embedding a font with name-keyed CFF outlines is not supported', 'font-cff-name-keyed');
+  }
+  // The widths are hmtx's at 1000 / unitsPerEm, so outlines a FontMatrix draws at another scale would not fit them.
+  if (internals.outlines === 'cff' && !hasUnitsPerEmScale(internals.cff, font.unitsPerEm)) {
+    throw new UnsupportedFeatureError("the CFF FontMatrix does not scale the outlines by the font's unitsPerEm, which the widths use", 'font-cff-font-matrix');
+  }
+  // OpenType 1.9.1, OS/2, fsType bit 8: "the font may not be subsetted prior to embedding"; a CFF font's program is always a subset whose glyph c is CID c.
+  if (internals.outlines === 'cff' && font.embedding?.noSubsetting === true) {
+    throw new UnsupportedFeatureError("the font's fsType forbids subsetting, and a font with CFF outlines is embedded only as a subset", 'font-no-subsetting');
   }
   const rights = options.embeddingRights ?? 'from-font';
   // A caller without type checking can pass any value.
@@ -195,7 +214,7 @@ export const embedFont = (document: PdfDocument | LoadedDocument, font: OpenType
     });
   }
   const handle: PdfFont = Object.freeze({ kind: 'PdfFont' });
-  const record = createFontRecord(font, internals, trueTypeFontProgram(font, internals));
+  const record = createFontRecord(font, internals, internals.outlines === 'cff' ? cffFontProgram(font, internals) : trueTypeFontProgram(font, internals));
   host.records.set(handle, record);
   host.fonts.push(record);
   host.handles.set(font, handle);

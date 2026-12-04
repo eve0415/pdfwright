@@ -1,0 +1,213 @@
+import type { SyntheticCffOptions } from '../../testing/syntheticCff.ts';
+import type { CffLayout, CffOperator } from './cffTable.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { syntheticCffTable } from '../../testing/syntheticCff.ts';
+
+import { cffSubset } from './cffSubset.ts';
+import { checkCffTable, fdIndexOf, objectAt } from './cffTable.ts';
+
+// A CID-keyed font of 2,048 units to the em, so the Top DICT has a FontMatrix, with CIDs apart from glyph indexes and four Font DICTs: FD 1 has an identity FontMatrix, applied after the Top DICT's, and two local subroutines of its own, FD 2 none, FD 3 an empty Subr INDEX; FD 0 holds only glyph 2, which no fixture below shows.
+// The Top DICT adds ItalicAngle −12, UniqueID 7 and Notice (SID 391); each Font DICT adds FontName (SID 391) and PaintType 0; each Private DICT adds StdVW 88 and BlueValues −20 0.
+const SOURCE: SyntheticCffOptions = {
+  name: 'SubsetTest',
+  unitsPerEm: 2048,
+  glyphs: [
+    { advance: 1000, box: [50, 0, 950, 1400], fd: 2 },
+    { advance: 1100, box: [60, 0, 1000, 1500], cid: 900, fd: 1 },
+    { advance: 1200, box: [70, 0, 1100, 1600], cid: 17, fd: 0 },
+    { advance: 1300, box: [80, -100, 1200, 1700], cid: 5, fd: 2 },
+    { advance: 1400, box: [90, -200, 1300, 1800], cid: 6, fd: 1 },
+    { advance: 1500, box: [100, -300, 1400, 1900], cid: 30, fd: 3 },
+  ],
+  characters: [[0x41, 1]],
+  subroutineDepth: 2,
+  keying: {
+    kind: 'cid',
+    fontDicts: [
+      { defaultWidthX: 1200 },
+      {
+        nominalWidthX: 1500,
+        fontMatrix: [1, 0, 0, 1, 0, 0],
+        localSubrs: [
+          [139, 11],
+          [140, 141, 11],
+        ],
+      },
+      { defaultWidthX: 1000, localSubrs: 'none' },
+      { localSubrs: [] },
+    ],
+  },
+  charsetFormat: 1,
+  extraDict: { top: [127, 12, 2, 146, 13, 248, 27, 1], font: [248, 27, 12, 38, 139, 12, 5], private: [227, 11, 119, 139, 6] },
+};
+
+const SOURCE_TABLE = syntheticCffTable(SOURCE).bytes;
+const SOURCE_LAYOUT = checkCffTable(SOURCE_TABLE, SOURCE.glyphs.length);
+
+const bytesOf = (table: Uint8Array, start: number, end: number): Array<number> => [...table.subarray(start, end)];
+
+const operatorBytes = (table: Uint8Array, operators: ReadonlyMap<number, CffOperator>): Array<readonly [number, Array<number>]> =>
+  [...operators].map(([key, operator]) => [key, bytesOf(table, operator.start, operator.end)] as const);
+
+const charstring = (table: Uint8Array, layout: CffLayout, glyph: number): Array<number> => bytesOf(table, ...objectAt(table, layout.charStrings, glyph));
+
+const subroutines = (table: Uint8Array, layout: CffLayout): Array<Array<Array<number>> | undefined> =>
+  layout.fontDicts.map(dict => {
+    const subrs = dict.privateDict.subrs;
+    return subrs === undefined ? undefined : Array.from({ length: subrs.count }, (_, index) => bytesOf(table, ...objectAt(table, subrs, index)));
+  });
+
+// The Private DICT operators of the Font DICT a glyph selects, but Subrs, with their bytes.
+const privateOf = (table: Uint8Array, layout: CffLayout, glyph: number): Array<readonly [number, Array<number>]> => {
+  const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
+  return dict === undefined ? [] : operatorBytes(table, dict.privateDict.operators).filter(([key]) => key !== 19);
+};
+
+const operand = (layout: CffLayout, key: number): number => layout.topDict.get(key)?.operands[0] ?? -1;
+
+// The program for these glyphs, read back by the checker.
+const written = (glyphs: ReadonlyArray<number>, table = SOURCE_TABLE, layout = SOURCE_LAYOUT) => {
+  const subset = cffSubset(table, layout, 'SubsetTest-Regular', Uint16Array.from(glyphs));
+  return { subset, layout: checkCffTable(subset.bytes, glyphs.length + 1) };
+};
+
+describe('cffSubset', () => {
+  it('writes glyph c as the charstring of the glyph CID c shows, a glyph two CIDs show twice, under an identity charset of Adobe-Identity-0', () => {
+    // CIDs 1 to 4 show glyphs 4, 1, 4 and 3: out of order, with a repeat, and FD 0 unused.
+    const glyphs = [4, 1, 4, 3];
+    const { subset, layout } = written(glyphs);
+    const { bytes } = subset;
+    expect(layout.keying).toBe('cid');
+    expect([0, 1, 2, 3, 4].map(gid => charstring(bytes, layout, gid))).toStrictEqual(
+      [0, ...glyphs].map(glyph => charstring(SOURCE_TABLE, SOURCE_LAYOUT, glyph)),
+    );
+    // The Name INDEX after the four-byte header, then ROS Adobe-Identity-0 first in the Top DICT and the String INDEX naming Adobe and Identity right before the Global Subr INDEX.
+    expect(bytesOf(bytes, 0, 27)).toStrictEqual([1, 0, 4, 4, 0, 1, 1, 1, 19, ...new TextEncoder().encode('SubsetTest-Regular')]);
+    expect([...layout.topDict.keys()].slice(0, 1)).toStrictEqual([1230]);
+    expect(layout.topDict.get(1230)?.operands).toStrictEqual([391, 392, 0]);
+    expect(bytesOf(bytes, layout.globalSubrs.start - 19, layout.globalSubrs.start)).toStrictEqual([
+      0,
+      2,
+      1,
+      1,
+      6,
+      14,
+      ...new TextEncoder().encode('AdobeIdentity'),
+    ]);
+    // CIDCount covers CIDs 0 to 4, and charset format 2 has one range from CID 1 with 3 glyphs after it.
+    expect(operand(layout, 1234)).toBe(5);
+    expect(bytesOf(bytes, operand(layout, 15), operand(layout, 15) + 5)).toStrictEqual([2, 0, 1, 0, 3]);
+    expect(bytesOf(bytes, layout.globalSubrs.start, layout.globalSubrs.end)).toStrictEqual(
+      bytesOf(SOURCE_TABLE, SOURCE_LAYOUT.globalSubrs.start, SOURCE_LAYOUT.globalSubrs.end),
+    );
+  });
+
+  it('keeps the Font DICTs of the glyphs shown, in source order, with their numeric operators, Private DICTs and local subroutines', () => {
+    const { subset, layout } = written([4, 1, 4, 3]);
+    const { bytes } = subset;
+    // .notdef and glyph 3 are in FD 2, glyphs 4 and 1 in FD 1: the written FDs are source FDs 1 and 2.
+    expect([0, 1, 2, 3, 4].map(gid => fdIndexOf(bytes, layout, gid))).toStrictEqual([1, 0, 0, 0, 1]);
+    const fds = [1, 2].map(fd => SOURCE_LAYOUT.fontDicts[fd]);
+    // FontName and Private are left out, the FontMatrix and PaintType kept byte for byte.
+    expect(layout.fontDicts.map(dict => operatorBytes(bytes, dict.operators).filter(([key]) => key !== 18))).toStrictEqual(
+      fds.map(dict => (dict === undefined ? [] : operatorBytes(SOURCE_TABLE, dict.operators).filter(([key]) => key !== 18 && key !== 1238))),
+    );
+    // Every Private DICT operator is kept byte for byte, Subrs rewritten.
+    expect(layout.fontDicts.map(dict => operatorBytes(bytes, dict.privateDict.operators).filter(([key]) => key !== 19))).toStrictEqual(
+      fds.map(dict => (dict === undefined ? [] : operatorBytes(SOURCE_TABLE, dict.privateDict.operators).filter(([key]) => key !== 19))),
+    );
+    expect(subroutines(bytes, layout)).toStrictEqual([
+      [
+        [139, 11],
+        [140, 141, 11],
+      ],
+      undefined,
+    ]);
+    // The Top DICT keeps ItalicAngle, FontMatrix and FontBBox, and drops UniqueID, Notice and the CharstringType the source states.
+    const kept = new Set([1202, 1207, 5]);
+    expect(operatorBytes(bytes, layout.topDict).filter(([key]) => kept.has(key))).toStrictEqual(
+      operatorBytes(SOURCE_TABLE, SOURCE_LAYOUT.topDict).filter(([key]) => kept.has(key)),
+    );
+    expect([...layout.topDict.keys()].toSorted((left, right) => left - right)).toStrictEqual([5, 15, 17, 1202, 1207, 1230, 1234, 1236, 1237]);
+    expect(subset.fontDicts).toStrictEqual([1, 2]);
+  });
+
+  it('leaves out Subrs where the source Subr INDEX holds nothing, and writes a Private DICT that two Font DICTs share once', () => {
+    // Glyph 5 is in FD 3, whose Subr INDEX is empty.
+    const empty = written([5]);
+    expect(empty.layout.fontDicts.map(dict => [dict.privateDict.operators.has(19), dict.privateDict.subrs])).toStrictEqual([
+      [false, undefined],
+      [false, undefined],
+    ]);
+    // Two Font DICTs with equal Private DICTs, the second patched to name the first one's.
+    const twin = syntheticCffTable({
+      ...SOURCE,
+      keying: { kind: 'cid', fontDicts: [{}, {}] },
+      glyphs: SOURCE.glyphs.map((glyph, index) => ({ ...glyph, fd: index % 2 })),
+    });
+    const table = twin.bytes.slice();
+    const [first = 0] = twin.layout.privateDicts[0] ?? [];
+    new DataView(table.buffer).setInt32(twin.layout.fontPrivateOffsets[1] ?? 0, first);
+    const shared = written([1, 2], table, checkCffTable(table, SOURCE.glyphs.length));
+    const [one, other] = shared.layout.fontDicts;
+    expect(one?.privateDict).toBe(other?.privateDict);
+    // The FDArray, that Private DICT and its one Subr INDEX end the program.
+    expect([other?.end, one?.privateDict.end, one?.privateDict.subrs?.end]).toStrictEqual([
+      one?.privateDict.start,
+      one?.privateDict.subrs?.start,
+      shared.subset.bytes.length,
+    ]);
+  });
+
+  it('writes .notdef alone when no CID is shown', () => {
+    const { subset, layout } = written([]);
+    expect([layout.charStrings.count, operand(layout, 1234), subset.bytes[operand(layout, 15)]]).toStrictEqual([1, 1, 0]);
+    expect(charstring(subset.bytes, layout, 0)).toStrictEqual(charstring(SOURCE_TABLE, SOURCE_LAYOUT, 0));
+  });
+
+  it.each([107, 108, 1131, 1132])('writes CIDCount %i, at and past the bounds of the one- and two-byte DICT integers', count => {
+    const { layout } = written(Array.from({ length: count - 1 }, (_, index) => (index % 5) + 1));
+    expect(operand(layout, 1234)).toBe(count);
+  });
+
+  it('covers one CID with a format 2 charset range of no glyphs after the first', () => {
+    const { subset, layout } = written([4]);
+    expect(bytesOf(subset.bytes, operand(layout, 15), operand(layout, 15) + 5)).toStrictEqual([2, 0, 1, 0, 0]);
+  });
+
+  it('writes a local Subr INDEX that two Private DICTs name once', () => {
+    // Two Font DICTs with Private DICTs of their own, the first patched so that its Subrs names the second's Subr INDEX.
+    const twin = syntheticCffTable({
+      ...SOURCE,
+      keying: { kind: 'cid', fontDicts: [{}, {}] },
+      glyphs: SOURCE.glyphs.map((glyph, index) => ({ ...glyph, fd: index % 2 })),
+    });
+    const table = twin.bytes.slice();
+    const [first = 0] = twin.layout.privateDicts[0] ?? [];
+    new DataView(table.buffer).setInt32(twin.layout.subrsOffsets[0] ?? 0, (twin.layout.localSubrs[1] ?? 0) - first);
+    const shared = written([1, 2], table, checkCffTable(table, SOURCE.glyphs.length));
+    const [one, other] = shared.layout.fontDicts;
+    expect(one?.privateDict).not.toBe(other?.privateDict);
+    expect(one?.privateDict.subrs?.start).toBe(other?.privateDict.subrs?.start);
+    // The second Private DICT, then the one Subr INDEX, end the program.
+    expect([other?.privateDict.end, other?.privateDict.subrs?.end]).toStrictEqual([other?.privateDict.subrs?.start, shared.subset.bytes.length]);
+  });
+
+  describe('properties', () => {
+    it('writes a program the checker reads, whose every glyph is the charstring and Font DICT of the glyph its CID shows', () => {
+      fc.assert(
+        fc.property(fc.array(fc.integer({ min: 0, max: SOURCE.glyphs.length - 1 }), { maxLength: 30 }), glyphs => {
+          const { subset, layout } = written(glyphs);
+          const shown = [0, ...glyphs];
+          expect(shown.map((_, gid) => charstring(subset.bytes, layout, gid))).toStrictEqual(
+            shown.map(glyph => charstring(SOURCE_TABLE, SOURCE_LAYOUT, glyph)),
+          );
+          expect(shown.map((_, gid) => privateOf(subset.bytes, layout, gid))).toStrictEqual(shown.map(glyph => privateOf(SOURCE_TABLE, SOURCE_LAYOUT, glyph)));
+        }),
+      );
+    });
+  });
+});

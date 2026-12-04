@@ -5,7 +5,7 @@ import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { PdfDocument } from './pdfDocument.ts';
 
-/** A TrueType font embedded in one document by `embedFont`; opaque, like PdfImage, and accepted only by content drawn in that document. */
+/** A font embedded in one document by `embedFont`; opaque, like PdfImage, and accepted only by content drawn in that document. */
 export interface PdfFont {
   readonly kind: 'PdfFont';
 }

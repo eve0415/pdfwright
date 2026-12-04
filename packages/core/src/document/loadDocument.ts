@@ -587,7 +587,7 @@ class LoadedPdf implements LoadedDocument {
     result.installed();
   };
 
-  // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1), and a TrueType program for a CIDFontType2 font needs PDF 1.3 (9.9, Table 126, FontFile2).
+  // ISO 32000-1:2008, 7.5.2: the catalog Version, "if present, shall be used instead of the version specified in the Header"; a transparency group or soft mask needs PDF 1.4 (11.1), and a TrueType program for a CIDFontType2 font or a CFF program for a CIDFontType0 font needs PDF 1.3 (9.9, Table 126, FontFile2 and FontFile3 with CIDFontType0C).
   private versionChange(changes: Map<number, ObjectChange>, warnings: Array<SaveWarning>): void {
     const needsTransparency =
       this.features.transparency || this.placed.groupNumbers.size > 0 || [...this.placed.imageNumbers.values()].some(numbers => numbers.mask !== undefined);
@@ -620,7 +620,7 @@ class LoadedPdf implements LoadedDocument {
     changes.set(root.objectNumber, { generation: root.generation, value: catalog });
     const version13Reasons = [];
     if (needsEmbeddedFonts) {
-      version13Reasons.push('embedded TrueType fonts');
+      version13Reasons.push('embedded fonts');
     }
     if (needsProgressiveJpeg) {
       version13Reasons.push('progressive JPEG images');

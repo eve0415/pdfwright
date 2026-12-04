@@ -30,6 +30,7 @@ import { internalsOf } from './document/documentInternals.ts';
 import { imageJpeg } from './document/encodedImageFixture.ts';
 import expected from './outputRevisionHashes.json';
 import { iccProfileBytes } from './testing/iccProfileBytes.ts';
+import { syntheticCff } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 
 const revisionMessage = 'Raise OUTPUT_REVISION and record the new hashes when a change to written bytes is intended.';
@@ -46,6 +47,7 @@ const expectedInputs = {
   progressiveJpegSource: 'c572ed969c98d830584e60158e61fb8be7e4b740a640274c6e40d48c3a7f23e0',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
+  cffFontProgram: '2500103a2aca73211254a44e531a8a2ec535121bc7432263594fc6d51f525086',
 };
 const mediaBox = rect(pt(0), pt(0), pt(100), pt(80));
 const date = pdfDate({ year: 2026, month: 3, day: 2, hour: 1, minute: 4, second: 5, offset: 'Z' });
@@ -140,6 +142,63 @@ const combiningMarks = (): Uint8Array<ArrayBuffer> => {
       text.matrix(1, 0, 0, 1, 12, 30);
       text.characterSpacing(1.5);
       text.show('Q\u{1D127}\u0301\u0308a \u0301\u{1D127}ア\u3099');
+    });
+  });
+  return document.save().toBytes();
+};
+
+// A CID-keyed CFF font of 2,048 units to the em with CIDs apart from glyph indexes, two Font DICTs, one with an identity FontMatrix applied after the Top DICT's, and global and local subroutines.
+const cffFontProgram = () =>
+  syntheticCff({
+    name: 'Cff-Regular',
+    unitsPerEm: 2048,
+    glyphs: [
+      { advance: 1024, box: [100, 0, 900, 1400] },
+      { advance: 1229, box: [20, 0, 1200, 1434], cid: 40, fd: 1 },
+      { advance: 1024, box: [100, 0, 950, 1434], cid: 41 },
+      { advance: 512, cid: 3 },
+      { advance: 2048, box: [50, -200, 2000, 1800], cid: 9000, fd: 1 },
+    ],
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+      [0x20, 3],
+      [0x84_5b, 4],
+    ],
+    subroutineDepth: 2,
+    keying: {
+      kind: 'cid',
+      fontDicts: [
+        { defaultWidthX: 1024 },
+        {
+          fontMatrix: [1, 0, 0, 1, 0, 0],
+          localSubrs: [
+            [139, 11],
+            [140, 11],
+          ],
+        },
+      ],
+    },
+    extraDict: { private: [227, 11] },
+  });
+
+// Text shown with the CFF font, and the same glyphs drawn again under other texts, so that a glyph is copied for each.
+const cffFont = (program: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const document = createDocument();
+  const font = embedFont(document, parseOpenTypeFont(program));
+  document.addPage({ mediaBox }).draw(content => {
+    content.text(text => {
+      text.font(font, 12);
+      text.matrix(1, 0, 0, 1, 10, 40);
+      text.show('AB \u{845B}A');
+      text.drawGlyphs(
+        font,
+        [
+          { text: 'X', glyphs: [positioned(1, 1229)] },
+          { text: 'Y', glyphs: [positioned(4, 2000)] },
+        ],
+        { size: 12, matrix: [1, 0, 0, 1, 10, 20] },
+      );
     });
   });
   return document.save().toBytes();
@@ -454,6 +513,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     progressiveJpegSource: sourcePage('', '', [], { header: '%PDF-1.2', trailer: fileId }),
     cmykPdfXSource: cmykPdfXSource(),
     cmykMeshSource: cmykMeshSource(),
+    cffFontProgram: Uint8Array.from(cffFontProgram()),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -482,6 +542,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     progressiveJpegEdit: progressiveJpegEdit(inputs.progressiveJpegSource, inputs.progressiveJpeg),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
+    cffFont: cffFont(inputs.cffFontProgram),
   };
   assert.deepEqual(await hashBytes(outputs), expected.hashes, revisionMessage);
 });

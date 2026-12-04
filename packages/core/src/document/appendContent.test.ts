@@ -251,9 +251,9 @@ describe('appending page content', () => {
   });
 
   it.each([
-    ['embedded TrueType fonts', true, false],
+    ['embedded fonts', true, false],
     ['progressive JPEG images', false, true],
-    ['embedded TrueType fonts and progressive JPEG images', true, true],
+    ['embedded fonts and progressive JPEG images', true, true],
   ] as const)('names %s when raising the version for PDF 1.3 features', (reason, drawFont, drawJpeg) => {
     const document = loadDocument(
       buildPdf([{ xref: 'classic', objects: [{ number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' }, ...page('/Resources<<>>')], trailer: '/Root 1 0 R' }], {
