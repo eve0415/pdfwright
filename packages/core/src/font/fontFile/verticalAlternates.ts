@@ -52,7 +52,7 @@ const DFLT = 0x44_46_4c_54;
 const LATN = 0x6c_61_74_6e;
 // Common, LangSys table: requiredFeatureIndex 0xFFFF means the language system has no required feature.
 const NO_REQUIRED_FEATURE = 0xff_ff;
-// A language system is named by the offset of its LangSys table in GSUB, which no LangSys table can have, so offset 0 names the empty language system: no LangSys table, or a NULL LangSys offset, which is read as a language system that names no feature, as HarfBuzz reads it.
+// A language system is named by the offset of its LangSys table in GSUB, and offset 0, which no LangSys table can have, names the empty language system: no LangSys table, or a NULL LangSys offset, which is read as a language system that names no feature, as HarfBuzz reads it.
 const EMPTY_LANG_SYS = 0;
 
 const tagOption = (value: unknown, name: string): number | undefined => {

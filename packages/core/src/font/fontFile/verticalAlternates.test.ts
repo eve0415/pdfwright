@@ -461,12 +461,21 @@ describe('verticalAlternate', () => {
         [dflt, { tag: 'kana', defaultLangSys: { features: [2] }, languages: [['JAN', 'NULL']] }],
         [{ script: 'kana' }, { script: 'kana', language: 'JAN' }],
       ),
-    ]).toStrictEqual([
-      [0x1_01, 0x1_00],
-      [0x1_01, 0x1_00],
-      [0x1_00, 0x1_02],
-      [0x1_02, 0x1_00],
-    ]);
+      // A NULL record is the first record of its tag, so a later record of the tag is not read.
+      alternates([dflt, { tag: 'kana', table: 'NULL' }, { tag: 'kana', defaultLangSys: { features: [2] } }], [{ script: 'kana' }]),
+      alternates(
+        [
+          {
+            ...dflt,
+            languages: [
+              ['JAN', 'NULL'],
+              ['JAN', { features: [2] }],
+            ],
+          },
+        ],
+        [{ script: 'kana', language: 'JAN' }],
+      ),
+    ]).toStrictEqual([[0x1_01, 0x1_00], [0x1_01, 0x1_00], [0x1_00, 0x1_02], [0x1_02, 0x1_00], [0x1_00], [0x1_00]]);
   });
 
   it('reads a single substitution wrapped in an extension lookup and skips lookups of other types', () => {
