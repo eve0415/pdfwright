@@ -35,10 +35,12 @@ export interface SyntheticLangSys {
   readonly features: ReadonlyArray<number>;
 }
 
+/** A Script table; `'NULL'` writes a NULL offset in the record and no table. */
 export interface SyntheticScript {
   readonly tag: string;
+  readonly table?: 'NULL';
   readonly defaultLangSys?: SyntheticLangSys;
-  readonly languages?: ReadonlyArray<readonly [string, SyntheticLangSys]>;
+  readonly languages?: ReadonlyArray<readonly [string, SyntheticLangSys | 'NULL']>;
 }
 
 /** A GSUB table. Features and lookups are listed by index, scripts in the order given. */
@@ -118,6 +120,9 @@ const scriptBytes = (script: SyntheticScript): Array<number> => {
     bodies.push(...langSysBytes(script.defaultLangSys));
   }
   const records = languages.flatMap(([name, langSys]) => {
+    if (langSys === 'NULL') {
+      return [...tag(name.padEnd(4, ' ')), ...u16(0)];
+    }
     const record = [...tag(name.padEnd(4, ' ')), ...u16(header + bodies.length)];
     bodies.push(...langSysBytes(langSys));
     return record;
@@ -125,8 +130,8 @@ const scriptBytes = (script: SyntheticScript): Array<number> => {
   return [...u16(defaultOffset, languages.length), ...records, ...bodies];
 };
 
-// A list table of a count and records of a tag and an Offset16, followed by the tables the records name; `tags` is undefined for the LookupList, whose records are offsets alone, and a table given as a number is the earlier table of that index, named again.
-const listBytes = (tags: ReadonlyArray<string> | undefined, tables: ReadonlyArray<ReadonlyArray<number> | number>): Array<number> => {
+// A list table of a count and records of a tag and an Offset16, followed by the tables the records name; `tags` is undefined for the LookupList, whose records are offsets alone, a table given as a number is the earlier table of that index, named again, and `'NULL'` is a NULL offset.
+const listBytes = (tags: ReadonlyArray<string> | undefined, tables: ReadonlyArray<ReadonlyArray<number> | number | 'NULL'>): Array<number> => {
   const width = tags === undefined ? 2 : 6;
   const header = 2 + width * tables.length;
   const records: Array<number> = [];
@@ -134,10 +139,10 @@ const listBytes = (tags: ReadonlyArray<string> | undefined, tables: ReadonlyArra
   const offsets: Array<number> = [];
   for (const [index, table] of tables.entries()) {
     const name = tags?.[index];
-    const offset = typeof table === 'number' ? (offsets[table] ?? 0) : header + bodies.length;
+    const offset = table === 'NULL' ? 0 : typeof table === 'number' ? (offsets[table] ?? 0) : header + bodies.length;
     offsets.push(offset);
     records.push(...(name === undefined ? [] : tag(name)), ...u16(offset));
-    if (typeof table !== 'number') {
+    if (typeof table === 'object') {
       bodies.push(...table);
     }
   }
@@ -150,7 +155,7 @@ export const syntheticGsub = (gsub: SyntheticGsub): Array<number> => {
   const header = minor >= 1 ? 14 : 10;
   const scriptList = listBytes(
     gsub.scripts.map(script => script.tag),
-    gsub.scripts.map(script => scriptBytes(script)),
+    gsub.scripts.map(script => script.table ?? scriptBytes(script)),
   );
   const featureList = listBytes(
     gsub.features.map(feature => feature.tag),
