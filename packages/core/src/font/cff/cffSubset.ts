@@ -44,28 +44,37 @@ const matrixOf = (operators: ReadonlyMap<number, CffOperator>): FontMatrix | und
   return operands === undefined ? undefined : [operands[0] ?? 0, operands[1] ?? 0, operands[2] ?? 0, operands[3] ?? 0, operands[4] ?? 0, operands[5] ?? 0];
 };
 
-// The matrix that applies `first`, then `second`, as PostScript's concat composes them.
+// The linear part of the matrix that applies `first`, then `second`, as PostScript's concat composes them; translations are refused before, so none is carried.
 const concat = (first: FontMatrix, second: FontMatrix): FontMatrix => [
   first[0] * second[0] + first[1] * second[2],
   first[0] * second[1] + first[1] * second[3],
   first[2] * second[0] + first[3] * second[2],
   first[2] * second[1] + first[3] * second[3],
-  first[4] * second[0] + first[5] * second[2] + second[4],
-  first[4] * second[1] + first[5] * second[3] + second[5],
+  0,
+  0,
 ];
 
+const untranslated = (matrix: FontMatrix | undefined): boolean => matrix === undefined || (matrix[4] === 0 && matrix[5] === 0);
+
 /**
- * Whether every glyph's outline is drawn at the scale `head` unitsPerEm gives, which the widths written from `hmtx` assume: each Font DICT's FontMatrix after the Top DICT's, a Font DICT's alone where the Top DICT has none, as FreeType, Ghostscript and MuPDF combine them, and the Top DICT's or the default where a Font DICT has none, must be [1/unitsPerEm 0 0 1/unitsPerEm 0 0] within SCALE_TOLERANCE.
+ * Whether every glyph's outline is drawn at the scale `head` unitsPerEm gives, which the widths written from `hmtx` assume: each Font DICT's FontMatrix after the Top DICT's, a Font DICT's alone where the Top DICT has none, as FreeType, Ghostscript and MuPDF combine the linear parts, and the Top DICT's or the default where a Font DICT has none, must be [1/unitsPerEm 0 0 1/unitsPerEm 0 0] within SCALE_TOLERANCE.
+ * No FontMatrix, the Top DICT's or a Font DICT's, may translate: Ghostscript adds the Top DICT's translation after a Font DICT's, as PostScript does, and FreeType leaves it out, so a font whose translations cancel in one reader is drawn an em away in the other.
  * The installed Unifont faces have 64 units to the em, no Top DICT FontMatrix and 1/64 in each Font DICT, and pass.
  */
 export const hasUnitsPerEmScale = (layout: CffLayout, unitsPerEm: number): boolean => {
   const scale = 1 / unitsPerEm;
   const near = (value: number, expected: number): boolean => Math.abs(value - expected) <= SCALE_TOLERANCE * scale;
   const top = matrixOf(layout.topDict);
+  if (!untranslated(top)) {
+    return false;
+  }
   return layout.fontDicts.every(dict => {
     const own = layout.keying === 'cid' ? matrixOf(dict.operators) : undefined;
+    if (!untranslated(own)) {
+      return false;
+    }
     const matrix = own === undefined ? (top ?? DEFAULT_FONT_MATRIX) : top === undefined ? own : concat(own, top);
-    return near(matrix[0], scale) && near(matrix[1], 0) && near(matrix[2], 0) && near(matrix[3], scale) && near(matrix[4], 0) && near(matrix[5], 0);
+    return near(matrix[0], scale) && near(matrix[1], 0) && near(matrix[2], 0) && near(matrix[3], scale);
   });
 };
 

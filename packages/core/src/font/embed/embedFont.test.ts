@@ -957,8 +957,9 @@ const drawCff = (document: PdfDocument, handle: PdfFont, draw: (writer: TextBuil
   });
 };
 
-// FontMatrix operands as a CFF DICT writes them, followed by the operator 12 7.
-const fontMatrix = (scale: number): Array<number> => [...[scale, 0, 0, scale, 0, 0].flatMap(dictNumber), 12, 7];
+// A FontMatrix's operands as a CFF DICT writes them, followed by the operator 12 7, and that of a plain scale.
+const matrixBytes = (matrix: ReadonlyArray<number>): Array<number> => [...matrix.flatMap(dictNumber), 12, 7];
+const fontMatrix = (scale: number): Array<number> => matrixBytes([scale, 0, 0, scale, 0, 0]);
 
 // A font whose every Private DICT holds this StdVW in place of 88, at 2,048 units to the em and usWeightClass 700, whose estimate is StemV 166.
 const withStdVW = (stdVW: number): OpenTypeFont => cffFontOf({ extraDict: { private: [...dictNumber(stdVW), 11] } });
@@ -1116,6 +1117,16 @@ describe('embedFont with CFF outlines', () => {
         { keying: { kind: 'cid', fontDicts: [{}, { fontMatrix: [0.5, 0, 0, 0.5, 0, 0] }] } },
       ],
       ['a skewed Top DICT FontMatrix', { extraDict: { top: [...[1 / 2048, 0, 0.0002, 1 / 2048, 0, 0].flatMap(dictNumber), 12, 7] } }],
+      // Readers combine translations in different orders, so any translation is refused, even a pair that cancels in PostScript's order.
+      ['a Top DICT FontMatrix translated by half an em', { extraDict: { top: matrixBytes([1 / 2048, 0, 0, 1 / 2048, 0.5, 0]) } }],
+      [
+        'Top DICT and Font DICT FontMatrix translations that cancel',
+        {
+          extraDict: { top: matrixBytes([2 / 2048, 0, 0, 2 / 2048, 1, 0]) },
+          keying: { kind: 'cid', fontDicts: [{ fontMatrix: [0.5, 0, 0, 0.5, -1024, 0] }, { fontMatrix: [0.5, 0, 0, 0.5, -1024, 0] }] },
+        },
+      ],
+      ['a Font DICT FontMatrix translated vertically', { keying: { kind: 'cid', fontDicts: [{}, { fontMatrix: [1, 0, 0, 1, 0, 3] }] } }],
     ] as const)('refuses a font with %s, whose outlines would not scale as its widths, and records nothing', (_, options) => {
       const font = cffFontOf(options);
       const document = createDocument();
