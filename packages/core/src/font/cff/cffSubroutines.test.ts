@@ -46,16 +46,17 @@ interface Glyph {
   readonly fd?: 0 | 1;
 }
 
-// A CID-keyed font of these glyphs after a .notdef that is endchar alone, with these global subroutines and two Font DICTs with these local ones.
+// A CID-keyed font of these glyphs after a .notdef that is endchar alone unless given, with these global subroutines and two Font DICTs with these local ones.
 const fontOf = (
   glyphs: ReadonlyArray<Glyph>,
   globals: ReadonlyArray<ReadonlyArray<number>>,
   locals: readonly [ReadonlyArray<ReadonlyArray<number>>, ReadonlyArray<ReadonlyArray<number>>] = [[], []],
+  notdef: ReadonlyArray<number> = [ENDCHAR],
 ): Font => {
   const table = syntheticCffTable({
     name: 'Prune',
     characters: [],
-    glyphs: [{ advance: 0, data: [ENDCHAR] }, ...glyphs.map(glyph => ({ advance: 0, data: glyph.data, fd: glyph.fd ?? 0 }))],
+    glyphs: [{ advance: 0, data: notdef }, ...glyphs.map(glyph => ({ advance: 0, data: glyph.data, fd: glyph.fd ?? 0 }))],
     keying: { kind: 'cid', fontDicts: locals.map(localSubrs => ({ localSubrs: localSubrs.length === 0 ? ('none' as const) : localSubrs })) },
     globalSubrs: globals,
   }).bytes;
@@ -100,6 +101,28 @@ const fixedNumber = (value: number): Array<number> => {
 // `count` horizontal stems of zero width at 0.
 const stems = (count: number): Array<number> => [...Array.from({ length: 2 * count }, () => 139), HSTEMHM];
 
+// A glyph that calls each of these subroutines in turn, by its index minus `bias`.
+const callsOf = (indices: ReadonlyArray<number>, bias: number): Array<number> => [
+  ...start,
+  ...indices.flatMap(index => [...integer(index - bias), CALLGSUBR]),
+  ENDCHAR,
+];
+
+// 1,400 global subroutines; the charstring calls 160 to 1,399 once each, so 1,240 are kept, numbered from 0 under the bias of 1,131, and global 1,131 `repeats` more times. Global 1,131 is called with 0 under the source's bias of 1,131, one byte, and with 971 − 1,131 = −160 in the subset, two, so each repeat lengthens the charstring by one byte; the calls of the others take as many bytes before as after. Bytes after endchar pad the charstring to `length`.
+const bars = Array.from({ length: 1400 }, (_, index) => line(index + 1));
+const lengthenedData = (repeats: number, length: number): Array<number> => {
+  const calls = [...Array.from({ length: 1240 }, (_, index) => index + 160), ...Array.from({ length: repeats }, () => 1131)].flatMap(index => [
+    ...integer(index - 1131),
+    CALLGSUBR,
+  ]);
+  const data = [...start, ...calls, ENDCHAR];
+  return [...data, ...Array.from({ length: length - data.length }, () => 139)];
+};
+
+// Fonts with such a charstring as glyph 1 and as .notdef.
+const lengthened = (repeats: number, length: number): Font => fontOf([{ data: lengthenedData(repeats, length) }], bars);
+const notdefLengthened = (length: number): Font => fontOf([{ data: [ENDCHAR] }], bars, [[], []], lengthenedData(10, length));
+
 describe('planSubroutines', () => {
   it('keeps the subroutines the glyphs reach, numbered in source order, and rewrites every call for the new number and bias', () => {
     // The glyph calls global 3 and local 2; global 3 calls global 1, and local 2 calls global 3 again. Globals 0 and 2 and locals 0 and 1 are never reached.
@@ -129,6 +152,101 @@ describe('planSubroutines', () => {
     const plan = planSubroutines(font.table, font.layout, [1]);
     expect([plan.globals, [...plan.charstring({ kind: 'glyph', index: 1 })]]).toStrictEqual([[1239], [...start, ...integer(-107), CALLGSUBR, ENDCHAR]]);
     expect(subsetOf(font, [1]).walks[1]?.[0].events).toStrictEqual(['M 0 0', 'L 1240 0']);
+  });
+
+  it('calls local subroutine 1,239 of 1,240, its only kept local subroutine, with −107, under the bias of the kept count', () => {
+    const font = fontOf(
+      [{ data: [...start, ...integer(1239 - 1131), CALLSUBR, ENDCHAR] }],
+      [],
+      [Array.from({ length: 1240 }, (_, index) => line(index + 1)), []],
+    );
+    const plan = planSubroutines(font.table, font.layout, [1]);
+    expect([[...plan.locals.values()], [...plan.charstring({ kind: 'glyph', index: 1 })]]).toStrictEqual([
+      [[1239]],
+      [...start, ...integer(-107), CALLSUBR, ENDCHAR],
+    ]);
+    expect(subsetOf(font, [1]).walks[1]?.[0].events).toStrictEqual(['M 0 0', 'L 1240 0']);
+  });
+
+  it('rewrites the whole of a subroutine number written in the three-byte form that starts with 28', () => {
+    // 28 FF 96 is −106, which names global 1; kept alone, it is called with −107, one byte.
+    const font = fontOf([{ data: [...start, 28, 0xff, 0x96, CALLGSUBR, ENDCHAR] }], [line(1), line(2)]);
+    const plan = planSubroutines(font.table, font.layout, [1]);
+    expect([plan.globals, [...plan.charstring({ kind: 'glyph', index: 1 })]]).toStrictEqual([[1], [...start, 32, CALLGSUBR, ENDCHAR]]);
+    const { walks } = subsetOf(font, [1]);
+    expect(walks[1]?.[0].events).toStrictEqual(['M 0 0', 'L 2 0']);
+    expect(walks[1]?.[0]).toStrictEqual(walks[1]?.[1]);
+  });
+
+  describe('subroutine numbers past the two-byte forms', () => {
+    it('writes 1,132 in the form that starts with 28 under the bias of 1,131', () => {
+      // 2,265 globals; the glyph calls 1 to 2,264, kept as 0 to 2,263, so the last is called with 2,263 − 1,131 = 1,132.
+      const indices = Array.from({ length: 2264 }, (_, index) => index + 1);
+      const font = fontOf(
+        [{ data: callsOf(indices, 1131) }],
+        Array.from({ length: 2265 }, (_, index) => line(index + 1)),
+      );
+      expect([integer(1131), integer(1132)]).toStrictEqual([
+        [250, 0xff],
+        [28, 0x04, 0x6c],
+      ]);
+      const plan = planSubroutines(font.table, font.layout, [1]);
+      expect([plan.globals.length, [...plan.charstring({ kind: 'glyph', index: 1 })]]).toStrictEqual([
+        2264,
+        callsOf(
+          indices.map(index => index - 1),
+          1131,
+        ),
+      ]);
+      const { walks } = subsetOf(font, [1]);
+      expect(walks[1]?.[0]).toStrictEqual(walks[1]?.[1]);
+    });
+
+    it('writes −1,132 in the form that starts with 28 under the bias of 32,768', () => {
+      // 33,901 globals, each drawing a line of its own length; three glyphs call 1 to 33,900, kept as 0 to 33,899, so global 31,637 is called with 31,636 − 32,768 = −1,132.
+      const thirds = [0, 1, 2].map(third => Array.from({ length: 11_300 }, (_, index) => third * 11_300 + index + 1));
+      const font = fontOf(
+        thirds.map(indices => ({ data: callsOf(indices, 32_768) })),
+        Array.from({ length: 33_901 }, (_, index) => line(index - 16_950)),
+      );
+      expect([integer(-1131), integer(-1132)]).toStrictEqual([
+        [254, 0xff],
+        [28, 0xfb, 0x94],
+      ]);
+      const plan = planSubroutines(font.table, font.layout, [1, 2, 3]);
+      expect([plan.globals.length, ...[1, 2, 3].map(index => [...plan.charstring({ kind: 'glyph', index })])]).toStrictEqual([
+        33_900,
+        ...thirds.map(indices =>
+          callsOf(
+            indices.map(index => index - 1),
+            32_768,
+          ),
+        ),
+      ]);
+      const { walks } = subsetOf(font, [1, 2, 3]);
+      expect(walks.map(([written]) => written)).toStrictEqual(walks.map(([, source]) => source));
+    });
+  });
+
+  it('keeps the global subroutines .notdef reaches and renumbers its calls', () => {
+    // .notdef calls global 2 and glyph 1 global 0; nothing reaches global 1, so global 2 becomes 1, called with −106.
+    const font = fontOf(
+      [{ data: [...start, ...integer(-107), CALLGSUBR, ENDCHAR] }],
+      [line(1), line(2), line(3)],
+      [[], []],
+      [...start, ...integer(2 - 107), CALLGSUBR, ENDCHAR],
+    );
+    const plan = planSubroutines(font.table, font.layout, [1]);
+    expect([plan.renumbered, plan.globals, [...plan.charstring({ kind: 'glyph', index: 0 })]]).toStrictEqual([
+      true,
+      [0, 2],
+      [...start, ...integer(-106), CALLGSUBR, ENDCHAR],
+    ]);
+    const { walks } = subsetOf(font, [1]);
+    expect(walks.map(([written]) => written.events)).toStrictEqual([
+      ['M 0 0', 'L 3 0'],
+      ['M 0 0', 'L 1 0'],
+    ]);
   });
 
   describe('a global subroutine that calls a local one', () => {
@@ -282,19 +400,6 @@ describe('planSubroutines', () => {
       ]);
     });
 
-    // 1,400 global subroutines; the glyph calls 160 to 1,399 once each, so 1,240 are kept, numbered from 0 under the bias of 1,131, and global 1,131 `repeats` more times. Global 1,131 is called with 0 under the source's bias of 1,131, one byte, and with 971 − 1,131 = −160 in the subset, two, so each repeat lengthens the glyph by one byte; the calls of the others take as many bytes before as after. Bytes after endchar pad the glyph to `length`.
-    const lengthened = (repeats: number, length: number): Font => {
-      const calls = [...Array.from({ length: 1240 }, (_, index) => index + 160), ...Array.from({ length: repeats }, () => 1131)].flatMap(index => [
-        ...integer(index - 1131),
-        CALLGSUBR,
-      ]);
-      const data = [...start, ...calls, ENDCHAR];
-      return fontOf(
-        [{ data: [...data, ...Array.from({ length: length - data.length }, () => 139)] }],
-        Array.from({ length: 1400 }, (_, index) => line(index + 1)),
-      );
-    };
-
     it('renumbers a glyph whose rewritten charstring takes 65,535 bytes, and keeps the subroutines of one that would take 65,536', () => {
       const atLimit = planSubroutines(lengthened(10, 65_525).table, lengthened(10, 65_525).layout, [1]);
       expect([atLimit.renumbered, atLimit.globals.length, atLimit.charstring({ kind: 'glyph', index: 1 }).length]).toStrictEqual([true, 1240, 65_535]);
@@ -302,6 +407,14 @@ describe('planSubroutines', () => {
       expect(planSubroutines(past.table, past.layout, [1]).renumbered).toBe(false);
       const { walks } = subsetOf(lengthened(10, 65_525), [1]);
       expect(walks[1]?.[0]).toStrictEqual(walks[1]?.[1]);
+    });
+
+    it('renumbers a .notdef whose rewritten charstring takes 65,535 bytes, and keeps the subroutines of one that would take 65,536', () => {
+      const atLimit = notdefLengthened(65_525);
+      const plan = planSubroutines(atLimit.table, atLimit.layout, [1]);
+      expect([plan.renumbered, plan.globals.length, plan.charstring({ kind: 'glyph', index: 0 }).length]).toStrictEqual([true, 1240, 65_535]);
+      const past = notdefLengthened(65_526);
+      expect(planSubroutines(past.table, past.layout, [1]).renumbered).toBe(false);
     });
   });
 
