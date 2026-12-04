@@ -739,6 +739,10 @@ describe('vertical glyph metrics', () => {
     ]);
   });
 
+  it('reads VORG 1.1 with the same fields as 1.0', () => {
+    expect(allVerticalMetrics(withField(cff, 'VORG', 2, 1))).toStrictEqual(allVerticalMetrics(cff));
+  });
+
   it('accepts VORG records from zero overrides up to one per glyph', () => {
     const defaults = syntheticCff({ ...options, vertical: { defaultOriginY: -42 } });
     expect(allVerticalMetrics(defaults)).toStrictEqual([
@@ -821,8 +825,7 @@ describe('vertical glyph metrics', () => {
     ['short vmtx bearing array', withLength(withField(trueType, 'vhea', 34, 2), 'vmtx', 11), 'font-truncated', 11],
     ['short VORG header', withLength(cff, 'VORG', 7), 'font-truncated', 7],
     ['short VORG record', withLength(cff, 'VORG', 15), 'font-truncated', 15],
-    ['unknown VORG major version', withField(cff, 'VORG', 0, 2), 'font-invalid', 0],
-    ['unknown VORG minor version', withField(cff, 'VORG', 2, 1), 'font-invalid', 2],
+    ['VORG 2.0', withField(cff, 'VORG', 0, 2), 'font-invalid', 0],
     ['descending VORG glyph IDs', withField(cff, 'VORG', 12, 0), 'font-invalid', 12],
     ['duplicate VORG glyph IDs', withField(cff, 'VORG', 12, 1), 'font-invalid', 12],
     ['VORG glyph ID equal to glyph count', withField(cff, 'VORG', 12, 4), 'font-invalid', 12],

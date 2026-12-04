@@ -162,12 +162,10 @@ const trueTypeYMax = (tables: ReadonlyMap<string, Uint8Array>, longOffsets: bool
 const readVerticalOrigins = (table: Uint8Array, glyphCount: number): ((glyph: number) => number) => {
   need('VORG', table, 8);
   const read = sfntReader(table);
-  // OpenType 1.9.1, VORG: majorVersion and minorVersion are 1 and 0.
+  // OpenType 1.9.1, VORG, Table format: read the version 1.0 fields for major version 1.
+  // The OpenType Font File, Table Version Numbers, defines minor versions as compatible extensions.
   if (read.u16(0) !== 1) {
     throw invalid('the VORG majorVersion is not 1', 0);
-  }
-  if (read.u16(2) !== 0) {
-    throw invalid('the VORG minorVersion is not 0', 2);
   }
   const defaultOrigin = signed(read.u16(4));
   const count = read.u16(6);
