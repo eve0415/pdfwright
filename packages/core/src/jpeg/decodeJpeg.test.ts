@@ -696,6 +696,15 @@ describe('jpeg header segments', () => {
     expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [2], [0, 1]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
   });
 
+  it('decodes past Huffman code lengths that oversubscribe the tree in a table no scan selects, and refuses them where a scan selects the table', () => {
+    // Three one-bit codes, at DC destination 1, which the scan does not select, and at destination 0, which it does.
+    expect(decodedRows(jpeg([Q_ONE, DC_ZERO, dht(0x01, [3], [0, 1, 2]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f]))).toStrictEqual(filled(8, 8, 128));
+    expect(failure(() => decodeJpeg(jpeg([Q_ONE, DC_ZERO, dht(0x00, [3], [0, 1, 2]), AC_EOB, GRAY_FRAME, GRAY_SCAN], [0x3f])))).toStrictEqual({
+      type: 'parse',
+      reason: 'image-invalid',
+    });
+  });
+
   it('refuses a Huffman table of 257 values that no scan selects, and decodes past one of 256', () => {
     expect(decodedRows(unusedAcTable(256))).toStrictEqual(filled(8, 8, 128));
     expect(failure(() => decodeJpeg(unusedAcTable(257)))).toStrictEqual({ type: 'parse', reason: 'image-invalid' });
