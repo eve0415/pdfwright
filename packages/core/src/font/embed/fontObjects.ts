@@ -1,8 +1,8 @@
 import type { FontObjects } from '../../document/fontRecord.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { CharstringRefusalKind } from '../cff/charstring.ts';
 import type { CffOutlineInternals, TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
 import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
+import type { TrueTypeGlyphBounds } from '../trueType/glyphBounds.ts';
 
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
@@ -10,7 +10,8 @@ import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
 import { MAX_CFF_SUBSET_CODES, cffSubset } from '../cff/cffSubset.ts';
 import { objectAt } from '../cff/cffTable.ts';
-import { CharstringRefusalError, walkGlyph } from '../cff/charstring.ts';
+import { cffGlyphWalks } from '../cff/charstring.ts';
+import { glyphBoxes } from '../trueType/glyphBounds.ts';
 
 import { cidWidths } from './cidWidths.ts';
 import { baseFontName, subsetTag } from './fontNames.ts';
@@ -34,6 +35,8 @@ export interface FontProgram {
   /** For a program that holds a copy of a glyph for each code that shows it: the bytes that copy takes, CID 0's included, and the most all copies may take. */
   readonly copies: { readonly bytes: (glyph: number) => number; readonly limit: number } | undefined;
   readonly checkGlyphs: (glyphs: Iterable<number>) => void;
+  /** The ink bounds of a glyph in ems, which `marks: 'place'` positions marks by, or undefined for a font whose bounds cannot be read. */
+  readonly glyphBounds: TrueTypeGlyphBounds['bounds'] | undefined;
   readonly build: (units: ShownUnits, firstNumber: number, taken: ReadonlySet<string>, fractionDigits: number) => FontObjects;
 }
 
@@ -207,27 +210,22 @@ const trueTypeObjects = (
   });
 };
 
+// A TrueType glyph's bounds, as its `glyf` header states them.
+const trueTypeBounds = (font: OpenTypeFont, internals: TrueTypeOutlineInternals): TrueTypeGlyphBounds['bounds'] | undefined => {
+  const loca = internals.tables.get('loca');
+  const glyf = internals.tables.get('glyf');
+  return loca === undefined || glyf === undefined ? undefined : glyphBoxes(loca, glyf, internals.longOffsets, font.glyphCount, font.unitsPerEm);
+};
+
 export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutlineInternals): FontProgram => ({
   objectCount: 6,
   // Identity-H gives two-byte codes, and CID 0 is .notdef, which content never shows (ISO 32000-1:2008, 9.7.5.2, Table 118).
   maxCodes: 65_535,
   copies: undefined,
   checkGlyphs: createGlyphCheck(internals, font.glyphCount),
+  glyphBounds: trueTypeBounds(font, internals),
   build: (units, firstNumber, taken, fractionDigits) => trueTypeObjects(font, internals, units, firstNumber, taken, fractionDigits),
 });
-
-// Why walkGlyph refuses a glyph, or undefined when it walks to its end.
-const refusalOf = (table: Uint8Array, layout: CffOutlineInternals['cff'], glyph: number): CharstringRefusalKind | undefined => {
-  try {
-    walkGlyph(table, layout, glyph);
-    return undefined;
-  } catch (error) {
-    if (error instanceof CharstringRefusalError) {
-      return error.kind;
-    }
-    throw error;
-  }
-};
 
 /**
  * The program of a font with CFF outlines, written as five objects: those compositeObjects writes, with a CIDFontType0 descendant, which has no CIDToGIDMap (Table 117), and the program as FontFile3 with Subtype CIDFontType0C (9.9, Tables 126 and 127).
@@ -240,8 +238,8 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
   const table = internals.tables.get('CFF ') ?? new Uint8Array();
   const { cff } = internals;
   const stems = stemVs(internals, font.unitsPerEm);
-  // The glyphs of a name-keyed font found not to end in seac; a walk depends on the glyph alone, so none is walked twice.
-  const checked = new Set<number>();
+  // The walks of the glyphs content shows, for the seac check and the ink bounds; at most one entry per glyph of the font, kept as long as the font record that holds this program.
+  const walks = cffGlyphWalks(table, cff, font.unitsPerEm);
   return {
     objectCount: 5,
     maxCodes: MAX_CFF_SUBSET_CODES,
@@ -257,17 +255,15 @@ export const cffFontProgram = (font: OpenTypeFont, internals: CffOutlineInternal
         ? () => undefined
         : glyphs => {
             for (const glyph of [0, ...glyphs]) {
-              if (!checked.has(glyph)) {
-                if (refusalOf(table, cff, glyph) === 'seac') {
-                  throw new UnsupportedFeatureError(
-                    'a glyph of a name-keyed CFF font ends with the deprecated seac form of endchar, which composes glyphs by StandardEncoding codes',
-                    'font-cff-seac',
-                  );
-                }
-                checked.add(glyph);
+              if (walks.refusal(glyph) === 'seac') {
+                throw new UnsupportedFeatureError(
+                  'a glyph of a name-keyed CFF font ends with the deprecated seac form of endchar, which composes glyphs by StandardEncoding codes',
+                  'font-cff-seac',
+                );
               }
             }
           },
+    glyphBounds: walks.bounds,
     build: (units, firstNumber, taken, fractionDigits) => {
       const name = baseFontName(font.postScriptName, font.familyName);
       const subset = cffSubset(table, cff, name, units.glyphs);

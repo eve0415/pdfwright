@@ -2,13 +2,14 @@ import type { PageText } from '../inspect/text/extractText.ts';
 import type { TextBuilder } from './textObject.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { MissingGlyphError } from '../error/validationError.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
 import { splitByFont } from '../font/embed/splitByFont.ts';
+import { openTypeInternalsOf } from '../font/fontFile/openTypeInternals.ts';
 import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { pt } from '../length/length.ts';
@@ -575,5 +576,25 @@ describe('combining marks in show with a CFF font', () => {
     expect(origins(page)).toStrictEqual(expected);
     expect(origins(showIn(TRUE_TYPE, input))).toStrictEqual(expected);
     expect(sources(page)).toBe(input);
+  });
+
+  it('walks the charstring of each glyph of a marked cluster once however many times content shows it', () => {
+    // Each walk reads defaultWidthX (20) from the Private DICT once, and nothing else reads it while content is drawn.
+    const font = parseOpenTypeFont(syntheticCff({ name: 'Cff-Marks', glyphs, characters, keying: { kind: 'cid', fontDicts: [{}] } }));
+    const internals = openTypeInternalsOf(font);
+    const operators = internals?.outlines === 'cff' ? internals.cff.fontDicts[0]?.privateDict.operators : undefined;
+    expect(operators).toBeDefined();
+    const document = createDocument();
+    const handle = embedFont(document, font);
+    const reads = operators === undefined ? undefined : vi.spyOn(operators, 'get');
+    document.addPage(PAGE).draw(content => {
+      content.text(text => {
+        text.font(handle, 20);
+        for (let index = 0; index < 1000; index++) {
+          text.show('Q\u0301');
+        }
+      });
+    });
+    expect(reads?.mock.calls.filter(([key]) => key === 20)).toHaveLength(2);
   });
 });

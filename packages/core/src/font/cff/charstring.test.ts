@@ -7,7 +7,7 @@ import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 
 import { checkCffTable, objectAt } from './cffTable.ts';
 import {
-  cffGlyphBoxes,
+  cffGlyphWalks,
   CharstringRefusalError,
   charstringStepLimit,
   MAX_CHARSTRING_LENGTH,
@@ -575,24 +575,33 @@ describe('walkGlyph', () => {
   });
 });
 
-describe('cffGlyphBoxes', () => {
+describe('cffGlyphWalks', () => {
   const font = fontOf(program(10, -20, 'rmoveto', 990, 1020, 'rlineto', 'endchar'));
 
-  it('gives bounds in ems, empty for a glyph that draws nothing, and nothing past the glyphs or for a glyph whose walk throws', () => {
-    const boxes = cffGlyphBoxes(font.table, font.layout, 2000);
-    expect([boxes(1), boxes(0), boxes(2), boxes(-1), boxes(0.5)]).toStrictEqual([[0.005, -0.01, 0.5, 0.5], 'empty', undefined, undefined, undefined]);
-    const broken = fontOf(program(1, 2, 'rlineto', 'endchar'));
-    expect(cffGlyphBoxes(broken.table, broken.layout, 1000)(1)).toBeUndefined();
+  it('gives bounds in ems, empty for a glyph that draws nothing, and nothing past the glyphs or for a glyph whose walk is refused, with why', () => {
+    const walks = cffGlyphWalks(font.table, font.layout, 2000);
+    expect([walks.bounds(1), walks.bounds(0), walks.bounds(2), walks.bounds(-1), walks.bounds(0.5)]).toStrictEqual([
+      [0.005, -0.01, 0.5, 0.5],
+      'empty',
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect([walks.refusal(1), walks.refusal(0), walks.refusal(2)]).toStrictEqual([undefined, undefined, undefined]);
+    const broken = cffGlyphWalks(fontOf(program(1, 2, 'rlineto', 'endchar')).table, fontOf(program(1, 2, 'rlineto', 'endchar')).layout, 1000);
+    expect([broken.bounds(1), broken.refusal(1)]).toStrictEqual([undefined, 'invalid']);
+    const seac = fontOf(program(1, 2, 3, 4, 'endchar'));
+    expect(cffGlyphWalks(seac.table, seac.layout, 1000).refusal(1)).toBe('seac');
   });
 
   it('gives a box of 16 ems and nothing for one wider or taller', () => {
-    expect(cffGlyphBoxes(wide(16_000, 16_000).table, wide(16_000, 16_000).layout, 1000)(1)).toStrictEqual([0, 0, 16, 16]);
-    expect(cffGlyphBoxes(wide(16_001, 0).table, wide(16_001, 0).layout, 1000)(1)).toBeUndefined();
-    expect(cffGlyphBoxes(wide(0, 16_001).table, wide(0, 16_001).layout, 1000)(1)).toBeUndefined();
+    expect(cffGlyphWalks(wide(16_000, 16_000).table, wide(16_000, 16_000).layout, 1000).bounds(1)).toStrictEqual([0, 0, 16, 16]);
+    expect(cffGlyphWalks(wide(16_001, 0).table, wide(16_001, 0).layout, 1000).bounds(1)).toBeUndefined();
+    expect(cffGlyphWalks(wide(0, 16_001).table, wide(0, 16_001).layout, 1000).bounds(1)).toBeUndefined();
   });
 
   it('gives nothing for a glyph that uses random', () => {
     const random = fontOf(program(0, 0, 'rmoveto', 'random', 0, 'rlineto', 'endchar'));
-    expect(cffGlyphBoxes(random.table, random.layout, 1000)(1)).toBeUndefined();
+    expect(cffGlyphWalks(random.table, random.layout, 1000).bounds(1)).toBeUndefined();
   });
 });

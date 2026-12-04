@@ -813,33 +813,43 @@ export const walkGlyph = (table: Uint8Array, layout: CffLayout, glyph: number, v
 // A glyph box wider or taller than this many ems is taken as damage rather than an outline, as for TrueType glyph boxes.
 const MAX_GLYPH_EMS = 16;
 
+/** What the walks of a CFF font's glyphs give: each glyph's bounds and, for a glyph walkGlyph does not walk to its end, why. */
+export interface CffGlyphWalks {
+  /** The glyph's bounds in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems. */
+  readonly bounds: (glyph: number) => Rectangle | 'empty' | undefined;
+  /** Why walkGlyph refuses the glyph, or undefined when it walks the glyph to its end or the index is past the glyph count. */
+  readonly refusal: (glyph: number) => CharstringRefusalKind | undefined;
+}
+
 /**
- * Looks up the bounds of glyphs of a CFF font in ems, glyph-space units divided by unitsPerEm, from the curves and lines walkGlyph finds: `empty` for a glyph that draws nothing, and undefined for an index past the glyph count, a glyph walkGlyph refuses or whose walk uses random, and a box wider or taller than 16 ems.
- * Each glyph is walked at most once per lookup function.
+ * Walks the glyphs of a CFF font as they are asked for, each at most once for the life of the returned lookups.
+ * What it keeps is at most one entry per glyph of the font, a CharStrings INDEX of at most 65,535, each a box of four numbers or a refusal; a font record holds one for as long as it lives, so a glyph content shows again is not walked again.
  */
-export const cffGlyphBoxes = (table: Uint8Array, layout: CffLayout, unitsPerEm: number): ((glyph: number) => Rectangle | 'empty' | undefined) => {
-  const boxes = new Map<number, Rectangle | 'empty' | undefined>();
-  return glyph => {
+export const cffGlyphWalks = (table: Uint8Array, layout: CffLayout, unitsPerEm: number): CffGlyphWalks => {
+  const walks = new Map<number, { readonly box: Rectangle | 'empty' | undefined; readonly refusal: CharstringRefusalKind | undefined }>();
+  const walkOf = (glyph: number) => {
     if (!Number.isInteger(glyph) || glyph < 0 || glyph >= layout.charStrings.count) {
       return undefined;
     }
-    if (boxes.has(glyph)) {
-      return boxes.get(glyph);
-    }
-    let box: Rectangle | 'empty' | undefined;
-    try {
-      const { bounds } = walkGlyph(table, layout, glyph);
-      if (bounds === 'empty') {
-        box = 'empty';
-      } else if (bounds !== 'undetermined' && bounds[2] - bounds[0] <= MAX_GLYPH_EMS * unitsPerEm && bounds[3] - bounds[1] <= MAX_GLYPH_EMS * unitsPerEm) {
-        box = [bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm];
+    let walk = walks.get(glyph);
+    if (walk === undefined) {
+      walk = { box: undefined, refusal: undefined };
+      try {
+        const { bounds } = walkGlyph(table, layout, glyph);
+        if (bounds === 'empty') {
+          walk = { box: 'empty', refusal: undefined };
+        } else if (bounds !== 'undetermined' && bounds[2] - bounds[0] <= MAX_GLYPH_EMS * unitsPerEm && bounds[3] - bounds[1] <= MAX_GLYPH_EMS * unitsPerEm) {
+          walk = { box: [bounds[0] / unitsPerEm, bounds[1] / unitsPerEm, bounds[2] / unitsPerEm, bounds[3] / unitsPerEm], refusal: undefined };
+        }
+      } catch (error) {
+        if (!(error instanceof CharstringRefusalError)) {
+          throw error;
+        }
+        walk = { box: undefined, refusal: error.kind };
       }
-    } catch (error) {
-      if (!(error instanceof CharstringRefusalError)) {
-        throw error;
-      }
+      walks.set(glyph, walk);
     }
-    boxes.set(glyph, box);
-    return box;
+    return walk;
   };
+  return { bounds: glyph => walkOf(glyph)?.box, refusal: glyph => walkOf(glyph)?.refusal };
 };

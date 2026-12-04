@@ -132,7 +132,7 @@ const createFontRecord = (font: OpenTypeFont, internals: OpenTypeInternals, prog
       };
     },
     prepareText: (text, placeMarks) => {
-      const run = textRun(text, font, internals, placeMarks, (codePoint, index) => {
+      const run = textRun(text, font, internals, placeMarks, program.glyphBounds, (codePoint, index) => {
         throw new MissingGlyphError(`the font maps no glyph to ${codePointLabel(codePoint)} at index ${String(index)}`, codePoint, index);
       });
       return { ...prepare(run.units), spans: run.spans };
