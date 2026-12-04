@@ -39,6 +39,7 @@ const expectedInputs = {
   objectsSource: 'e05826ff53b352e2d6e708927aecb951407f58419712a409532ab4c8bfe511bc',
   filtersSource: 'f66274a1ecdf1f63c3e1b85cedf5522c113578d135cad859b07e75baac37375f',
   wrongLengthSource: '2df71fd1dfbecc6319bc429506ac5a81cbb527b44730b6b4c121326635dd00b3',
+  blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
@@ -231,6 +232,10 @@ const wrongLengthSource = (): Uint8Array<ArrayBuffer> => {
   const content = `0 0 1 rg ${'0 0 1 1 re f\n'.repeat(300)}`;
   return onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n${content}\nendstream` }]);
 };
+
+// A page whose content stream says it is 5 bytes long, where its data holds an endstream keyword in a comment followed by 2,000 spaces, which the search reads to see whether endobj follows, before the endstream that ends it.
+const blankRunSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('', '', [{ number: 4, body: `<</Length 5>>\nstream\n0 0 1 rg % endstream${' '.repeat(2000)}\n0 0 1 1 re f\nendstream` }]);
 
 // `objectsSource` with the Length of its cross-reference stream, which loading reads, replaced by the power of ten with as many digits, so that loading searches for its endstream.
 const xrefLengthSource = (): Uint8Array<ArrayBuffer> => {
@@ -494,6 +499,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     objectsSource: objectsSource(),
     filtersSource: filtersSource(),
     wrongLengthSource: wrongLengthSource(),
+    blankRunSource: blankRunSource(),
     tintsSource: tintsSource(),
     xrefLengthSource: xrefLengthSource(),
     recoverySource: recoverySource(),
@@ -566,6 +572,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       ]),
     ),
     'decodeStream.wrongLength': charged(inputs.wrongLengthSource, document => document.decodeStream(pdfReference(4, 0))),
+    'decodeStream.blankRun': charged(inputs.blankRunSource, document => document.decodeStream(pdfReference(4, 0))),
     'decodeStream.segments': charged(segments, document => document.decodeStream(pdfReference(22, 0))),
     'decodeStream.converted': chargedOn(() => {
       const document = loadDocument(inputs.imageSource);
