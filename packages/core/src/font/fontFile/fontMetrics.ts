@@ -130,6 +130,112 @@ export const checkGlyphLocations = (loca: Uint8Array, glyf: Uint8Array, head: He
   }
 };
 
+/** A glyph’s vertical advance, top side bearing and Y origin in font units. */
+export interface OpenTypeVerticalMetrics {
+  /** Unsigned `vmtx` advanceHeight, measured downward from the vertical origin. */
+  readonly advanceHeight: number;
+  /** Signed `vmtx` topSideBearing. */
+  readonly topSideBearing: number;
+  /** The Y coordinate of the vertical origin, measured upward from the horizontal baseline, or undefined when unavailable. */
+  readonly originY: number | undefined;
+}
+
+const trueTypeYMax = (tables: ReadonlyMap<string, Uint8Array>, longOffsets: boolean): ((glyph: number) => number) => {
+  const loca = sfntReader(requiredTable(tables, 'loca'));
+  const glyf = sfntReader(requiredTable(tables, 'glyf'));
+  // OpenType 1.9.1, loca, offsets: consecutive offsets delimit the glyph; equal offsets mean there is no glyph data.
+  const offset = (glyph: number): number => (longOffsets ? loca.u32(4 * glyph) : 2 * loca.u16(2 * glyph));
+  return glyph => {
+    const start = offset(glyph);
+    const end = offset(glyph + 1);
+    if (start === end) {
+      return 0;
+    }
+    // OpenType 1.9.1, glyf, Glyph Headers: the 10-byte header holds yMax at 8 for both simple and composite glyphs.
+    if (end - start < 10) {
+      throw new ParseError('the glyph ends before the end of its header', end, 'font-truncated');
+    }
+    return signed(glyf.u16(start + 8));
+  };
+};
+
+const readVerticalOrigins = (table: Uint8Array, glyphCount: number): ((glyph: number) => number) => {
+  need('VORG', table, 8);
+  const read = sfntReader(table);
+  // OpenType 1.9.1, VORG: majorVersion and minorVersion are 1 and 0.
+  if (read.u16(0) !== 1) {
+    throw invalid('the VORG majorVersion is not 1', 0);
+  }
+  if (read.u16(2) !== 0) {
+    throw invalid('the VORG minorVersion is not 0', 2);
+  }
+  const defaultOrigin = signed(read.u16(4));
+  const count = read.u16(6);
+  // OpenType 1.9.1, VORG, vertOriginYMetrics: one record per listed glyphIndex, in strictly increasing order, so numVertOriginYMetrics cannot exceed numGlyphs.
+  if (count > glyphCount) {
+    throw invalid('VORG numVertOriginYMetrics exceeds numGlyphs', 6);
+  }
+  need('VORG', table, 8 + 4 * count);
+  const origins = new Map<number, number>();
+  let previous = -1;
+  for (let offset = 8; offset < 8 + 4 * count; offset += 4) {
+    const glyph = read.u16(offset);
+    if (glyph <= previous || glyph >= glyphCount) {
+      throw invalid('VORG glyphIndex is out of order or beyond the last glyph', offset);
+    }
+    origins.set(glyph, signed(read.u16(offset + 2)));
+    previous = glyph;
+  }
+  // OpenType 1.9.1, VORG, defaultVertOriginY applies when no vertOriginY is listed for that glyphIndex.
+  return glyph => origins.get(glyph) ?? defaultOrigin;
+};
+
+/** Validates the vertical tables and returns a lookup for glyph IDs from 0 to glyphCount − 1. */
+export const readVerticalMetrics = (
+  tables: ReadonlyMap<string, Uint8Array>,
+  glyphCount: number,
+  outlines: 'truetype' | 'cff',
+  longOffsets: boolean,
+  typoAscender: number | undefined,
+): ((glyph: number) => OpenTypeVerticalMetrics) | undefined => {
+  const vhea = tables.get('vhea');
+  const vmtx = tables.get('vmtx');
+  if (vhea === undefined && vmtx === undefined) {
+    return undefined;
+  }
+  // OpenType 1.9.1, vmtx, Table overview: vertical fonts require both vhea and vmtx.
+  if (vhea === undefined || vmtx === undefined) {
+    throw invalid('vertical metrics require both vhea and vmtx', 0);
+  }
+  // OpenType 1.9.1, vhea: version 1.0 and 1.1 each have 36 bytes, with numOfLongVerMetrics at 34.
+  need('vhea', vhea, 36);
+  const header = sfntReader(vhea);
+  const version = header.u32(0);
+  if (version !== 0x00_01_00_00 && version !== 0x00_01_10_00) {
+    throw invalid('the vhea table is not version 1.0 or 1.1', 0);
+  }
+  const count = header.u16(34);
+  if (count === 0 || count > glyphCount) {
+    throw invalid('vhea numOfLongVerMetrics is not from 1 to numGlyphs', 34);
+  }
+  // OpenType 1.9.1, vmtx, vMetrics and topSideBearings: numOfLongVerMetrics pairs of advanceHeight and topSideBearing, then one bearing per remaining glyph.
+  const bearings = 4 * count;
+  need('vmtx', vmtx, bearings + 2 * (glyphCount - count));
+  const metrics = sfntReader(vmtx);
+  // OpenType 1.9.1, VORG, Overview: ignore VORG in fonts with TrueType outlines.
+  const vorg = outlines === 'cff' ? tables.get('VORG') : undefined;
+  const verticalOrigin = vorg === undefined ? undefined : readVerticalOrigins(vorg, glyphCount);
+  const yMax = outlines === 'truetype' ? trueTypeYMax(tables, longOffsets) : undefined;
+  return glyph => {
+    // OpenType 1.9.1, vmtx, advanceHeight: the last long record supplies the advance for every remaining glyph.
+    const advanceHeight = metrics.u16(4 * Math.min(glyph, count - 1));
+    const topSideBearing = signed(metrics.u16(glyph < count ? 4 * glyph + 2 : bearings + 2 * (glyph - count)));
+    // OpenType 1.9.1, vmtx, Vertical origin and advance height: without VORG, the origin is yMax plus topSideBearing.
+    const originY = yMax === undefined ? (verticalOrigin?.(glyph) ?? typoAscender) : yMax(glyph) + topSideBearing;
+    return Object.freeze({ advanceHeight, topSideBearing, originY });
+  };
+};
+
 export interface Os2Table {
   readonly version: number;
   readonly weightClass: number;

@@ -33,6 +33,7 @@ export { createPdfFunction, createPdfFunctionReader } from './function/pdfFuncti
 export type { FunctionResolver, PdfFunction, PdfFunctionReader } from './function/pdfFunction.ts';
 export { parseOpenTypeFont } from './font/fontFile/parseOpenTypeFont.ts';
 export type { OpenTypeEmbedding, OpenTypeFont, OpenTypeLineMetrics, ParseOpenTypeFontOptions } from './font/fontFile/parseOpenTypeFont.ts';
+export type { OpenTypeVerticalMetrics } from './font/fontFile/fontMetrics.ts';
 export { listFontFaces } from './font/fontFile/listFontFaces.ts';
 export type { FontFileFace, ListFontFacesOptions } from './font/fontFile/listFontFaces.ts';
 export type { FontOutlines } from './font/fontFile/fontTables.ts';

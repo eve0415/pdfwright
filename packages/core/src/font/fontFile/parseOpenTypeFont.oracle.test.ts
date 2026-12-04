@@ -44,7 +44,7 @@ interface FreeTypeFace {
 
 // FreeType through Python's ctypes, from the libfreetype6 that Ghostscript and MuPDF use; the FT_FaceRec fields up to height are declared in the order freetype.h gives them, and the face index is FT_New_Face's third argument.
 const FREETYPE_SCRIPT = String.raw`
-import ctypes, ctypes.util, json, sys
+import ctypes, ctypes.util, json, struct, sys
 library = ctypes.util.find_library('freetype')
 if library is None:
     sys.exit('libfreetype is not installed')
@@ -53,8 +53,12 @@ class Generic(ctypes.Structure):
     _fields_ = [('data', ctypes.c_void_p), ('finalizer', ctypes.c_void_p)]
 class BBox(ctypes.Structure):
     _fields_ = [(name, ctypes.c_long) for name in ('xMin', 'yMin', 'xMax', 'yMax')]
+class GlyphMetrics(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_long) for name in ('width', 'height', 'horiBearingX', 'horiBearingY', 'horiAdvance', 'vertBearingX', 'vertBearingY', 'vertAdvance')]
+class GlyphSlot(ctypes.Structure):
+    _fields_ = [('library', ctypes.c_void_p), ('face', ctypes.c_void_p), ('next', ctypes.c_void_p), ('glyph_index', ctypes.c_uint), ('generic', Generic), ('metrics', GlyphMetrics)]
 class Face(ctypes.Structure):
-    _fields_ = [('num_faces', ctypes.c_long), ('face_index', ctypes.c_long), ('face_flags', ctypes.c_long), ('style_flags', ctypes.c_long), ('num_glyphs', ctypes.c_long), ('family_name', ctypes.c_char_p), ('style_name', ctypes.c_char_p), ('num_fixed_sizes', ctypes.c_int), ('available_sizes', ctypes.c_void_p), ('num_charmaps', ctypes.c_int), ('charmaps', ctypes.c_void_p), ('generic', Generic), ('bbox', BBox), ('units_per_EM', ctypes.c_ushort), ('ascender', ctypes.c_short), ('descender', ctypes.c_short), ('height', ctypes.c_short)]
+    _fields_ = [('num_faces', ctypes.c_long), ('face_index', ctypes.c_long), ('face_flags', ctypes.c_long), ('style_flags', ctypes.c_long), ('num_glyphs', ctypes.c_long), ('family_name', ctypes.c_char_p), ('style_name', ctypes.c_char_p), ('num_fixed_sizes', ctypes.c_int), ('available_sizes', ctypes.c_void_p), ('num_charmaps', ctypes.c_int), ('charmaps', ctypes.c_void_p), ('generic', Generic), ('bbox', BBox), ('units_per_EM', ctypes.c_ushort), ('ascender', ctypes.c_short), ('descender', ctypes.c_short), ('height', ctypes.c_short), ('max_advance_width', ctypes.c_short), ('max_advance_height', ctypes.c_short), ('underline_position', ctypes.c_short), ('underline_thickness', ctypes.c_short), ('glyph', ctypes.POINTER(GlyphSlot))]
 handle = ctypes.c_void_p()
 if ft.FT_Init_FreeType(ctypes.byref(handle)) != 0:
     sys.exit('FT_Init_FreeType failed')
@@ -64,29 +68,65 @@ if ft.FT_New_Face(handle, sys.argv[1].encode(), ctypes.c_long(int(sys.argv[2])),
 ft.FT_Get_Char_Index.restype = ctypes.c_uint
 ft.FT_Get_Postscript_Name.restype = ctypes.c_char_p
 glyphs = []
-for code_point in sys.argv[3:]:
+record = face.contents
+if sys.argv[3] != 'horizontal':
+    # FT_FACE_FLAG_VERTICAL indicates that the face has vertical metrics of its own.
+    if not record.face_flags & (1 << 5):
+        sys.exit('the face has no vertical metrics')
+    if sys.argv[3] == 'vertical-vorg':
+        # FT_Load_Glyph reports CFF bearings from vmtx. Read the origin table through FT_Load_Sfnt_Table.
+        tag = ctypes.c_ulong(int.from_bytes(b'VORG', 'big'))
+        length = ctypes.c_ulong()
+        if ft.FT_Load_Sfnt_Table(face, tag, ctypes.c_long(0), None, ctypes.byref(length)) != 0:
+            sys.exit('FT_Load_Sfnt_Table could not find VORG')
+        data = ctypes.create_string_buffer(length.value)
+        if ft.FT_Load_Sfnt_Table(face, tag, ctypes.c_long(0), data, ctypes.byref(length)) != 0:
+            sys.exit('FT_Load_Sfnt_Table could not read VORG')
+        major, minor, default_origin, count = struct.unpack_from('>HHhH', data)
+        if (major, minor) != (1, 0) or length.value != 8 + 4 * count:
+            sys.exit('invalid VORG')
+        origins = dict(struct.iter_unpack('>Hh', data.raw[8:]))
+    for code_point in sys.argv[4:]:
+        index = ft.FT_Get_Char_Index(face, ctypes.c_ulong(int(code_point)))
+        # FT_LOAD_NO_SCALE and FT_LOAD_VERTICAL_LAYOUT give unhinted vertical metrics in font units.
+        if not index or ft.FT_Load_Glyph(face, index, ctypes.c_int32(1 | 16)) != 0:
+            sys.exit(f'FT_Load_Glyph failed for code point {code_point}')
+        metrics = record.glyph.contents.metrics
+        origin = origins.get(index, default_origin) if sys.argv[3] == 'vertical-vorg' else metrics.horiBearingY + metrics.vertBearingY
+        glyphs.append([index, metrics.vertAdvance, origin])
+    print(json.dumps(glyphs))
+    sys.exit(0)
+for code_point in sys.argv[4:]:
     index = ft.FT_Get_Char_Index(face, ctypes.c_ulong(int(code_point)))
     advance = ctypes.c_long()
     # FT_LOAD_NO_SCALE (1) gives the advance in font units.
     if ft.FT_Get_Advance(face, index, ctypes.c_int32(1), ctypes.byref(advance)) != 0:
         sys.exit('FT_Get_Advance failed')
     glyphs.append([index, advance.value])
-record = face.contents
 print(json.dumps({'postScriptName': ft.FT_Get_Postscript_Name(face).decode(), 'unitsPerEm': record.units_per_EM, 'ascender': record.ascender, 'descender': record.descender, 'height': record.height, 'numGlyphs': record.num_glyphs, 'numFaces': record.num_faces, 'glyphs': glyphs}))
 `;
 
 const isFace = (value: unknown): value is FreeTypeFace =>
   typeof value === 'object' && value !== null && 'unitsPerEm' in value && 'glyphs' in value && Array.isArray(value.glyphs);
 
-const freeType = async (file: string, codePoints: ReadonlyArray<number> = [], face = 0): Promise<FreeTypeFace> => {
-  const child = spawn('python3', ['-I', '-c', FREETYPE_SCRIPT, file, String(face), ...codePoints.map(String)]);
+const freeTypeOutput = async (
+  file: string,
+  face: number,
+  metrics: 'horizontal' | 'vertical' | 'vertical-vorg',
+  codePoints: ReadonlyArray<number>,
+): Promise<string> => {
+  const child = spawn('python3', ['-I', '-c', FREETYPE_SCRIPT, file, String(face), metrics, ...codePoints.map(String)]);
   const [stdout, stderr] = await Promise.all([streamText(child.stdout), streamText(child.stderr), once(child, 'close')]);
   if (child.exitCode !== 0) {
     throw new Error(`FreeType could not read ${file}: ${stderr}`);
   }
-  const parsed: unknown = JSON.parse(stdout);
+  return stdout;
+};
+
+const freeType = async (file: string, codePoints: ReadonlyArray<number> = [], face = 0): Promise<FreeTypeFace> => {
+  const parsed: unknown = JSON.parse(await freeTypeOutput(file, face, 'horizontal', codePoints));
   if (!isFace(parsed)) {
-    throw new Error(`unexpected FreeType output: ${stdout}`);
+    throw new Error(`unexpected FreeType output: ${JSON.stringify(parsed)}`);
   }
   return parsed;
 };
@@ -112,6 +152,25 @@ const withTemporary = async <T>(bytes: Uint8Array, name: string, use: (file: str
     await rm(directory, { recursive: true, force: true });
   }
 };
+
+describe('vertical glyph metrics against FreeType', () => {
+  it.each([
+    ['IPAGothic', IPA_GOTHIC, 0, 'vertical', [0x41, 0x61, 0x30_42, 0x6f_22]],
+    ['Noto Sans CJK JP', NOTO_SANS_CJK, 0, 'vertical-vorg', [0x41, 0x21_03, 0x30_31, 0x6c_38]],
+    ['Noto Serif CJK KR', NOTO_SERIF_CJK_BOLD, 1, 'vertical-vorg', [0x41, 0x21_03, 0x30_31, 0x6c_38]],
+  ] as const)('reads vertical advances and origins in %s', async (_name, file, face, referenceMetrics, codePoints) => {
+    const reference: unknown = JSON.parse(await freeTypeOutput(file, face, referenceMetrics, codePoints));
+    const font = parseOpenTypeFont(new Uint8Array(await readFile(file)), { face });
+    const metrics = codePoints.map(codePoint => {
+      const glyph = font.glyphId(codePoint);
+      const vertical = font.verticalMetrics(glyph);
+      return [glyph, vertical?.advanceHeight, vertical?.originY];
+    });
+    expect(metrics).toStrictEqual(reference);
+    expect(new Set(metrics.map(([, advance]) => advance)).size).toBeGreaterThanOrEqual(referenceMetrics === 'vertical-vorg' ? 2 : 1);
+    expect(new Set(metrics.map(([, , origin]) => origin)).size).toBeGreaterThan(1);
+  });
+});
 
 describe('TrueType font files against FreeType', () => {
   it.each([IPA_GOTHIC, IPA_P_GOTHIC])('reads the metrics and glyph mapping of %s', async file => {
