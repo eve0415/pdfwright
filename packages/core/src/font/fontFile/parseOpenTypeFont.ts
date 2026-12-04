@@ -43,7 +43,7 @@ export interface ParseOpenTypeFontOptions {
   readonly maxFontFaces?: number;
   /** Largest number of `name` records read across the faces' `name` tables to select a face by name, a table that several faces list at one offset and length counted once; 1,048,576 by default. */
   readonly maxFontNameRecords?: number;
-  /** Largest number of distinct lookups the `GSUB` `vert` and `vrt2` features may name, read on the first `verticalAlternate` call; 256 by default. */
+  /** Largest number of distinct lookups the `GSUB` `vert` features may name, read on the first `verticalAlternate` call; 256 by default. */
   readonly maxVerticalLookups?: number;
   /** Largest number of glyph IDs (format 1) or range records (format 2) in one Coverage table of those lookups; 16,384 by default. */
   readonly maxCoverageRecords?: number;
@@ -137,11 +137,11 @@ export interface OpenTypeFont<Backing extends ArrayBufferLike = ArrayBufferLike>
    */
   readonly verticalMetrics: (glyphId: number) => OpenTypeVerticalMetrics | undefined;
   /**
-   * The vertical alternate of a glyph: the glyph the single substitutions of the `GSUB` `vert` feature, or of the `vrt2` feature where the selected language system has one, turn it into, or the glyph itself when they do not substitute it or the font has no `GSUB` table.
-   * The registry entry for `vrt2` says it overrides `vert`, of which it is a superset, so a language system with both uses only `vrt2`'s lookups. A font whose `vrt2` lacks some of its `vert` substitutions, as Noto CJK's language-specific forms are, loses those.
+   * The vertical alternate of a glyph: the glyph the single substitutions of the `GSUB` `vert` feature turn it into, or the glyph itself when they do not substitute it or the font has no `GSUB` table.
+   * Only `vert` is read, not `vrt2`. The feature registry describes `vrt2` as a superset of `vert` that also substitutes rotated forms of proportional glyphs, which a text engine that rotates such text itself does not want, and fonts give `vrt2` fewer vertical forms than `vert`: in Noto CJK, `vrt2` leaves ： horizontal in the Japanese face, ！：；？ in the Korean face and the curly quotes in the Chinese faces. A text engine that sets upright glyphs top to bottom, HarfBuzz among them, applies `vert`.
    * The script and language system come from `options` (OpenType Layout Common Table Formats, ScriptList and LangSys): the requested script's Script table, else the `DFLT` one, else no substitution; within it the requested language system, else the default one, else no substitution. A font such as IPAGothic that has no `DFLT` Script table substitutes nothing without a script it lists, such as `kana`.
    * The lookups of the selected features apply once each in LookupList order, each to the result of the one before, and within a lookup the first subtable whose Coverage holds the glyph decides. Single substitution (lookup type 1, formats 1 and 2) is the only lookup type read, directly or wrapped in an extension lookup (type 7); a lookup of another type substitutes nothing. Lookup flags are not applied, since they need GDEF, which is not read, and a FeatureVariations table is not read.
-   * `GSUB` is read on the first call: its header, FeatureList and LookupList, and every lookup a `vert` or `vrt2` feature names, whose substitutions the handle keeps; the ScriptList, and each Script and LangSys table a selection reaches, are read once, on the first call that needs them. Lists and tables whose sizes add up to more bytes than `GSUB` holds overlap and are refused, so the work is linear in the table's bytes and the glyphs its Coverage tables cover.
+   * `GSUB` is read on the first call: its header, FeatureList and LookupList, and every lookup a `vert` feature names, whose substitutions the handle keeps; the ScriptList, and each Script and LangSys table a selection reaches, are read once, on the first call that needs them. Lists and tables whose sizes add up to more bytes than `GSUB` holds overlap and are refused, so the work is linear in the table's bytes and the glyphs its Coverage tables cover.
    * Nothing else of `GSUB` is read: no other substitution, kerning or shaping is done.
    * Throws InvalidArgumentError with reason `glyph-id` for an ID outside the integer range 0 to glyphCount − 1, or with reason `layout-tag` for a tag that is not one to four printable ASCII characters; ParseError with reason `font-truncated` or `font-invalid` and an offset in `GSUB` for a malformed structure it reads; and ResourceLimitError past maxVerticalLookups, maxCoverageRecords or maxVerticalSubstitutions. A `GSUB` table that fails to read throws the same error on every call.
    */

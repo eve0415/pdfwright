@@ -2,10 +2,10 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
-// The vertical alternates of a font: the single substitutions of the GSUB `vert` and `vrt2` features, read on first use and nothing else of GSUB.
+// The vertical alternates of a font: the single substitutions of the GSUB `vert` feature, read on first use and nothing else of GSUB.
 // Citations are to OpenType 1.9.1: "Common" is the OpenType Layout Common Table Formats chapter and "GSUB" the GSUB chapter.
 
-/** The script and language system whose `vert` or `vrt2` feature `verticalAlternate` applies, as OpenType tags of one to four printable ASCII characters; a shorter tag is padded with spaces. */
+/** The script and language system whose `vert` feature `verticalAlternate` applies, as OpenType tags of one to four printable ASCII characters; a shorter tag is padded with spaces. */
 export interface VerticalAlternateOptions {
   /** The script tag of the text, such as `kana` for kana, `hani` for kanji or `latn` for Latin; `DFLT` by default. A font that has no Script table for it is read through its `DFLT` Script table. */
   readonly script?: string;
@@ -46,8 +46,8 @@ export const verticalLayoutLimits = (options: VerticalLayoutLimitOptions): Verti
 });
 
 // Tags are compared as the four bytes the table stores, packed into one number.
+// Only `vert` is read. The feature registry describes `vrt2` as a superset of `vert` that also substitutes rotated forms of proportional glyphs, but fonts such as Noto CJK give `vrt2` fewer vertical forms than `vert`, and a text engine that sets upright glyphs top to bottom applies `vert`.
 const VERT = 0x76_65_72_74;
-const VRT2 = 0x76_72_74_32;
 const DFLT = 0x44_46_4c_54;
 // Common, LangSys table: requiredFeatureIndex 0xFFFF means the language system has no required feature.
 const NO_REQUIRED_FEATURE = 0xff_ff;
@@ -103,12 +103,12 @@ const invalid = (message: string, offset: number): ParseError => new ParseError(
 /** The substitutions of one lookup: a covered glyph to its substitute, the first subtable that covers the glyph deciding. */
 type LookupMap = ReadonlyMap<number, number>;
 
-/** The vertical lookups of the font, read once: the lookups of every `vert` and `vrt2` feature, and each such feature's distinct lookup indices in increasing order. */
+/** The vertical lookups of the font, read once: the lookups of every `vert` feature, and each such feature's distinct lookup indices in increasing order. */
 interface VerticalLayout {
   readonly scriptList: number;
   readonly featureList: number;
   readonly featureCount: number;
-  readonly lookupsOf: ReadonlyMap<number, { readonly tag: number; readonly lookups: ReadonlyArray<number> }>;
+  readonly lookupsOf: ReadonlyMap<number, ReadonlyArray<number>>;
   readonly lookups: ReadonlyMap<number, LookupMap>;
 }
 
@@ -307,12 +307,11 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
   // Common, FeatureList table: FeatureRecords of featureTag and an offset from the FeatureList to a Feature table of featureParamsOffset, lookupIndexCount and lookupListIndices.
   // Feature tables that several records name are read once, and every table read is counted against the table's length, so the work is linear in the table.
   const features = new Map<number, ReadonlyArray<number>>();
-  const lookupsOf = new Map<number, { readonly tag: number; readonly lookups: ReadonlyArray<number> }>();
+  const lookupsOf = new Map<number, ReadonlyArray<number>>();
   const wanted = new Set<number>();
   for (let index = 0; index < featureCount; index++) {
     const record = featureList + 2 + 6 * index;
-    const tag = read.u32(record);
-    if (tag !== VERT && tag !== VRT2) {
+    if (read.u32(record) !== VERT) {
       continue;
     }
     const feature = featureList + read.u16(record + 4);
@@ -331,7 +330,7 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
         if (!wanted.has(lookup) && wanted.size >= limits.maxVerticalLookups) {
           throw new ResourceLimitError(
             'max-vertical-lookups',
-            `the vert and vrt2 features name more than maxVerticalLookups (${String(limits.maxVerticalLookups)}) lookups`,
+            `the vert features name more than maxVerticalLookups (${String(limits.maxVerticalLookups)}) lookups`,
             field,
           );
         }
@@ -341,7 +340,7 @@ const readLayout = (read: GsubReader, glyphCount: number, limits: VerticalLayout
       lookups = [...distinct].toSorted((left, right) => left - right);
       features.set(feature, lookups);
     }
-    lookupsOf.set(index, { tag, lookups });
+    lookupsOf.set(index, lookups);
   }
   // Common, LookupList table: offsets from the LookupList to each Lookup table; lookups that share a table are read once.
   const budget = { read: 0 };
@@ -400,7 +399,6 @@ const readScript = (read: GsubReader, scriptTable: number): ScriptTable => {
 };
 
 // Common, LangSys table: lookupOrderOffset, requiredFeatureIndex, featureIndexCount and featureIndices.
-// The OpenType feature registry, 'vrt2': "Overrides the 'vert' feature, which is a subset of this one", so a language system with a vrt2 feature uses its lookups and none of vert's.
 // GSUB, Lookup table: lookups are applied in LookupList order, each once.
 const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: number): ReadonlyArray<LookupMap> => {
   read.need(langSys, 6, 'LangSys table', langSys);
@@ -412,24 +410,22 @@ const langSysLookups = (read: GsubReader, layout: VerticalLayout, langSys: numbe
     const field = langSys + 6 + 2 * position;
     indices.push([read.u16(field), field]);
   }
-  const vert = new Set<number>();
-  const vrt2 = new Set<number>();
+  const wanted = new Set<number>();
   // A feature listed twice adds nothing the first listing did not, so its lookups are added once.
   const seen = new Set<number>();
   for (const [index, field] of indices) {
     if (index >= layout.featureCount) {
       throw invalid(`a language system names feature ${String(index)} of ${String(layout.featureCount)}`, field);
     }
-    const feature = layout.lookupsOf.get(index);
-    if (feature !== undefined && !seen.has(index)) {
+    const lookups = layout.lookupsOf.get(index);
+    if (lookups !== undefined && !seen.has(index)) {
       seen.add(index);
-      for (const lookup of feature.lookups) {
-        (feature.tag === VRT2 ? vrt2 : vert).add(lookup);
+      for (const lookup of lookups) {
+        wanted.add(lookup);
       }
     }
   }
-  const hasVrt2 = indices.some(([index]) => layout.lookupsOf.get(index)?.tag === VRT2);
-  return [...(hasVrt2 ? vrt2 : vert)]
+  return [...wanted]
     .toSorted((left, right) => left - right)
     .flatMap(lookup => {
       const map = layout.lookups.get(lookup);

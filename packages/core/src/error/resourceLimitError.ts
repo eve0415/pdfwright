@@ -39,7 +39,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-content-bytes` — Content bytes lexed per page by the interpreter, bounded by maxContentBytes.
  * - `max-copied-bytes` — Heap bytes the objects copied for one placed page are estimated to take, bounded by maxCopiedBytes.
  * - `max-copied-objects` — Objects copied for one placed page, bounded by maxCopiedObjects.
- * - `max-coverage-records` — Glyph IDs or range records in one Coverage table of a lookup that a font's vert or vrt2 feature names, bounded by maxCoverageRecords.
+ * - `max-coverage-records` — Glyph IDs or range records in one Coverage table of a lookup that a font's vert feature names, bounded by maxCoverageRecords.
  * - `max-decode-steps` — Steps spent reading a JPEG's headers or decoding its scans, bounded by maxDecodeSteps.
  * - `max-decoded-bytes` — Decoded or rewritten data, or working rows, bounded by maxDecodedBytes.
  * - `max-filter-output-bytes` — Combined output of a stream's filters and predictors, bounded by maxFilterOutputBytes.
@@ -65,8 +65,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
  * - `max-table-gap-entries` — Entries for unused object numbers in a classic cross-reference table, bounded by maxTableGapEntries.
  * - `max-token-bytes` — Source bytes of a name, number or keyword, bounded by maxTokenBytes.
- * - `max-vertical-lookups` — Distinct lookups a font's vert and vrt2 features name, bounded by maxVerticalLookups.
- * - `max-vertical-substitutions` — Glyphs the Coverage tables of the single substitutions of a font's vert and vrt2 lookups cover in all, bounded by maxVerticalSubstitutions.
+ * - `max-vertical-lookups` — Distinct lookups a font's vert features name, bounded by maxVerticalLookups.
+ * - `max-vertical-substitutions` — Glyphs the Coverage tables of the single substitutions of a font's vert lookups cover in all, bounded by maxVerticalSubstitutions.
  * - `max-xmp-bytes` — Bytes of an XMP packet `readXmp` reads, bounded by maxXmpBytes.
  * - `max-xmp-tokens` — XML tokens in an XMP packet `readXmp` reads, bounded by maxXmpTokens.
  * - `mesh-working-bytes` — Bytes a mesh shading conversion holds or writes, including the vertices subdivision generates, under its in-memory ceiling of at most maxDecodedBytes.

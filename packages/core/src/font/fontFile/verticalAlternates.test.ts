@@ -210,7 +210,7 @@ describe('verticalAlternate', () => {
     ]);
   });
 
-  it('uses only the vrt2 lookups in a language system that has a vrt2 feature, the required one included', () => {
+  it('applies the vert lookups of the language system, its required feature included, and none of vrt2', () => {
     const features = [
       { tag: 'vert', lookups: [0] },
       { tag: 'vrt2', lookups: [1] },
@@ -220,18 +220,29 @@ describe('verticalAlternate', () => {
     const gsub: SyntheticGsub = {
       scripts: [
         { tag: 'DFLT', defaultLangSys: { features: [0, 1, 2] } },
-        { tag: 'kana', defaultLangSys: { features: [0, 2] }, languages: [['JAN', { required: 1, features: [0] }]] },
+        {
+          tag: 'kana',
+          defaultLangSys: { features: [1] },
+          languages: [
+            ['JAN', { required: 2, features: [0, 1] }],
+            ['KOR', { required: 1, features: [2] }],
+          ],
+        },
       ],
       features,
       lookups,
     };
     const font = trueType(gsub);
-    expect(substituted(font)).toStrictEqual([[2, 0x1_02]]);
-    expect(substituted(font, { script: 'kana' })).toStrictEqual([
+    expect(substituted(font)).toStrictEqual([
       [1, 0x1_01],
       [3, 0x1_03],
     ]);
-    expect(substituted(font, { script: 'kana', language: 'JAN' })).toStrictEqual([[2, 0x1_02]]);
+    expect(substituted(font, { script: 'kana' })).toStrictEqual([]);
+    expect(substituted(font, { script: 'kana', language: 'JAN' })).toStrictEqual([
+      [1, 0x1_01],
+      [3, 0x1_03],
+    ]);
+    expect(substituted(font, { script: 'kana', language: 'KOR' })).toStrictEqual([[3, 0x1_03]]);
   });
 
   it('selects the requested script, else DFLT, and within it the requested language system, else the default one', () => {
@@ -351,17 +362,18 @@ describe('verticalAlternate', () => {
     expect(errors[1]).toBe(errors[0]);
   });
 
-  it('reads only the lookups of vert and vrt2, so that damage elsewhere in the lookups is not reached', () => {
+  it('reads only the lookups of vert, so that the lookups of vrt2 and other features are neither read nor counted', () => {
     const damaged: SyntheticLookup = { subtables: [{ raw: [...u16(9, 6, 0)] }] };
     const gsub: SyntheticGsub = {
-      scripts: [{ tag: 'DFLT', defaultLangSys: { features: [0, 1] } }],
+      scripts: [{ tag: 'DFLT', defaultLangSys: { features: [0, 1, 2] } }],
       features: [
         { tag: 'liga', lookups: [1] },
+        { tag: 'vrt2', lookups: [2] },
         { tag: 'vert', lookups: [0] },
       ],
-      lookups: [lookup([1, 2]), damaged],
+      lookups: [lookup([1, 2]), damaged, damaged],
     };
-    expect(substituted(trueType(gsub))).toStrictEqual([[1, 2]]);
+    expect(substituted(trueType(gsub, { maxVerticalLookups: 1 }))).toStrictEqual([[1, 2]]);
   });
 });
 
@@ -475,7 +487,7 @@ describe('verticalAlternate limits', () => {
     const repeated = layout(
       [
         { tag: 'vert', lookups: [0, 1, 0] },
-        { tag: 'vrt2', lookups: [1, 2] },
+        { tag: 'vert', lookups: [1, 2] },
       ],
       [lookup([1, 2]), lookup([3, 4]), lookup([5, 6])],
     );
