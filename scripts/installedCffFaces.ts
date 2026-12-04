@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 
-import { UnsupportedFeatureError } from '../packages/core/src/error/unsupportedFeatureError.ts';
-import { parseOpenTypeFont } from '../packages/core/src/font/fontFile/parseOpenTypeFont.ts';
+import { fontFileLimits, readFontFaces } from '../packages/core/src/font/fontFile/fontTables.ts';
 
 import { runText } from './readerOracle.ts';
 
@@ -14,13 +13,12 @@ export interface InstalledCffFaces {
   readonly cff2: ReadonlyArray<InstalledFace>;
 }
 
-/** Whether parseOpenTypeFont refuses the face by design because its outlines are CFF2 (UnsupportedFeatureError reason `font-cff2`). Any other outcome, a face read or one refused for another reason, is false, so an oracle test reads that face and fails on the refusal. */
+/** Whether the face's table directory has a `CFF2` table and no `CFF ` table, the outlines parseOpenTypeFont refuses by design with UnsupportedFeatureError reason `font-cff2`. A file whose directory cannot be read has none, so an oracle test reads that face and fails on it. */
 export const hasCff2Outlines = (bytes: Uint8Array, face: number): boolean => {
   try {
-    parseOpenTypeFont(bytes, { face, copyInput: false });
+    return readFontFaces(bytes, fontFileLimits({ copyInput: false }))[face]?.outlines === 'cff2';
+  } catch {
     return false;
-  } catch (error) {
-    return error instanceof UnsupportedFeatureError && error.reason === 'font-cff2';
   }
 };
 
@@ -47,5 +45,6 @@ export const installedCffFaces = async (): Promise<InstalledCffFaces> => {
   return { read, cff2 };
 };
 
-/** Whether a face belongs to a family the oracle tests require: Noto Sans, Sans Mono or Serif CJK, or URW base35. */
-export const isRequiredFamily = ([file]: InstalledFace): boolean => /\/Noto(?:Sans|SansMono|Serif)CJK-[^/]*$/u.test(file) || file.includes('/urw-base35/');
+/** Whether a face belongs to a family the oracle tests require: a static Noto Sans, Sans Mono or Serif CJK face, whose files the variable ones (`-VF`) are not, or a URW base35 face. */
+export const isRequiredFamily = ([file]: InstalledFace): boolean =>
+  /\/Noto(?:Sans|SansMono|Serif)CJK[a-z]*-(?!VF)[^/]*$/u.test(file) || file.includes('/urw-base35/');

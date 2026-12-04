@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { hasCff2Outlines, installedCffFaces, isRequiredFamily } from '../../../../../scripts/installedCffFaces.ts';
+import { installedCffFaces, isRequiredFamily } from '../../../../../scripts/installedCffFaces.ts';
 import { runChecked, runText, runTool } from '../../../../../scripts/readerOracle.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { createDocument } from '../../document/pdfDocument.ts';
@@ -430,7 +430,8 @@ describe('every installed CFF face', () => {
   it.for(CFF2_INSTALLED)(
     'renders no page of %s face %i, whose CFF2 outlines parseOpenTypeFont refuses by design with font-cff2',
     async ([file, face], context) => {
-      expect(hasCff2Outlines(new Uint8Array(await readFile(file)), face)).toBe(true);
+      const bytes = new Uint8Array(await readFile(file));
+      expect(() => parseOpenTypeFont(bytes, { face })).toThrow(expect.objectContaining({ name: 'UnsupportedFeatureError', reason: 'font-cff2' }));
       context.skip('parseOpenTypeFont refuses CFF2 outlines by design with font-cff2');
     },
   );
