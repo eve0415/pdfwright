@@ -287,7 +287,7 @@ describe('object changes', () => {
     }).toThrow(InvalidArgumentError);
   });
 
-  it('reads a set or added object at another generation under the generation policy, as an unedited one', () => {
+  it('reads a set object at another generation under the generation policy, as an unedited one, and an added one as null', () => {
     const offset = source().offsets.get(5);
     const document = load();
     const objects = editsOf(document);
@@ -295,9 +295,13 @@ describe('object changes', () => {
     expect(() => objects.resolve(5, 0)).toThrow(expect.objectContaining({ constructor: GenerationMismatchError, offset }));
     objects.set(ref(5, 2), pdfInteger(7));
     const added = objects.add(pdfInteger(9));
-    expect([objects.resolve(5, 2), objects.resolve(added.objectNumber, 0)]).toStrictEqual([pdfInteger(7), pdfInteger(9)]);
     expect(() => objects.resolve(5, 0)).toThrow(expect.objectContaining({ constructor: GenerationMismatchError, offset }));
-    expect(() => objects.resolve(added.objectNumber, 1)).toThrow(expect.objectContaining({ constructor: GenerationMismatchError, offset: 0 }));
+    expect([objects.resolve(5, 2), objects.resolve(added.objectNumber, 0), objects.resolve(added.objectNumber, 1), document.warnings]).toStrictEqual([
+      pdfInteger(7),
+      pdfInteger(9),
+      { kind: 'null' },
+      [],
+    ]);
     const tolerantDocument = load({ generationMismatch: 'null' });
     const tolerant = editsOf(tolerantDocument);
     tolerant.set(ref(5, 2), pdfInteger(7));
@@ -306,14 +310,7 @@ describe('object changes', () => {
       tolerant.resolve(5, 0),
       tolerant.resolve(tolerantAdded.objectNumber, 1),
       tolerantDocument.warnings.map(warning => [warning.code, warning.objectNumber]),
-    ]).toStrictEqual([
-      { kind: 'null' },
-      { kind: 'null' },
-      [
-        ['generation-mismatch', 5],
-        ['generation-mismatch', tolerantAdded.objectNumber],
-      ],
-    ]);
+    ]).toStrictEqual([{ kind: 'null' }, { kind: 'null' }, [['generation-mismatch', 5]]]);
   });
 
   // The catalog's Extra entry names generation 1 of object 6, which nothing below reads; the page's content stream, its font and object 6 are changed and an object is added.

@@ -58,7 +58,8 @@ const keptObject = (value: PdfObject): PdfObject => {
 
 /**
  * What a reference to a changed object reads. ISO 32000-1:2008, 7.5.4 frees a deleted object's entry, and 7.3.10 reads a reference to it as null, at any generation, as a free entry of the file reads.
- * ISO 32000-1:2008, 7.5.6: a changed object "retains the same object number and generation number as before", so a reference naming another generation is read under the generationMismatch policy, as one to an unedited object is, at the offset of the object the source writes or at 0 for an added one.
+ * ISO 32000-1:2008, 7.5.6: an object that was set "retains the same object number and generation number as before", so a reference naming another generation of an object the source holds is read under the generationMismatch policy, as one to an unedited object is, at the offset of the object the source writes or at 0 for a member of an object stream.
+ * An added object takes a number the source holds no object for, so a reference naming it at another generation names no object, as it did before the object was added, and reads as null (7.3.10).
  */
 export const readChange = (store: ObjectStore, objectNumber: number, generation: number, change: ObjectChange): PdfObject => {
   if ('deleted' in change) {
@@ -66,6 +67,9 @@ export const readChange = (store: ObjectStore, objectNumber: number, generation:
   }
   if (change.generation !== generation) {
     const entry = store.index.get(objectNumber);
+    if (entry.type !== IN_FILE && entry.type !== COMPRESSED) {
+      return { kind: 'null' };
+    }
     return store.mismatched(objectNumber, generation, change.generation, entry.type === IN_FILE ? entry.location : 0);
   }
   return change.value;

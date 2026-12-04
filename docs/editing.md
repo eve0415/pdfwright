@@ -188,7 +188,7 @@ The chain checks raise these errors:
 | An unknown filter or unsupported predictor                                                     | `UnsupportedFeatureError` | `stream-filter` |
 | A first-position Crypt that needs decryption                                                   | `UnsupportedFeatureError` | `crypt-filter`  |
 
-A mismatched reference into the source file throws a `ParseError` whose `name` is `'GenerationMismatchError'` by default, and the subclass is not exported. With `generationMismatch: 'null'`, it reads as absent. A mismatched reference to an object that was set or added follows the same policy, because a changed object keeps its generation (ISO 32000-1:2008, 7.5.6), and a reference to a deleted object reads as absent at any generation, as one to a free entry does (7.3.10).
+A mismatched reference into the source file throws a `ParseError` whose `name` is `'GenerationMismatchError'` by default, and the subclass is not exported. With `generationMismatch: 'null'`, it reads as absent. A mismatched reference to an object that was set follows the same policy, because a changed object keeps its generation (ISO 32000-1:2008, 7.5.6). A mismatched reference to an added object reads as absent, as it did before the object was added, since the file holds no object of that number, and a reference to a deleted object reads as absent at any generation, as one to a free entry does (7.3.10).
 
 The two reads treat filter parameters differently.
 
