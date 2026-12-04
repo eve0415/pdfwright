@@ -132,10 +132,12 @@ These forms are walked at every draw:
 
 - a form without an indirect reference
 - a form an edit set or added, whose data the caller may change in place
-- a form whose walk reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform a Separation or DeviceN space names
+- a form whose walk reads another stream an edit set or added, such as a nested form, a pattern cell, a glyph procedure, an Indexed lookup or the tint transform that a selected Separation or DeviceN colour space names directly
 - a form whose walk shows Type 3 text in a glyph that paints in the colour of the text or has no procedure, whose paint the walk pairs with the paints after it
 
 So are tiling pattern cells, Type 3 glyph procedures, soft-mask groups and annotation appearances, though a form drawn inside one can be skipped.
+
+A stream an edit set or added that a form's walk reads only as a subfunction of a stitching tint transform, through the Separation or DeviceN base of an Indexed space, or through a Separation or DeviceN Default space does not make the form walked at every draw. So past the bound on kept tint transforms, where `every-draw` builds such a transform again, it can see a change made to that stream in place during the call that `once-per-state` does not, and the two modes can give different paints.
 
 Type 3 text of a glyph without a procedure to run waits for the next paint or clipping path at its depth or shallower.
 A draw whose first walk made one is walked again rather than skipped while the text waits, so that the text is reported, and `visit` called, where `every-draw` does so.
