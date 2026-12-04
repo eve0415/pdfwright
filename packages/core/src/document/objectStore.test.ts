@@ -83,6 +83,22 @@ const lastSection = (sections: ReadonlyArray<number>): number => sections.at(-1)
 
 const data = (value: PdfObject): string => (value.kind === 'stream' ? new TextDecoder().decode(contiguousStreamBytes(value.data)) : '');
 
+// Object 1's Length names generation 1 of object 3, a member of object stream 5, and object 2's names generation 1 of object 4, an object of the file; each holds 11, the length of the data.
+const lengthsOfAnotherGeneration = (generationMismatch: 'error' | 'null'): Store => {
+  const pdf = buildPdf([
+    {
+      xref: 'stream',
+      objects: [
+        { number: 1, body: '<</Length 3 1 R>>\nstream\nhello world\nendstream' },
+        { number: 2, body: '<</Length 4 1 R>>\nstream\nhello world\nendstream' },
+        { number: 4, body: '11' },
+      ],
+      objectStreams: [{ number: 5, members: [{ number: 3, body: '11' }] }],
+    },
+  ]);
+  return storeFrom(pdf.bytes, lastSection(pdf.sections), { generationMismatch });
+};
+
 // An ObjectStore whose reads run inside an operation, as they do when a loaded document makes them.
 class ObjectStore extends ObjectStoreOutsideOperation {
   override parse(...args: Parameters<ObjectStoreOutsideOperation['parse']>): ReturnType<ObjectStoreOutsideOperation['parse']> {
@@ -1177,6 +1193,25 @@ describe('object store', () => {
     ]);
     expect([data(store.resolve(1, 0)), warnings.map(warning => warning.code)]).toStrictEqual(['hello world', ['stream-length-recovered']]);
   });
+
+  it.each(['error', 'null'] as const)(
+    'uses an indirect Length held in an object stream whatever generation it names, under the %s policy',
+    generationMismatch => {
+      const { store, warnings } = lengthsOfAnotherGeneration(generationMismatch);
+      expect([data(store.resolve(1, 0)), warnings]).toStrictEqual(['hello world', []]);
+    },
+  );
+
+  it.each(['error', 'null'] as const)(
+    'does not use an indirect Length held in an object of the file that names another generation, under the %s policy',
+    generationMismatch => {
+      const { store, warnings } = lengthsOfAnotherGeneration(generationMismatch);
+      expect([data(store.resolve(2, 0)), warnings.map(warning => [warning.code, warning.objectNumber])]).toStrictEqual([
+        'hello world',
+        [['stream-length-recovered', 2]],
+      ]);
+    },
+  );
 
   it('reads an object stream whose Length is one of its own members as unresolvable', () => {
     const header = '%PDF-1.7\n';
