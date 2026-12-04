@@ -13,7 +13,7 @@ import {
   embedFont,
   extractText,
   loadDocument,
-  parseTrueTypeFont,
+  parseOpenTypeFont,
   pdfDictionary,
   pdfName,
   pdfReference,
@@ -25,7 +25,7 @@ import {
 import { buildPdf, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
-const FONT = parseTrueTypeFont(
+const FONT = parseOpenTypeFont(
   syntheticTrueType({ name: 'Placemark', characters: [[65, 1]], glyphs: [{ advance: 550 }, { advance: 640, box: [40, 0, 500, 690] }] }),
 );
 

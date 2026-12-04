@@ -42,6 +42,7 @@ const expectedInputs = {
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
+  rangeSource: 'f72f08e5801884aee414f0906e74530941491718d54d33aaf67d4b23241b6f7a',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
   compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
@@ -405,6 +406,14 @@ const tintsSource = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
+// A page that fills in three tints of a Separation space whose tint transform is a stitching function with a Range of four outputs, over another such function, over a type 2 function.
+const rangeSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/ColorSpace<</R[/Separation/Ranged/DeviceCMYK 10 0 R]>>', `/R cs 0.2 scn ${FILL} 0.5 scn ${FILL} 0.7 scn ${FILL}`, [
+    { number: 10, body: '<</FunctionType 3/Domain[0 1]/Range[0 1 0 1 0 1 0 1]/Functions[11 0 R]/Bounds[]/Encode[0 1]>>' },
+    { number: 11, body: '<</FunctionType 3/Domain[0 1]/Range[0 1 0 1 0 1 0 1]/Functions[12 0 R]/Bounds[]/Encode[0 1]>>' },
+    { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.1 0.9 0.4 0]/N 1>>' },
+  ]);
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -523,6 +532,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     blankRunSource: blankRunSource(),
     paddedLengthSource: paddedLengthSource(),
     tintsSource: tintsSource(),
+    rangeSource: rangeSource(),
     xrefLengthSource: xrefLengthSource(),
     recoverySource: recoverySource(),
     inlineSource: inlineSource(),
@@ -619,6 +629,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
         },
       };
     }),
+    'walkPaints.stitchingRange': charged(inputs.rangeSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.wrongLength': charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.inlineFilter': charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': charged(text, document => extractText(document, 0)),

@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
-import { parseTrueTypeFont } from './parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from './parseOpenTypeFont.ts';
 import { sourceClusters, textUnits } from './textUnits.ts';
 
 // U+845B maps to glyph 1 and, with VS17, to glyph 2 of its own; U+8FBB keeps its glyph with VS17; U+20BB7 is astral; U+0020 and U+00A0 share glyph 4.
-const FONT = parseTrueTypeFont(
+const FONT = parseOpenTypeFont(
   syntheticTrueType({
     name: 'UnitTest',
     glyphs: [{ advance: 500 }, { advance: 1000 }, { advance: 900 }, { advance: 800 }, { advance: 250 }, { advance: 700 }],
@@ -45,7 +45,7 @@ describe('textUnits', () => {
   });
 
   it('gives a variation sequence of an unpaired surrogate glyph 0, whatever format 14 maps it to', () => {
-    const font = parseTrueTypeFont(
+    const font = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SurrogateVariant',
         glyphs: [{ advance: 500 }, { advance: 600 }, { advance: 700 }],

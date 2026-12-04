@@ -1,4 +1,4 @@
-import type { TrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import type { OpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import type { ContentBuilder, PathBuilder } from './contentBuilder.ts';
 import type { PdfFont } from './fontRecord.ts';
 
@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { MissingGlyphError, ValidationError } from '../error/validationError.ts';
 import { inflateZlib } from '../flate/inflate.ts';
 import { embedFont } from '../font/embed/embedFont.ts';
-import { parseTrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import { md5 } from '../hash/md5.ts';
 import { extractText } from '../inspect/text/extractText.ts';
 import { matchText } from '../inspect/text/matchText.ts';
@@ -24,7 +24,7 @@ import { createDocument } from './pdfDocument.ts';
 import { rect } from './rect.ts';
 
 // 2048 units to the em, so widths in text space are fractions. U+0020 and U+00A0 share glyph 3; U+20BB7 is astral; U+00AD (soft hyphen) and U+200B are mapped, U+200D (zero width joiner) is not.
-const FONT = parseTrueTypeFont(
+const FONT = parseOpenTypeFont(
   syntheticTrueType({
     name: 'TextTest-Regular',
     unitsPerEm: 2048,
@@ -57,7 +57,7 @@ const digest = (bytes: Uint8Array): string => [...md5(bytes)].map(byte => byte.t
 const PAGE = { mediaBox: rect(pt(0), pt(0), pt(400), pt(300)) };
 
 // The content a created page holds after `render`, as its saved file gives it back.
-const drawn = (render: (content: ContentBuilder, font: PdfFont) => void, font: TrueTypeFont = FONT): string => {
+const drawn = (render: (content: ContentBuilder, font: PdfFont) => void, font: OpenTypeFont = FONT): string => {
   const document = createDocument();
   const handle = embedFont(document, font);
   document.addPage(PAGE).draw(content => {
@@ -95,7 +95,7 @@ const refusedText = (content: ContentBuilder): void => {
 
 describe('content.text', () => {
   it('preserves the PDF bytes and per-glyph Unicode of text with only spacing marks', () => {
-    const face = parseTrueTypeFont(
+    const face = parseOpenTypeFont(
       syntheticTrueType({
         name: 'Spacing-Mark',
         glyphs: [{ advance: 500 }, { advance: 720 }, { advance: 290 }, { advance: 490 }],
@@ -126,7 +126,7 @@ describe('content.text', () => {
   });
 
   it('keeps a spacing mark separate even when the font covers the composed glyph', () => {
-    const face = parseTrueTypeFont(
+    const face = parseOpenTypeFont(
       syntheticTrueType({
         name: 'Spacing-NFC',
         glyphs: [{ advance: 500 }, { advance: 600 }, { advance: 250 }, { advance: 920 }, { advance: 490 }],

@@ -1,6 +1,6 @@
 import type { EncodedGlyphRun, GlyphCluster } from '../font/embed/glyphRun.ts';
 import type { PreparedText } from '../font/embed/textRun.ts';
-import type { TrueTypeFont } from '../font/fontFile/parseTrueTypeFont.ts';
+import type { OpenTypeFont } from '../font/fontFile/parseOpenTypeFont.ts';
 import type { PdfObject } from '../object/pdfObject.ts';
 import type { LoadedDocument } from './loadDocument.ts';
 import type { PdfDocument } from './pdfDocument.ts';
@@ -38,7 +38,7 @@ export interface FontRecord {
 export interface FontHost {
   readonly records: WeakMap<PdfFont, FontRecord>;
   readonly fonts: Array<FontRecord>;
-  readonly handles: WeakMap<TrueTypeFont, PdfFont>;
+  readonly handles: WeakMap<OpenTypeFont, PdfFont>;
   readonly existingTags: Set<string>;
   /** How often content has shown text, and how many draws or groups and appends that showed text have been committed. */
   readonly commits: { uses: number; draws: number; appends: number };

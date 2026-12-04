@@ -111,6 +111,7 @@ The same rules apply to a mask's own dimensions and one 8-bit component.
 JPEG preparation reads the headers and decodes the scans once to check entropy data, at eighth scale for sequential frames and full scale for progressive frames, whose AC codes are not checked at eighth scale.
 The rows that decode yields, width × height × components bytes at that scale, are checked against what is left of `maxProcessedBytes` before any scan is decoded, so a JPEG whose output cannot fit is refused with `max-processed-bytes` before its coefficient buffer is allocated.
 It accepts 8-bit sequential and progressive frames and checks the frame dimensions and component count: 1 for gray or Separation, 3 for RGB and 4 for CMYK (ISO 32000-1:2008, 7.4.8 and 8.9.5.1).
+Drawing a progressive JPEG in a loaded file that declares less than PDF 1.3 raises the catalog `/Version` to `/1.4` on save and reports a `version-raised` warning.
 A JPEG cannot be a 1-bit stencil.
 Four-component JPEGs with Adobe APP14 get `/Decode [1 0 1 0 1 0 1 0]`, following the reader's `invertedCmyk` hint; other JPEGs keep their normal decode range.
 DNL segments are refused with `image-jpeg-dnl`, including a DNL that replaces a nonzero SOF height, because PDF readers do not consistently support them.
@@ -533,7 +534,7 @@ What does not count, and what bounds it instead:
 - Content that the interpreter reads, for text extraction, colorant listing and conversion, apart from the clip tests above, is bounded per page by `maxOperations` and `maxContentBytes`; the decode that precedes it counts, and so does each draw of a form whose decoded content the page keeps, by what decoding its data charged.
 - Building paths and clipping paths: flattening each curve into up to 4,096 chords, and collecting the bounds of each clipping path, are bounded only by `maxOperations` and `maxContentBytes`.
 - Content that `checkPdfX4` and `preparePdfX4Pages` lex outside the interpreter, and CMap programs, are lexed without the per-value charge; decoding them counts.
-- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseTrueTypeFont`, `readXmp`, `createPdfFunction` and `readContentOperations` called directly are bounded by their own caps. Decompressing the Illustrator native payload after joining the private-data blocks is bounded by `maxNativeBytes`. `readContentOperations` reads no document: its `maxOperations` counts the operations it reads, where the interpreter's counts the operations a page executes, counting a form's again each time it is drawn, and it has no byte cap, since the caller holds the bytes and the work is linear in them.
+- `inflateZlib`, `inflateChunks`, `decodeJpeg`, `decodePng`, `parseIccProfile`, `parseOpenTypeFont`, `readXmp`, `createPdfFunction` and `readContentOperations` called directly are bounded by their own caps. Decompressing the Illustrator native payload after joining the private-data blocks is bounded by `maxNativeBytes`. `readContentOperations` reads no document: its `maxOperations` counts the operations it reads, where the interpreter's counts the operations a page executes, counting a form's again each time it is drawn, and it has no byte cap, since the caller holds the bytes and the work is linear in them.
 - Writing a save's output is not counted; the objects it parses and the streams it decodes are.
 - Borrowed payload bytes returned by `encodedStream` are uncharged. Resolving the dictionary and filters and running a converted image's producer still use the operation's budgets.
 - Building an embedded font's objects (`embedFont`) is not counted, since it reads the font, not the document: `maxFontBytes` bounds the font, and each build is linear in it. The first `embedFont` in a loaded document lists the file's fonts as `listFonts` does, and that counts; the append that shows the font reads the page as any append does, and the font's streams count like any other once a later call decodes them.
@@ -595,6 +596,7 @@ Each call has its own budgets, so a caller that loops over streams sets any comb
 | `walkPaints.everyDraw`          | `walkPaints` of a page with clips, Indexed and ICCBased colours, tint transforms of function types 0, 2, 3 and 4, a shading, a form drawn four times, an image, an inline image and Type 3 text.                                                                                    |
 | `walkPaints.oncePerState`       | The same walk with `forms: 'once-per-state'`.                                                                                                                                                                                                                                       |
 | `walkPaints.tintsRebuilt`       | `walkPaints`, under a `maxDecodedBytes` of 4,096, of a page that selects two Separation spaces in turn, whose tint transforms are built again after the bound on kept transforms dropped them.                                                                                      |
+| `walkPaints.stitchingRange`     | `walkPaints` of a page that fills in three tints of a Separation space whose tint transform is a stitching function with a Range of four outputs over another.                                                                                                                      |
 | `walkPaints.wrongLength`        | `walkPaints` of a page whose content stream has a wrong Length.                                                                                                                                                                                                                     |
 | `walkPaints.inlineFilter`       | `walkPaints` of a page with an inline image whose ASCIIHexDecode filter decides where its data ends.                                                                                                                                                                                |
 | `extractText.clips`             | `extractText` of standard and Type 3 text under a rectangular and a curved clip and behind an opaque fill.                                                                                                                                                                          |
@@ -628,18 +630,19 @@ A refused call leaves the document as it was: `setMetadata`, `writeGtsPdfxOutput
 ## Reading font files
 
 ```ts
-import { parseTrueTypeFont } from '@pdfwright/core';
+import { parseOpenTypeFont } from '@pdfwright/core';
 
-const font = parseTrueTypeFont(bytes, { maxFontBytes: 32 * 1024 * 1024 });
+const font = parseOpenTypeFont(bytes, { maxFontBytes: 32 * 1024 * 1024 });
 const width = font.textWidth('Proof 校正', 9);
 const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unitsPerEm;
 ```
 
-`parseTrueTypeFont(data: Uint8Array, options?: ParseTrueTypeFontOptions): TrueTypeFont` reads a font with TrueType outlines from a raw sfnt (`.ttf`), a WOFF 1.0 file (W3C WOFF File Format 1.0), or one face of a font collection (`.ttc`), inflating compressed WOFF tables with this package's own inflater. It decodes every table it uses once at load and never scans one again: `glyphId` is a binary search over the decoded `cmap` ranges, plus one two-byte read for a format 4 segment that uses glyphIdArray, and `advanceWidth` reads a decoded array. The handle and its metadata are immutable; `table(tag)` returns a mutable copy of a table's bytes. Every length is in font units unless stated otherwise.
+`parseOpenTypeFont(data: Uint8Array, options?: ParseOpenTypeFontOptions): OpenTypeFont` reads an OpenType font with TrueType or CFF outlines from a raw sfnt (`.ttf` or `.otf`), a WOFF 1.0 file (W3C WOFF File Format 1.0), or one face of a font collection (`.ttc`), inflating compressed WOFF tables with this package's own inflater. It decodes every table it uses once at load and never scans one again: `glyphId` is a binary search over the decoded `cmap` ranges, plus one two-byte read for a format 4 segment that uses glyphIdArray, and `advanceWidth` reads a decoded array. The handle and its metadata are immutable; `table(tag)` returns a mutable copy of a table's bytes. Every length is in font units unless stated otherwise.
 
 | Member                                | Contents                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `format`                              | `'sfnt'`, `'woff'` or `'collection'`, the container read.                                                                                                                                                                                                                                                                                                                              |
+| `outlines`                            | `'truetype'` for `glyf` outlines or `'cff'` for a `CFF ` table.                                                                                                                                                                                                                                                                                                                        |
 | `unitsPerEm`, `glyphCount`, `bbox`    | `head` unitsPerEm, `maxp` numGlyphs, and the `head` bounding box `[xMin, yMin, xMax, yMax]`.                                                                                                                                                                                                                                                                                           |
 | `ascent`, `descent`, `lineGap`        | The default line metrics, with `descent` negative: `OS/2` sTypoAscender, sTypoDescender and sTypoLineGap when fsSelection bit 7 (USE_TYPO_METRICS) is set in a version 4 or later `OS/2` table, otherwise `hhea` ascender, descender and lineGap. When `hhea` gives an ascender and descender of 0, the typo values are used, then usWinAscent and −usWinDescent with a line gap of 0. |
 | `lineMetrics`                         | The source of the three values above (`'hhea'`, `'typo'` or `'win'`), the raw `hhea`, typo and Windows values, and whether USE_TYPO_METRICS applies.                                                                                                                                                                                                                                   |
@@ -657,14 +660,22 @@ const lineHeight = ((font.ascent - font.descent + font.lineGap) * 9) / font.unit
 
 The `ascent` rule follows the OpenType `OS/2` chapter: its fsSelection entry recommends the typo values when USE_TYPO_METRICS is set, and its version notes say to ignore that bit before version 4. The fallbacks when `hhea` holds zeros are the ones FreeType applies. FreeType also honours the bit in an `OS/2` table older than version 4; this reader follows the specification there.
 
-The tables are checked as the OpenType chapters lay them out: tables begin on 4-byte boundaries (except in a collection, whose files in circulation place tables at any offset, as WenQuanYi Zen Hei does) and no two tables of one font overlap, `maxp` is version 1.0 and 32 bytes, an `OS/2` table holds every field of its version (a version 0 table may stop at usLastCharIndex, as legacy fonts do), and the `post` header is 32 bytes. `OS/2`, `post` and `name` may be absent, as they are in some Apple TrueType fonts that FreeType reads; their values are then `undefined`.
+The tables are checked as the OpenType chapters lay them out: tables begin on 4-byte boundaries (except in a collection, whose files in circulation place tables at any offset, as WenQuanYi Zen Hei does) and no two tables of one font overlap, `maxp` is version 1.0 and 32 bytes for TrueType outlines and version 0.5 for CFF outlines, an `OS/2` table holds every field of its version (a version 0 table may stop at usLastCharIndex, as legacy fonts do), and the `post` header is 32 bytes. `OS/2`, `post` and `name` may be absent, as they are in some Apple TrueType fonts that FreeType reads; their values are then `undefined`.
+
+A font with CFF outlines takes its advance widths from `hmtx` as a TrueType font does, and its `CFF ` table is checked as Adobe Technical Note #5176 lays it out, without reading any charstring: a header of major version 1 with a hdrSize of at least 4, a Name INDEX and a Top DICT INDEX of one entry each, which OpenType requires, every INDEX with an offSize from 1 to 4, a first offset of 1, offsets that never decrease and data inside the table, a CharStrings INDEX of one charstring per glyph, CharstringType 2, DICT operands that end inside their DICT, with real numbers a double can hold, the operand count of each operator that takes a fixed number, every offset of a structure it reads inside the table, and an Encoding offset of a name-keyed font, a charset whose identifiers cover every glyph (a predefined charset names at most 229, 166 or 87 glyphs and only a name-keyed font may use one, a name-keyed font's SIDs name a standard string or one of its String INDEX, and a CID may not pass 65535), and the Private DICT of a name-keyed font or the FDArray, FDSelect (format 0, or format 3 with ranges from glyph 0 that increase to a sentinel equal to the glyph count) and each Font DICT's Private DICT of a CID-keyed one, with every local Subr INDEX. Private DICTs and local Subr INDEXes that several Font DICTs name are read once, and ones that overlap without coinciding are refused, so the work is linear in the table.
+
+| CFF format limit                                                      | Value | Error                       |
+| --------------------------------------------------------------------- | ----: | --------------------------- |
+| Operands before one DICT operator (Adobe Technical Note #5176, 4)     |    48 | `ParseError` `font-invalid` |
+| Font DICTs in an FDArray, since FDSelect stores an FD index in a byte |   256 | `ParseError` `font-invalid` |
 
 | Condition                                                                                                          | Error                     | Reason                                                                                 |
 | ------------------------------------------------------------------------------------------------------------------ | ------------------------- | -------------------------------------------------------------------------------------- |
 | A structure or table runs past the end of the file                                                                 | `ParseError`              | `'font-truncated'`                                                                     |
-| A required table (`cmap`, `glyf`, `head`, `hhea`, `hmtx`, `loca`, `maxp`) is absent                                | `ParseError`              | `'font-missing-cmap'`, `'font-missing-glyf'`, … naming the table                       |
+| A required table (`cmap`, `head`, `hhea`, `hmtx`, `maxp`, and `glyf` and `loca` or `CFF `) is absent               | `ParseError`              | `'font-missing-cmap'`, `'font-missing-glyf'`, `'font-missing-cff'`, … naming the table |
 | Any other malformed structure or value, including each WOFF 1.0 header, directory, layout and inflation rule       | `ParseError`              | `'font-invalid'`                                                                       |
-| CFF outlines (`OTTO`), a WOFF 1.0 flavor `ttcf`, a WOFF2 file, or a WOFF flavor that is no sfnt version            | `UnsupportedFeatureError` | `'font-cff'`, `'font-collection'`, `'font-woff2'`, `'font-flavor'`                     |
+| CFF2 outlines, a WOFF 1.0 flavor `ttcf`, a WOFF2 file, or a WOFF flavor that is no sfnt version                    | `UnsupportedFeatureError` | `'font-cff2'`, `'font-collection'`, `'font-woff2'`, `'font-flavor'`                    |
+| A synthetic CFF font, whose Top DICT has SyntheticBase                                                             | `UnsupportedFeatureError` | `'font-cff-synthetic'`                                                                 |
 | A collection read without `face`                                                                                   | `InvalidArgumentError`    | `'font-face-required'`                                                                 |
 | A `face` index or PostScript name the file does not have, or an index that is not a safe integer of 0 or more      | `InvalidArgumentError`    | `'font-face'`                                                                          |
 | No Unicode `cmap` subtable of format 4 or 12, as in a symbol font                                                  | `UnsupportedFeatureError` | `'font-cmap'`                                                                          |
@@ -686,26 +697,26 @@ A WOFF file's sizes are checked against `maxFontBytes` before any table is infla
 ### Font collections
 
 ```ts
-import { listFontFaces, parseTrueTypeFont } from '@pdfwright/core';
+import { listFontFaces, parseOpenTypeFont } from '@pdfwright/core';
 
 const faces = listFontFaces(bytes);
-const mono = parseTrueTypeFont(bytes, { face: 'WenQuanYiZenHeiMono' });
+const mono = parseOpenTypeFont(bytes, { face: 'WenQuanYiZenHeiMono' });
 ```
 
-A font collection (the OpenType font file chapter, TTC Header, versions 1.0 and 2.0) holds several fonts that may share tables. `parseTrueTypeFont` reads the one the `face` option selects: an index from 0, or a PostScript name (`name` ID 6) compared exactly, which takes the first face that has it. A collection read without `face` throws `InvalidArgumentError` with reason `font-face-required` rather than taking face 0, because which regional or stylistic variant comes first differs between families. A single font is face 0, so `face: 0` or its own PostScript name reads it, and any other `face` throws with reason `font-face`. Selecting by index reads the header and that face's table directory; selecting by name reads every face's directory and `name` table first. Faces may list one `name` table at exactly one offset and length, which is read once; two faces' `name` tables that overlap otherwise throw `ParseError` with reason `font-name-overlap` before either is read. Only faces with TrueType outlines are read; a face with CFF outlines throws `UnsupportedFeatureError` with reason `font-cff`. A face of a collection embeds as the same font read alone would.
+A font collection (the OpenType font file chapter, TTC Header, versions 1.0 and 2.0) holds several fonts that may share tables. `parseOpenTypeFont` reads the one the `face` option selects: an index from 0, or a PostScript name (`name` ID 6) compared exactly, which takes the first face that has it. A collection read without `face` throws `InvalidArgumentError` with reason `font-face-required` rather than taking face 0, because which regional or stylistic variant comes first differs between families. A single font is face 0, so `face: 0` or its own PostScript name reads it, and any other `face` throws with reason `font-face`. Selecting by index reads the header and that face's table directory; selecting by name reads every face's directory and `name` table first. Faces may list one `name` table at exactly one offset and length, which is read once; two faces' `name` tables that overlap otherwise throw `ParseError` with reason `font-name-overlap` before either is read. Faces with TrueType or CFF outlines are read; a face with CFF2 outlines throws `UnsupportedFeatureError` with reason `font-cff2`. A face of a collection embeds as the same font read alone would.
 
 `listFontFaces(data: Uint8Array, options?: ListFontFacesOptions): ReadonlyArray<FontFileFace>` lists the faces of a collection in header order, or the one face of an sfnt or WOFF 1.0 file, as frozen `{ index, postScriptName, familyName, outlines }` entries, where `outlines` is `'truetype'`, `'cff'` or `'cff2'` and the names are `undefined` when a face has none readable. It reads each face's table directory and `name` table, and a `name` table that several faces list at the same offset and length once (a WOFF 1.0 file has all its tables inflated); it takes the `maxFontBytes`, `maxFontTables`, `maxFontFaces` and `maxFontNameRecords` limits above and throws the same errors for a malformed container. Listing, like selecting by name, reads at most `maxFontFaces` × `maxFontTables` directory records and `maxFontNameRecords` name records, whatever the file declares.
 
 ## Embedding fonts
 
 ```ts
-import { createDocument, embedFont, parseTrueTypeFont } from '@pdfwright/core';
+import { createDocument, embedFont, parseOpenTypeFont } from '@pdfwright/core';
 
 const document = createDocument();
-const font = embedFont(document, parseTrueTypeFont(bytes));
+const font = embedFont(document, parseOpenTypeFont(bytes));
 ```
 
-`embedFont(document: PdfDocument | LoadedDocument, font: TrueTypeFont, options?: EmbedFontOptions): PdfFont` embeds a font read by `parseTrueTypeFont` as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7). The handle is opaque and belongs to that document; embedding the same font in the same document again returns the same handle. The font's objects are written once content shows text with it, and a font no content shows is not written.
+`embedFont(document: PdfDocument | LoadedDocument, font: OpenTypeFont, options?: EmbedFontOptions): PdfFont` embeds a font with TrueType outlines read by `parseOpenTypeFont` as a Type 0 font with Identity-H encoding and a CIDFontType2 descendant (ISO 32000-1:2008, 9.7). Embedding a font with CFF outlines throws `UnsupportedFeatureError` with reason `font-cff-embedding`. The handle is opaque and belongs to that document; embedding the same font in the same document again returns the same handle. The font's objects are written once content shows text with it, and a font no content shows is not written.
 
 Each distinct pair of original glyph ID and source text gets the next CID from 1 as text is recorded, and content shows it as a two-byte code that Identity-H maps to the equal CID. The ToUnicode CMap retains distinct sources for a shared glyph, including precomposed and decomposed spellings of the same character. Clusters drawn with multiple glyphs use ActualText. Marks positioned by `show` have dedicated CIDs.
 
@@ -736,10 +747,10 @@ Each build is linear in the font's `loca`, `hmtx` and kept glyph data plus the c
 ## Drawing text
 
 ```ts
-import { createDocument, embedFont, parseTrueTypeFont, splitByFont } from '@pdfwright/core';
+import { createDocument, embedFont, parseOpenTypeFont, splitByFont } from '@pdfwright/core';
 
 const document = createDocument();
-const fonts = slices.map(bytes => parseTrueTypeFont(bytes));
+const fonts = slices.map(bytes => parseOpenTypeFont(bytes));
 const handles = fonts.map(font => embedFont(document, font));
 const runs = splitByFont('校正 Proof', fonts);
 document.addPage({ mediaBox }).draw(content => {
@@ -788,10 +799,10 @@ A one-glyph cluster maps its source text through `ToUnicode` (ISO 32000-1:2008, 
 For example, these records describe a font with 1,000 units per em, glyph 3 as an `fi` ligature, glyph 4 as `A`, and glyph 5 as `V`. The caller supplies an A advance of 610 instead of its nominal 700 to kern the pair:
 
 ```ts
-import { createDocument, embedFont, parseTrueTypeFont } from '@pdfwright/core';
+import { createDocument, embedFont, parseOpenTypeFont } from '@pdfwright/core';
 
 const document = createDocument();
-const font = embedFont(document, parseTrueTypeFont(bytes));
+const font = embedFont(document, parseOpenTypeFont(bytes));
 document.addPage({ mediaBox }).draw(content => {
   content.text(text => {
     text.drawGlyphs(
@@ -1013,6 +1024,7 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `calculator-dimension` — The number of outputs differs from the function's Range.
 - `font-truncated` — A font structure or table extends past the end of the file.
 - `font-invalid` — A font structure or value is otherwise malformed.
+- `font-missing-cff` — A font with CFF outlines lacks its required CFF table.
 - `font-missing-cmap` — A font lacks its required cmap table.
 - `font-missing-glyf` — A font lacks its required glyf table.
 - `font-missing-head` — A font lacks its required head table.
@@ -1036,7 +1048,9 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `device-n-components` — A DeviceN space has more than four colourants.
 - `device-n-stitching` — Colour conversion cannot process a DeviceN stitching function.
 - `external-stream` — The stream's data is in an external file (ISO 32000-1:2008, 7.3.8.2, Table 5, F).
-- `font-cff` — The font has CFF outlines.
+- `font-cff-embedding` — Embedding a font with CFF outlines is not supported.
+- `font-cff-synthetic` — A CFF font is a synthetic font built on another font (SyntheticBase).
+- `font-cff2` — The font has CFF2 outlines.
 - `font-cmap` — The font has no supported Unicode cmap subtable.
 - `font-collection` — A WOFF 1.0 file's flavor is a font collection.
 - `font-flavor` — A WOFF flavor is not a supported sfnt version.

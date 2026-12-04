@@ -9,7 +9,7 @@ import {
   embedFont,
   gray,
   loadDocument,
-  parseTrueTypeFont,
+  parseOpenTypeFont,
   pdfDate,
   pdfInteger,
   pdfReference,
@@ -42,6 +42,8 @@ const expectedInputs = {
   placedSource: '692fe6f6df793b3b8759139143ad8e9273b71046d38e2360440aceac4d758ecd',
   classicSource: 'c668789e7622339851a58bad15d1e0ea6575182ce2e4a7118247c330a35be488',
   streamSource: 'ffcc3876ab8f62210c92463f852e3f7a04ead66c35f79932d33f0689bcbbb4b6',
+  progressiveJpeg: 'e806106aafd5b4ec9ae4d83fb6b56b09184f6461c67115701a95c02d439708a0',
+  progressiveJpegSource: 'c572ed969c98d830584e60158e61fb8be7e4b740a640274c6e40d48c3a7f23e0',
   cmykPdfXSource: '2d486095e3b423b952b3dbecdbf6266a6323a9ab7c83b3278f19c4f7eb49b420',
   cmykMeshSource: 'ad22e0a4e22f36a8534ceb903447bca2ae33ed66f91732206746bf357c09200b',
 };
@@ -106,7 +108,7 @@ const ligaturePair = [
 
 const combiningMarks = (): Uint8Array<ArrayBuffer> => {
   const document = createDocument();
-  const face = parseTrueTypeFont(
+  const face = parseOpenTypeFont(
     syntheticTrueType({
       name: 'Combining-Regular',
       unitsPerEm: 2048,
@@ -145,7 +147,7 @@ const combiningMarks = (): Uint8Array<ArrayBuffer> => {
 
 const createdDocument = (inputs: { readonly fontProgram: Uint8Array; readonly rgbJpeg: Uint8Array; readonly cmykJpeg: Uint8Array }) => {
   const document = createDocument({ info: { title: 'Café', modificationDate: date } });
-  const fonts = [embedFont(document, parseTrueTypeFont(inputs.fontProgram)), embedFont(document, parseTrueTypeFont(inputs.fontProgram))];
+  const fonts = [embedFont(document, parseOpenTypeFont(inputs.fontProgram)), embedFont(document, parseOpenTypeFont(inputs.fontProgram))];
   document.pieceInfo({ data: { Proof: { private: pdfInteger(42) } } });
   const spot = document.separation({ name: 'Varnish #1', alternate: cmyk(0.12, 0.37, 0.08, 0) });
   const rgbSpot = document.separation({ name: 'Gold', alternate: rgb(0.8, 0.5, 0.1) });
@@ -274,6 +276,15 @@ const editedDocument = (source: Uint8Array, revisions: 'remove' | 'keep') => {
     content.fill('evenodd');
   });
   return document;
+};
+
+const progressiveJpegEdit = (source: Uint8Array, data: Uint8Array): Uint8Array<ArrayBuffer> => {
+  const document = loadDocument(source);
+  const image = document.image({ source: prepareJpegImage({ width: 8, height: 8, components: 1, bitsPerComponent: 8, data }), colorSpace: 'DeviceGray' });
+  document.page(0).appendContent(content => {
+    content.image(image, [8, 0, 0, 8, 0, 0]);
+  });
+  return document.save({ mode: 'incremental' }).toBytes();
 };
 
 const incrementalXrefStream = (source: Uint8Array) => {
@@ -439,6 +450,8 @@ it('pins the core output revision and written PDF bytes', async () => {
     placedSource: placedSource(),
     classicSource: editedSource('classic'),
     streamSource: editedSource('stream'),
+    progressiveJpeg: Uint8Array.from(imageJpeg(1, true)),
+    progressiveJpegSource: sourcePage('', '', [], { header: '%PDF-1.2', trailer: fileId }),
     cmykPdfXSource: cmykPdfXSource(),
     cmykMeshSource: cmykMeshSource(),
   };
@@ -466,6 +479,7 @@ it('pins the core output revision and written PDF bytes', async () => {
     preservedObjectStreams: loadDocument(inputs.streamSource).save({ mode: 'full', objectStreams: 'preserve' }).toBytes(),
     incrementalClassic: await streamBytes(editedDocument(inputs.classicSource, 'keep').save({ mode: 'incremental' }).toStream()),
     incrementalXrefStream: await streamBytes(incrementalXrefStream(inputs.streamSource).toStream()),
+    progressiveJpegEdit: progressiveJpegEdit(inputs.progressiveJpegSource, inputs.progressiveJpeg),
     cmykPdfX: await streamBytes(pdfx.save({ mode: 'full' }).toStream()),
     cmykMesh: mesh.save({ mode: 'full' }).toBytes(),
   };

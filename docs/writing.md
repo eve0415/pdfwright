@@ -17,6 +17,7 @@ This page covers saving a document made with `createDocument`. The [README](../R
 | `@pdfwright/core`        | `preservedObjectStreams` | A full rewrite preserving an existing object stream.                                                                                                                                                                                                                                                                          |
 | `@pdfwright/core`        | `incrementalClassic`     | An incremental metadata and content edit after a classic cross-reference table, with a derived file ID.                                                                                                                                                                                                                       |
 | `@pdfwright/core`        | `incrementalXrefStream`  | An incremental edit after a cross-reference stream, with a produced stream, a freed object and a derived file ID.                                                                                                                                                                                                             |
+| `@pdfwright/core`        | `progressiveJpegEdit`    | An incremental edit that draws a progressive JPEG in a PDF 1.2 file and raises its catalog version.                                                                                                                                                                                                                           |
 | `@pdfwright/core`        | `cmykPdfX`               | A streamed PDF/X-4 full save after CMYK conversion of fills, Separation and Indexed colours, XObject and inline images, forms, transparency groups, a luminosity mask and axial shading.                                                                                                                                      |
 | `@pdfwright/core`        | `cmykMesh`               | A full save after CMYK conversion of Coons patch shading.                                                                                                                                                                                                                                                                     |
 | `@pdfwright/illustrator` | `layered`                | Layered artwork with clipping, an isolated group, layer opacity and locking, fill-only, stroke-only and fill-and-stroke paths, spot rounding, and CMYK and spot rasters, using built-in Zstandard compression.                                                                                                                |
@@ -52,7 +53,7 @@ The example accepts records from harfbuzzjs 1.x `getGlyphInfosAndPositions()` or
 ```ts
 import type { ShapedGlyph, ShapingDirection } from '@pdfwright/core';
 
-import { createDocument, embedFont, glyphClustersFromShaping, parseTrueTypeFont, pt, rect } from '@pdfwright/core';
+import { createDocument, embedFont, glyphClustersFromShaping, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
 
 type GlyphRecord =
   | { g: number; cl: number; ax: number; ay: number; dx: number; dy: number }
@@ -78,7 +79,7 @@ function drawPositionedRun(
   });
 
   const document = createDocument();
-  const face = parseTrueTypeFont(fontBytes);
+  const face = parseOpenTypeFont(fontBytes);
   const font = embedFont(document, face);
   const clusters = glyphClustersFromShaping(source, glyphs, face, direction, { range });
   document.addPage({ mediaBox: rect(pt(0), pt(0), pt(612), pt(792)) }).draw(content => {

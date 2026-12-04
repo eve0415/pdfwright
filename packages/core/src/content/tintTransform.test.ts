@@ -720,6 +720,37 @@ describe('tint transforms', () => {
         [0.25],
         192 + 16 + 15 + 96 + 2,
       ],
+      // 16 for the stitching function, five for its subfunction, 16 for the one output of its Range, which it clips and checks on bounds, and 96 for the type 2 function; two functions on bounds.
+      [
+        'a stitching function by each output of its Range',
+        '[/Separation/Spot/DeviceGray 110 0 R]',
+        [['<</FunctionType 3/Domain[0 1]/Range[0 1]/Functions[111 0 R]/Bounds[]/Encode[0 1]>>'], ['<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>']],
+        [0.25],
+        192 + 16 + 5 + 16 + 96 + 2,
+      ],
+      // 16 for each of the three outputs of the Range, and 96 for each output of the type 2 function.
+      [
+        'a stitching function by each of the three outputs of its Range',
+        '[/Separation/Spot/DeviceRGB 110 0 R]',
+        [
+          ['<</FunctionType 3/Domain[0 1]/Range[0 1 0 1 0 1]/Functions[111 0 R]/Bounds[]/Encode[0 1]>>'],
+          ['<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>'],
+        ],
+        [0.25],
+        192 + 16 + 5 + 48 + 288 + 2,
+      ],
+      // Each of two nested stitching functions charges its own Range of three outputs, which each clips; three functions on bounds.
+      [
+        'nested stitching functions by the outputs of the Range of each',
+        '[/Separation/Spot/DeviceRGB 110 0 R]',
+        [
+          ['<</FunctionType 3/Domain[0 1]/Range[0 1 0 1 0 1]/Functions[111 0 R]/Bounds[]/Encode[0 1]>>'],
+          ['<</FunctionType 3/Domain[0 1]/Range[0 1 0 1 0 1]/Functions[112 0 R]/Bounds[]/Encode[0 1]>>'],
+          ['<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>'],
+        ],
+        [0.25],
+        192 + 2 * (16 + 5 + 48) + 288 + 3,
+      ],
       // Three for each of 30 bytes, 256 for each of the two rolls and none for the one in the comment, and 16 for each of two inputs and three outputs.
       [
         'a calculator function by its bytes, rolls, inputs and outputs',

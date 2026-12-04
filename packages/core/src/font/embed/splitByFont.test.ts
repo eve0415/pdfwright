@@ -6,16 +6,16 @@ import { rect } from '../../document/rect.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { pt } from '../../length/length.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
-import { parseTrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
-import { trueTypeInternalsOf } from '../fontFile/trueTypeInternals.ts';
+import { openTypeInternalsOf } from '../fontFile/openTypeInternals.ts';
+import { parseOpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { embedFont } from './embedFont.ts';
 import { splitByFont } from './splitByFont.ts';
 
 const GLYPHS = [{ advance: 500 }, { advance: 600 }, { advance: 700 }, { advance: 800 }, { advance: 900 }];
 
-const countGlyphLookups = (font: ReturnType<typeof parseTrueTypeFont>, lookup: () => void): ReturnType<typeof parseTrueTypeFont> => {
-  const cmap = trueTypeInternalsOf(font)?.cmap;
+const countGlyphLookups = (font: ReturnType<typeof parseOpenTypeFont>, lookup: () => void): ReturnType<typeof parseOpenTypeFont> => {
+  const cmap = openTypeInternalsOf(font)?.cmap;
   if (cmap !== undefined) {
     const glyph = cmap.glyph.bind(cmap);
     Object.defineProperty(cmap, 'glyph', {
@@ -29,7 +29,7 @@ const countGlyphLookups = (font: ReturnType<typeof parseTrueTypeFont>, lookup: (
 };
 
 // The first font maps A and B and U+845B without variants; the second maps A, B, C and U+845B with a variant for VS17.
-const FIRST = parseTrueTypeFont(
+const FIRST = parseOpenTypeFont(
   syntheticTrueType({
     name: 'SplitFirst',
     glyphs: GLYPHS,
@@ -40,7 +40,7 @@ const FIRST = parseTrueTypeFont(
     ],
   }),
 );
-const SECOND = parseTrueTypeFont(
+const SECOND = parseOpenTypeFont(
   syntheticTrueType({
     name: 'SplitSecond',
     glyphs: GLYPHS,
@@ -81,7 +81,7 @@ describe('splitByFont', () => {
   });
 
   it('leaves the preceding font when another font maps the exact variation sequence', () => {
-    const exact = parseTrueTypeFont(
+    const exact = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitExact',
         glyphs: GLYPHS,
@@ -97,7 +97,7 @@ describe('splitByFont', () => {
 
   it('takes a font whose format 14 subtable alone maps a variation sequence, as show draws it, and no font for an unpaired surrogate with a selector', () => {
     // U+6821 is in no Unicode subtable of this font, but its sequence with VS17 maps to glyph 2.
-    const variantOnly = parseTrueTypeFont(
+    const variantOnly = parseOpenTypeFont(
       syntheticTrueType({
         name: 'VariantOnly',
         glyphs: GLYPHS,
@@ -116,7 +116,7 @@ describe('splitByFont', () => {
   });
 
   it('keeps each base and its marks together, with a preceding font preferred when it covers the entire cluster', () => {
-    const decomposed = parseTrueTypeFont(
+    const decomposed = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitDecomposed',
         glyphs: GLYPHS,
@@ -127,7 +127,7 @@ describe('splitByFont', () => {
         ],
       }),
     );
-    const composed = parseTrueTypeFont(
+    const composed = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitComposed',
         glyphs: GLYPHS,
@@ -137,7 +137,7 @@ describe('splitByFont', () => {
         ],
       }),
     );
-    const base = parseTrueTypeFont(
+    const base = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitBase',
         glyphs: GLYPHS,
@@ -159,7 +159,7 @@ describe('splitByFont', () => {
   });
 
   it('prefers a complete variation sequence and its marks before falling back to an unvaried base', () => {
-    const fallback = parseTrueTypeFont(
+    const fallback = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitPlainBase',
         glyphs: GLYPHS,
@@ -170,7 +170,7 @@ describe('splitByFont', () => {
         ],
       }),
     );
-    const variant = parseTrueTypeFont(
+    const variant = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitVariantBase',
         glyphs: GLYPHS,
@@ -178,7 +178,7 @@ describe('splitByFont', () => {
         variations: [{ selector: 0xfe_0f, defaults: [], glyphs: [[0x53, 4]] }],
       }),
     );
-    const variantOnly = parseTrueTypeFont(
+    const variantOnly = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitVariantOnly',
         glyphs: GLYPHS,
@@ -193,8 +193,8 @@ describe('splitByFont', () => {
   });
 
   it('returns one run without a font when the base and its mark are covered separately', () => {
-    const base = parseTrueTypeFont(syntheticTrueType({ name: 'Base-Only', glyphs: GLYPHS, characters: [[0x51, 1]] }));
-    const mark = parseTrueTypeFont(syntheticTrueType({ name: 'Mark-Only', glyphs: GLYPHS, characters: [[0x3_01, 1]] }));
+    const base = parseOpenTypeFont(syntheticTrueType({ name: 'Base-Only', glyphs: GLYPHS, characters: [[0x51, 1]] }));
+    const mark = parseOpenTypeFont(syntheticTrueType({ name: 'Mark-Only', glyphs: GLYPHS, characters: [[0x3_01, 1]] }));
     expect(splitByFont('Q\u0301', [base, mark], { marks: 'place' })).toStrictEqual([{ font: undefined, text: 'Q\u0301' }]);
   });
 
@@ -235,8 +235,8 @@ describe('splitByFont', () => {
       hash: 'fee80f125e6d5feec928d95c0e882abd6e0302c6f9278e2ca81ffd7d4c21840e',
     },
   ])('splits and draws nominal advances per glyph with $name as fallback', async ({ name, characters, expected, hash }) => {
-    const base = parseTrueTypeFont(syntheticTrueType({ name: 'SplitOnlyQ', glyphs: GLYPHS, characters: [[0x51, 1]] }));
-    const fallback = parseTrueTypeFont(syntheticTrueType({ name, glyphs: GLYPHS, characters }));
+    const base = parseOpenTypeFont(syntheticTrueType({ name: 'SplitOnlyQ', glyphs: GLYPHS, characters: [[0x51, 1]] }));
+    const fallback = parseOpenTypeFont(syntheticTrueType({ name, glyphs: GLYPHS, characters }));
     const fonts = [base, fallback];
     const options = { marks: 'leave' } as const;
     const runs = splitByFont('Q\u0301a', fonts, options);
@@ -259,7 +259,7 @@ describe('splitByFont', () => {
   });
 
   it('splits a composable pair across fonts when leaving marks at their nominal advances', () => {
-    const base = parseTrueTypeFont(
+    const base = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitComposable',
         glyphs: GLYPHS,
@@ -269,7 +269,7 @@ describe('splitByFont', () => {
         ],
       }),
     );
-    const mark = parseTrueTypeFont(syntheticTrueType({ name: 'SplitOnlyAcute', glyphs: GLYPHS, characters: [[0x3_01, 2]] }));
+    const mark = parseOpenTypeFont(syntheticTrueType({ name: 'SplitOnlyAcute', glyphs: GLYPHS, characters: [[0x3_01, 2]] }));
     expect(splitByFont('e\u0301', [base, mark], { marks: 'leave' })).toStrictEqual([
       { font: 0, text: 'e' },
       { font: 1, text: '\u0301' },
@@ -277,9 +277,9 @@ describe('splitByFont', () => {
   });
 
   it('selects fonts per glyph for spacing marks and preserves their decomposed PDF bytes', async () => {
-    const base = parseTrueTypeFont(syntheticTrueType({ name: 'SplitSpacingBase', glyphs: GLYPHS, characters: [[0x0b_92, 1]] }));
-    const mark = parseTrueTypeFont(syntheticTrueType({ name: 'SplitSpacingMark', glyphs: GLYPHS, characters: [[0x0b_d7, 2]] }));
-    const complete = parseTrueTypeFont(
+    const base = parseOpenTypeFont(syntheticTrueType({ name: 'SplitSpacingBase', glyphs: GLYPHS, characters: [[0x0b_92, 1]] }));
+    const mark = parseOpenTypeFont(syntheticTrueType({ name: 'SplitSpacingMark', glyphs: GLYPHS, characters: [[0x0b_d7, 2]] }));
+    const complete = parseOpenTypeFont(
       syntheticTrueType({
         name: 'SplitSpacing',
         glyphs: GLYPHS,
@@ -328,7 +328,7 @@ describe('splitByFont', () => {
   it('looks each distinct character up in each font once, however often the text repeats it', () => {
     let lookups = 0;
     const fonts = Array.from({ length: 40 }, (_, index) =>
-      countGlyphLookups(parseTrueTypeFont(syntheticTrueType({ name: `Count${String(index)}`, glyphs: GLYPHS, characters: [[0x41 + index, 1]] })), () => {
+      countGlyphLookups(parseOpenTypeFont(syntheticTrueType({ name: `Count${String(index)}`, glyphs: GLYPHS, characters: [[0x41 + index, 1]] })), () => {
         lookups++;
       }),
     );
@@ -342,7 +342,7 @@ describe('splitByFont', () => {
     const points = Array.from({ length: 2000 }, (_, index) => 0x4e_00 + index);
     const fonts = Array.from({ length: 10 }, (_, index) =>
       countGlyphLookups(
-        parseTrueTypeFont(
+        parseOpenTypeFont(
           syntheticTrueType({
             name: `Kanji${String(index)}`,
             glyphs: GLYPHS,

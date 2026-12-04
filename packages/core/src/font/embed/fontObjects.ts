@@ -1,7 +1,7 @@
 import type { FontObjects } from '../../document/fontRecord.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { TrueTypeFont } from '../fontFile/parseTrueTypeFont.ts';
-import type { TrueTypeInternals } from '../fontFile/trueTypeInternals.ts';
+import type { TrueTypeOutlineInternals } from '../fontFile/openTypeInternals.ts';
+import type { OpenTypeFont } from '../fontFile/parseOpenTypeFont.ts';
 
 import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
@@ -46,7 +46,7 @@ const flateStream = (data: Uint8Array, entries: ReadonlyArray<readonly [string, 
 });
 
 // The yMax in a glyph's header (OpenType glyf), or undefined for an empty glyph.
-const glyphTop = (internals: TrueTypeInternals, glyph: number): number | undefined => {
+const glyphTop = (internals: TrueTypeOutlineInternals, glyph: number): number | undefined => {
   const glyf = internals.tables.get('glyf');
   const locations = glyphLocations(internals);
   const start = locations.start(glyph);
@@ -64,8 +64,8 @@ const stemV = (weightClass: number | undefined): number => (weightClass === unde
  * Metrics are in glyph space, 1000 units to the em. The program holds the glyph closure of the units under their original glyph IDs and carries a subset tag (9.6.4) that `taken` does not hold, unless the font's fsType forbids subsetting, when the whole font is embedded without its cmap and without a tag.
  */
 const fontObjects = (
-  font: TrueTypeFont,
-  internals: TrueTypeInternals,
+  font: OpenTypeFont,
+  internals: TrueTypeOutlineInternals,
   units: ShownUnits,
   firstNumber: number,
   taken: ReadonlySet<string>,
@@ -156,7 +156,7 @@ const fontObjects = (
   };
 };
 
-export const trueTypeFontProgram = (font: TrueTypeFont, internals: TrueTypeInternals): FontProgram => ({
+export const trueTypeFontProgram = (font: OpenTypeFont, internals: TrueTypeOutlineInternals): FontProgram => ({
   objectCount: 6,
   checkGlyphs: createGlyphCheck(internals, font.glyphCount),
   build: (units, firstNumber, taken, fractionDigits) => fontObjects(font, internals, units, firstNumber, taken, fractionDigits),

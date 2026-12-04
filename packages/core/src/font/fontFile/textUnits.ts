@@ -1,10 +1,10 @@
-import type { TrueTypeFont } from './parseTrueTypeFont.ts';
-import type { TrueTypeInternals } from './trueTypeInternals.ts';
+import type { OpenTypeInternals } from './openTypeInternals.ts';
+import type { OpenTypeFont } from './parseOpenTypeFont.ts';
 
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 import { hasStableNfc, isDefaultIgnorable, markClass, markPattern } from './markProperties.ts';
-import { isVariationSelector, trueTypeInternalsOf } from './trueTypeInternals.ts';
+import { isVariationSelector, openTypeInternalsOf } from './openTypeInternals.ts';
 
 // ISO 32000-1:2008, 9.10.3: a ToUnicode destination holds at most 512 bytes of UTF-16BE.
 export const MAX_CLUSTER_CODE_UNITS = 256;
@@ -21,13 +21,13 @@ export interface TextUnit {
 const isSurrogate = (codePoint: number): boolean => codePoint >= 0xd8_00 && codePoint <= 0xdf_ff;
 
 /** The glyph of a character alone: what the Unicode subtable maps it to, and 0 for an unpaired surrogate, which is never a character. */
-export const baseGlyph = (font: TrueTypeFont, codePoint: number): number => (isSurrogate(codePoint) ? 0 : font.glyphId(codePoint));
+export const baseGlyph = (font: OpenTypeFont, codePoint: number): number => (isSurrogate(codePoint) ? 0 : font.glyphId(codePoint));
 
 /**
  * The glyph of a character and the variation selector after it, when the font's format 14 subtable lists the sequence (OpenType 1.9.1, cmap, format 14): the variant of a non-default entry, or the character's own glyph for a default one; undefined when the sequence is not listed or the character is an unpaired surrogate.
  * A variant outside the font is ignored, as `textWidth` ignores it.
  */
-const sequenceGlyph = (font: TrueTypeFont, internals: TrueTypeInternals, codePoint: number, selector: number): number | undefined => {
+const sequenceGlyph = (font: OpenTypeFont, internals: OpenTypeInternals, codePoint: number, selector: number): number | undefined => {
   if (isSurrogate(codePoint)) {
     return undefined;
   }
@@ -42,8 +42,8 @@ const sequenceGlyph = (font: TrueTypeFont, internals: TrueTypeInternals, codePoi
  * The units of a string, segmented as `textWidth` measures it: a variation selector joins the code point before it, and its glyph is the variant the font's format 14 subtable maps the sequence to, if any, else the code point's own; a selector with no code point before it, or after another selector, is dropped.
  * An unpaired surrogate is never a character, so its glyph is 0 whatever the font maps.
  */
-export const textUnits = (text: string, font: TrueTypeFont): Array<TextUnit> => {
-  const internals = trueTypeInternalsOf(font);
+export const textUnits = (text: string, font: OpenTypeFont): Array<TextUnit> => {
+  const internals = openTypeInternalsOf(font);
   const units: Array<TextUnit> = [];
   // Whether the last unit can still take a selector.
   let open = false;
@@ -170,7 +170,7 @@ export function* fontCoverageClusters(text: string, perGlyph: boolean): Generato
 }
 
 /** Maps a cluster using NFC composition when its composed glyphs are available, or the original characters and their variants. */
-export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: TrueTypeFont, internals: TrueTypeInternals): ClusterMapping => {
+export const mapCluster = (units: ReadonlyArray<SourceUnit>, font: OpenTypeFont, internals: OpenTypeInternals): ClusterMapping => {
   const base = units[0];
   // Unicode Standard Annex #15, sections 1.3 and 5.1: compose a sequence, preserving characters with singleton decompositions and explicit variation sequences.
   // Section 3 guarantees the same NFC across versions once all code points in the sequence have been assigned.

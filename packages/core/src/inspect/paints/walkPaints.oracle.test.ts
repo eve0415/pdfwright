@@ -14,7 +14,7 @@ import { createDocument } from '../../document/pdfDocument.ts';
 import { rect } from '../../document/rect.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { embedFont } from '../../font/embed/embedFont.ts';
-import { parseTrueTypeFont } from '../../font/fontFile/parseTrueTypeFont.ts';
+import { parseOpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 import { pt } from '../../length/length.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
@@ -188,7 +188,7 @@ const type3 = (procedure: string): ReadonlyArray<TestObject> => [
   { number: 21, body: streamBody('', procedure) },
 ];
 
-const font = parseTrueTypeFont(
+const font = parseOpenTypeFont(
   syntheticTrueType({ name: 'Box', glyphs: [{ advance: 1000 }, { advance: 1000, box: [0, 0, 1000, 800] }], characters: [[0x41, 1]] }),
 );
 
