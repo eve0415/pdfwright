@@ -107,6 +107,26 @@ const firstRead =
   (): number =>
     font.verticalAlternate(0);
 
+// `records` vert FeatureRecords point at successive words of one run of the value 20, so each reads a Feature table of 20 lookup indices of lookup 20; the LookupList holds 21 lookups with no subtables.
+const overlapping = (records: number): Array<number> => {
+  const featureList = 30;
+  const run = featureList + 2 + 6 * records;
+  const words = records + 22;
+  const lookupList = run + 2 * words;
+  return [
+    ...u16(1, 0, 10, featureList, lookupList),
+    // ScriptList: DFLT, whose Script table's default language system names feature 0.
+    ...u16(1),
+    ...tag('DFLT'),
+    ...u16(8, 4, 0, 0, 0xff_ff, 1, 0),
+    ...u16(records),
+    ...Array.from({ length: records }, (_, index) => [...tag('vert'), ...u16(2 + 6 * records + 2 * index)]).flat(),
+    ...u16(...Array.from({ length: words }, () => 20)),
+    ...u16(21, ...Array.from({ length: 21 }, () => 44)),
+    ...u16(1, 0, 0),
+  ];
+};
+
 const range = (first: number, last: number): SyntheticSubtable => ({ format: 1, coverage: { format: 2, ranges: [[first, last]] }, delta: 0x2_00 });
 
 describe('verticalAlternate', () => {
@@ -430,25 +450,6 @@ describe('verticalAlternate with a malformed GSUB table', () => {
   });
 
   it('refuses Feature tables that overlap without coinciding once the tables read take more bytes than GSUB holds', () => {
-    // `records` vert FeatureRecords point at successive words of one run of the value 20, so each reads a Feature table of 20 lookup indices of lookup 20; the LookupList holds 21 lookups with no subtables.
-    const overlapping = (records: number): Array<number> => {
-      const featureList = 30;
-      const run = featureList + 2 + 6 * records;
-      const words = records + 22;
-      const lookupList = run + 2 * words;
-      return [
-        ...u16(1, 0, 10, featureList, lookupList),
-        // ScriptList: DFLT, whose Script table's default language system names feature 0.
-        ...u16(1),
-        ...tag('DFLT'),
-        ...u16(8, 4, 0, 0, 0xff_ff, 1, 0),
-        ...u16(records),
-        ...Array.from({ length: records }, (_, index) => [...tag('vert'), ...u16(2 + 6 * records + 2 * index)]).flat(),
-        ...u16(...Array.from({ length: words }, () => 20)),
-        ...u16(21, ...Array.from({ length: 21 }, () => 44)),
-        ...u16(1, 0, 0),
-      ];
-    };
     expect(trueType(overlapping(1)).verticalAlternate(1)).toBe(1);
     // The FeatureList (2 + 6 × 40 bytes) and LookupList (44 bytes) take 286 of 446 bytes, and each Feature table 44 more, so the fourth, 6 bytes into the run, passes the table's length.
     const table = overlapping(40);
