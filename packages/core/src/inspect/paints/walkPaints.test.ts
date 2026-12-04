@@ -2412,6 +2412,19 @@ describe('forms walked once for each state', () => {
     },
   );
 
+  it('skips a draw of a form that only fills outside a d1 glyph procedure, whatever lookup an edit set the stroke colour reads', () => {
+    // The stroke colour is in an Indexed space whose lookup, object 112, an edit sets; form 110 only fills, so no paint of it reads the stroke colour, and its second draw is skipped.
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '/I CS 0 SC /F Do /F Do', resources: '/ColorSpace<</I[/Indexed/DeviceGray 0 112 0 R]>>/XObject<</F 110 0 R>>' }],
+        objects: [form(110, FILL), { number: 112, body: streamBody('', '\u0000') }],
+      }),
+    );
+    document.set(pdfReference(112, 0), document.get(pdfReference(112, 0)));
+    const walked = walkPaints(document, 0, none, { forms: 'once-per-state' });
+    expect([walked.paints, walked.formReuse]).toStrictEqual([1, { skipped: 1, pastBounds: 0 }]);
+  });
+
   it('walks at every draw a form whose paint is in a spot space whose tint transform is a stream set with an array, which a transform built again past the bound on kept transforms reads', () => {
     // Form 110 paints in Gold, whose transform, object 120, gives 0.25 and is set with an array that the callback changes at the first paint to give 0.75, and then in Silver; under a maxDecodedBytes of 4,096 the walk keeps only the transform used last, so it builds Gold's again at each draw.
     const bytes = textPdfBytes({
