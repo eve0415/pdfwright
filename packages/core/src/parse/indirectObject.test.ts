@@ -562,6 +562,20 @@ describe('processed bytes', () => {
     expect([read > 0, chargedFor(text, reading) - chargedFor(text, reading, warm)]).toStrictEqual([true, read]);
   });
 
+  it('reading indexed, charges a Length that holds the white space before endstream, or the blocks of it the index reads when they are more', () => {
+    // The Length holds; the 64 spaces before endstream send the index to the blocks, and it reads the second block from 1,024 to the a of abc at 1,632, 609 bytes.
+    const text = `1 0 obj <</Length 1603>>\nstream\n${'x'.repeat(700)}${' '.repeat(900)}abc${' '.repeat(64)}endstream\nendobj\n`;
+    const position = text.indexOf('abc') + 3;
+    const warm = new EndstreamIndex(new ByteSource(encode(text)));
+    const { read } = warm.blankEnd(position, unlimited());
+    // Read by a fresh index, the blocks cost more than the 64 spaces and are charged instead of them; read by an index that has read them, the 64 spaces are charged.
+    expect([read, chargedFor(text, 'indexed') - chargedFor(text, 'source'), chargedFor(text, 'indexed', warm) - chargedFor(text, 'source')]).toStrictEqual([
+      609,
+      609 - 64,
+      0,
+    ]);
+  });
+
   it('charges each value and key, and the bytes lexed, but not the stream data the Length skips', () => {
     const text = '7 0 obj\n<</Length 3/A[1 2]>>\nstream\nabc\nendstream\nendobj';
     const meter = unlimited();
