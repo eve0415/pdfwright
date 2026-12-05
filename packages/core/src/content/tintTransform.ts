@@ -117,7 +117,7 @@ const KEPT_STRING_BYTES = 256;
 const KEPT_KEY_BYTES = 64;
 
 // What a transform is counted as holding for an object it read: KEPT_DICTIONARY_BYTES for each dictionary in it, a stream's included, KEPT_STRING_BYTES for each string, KEPT_VALUE_BYTES for each other value, the entries of its arrays included, KEPT_KEY_BYTES for each key of a dictionary, and one for each byte of its strings, names and keys; an indirect object it names counts where it is read, and a stream's data where it is decoded.
-const countedObject = (object: PdfObject): Counted => {
+export const countedObject = (object: PdfObject): Counted => {
   let bytes = 0;
   let values = 0;
   const pending: Array<PdfObject> = [object];
@@ -206,9 +206,9 @@ const evaluationCost = (
   return cost;
 };
 
-/** The processed bytes one evaluation of the function `value` charges, EVALUATION_BYTES and its `evaluationCost`, with `streams` giving the decoded data of each stream `resolve` returns; an evaluation that fails charges FAILED_EVALUATION_BYTES more. */
-export const functionEvaluationCost = (value: PdfObject, resolve: FunctionResolver, streams: WeakMap<PdfObject, Uint8Array>): number =>
-  EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map(), { bytes: 0 });
+/** The processed bytes one evaluation of the function `value` charges, EVALUATION_BYTES and its `evaluationCost`, with `streams` giving the decoded data of each stream `resolve` returns; an evaluation that fails charges FAILED_EVALUATION_BYTES more. `kept` gains the bytes its function objects and calculator programs are counted as holding once built (`KEPT_FUNCTION_BYTES`, `KEPT_PROGRAM_BYTES`). */
+export const functionEvaluationCost = (value: PdfObject, resolve: FunctionResolver, streams: WeakMap<PdfObject, Uint8Array>, kept: { bytes: number }): number =>
+  EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map(), kept);
 
 /**
  * Whether a component of an alternate colour is the one every renderer computes, within what the walk reports: its bounds lie within the component's range, so that no renderer clamps it, and either every arithmetic gives the same value, or every one gives a value strictly inside the range within NEAR × the range of the others, which differ by rounding only.

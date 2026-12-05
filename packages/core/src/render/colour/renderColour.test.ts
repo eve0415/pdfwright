@@ -1,7 +1,7 @@
 import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
-import type { RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
+import type { RenderColourWarning, RenderSpace } from './renderColour.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -18,12 +18,12 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
-import { InvalidProfileError } from '../../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
-import { gammaCurveTag, iccProfileBytes, matrixLutTag } from '../../testing/iccProfileBytes.ts';
+import { writeGtsPdfxOutputIntent } from '../../pdfx/writeOutputIntent.ts';
+import { gammaCurveTag, iccProfileBytes, matrixLutTag, rawIccProfileBytes, sampledCurveTag, xyzTag } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -61,6 +61,9 @@ const iccStream = (number: number, components: number, bytes: Uint8Array, entrie
   number,
   body: streamBody(`/N ${String(components)}${entries}/Filter/ASCIIHexDecode`, `${hex(bytes)}>`),
 });
+// What an ICCBased space counts for reading its array, [/ICCBased n 0 R], the array and its 2 values with 8 bytes of name, and its profile stream's dictionary of N, Filter and Length as `iccStream` writes it: 352 bytes for the dictionary, 64 and a byte of name for each key and 160 and a byte of name for each value.
+const ICC_SPACE = 160 + 160 + 8 + 160;
+const ICC_STREAM = 352 + 3 * 64 + (1 + 6 + 6) + 3 * 160 + 14;
 const outputIntents = (...intents: ReadonlyArray<readonly [subtype: string, profile: number]>): string =>
   `/OutputIntents[${intents.map(([subtype, profile]) => `<</Type/OutputIntent/S/${subtype}/OutputConditionIdentifier(Test)/DestOutputProfile ${String(profile)} 0 R>>`).join(' ')}]`;
 
@@ -72,7 +75,6 @@ interface Painted {
 // The fill space and colour of each fill a page paints, resolved as a renderer resolves them, with the warnings resolving gave.
 const paintsOf = (
   input: TextPdf,
-  options?: RenderColoursOptions,
 ): { readonly paints: Array<Painted>; readonly warnings: ReadonlyArray<RenderColourWarning>; readonly colours: RenderColours } =>
   inOperation(() => {
     const document = loadDocument(textPdfBytes(input));
@@ -80,7 +82,7 @@ const paintsOf = (
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
-    const colours = new RenderColours(internals, document.catalog(), options);
+    const colours = new RenderColours(internals);
     const paints: Array<Painted> = [];
     interpretPage(internals, 0, {
       paint: event => {
@@ -101,13 +103,8 @@ const shown = ({ space, components }: Painted): Array<number> | string =>
   space.kind === 'colour' ? inOperation(() => rgb(space.toSrgb(components))) : space.kind;
 
 // Each fill of `content` against the page resources and objects, as sRGB levels or the kind of space that paints no colour.
-const fills = (
-  content: string,
-  resources = '',
-  objects: ReadonlyArray<TestObject> = [],
-  catalog = '',
-  options?: RenderColoursOptions,
-): Array<Array<number> | string> => paintsOf({ pages: [{ content, resources }], objects, catalog }, options).paints.map(shown);
+const fills = (content: string, resources = '', objects: ReadonlyArray<TestObject> = [], catalog = ''): Array<Array<number> | string> =>
+  paintsOf({ pages: [{ content, resources }], objects, catalog }).paints.map(shown);
 
 // Pattern spaces nested `depth` deep through indirect objects, ending in DeviceRGB.
 const nested = (depth: number): Array<TestObject> =>
@@ -155,6 +152,38 @@ const charges = (space: Extract<RenderSpace, { kind: 'colour' }>, tints: Readonl
     }),
   );
 
+// `count` copies of `value`, spaced.
+const numbers = (count: number, value: number): string => Array.from({ length: count }, () => String(value)).join(' ');
+// What converting each colour in `space` charges the operation, in turn: a colour the space has kept converted charges nothing.
+const chargesOf = (space: Extract<RenderSpace, { kind: 'colour' }>, colours: ReadonlyArray<ReadonlyArray<number>>): Array<number> =>
+  inOperation(() =>
+    colours.map(colour => {
+      const before = currentMeter().used;
+      space.toSrgb(colour);
+      return currentMeter().used - before;
+    }),
+  );
+// A DeviceN space of `count` colorants over DeviceGray, painted once, whose tint transform keeps the first tint, or for more colorants than a calculator's stack holds, is an exponential function of one input that fails for more.
+const deviceN = (count: number): Extract<RenderSpace, { kind: 'colour' }> =>
+  converter(
+    '/D cs 0 0 1 1 re f',
+    `/ColorSpace<</D[/DeviceN[${Array.from({ length: count }, (_, index) => `/C${String(index)}`).join('')}]/DeviceGray 100 0 R]>>`,
+    [
+      {
+        number: 100,
+        body:
+          count < 100
+            ? streamBody(`/FunctionType 4/Domain[${numbers(2 * count, 1)}]/Range[0 1]`, `{${'pop '.repeat(count - 1)}}`)
+            : '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>',
+      },
+    ],
+  );
+
+// Eight tints whose key is 64 characters: 10,000,000 + `index`, then seven of 1,000,000.
+const spelledTints = (index: number): Array<number> => [10_000_000 + index, ...Array.from({ length: 7 }, () => 1_000_000)];
+// `count` tints, 10,000,000 and then 1,000,000s, whose key is 8 + 8 × (`count` − 1) characters.
+const longTints = (count: number): Array<number> => [10_000_000, ...Array.from({ length: count - 1 }, () => 1_000_000)];
+
 describe('colour spaces', () => {
   it('converts device colours with no characterisation as sRGB, its grey axis and the built-in CMYK profile', () => {
     // 0.2 × 255 is 51, 0.4 × 255 is 102 and 0.6 × 255 is 153.
@@ -201,6 +230,30 @@ describe('colour spaces', () => {
     ).toStrictEqual([
       [156, 100, 154],
       [174, 71, 223],
+    ]);
+  });
+
+  it('clips each component of an ICCBased space to its Range at both ends', () => {
+    // Display P3 under Range 0.2 to 0.8: 0.5 0.1 0.5 is 0.5 0.2 0.5 and 0.5 0.9 0.5 is 0.5 0.8 0.5, which transicc -i gives as 138.1401 44.2957 131.3307 and 99.5564 206.4552 118.6576; unclipped they would be 139 5 132 and 82 233 114.
+    expect(
+      fills('/P cs 0.5 0.1 0.5 sc 0 0 1 1 re f 0.5 0.9 0.5 sc 0 0 1 1 re f', '/ColorSpace<</P[/ICCBased 100 0 R]>>', [
+        iccStream(100, 3, displayP3Bytes, '/Range[0.2 0.8 0.2 0.8 0.2 0.8]'),
+      ]),
+    ).toStrictEqual([
+      [138, 44, 131],
+      [100, 206, 119],
+    ]);
+  });
+
+  it('takes the range of Lab values for an ICCBased space of Lab data with no Range', () => {
+    // The same Lab-to-Lab profile with no Range draws as with Range 0 to 100 and -128 to 127, both for a colour and for Indexed entries 80 9e 6c over it; read on 0 to 1, 50 30 -20 would clip to 1 1 0, L* 1, and draw 6 3 4.
+    const resources = '/ColorSpace<</L[/ICCBased 100 0 R]/I[/Indexed[/ICCBased 100 0 R]0<809e6c>]>>';
+    expect(
+      fills('/L cs 50 30 -20 sc 0 0 1 1 re f 50 60 -60 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f', resources, [iccStream(100, 3, labDataProfile)]),
+    ).toStrictEqual([
+      [156, 100, 154],
+      [174, 71, 223],
+      [157, 100, 154],
     ]);
   });
 
@@ -404,13 +457,14 @@ describe('fallbacks', () => {
     ]);
   });
 
-  it('pads a short Indexed lookup with zeros, with a warning', () => {
-    // hival 2 over DeviceRGB needs 9 bytes: J holds 6, entries 0 and 1, and K 7, the first byte of entry 2.
+  it('pads a short Indexed lookup with zeros, with a warning, and warns of no lookup of the length its entries use', () => {
+    // hival 2 over DeviceRGB needs 9 bytes: J holds 6, entries 0 and 1, K 7, the first byte of entry 2, and L all 9.
     const { paints, warnings } = paintsOf({
       pages: [
         {
-          content: '/J cs 1 sc 0 0 1 1 re f 2 sc 0 0 1 1 re f /K cs 2 sc 0 0 1 1 re f',
-          resources: '/ColorSpace<</J[/Indexed/DeviceRGB 2<ff000000ff00>]/K[/Indexed/DeviceRGB 2<ff000000ff0033>]>>',
+          content: '/J cs 1 sc 0 0 1 1 re f 2 sc 0 0 1 1 re f /K cs 2 sc 0 0 1 1 re f /L cs 2 sc 0 0 1 1 re f',
+          resources:
+            '/ColorSpace<</J[/Indexed/DeviceRGB 2<ff000000ff00>]/K[/Indexed/DeviceRGB 2<ff000000ff0033>]/L[/Indexed/DeviceRGB 2<ff000000ff003366cc>]>>',
         },
       ],
     });
@@ -419,6 +473,7 @@ describe('fallbacks', () => {
         [0, 255, 0],
         [0, 0, 0],
         [51, 0, 0],
+        [51, 102, 204],
       ],
       ['indexed-lookup-short', 'indexed-lookup-short'],
     ]);
@@ -463,6 +518,30 @@ const labTurns = (count: number): Array<RenderSpace> => {
     ],
   }).paints.map(paint => paint.space);
 };
+
+// What the resolver keeps counted after a P3 ICCBased space and then 256 unknown families, each a name of `length` bytes.
+const keptAfterNames = (length: number): number => {
+  const names = Array.from({ length: 256 }, (_, index) => `N${String(index)}`.padEnd(length, 'x'));
+  return paintsOf({
+    pages: [
+      {
+        content: ['P', ...names.map((_, index) => `F${String(index)}`)].map(name => `/${name} cs 0 0 1 1 re f`).join(' '),
+        resources: `/ColorSpace<</P[/ICCBased 100 0 R]${names.map((name, index) => `/F${String(index)}/${name}`).join('')}>>`,
+      },
+    ],
+    objects: [iccStream(100, 3, displayP3Bytes)],
+  }).colours.keptBytes;
+};
+
+// What a sampled function's dictionary of FunctionType, Domain, Range, Size, BitsPerSample and Length is counted as holding: 352 bytes, 64 and a byte of name for each key and 160 for each of the 11 values and array entries.
+const FUNCTION_DICTIONARY = 352 + 6 * 64 + (12 + 6 + 5 + 4 + 13 + 6) + 11 * 160;
+
+// What the resolver keeps counted for the Separation space over DeviceGray whose tint transform is object 100, written as `body`.
+const separationKept = (body: string): number =>
+  paintsOf({
+    pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+    objects: [{ number: 100, body }],
+  }).colours.keptBytes;
 
 // A sampled function of `size` zero samples from 0 to 1.
 const sampled = (number: number, size: number): TestObject =>
@@ -556,7 +635,7 @@ describe('edges of the rules', () => {
       if (internals === undefined) {
         throw new Error('the document has no internals');
       }
-      const resolver = new RenderColours(internals, undefined);
+      const resolver = new RenderColours(internals);
       const gray = resolver.resolve(pdfName('G'), undefined);
       const indexed = resolver.resolve(pdfArray([pdfName('I'), pdfName('RGB'), pdfInteger(1), pdfString(Uint8Array.of(0xff, 0, 0, 0, 0xff, 0))]), undefined);
       return [gray, indexed].map((space, index) => (space.kind === 'colour' ? rgb(space.toSrgb([index === 0 ? 0.2 : 1])) : space.kind));
@@ -569,8 +648,8 @@ describe('edges of the rules', () => {
 });
 
 describe('kept spaces', () => {
-  it('counts an Indexed space as the lookup bytes its entries use and their palette, however long its lookup stream', () => {
-    // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: 3 bytes of lookup and a 4-byte colour each, and DeviceRGB, kept by name, holds nothing.
+  it('counts an Indexed space as at least what it read, its whole lookup stream, though it keeps only the bytes its entries use', () => {
+    // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: each keeps 3 bytes of lookup and a 4-byte colour, but counts what it read, its array of 5 values and 16 bytes of names, 816 bytes, the lookup stream's dictionary of Filter and Length, 823, and the 65,536 bytes decoded. DeviceRGB, kept by name, holds nothing.
     const objects = Array.from({ length: 20 }, (_, index) => zeroStream(100 + index, '', 65_536));
     const names = objects.map((_, index) => `I${String(index)}`);
     const { paints, colours } = paintsOf({
@@ -583,11 +662,11 @@ describe('kept spaces', () => {
       objects,
     });
     expect(paints.map(shown)).toStrictEqual(names.map(() => [0, 0, 0]));
-    expect(colours.keptBytes).toBe(20 * 7);
+    expect(colours.keptBytes).toBe(20 * (816 + 823 + 65_536));
   });
 
   it('keeps no conversion of a Default space it does not use, so a space naming the same profile counts it', () => {
-    // DefaultCMYK names a three-component profile of 480 bytes, which DeviceCMYK cannot use; the ICCBased space then parses it for itself.
+    // DefaultCMYK names a three-component profile of 480 bytes, which DeviceCMYK cannot use, though DeviceCMYK counts what it read: the array, ICC_SPACE, the stream's dictionary, ICC_STREAM, and the profile. The ICCBased space then parses the profile for itself, counting what it read, the profile at twice its bytes among it.
     const { paints, warnings, colours } = paintsOf({
       pages: [
         { content: `${C1} k 0 0 1 1 re f /P cs 0.3 0.6 0.1 sc 0 0 1 1 re f`, resources: '/ColorSpace<</DefaultCMYK[/ICCBased 100 0 R]/P[/ICCBased 100 0 R]>>' },
@@ -597,25 +676,192 @@ describe('kept spaces', () => {
     expect(paints.map(shown)).toStrictEqual([C1_BUILT_IN, P3_COLOUR]);
     expect(warnings.map(warning => warning.kind)).toStrictEqual(['default-space-unusable']);
     expect(displayP3Bytes.length).toBe(480);
-    expect(colours.keptBytes).toBe(480);
+    expect(colours.keptBytes).toBe(2 * (ICC_SPACE + ICC_STREAM + 480));
   });
 
-  it('drops what it kept when an edit stores another object under a reference it read', () => {
-    // The edit replaces object 100, the ICCBased space's Display P3 profile, with object 101's Rec. 2020 profile, and object 102, the output intent's FOGRA28L profile, with object 103's synthetic one.
-    const drawn = inOperation(() => {
-      const document = loadDocument(
-        textPdfBytes({
-          pages: [{ content: `/P cs 0.3 0.6 0.1 sc 0 0 1 1 re f ${C1} k 0 0 1 1 re f`, resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
-          objects: [iccStream(100, 3, displayP3Bytes), iccStream(101, 3, rec2020Bytes), iccStream(102, 4, fograBytes), iccStream(103, 4, syntheticBytes)],
-          catalog: outputIntents(['GTS_PDFX', 102]),
-        }),
-      );
-      const internals = internalsOf(document);
-      if (internals === undefined) {
-        throw new Error('the document has no internals');
+  it('counts an object that spaces nested in a Default space read for each of them', () => {
+    // DefaultGray is object 110, a DeviceN space of one colorant over 111, a DeviceN space over 112, a DeviceN space over DeviceGray; 111 and 112 name the array of 1,000 colorants in object 100, each building its tints from it, and every level's tint transform is the exponential function 101, which builds 3,072 bytes and is counted as 2,135, and which fails for 1,000 tints, so that the colour is black. DeviceGray counts what reading its Default read: 110, 111 and 112, 968, 807 and 817 bytes, 100 for each of the two spaces that read it, 160 bytes and 161 for each name, and 101 for each of the three.
+    const colorants = 160 + 1000 * 161;
+    const { paints, colours } = paintsOf({
+      pages: [{ content: '0.5 g 0 0 1 1 re f', resources: '/ColorSpace<</DefaultGray 110 0 R>>' }],
+      objects: [
+        { number: 100, body: `[${'/a'.repeat(1000)}]` },
+        { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+        { number: 110, body: '[/DeviceN[/b]111 0 R 101 0 R]' },
+        { number: 111, body: '[/DeviceN 100 0 R 112 0 R 101 0 R]' },
+        { number: 112, body: '[/DeviceN 100 0 R/DeviceGray 101 0 R]' },
+      ],
+    });
+    expect([paints.map(shown), colours.keptBytes]).toStrictEqual([[[0, 0, 0]], 968 + 807 + 817 + 2 * colorants + 3 * 2135]);
+  });
+
+  it('keeps the first 256 characters of a warning', () => {
+    // Family names of 227, 228 and 65,000 bytes: the first warning is 256 characters whole, and the others are cut to 256.
+    const families = [
+      ['A', 227],
+      ['B', 228],
+      ['C', 65_000],
+    ] as const;
+    const { colours } = paintsOf({
+      pages: [
+        {
+          content: families.map(([letter]) => `/${letter} cs 0 0 1 1 re f`).join(' '),
+          resources: `/ColorSpace<<${families.map(([letter, length]) => `/${letter}/${letter.repeat(length)}`).join('')}>>`,
+        },
+      ],
+    });
+    expect(colours.warnings.map(warning => warning.detail)).toStrictEqual([
+      `${'A'.repeat(227)} is not a colour space family`,
+      `${'B'.repeat(228)} is not a colour space famil`,
+      'C'.repeat(256),
+    ]);
+  });
+
+  it('keeps no space under a name longer than 127 bytes', () => {
+    // A P3 ICCBased space, counted as ICC_SPACE + ICC_STREAM + 480 bytes, then 256 unknown families: names of 127 bytes are kept, so the 256th drops what was kept, and names of 128 bytes are not.
+    expect([keptAfterNames(127), keptAfterNames(128)]).toStrictEqual([0, ICC_SPACE + ICC_STREAM + 480]);
+  });
+
+  it('records each warning once and at most 1,024 warnings', () => {
+    // A missing space, resolved three times, warns once; 1,025 unknown families, each kept by its name, warn of the first 1,024.
+    const { colours } = paintsOf({ pages: [{ content: '' }] });
+    const details = inOperation(() => {
+      for (let turn = 0; turn < 3; turn++) {
+        colours.resolve(pdfReference(999, 0), undefined);
       }
-      const colours = new RenderColours(internals, document.catalog());
-      const draw = (): Array<Array<number> | string> => {
+      for (let index = 0; index < 1025; index++) {
+        colours.resolve(pdfName(`F${String(index)}`), undefined);
+      }
+      return colours.warnings.map(warning => warning.detail);
+    });
+    expect(details).toStrictEqual([
+      'the colour space is missing',
+      ...Array.from({ length: 1023 }, (_, index) => `F${String(index)} is not a colour space family`),
+    ]);
+  });
+
+  it('counts neither the output intent nor the ColorSpace dictionary of the resources against a space', () => {
+    // DeviceCMYK, kept by name, reads an indirect ColorSpace dictionary with no DefaultCMYK and converts through the output intent, which live as long as the resources and the resolver.
+    const { paints, colours } = paintsOf({
+      pages: [{ content: `${C1} k 0 0 1 1 re f`, resources: '/ColorSpace 101 0 R' }],
+      objects: [
+        iccStream(100, 4, fograBytes),
+        { number: 101, body: `<<${Array.from({ length: 100 }, (_, index) => `/P${String(index)}[/ICCBased 100 0 R]`).join('')}>>` },
+      ],
+      catalog: outputIntents(['GTS_PDFX', 100]),
+    });
+    expect([paints.map(shown), colours.keptBytes]).toStrictEqual([[C1_FOGRA], 0]);
+  });
+
+  it('counts a profile that several kept spaces share once', () => {
+    // Three spaces, each its own array, name one profile of 480 bytes: A counts what it read, the profile at twice its bytes among it, and B and C, which find the profile kept, count their array and the stream's dictionary.
+    const { paints, colours } = paintsOf({
+      pages: [
+        {
+          content: ['A', 'B', 'C'].map(name => `/${name} cs 0.3 0.6 0.1 sc 0 0 1 1 re f`).join(' '),
+          resources: '/ColorSpace<</A[/ICCBased 100 0 R]/B[/ICCBased 100 0 R]/C[/ICCBased 100 0 R]>>',
+        },
+      ],
+      objects: [iccStream(100, 3, displayP3Bytes)],
+    });
+    expect(paints.map(shown)).toStrictEqual([P3_COLOUR, P3_COLOUR, P3_COLOUR]);
+    expect(colours.keptBytes).toBe(ICC_SPACE + ICC_STREAM + 480 + 2 * (ICC_SPACE + ICC_STREAM));
+  });
+
+  it('counts what the base of an Indexed space and the alternate of a Separation space hold in the space that uses them', () => {
+    // The base, a Separation space with a sampled function of 1,000 unfiltered samples, holds its function object, 3,072 bytes, the 2,542 its dictionary is counted as (FUNCTION_DICTIONARY below) and its 1,000 bytes, and is kept as well; the Indexed space adds its 2 lookup bytes and 2 four-byte colours.
+    const indexed = paintsOf({
+      pages: [{ content: '/I cs 1 sc 0 0 1 1 re f', resources: '/ColorSpace<</I[/Indexed[/Separation/S/DeviceGray 100 0 R]1<00ff>]>>' }],
+      objects: [{ number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[1000]/BitsPerSample 8', '\u0000'.repeat(1000)) }],
+    });
+    // The alternate, an Indexed space of 2 entries over DeviceRGB, holds 6 lookup bytes and 8 of colours but counts what it read, its array of 4 values and a string of 6 bytes, with 16 bytes of names, 918 bytes, and is kept as well; the Separation space adds its direct exponential function object, 3,072 bytes, and the 2,135 bytes its values are counted as: 352 for the dictionary, 64 and a byte of name for each of its 5 keys, and 160 for each of its 9 values and array entries.
+    const separation = paintsOf({
+      pages: [
+        {
+          content: '/S cs 1 sc 0 0 1 1 re f',
+          resources: '/ColorSpace<</S[/Separation/S[/Indexed/DeviceRGB 1<ff000000ff00>]<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]>>',
+        },
+      ],
+    });
+    expect([indexed.paints.map(shown), indexed.colours.keptBytes, separation.paints.map(shown), separation.colours.keptBytes]).toStrictEqual([
+      [[0, 0, 0]],
+      6614 + (6614 + 2 + 8),
+      [[0, 255, 0]],
+      918 + (918 + 3072 + 2135),
+    ]);
+  });
+
+  it('counts a profile it already held again when the space that names it starts the cache anew', () => {
+    // A names the 480-byte profile, 255 Lab spaces fill the 256 kept spaces, and B, naming the profile again, is the 257th: the cache is cleared, and B counts its array and the stream's dictionary and the profile it then keeps afresh, as twice its bytes.
+    const labs = Array.from({ length: 255 }, (_, index) => `L${String(index)}`);
+    const { paints, colours } = paintsOf({
+      pages: [
+        {
+          content: ['A', ...labs, 'B'].map(name => `/${name} cs ${name.startsWith('L') ? '50 0 0' : '0.3 0.6 0.1'} sc 0 0 1 1 re f`).join(' '),
+          resources: `/ColorSpace<</A[/ICCBased 100 0 R]${labs.map(name => `/${name}[/Lab<</WhitePoint[0.9642 1 0.8249]>>]`).join('')}/B[/ICCBased 100 0 R]>>`,
+        },
+      ],
+      objects: [iccStream(100, 3, displayP3Bytes)],
+    });
+    expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, ICC_SPACE + ICC_STREAM + 2 * 480]);
+  });
+
+  it('keeps a colour converted by the components of its space alone', () => {
+    // A third component, which a DeviceN space of two colorants ignores, finds the colour kept for the first two.
+    const space = deviceN(2);
+    const [miss = 0, ...rest] = chargesOf(space, [
+      [0.3, 0.6, 9],
+      [0.3, 0.6, 7],
+    ]);
+    expect([miss > 0, rest]).toStrictEqual([true, [0]]);
+  });
+
+  it('keeps colours whose keys hold 32,768 characters in all and drops them all for one more', () => {
+    // 512 colours of 8 tints whose keys are 64 characters each, 8 + 7 × 7 digits and 7 spaces, fill the bound exactly, so the first is still kept; a 513th drops them all, so the first is converted again, and the two are then kept together.
+    const space = deviceN(8);
+    expect(spelledTints(0).join(' ')).toHaveLength(64);
+    const [miss = 0, ...rest] = chargesOf(space, [
+      ...Array.from({ length: 512 }, (_, index) => spelledTints(index)),
+      spelledTints(0),
+      spelledTints(512),
+      spelledTints(0),
+      spelledTints(512),
+    ]);
+    expect([miss > 0, rest]).toStrictEqual([true, [...Array.from({ length: 511 }, () => miss), 0, miss, miss, 0]]);
+  });
+
+  it('keeps a colour whose key holds 32,768 characters and converts one whose key holds more each time', () => {
+    // 4,096 tints spelled in 7 digits and one in 8, with 4,095 spaces, are 32,768 characters; 4,097 tints are 32,776.
+    expect([longTints(4096).join(' '), longTints(4097).join(' ')].map(key => key.length)).toStrictEqual([32_768, 32_776]);
+    const kept = chargesOf(deviceN(4096), [longTints(4096), longTints(4096)]);
+    const converted = chargesOf(deviceN(4097), [longTints(4097), longTints(4097)]);
+    expect([kept[0] ?? 0, kept[1] ?? 0, converted[0] ?? 0, converted[1] ?? 0].map(charge => charge > 0)).toStrictEqual([true, false, true, true]);
+  });
+
+  it('counts an unfiltered function stream as its own length, not the file it lies in', () => {
+    // A sampled function of 1,000 unfiltered samples: its function object, 3,072 bytes, its dictionary, 2,542 bytes, and its 1,000 bytes.
+    const { colours } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [{ number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[1000]/BitsPerSample 8', '\u0000'.repeat(1000)) }],
+    });
+    expect(colours.keptBytes).toBe(3072 + FUNCTION_DICTIONARY + 1000);
+  });
+
+  it('drops what it kept when an edit stores another object under a reference it read, or a new catalog', () => {
+    // The first edit replaces object 100, the ICCBased space's Display P3 profile, with object 101's Rec. 2020 profile, and object 102, the output intent's FOGRA28L profile, with object 103's synthetic one; the second writes a new catalog whose output intent embeds FOGRA28L again.
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `/P cs 0.3 0.6 0.1 sc 0 0 1 1 re f ${C1} k 0 0 1 1 re f`, resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
+        objects: [iccStream(100, 3, displayP3Bytes), iccStream(101, 3, rec2020Bytes), iccStream(102, 4, fograBytes), iccStream(103, 4, syntheticBytes)],
+        catalog: outputIntents(['GTS_PDFX', 102]),
+      }),
+    );
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const draw = (colours: RenderColours): Array<Array<number> | string> =>
+      inOperation(() => {
         const shownColours: Array<Array<number> | string> = [];
         interpretPage(internals, 0, {
           paint: event => {
@@ -627,8 +873,10 @@ describe('kept spaces', () => {
           },
         });
         return shownColours;
-      };
-      const before = draw();
+      });
+    const colours = new RenderColours(internals);
+    const before = draw(colours);
+    inOperation(() => {
       for (const [from, to] of [
         [101, 100],
         [103, 102],
@@ -638,12 +886,11 @@ describe('kept spaces', () => {
           internals.objects.set(pdfReference(to, 0), replacement);
         }
       }
-      return [before, draw()];
     });
-    expect(drawn).toStrictEqual([
-      [P3_COLOUR, C1_FOGRA],
-      [REC2020_COLOUR, C1_SYNTHETIC],
-    ]);
+    const edited = draw(colours);
+    writeGtsPdfxOutputIntent(document, { outputProfile: fograBytes, outputConditionIdentifier: 'Test', info: 'Test condition', existing: 'replace' });
+    expect([before, edited, draw(colours)]).toStrictEqual([[P3_COLOUR, C1_FOGRA], [REC2020_COLOUR, C1_SYNTHETIC], draw(new RenderColours(internals))]);
+    expect(draw(colours)).toStrictEqual([REC2020_COLOUR, C1_FOGRA]);
   });
 
   it('keeps 256 spaces and drops them all for the 257th', () => {
@@ -653,9 +900,65 @@ describe('kept spaces', () => {
     expect(dropped[257]).not.toBe(dropped[0]);
   });
 
+  it('counts the function objects a tint transform builds, as the content interpreter counts them', () => {
+    // A stitching function of 2,000 direct exponential subfunctions builds 2,001 function objects, each counted as 3,072 bytes, and its values are counted as 5,231,671 bytes: 352 for each of its 2,001 dictionaries, 64 and a byte of name for each of their 10,005 keys, and 160 for each of their 24,006 other values and array entries. It reads no stream, and DeviceGray holds nothing.
+    const subfunctions = Array.from({ length: 2000 }, () => '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>').join('');
+    const bounds = Array.from({ length: 1999 }, (_, index) => String((index + 1) / 2000)).join(' ');
+    const encode = Array.from({ length: 2000 }, () => '0 1').join(' ');
+    const { colours } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [{ number: 100, body: `<</FunctionType 3/Domain[0 1]/Functions[${subfunctions}]/Bounds[${bounds}]/Encode[${encode}]>>` }],
+    });
+    expect([2001 * 352 + 10_005 * 64 + (12 + 6 + 9 + 6 + 6) + 2000 * (12 + 6 + 2 + 2 + 1) + 24_006 * 160, colours.keptBytes]).toStrictEqual([
+      5_231_671,
+      2001 * 3072 + 5_231_671,
+    ]);
+  });
+
+  it('counts the values of the objects a tint transform reads, however long their arrays', () => {
+    // An exponential function whose C0 and C1 hold 1,000 numbers each: 3,072 bytes and its dictionary, 1,815 bytes besides 320 for each pair of numbers. A sampled function of Size [2] and 1 bit whose Range and Decode hold 1,000 numbers each, for 500 outputs: 3,072 bytes, its dictionary, 2,452 bytes besides 320 for each pair of numbers, and its 125 bytes of samples.
+    expect([
+      separationKept(`<</FunctionType 2/Domain[0 1]/C0[${numbers(1000, 0)}]/C1[${numbers(1000, 1)}]/N 1>>`),
+      separationKept(
+        streamBody(`/FunctionType 0/Domain[0 1]/Range[${numbers(1000, 1)}]/Size[2]/BitsPerSample 1/Decode[${numbers(1000, 1)}]`, '\u0000'.repeat(125)),
+      ),
+    ]).toStrictEqual([3072 + 1815 + 320 * 1000, 3072 + 2452 + 320 * 1000 + 125]);
+  });
+
+  it('counts an array that several function objects name once for each of them, since each copies it', () => {
+    // A stitching function, object 100, of three direct exponential functions whose C0 and C1 are objects 101 and 102, arrays of 1,000 numbers counted as 160,160 bytes each. Four function objects, 3,072 bytes each; object 100, 8,556 bytes: its dictionary and keys, 711, its other values and array entries, 2,400, and each subfunction's dictionary, keys and values, 1,815; and objects 101 and 102 for each of the three subfunctions.
+    const subfunctions = Array.from({ length: 3 }, () => '<</FunctionType 2/Domain[0 1]/C0 101 0 R/C1 102 0 R/N 1>>').join('');
+    const { colours } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [
+        { number: 100, body: `<</FunctionType 3/Domain[0 1]/Functions[${subfunctions}]/Bounds[0.25 0.5]/Encode[0 1 0 1 0 1]>>` },
+        { number: 101, body: `[${numbers(1000, 0)}]` },
+        { number: 102, body: `[${numbers(1000, 1)}]` },
+      ],
+    });
+    expect(colours.keptBytes).toBe(4 * 3072 + 8556 + 3 * 2 * 160_160);
+  });
+
+  it('counts a calculator program as its function object, 23 bytes for each byte of the program and its decoded data', () => {
+    // A program of 12,002 bytes, compressed: 3,072 + 23 × 12,002 + 12,002 bytes, and its dictionary, 2,158 bytes.
+    const program = `{${'0 add '.repeat(2000)}}`;
+    const { colours } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [
+        {
+          number: 100,
+          body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]/Filter/FlateDecode', latin1Text(deflateZlib(new TextEncoder().encode(program)))),
+        },
+      ],
+    });
+    expect(program.length).toBe(12_002);
+    expect(colours.keptBytes).toBe(3072 + 24 * 12_002 + 2158);
+  });
+
   it('keeps spaces that hold 16 MiB in all and drops them all for one byte more', () => {
-    // Separation spaces A and B over DeviceGray, which is kept by name and holds nothing, painted A, B, A; their sampled tint transforms hold their decoded samples, A 8 MiB and B 8 MiB, or 8 MiB and one byte.
+    // Separation spaces A and B over DeviceGray, which is kept by name and holds nothing, painted A, B, A; each sampled tint transform holds its function object, counted as 3,072 bytes, its dictionary, FUNCTION_DICTIONARY and 241 bytes for its Filter, and its decoded samples, so that A holds 8 MiB and B 8 MiB, or 8 MiB and one byte.
     const half = 8 * 1024 * 1024;
+    const samples = half - 3072 - FUNCTION_DICTIONARY - 241;
     const turns = (second: number) => {
       const { paints, colours } = paintsOf({
         pages: [
@@ -664,17 +967,304 @@ describe('kept spaces', () => {
             resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]>>',
           },
         ],
-        objects: [sampled(100, half), sampled(101, second)],
+        objects: [sampled(100, samples), sampled(101, second)],
       });
       return { spaces: paints.map(paint => paint.space), bytes: colours.keptBytes };
     };
-    const kept = turns(half);
+    const kept = turns(samples);
     expect(kept.spaces[2]).toBe(kept.spaces[0]);
     expect(kept.bytes).toBe(2 * half);
     // B's extra byte drops A, and A, kept again, drops B.
-    const dropped = turns(half + 1);
+    const dropped = turns(samples + 1);
     expect(dropped.spaces[2]).not.toBe(dropped.spaces[0]);
     expect(dropped.bytes).toBe(half);
+  });
+  it('counts the profiles a space would keep when it compares the kept bytes with their bound', () => {
+    // A holds 8 MiB and B, sized below, the rest of 16 MiB but for 2,018 or 2,019 bytes; P, an ICCBased space, counts what it read besides its profile, ICC_SPACE + ICC_STREAM − 480 bytes, and the profile it would keep, 960, which passes the bound by one byte or meets it.
+    const half = 8 * 1024 * 1024;
+    const tint = 3072 + FUNCTION_DICTIONARY + 241;
+    const kept = (missing: number): number =>
+      paintsOf({
+        pages: [
+          {
+            content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f /P cs 0.3 0.6 0.1 sc 0 0 1 1 re f',
+            resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]/P[/ICCBased 102 0 R]>>',
+          },
+        ],
+        objects: [sampled(100, half - tint), sampled(101, half - missing - tint), iccStream(102, 3, displayP3Bytes)],
+      }).colours.keptBytes;
+    expect([ICC_SPACE + ICC_STREAM - 480 + 960, kept(2019), kept(2018)]).toStrictEqual([2019, 2 * half, 2019]);
+  });
+});
+
+// A PDF object as the sweep below builds it, written by `written` and walked by `estimate`, apart from the code under test.
+type Model =
+  | { readonly kind: 'number'; readonly value: number }
+  | { readonly kind: 'name'; readonly value: string }
+  | { readonly kind: 'string'; readonly bytes: Uint8Array }
+  | { readonly kind: 'array'; readonly items: ReadonlyArray<Model> }
+  | { readonly kind: 'dictionary'; readonly entries: ReadonlyArray<readonly [string, Model]>; readonly data?: Uint8Array }
+  | { readonly kind: 'reference'; readonly number: number };
+const num = (value: number): Model => ({ kind: 'number', value });
+const nm = (value: string): Model => ({ kind: 'name', value });
+const arr = (...items: ReadonlyArray<Model>): Model => ({ kind: 'array', items });
+const ref = (number: number): Model => ({ kind: 'reference', number });
+const dict = (entries: ReadonlyArray<readonly [string, Model]>, data?: Uint8Array): Model =>
+  data === undefined ? { kind: 'dictionary', entries } : { kind: 'dictionary', entries, data };
+const repeated = (count: number, value: number): Array<Model> => Array.from({ length: count }, () => num(value));
+const written = (model: Model): string => {
+  switch (model.kind) {
+    case 'number':
+      return String(model.value);
+    case 'name':
+      return `/${model.value}`;
+    case 'string':
+      return `<${hex(model.bytes)}>`;
+    case 'array':
+      return `[${model.items.map(written).join(' ')}]`;
+    case 'reference':
+      return `${String(model.number)} 0 R`;
+    case 'dictionary': {
+      const entries = model.entries.map(([key, value]) => `/${key} ${written(value)}`).join('');
+      return model.data === undefined ? `<<${entries}>>` : streamBody(`${entries}/Filter/FlateDecode`, latin1Text(deflateZlib(model.data)));
+    }
+  }
+};
+// The samples of each curv tag an ICC profile holds, at 2 bytes each, once for each offset and size its tag records name (ICC.1:2022, 7.3.1 and 10.6).
+const curveSamples = (data: Uint8Array): number => {
+  if (data.length < 132 || latin1Text(data.subarray(36, 40)) !== 'acsp') {
+    return 0;
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const elements = new Set<string>();
+  let bytes = 0;
+  for (let index = 0; index < view.getUint32(128); index++) {
+    const offset = view.getUint32(136 + index * 12);
+    const element = `${String(offset)}:${String(view.getUint32(140 + index * 12))}`;
+    if (!elements.has(element) && latin1Text(data.subarray(offset, offset + 4)) === 'curv') {
+      elements.add(element);
+      bytes += 2 * view.getUint32(offset + 8);
+    }
+  }
+  return bytes;
+};
+// An estimate of what holding `model` takes, apart from how the code under test holds it: 8 bytes for each number and each array entry and dictionary value, a byte for each byte of a name, string or key, the decoded bytes of each stream and the samples of each curve an ICC profile in it holds, each indirect object walked once except an array a dictionary names, walked once for each dictionary naming it, as each function built from one copies its arrays.
+const estimate = (model: Model, objects: ReadonlyMap<number, Model>, walked: Set<number>): number => {
+  switch (model.kind) {
+    case 'number':
+      return 8;
+    case 'name':
+      return model.value.length;
+    case 'string':
+      return model.bytes.length;
+    case 'array':
+      return model.items.reduce((sum, item) => sum + 8 + estimate(item, objects, walked), 0);
+    case 'reference': {
+      const target = objects.get(model.number);
+      if (target === undefined || walked.has(model.number)) {
+        return 0;
+      }
+      walked.add(model.number);
+      return estimate(target, objects, walked);
+    }
+    case 'dictionary':
+      return model.entries.reduce(
+        (sum, [key, value]) => {
+          const target = value.kind === 'reference' ? objects.get(value.number) : undefined;
+          return sum + key.length + 8 + estimate(target?.kind === 'array' ? target : value, objects, walked);
+        },
+        (model.data?.length ?? 0) + (model.data === undefined ? 0 : curveSamples(model.data)),
+      );
+  }
+};
+interface Shape {
+  readonly name: string;
+  readonly spaces: ReadonlyArray<readonly [string, Model]>;
+  readonly objects: ReadonlyMap<number, Model>;
+  readonly content: string;
+}
+const separation = (name: string, transform: Model): Model => arr(nm('Separation'), nm(name), nm('DeviceGray'), transform);
+const exponential = (outputs: number): Model =>
+  dict([
+    ['FunctionType', num(2)],
+    ['Domain', arr(num(0), num(1))],
+    ['C0', arr(...repeated(outputs, 0))],
+    ['C1', arr(...repeated(outputs, 1))],
+    ['N', num(1)],
+  ]);
+const stitching = (functions: ReadonlyArray<Model>): Model =>
+  dict([
+    ['FunctionType', num(3)],
+    ['Domain', arr(num(0), num(1))],
+    ['Functions', arr(...functions)],
+    ['Bounds', arr(...functions.slice(1).map((_, index) => num((index + 1) / functions.length)))],
+    ['Encode', arr(...functions.flatMap(() => [num(0), num(1)]))],
+  ]);
+const calculator = (inputs: number, program: string): Model =>
+  dict(
+    [
+      ['FunctionType', num(4)],
+      ['Domain', arr(...repeated(2 * inputs, 1))],
+      ['Range', arr(num(0), num(1))],
+    ],
+    new TextEncoder().encode(program),
+  );
+const colorants = (count: number): Model => arr(...Array.from({ length: count }, (_, index) => nm(`C${String(index)}`)));
+const iccObject = (bytes: Uint8Array, components: number, alternate?: Model): Model =>
+  dict(
+    alternate === undefined
+      ? [['N', num(components)]]
+      : [
+          ['N', num(components)],
+          ['Alternate', alternate],
+        ],
+    bytes,
+  );
+const brokenProfile = new Uint8Array(480).fill(0x55);
+// An RGB matrix and TRC profile whose rTRC, gTRC, bTRC and kTRC name one curv of `samples` samples.
+const sharedCurveProfile = (samples: number): Uint8Array => {
+  const curve = sampledCurveTag(Array.from({ length: samples }, (_, index) => Math.round((index * 0xff_ff) / (samples - 1))));
+  const colorants: ReadonlyArray<readonly [string, Uint8Array]> = [
+    ['rXYZ', xyzTag([0.4361, 0.2225, 0.0139])],
+    ['gXYZ', xyzTag([0.3851, 0.7169, 0.0971])],
+    ['bXYZ', xyzTag([0.1431, 0.0606, 0.7141])],
+    ['wtpt', xyzTag([0.9642, 1, 0.8249])],
+  ];
+  const start = 132 + 8 * 12;
+  const curveOffset = start + 4 * 20;
+  return rawIccProfileBytes({
+    profileClass: 'mntr',
+    colorSpace: 'RGB ',
+    pcs: 'XYZ ',
+    length: curveOffset + curve.length,
+    tags: [
+      ...colorants.map(([signature], index) => ({ signature, offset: start + index * 20, size: 20 })),
+      ...['rTRC', 'gTRC', 'bTRC', 'kTRC'].map(signature => ({ signature, offset: curveOffset, size: curve.length })),
+    ],
+    data: [...colorants.map(([, data], index): readonly [number, Uint8Array] => [start + index * 20, data]), [curveOffset, curve]],
+  });
+};
+// Each space painted once in the order given, a Default space instead by a paint of its family.
+const painted = (spaces: ReadonlyArray<readonly [string, Model]>): string =>
+  spaces.map(([name]) => (name === 'DefaultCMYK' ? '0 0 0 1 k 0 0 1 1 re f' : `/${name} cs 0 0 1 1 re f`)).join(' ');
+const shape = (name: string, spaces: ReadonlyArray<readonly [string, Model]>, objects: ReadonlyArray<readonly [number, Model]>): Shape => ({
+  name,
+  spaces,
+  objects: new Map(objects),
+  content: painted(spaces),
+});
+const SHAPES: ReadonlyArray<Shape> = [
+  shape(
+    'Indexed spaces with lookup streams of 65,536 bytes',
+    [0, 1, 2].map(index => [`I${String(index)}`, arr(nm('Indexed'), nm('DeviceRGB'), num(255), ref(100 + index))]),
+    [0, 1, 2].map(index => [100 + index, dict([], new Uint8Array(65_536))]),
+  ),
+  shape(
+    'sampled functions with Range and Decode of 2,000 numbers',
+    [0, 1].map(index => [`S${String(index)}`, separation(`S${String(index)}`, ref(100 + index))]),
+    [0, 1].map(index => [
+      100 + index,
+      dict(
+        [
+          ['FunctionType', num(0)],
+          ['Domain', arr(num(0), num(1))],
+          ['Range', arr(...repeated(2000, 1))],
+          ['Size', arr(num(2))],
+          ['BitsPerSample', num(1)],
+          ['Decode', arr(...repeated(2000, 1))],
+        ],
+        new Uint8Array(250),
+      ),
+    ]),
+  ),
+  shape(
+    'exponential functions with C0 and C1 of 5,000 numbers',
+    [0, 1].map(index => [`S${String(index)}`, separation(`S${String(index)}`, ref(100 + index))]),
+    [0, 1].map(index => [100 + index, exponential(5000)]),
+  ),
+  shape('a stitching function of 500 subfunctions', [['S', separation('S', ref(100))]], [[100, stitching(Array.from({ length: 500 }, () => exponential(1)))]]),
+  shape(
+    'a stitching function of 50 subfunctions naming one C0 and one C1 of 1,000 numbers',
+    [['S', separation('S', ref(100))]],
+    [
+      [
+        100,
+        stitching(
+          Array.from({ length: 50 }, () =>
+            dict([
+              ['FunctionType', num(2)],
+              ['Domain', arr(num(0), num(1))],
+              ['C0', ref(101)],
+              ['C1', ref(102)],
+              ['N', num(1)],
+            ]),
+          ),
+        ),
+      ],
+      [101, arr(...repeated(1000, 0))],
+      [102, arr(...repeated(1000, 1))],
+    ],
+  ),
+  shape(
+    'a stitching function of 10 stitching functions of 20',
+    [['S', separation('S', ref(100))]],
+    [[100, stitching(Array.from({ length: 10 }, () => stitching(Array.from({ length: 20 }, () => exponential(1)))))]],
+  ),
+  shape('a calculator program of 2,000 words', [['S', separation('S', ref(100))]], [[100, calculator(1, `{${'0 add '.repeat(1000)}}`)]]),
+  shape(
+    'DeviceN spaces of 2, 32 and 2,000 colorants',
+    [
+      ['N2', arr(nm('DeviceN'), colorants(2), nm('DeviceGray'), ref(100))],
+      ['N32', arr(nm('DeviceN'), colorants(32), nm('DeviceGray'), ref(101))],
+      ['N2000', arr(nm('DeviceN'), colorants(2000), nm('DeviceGray'), exponential(1))],
+    ],
+    [
+      [100, calculator(2, '{pop}')],
+      [101, calculator(32, `{${'pop '.repeat(31)}}`)],
+    ],
+  ),
+  shape(
+    'ICCBased spaces whose profiles name one curve for every TRC tag',
+    [0, 1].map(index => [`P${String(index)}`, arr(nm('ICCBased'), ref(100 + index))]),
+    [0, 1].map(index => [100 + index, iccObject(sharedCurveProfile(20_000 + index), 3)]),
+  ),
+  shape(
+    'ICCBased spaces sharing one profile',
+    ['A', 'B', 'C'].map(name => [name, arr(nm('ICCBased'), ref(100))]),
+    [[100, iccObject(displayP3Bytes, 3)]],
+  ),
+  shape(
+    'ICCBased spaces of profiles of their own',
+    [0, 1, 2].map(index => [`P${String(index)}`, arr(nm('ICCBased'), ref(100 + index))]),
+    [0, 1, 2].map(index => [100 + index, iccObject(displayP3Bytes, 3)]),
+  ),
+  shape(
+    'a Default space and an Alternate space that are not used',
+    [
+      ['DefaultCMYK', arr(nm('ICCBased'), ref(100))],
+      ['B', arr(nm('ICCBased'), ref(101))],
+    ],
+    [
+      [100, iccObject(displayP3Bytes, 3)],
+      [101, iccObject(brokenProfile, 3, ref(102))],
+      [102, arr(nm('Indexed'), nm('DeviceRGB'), num(255), ref(103))],
+      [103, dict([], new Uint8Array(65_536))],
+    ],
+  ),
+];
+
+describe('the bound on what kept spaces hold', () => {
+  it('counts at least the estimate of what each shape of space reads', () => {
+    // For each shape, the bytes the resolver counts for its kept spaces against the test's own estimate of the numbers, names, strings and stream data they read.
+    const rows = SHAPES.map(({ name, spaces, objects, content }) => {
+      const { colours } = paintsOf({
+        pages: [{ content, resources: `/ColorSpace<<${spaces.map(([key, space]) => `/${key} ${written(space)}`).join('')}>>` }],
+        objects: [...objects].map(([number, model]) => ({ number, body: written(model) })),
+      });
+      const walked = new Set<number>();
+      return { name, counted: colours.keptBytes, estimate: spaces.reduce((sum, [, space]) => sum + estimate(space, objects, walked), 0) };
+    });
+    expect(rows.filter(row => row.counted < row.estimate)).toStrictEqual([]);
   });
 });
 
@@ -715,6 +1305,9 @@ describe('black point compensation', () => {
   });
 });
 
+// The pixel of entry `index` of a 16-entry lookup whose entry i is i × 17, 255 − i × 17 and 0.
+const entry = (index: number): Array<number> => [index * 17, 255 - index * 17, 0, 7];
+
 describe('sample rows', () => {
   it('maps samples through Decode before converting them', () => {
     const gray = converter('0 g 0 0 1 1 re f');
@@ -737,6 +1330,30 @@ describe('sample rows', () => {
       [51, 102, 204, 7],
     ]);
     expect(row(converter('0 g 0 0 1 1 re f'), undefined, 8, [51])).toStrictEqual([[51, 51, 51, 7]]);
+  });
+
+  it('maps 1, 2 and 4-bit Indexed samples through the default Decode, 0 to 2^n − 1', () => {
+    // 16 entries, entry i being i × 17, 255 − i × 17 and 0; Decode [0 2^n] would map 1-bit sample 1 to index 2, 2-bit sample 2 to 3 and 4-bit sample 8 to 9.
+    const lookup = Array.from(
+      { length: 16 },
+      (_, entry) => `${(entry * 17).toString(16).padStart(2, '0')}${(255 - entry * 17).toString(16).padStart(2, '0')}00`,
+    ).join('');
+    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', `/ColorSpace<</I[/Indexed/DeviceRGB 15<${lookup}>]>>`);
+    expect([row(indexed, undefined, 1, [0, 1]), row(indexed, undefined, 2, [1, 2, 3]), row(indexed, undefined, 4, [7, 8, 15])]).toStrictEqual([
+      [entry(0), entry(1)],
+      [entry(1), entry(2), entry(3)],
+      [entry(7), entry(8), entry(15)],
+    ]);
+  });
+
+  it('maps Indexed samples through a Decode given for them rather than the default', () => {
+    // Decode [3 0] at 2 bits maps samples 0, 1 and 3 to indices 3, 2 and 0, where the default would keep them.
+    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', '/ColorSpace<</I[/Indexed/DeviceRGB 3<ff000000ff000000ff3366cc>]>>');
+    expect(row(indexed, [3, 0], 2, [0, 1, 3])).toStrictEqual([
+      [51, 102, 204, 7],
+      [0, 0, 255, 7],
+      [255, 0, 0, 7],
+    ]);
   });
 
   it('reads Indexed samples as indices', () => {
@@ -838,98 +1455,5 @@ describe('sample rows', () => {
         }),
       );
     });
-  });
-});
-
-// The sRGB levels a profile gives a colour under the options the resolver converts with, each channel rounded to the nearest level.
-const through = (profile: IccProfile, colour: ReadonlyArray<number>): Array<number> => {
-  const transform = createColorTransform({ kind: 'icc', profile }, srgbColorSource().profile, {
-    intent: 'relativeColorimetric',
-    blackPointCompensation: true,
-  });
-  const output = new Float64Array(3);
-  transform.convert(Float64Array.from(colour), output);
-  return [...output].map(value => Math.round(value * 255));
-};
-
-describe('options', () => {
-  const fogra = parseIccProfile(fograBytes);
-  const synthetic = parseIccProfile(syntheticBytes);
-  const fograStream = iccStream(100, 4, fograBytes);
-  const syntheticStream = iccStream(101, 4, syntheticBytes);
-  const grayStream = iccStream(103, 1, iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] }));
-  const p3Stream = iccStream(102, 3, displayP3Bytes);
-  const cmyk = [0.3, 0.6, 0.1, 0.05];
-  const expectedFogra = through(fogra, cmyk);
-  const expectedSynthetic = through(synthetic, cmyk);
-  const expectedBuiltIn = through(defaultCmykProfile(), cmyk);
-  const paintC1 = `${C1} k 0 0 1 1 re f`;
-  // DeviceCMYK, DeviceRGB and DeviceGray fills.
-  const allFamilies = `${paintC1} 0.2 0.4 0.6 rg 0 0 1 1 re f 0.2 g 0 0 1 1 re f`;
-  const p3Colour = through(parseIccProfile(displayP3Bytes), [0.2, 0.4, 0.6]);
-  const unconverted = [
-    [51, 102, 153],
-    [51, 51, 51],
-  ];
-
-  it('picks a DeviceCMYK value the three profiles convert to three different colours', () => {
-    expect(new Set([expectedFogra, expectedSynthetic, expectedBuiltIn].map(colour => colour.join(' '))).size).toBe(3);
-  });
-
-  it('converts DeviceCMYK through the output intent, else the given profile, else the built-in profile', () => {
-    const objects = [fograStream, syntheticStream];
-    expect([
-      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { defaultCmykProfile: synthetic }),
-      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 101]), { defaultCmykProfile: fogra }),
-      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { outputIntent: 'honour', defaultCmykProfile: synthetic }),
-      fills(paintC1, '', [], '', { defaultCmykProfile: synthetic }),
-      fills(paintC1, '', [], '', { defaultCmykProfile: fogra }),
-      fills(paintC1, '', [], '', {}),
-    ]).toStrictEqual([[expectedFogra], [expectedSynthetic], [expectedFogra], [expectedSynthetic], [expectedFogra], [expectedBuiltIn]]);
-  });
-
-  it('converts DeviceCMYK through DefaultCMYK before the output intent and the given profile', () => {
-    expect(
-      fills(paintC1, '/ColorSpace<</DefaultCMYK[/ICCBased 101 0 R]>>', [fograStream, syntheticStream], outputIntents(['GTS_PDFX', 100]), {
-        defaultCmykProfile: fogra,
-      }),
-    ).toStrictEqual([expectedSynthetic]);
-    expect(fills(paintC1, '/ColorSpace<</DefaultCMYK[/ICCBased 101 0 R]>>', [syntheticStream], '', { defaultCmykProfile: fogra })).toStrictEqual([
-      expectedSynthetic,
-    ]);
-  });
-
-  it('honours an RGB and a Gray output intent by default, and reads none for any device family when it is ignored', () => {
-    const objects = [fograStream, p3Stream, grayStream];
-    const ignored = { outputIntent: 'ignore' } as const;
-    expect(fills('0.2 0.4 0.6 rg 0 0 1 1 re f', '', objects, outputIntents(['GTS_PDFX', 102]))).toStrictEqual([p3Colour]);
-    expect(p3Colour).not.toStrictEqual(unconverted[0]);
-    // The Gray intent's gamma 1.8 profile gives 95 for 0.3, as above, so it moves 0.2 off the 51 of an unconverted grey.
-    expect(fills('0.2 g 0 0 1 1 re f', '', objects, outputIntents(['GTS_PDFX', 103]))).not.toStrictEqual([unconverted[1]]);
-    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 100]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
-    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 102]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
-    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 103]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
-    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 100]), { ...ignored, defaultCmykProfile: synthetic })).toStrictEqual([
-      expectedSynthetic,
-      ...unconverted,
-    ]);
-  });
-
-  it('gives no output intent warning when the output intent is ignored, however damaged it is', () => {
-    const objects = [{ number: 100, body: streamBody('/N 4', 'not a profile') }];
-    const catalog = outputIntents(['GTS_PDFX', 100]);
-    const honoured = paintsOf({ pages: [{ content: allFamilies }], objects, catalog });
-    const ignored = paintsOf({ pages: [{ content: allFamilies }], objects, catalog }, { outputIntent: 'ignore' });
-    expect([honoured.warnings.map(warning => warning.kind), ignored.warnings, ignored.paints.map(shown)]).toStrictEqual([
-      ['output-intent-unusable'],
-      [],
-      [expectedBuiltIn, ...unconverted],
-    ]);
-  });
-
-  it('throws what building a transform from a given profile that cannot convert DeviceCMYK throws', () => {
-    const options = { defaultCmykProfile: parseIccProfile(displayP3Bytes) };
-    expect(() => paintsOf({ pages: [{ content: paintC1 }] }, options)).toThrow(InvalidProfileError);
-    expect(() => paintsOf({ pages: [{ content: paintC1 }] }, options)).toThrow(expect.objectContaining({ reason: 'channel-mismatch' }));
   });
 });
