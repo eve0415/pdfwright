@@ -218,6 +218,70 @@ describe('a compressed program decoding past the store', () => {
   });
 });
 
+// Font 10's program stream names its Filter, an empty array, as object 50 in object stream 90, beside object 51, a string of `padding` bytes; the document allows `maxDecodedBytes`, and the store holds a byte less than the program's data, so the program decodes under the store's bound and passes it.
+const statusWith = (padding: number, maxDecodedBytes: number): ProgramStatus => {
+  const data = program(0);
+  const loaded = loadDocument(
+    buildPdf([
+      {
+        xref: 'stream',
+        trailer: '/Root 1 0 R',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[]/Count 0>>' },
+          ...trueTypeFont(10, 100),
+          { number: 100, body: streamBody('/Filter 50 0 R', latin1Text(data)) },
+        ],
+        objectStreams: [
+          {
+            number: 90,
+            members: [
+              { number: 50, body: '[]' },
+              { number: 51, body: `(${'x'.repeat(padding)})` },
+            ],
+          },
+        ],
+      },
+    ]).bytes,
+    { maxDecodedBytes },
+  );
+  const source = internalsOf(loaded);
+  if (source === undefined) {
+    throw new Error('the document has no internals');
+  }
+  const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(data.length - 1));
+  return inOperation(() => outlines.program());
+};
+
+describe('a decode limit met outside the decoded output of the program', () => {
+  it('gives a program whose Filter object cannot be read as damaged, as the decode reports it', () => {
+    const source = fontDocument([
+      ...trueTypeFont(10, 100),
+      { number: 100, body: streamBody('/Filter 50 0 R', latin1Text(program(0))) },
+      { number: 50, body: '<</Unterminated' },
+    ]);
+    const outlines = fontOutlines(
+      source,
+      fontAt(source, 10),
+      new GlyphOutlineCache(),
+      undefined,
+      undefined,
+      new FontPrograms<KeptProgram>(program(0).length - 1),
+    );
+    const detail: unknown = expect.stringMatching(/^the font program stream cannot be decoded: /u);
+    expect(inOperation(() => outlines.program())).toStrictEqual({ kind: 'cannot-draw', reason: 'damaged', detail });
+  });
+
+  it('throws the document limit an object stream passes while the Filter is read, rather than leaving the program not kept', () => {
+    const limit = 3 * program(0).length;
+    expect(statusWith(0, limit)).toStrictEqual({
+      kind: 'not-kept',
+      detail: `the decoded font program passes the ${String(program(0).length - 1)} bytes held for font programs`,
+    });
+    expect(() => statusWith(limit, limit)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+});
+
 describe('replacement programs in the store', () => {
   it('pins a replacement program filling the store exactly, and refuses one counted a byte more', () => {
     const data = program(0);
