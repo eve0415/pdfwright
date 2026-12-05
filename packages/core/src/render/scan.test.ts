@@ -266,3 +266,51 @@ it('reserves the overlapping scan columns and its crossing order buckets', () =>
   expect(under).toThrow(ResourceLimitError);
   expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
 });
+
+// One subpath of ten vertical edges from y = 0 to 1 at the given x in turn, joined by horizontal edges: all ten begin on the first sample and are taken in this order.
+const comb = (xs: ReadonlyArray<number>): FlatPath['subpaths'] => {
+  const points = xs.flatMap((x, i) => (i % 2 === 0 ? [point(x, 0), point(x, 1)] : [point(x, 1), point(x, 0)]));
+  const [start = point(0, 0), ...rest] = points;
+  return [polygon(start, ...rest)];
+};
+
+interface SortedScan {
+  readonly sorts: Array<number>;
+  readonly coverage: Array<number>;
+}
+
+// The full sorts the overlapping scan reports, with the number of crossings each sorts, and the coverage it writes.
+const scanSorting = (subpaths: FlatPath['subpaths'], band: Bounds): SortedScan => {
+  const sorts: Array<number> = [];
+  const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top));
+  scanCoverage({ fillRule: 'nonzero', subpaths }, band, output, new RenderMemory(), 'overlapping', crossings => {
+    sorts.push(crossings);
+  });
+  return { sorts, coverage: [...output] };
+};
+
+describe('ordering the crossings of the overlapping scan', () => {
+  const band = { left: 0, top: 0, right: 10, bottom: 1 };
+  const columns = [255, 0, 255, 0, 255, 0, 255, 0, 255, 0];
+
+  it('sorts in full once insertion has made four moves per crossing, and reports the crossings before it sorts', () => {
+    // 40 inversions among ten crossings.
+    expect(scanSorting(comb([4, 9, 8, 7, 6, 5, 3, 2, 1, 0]), band)).toStrictEqual({ sorts: [10], coverage: columns });
+  });
+
+  it('keeps the crossings in order by insertion one move under the allowance', () => {
+    // 39 inversions among ten crossings.
+    expect(scanSorting(comb([4, 9, 8, 7, 6, 5, 2, 3, 1, 0]), band)).toStrictEqual({ sorts: [], coverage: columns });
+  });
+
+  it('does not reorder coincident vertical edges whose interpolated x would round differently', () => {
+    // 64 rectangles between x = 0.1 and 0.7, all from y = 0 and each ending at its own y below 2: the 128 edges enter in subpath order and are sorted once.
+    const strips = Array.from({ length: 64 }, (_, i) => rectangle(0.1, 0, 0.7, 2 - (0.05 * i) / 64));
+    expect(scanSorting(strips, { left: 0, top: 0, right: 1, bottom: 2 })).toStrictEqual({ sorts: [128], coverage: [153, 153] });
+  });
+
+  it('skips the rows between edges and resumes on the row where the next edge begins', () => {
+    const shapes = [rectangle(0.5, 0.25, 1, 0.75), rectangle(0, 2.5, 1, 3.25)];
+    expect(scanSorting(shapes, { left: 0, top: 0, right: 1, bottom: 5 })).toStrictEqual({ sorts: [], coverage: [64, 0, 128, 64, 0] });
+  });
+});

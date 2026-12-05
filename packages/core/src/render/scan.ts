@@ -168,8 +168,11 @@ const sortCrossings = (crossings: Array<Crossing>, coordinate: (crossing: Crossi
 const topOf = (crossing: Crossing): number => crossing.top.y;
 const xOf = (crossing: Crossing): number => crossing.x;
 
-// Crossings usually stay in order between neighbouring samples.
-const orderActive = (active: Array<Crossing>, order: CrossingOrder): void => {
+/** Called with the number of active crossings before the overlapping scan sorts them in full, so that the work of the sort can be charged before it runs. */
+export type ChargeSort = (crossings: number) => void;
+
+// Crossings usually stay in order between neighbouring samples, so insertion takes up to four moves per crossing before a full sort.
+const orderActive = (active: Array<Crossing>, order: CrossingOrder, chargeSort: ChargeSort | undefined): void => {
   let moves = 4 * active.length;
   for (let i = 1; i < active.length; i++) {
     const crossing = active[i];
@@ -186,6 +189,7 @@ const orderActive = (active: Array<Crossing>, order: CrossingOrder): void => {
     }
     active[j] = crossing;
     if (moves === 0) {
+      chargeSort?.(active.length);
       sortCrossings(active, xOf, order);
       return;
     }
@@ -207,7 +211,7 @@ const addSpan = (cells: Float64Array, box: Bounds, from: number, to: number): vo
   }
 };
 
-const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8Array): void => {
+const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8Array, chargeSort: ChargeSort | undefined): void => {
   const edges: Array<Crossing> = [];
   visitEdges(path, (top, bottom, sign) => {
     if (top.y < box.bottom && bottom.y > box.top) {
@@ -222,6 +226,17 @@ const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8
   const evenOdd = path.fillRule === 'even-odd';
   let next = 0;
   for (let row = box.top; row < box.bottom; row++) {
+    if (active.length === 0) {
+      // Rows that no edge reaches keep the zeros the coverage was filled with, so their samples, charged by no visit, are not taken.
+      const waiting = edges[next];
+      if (waiting === undefined) {
+        return;
+      }
+      if (waiting.top.y >= row + 1) {
+        row = Math.floor(waiting.top.y) - 1;
+        continue;
+      }
+    }
     cells.fill(0);
     for (let sample = 0; sample < SUBROWS; sample++) {
       const y = row + (sample + 0.5) / SUBROWS;
@@ -240,9 +255,10 @@ const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8
         edge = edges[++next];
       }
       for (const crossing of active) {
-        crossing.x = xAt(crossing.top, crossing.bottom, y);
+        // Interpolation can round a vertical edge's x by one unit in the last place, which would reorder coincident vertical edges, such as those the guard band projects onto one side, on every sample.
+        crossing.x = crossing.top.x === crossing.bottom.x ? crossing.top.x : xAt(crossing.top, crossing.bottom, y);
       }
-      orderActive(active, order);
+      orderActive(active, order, chargeSort);
       let winding = 0;
       let inside = false;
       let from = 0;
@@ -277,8 +293,9 @@ const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8
  * Scratch is eight bytes per pixel of the band and path intersection in accumulate mode.
  * Overlapping mode uses eight bytes per column and 1,036 bytes for ordering crossings.
  * It retains one record and up to three array slots per nonhorizontal edge.
+ * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `chargeSort` with their number before each such sort.
  */
-export const scanCoverage = (path: FlatPath, band: Bounds, coverage: Uint8Array, memory: RenderMemory, mode: CoverageMode): void => {
+export const scanCoverage = (path: FlatPath, band: Bounds, coverage: Uint8Array, memory: RenderMemory, mode: CoverageMode, chargeSort?: ChargeSort): void => {
   const pixels = bandPixels(band);
   memory.checkPixels(pixels);
   if (coverage.length !== pixels) {
@@ -295,7 +312,7 @@ export const scanCoverage = (path: FlatPath, band: Bounds, coverage: Uint8Array,
   memory.withBytes(width * (overlapping ? 1 : height) * Float64Array.BYTES_PER_ELEMENT + (overlapping ? RADIX_BYTES : 0), () => {
     coverage.fill(0);
     if (overlapping) {
-      scanOverlaps(path, box, band, coverage);
+      scanOverlaps(path, box, band, coverage, chargeSort);
       return;
     }
     const cells = new Float64Array(width * height);

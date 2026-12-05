@@ -8,6 +8,7 @@ import type { CoverageMode } from '../scan.ts';
 import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
+import { currentMeter } from '../../document/operation.ts';
 import { clipCoverage } from '../clip.ts';
 import { compositeKnockout, compositeSpan } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
@@ -127,7 +128,17 @@ export const sampleVisits = (path: FlatPath, band: Bounds): number => {
 };
 
 /**
- * Scans `path` into `coverage` over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it.
+ * The processed bytes the overlapping scan mode is charged before it sorts the `crossings` active on one sample in full, once insertion has used its four moves per crossing: crossings × (8 + ⌊log₂ crossings⌋), which covers the eight passes of the radix sort it runs on 512 crossings or more and the comparison sort it runs on fewer.
+ * The logarithm is taken with integer operations, so that every runtime charges the same.
+ */
+const sortBytes = (crossings: number): number => crossings * (8 + 31 - Math.clz32(crossings));
+
+const chargeSort = (crossings: number): void => {
+  currentMeter().charge(sortBytes(crossings));
+};
+
+/**
+ * Scans `path` into `coverage` over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it, then, in overlapping mode, sortBytes before each full sort of a sample's crossings.
  * scanCoverage reserves its own scratch: eight bytes per cell of the band in accumulate mode, eight bytes per column and 1,036 bytes in overlapping mode, released when it returns.
  */
 export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, coverage: Uint8Array, mode: CoverageMode): void => {
@@ -135,7 +146,7 @@ export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, 
     surface.charges.visits(sampleVisits(path, band));
   }
   surface.charges.cells(bandPixels(band));
-  scanCoverage(path, band, coverage, surface.memory, mode);
+  scanCoverage(path, band, coverage, surface.memory, mode, chargeSort);
 };
 
 /** The coverage of one part of a paint: one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
@@ -147,7 +158,7 @@ export interface PartCoverage {
 /**
  * Computes the coverage of a device-space path under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the path covers no pixel of the clip and the buffer.
  * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel, clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
- * It charges the coverage mode test's steps, 16 bytes per segment flattening emits, a throw of a flattening limit included, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited.
+ * It charges the coverage mode test's steps, 16 bytes per segment flattening emits, a throw of a flattening limit included, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited, and while scanning sortBytes before each full sort of a sample's crossings.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when `use` returns, a throw included; the scan's own scratch is reserved on top of it and released before `use` is called.
  */
 export const withCoverage = <T>(
