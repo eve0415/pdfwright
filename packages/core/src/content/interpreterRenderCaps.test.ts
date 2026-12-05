@@ -1,5 +1,6 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { TestPage } from '../testing/textPdf.ts';
+import type { InspectWarning } from './inspectWarning.ts';
 import type { DrawClip, InterpretOptions } from './interpreter.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -13,6 +14,7 @@ import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
 import { interpretPage } from './interpreter.ts';
+import { OptionalContent } from './optionalContent.ts';
 
 const SIMPLE_FONT: TestObject = { number: 101, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[667]>>' };
 
@@ -209,5 +211,54 @@ describe('clipping paths given without their points', () => {
 
   it('refuses a maxDrawnClipSegments that is not a non-negative safe integer', () => {
     expect(() => clipsOf({ content: '' }, [], { maxDrawnClipSegments: -1 })).toThrow(InvalidArgumentError);
+  });
+});
+
+describe('warnings given to a warning handler', () => {
+  // Group 10 is not listed by OCProperties, which the reader reports once whichever content names it; x is no operator; Nope is no resource; the BMC is not closed.
+  const document = textPdf({
+    pages: [{ content: '/OC /G BDC 0 0 1 1 re f EMC 1 x /Nope Do /OC /G BDC EMC 2 x /T BMC', resources: '/Properties<</G 10 0 R>>' }],
+    objects: [
+      { number: 10, body: '<</Type/OCG/Name(G)>>' },
+      { number: 11, body: '<</Type/OCG/Name(H)>>' },
+    ],
+    catalog: '/OCProperties<</OCGs[11 0 R]/D<<>>>>',
+  });
+  const options = (): InterpretOptions => ({ optionalContent: new OptionalContent(document), draw: () => undefined });
+
+  it('gives the handler each warning in the order the result lists it without one, and keeps none of them', () => {
+    const plain = inOperation(() => interpretPage(document, 0, options()));
+    const given: Array<InspectWarning> = [];
+    const handled = inOperation(() =>
+      interpretPage(document, 0, {
+        ...options(),
+        warning: warning => {
+          given.push(warning);
+        },
+      }),
+    );
+    expect(plain.warnings.map(warning => warning.code)).toStrictEqual([
+      'optional-content',
+      'unknown-operator',
+      'resource-missing',
+      'unknown-operator',
+      'marked-content-unbalanced',
+    ]);
+    expect([given, handled.warnings, handled.complete]).toStrictEqual([plain.warnings, [], plain.complete]);
+    expect(plain.complete).toBe(false);
+  });
+
+  it('keeps no warning of a page of many unknown operators', () => {
+    const many = textPdf({ pages: [{ content: 'x '.repeat(10_000) }] });
+    let given = 0;
+    const result = inOperation(() =>
+      interpretPage(many, 0, {
+        draw: () => undefined,
+        warning: () => {
+          given++;
+        },
+      }),
+    );
+    expect([given, result.warnings.length]).toStrictEqual([10_000, 0]);
   });
 });

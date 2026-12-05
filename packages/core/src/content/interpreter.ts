@@ -480,6 +480,8 @@ export interface InterpretHandlers {
   readonly fontKey?: (key: string) => InterpretControl;
   /** Called with what a renderer draws; without it nothing it alone needs is read, kept or charged. */
   readonly draw?: (event: DrawEvent) => InterpretControl;
+  /** Called with each warning, in the order `InterpretResult.warnings` would list it, instead of adding it there, so that the interpretation keeps none; `complete` is unchanged by it. */
+  readonly warning?: (warning: InspectWarning) => void;
 }
 
 export interface InterpretOptions extends InterpretHandlers {
@@ -1211,8 +1213,18 @@ class Interpreter {
     return this.memo === undefined ? result : { ...result, formReuse: { skipped: this.skippedDraws, pastBounds: this.drawsPastBounds } };
   }
 
+  // Gives a warning to the warning handler, or keeps it for the result.
+  private report(warning: InspectWarning): void {
+    const { warning: handler } = this.handlers;
+    if (handler === undefined) {
+      this.warnings.push(warning);
+    } else {
+      handler(warning);
+    }
+  }
+
   warn(code: InspectWarningCode, detail: string, incomplete: boolean): void {
-    this.warnings.push({ code, detail });
+    this.report({ code, detail });
     if (incomplete) {
       this.complete = false;
     }
@@ -1227,7 +1239,7 @@ class Interpreter {
     for (const warning of membership.warnings) {
       if (!this.reportedWarnings.has(warning)) {
         this.reportedWarnings.add(warning);
-        this.warnings.push(warning);
+        this.report(warning);
       }
     }
     this.complete &&= membership.complete;
