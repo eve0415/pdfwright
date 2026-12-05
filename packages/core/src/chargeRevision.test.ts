@@ -1,4 +1,5 @@
 import type { LoadOptions, LoadedDocument } from '@pdfwright/core';
+import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
 import {
@@ -24,6 +25,7 @@ import {
   srgbProfileBytes,
   walkPaints,
 } from '@pdfwright/core';
+import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
@@ -31,6 +33,8 @@ import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?i
 
 import expected from './chargeRevisionCharges.json';
 import { imageJpeg } from './document/encodedImageFixture.ts';
+import { syntheticCffTable } from './testing/syntheticCff.ts';
+import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 
 const revisionMessage = 'Raise CHARGE_REVISION and record the new charges when a change to charges is intended.';
 const expectedInputs = {
@@ -56,6 +60,19 @@ const expectedInputs = {
   xrefLengthSource: '45894e69bc9e85aa05b56c3ff8ca5c7e08c0bbee4a3aa98fa57d4a338210d335',
   targetSource: '3926102fd5ed56f55583b1a90580131cb1f81c364a2fe54d15f4d5227729e0c8',
   imageSource: '133a931a2f7677cc96db52a2d7bea1ee78538682358bb2b71b1cc1873ae81702',
+  rectangleFillSource: '0e56c7aaab62a1229afa84ec182be0ed707f5a0c58f123b085ad5ead0f866cec',
+  curveFillSource: 'd862377c197224e1522861c43245be6caf869ef614b5073c4f1bd450eb19aa8d',
+  overlappingFillSource: 'a96d6b85a0be9785fc1a782a44c47bd46443fc75e60ea21aa6a7adba2563f1dd',
+  rectangleClipsSource: '89c47f780f1476d65ab7bfab688782b4f402da6a527d88c3e7f084317fd31029',
+  maskClipsSource: 'bff764b7061de874377ab14bbdfb407599c33ca134e62ae5ccbc3c3ed916ba8e',
+  trueTypeProgram: '9ef62b0d7778ff83fd94f21253107bc9255ebd74a6617bbbffb2edc7f991f110',
+  trueTypeTextSource: '7fd9997f2b80e13eb62affeb125ce93cc229b2e5bfae6ba8fd6385f63847361b',
+  compositeGlyphSource: '063df079c1e6f3f703d209d94756c4d5de76aa3621f8447d10c31fa5420ff685',
+  textClipSource: '49e15856c938fa8b266ac925c709beb175c5168450dfb08969e220cee123e83b',
+  cffTextSource: 'fb432cdf53fc263d9852b3c6a918b6cd4bd5678caba6bfcc2348a1f0079772b4',
+  providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
+  tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
+  shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -414,6 +431,137 @@ const rangeSource = (): Uint8Array<ArrayBuffer> =>
     { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.1 0.9 0.4 0]/N 1>>' },
   ]);
 
+// Drawn at 72 pixels per inch, each point of the 40 by 30 point pages below is one pixel.
+const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
+
+// A one-page PDF 40 by 30 points: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
+const renderSource = (resources: string, content: string, objects: ReadonlyArray<TestObject> = []): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 4, body: streamBody('', content) },
+        ...objects,
+      ],
+    },
+  ]).bytes;
+
+// A closed path of four Bézier curves around (20, 15) with radii 14 and 13, which flattening turns into many lines.
+const CURVE = '20 2 m 27.7 2 34 7.8 34 15 c 34 22.2 27.7 28 20 28 c 12.3 28 6 22.2 6 15 c 6 7.8 12.3 2 20 2 c h';
+
+// A rectangle 29 by 17: its band of 493 pixels is swept once and composited once, 986 cells; its move and three lines are 4 recorded points, and its three lines and closing line 4 flattened segments.
+const rectangleFillSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 rg 3 4 29 17 re f');
+
+// The curved path filled: its move and four curves are 13 recorded points, which flattening at a tenth of a pixel turns into 33 segments.
+const curveFillSource = (): Uint8Array<ArrayBuffer> => renderSource('', `0 0 1 rg ${CURVE} f`);
+
+// Two rectangles wound the same way that cross, where the winding number reaches 2, so the fill is scanned in the overlapping mode.
+// Its vertical edges, two 10 rows high and two 24 rows high, take 64 samples a row: (2 × 10 + 2 × 24) × 64 = 4,352 sample-edge visits.
+const overlappingFillSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 rg 3 4 20 10 re 10 2 8 24 re f');
+
+// Two nested rectangular clips, which narrow the clip's rectangle without a mask: 2 clip nodes and 8 recorded points, then a fill of the page within them, whose band is the inner clip's 300 pixels.
+const rectangleClipsSource = (): Uint8Array<ArrayBuffer> => renderSource('', 'q 2 2 36 26 re W n q 5 4 20 15 re W n 0 0 1 rg 0 0 40 30 re f Q Q');
+
+// The curved clip and inside it a triangle clip, each a mask: 33 and 3 flattened segments, and the triangle's mask of 672 pixels intersected with the curve's; then a fill of the page within them.
+const maskClipsSource = (): Uint8Array<ArrayBuffer> => renderSource('', `q ${CURVE} W n 4 3 m 37 9 l 12 27 l h W n 0 0 1 rg 0 0 40 30 re f Q`);
+
+// A TrueType font, object 10, whose descriptor 11 embeds `program` as FontFile2 in object 12, or embeds none when `program` is undefined; Flags 32 makes it nonsymbolic, so codes select glyphs by name through the (3, 1) cmap subtable.
+const trueTypeFontObjects = (program: Uint8Array | undefined): ReadonlyArray<TestObject> => [
+  {
+    number: 10,
+    body: '<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 67/Widths[500 500 600]/FontDescriptor 11 0 R>>',
+  },
+  { number: 11, body: `<</Type/FontDescriptor/FontName/Boxes/Flags 32/Ascent 800/Descent -200${program === undefined ? '' : '/FontFile2 12 0 R'}>>` },
+  ...(program === undefined ? [] : [{ number: 12, body: streamBody('', latin1Text(program)) }]),
+];
+
+// Glyph A is a rectangle of 4 points, B a contour of 3 points with an off-curve one, and C a composite of two component records placing A and B.
+const trueTypeProgram = (): Uint8Array =>
+  syntheticTrueType({
+    name: 'Boxes',
+    glyphs: [
+      { advance: 500 },
+      { advance: 500, box: [40, 0, 460, 700] },
+      {
+        advance: 500,
+        box: [0, 0, 500, 700],
+        contours: [
+          [
+            [0, 0, true],
+            [500, 0, true],
+            [250, 700, false],
+          ],
+        ],
+      },
+      {
+        advance: 600,
+        box: [0, 0, 600, 700],
+        components: [
+          { glyph: 1, offset: [0, 0] },
+          { glyph: 2, offset: [100, 0] },
+        ],
+      },
+    ],
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+      [0x43, 3],
+    ],
+  });
+
+// A, B and A again at 20 points: the second A is taken from the outline cache, which charges nothing, so A's 4 points are read and held in its outline and B's 3 likewise, 14 points.
+const trueTypeTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (ABA) Tj ET', trueTypeFontObjects(program));
+
+// C alone at 20 points: its 2 component records, and the 4 + 3 points of the glyphs they place read, copied into C and held in its outline, 21 points; where A and B overlap the winding reaches 2, so the glyph is scanned in the overlapping mode.
+const compositeGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 8 6 Td (C) Tj ET', trueTypeFontObjects(program));
+
+// A and B in render mode 7, which adds them to the clip: 2 clip glyphs in 1 clip node, each scanned into the mask in the overlapping mode, then a fill of the page within them.
+const textClipSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', 'BT /F1 24 Tf 7 Tr 3 5 Td (AB) Tj ET 0 0 1 rg 0 0 40 30 re f', trueTypeFontObjects(program));
+
+// A CFF font whose glyphs A (SID 34) and B (SID 35) are rectangles, embedded as FontFile3 with Subtype Type1C; showing A, B and A again builds two outlines of 5 points each.
+const cffProgram = (): Uint8Array =>
+  syntheticCffTable({
+    name: 'CffBoxes',
+    characters: [],
+    glyphs: [{ advance: 0 }, { advance: 600, box: [50, 0, 550, 700], sid: 34 }, { advance: 500, box: [0, 100, 450, 600], sid: 35 }],
+  }).bytes;
+
+const cffTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (ABA) Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type1/BaseFont/CffBoxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[600 500]/FontDescriptor 11 0 R>>',
+    },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/CffBoxes/Flags 32/Ascent 800/Descent -200/FontFile3 12 0 R>>' },
+    { number: 12, body: streamBody('/Subtype/Type1C', latin1Text(program)) },
+  ]);
+
+// The TrueType text with no program embedded, which a fontProvider supplies; the program's length is charged once.
+const providedFontSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (ABA) Tj ET', trueTypeFontObjects(undefined));
+
+// Two tints of a Separation space whose tint transform is a Type 2 function, and one of a space whose Type 4 transform pops more values than it is given: 3 evaluations, 1 of which fails.
+const tintSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ColorSpace<</Gold[/Separation/Gold/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.2 0.8 0.1]/N 1>>]/Broken[/Separation/Broken/DeviceCMYK 10 0 R]>>',
+    '/Gold cs 0.3 scn 3 4 10 10 re f 0.7 scn 15 4 10 10 re f /Broken cs 0.5 scn 27 4 10 10 re f',
+    [{ number: 10, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', '{ pop pop pop }') }],
+  );
+
+// An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
+const shadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Shading<</Sh<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 40 0]/Function<</FunctionType 2/Domain[0 1]/C0[0.1 0.8 0.3]/C1[0.9 0.4 0.2]/N 1>>>>>>',
+    'q 3 4 30 20 re W n /Sh sh Q',
+  );
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 const hashBytes = async (entries: Readonly<Record<string, Uint8Array<ArrayBuffer>>>) =>
   Object.fromEntries(await Promise.all(Object.entries(entries).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
@@ -492,6 +640,12 @@ const charged = (input: Input, call: (document: LoadedDocument) => void): number
     };
   });
 
+// The processed bytes renderPage charges for the first page of `input` at 72 pixels per inch.
+const rendered = (input: Input, options: RenderPageOptions = {}): number =>
+  charged(input, document => {
+    renderPage(document, 0, { size: PPI_72, ...options });
+  });
+
 // The processed bytes of placing the first page of `source` into a loaded `target` and drawing it on the target's first page, which writes the placed objects into the target, charged to a budget that lists both.
 const drawnPlacement = (source: Input, target: Input): number =>
   chargedOn(() => {
@@ -546,6 +700,19 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     jpeg: Uint8Array.from(imageJpeg(3)),
     sourceRgbProfile: Uint8Array.from(conversionOptions.sourceRgbProfile),
     outputProfile: Uint8Array.from(conversionOptions.outputProfile),
+    rectangleFillSource: rectangleFillSource(),
+    curveFillSource: curveFillSource(),
+    overlappingFillSource: overlappingFillSource(),
+    rectangleClipsSource: rectangleClipsSource(),
+    maskClipsSource: maskClipsSource(),
+    trueTypeProgram: Uint8Array.from(trueTypeProgram()),
+    trueTypeTextSource: trueTypeTextSource(trueTypeProgram()),
+    compositeGlyphSource: compositeGlyphSource(trueTypeProgram()),
+    textClipSource: textClipSource(trueTypeProgram()),
+    cffTextSource: cffTextSource(cffProgram()),
+    providedFontSource: providedFontSource(),
+    tintSource: tintSource(),
+    shadingSource: shadingSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -696,6 +863,18 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'budget.firstEntry': twoEntries[0],
     'budget.bothEntries': twoEntries[1],
     'budget.refusedInside': refusedInside,
+    'renderPage.rectangleFill': rendered(inputs.rectangleFillSource),
+    'renderPage.curveFill': rendered(inputs.curveFillSource),
+    'renderPage.overlappingFill': rendered(inputs.overlappingFillSource),
+    'renderPage.rectangleClips': rendered(inputs.rectangleClipsSource),
+    'renderPage.maskClips': rendered(inputs.maskClipsSource),
+    'renderPage.trueTypeText': rendered(inputs.trueTypeTextSource),
+    'renderPage.compositeGlyph': rendered(inputs.compositeGlyphSource),
+    'renderPage.textClip': rendered(inputs.textClipSource),
+    'renderPage.cffText': rendered(inputs.cffTextSource),
+    'renderPage.providedFont': rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
+    'renderPage.tintTransforms': rendered(inputs.tintSource),
+    'renderPage.shading': rendered(inputs.shadingSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
