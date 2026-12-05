@@ -83,6 +83,7 @@ const expectedInputs = {
   failedShadingFunctionSource: '6363674dc626bd70b745accac786205873ed681fd464c65ac71ed3a1dd44a167',
   clippedFillLimitSource: '00bcd93652b641f639b4edbe562bd975fb196ecb325359d163693f493cece139',
   clippedKnockoutSource: 'cd81dbaf7987c46a1c31994170a93a1251692f8b7e8c2af1ff3fced453bbf82f',
+  shadingFunctionArraySource: '7cb2a5a5f7337908dbb864bfdb8e5ebcd0a95dfd6374fbd2ccdb758902dc67ee',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -580,6 +581,15 @@ const tintSource = (): Uint8Array<ArrayBuffer> =>
 // A rectangle filled and stroked with B under a clip whose right side cuts pixels in half: both parts are scanned within the clip's pixels, and the clip's coverage over the union of their bands is charged as cells.
 const clippedKnockoutSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 14.5 30 re W n 1 0 0 rg 0 0 1 RG 2 w 4 4 32 22 re B');
 
+// Two axial shadings in DeviceRGB painted with sh inside a rectangular clip: the first's Function is an array naming one indirect function twice and another once, which one reader builds, and whose three functions the paint evaluates; the second's names four functions for three components and is skipped before any is built, charging nothing for them.
+const shadingFunctionArraySource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R/Wrong 13 0 R>>', '4 4 20 10 re W n /Sh sh /Wrong sh', [
+    { number: 10, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 40 0]/Function[11 0 R 11 0 R 12 0 R]>>' },
+    { number: 13, body: '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 40 0]/Function[11 0 R 11 0 R 12 0 R 12 0 R]>>' },
+    { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[0.2]/C1[0.6]/N 1>>' },
+    { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0[0.1]/C1[0.9]/N 1>>' },
+  ]);
+
 // A right angle 2 wide, stroked: the stroker emits the outline's points, and filling the outline flattens and scans it.
 const strokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 2 w 4 4 m 36 4 l 36 26 l S');
 
@@ -771,6 +781,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     shadingSource: shadingSource(),
     strokeSource: strokeSource(),
     clippedKnockoutSource: clippedKnockoutSource(),
+    shadingFunctionArraySource: shadingFunctionArraySource(),
     dashedStrokeSource: dashedStrokeSource(),
     segmentLimitSource: segmentLimitSource(),
     imagePlaceholderSource: imagePlaceholderSource(),
@@ -951,6 +962,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.failedShadingFunction': rendered(inputs.failedShadingFunctionSource),
     'renderPage.clippedFillLimit': rendered(inputs.clippedFillLimitSource),
     'renderPage.clippedKnockout': rendered(inputs.clippedKnockoutSource),
+    'renderPage.shadingFunctionArray': rendered(inputs.shadingFunctionArraySource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
