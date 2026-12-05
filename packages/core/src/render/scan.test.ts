@@ -318,7 +318,8 @@ describe('ordering the crossings of the overlapping scan', () => {
     expect(scanSorting(strips, { left: 0, top: 0, right: 1, bottom: 2 })).toStrictEqual({ sorts: [128], coverage: [153, 153] });
   });
 
-  it('skips the rows between edges and resumes on the row where the next edge begins', () => {
+  // Whether the scan skips the rows between the shapes or samples them is not seen here: both write the same coverage and sort nothing.
+  it('writes no coverage on the rows between two shapes and the coverage of the next shape from the row where its edges begin', () => {
     const shapes = [rectangle(0.5, 0.25, 1, 0.75), rectangle(0, 2.5, 1, 3.25)];
     expect(scanSorting(shapes, { left: 0, top: 0, right: 1, bottom: 5 })).toStrictEqual({ sorts: [], coverage: [64, 0, 128, 64, 0] });
   });
