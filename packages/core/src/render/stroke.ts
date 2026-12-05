@@ -1,8 +1,10 @@
 import type { StrokeLine, StrokeRun } from './dash.ts';
 import type { FlatPath, FlatSubpath, Point } from './path.ts';
 
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+
 import { DashPattern } from './dash.ts';
-import { PathSegments, checkPoint, samePoint } from './path.ts';
+import { PATH_TOLERANCE, PathSegments, checkPoint, samePoint } from './path.ts';
 
 type Cap = 'butt' | 'round' | 'square';
 type Join = 'miter' | 'round' | 'bevel';
@@ -61,24 +63,31 @@ const linesOf = (start: Point, points: ReadonlyArray<Point>, closed: boolean): R
 
 type Emit = (p: Point) => void;
 
-// Half-angle identities give cos(pi/16), the largest angular step in the round outline.
-const COS_EIGHTH = Math.sqrt((1 + Math.sqrt(0.5)) / 2);
-const COS_STEP = Math.sqrt((1 + COS_EIGHTH) / 2) - 2 * Number.EPSILON;
+// A branch stops after 16 bisections, when a single arc can already exhaust the 65,536-segment outline budget.
+const MAX_ARC_DEPTH = 16;
 
-const arc = (emit: Emit, centre: Point, radius: number, a: Point, b: Point, depth = 4): void => {
-  if (depth > 0 && dot(a, b) < COS_STEP) {
-    const dx = a.x + b.x;
-    const dy = a.y + b.y;
-    const scale = Math.max(Math.abs(dx), Math.abs(dy));
-    const x = dx / scale;
-    const y = dy / scale;
-    const length = Math.sqrt(x * x + y * y);
-    const middle = { x: x / length, y: y / length };
-    arc(emit, centre, radius, a, middle, depth - 1);
-    arc(emit, centre, radius, middle, b, depth - 1);
-  } else {
+const arc = (emit: Emit, centre: Point, radius: number, a: Point, b: Point, depth = MAX_ARC_DEPTH): void => {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const cosineHalf = Math.sqrt(Math.max(0, (1 + dot(a, b)) / 2));
+  // The unit chord squared is four times sin² of the half-angle.
+  const sagitta = radius * ((dx * dx + dy * dy) / (4 * (1 + cosineHalf)));
+  if (sagitta <= PATH_TOLERANCE) {
     emit(offset(centre, b, radius));
+    return;
   }
+  if (depth === 0) {
+    throw new ResourceLimitError('render-path-segments', 'A round stroke exceeds the outline segment limit at a tolerance of one tenth of a pixel.');
+  }
+  const x = a.x + b.x;
+  const y = a.y + b.y;
+  const scale = Math.max(Math.abs(x), Math.abs(y));
+  const scaledX = x / scale;
+  const scaledY = y / scale;
+  const length = Math.sqrt(scaledX * scaledX + scaledY * scaledY);
+  const middle = { x: scaledX / length, y: scaledY / length };
+  arc(emit, centre, radius, a, middle, depth - 1);
+  arc(emit, centre, radius, middle, b, depth - 1);
 };
 
 const halfCircle = (emit: Emit, centre: Point, radius: number, from: Point, through: Point): void => {

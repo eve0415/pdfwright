@@ -24,13 +24,7 @@ const box = (l: number, t: number, r: number, b: number): FlatSubpath => subpath
 
 const quarter: ReadonlyArray<readonly [number, number]> = [
   [1, 0],
-  [0.9807852804032304, 0.1950903220161283],
-  [0.9238795325112867, 0.3826834323650898],
-  [0.8314696123025452, 0.5555702330196022],
   [Math.sqrt(0.5), Math.sqrt(0.5)],
-  [0.5555702330196022, 0.8314696123025452],
-  [0.3826834323650898, 0.9238795325112867],
-  [0.1950903220161283, 0.9807852804032304],
   [0, 1],
 ];
 
@@ -134,4 +128,35 @@ it('limits dash work even for gaps and zero-length dashes', () => {
   const over = (): FlatPath => strokePath(beyond, style);
   expect(over).toThrow(ResourceLimitError);
   expect(over).toThrow(expect.objectContaining({ reason: 'render-dash-steps' }));
+});
+
+it('keeps chords of a 100-pixel-radius cap and join within a tenth of the circle', () => {
+  const input = path(subpath(p(-300, 0), p(0, 0), p(-180, 240)));
+  const { subpaths } = strokePath(input, { width: 200, cap: 'round', join: 'round' });
+  const [outline] = subpaths;
+  if (outline === undefined) {
+    throw new Error('Expected a stroke outline.');
+  }
+  const points = [outline.start, ...outline.points];
+  const chordErrors = [p(-300, 0), p(0, 0), p(-180, 240)].map(centre => {
+    let greatest = 0;
+    for (const [index, a] of points.entries()) {
+      const b = points[index + 1] ?? outline.start;
+      const ar = Math.sqrt((a.x - centre.x) * (a.x - centre.x) + (a.y - centre.y) * (a.y - centre.y));
+      const br = Math.sqrt((b.x - centre.x) * (b.x - centre.x) + (b.y - centre.y) * (b.y - centre.y));
+      if (Math.abs(ar - 100) < 1e-9 && Math.abs(br - 100) < 1e-9) {
+        const mx = (a.x + b.x) / 2 - centre.x;
+        const my = (a.y + b.y) / 2 - centre.y;
+        greatest = Math.max(greatest, 100 - Math.sqrt(mx * mx + my * my));
+      }
+    }
+    return greatest;
+  });
+  expect(chordErrors.map(error => error > 0 && error <= 0.1)).toStrictEqual([true, true, true]);
+});
+
+it('outlines 5,000 round dots within the path segment limit', () => {
+  const input = path(subpath(p(0, 0), p(4999, 0)));
+  const { subpaths } = strokePath(input, { width: 1, cap: 'round', dash: [0, 1] });
+  expect(subpaths.map(({ start }) => start)).toStrictEqual(Array.from({ length: 5000 }, (_, i) => p(i + 0.5, 0)));
 });

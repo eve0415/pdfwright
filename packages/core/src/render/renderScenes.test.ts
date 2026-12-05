@@ -66,6 +66,6 @@ it('pins the RGBA bytes of a filled cubic, a clipped dashed stroke and a round d
   expect([filled, clippedStroke, await digest(rgba)]).toStrictEqual([
     '2ae133dd062a93c047b4dd06e7de89fe33b295e215e2f6ad873ffe618436a072',
     '50aa7658d1aceff691c14bd873b3bb41d24c09258f61c77161b438af4436160a',
-    '9cb7b1363c942dc08e111682230db369fa3ae2a26571a2092abdcd849e465922',
+    'dc89f0904ba866149fdcea3c8decea47284189f85d762983d4439193443f34fc',
   ]);
 });

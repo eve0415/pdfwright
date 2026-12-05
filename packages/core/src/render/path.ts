@@ -42,6 +42,8 @@ export interface FlatPath {
   readonly fillRule: FillRule;
 }
 
+export const PATH_TOLERANCE = 0.1;
+
 /** A flattened path or stroke outline can retain at most 65,536 line and close segments. */
 export const MAX_PATH_SEGMENTS = 65_536;
 

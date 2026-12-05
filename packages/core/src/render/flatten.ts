@@ -2,9 +2,8 @@ import type { DevicePath, FlatPath, FlatSubpath, Point } from './path.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { MAX_PATH_SEGMENTS, PathSegments, checkPoint } from './path.ts';
+import { MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, checkPoint } from './path.ts';
 
-const TOLERANCE = 0.1;
 const MAX_DEPTH = 16;
 
 interface FlattenLimits {
@@ -22,7 +21,7 @@ const nearChord = (point: Point, from: Point, length: number, ux: number, uy: nu
   const projection = Math.max(0, Math.min(length, dx * ux + dy * uy));
   const x = dx - projection * ux;
   const y = dy - projection * uy;
-  return x * x + y * y <= TOLERANCE * TOLERANCE;
+  return x * x + y * y <= PATH_TOLERANCE * PATH_TOLERANCE;
 };
 
 const flatEnough = (a: Point, b: Point, c: Point, d: Point): boolean => {
