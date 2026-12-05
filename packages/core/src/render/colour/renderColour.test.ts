@@ -17,10 +17,11 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
-import { streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
@@ -56,7 +57,9 @@ interface Painted {
 }
 
 // The fill space and colour of each fill a page paints, resolved as a renderer resolves them, with the warnings resolving gave.
-const paintsOf = (input: TextPdf): { readonly paints: Array<Painted>; readonly warnings: ReadonlyArray<RenderColourWarning> } =>
+const paintsOf = (
+  input: TextPdf,
+): { readonly paints: Array<Painted>; readonly warnings: ReadonlyArray<RenderColourWarning>; readonly colours: RenderColours } =>
   inOperation(() => {
     const document = loadDocument(textPdfBytes(input));
     const internals = internalsOf(document);
@@ -75,7 +78,7 @@ const paintsOf = (input: TextPdf): { readonly paints: Array<Painted>; readonly w
         return undefined;
       },
     });
-    return { paints, warnings: colours.warnings };
+    return { paints, warnings: colours.warnings, colours };
   });
 
 const rgb = (value: number): Array<number> => [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
@@ -362,6 +365,93 @@ describe('fallbacks', () => {
     expect(nestedSpace(32)?.kind).toBe('pattern');
     expect(() => nestedSpace(33)).toThrow(expect.objectContaining({ reason: 'color-space-depth' }));
     expect(() => nestedSpace(33)).toThrow(ResourceLimitError);
+  });
+});
+
+// A stream of `dictionary` whose data, FlateDecode-compressed, decodes to `length` zero bytes.
+const zeroStream = (number: number, dictionary: string, length: number): TestObject => ({
+  number,
+  body: streamBody(`${dictionary}/Filter/FlateDecode`, latin1Text(deflateZlib(new Uint8Array(length)))),
+});
+
+// The space of each fill of a page painting `count` Lab spaces in turn and then the first again.
+const labTurns = (count: number): Array<RenderSpace> => {
+  const names = Array.from({ length: count }, (_, index) => `L${String(index)}`);
+  return paintsOf({
+    pages: [
+      {
+        content: [...names, 'L0'].map(name => `/${name} cs 50 0 0 sc 0 0 1 1 re f`).join(' '),
+        resources: `/ColorSpace<<${names.map(name => `/${name}[/Lab<</WhitePoint[0.9642 1 0.8249]>>]`).join('')}>>`,
+      },
+    ],
+  }).paints.map(paint => paint.space);
+};
+
+// A sampled function of `size` zero samples from 0 to 1.
+const sampled = (number: number, size: number): TestObject =>
+  zeroStream(number, `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8`, size);
+
+describe('kept spaces', () => {
+  it('counts an Indexed space as the lookup bytes its entries use and their palette, however long its lookup stream', () => {
+    // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: 3 bytes of lookup and a 4-byte colour each, and DeviceRGB, kept by name, holds nothing.
+    const objects = Array.from({ length: 20 }, (_, index) => zeroStream(100 + index, '', 65_536));
+    const names = objects.map((_, index) => `I${String(index)}`);
+    const { paints, colours } = paintsOf({
+      pages: [
+        {
+          content: names.map(name => `/${name} cs 0 sc 0 0 1 1 re f`).join(' '),
+          resources: `/ColorSpace<<${names.map((name, index) => `/${name}[/Indexed/DeviceRGB 0 ${String(100 + index)} 0 R]`).join('')}>>`,
+        },
+      ],
+      objects,
+    });
+    expect(paints.map(shown)).toStrictEqual(names.map(() => [0, 0, 0]));
+    expect(colours.keptBytes).toBe(20 * 7);
+  });
+
+  it('keeps no conversion of a Default space it does not use, so a space naming the same profile counts it', () => {
+    // DefaultCMYK names a three-component profile of 480 bytes, which DeviceCMYK cannot use; the ICCBased space then parses it for itself.
+    const { paints, warnings, colours } = paintsOf({
+      pages: [
+        { content: `${C1} k 0 0 1 1 re f /P cs 0.3 0.6 0.1 sc 0 0 1 1 re f`, resources: '/ColorSpace<</DefaultCMYK[/ICCBased 100 0 R]/P[/ICCBased 100 0 R]>>' },
+      ],
+      objects: [iccStream(100, 3, displayP3Bytes)],
+    });
+    expect(paints.map(shown)).toStrictEqual([C1_BUILT_IN, P3_COLOUR]);
+    expect(warnings.map(warning => warning.kind)).toStrictEqual(['default-space-unusable']);
+    expect(displayP3Bytes.length).toBe(480);
+    expect(colours.keptBytes).toBe(480);
+  });
+
+  it('keeps 256 spaces and drops them all for the 257th', () => {
+    const kept = labTurns(256);
+    expect(kept[256]).toBe(kept[0]);
+    const dropped = labTurns(257);
+    expect(dropped[257]).not.toBe(dropped[0]);
+  });
+
+  it('keeps spaces that hold 16 MiB in all and drops them all for one byte more', () => {
+    // Separation spaces A and B over DeviceGray, which is kept by name and holds nothing, painted A, B, A; their sampled tint transforms hold their decoded samples, A 8 MiB and B 8 MiB, or 8 MiB and one byte.
+    const half = 8 * 1024 * 1024;
+    const turns = (second: number) => {
+      const { paints, colours } = paintsOf({
+        pages: [
+          {
+            content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f /A cs 0 sc 0 0 1 1 re f',
+            resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]>>',
+          },
+        ],
+        objects: [sampled(100, half), sampled(101, second)],
+      });
+      return { spaces: paints.map(paint => paint.space), bytes: colours.keptBytes };
+    };
+    const kept = turns(half);
+    expect(kept.spaces[2]).toBe(kept.spaces[0]);
+    expect(kept.bytes).toBe(2 * half);
+    // B's extra byte drops A, and A, kept again, drops B.
+    const dropped = turns(half + 1);
+    expect(dropped.spaces[2]).not.toBe(dropped.spaces[0]);
+    expect(dropped.bytes).toBe(half);
   });
 });
 
