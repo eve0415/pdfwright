@@ -47,11 +47,21 @@ export const OUTLINE_COMPONENT_BYTES = 16;
  * - `not-embedded`: the font descriptor holds no font program, as for the standard 14 fonts;
  * - `type1`: the program is a Type 1 program (FontFile), which is not read;
  * - `cff2`: the program has CFF2 outlines, which are not read;
- * - `unsupported-program`: the program is of another kind or uses a feature that is not read, such as a synthetic CFF font, the predefined Expert charsets or encoding, or a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType;
+ * - `unsupported-program`: the program is of another kind or uses a feature that is not read, such as a synthetic CFF font, the predefined Expert charsets or encoding, a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType, or a program read in place of a Type 0 font's that is not a CID-keyed CFF program;
  * - `damaged`: the program, its stream or the glyph's charstring or glyf entry cannot be read;
  * - `cid-unknown`: the code's CID depends on a predefined CMap that was not supplied.
  */
 export type CannotDrawReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged' | 'cid-unknown';
+
+/** Why a font's program as a whole cannot be drawn: a CannotDrawReason other than `cid-unknown`, which concerns one code, with `damaged` meaning that the program or its stream cannot be read. */
+export type ProgramCannotDrawReason = Exclude<CannotDrawReason, 'cid-unknown'>;
+
+/**
+ * Whether a font's program as a whole can be drawn, as FontOutlines `program` gives it:
+ * - `drawable`: the program was read, or the font is a Type 3 font, whose glyphs are content streams; single glyphs may still give `cannot-draw`, for a charstring or glyf entry that cannot be read, a CID that is unknown, a charset or built-in encoding that is not read or cannot be read, or a CIDToGIDMap that cannot be read;
+ * - `cannot-draw`: no glyph can be drawn from it, for the reason given, with a detail.
+ */
+export type ProgramStatus = { readonly kind: 'drawable' } | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly detail: string };
 
 /**
  * A glyph's outline, or why it has none:
@@ -89,14 +99,16 @@ interface Refusal {
 export interface FontOutlines {
   /** The outline of a glyph of a string the font split (FontModel `glyphs`). */
   readonly outline: (glyph: FontGlyph) => GlyphOutlineResult;
+  /** Whether the program as a whole can be drawn, reading it on the first call as `outline` does; throws only the ResourceLimitError reading the program can throw. */
+  readonly program: () => ProgramStatus;
 }
 
 type Program =
   | { readonly kind: 'cff'; readonly cff: CffOutlines; readonly tables: ((tag: string) => Uint8Array | undefined) | undefined }
   | { readonly kind: 'truetype'; readonly outlines: TrueTypeOutlines; readonly tables: (tag: string) => Uint8Array | undefined }
-  | { readonly kind: 'none'; readonly reason: CannotDrawReason; readonly detail: string; readonly offset: number | undefined };
+  | { readonly kind: 'none'; readonly reason: ProgramCannotDrawReason; readonly detail: string; readonly offset: number | undefined };
 
-const none = (reason: CannotDrawReason, detail: string, offset?: number): Program => ({ kind: 'none', reason, detail, offset });
+const none = (reason: ProgramCannotDrawReason, detail: string, offset?: number): Program => ({ kind: 'none', reason, detail, offset });
 
 // The reason a program that fails to read cannot be drawn: damage for a ParseError, CFF2 or another unread feature for an UnsupportedFeatureError.
 const refusal = (error: unknown): Program | undefined => {
@@ -126,6 +138,39 @@ const sfntProgram = (data: Uint8Array): Program => {
   return none('damaged', 'the program has neither CFF nor glyf outlines');
 };
 
+// A program read through `read`, with a ParseError or UnsupportedFeatureError it throws turned into the reason the program cannot be drawn.
+const tolerant = (read: () => Program): Program => {
+  try {
+    return read();
+  } catch (error) {
+    const reason = refusal(error);
+    if (reason === undefined) {
+      throw error;
+    }
+    return reason;
+  }
+};
+
+// The sfntVersion values of a TrueType or OpenType program (the OpenType specification's font file chapter): 0x00010000, 'true' and 'OTTO'.
+const SFNT_VERSIONS = new Set([0x00_01_00_00, 0x74_72_75_65, 0x4f_54_54_4f]);
+
+// A program given in place of the descriptor's, read as if the descriptor embedded it: an sfnt as a FontFile2 or FontFile3 OpenType program is read, anything else as bare CFF, FontFile3 Type1C.
+// For a Type 0 font only a CID-keyed CFF program is used, bare or as the `CFF ` table of an sfnt, since it maps CIDs to glyphs through its own charset; a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for, which no other TrueType program shares (ISO 32000-1:2008, 9.7.4.2).
+const replacementProgram = (data: Uint8Array, type0: boolean): Program =>
+  tolerant(() => {
+    const sfnt = SFNT_VERSIONS.has(sfntReader(data).u32(0));
+    if (type0 && sfnt && findTable(data, 'CFF ') === undefined) {
+      return findTable(data, 'CFF2') === undefined
+        ? none('unsupported-program', 'a program without CFF outlines cannot replace the program of a Type 0 font')
+        : none('cff2', 'the OpenType program has CFF2 outlines');
+    }
+    const read: Program = sfnt ? sfntProgram(data) : { kind: 'cff', cff: readCffOutlines(data), tables: undefined };
+    if (type0 && read.kind === 'cff' && read.cff.layout.keying !== 'cid') {
+      return none('unsupported-program', 'a name-keyed CFF program cannot replace the program of a Type 0 font');
+    }
+    return read;
+  });
+
 // ISO 32000-1:2008, Table 122 and Table 126: FontFile holds a Type 1 program, FontFile2 a TrueType program, and FontFile3 a program its Subtype names, Type1C and CIDFontType0C bare CFF and OpenType (PDF 1.6) an OpenType font.
 const readProgram = (source: FontSource, descriptor: ReturnType<typeof readDescriptor>): Program => {
   const stream = (key: Uint8Array): PdfStream | undefined => {
@@ -148,15 +193,9 @@ const readProgram = (source: FontSource, descriptor: ReturnType<typeof readDescr
   if (typeof data === 'string') {
     return none('damaged', `the font program stream cannot be decoded: ${data}`);
   }
-  try {
-    return subtype === 'Type1C' || subtype === 'CIDFontType0C' ? { kind: 'cff', cff: readCffOutlines(data), tables: undefined } : sfntProgram(data);
-  } catch (error) {
-    const reason = refusal(error);
-    if (reason === undefined) {
-      throw error;
-    }
-    return reason;
-  }
+  return tolerant(() =>
+    subtype === 'Type1C' || subtype === 'CIDFontType0C' ? { kind: 'cff', cff: readCffOutlines(data), tables: undefined } : sfntProgram(data),
+  );
 };
 
 /** How a simple font's encoding gives a CFF glyph: by the glyph name the font's Encoding gives every code, by the program's built-in encoding for every code, or by the name for the codes Differences lists and by the built-in encoding for the rest. */
@@ -226,19 +265,27 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * - a simple font with a CFF program maps the code to a glyph name through the font's Encoding and Differences, the name to a glyph through the charset, and the code to a glyph through the program's built-in encoding where the Encoding defers to it (9.6.6.1, Table 114);
  * - a simple font with a TrueType program selects as simpleTrueTypeGlyph describes (9.6.6.4).
  * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
+ * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above. For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
+ * Results are kept in `cache` under the font's key whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
  * The program is decoded and parsed on the first call, through `decodedData`, and kept for the life of the returned value; each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws; a result taken from the cache charges nothing.
  * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`; only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for an outline past the limits of GlyphPathBuilder and readTrueTypeOutlines.
  */
-export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOutlineCache, work: OutlineWork = { points: 0, components: 0 }): FontOutlines => {
+export const fontOutlines = (
+  source: FontSource,
+  font: FontModel,
+  cache: GlyphOutlineCache,
+  work: OutlineWork = { points: 0, components: 0 },
+  replacement?: Uint8Array,
+): FontOutlines => {
   if (font.subtype === 'Type3') {
-    return { outline: () => ({ kind: 'type3' }) };
+    return { outline: () => ({ kind: 'type3' }), program: () => ({ kind: 'drawable' }) };
   }
   const descriptor = readDescriptor(source, font.descendant?.dictionary ?? font.dictionary);
   let program: Program | undefined;
   let codes: CffCodes | undefined;
   let selection: Omit<SimpleTrueTypeInput, 'code' | 'name'> | undefined;
   const programOf = (): Program => {
-    program ??= readProgram(source, descriptor);
+    program ??= replacement === undefined ? readProgram(source, descriptor) : replacementProgram(replacement, font.subtype === 'Type0');
     return program;
   };
 
@@ -363,6 +410,10 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
   };
 
   return {
+    program: () => {
+      const chosen = programOf();
+      return chosen.kind === 'none' ? { kind: 'cannot-draw', reason: chosen.reason, detail: chosen.detail } : { kind: 'drawable' };
+    },
     outline: glyph => {
       if (font.subtype === 'Type0' && glyph.cid === undefined) {
         return cannotDraw(glyph, 'cid-unknown', `the CID depends on the CMap ${glyph.cmapUnavailable ?? ''}, which was not supplied`);
