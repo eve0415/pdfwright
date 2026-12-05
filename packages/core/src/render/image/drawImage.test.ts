@@ -3,6 +3,8 @@ import type { RenderWarning } from '../page/renderWarnings.ts';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -283,6 +285,39 @@ describe('warnings', () => {
   it('warns once for the inline image masks of one content stream', () => {
     const page = render(`${INLINE_MASK} 1 0 0 1 2 0 cm ${INLINE_MASK}`);
     expect(page.warnings).toStrictEqual([inlineWarning("the page's content")]);
+  });
+
+  it('names an image by the name its resources give it when the page is drawn again after they change', () => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '/Im1 Do /Im9 Do', resources: '/XObject 50 0 R', entries: '/CropBox[0 0 8 6]' }],
+        objects: [
+          { number: 50, body: '<</Im1 100 0 R>>' },
+          { number: 100, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'zzzz') },
+        ],
+      }),
+    );
+    const before = renderPage(document, 0, { size: PPI_72 }).warnings.filter(({ kind }) => kind === 'image-not-drawn');
+    document.set(pdfReference(50, 0), { kind: 'dictionary', entries: new PdfDictionaryEntries([[pdfName('Im9').bytes, pdfReference(100, 0)]]) });
+    const after = renderPage(document, 0, { size: PPI_72 }).warnings.filter(({ kind }) => kind === 'image-not-drawn');
+    expect([before, after]).toStrictEqual([[imageWarning('/Im1 (100 0 R)')], [imageWarning('/Im9 (100 0 R)')]]);
+  });
+
+  it('names the appearance of an annotation that holds inline images, and a form it draws by the name its own resources give it', () => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '', entries: '/CropBox[0 0 8 6]/Annots[100 0 R]' }],
+        objects: [
+          { number: 100, body: '<</Type/Annot/Subtype/Square/Rect[0 0 8 6]/F 4/AP<</N 101 0 R>>>>' },
+          { number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 8 6]/Resources<</XObject<</Fm2 102 0 R>>>>', `${INLINE} /Fm2 Do`) },
+          { number: 102, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 8 6]', INLINE) },
+        ],
+      }),
+    );
+    expect(renderPage(document, 0, { size: PPI_72 }).warnings).toStrictEqual([
+      inlineWarning('the appearance of annotation 0'),
+      inlineWarning('form /Fm2 (102 0 R)'),
+    ]);
   });
 
   it('warns once for the inline images of each content stream, naming the form that holds them', () => {
