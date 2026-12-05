@@ -191,3 +191,18 @@ it('discards successive identical vertices when both sides of a round cap emit a
   });
   expect(duplicates).toStrictEqual([]);
 });
+
+it('bisects a round dot 16 times and refuses a radius that needs a 17th bisection', () => {
+  // Far from the origin consecutive chord ends round to the same coordinates, so the outline stays within its point limit.
+  const centre = p(2 ** 70, 2 ** 70);
+  const dot = (radius: number) => strokePath(path(subpath(centre, centre)), { width: 2 * radius, cap: 'round' });
+  const radius = 250_658_593.99688867;
+  const { subpaths } = dot(radius);
+  const points = subpaths.flatMap(({ start, points: rest }) => [start, ...rest]);
+  // One unit in the last place at 2^70 is 2^18, so a rounded point lies within 2^18 × √2 of the circle.
+  const deviation = Math.max(...points.map(({ x, y }) => Math.abs(Math.sqrt((x - centre.x) * (x - centre.x) + (y - centre.y) * (y - centre.y)) - radius)));
+  expect([subpaths.length, points.length, deviation <= 262_144 * Math.SQRT2]).toStrictEqual([1, 11_377, true]);
+  const beyond = () => dot(250_658_593.9968887);
+  expect(beyond).toThrow(ResourceLimitError);
+  expect(beyond).toThrow(expect.objectContaining({ reason: 'render-path-segments' }));
+});
