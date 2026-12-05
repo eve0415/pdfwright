@@ -53,10 +53,14 @@ export interface RenderColourWarning {
 /**
  * Converts the 8-bit samples of `pixels` pixels, each as many bytes as the space has components, to sRGB: the red, green and blue of pixel p go to bytes 4p to 4p + 2 of `output`, and byte 4p + 3 is left as it is.
  * Its own loop allocates nothing per pixel; a colour it has not converted yet goes through the space's conversion, which may.
+ * It converts with the objects the space was resolved from at the document's revision then, so after an edit to the document a caller resolves the space again rather than keep it.
  */
 export type SampleRowConverter = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number) => void;
 
-/** A colour space whose colours convert to sRGB. */
+/**
+ * A colour space whose colours convert to sRGB.
+ * It keeps converting with the objects it was resolved from at the document's revision then, its profiles, lookup and functions, so after an edit to the document a caller resolves the space again rather than keep it.
+ */
 export interface ColourConverter {
   readonly kind: 'colour';
   /** How many components a colour in the space has. */
@@ -65,7 +69,7 @@ export interface ColourConverter {
   readonly ranges: ReadonlyArray<number>;
   /** A colour's components, in their ranges, as 8-bit sRGB packed into one number: red × 65,536 + green × 256 + blue. */
   readonly toSrgb: (components: ReadonlyArray<number>) => number;
-  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise. */
+  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise; like the space, it converts with what the space was resolved from. */
   readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number) => SampleRowConverter;
 }
 
