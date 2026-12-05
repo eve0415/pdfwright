@@ -1004,6 +1004,119 @@ describe('kept spaces', () => {
   });
 });
 
+// The compressed data of `length` zero bytes, compressed once for every stream that holds it.
+const deflatedZeros = new Map<number, string>();
+const zeros = (length: number): string => {
+  let data = deflatedZeros.get(length);
+  if (data === undefined) {
+    data = latin1Text(deflateZlib(new Uint8Array(length)));
+    deflatedZeros.set(length, data);
+  }
+  return data;
+};
+// A sampled function of `size` zero samples from 0 to 1, its data FlateDecode-compressed.
+const sharedSampled = (number: number, size: number): TestObject => ({
+  number,
+  body: streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8/Filter/FlateDecode`, zeros(size)),
+});
+// The colours of two fills in a Separation space over DeviceGray whose sampled tint transform holds `samples` zeros, the warnings and what the resolver keeps counted.
+const separationOf = (samples: number) => {
+  const { paints, warnings, colours } = paintsOf({
+    pages: [{ content: '/S cs 0 sc 0 0 1 1 re f /S cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+    objects: [sharedSampled(100, samples)],
+  });
+  return { shown: paints.map(shown), warnings, bytes: colours.keptBytes };
+};
+// The colour 0.5 g paints, and the kind and reason of each warning, when DefaultGray is a Separation space whose sampled tint transform holds `samples` zeros.
+const defaultGrayOf = (samples: number) => {
+  const { paints, warnings } = paintsOf({
+    pages: [{ content: '0.5 g 0 0 1 1 re f', resources: '/ColorSpace<</DefaultGray[/Separation/S/DeviceGray 100 0 R]>>' }],
+    objects: [sharedSampled(100, samples)],
+  });
+  return [paints.map(shown), warnings.map(warning => [warning.kind, warning.reason])];
+};
+const REFUSED: RenderColourWarning = {
+  kind: 'colour-space-unreadable',
+  detail: 'the colour space counts more than 16777216 bytes',
+  reason: 'color-space-bytes',
+};
+
+describe('spaces past the bound', () => {
+  const cap = 16 * 1024 * 1024;
+  // A sampled tint transform counted as its function object, 3,072 bytes, its dictionary with a Filter, FUNCTION_DICTIONARY + 241 bytes, and its samples.
+  const tint = 3072 + FUNCTION_DICTIONARY + 241;
+
+  it('keeps a space that counts 16 MiB and refuses one that counts a byte more, or whose lookup alone does, as unreadable', () => {
+    // An Indexed space whose lookup stream decodes to 16 MiB counts more than 16 MiB with its array and the stream's dictionary.
+    const indexed = paintsOf({
+      pages: [{ content: '/I cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</I[/Indexed/DeviceRGB 0 100 0 R]>>' }],
+      objects: [zeroStream(100, '', cap)],
+    });
+    expect([
+      separationOf(cap - tint),
+      separationOf(cap - tint + 1),
+      { shown: indexed.paints.map(shown), warnings: indexed.warnings, bytes: indexed.colours.keptBytes },
+    ]).toStrictEqual([
+      {
+        shown: [
+          [0, 0, 0],
+          [0, 0, 0],
+        ],
+        warnings: [],
+        bytes: cap,
+      },
+      { shown: ['unreadable', 'unreadable'], warnings: [REFUSED], bytes: 0 },
+      { shown: ['unreadable'], warnings: [REFUSED], bytes: 0 },
+    ]);
+  });
+
+  it('stops building a tint transform at the function whose samples take what it has read past 16 MiB', () => {
+    // A stitching function of 30 sampled functions of 4 MiB each: what the space has read passes 16 MiB with the samples of the fourth. A function whose samples decode to more than maxDecodedBytes, 16 MiB, ends the operation when it is decoded: as the fifth it is never decoded, and as the fourth it is.
+    const quarter = 4 * 1024 * 1024;
+    const resolvedWith = (oversized: number) =>
+      paintsOf({
+        pages: [{ content: '/S cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+        objects: [
+          {
+            number: 100,
+            body: `<</FunctionType 3/Domain[0 1]/Functions[${Array.from({ length: 30 }, (_, index) => `${String(101 + index)} 0 R`).join(' ')}]/Bounds[${Array.from({ length: 29 }, (_, index) => String((index + 1) / 30)).join(' ')}]/Encode[${numbers(60, 0)}]>>`,
+          },
+          ...Array.from({ length: 30 }, (_, index) => sharedSampled(101 + index, index === oversized ? cap + 1 : quarter)),
+        ],
+      });
+    const fifth = resolvedWith(4);
+    expect([fifth.paints.map(shown), fifth.warnings, fifth.colours.keptBytes]).toStrictEqual([['unreadable'], [REFUSED], 0]);
+    expect(() => resolvedWith(3)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(() => resolvedWith(3)).toThrow(ResourceLimitError);
+  });
+
+  it('stops building a space at the stream whose data takes what it has read past 16 MiB, before reading its Alternate', () => {
+    // An ICCBased space whose profile stream decodes to 16 MiB of zeros, which is no profile, falls back to its Alternate, an Indexed space whose lookup decodes to more than maxDecodedBytes and ends the operation when it is decoded; with a profile stream of 1,000 zeros it is.
+    const resolvedWith = (profile: number) =>
+      paintsOf({
+        pages: [{ content: '/P cs 0 0 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
+        objects: [zeroStream(100, '/N 3/Alternate[/Indexed/DeviceRGB 0 101 0 R]', profile), zeroStream(101, '', cap + 1)],
+      });
+    const refused = resolvedWith(cap);
+    expect([refused.paints.map(shown), refused.warnings, refused.colours.keptBytes]).toStrictEqual([['unreadable'], [REFUSED], 0]);
+    expect(() => resolvedWith(1000)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('refuses a Default space past the bound alone, so that the device space ignores it', () => {
+    // DefaultGray is a Separation space whose sampled tint transform, all zeros, paints black: counted at 16 MiB it is used, and a byte more it is refused and 0.5 g paints sRGB grey.
+    expect([defaultGrayOf(cap - tint), defaultGrayOf(cap - tint + 1)]).toStrictEqual([
+      [[[0, 0, 0]], []],
+      [
+        [[128, 128, 128]],
+        [
+          ['colour-space-unreadable', 'color-space-bytes'],
+          ['default-space-unusable', undefined],
+        ],
+      ],
+    ]);
+  });
+});
+
 // A PDF object as the sweep below builds it, written by `written` and walked by `estimate`, apart from the code under test.
 type Model =
   | { readonly kind: 'number'; readonly value: number }
