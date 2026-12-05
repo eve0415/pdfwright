@@ -82,6 +82,10 @@ const sourceBlack = (profile: IccProfile, intent: RenderingIntent, option: 'icc'
     return PERCEPTUAL_BLACK;
   }
   if (intent === 'relativeColorimetric' && profile.header.profileClass === 'output' && profile.header.colorSpace === 'CMYK') {
+    // LittleCMS 2.16 cmssamp.c, BlackPointUsingPerceptualBlack: a profile that cannot make the perceptual round trip, having no BToA table, gives a zero black.
+    if (profile.pcsToDevice[0] === undefined) {
+      return ZERO;
+    }
     const lightness = roundtrip(profile, { intent: 'perceptual', option })([0, 0, 0])[0] ?? 0;
     return neutral(Math.min(50, lightness));
   }
