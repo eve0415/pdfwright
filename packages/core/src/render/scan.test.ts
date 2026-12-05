@@ -228,3 +228,9 @@ it('preserves an endpoint close to a fixed-point rounding boundary', () => {
   const shape = [polygon(point(0, 0), point(x, 0), point(x, y), point(0, 1))];
   expect(draw(shape, { left: 0, top: 0, right: 1, bottom: 1 })).toStrictEqual([127]);
 });
+
+it('keeps the exact endpoint of an edge that finishes at the left crop', () => {
+  const y = (0.5 - Number.EPSILON) / 4_294_967_296;
+  const shape = [polygon(point(-1, 1), point(0, y), point(1, 1))];
+  expect(draw(shape, { left: 0, top: 0, right: 1, bottom: 1 })).toStrictEqual([128]);
+});
