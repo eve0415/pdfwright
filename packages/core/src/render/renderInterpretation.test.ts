@@ -67,12 +67,17 @@ const nested = (lines: number): Uint8Array => {
 // A form whose decoded content is `length` bytes, drawn three times, so that its second decode is kept for the third draw when it fits.
 const drawnThrice = (length: number, filter: 'none' | 'indirect'): Uint8Array => {
   const content = '0 g 0 0 1 1 re f'.padEnd(length, ' ');
-  const hex = Array.from(new TextEncoder().encode(content), byte => byte.toString(16).padStart(2, '0')).join('');
   const objects: ReadonlyArray<TestObject> =
     filter === 'none'
       ? [{ number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]', content) }]
       : [
-          { number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 111 0 R', `${hex}>`) },
+          {
+            number: 110,
+            body: streamBody(
+              '/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 111 0 R',
+              `${Array.from(new TextEncoder().encode(content), byte => byte.toString(16).padStart(2, '0')).join('')}>`,
+            ),
+          },
           { number: 111, body: '/ASCIIHexDecode' },
         ];
   return bytesOf({ content: '/Fm Do '.repeat(3), resources: '/XObject<</Fm 110 0 R>>' }, objects);
@@ -139,15 +144,32 @@ describe('the clipping paths a page keeps', () => {
   });
 });
 
-describe('a clipping path past the segments the renderer draws', () => {
+// A page with a clip of a move, `lines` lines zigzagging across the page and a closing line, under which it fills the page blue, and after which it fills a red square.
+const zigzagClip = (lines: number): Uint8Array => {
+  const zigzag = Array.from({ length: lines }, (_, index) => `${String(index % 2 === 0 ? 600 : 10)} ${String((index * 780) / lines)} l`).join(' ');
+  return bytesOf({ content: `q 10 0 m ${zigzag} h W n 0 0 1 rg 0 0 612 792 re f Q 1 0 0 rg 0 0 300 300 re f` });
+};
+
+describe('a clipping path at and past the segments the renderer draws', () => {
+  it('draws a clip of 65,536 segments with its points, as it draws it with no segment bound', () => {
+    const bytes = zigzagClip(65_535);
+    const page = rendered(bytes);
+    expect(page.warnings).toStrictEqual([]);
+    const { maxDrawnClipSegments: _, ...withPoints } = LIMITS;
+    expect(page).toStrictEqual(rendered(bytes, withPoints));
+    // The blue fill under the clip is drawn.
+    expect(Array.from({ length: page.rgba.length / 4 }, (_, index) => page.rgba[index * 4 + 2] === 255 && page.rgba[index * 4] !== 255).some(Boolean)).toBe(
+      true,
+    );
+  });
+
   it('refuses a clip of 65,537 segments kept as its verbs alone with the warning and pixels of the clip kept with its points', () => {
-    const zigzag = Array.from({ length: 65_537 }, (_, index) => `${String(index % 2 === 0 ? 600 : 10)} ${String((index * 780) / 65_537)} l`).join(' ');
-    const bytes = bytesOf({ content: `q 10 0 m ${zigzag} h W n 0 0 1 rg 0 0 612 792 re f Q 1 0 0 rg 0 0 300 300 re f` });
+    const bytes = zigzagClip(65_536);
     const page = rendered(bytes);
     expect(page.warnings).toStrictEqual([
       {
         kind: 'paint-not-drawn',
-        detail: 'paint 1 is not drawn: A path of 65538 lines, curves and closing lines exceeds 65536 segments.',
+        detail: 'paint 1 is not drawn: A path of 65537 lines, curves and closing lines exceeds 65536 segments.',
         reason: 'render-path-segments',
       },
     ]);
