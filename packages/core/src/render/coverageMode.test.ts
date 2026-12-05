@@ -80,6 +80,9 @@ const windingAt = (subpaths: ReadonlyArray<ReadonlyArray<readonly [number, numbe
   return winding;
 };
 
+// A rectangle from y = 0 to y = top, clockwise in a y-up frame.
+const under = (top: number): PathSubpath => polygon([0, 0], [0, top], [10, top], [10, 0]);
+
 describe('coverageModeOf', () => {
   it('accumulates a rectangle, a ring of cubics with an opposite counter, and disjoint same-wound squares', () => {
     expect(coverageModeOf([square(0, 0, 4)])).toBe('accumulate');
@@ -145,6 +148,27 @@ describe('coverageModeOf', () => {
     expect(coverageModeOf([loop])).toBe('overlapping');
     const bulge: PathSubpath = { start: point(0, 0), segments: [{ kind: 'cubic', first: point(1, 4), second: point(3, 4), end: point(4, 0) }], closed: false };
     expect(coverageModeOf([bulge])).toBe('accumulate');
+  });
+
+  it('splits a cubic six times to separate it from an edge and no more', () => {
+    // The bump peaks at y = 9.13349 under the rectangle's top edge; its hull clears an edge at 9.1345 after six splits, and one at 9.1337 only after seven.
+    const bump: PathSubpath = { start: point(6, 5), segments: [{ kind: 'cubic', first: point(7, 11), second: point(3, 10), end: point(4, 5) }], closed: false };
+    expect(coverageModeOf([under(9.1345), bump])).toBe('accumulate');
+    expect(coverageModeOf([under(9.1337), bump])).toBe('overlapping');
+  });
+
+  it('decides a single cubic whose end points coincide like any other simple closed curve', () => {
+    // The teardrop runs anticlockwise in a y-up frame, as square() does by default.
+    const teardrop: PathSubpath = {
+      start: point(0, 0),
+      segments: [{ kind: 'cubic', first: point(10, 10), second: point(-10, 10), end: point(0, 0) }],
+      closed: true,
+    };
+    expect(coverageModeOf([teardrop])).toBe('accumulate');
+    expect(coverageModeOf([square(-5, -2, 12, false), teardrop])).toBe('accumulate');
+    expect(coverageModeOf([square(-5, -2, 12), teardrop])).toBe('overlapping');
+    expect(coverageModeOf([teardrop, square(3, 0, 2)])).toBe('accumulate');
+    expect(coverageModeOf([teardrop, square(1, 1, 2)])).toBe('overlapping');
   });
 
   it('ignores a subpath with two distinct points and keeps one with three collinear points', () => {
