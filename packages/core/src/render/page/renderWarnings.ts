@@ -8,7 +8,8 @@
  * - `pattern-approximated`: a tiling pattern drawn in one flat colour;
  * - `paint-not-drawn`: one object skipped, or glyphs of a text paint skipped alone, one warning for each reason (subject the paint's sequence and the position of the first glyph skipped for that reason, the count of them in the detail), or one glyph drawn as a box past a glyph outline limit (subject the font's key and the glyph's index in its program), with `reason` naming the limit or error that skipped it;
  * - `content-unreadable`: content the interpreter could not read and did not draw: a content stream that cannot be decoded, an object or nested stream that cannot be read, which alone is skipped, or content it cannot parse, which ends the content being read: the rest of the page's content streams, which are read as one (ISO 32000-1:2008, 7.8.2), or the rest of the form, pattern cell, glyph procedure or appearance it is in; a resource the content names that its resource dictionary does not define, or defines as something other than the object the operator needs, whose operator then draws or sets nothing; a text-showing operator with no font set; an operator whose operands are wrong, which is skipped whole and leaves what it would draw out; and a form or pattern that is already being drawn, which is not drawn again; a missing resource is reported once for each category and name, text with no font set once, and a skipped operator once for each operator;
- * - `warnings-truncated`: warnings past the 256 kept were dropped, with their count in the detail; a warning the content interpreter reports (`content-unreadable`, and `font-not-drawn` for a font it could not read) is kept in place of a renderer warning, so the renderer's warnings are the ones dropped while any is kept.
+ * - `annotation-not-drawn`: annotations that the `annotations` mode and optional content show but whose normal appearance is not drawn as it stands, one warning for each `reason`: `no-normal-appearance`, an annotation with no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one, which is not drawn, since ISO 32000-1:2008, Table 164 leaves drawing one without an appearance to the reader; or `need-appearances`, a widget in a document whose interactive form sets NeedAppearances, drawn from the appearance it has, if any, rather than one constructed for its field (12.7.2, Table 218); the detail counts the annotations and names their subtypes; a Popup, and a Link whose border has width 0 in its BS or, without BS, its Border entry, are not reported, since they draw nothing without an appearance;
+ * - `warnings-truncated`: warnings past the 256 kept were dropped, with their count in the detail; a warning the content interpreter reports (`content-unreadable`, `annotation-not-drawn`, and `font-not-drawn` for a font it could not read) is kept in place of a renderer warning, so the renderer's warnings are the ones dropped while any is kept.
  */
 export type RenderWarningKind =
   | 'icc-profile-unusable'
@@ -25,9 +26,10 @@ export type RenderWarningKind =
   | 'pattern-approximated'
   | 'paint-not-drawn'
   | 'content-unreadable'
+  | 'annotation-not-drawn'
   | 'warnings-truncated';
 
-/** Something renderPage drew otherwise than the page describes, or did not draw: its kind, a detail for a person, and for a colour warning the reason of the error behind it, or for `paint-not-drawn` the limit or error reason that skipped the object. */
+/** Something renderPage drew otherwise than the page describes, or did not draw: its kind, a detail for a person, and for a colour warning the reason of the error behind it, for `paint-not-drawn` the limit or error reason that skipped the object, or for `annotation-not-drawn` the reason its appearance is not drawn as it stands. */
 export interface RenderWarning {
   readonly kind: RenderWarningKind;
   readonly detail: string;

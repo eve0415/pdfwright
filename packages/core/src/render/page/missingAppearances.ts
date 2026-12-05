@@ -1,0 +1,111 @@
+import type { MissingAppearanceEvent } from '../../content/interpreter.ts';
+import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
+
+import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+
+const ANNOTS = pdfName('Annots').bytes;
+const SUBTYPE = pdfName('Subtype').bytes;
+const BORDER = pdfName('Border').bytes;
+const BORDER_STYLE = pdfName('BS').bytes;
+const WIDTH = pdfName('W').bytes;
+
+// The most distinct subtypes a warning names; the rest are counted.
+const MAX_NAMED_SUBTYPES = 8;
+
+type Reason = MissingAppearanceEvent['reason'];
+
+/** One `annotation-not-drawn` warning: its subject, the reason it reports and its detail. */
+export interface AnnotationWarning {
+  readonly reason: Reason;
+  readonly detail: string;
+}
+
+interface Tally {
+  count: number;
+  readonly subtypes: Array<string>;
+  others: number;
+}
+
+/**
+ * The annotations of one page that the annotations mode and optional content show but whose normal appearance is not drawn as it stands, counted by the reason the content interpreter reports, with the subtypes of each reason.
+ * ISO 32000-1:2008, 12.5.5 and Table 164 leave drawing an annotation without an appearance to the reader, so nothing is drawn for one and it is reported instead.
+ * A Popup and a Link with no visible border are not counted, since they draw nothing without an appearance: a Link's border is visible when its border style dictionary BS, which makes Border ignored when present (Table 164), has a width W other than 0 (1 by default, Table 166), or else when its Border array has a width other than 0, `[0 0 1]` by default (Table 164; 12.5.4: "If neither the Border nor the BS entry is present, the border shall be drawn as a solid line with a width of 1 point").
+ */
+export class MissingAppearances {
+  private readonly document: DocumentInternals;
+  private readonly pageIndex: number;
+  private annotations: ReadonlyArray<PdfObject> | undefined;
+  private readonly tallies = new Map<Reason, Tally>();
+
+  constructor(document: DocumentInternals, pageIndex: number) {
+    this.document = document;
+    this.pageIndex = pageIndex;
+  }
+
+  /** Counts the annotation an interpreter event reports, unless optional content hides it or it would draw nothing without an appearance. */
+  add(event: MissingAppearanceEvent): void {
+    if (event.hidden) {
+      return;
+    }
+    const annotation = dictionaryOf(this.read(this.annotationsOf()[event.index]));
+    const subtype = nameOf(this.read(annotation?.get(SUBTYPE)));
+    if (subtype === 'Popup' || (subtype === 'Link' && annotation !== undefined && !this.borderVisible(annotation))) {
+      return;
+    }
+    let tally = this.tallies.get(event.reason);
+    if (tally === undefined) {
+      tally = { count: 0, subtypes: [], others: 0 };
+      this.tallies.set(event.reason, tally);
+    }
+    tally.count++;
+    const name = subtype ?? 'no Subtype';
+    if (!tally.subtypes.includes(name)) {
+      if (tally.subtypes.length < MAX_NAMED_SUBTYPES) {
+        tally.subtypes.push(name);
+      } else {
+        tally.others++;
+      }
+    }
+  }
+
+  /** One warning for each reason an annotation was counted for, in the order the reasons were first met. */
+  warnings(): ReadonlyArray<AnnotationWarning> {
+    return Array.from(this.tallies, ([reason, { count, subtypes, others }]) => {
+      const named = `${subtypes.join(', ')}${others === 0 ? '' : ` and ${String(others)} other subtypes`}`;
+      const one = count === 1;
+      const counted = `${String(count)} ${one ? 'annotation' : 'annotations'} (${named})`;
+      const detail =
+        reason === 'need-appearances'
+          ? `the interactive form sets NeedAppearances, so ${counted} ${one ? 'is' : 'are'} drawn from the appearance ${one ? 'it has' : 'they have'}, if any, rather than one constructed for ${one ? 'its' : 'their'} field`
+          : `${counted} ${one ? 'has' : 'have'} no normal appearance that can be drawn, and ${one ? 'is' : 'are'} not drawn`;
+      return { reason, detail };
+    });
+  }
+
+  private read(value: PdfObject | undefined): PdfObject | undefined {
+    return value?.kind === 'reference' ? this.document.objects.deref(value) : value;
+  }
+
+  private annotationsOf(): ReadonlyArray<PdfObject> {
+    if (this.annotations === undefined) {
+      const page = this.document.pages[this.pageIndex];
+      const list = page === undefined ? undefined : this.read(dictionaryOf(this.read(page.reference))?.get(ANNOTS));
+      this.annotations = list?.kind === 'array' ? list.items : [];
+    }
+    return this.annotations;
+  }
+
+  private borderVisible(annotation: PdfDictionaryEntries): boolean {
+    const style = annotation.get(BORDER_STYLE);
+    if (style !== undefined) {
+      return (numberOf(this.read(dictionaryOf(this.read(style))?.get(WIDTH))) ?? 1) !== 0;
+    }
+    const border = this.read(annotation.get(BORDER));
+    if (border?.kind !== 'array') {
+      return true;
+    }
+    return (numberOf(this.read(border.items[2])) ?? 1) !== 0;
+  }
+}

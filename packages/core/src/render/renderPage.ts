@@ -26,6 +26,7 @@ import { ClipChain } from './page/clipChain.ts';
 import { deviceSpace } from './page/deviceSpace.ts';
 import { PageDrawer } from './page/drawPage.ts';
 import { FontProviderError, TextDrawer } from './page/drawText.ts';
+import { MissingAppearances } from './page/missingAppearances.ts';
 import { pageTarget } from './page/pageRender.ts';
 import { PaintColours } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
@@ -295,6 +296,7 @@ const render = (
   const chain = new ClipChain(surface, root, device.matrix, text);
   const paints = new PaintColours(colours, parts, warn);
   const drawer = new PageDrawer({ surface, device: device.matrix, root, chain, paints, text, colours, document: parts, warn });
+  const missing = new MissingAppearances(parts, pageIndex);
   let result: InterpretResult;
   try {
     result = interpretPage(parts, pageIndex, {
@@ -302,6 +304,10 @@ const render = (
       optionalContent: settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
       annotations: settings.annotations,
       forms: 'every-draw',
+      missingAppearance: event => {
+        missing.add(event);
+        return undefined;
+      },
       draw: event => {
         drawer.draw(event);
         return undefined;
@@ -316,6 +322,9 @@ const render = (
     if (found !== undefined) {
       warnings.addForwarded(found.kind, found.subject, detail);
     }
+  }
+  for (const { reason, detail } of missing.warnings()) {
+    warnings.addForwarded('annotation-not-drawn', reason, detail, reason);
   }
   return { width, height, rgba, warnings: warnings.list() };
 };

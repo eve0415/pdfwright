@@ -1,0 +1,199 @@
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../../document/loadDocument.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPage } from '../renderPage.ts';
+
+interface Spec {
+  // The annotation dictionaries' entries, each numbered from 100 and listed in Annots in this order.
+  readonly annotations: ReadonlyArray<string>;
+  readonly catalog?: string;
+  readonly objects?: ReadonlyArray<TestObject>;
+  readonly options?: RenderPageOptions;
+}
+
+// The page box is 100 by 100 points, drawn at one pixel a point.
+const render = ({ annotations, catalog = '', objects = [], options = {} }: Spec): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content: '', entries: `/CropBox[0 0 100 100]/Annots[${annotations.map((_, index) => `${String(100 + index)} 0 R`).join(' ')}]` }],
+        objects: [...annotations.map((entries, index) => ({ number: 100 + index, body: `<</Type/Annot${entries}>>` })), ...objects],
+        catalog,
+      }),
+    ),
+    0,
+    { size: { kind: 'resolution', pixelsPerInch: 72 }, ...options },
+  );
+
+const SQUARE = '/Subtype/Square/Rect[10 10 90 90]/C[1 0 0]/IC[1 1 0]/F 4';
+// A red appearance filling its 10 by 10 box, object 200.
+const APPEARANCE: TestObject = { number: 200, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '1 0 0 rg 0 0 10 10 re f') };
+const WIDGET = '/Subtype/Widget/FT/Tx/T(name)/Rect[10 10 20 20]/F 4/AP<</N 200 0 R>>';
+const NEED_APPEARANCES = '/AcroForm<</Fields[100 0 R]/NeedAppearances true>>';
+
+const noAppearance = (detail: string): RenderedPage['warnings'][number] => ({ kind: 'annotation-not-drawn', detail, reason: 'no-normal-appearance' });
+
+const blank = (page: RenderedPage): boolean => page.rgba.every(value => value === 255);
+
+// The number of pixels of the appearance's red.
+const red = (page: RenderedPage): number => {
+  let count = 0;
+  for (let index = 0; index < page.rgba.length; index += 4) {
+    if (page.rgba[index] === 255 && page.rgba[index + 1] === 0 && page.rgba[index + 2] === 0) {
+      count++;
+    }
+  }
+  return count;
+};
+
+describe('annotations whose normal appearance is not drawn', () => {
+  describe('an annotation with no normal appearance', () => {
+    it('draws nothing for a Square without AP and warns of it', () => {
+      const page = render({ annotations: [SQUARE] });
+      expect([blank(page), page.warnings]).toStrictEqual([
+        true,
+        [noAppearance('1 annotation (Square) has no normal appearance that can be drawn, and is not drawn')],
+      ]);
+    });
+
+    it('draws the same Square given an appearance, with no warning', () => {
+      const page = render({ annotations: [`${SQUARE}/AP<</N 200 0 R>>`], objects: [APPEARANCE] });
+      expect([red(page), page.warnings]).toStrictEqual([6400, []]);
+    });
+
+    it('warns of an annotation whose appearance subdictionary has no state that AS selects', () => {
+      const page = render({ annotations: [`${SQUARE}/AP<</N<</On 200 0 R>>>>/AS/Off`], objects: [APPEARANCE] });
+      expect([blank(page), page.warnings]).toStrictEqual([
+        true,
+        [noAppearance('1 annotation (Square) has no normal appearance that can be drawn, and is not drawn')],
+      ]);
+    });
+
+    it('warns of an annotation whose appearance cannot be decoded, beside the content-unreadable of the stream', () => {
+      const page = render({
+        annotations: [`${SQUARE}/AP<</N 200 0 R>>`],
+        objects: [{ number: 200, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Filter/FlateDecode', 'garbage') }],
+      });
+      expect([blank(page), page.warnings]).toStrictEqual([
+        true,
+        [
+          { kind: 'content-unreadable', detail: 'the appearance of annotation 0: the stream cannot be read: invalid zlib header' },
+          noAppearance('1 annotation (Square) has no normal appearance that can be drawn, and is not drawn'),
+        ],
+      ]);
+    });
+
+    it('names an annotation with no Subtype', () => {
+      const page = render({ annotations: ['/Rect[10 10 90 90]'] });
+      expect(page.warnings).toStrictEqual([noAppearance('1 annotation (no Subtype) has no normal appearance that can be drawn, and is not drawn')]);
+    });
+  });
+
+  describe('a widget in a document whose interactive form sets NeedAppearances', () => {
+    it('draws the appearance it has and warns that none is constructed', () => {
+      const page = render({ annotations: [WIDGET], catalog: NEED_APPEARANCES, objects: [APPEARANCE] });
+      expect([red(page), page.warnings]).toStrictEqual([
+        100,
+        [
+          {
+            kind: 'annotation-not-drawn',
+            detail:
+              'the interactive form sets NeedAppearances, so 1 annotation (Widget) is drawn from the appearance it has, if any, rather than one constructed for its field',
+            reason: 'need-appearances',
+          },
+        ],
+      ]);
+    });
+
+    it('gives no warning for the same widget when NeedAppearances is false', () => {
+      const page = render({ annotations: [WIDGET], catalog: '/AcroForm<</Fields[100 0 R]/NeedAppearances false>>', objects: [APPEARANCE] });
+      expect([red(page), page.warnings]).toStrictEqual([100, []]);
+    });
+
+    it('gives no warning for an annotation other than a widget with an appearance in that document', () => {
+      const page = render({ annotations: [`${SQUARE}/AP<</N 200 0 R>>`], catalog: NEED_APPEARANCES, objects: [APPEARANCE] });
+      expect([red(page), page.warnings]).toStrictEqual([6400, []]);
+    });
+  });
+
+  describe('annotations that draw nothing without an appearance', () => {
+    const LINK = '/Subtype/Link/Rect[10 10 90 90]/F 4';
+    const linkWarning = noAppearance('1 annotation (Link) has no normal appearance that can be drawn, and is not drawn');
+
+    it.each([
+      ['a Border of width 0', '/Border[0 0 0]', []],
+      ['a Border of width 1', '/Border[0 0 1]', [linkWarning]],
+      ['no Border, which is [0 0 1] by default', '', [linkWarning]],
+      ['a BS of width 0, which makes a Border of width 1 ignored', '/BS<</W 0>>/Border[0 0 1]', []],
+      ['a BS with no width, which is 1 by default, beside a Border of width 0', '/BS<<>>/Border[0 0 0]', [linkWarning]],
+      ['a BS of width 0.5', '/BS<</W 0.5>>', [linkWarning]],
+    ])('warns of a Link without an appearance by whether its border is visible: %s', (_, entries, warnings) => {
+      expect(render({ annotations: [`${LINK}${entries}`] }).warnings).toStrictEqual(warnings);
+    });
+
+    it('gives no warning for a closed Popup', () => {
+      expect(render({ annotations: ['/Subtype/Popup/Rect[10 10 90 90]/F 4/Open false'] }).warnings).toStrictEqual([]);
+    });
+  });
+
+  describe('one warning for each page and reason', () => {
+    it('counts the annotations it reports and names each subtype once', () => {
+      const page = render({
+        annotations: [
+          SQUARE,
+          '/Subtype/Circle/Rect[10 10 90 90]/F 4',
+          SQUARE,
+          '/Subtype/Link/Rect[0 0 5 5]/Border[0 0 0]',
+          '/Subtype/Popup/Rect[0 0 5 5]',
+          WIDGET,
+        ],
+        catalog: '/AcroForm<</Fields[105 0 R]/NeedAppearances true>>',
+        objects: [APPEARANCE],
+      });
+      expect(page.warnings).toStrictEqual([
+        noAppearance('3 annotations (Square, Circle) have no normal appearance that can be drawn, and are not drawn'),
+        {
+          kind: 'annotation-not-drawn',
+          detail:
+            'the interactive form sets NeedAppearances, so 1 annotation (Widget) is drawn from the appearance it has, if any, rather than one constructed for its field',
+          reason: 'need-appearances',
+        },
+      ]);
+    });
+
+    it('names at most eight subtypes and counts the rest', () => {
+      const subtypes = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'A'];
+      const page = render({ annotations: subtypes.map(subtype => `/Subtype/${subtype}/Rect[10 10 90 90]`) });
+      expect(page.warnings).toStrictEqual([
+        noAppearance('11 annotations (A, B, C, D, E, F, G, H and 2 other subtypes) have no normal appearance that can be drawn, and are not drawn'),
+      ]);
+    });
+  });
+
+  describe('annotations the options or optional content do not show', () => {
+    // An optional content group that the default configuration turns off, object 300.
+    const OFF = { catalog: '/OCProperties<</OCGs[300 0 R]/D<</OFF[300 0 R]>>>>', objects: [{ number: 300, body: '<</Type/OCG/Name(off)>>' }] };
+
+    it('gives no warning for an annotation optional content hides', () => {
+      expect(render({ annotations: [`${SQUARE}/OC 300 0 R`], ...OFF }).warnings).toStrictEqual([]);
+    });
+
+    it('warns of the same annotation when optional content is ignored', () => {
+      const page = render({ annotations: [`${SQUARE}/OC 300 0 R`], ...OFF, options: { optionalContent: 'ignore' } });
+      expect(page.warnings).toStrictEqual([noAppearance('1 annotation (Square) has no normal appearance that can be drawn, and is not drawn')]);
+    });
+
+    it('gives no warning for an annotation that does not print when printable annotations are drawn, and none when annotations are not drawn', () => {
+      const square = '/Subtype/Square/Rect[10 10 90 90]/F 0';
+      expect([
+        render({ annotations: [square], options: { annotations: 'printable' } }).warnings,
+        render({ annotations: [SQUARE], options: { annotations: 'none' } }).warnings,
+      ]).toStrictEqual([[], []]);
+    });
+  });
+});
