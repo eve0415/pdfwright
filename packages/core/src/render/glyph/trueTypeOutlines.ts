@@ -43,12 +43,13 @@ interface RawGlyph {
   readonly ends: Array<number>;
 }
 
-// A glyph's points and what reading them established: `metrics`, the glyph whose phantom points place the outline and give its advance, which is the glyph itself or, in a composite, the last component that sets USE_MY_METRICS; `records`, the component records walked below it; and `depth`, the levels of composite glyphs it nests, 0 for a simple glyph.
+// A glyph's points and what reading them established: `metrics`, the glyph whose phantom points place the outline and give its advance, which is the glyph itself or, in a composite, the last component that sets USE_MY_METRICS; `records`, the component records walked below it; `depth`, the levels of composite glyphs it nests, 0 for a simple glyph; and `firstAt`, for each level k below 0 to depth − 1, the records a reading walks below the glyph before it first enters a composite at level k, the glyph itself being level 0.
 interface Assembled {
   readonly raw: RawGlyph;
   readonly metrics: number;
   readonly records: number;
   readonly depth: number;
+  readonly firstAt: ReadonlyArray<number>;
 }
 
 /** The budget the component glyphs a TrueTypeOutlines keeps for reuse share: 65,536 units, each kept component counting REUSED_ENTRY_UNITS plus its points. */
@@ -74,7 +75,7 @@ export interface TrueTypeOutlines {
    * The outline of a glyph from 0 to glyphCount − 1; an empty path for a glyph whose loca entry has no data.
    * The points it reads from simple glyphs, the points it copies into composites and the points of the finished outline are added to `work.points`, and the component records it walks, those of a component copied rather than read included, to `work.components`.
    * A component glyph read before, and a glyph read before as a component, are copied rather than read again while the components kept fit MAX_REUSED_POINTS. One outline adds at most (MAX_COMPONENT_DEPTH + 3) × MAX_OUTLINE_POINTS = 1,245,184 to `work.points`: MAX_OUTLINE_POINTS read from simple glyphs, as many copied at each of the MAX_COMPONENT_DEPTH + 1 levels a composite may stand at, and as many in the outline itself; a 16-byte composite entry can cost all of it.
-   * Damaged glyph data throws ParseError with reason `font-truncated` or `font-invalid`; an outline past MAX_OUTLINE_POINTS points, MAX_OUTLINE_CONTOURS contours, MAX_OUTLINE_COMPONENTS component records or MAX_COMPONENT_DEPTH levels throws ResourceLimitError with reason `glyph-outline-points`, `glyph-outline-contours`, `glyph-outline-components` or `glyph-outline-depth`.
+   * Damaged glyph data throws ParseError with reason `font-truncated` or `font-invalid`; an outline past MAX_OUTLINE_POINTS points, MAX_OUTLINE_CONTOURS contours, MAX_OUTLINE_COMPONENTS component records or MAX_COMPONENT_DEPTH levels throws ResourceLimitError with reason `glyph-outline-points`, `glyph-outline-contours`, `glyph-outline-components` or `glyph-outline-depth`, the reason being the limit a reading in order meets first, whatever was read before.
    */
   readonly outline: (glyph: number, work?: OutlineWork) => TrueTypeGlyph;
   /** The part of MAX_REUSED_POINTS the components kept for reuse count for. */
@@ -223,7 +224,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     const start = location(glyph);
     const end = location(glyph + 1);
     if (end === start) {
-      return { raw: { xs: [], ys: [], on: [], ends: [] }, metrics: glyph, records: 0, depth: 0 };
+      return { raw: { xs: [], ys: [], on: [], ends: [] }, metrics: glyph, records: 0, depth: 0, firstAt: [] };
     }
     if (end < start || end > glyf.length) {
       throw fail(`the glyf entry of glyph ${String(glyph)} does not lie inside the glyf table`, start, 'font-truncated');
@@ -235,7 +236,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     if (contours >= 0) {
       const raw = simple(contours, start, end);
       work.points += raw.xs.length;
-      return { raw, metrics: glyph, records: 0, depth: 0 };
+      return { raw, metrics: glyph, records: 0, depth: 0, firstAt: [] };
     }
     if (path.length > MAX_COMPONENT_DEPTH) {
       throw new ResourceLimitError('glyph-outline-depth', `composite glyphs are nested more than ${String(MAX_COMPONENT_DEPTH)} deep`);
@@ -244,6 +245,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     const recordsBefore = placed.count;
     let metrics = glyph;
     let depth = 1;
+    const firstAt = [0];
     let at = start + 10;
     for (let more = true; more;) {
       if (at + 4 > end) {
@@ -294,6 +296,8 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
         [a, b, c, d] = [f2dot14(at), f2dot14(at + 2), f2dot14(at + 4), f2dot14(at + 6)];
       }
       at += transformBytes;
+      // The records walked below this glyph before this component.
+      const recordsHere = placed.count - recordsBefore;
       let child = reused.get(component);
       if (child === undefined) {
         child = assemble(component, [...path, glyph], placed, work);
@@ -303,15 +307,19 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
           reusedUnits += units;
         }
       } else {
-        // A component read before counts its records and nesting as if it were read again.
+        // A component read before meets the limits a reading of it here would meet, in the same order: the depth limit first when the reading would enter a composite past MAX_COMPONENT_DEPTH before its records pass MAX_OUTLINE_COMPONENTS.
+        const tooDeep = child.firstAt[MAX_COMPONENT_DEPTH - path.length];
+        if (tooDeep !== undefined && placed.count + tooDeep <= MAX_OUTLINE_COMPONENTS) {
+          throw new ResourceLimitError('glyph-outline-depth', `composite glyphs are nested more than ${String(MAX_COMPONENT_DEPTH)} deep`);
+        }
         placed.count += child.records;
         work.components += child.records;
         if (placed.count > MAX_OUTLINE_COMPONENTS) {
           throw new ResourceLimitError('glyph-outline-components', `a glyph outline places more than ${String(MAX_OUTLINE_COMPONENTS)} components`);
         }
-        if (path.length + child.depth > MAX_COMPONENT_DEPTH) {
-          throw new ResourceLimitError('glyph-outline-depth', `composite glyphs are nested more than ${String(MAX_COMPONENT_DEPTH)} deep`);
-        }
+      }
+      for (const [level, records] of child.firstAt.entries()) {
+        firstAt[level + 1] ??= recordsHere + records;
       }
       depth = Math.max(depth, child.depth + 1);
       // USE_MY_METRICS: the component's phantom points place the composite and give its advance; the last component that sets it wins, as FreeType reads it.
@@ -362,7 +370,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
       work.points += xs.length;
       more = (flags & MORE_COMPONENTS) !== 0;
     }
-    return { raw: result, metrics, records: placed.count - recordsBefore, depth };
+    return { raw: result, metrics, records: placed.count - recordsBefore, depth, firstAt };
   };
 
   // The x a glyph's outline moves by so that its first phantom point, pp1 = xMin − lsb from the glyph's glyf header and hmtx entry, lands on the origin (the OpenType specification's glyf chapter, "Phantom points"); 0 for a glyph with no glyf data or a program with no hhea or hmtx table.
