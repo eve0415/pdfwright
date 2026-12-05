@@ -23,7 +23,7 @@ const expectedInputs = {
   rotatedPage: '3a3301511e40dae27883f92571c6c4aa404406aca72be5dc52d58502f1f6144e',
 };
 
-// Drawn at 144 pixels per inch, each point is two pixels, so edges at odd half points fall inside pixels and are anti-aliased.
+// Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
 const PPI_144 = { kind: 'resolution', pixelsPerInch: 144 } as const;
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4 and the further page entries `entries`, then `objects`.
@@ -180,7 +180,7 @@ const constantAlpha = (): Uint8Array<ArrayBuffer> =>
     '0.9 0.1 0.1 rg 0 4 40 6 re f 0.1 0.1 0.9 rg 0 14 40 6 re f /A gs 0.1 0.7 0.2 rg 6 2 18 20 re f 4 w 0.8 0.6 0 RG 2 22 m 38 2 l S',
   );
 
-// A page rotated 90 degrees clockwise whose CropBox lies inside its MediaBox and whose UserUnit is 2, so each unit is two points (ISO 32000-1:2008, 7.7.3.3, Table 30; ISO 32000-2:2020, 14.11.2.1).
+// A page rotated 90 degrees clockwise whose CropBox lies inside its MediaBox and whose UserUnit is 2, so each unit is two points (ISO 32000-1:2008, 7.7.3.3, Table 30, and 14.11.2).
 // The marks sit in different corners, so a page turned the wrong way, or cropped to the wrong box, draws differently.
 const rotatedPage = (): Uint8Array<ArrayBuffer> =>
   pagePdf(
