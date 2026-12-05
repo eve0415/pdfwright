@@ -3,7 +3,7 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { FontModel } from '../../font/fontModel.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { CannotDrawReason, FontOutlines } from '../glyph/fontOutlines.ts';
+import type { CannotDrawReason, FontOutlines, KeptProgram } from '../glyph/fontOutlines.ts';
 import type { GlyphPath, OutlineWork } from '../glyph/glyphPath.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
@@ -16,6 +16,7 @@ import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts
 import { pdfName } from '../../object/pdfObject.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { OUTLINE_POINT_BYTES, fontOutlines } from '../glyph/fontOutlines.ts';
+import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from '../glyph/fontPrograms.ts';
 import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
 
@@ -146,14 +147,17 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
 };
 
 /**
- * The glyph outlines of one renderPage call: each font's outlines read once through fontOutlines, a program from the caller's fontProvider for a font whose own program cannot be drawn as a whole, and grey boxes for glyphs neither gives.
- * Bounds and lifetimes: the outline cache holds at most its default 4 MiB of outlines; the per-font map retains each font's decoded program, bounded by the decoded bytes the call charged, and the glyph indices fontOutlines refused for a glyph-outline limit, at most one per glyph of the program; both are replaced when the document's object revision changes during the call, since font keys name objects of one revision. The provider's results, a program or undefined per font key, are kept for the whole call, a revision change included, so that the provider is called once per font. Everything is dropped when the call returns.
+ * The glyph outlines of one renderPage call: each font's outlines read through fontOutlines, a program from the caller's fontProvider for a font whose own program cannot be drawn as a whole, and grey boxes for glyphs neither gives.
+ * Font programs: one FontPrograms store holds every decoded program of the call, one per stream however many font dictionaries name it, with what is parsed from each (a CFF charset, cmap subtable lookups, TrueType post names, the glyphs refused for a glyph-outline limit), counted at most `maxProgramBytes`, DEFAULT_FONT_PROGRAM_BYTES (40 MiB) by default.
+ * Past that bound, the program the document embeds that was used least recently is dropped and read again, charged again to the processed-bytes meter as its first read was, when a glyph needs it, so the meter bounds the reads; a program from fontProvider is never dropped, since it cannot be read again without calling the provider again, and is counted once however many fonts it is given for (the same Uint8Array). A program, or a part parsed from it, that does not fit beside the provider's programs is not kept: a font whose own program does not fit is drawn as boxes with a `font-not-drawn` warning whose detail says what it counts, and fontProvider is not asked for it; a provider's program that does not fit is not kept and its font is drawn as its own program allows, the warning's detail saying so. While a program is read, the programs already held stay until it is counted, so the call holds at most the bound plus one program being read, at most `maxDecodedBytes` (or the provider's program) with its parse.
+ * Other bounds and lifetimes: the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one; the map and the cache are replaced, and the store's programs from the document dropped, when the document's object revision changes during the call, since font keys and stream references name objects of one revision. What fontProvider gave for each font key, a program kept in the store, the note of a program not used, whose bytes are not kept, or nothing, is kept for the whole call, a revision change included, so that the provider is called once per font. Everything is dropped when the call returns.
  */
 export class TextDrawer {
   private readonly document: DocumentInternals;
   private readonly provider: FontProvider | undefined;
   private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
-  private readonly provided = new Map<string, Uint8Array | undefined>();
+  private readonly provided = new Map<string, Uint8Array | string | undefined>();
+  private readonly programs: FontPrograms<KeptProgram>;
   // The coverage mode of each outline read, held only as long as the outline itself.
   private readonly modes = new WeakMap<GlyphPath, CoverageMode>();
   private readonly work: OutlineWork = { points: 0, components: 0 };
@@ -165,10 +169,12 @@ export class TextDrawer {
     document: DocumentInternals,
     provider: FontProvider | undefined,
     warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
+    maxProgramBytes: number = DEFAULT_FONT_PROGRAM_BYTES,
   ) {
     this.document = document;
     this.provider = provider;
     this.warn = warn;
+    this.programs = new FontPrograms(maxProgramBytes);
     this.revision = document.objects.objectRevision;
   }
 
@@ -179,6 +185,7 @@ export class TextDrawer {
       this.revision = revision;
       this.cache = new GlyphOutlineCache();
       this.fonts = new Map();
+      this.programs.dropUnpinned();
     }
   }
 
@@ -213,38 +220,46 @@ export class TextDrawer {
     if (known !== undefined) {
       return known;
     }
-    const own = fontOutlines(this.document, font, this.cache, this.work);
+    const own = fontOutlines(this.document, font, this.cache, this.work, undefined, this.programs);
     let entry: FontEntry = { outlines: own, note: '' };
     const status = own.program();
     if (status.kind === 'cannot-draw' && this.provider !== undefined) {
-      let bytes: Uint8Array | undefined;
+      let given: Uint8Array | string | undefined;
       if (this.provided.has(font.key)) {
-        bytes = this.provided.get(font.key);
+        given = this.provided.get(font.key);
       } else {
         const missing = this.missing(font, status.reason);
-        let given: unknown;
+        let returned: unknown;
         try {
-          given = this.provider(missing);
+          returned = this.provider(missing);
         } catch (error: unknown) {
           throw new FontProviderError(error);
         }
-        bytes = isUint8Array(given) ? given : undefined;
-        this.provided.set(font.key, bytes);
+        given = isUint8Array(returned) ? returned : undefined;
         // The program is read as if the descriptor embedded it, so its bytes are charged once in the call, as a decoded stream is charged, however often a change of object revision makes it read again.
-        if (bytes !== undefined) {
-          currentMeter().charge(bytes.length);
+        if (given !== undefined) {
+          currentMeter().charge(given.length);
         }
       }
-      if (bytes === undefined) {
+      if (given === undefined) {
         entry = { outlines: own, note: '; fontProvider gave no program' };
+      } else if (typeof given === 'string') {
+        entry = { outlines: own, note: given };
       } else {
-        const replacement = fontOutlines(this.document, font, this.cache, this.work, bytes);
+        const replacement = fontOutlines(this.document, font, this.cache, this.work, given, this.programs);
         const replaced = replacement.program();
-        entry =
-          replaced.kind === 'drawable'
-            ? { outlines: replacement, note: '; drawn from the program fontProvider gave' }
-            : { outlines: own, note: `; the program fontProvider gave cannot be drawn: ${replaced.reason}` };
+        if (replaced.kind === 'drawable') {
+          entry = { outlines: replacement, note: '; drawn from the program fontProvider gave' };
+        } else {
+          // The bytes of a program that is not used are not kept; only the note is.
+          given =
+            replaced.kind === 'cannot-draw'
+              ? `; the program fontProvider gave cannot be drawn: ${replaced.reason}`
+              : `; the program fontProvider gave is not kept: ${replaced.detail}`;
+          entry = { outlines: own, note: given };
+        }
       }
+      this.provided.set(font.key, given);
     }
     this.fonts.set(font.key, entry);
     return entry;
@@ -256,8 +271,8 @@ export class TextDrawer {
   }
 
   /**
-   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (FontModel `verticalExtent`), with one `font-not-drawn` warning per font naming its BaseFont and reason.
-   * A glyph whose outline passes a glyph-outline limit is drawn as a box with a `paint-not-drawn` warning naming the limit, whose subject is the font key and the glyph's index in the program, so that every code selecting that glyph shares the warning; fontOutlines does not read it again in the call.
+   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (FontModel `verticalExtent`), with one `font-not-drawn` warning per font naming its BaseFont and reason, or what its program counts when the program is not kept.
+   * A glyph whose outline passes a glyph-outline limit is drawn as a box with a `paint-not-drawn` warning naming the limit, whose subject is the font key and the glyph's index in the program, so that every code selecting that glyph shares the warning; fontOutlines does not read it again while its program, with the refusal, stays kept.
    */
   shape(glyph: DrawGlyph): GlyphShape {
     const { font } = glyph;
@@ -282,9 +297,10 @@ export class TextDrawer {
       }
       return { kind: 'outline', path: result.path, mode };
     }
-    if (result.kind === 'cannot-draw') {
+    if (result.kind === 'cannot-draw' || result.kind === 'not-kept') {
       const name = font.baseFont === undefined ? font.key : latin1(font.baseFont);
-      this.warn('font-not-drawn', font.key, `${name}: ${result.reason}: ${result.detail}${entry.note}`);
+      const why = result.kind === 'cannot-draw' ? `${result.reason}: ${result.detail}` : result.detail;
+      this.warn('font-not-drawn', font.key, `${name}: ${why}${entry.note}`);
       return this.box(glyph, result.pdfWidth);
     }
     return this.box(glyph, glyph.glyph.width === undefined ? undefined : glyph.glyph.width * 1000);

@@ -23,6 +23,7 @@ import { findTable, sfntReader } from '../../font/trueType/sfnt.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
+import { FontPrograms } from './fontPrograms.ts';
 import { transformPath } from './glyphPath.ts';
 import { simpleTrueTypeGlyph } from './trueTypeGlyphs.ts';
 import { readTrueTypeOutlines } from './trueTypeOutlines.ts';
@@ -63,16 +64,21 @@ export type ProgramCannotDrawReason = Exclude<CannotDrawReason, 'cid-unknown'>;
 /**
  * Whether a font's program as a whole can be drawn, as FontOutlines `program` gives it:
  * - `drawable`: the program was read, or the font is a Type 3 font, whose glyphs are content streams; single glyphs may still give `cannot-draw`, for a charstring or glyf entry that cannot be read, a CID that is unknown, a charset or built-in encoding that is not read or cannot be read, or a CIDToGIDMap that cannot be read;
- * - `cannot-draw`: no glyph can be drawn from it, for the reason given, with a detail.
+ * - `cannot-draw`: no glyph can be drawn from it, for the reason given, with a detail;
+ * - `not-kept`: the program, or what its glyphs need parsed from it, does not fit the bytes the FontPrograms store holds, with a detail saying how much it counts; its glyphs give `not-kept`.
  */
-export type ProgramStatus = { readonly kind: 'drawable' } | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly detail: string };
+export type ProgramStatus =
+  | { readonly kind: 'drawable' }
+  | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason; readonly detail: string }
+  | { readonly kind: 'not-kept'; readonly detail: string };
 
 /**
  * A glyph's outline, or why it has none:
  * - `outline`: the path in glyph space, whose units are a thousandth of text space (ISO 32000-1:2008, 9.2.4), the glyph's index in the program, `programAdvance`, the advance width the font program itself gives the glyph in glyph space (undefined for a TrueType program without horizontal metrics), and `pdfWidth`;
  * - `type3`: the font is a Type 3 font, whose glyphs are content streams (9.6.5);
  * - `cannot-draw`: the reason, a detail, the offset in the program when the reason is damage there, and `pdfWidth`, so that a box of the right size can stand in for the glyph;
- * - `refused`: reading the outline of the glyph at index `glyph` in the program passed a limit that bounds one outline, the ResourceLimitError `error` with a `glyph-outline-*` reason, and `pdfWidth`.
+ * - `refused`: reading the outline of the glyph at index `glyph` in the program passed a limit that bounds one outline, the ResourceLimitError `error` with a `glyph-outline-*` reason, and `pdfWidth`;
+ * - `not-kept`: the program, or the cmap subtables or post names selecting the glyph need, does not fit the FontPrograms store, with a detail and `pdfWidth`.
  *
  * `pdfWidth` is the code's width from the font dictionary, FontGlyph `width` × 1000 in glyph space (`Widths`, or `W` and `DW` for a CIDFont: ISO 32000-1:2008, 9.2.4 and 9.7.4.3), undefined when the font gives no width for the code. It, not `programAdvance`, is the displacement text showing uses: the two differ wherever the PDF's widths do not match the program's metrics, as in a subset whose widths were rewritten.
  */
@@ -92,19 +98,20 @@ export type GlyphOutlineResult =
       readonly offset: number | undefined;
       readonly pdfWidth: number | undefined;
     }
-  | { readonly kind: 'refused'; readonly glyph: number; readonly error: ResourceLimitError; readonly pdfWidth: number | undefined };
+  | { readonly kind: 'refused'; readonly glyph: number; readonly error: ResourceLimitError; readonly pdfWidth: number | undefined }
+  | { readonly kind: 'not-kept'; readonly detail: string; readonly pdfWidth: number | undefined };
 
 // The limits that bound one glyph outline, which give a `refused` result rather than a throw.
-const OUTLINE_LIMITS: ReadonlySet<ResourceLimitReason> = new Set([
+const OUTLINE_LIMITS: ReadonlyArray<ResourceLimitReason> = [
   'glyph-outline-points',
   'glyph-outline-contours',
   'glyph-outline-depth',
   'glyph-outline-components',
-]);
+];
 
-// Why a glyph index cannot be found, as a cannot-draw result gives it.
+// Why a glyph index cannot be found, as a cannot-draw or not-kept result gives it.
 interface Refusal {
-  readonly reason: CannotDrawReason;
+  readonly reason: CannotDrawReason | 'not-kept';
   readonly detail: string;
   readonly offset: number | undefined;
 }
@@ -120,9 +127,75 @@ export interface FontOutlines {
 type Program =
   | { readonly kind: 'cff'; readonly cff: CffOutlines; readonly tables: ((tag: string) => Uint8Array | undefined) | undefined }
   | { readonly kind: 'truetype'; readonly outlines: TrueTypeOutlines; readonly tables: (tag: string) => Uint8Array | undefined }
-  | { readonly kind: 'none'; readonly reason: ProgramCannotDrawReason; readonly detail: string; readonly offset: number | undefined };
+  | { readonly kind: 'none'; readonly reason: ProgramCannotDrawReason; readonly detail: string; readonly offset: number | undefined }
+  | { readonly kind: 'not-kept'; readonly detail: string };
 
 const none = (reason: ProgramCannotDrawReason, detail: string, offset?: number): Program => ({ kind: 'none', reason, detail, offset });
+
+const notKept = (detail: string): Program => ({ kind: 'not-kept', detail });
+
+// The bytes a FontPrograms store counts each program for beyond what follows: the entry, the program's objects and closures, and the built-in encoding a CFF program reads on demand.
+const PROGRAM_BYTES = 1024;
+// The bytes counted for each glyph of a CFF program's charset: its identifier in a Uint16Array, 2, and its slot in the map from identifiers back to glyphs, at most 56 under V8 when the map has grown to twice its entries.
+const CHARSET_GLYPH_BYTES = 58;
+// The bytes counted for each Font DICT of a CFF program, with its operators and its Private DICT's place.
+const FONT_DICT_BYTES = 1024;
+// The bytes counted for each glyph name a map keeps beyond its characters: the map's slot, 56, and the string's header, 24.
+const NAME_BYTES = 80;
+// The bytes counted for each range a cmap subtable lookup keeps, a format 4 segment or a format 12 group: the object and its slot in the array, at most 71 under V8.
+const RANGE_BYTES = 72;
+// The bytes counted for each ResourceLimitError kept as the first glyph refused for its limit, with its message and stack.
+const REFUSAL_ERROR_BYTES = 4096;
+
+/**
+ * What a FontPrograms store keeps for one program, shared by every font that reads it: the program, the (3, 1), (1, 0) and (3, 0) cmap subtable lookups and the post names that simple TrueType fonts select glyphs through, parsed on demand, or the detail of why they are not kept, and the glyphs the program refused for a glyph-outline limit, a code for each glyph, with the error of the first glyph refused for each limit.
+ * `key` is the key the store keeps it under, undefined for a program kept by one font alone because it cannot be drawn or kept.
+ */
+export interface KeptProgram {
+  readonly key: string | Uint8Array | undefined;
+  readonly program: Program;
+  lookups: CmapLookups | string | undefined;
+  names: ReadonlyMap<string, number> | string | undefined;
+  refused: Uint8Array | undefined;
+  readonly firstRefusals: Map<ResourceLimitReason, ResourceLimitError>;
+}
+
+interface CmapLookups {
+  readonly windowsUnicode: CmapLookup;
+  readonly macRoman: CmapLookup;
+  readonly windowsSymbol: CmapLookup;
+}
+
+const keptProgram = (key: string | Uint8Array | undefined, program: Program): KeptProgram => ({
+  key,
+  program,
+  lookups: undefined,
+  names: undefined,
+  refused: undefined,
+  firstRefusals: new Map(),
+});
+
+/**
+ * The bytes a program is counted for when kept: PROGRAM_BYTES, its data's length, and for a CFF program CHARSET_GLYPH_BYTES per glyph, FONT_DICT_BYTES per Font DICT and, for a name-keyed one, whose glyph names are mapped on demand, NAME_BYTES per glyph and the bytes of its String INDEX, which hold every name's characters.
+ * A program that cannot be drawn or kept is counted PROGRAM_BYTES and 2 bytes per character of its detail. What is parsed later, cmap subtable lookups, post names and refused glyphs, is counted as it is parsed.
+ */
+const programBytes = (program: Program, data: Uint8Array): number => {
+  if (program.kind === 'none' || program.kind === 'not-kept') {
+    return PROGRAM_BYTES + 2 * program.detail.length;
+  }
+  if (program.kind === 'truetype') {
+    return PROGRAM_BYTES + data.length;
+  }
+  const { cff } = program;
+  const names = cff.layout.keying === 'name' ? cff.glyphCount * NAME_BYTES + Math.max(0, cff.layout.strings.end - cff.layout.strings.start) : 0;
+  return PROGRAM_BYTES + data.length + cff.glyphCount * CHARSET_GLYPH_BYTES + cff.layout.fontDicts.length * FONT_DICT_BYTES + names;
+};
+
+// The detail of a program or parsed part counted `bytes` that does not fit the store beside the programs pinned there.
+const doesNotFit = (what: string, bytes: number, store: FontPrograms<KeptProgram>): string =>
+  store.pinnedSize === 0
+    ? `${what} counts ${String(bytes)} bytes, which does not fit the ${String(store.maxBytes)} bytes held for font programs`
+    : `${what} counts ${String(bytes)} bytes, which does not fit the ${String(store.maxBytes)} bytes held for font programs beside the ${String(store.pinnedSize)} bytes of the programs fontProvider gave`;
 
 // The reason a program that fails to read cannot be drawn: damage for a ParseError, CFF2 or another unread feature for an UnsupportedFeatureError.
 const refusal = (error: unknown): Program | undefined => {
@@ -169,25 +242,35 @@ const tolerant = (read: () => Program): Program => {
 const SFNT_VERSIONS = new Set([0x00_01_00_00, 0x74_72_75_65, 0x4f_54_54_4f]);
 
 // A program given in place of the descriptor's, read as if the descriptor embedded it: an sfnt as a FontFile2 or FontFile3 OpenType program is read, anything else as bare CFF, FontFile3 Type1C.
+const replacementProgram = (data: Uint8Array): Program =>
+  tolerant(() => (SFNT_VERSIONS.has(sfntReader(data).u32(0)) ? sfntProgram(data) : { kind: 'cff', cff: readCffOutlines(data), tables: undefined }));
+
 // For a Type 0 font only a CID-keyed CFF program is used, bare or as the `CFF ` table of an sfnt, since it maps CIDs to glyphs through its own charset; a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for, which no other TrueType program shares (ISO 32000-1:2008, 9.7.4.2).
-const replacementProgram = (data: Uint8Array, type0: boolean): Program =>
-  tolerant(() => {
-    const sfnt = SFNT_VERSIONS.has(sfntReader(data).u32(0));
-    if (type0 && sfnt && findTable(data, 'CFF ') === undefined) {
-      return findTable(data, 'CFF2') === undefined
-        ? none('unsupported-program', 'a program without CFF outlines cannot replace the program of a Type 0 font')
-        : none('cff2', 'the OpenType program has CFF2 outlines');
+// The sfnt without CFF outlines is refused before the program is read; undefined when the program is to be read.
+const type0Refusal = (data: Uint8Array): Program | undefined => {
+  try {
+    if (!SFNT_VERSIONS.has(sfntReader(data).u32(0)) || findTable(data, 'CFF ') !== undefined) {
+      return undefined;
     }
-    const read: Program = sfnt ? sfntProgram(data) : { kind: 'cff', cff: readCffOutlines(data), tables: undefined };
-    if (type0 && read.kind === 'cff' && read.cff.layout.keying !== 'cid') {
-      return none('unsupported-program', 'a name-keyed CFF program cannot replace the program of a Type 0 font');
+    return findTable(data, 'CFF2') === undefined
+      ? none('unsupported-program', 'a program without CFF outlines cannot replace the program of a Type 0 font')
+      : none('cff2', 'the OpenType program has CFF2 outlines');
+  } catch (error) {
+    const reason = refusal(error);
+    if (reason === undefined) {
+      throw error;
     }
-    return read;
-  });
+    return reason;
+  }
+};
+
+// Where a font's program is: the stream chosen, with its FontFile3 Subtype and the key a FontPrograms store keeps it under, or a program that cannot be drawn, found without decoding any stream.
+type ProgramLocation = { readonly kind: 'stream'; readonly key: string; readonly stream: PdfStream; readonly subtype: string } | Program;
 
 // ISO 32000-1:2008, Table 122 and Table 126: FontFile holds a Type 1 program, FontFile2 a TrueType program, and FontFile3 a program its Subtype names, Type1C and CIDFontType0C bare CFF and OpenType (PDF 1.6) an OpenType font.
 // The first of FontFile3 and FontFile2 that is a stream is read, FontFile only when neither is; an entry looked at whose object cannot be read, or a FontFile3 Subtype that cannot be read, makes the program one that cannot be read, `damaged`.
-const readProgram = (source: FontSource, descriptor: ReturnType<typeof readDescriptor>): Program => {
+// The key names the entry and the stream's reference under the document's object revision, so that every descriptor naming one stream shares it; a stream that is not named by a reference is keyed by the font alone.
+const locateProgram = (source: FontSource, descriptor: ReturnType<typeof readDescriptor>, fontKey: string): ProgramLocation => {
   const damage: Array<string> = [];
   const read = (value: PdfDirectObject | undefined): PdfObject | undefined => {
     try {
@@ -200,14 +283,15 @@ const readProgram = (source: FontSource, descriptor: ReturnType<typeof readDescr
       return undefined;
     }
   };
-  const stream = (key: Uint8Array): PdfStream | undefined => {
-    const value = read(descriptor.dictionary?.get(key));
-    return value?.kind === 'stream' ? value : undefined;
+  const stream = (key: Uint8Array): { readonly entry: PdfDirectObject | undefined; readonly stream: PdfStream } | undefined => {
+    const entry = descriptor.dictionary?.get(key);
+    const value = read(entry);
+    return value?.kind === 'stream' ? { entry, stream: value } : undefined;
   };
   const fontFile3 = stream(FONT_FILE_3);
   const chosen = fontFile3 ?? stream(FONT_FILE_2);
   const type1 = chosen === undefined && stream(FONT_FILE) !== undefined;
-  const subtype = fontFile3 === undefined ? 'FontFile2' : nameOf(read(fontFile3.dictionary.get(SUBTYPE)));
+  const subtype = fontFile3 === undefined ? 'FontFile2' : nameOf(read(fontFile3.stream.dictionary.get(SUBTYPE)));
   const [first] = damage;
   if (first !== undefined) {
     return none('damaged', `the font program cannot be read: ${first}`);
@@ -218,13 +302,38 @@ const readProgram = (source: FontSource, descriptor: ReturnType<typeof readDescr
   if (subtype !== 'FontFile2' && subtype !== 'Type1C' && subtype !== 'CIDFontType0C' && subtype !== 'OpenType') {
     return none('unsupported-program', `the FontFile3 Subtype ${subtype ?? '(none)'} is not read`);
   }
-  const data = decodedData(source, chosen);
-  if (typeof data === 'string') {
-    return none('damaged', `the font program stream cannot be decoded: ${data}`);
+  const entry = fontFile3 === undefined ? 'FontFile2' : 'FontFile3';
+  const where = chosen.entry?.kind === 'reference' ? `${String(chosen.entry.objectNumber)} ${String(chosen.entry.generation)}` : `font ${fontKey}`;
+  return { kind: 'stream', key: `${String(source.objects.objectRevision)} ${entry} ${where}`, stream: chosen.stream, subtype };
+};
+
+// A program decoded from its stream, with the data it was read from.
+interface DecodedProgram {
+  readonly program: Program;
+  readonly data: Uint8Array;
+}
+
+// The program in a located stream, decoded under the smaller of `maxDecodedBytes` and the bytes the store holds, a program decoding past the latter not kept, with its data.
+const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { readonly kind: 'stream' }>, maxBytes: number): DecodedProgram => {
+  const limit = Math.min(source.maxDecodedBytes, maxBytes);
+  let data: Uint8Array | string;
+  try {
+    data = decodedData({ objects: source.objects, maxDecodedBytes: limit, maxNesting: source.maxNesting }, location.stream);
+  } catch (error) {
+    if (error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes' && limit < source.maxDecodedBytes) {
+      return { program: notKept(`the decoded font program passes the ${String(maxBytes)} bytes held for font programs`), data: new Uint8Array(0) };
+    }
+    throw error;
   }
-  return tolerant(() =>
-    subtype === 'Type1C' || subtype === 'CIDFontType0C' ? { kind: 'cff', cff: readCffOutlines(data), tables: undefined } : sfntProgram(data),
+  if (typeof data === 'string') {
+    return { program: none('damaged', `the font program stream cannot be decoded: ${data}`), data: new Uint8Array(0) };
+  }
+  const bytes = data;
+  const { subtype } = location;
+  const program = tolerant(() =>
+    subtype === 'Type1C' || subtype === 'CIDFontType0C' ? { kind: 'cff', cff: readCffOutlines(bytes), tables: undefined } : sfntProgram(bytes),
   );
+  return { program, data: bytes };
 };
 
 /** How a simple font's encoding gives a CFF glyph: by the glyph name the font's Encoding gives every code, by the program's built-in encoding for every code, or by the name for the codes Differences lists and by the built-in encoding for the rest. */
@@ -251,7 +360,11 @@ const cffCodes = (source: FontSource, font: FontModel): CffCodes => {
     if (value?.kind === 'integer') {
       code = value.value;
     } else if (value?.kind === 'name' && code !== undefined) {
-      differences.add(code++);
+      // A simple font's codes are single bytes (9.6.6.1), so a code past 255 selects nothing and is not kept.
+      if (code < 256) {
+        differences.add(code);
+      }
+      code++;
     }
   }
   return { kind: 'built-in', differences };
@@ -269,6 +382,33 @@ const trueTypeEncoding = (source: FontSource, font: FontModel): SimpleTrueTypeIn
   return name === 'MacRomanEncoding' ? 'mac-roman' : name === 'WinAnsiEncoding' ? 'win-ansi' : 'other-name';
 };
 
+// The ranges readCmapSubtable keeps for the subtable of `cmap` with these identifiers, as its header counts them (OpenType 1.9.1, cmap): format 4's segments and format 12's groups, no more than fit the table, and none for another format, a missing subtable or a header that cannot be read.
+const cmapRanges = (cmap: Uint8Array, platform: number, encoding: number): number => {
+  try {
+    const read = sfntReader(cmap);
+    const count = read.u16(2);
+    for (let index = 0; index < count; index++) {
+      const record = 4 + 8 * index;
+      if (read.u16(record) !== platform || read.u16(record + 2) !== encoding) {
+        continue;
+      }
+      const offset = read.u32(record + 4);
+      const format = read.u16(offset);
+      const room = cmap.length - offset - 16;
+      if (format === 4) {
+        return Math.max(0, Math.min(Math.floor(read.u16(offset + 6) / 2), Math.floor(room / 8)));
+      }
+      return format === 12 ? Math.max(0, Math.min(read.u32(offset + 12), Math.floor(room / 12))) : 0;
+    }
+    return 0;
+  } catch (error) {
+    if (error instanceof ParseError) {
+      return 0;
+    }
+    throw error;
+  }
+};
+
 // A refusal for a program feature that is not read.
 const unsupported = (detail: string): Refusal => ({ reason: 'unsupported-program', detail, offset: undefined });
 
@@ -284,6 +424,12 @@ const cannotDraw = (glyph: FontGlyph, reason: CannotDrawReason, detail: string, 
   pdfWidth: pdfWidthOf(glyph),
 });
 
+// A result for a glyph whose index cannot be found.
+const refusedResult = (glyph: FontGlyph, refusal: Refusal): GlyphOutlineResult =>
+  refusal.reason === 'not-kept'
+    ? { kind: 'not-kept', detail: refusal.detail, pdfWidth: pdfWidthOf(glyph) }
+    : cannotDraw(glyph, refusal.reason, refusal.detail, refusal.offset);
+
 // The matrix from a program's units to glyph space, a thousand units to the text space unit.
 const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000, c * 1000, d * 1000, e * 1000, f * 1000];
 
@@ -296,8 +442,10 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
  * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above. For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
  * Results are kept in `cache` under the font's key whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
- * The program is decoded and parsed on the first call, through `decodedData`, and kept for the life of the returned value; each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
- * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`. An outline past the limits of GlyphPathBuilder and readTrueTypeOutlines gives `refused`, and the glyph index is kept with the limit it passed, which gives `refused` for it again without reading it or charging anything, whatever code selects it, with the error of the first glyph the program refused for that limit; these are kept apart from `cache`, whose evictions would read the glyph again, and number at most the glyphs of the program.
+ * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedData` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, which are counted as they are parsed; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
+ * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font.
+ * Each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
+ * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`. An outline past the limits of GlyphPathBuilder and readTrueTypeOutlines gives `refused`, and the glyph index is kept with the program, with the limit it passed, which gives `refused` for it again without reading it or charging anything, whatever code or font selects it, with the error of the first glyph the program refused for that limit, while the store keeps the program and has room for them; these are kept apart from `cache`, whose evictions would read the glyph again, and number at most the glyphs of the program.
  * Only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for the processed-bytes meter.
  */
 export const fontOutlines = (
@@ -306,21 +454,82 @@ export const fontOutlines = (
   cache: GlyphOutlineCache,
   work: OutlineWork = { points: 0, components: 0 },
   replacement?: Uint8Array,
+  programs: FontPrograms<KeptProgram> = new FontPrograms(),
 ): FontOutlines => {
   if (font.subtype === 'Type3') {
     return { outline: () => ({ kind: 'type3' }), program: () => ({ kind: 'drawable' }) };
   }
   const descriptor = readDescriptor(source, font.descendant?.dictionary ?? font.dictionary);
-  let program: Program | undefined;
+  // A program that cannot be drawn or kept, remembered for this font alone; the store key of the program the descriptor embeds, once located.
+  let own: KeptProgram | undefined;
+  let key: string | undefined;
   let codes: CffCodes | undefined;
-  let selection: Omit<SimpleTrueTypeInput, 'code' | 'name'> | undefined;
-  // The refused glyph indices, and the error of the first glyph refused for each limit, which a glyph refused again returns, so that what is kept does not grow with the errors' messages and stacks.
-  const refused = new Map<number, string>();
-  const firstRefusals = new Map<string, ResourceLimitError>();
-  const programOf = (): Program => {
-    program ??= replacement === undefined ? readProgram(source, descriptor) : replacementProgram(replacement, font.subtype === 'Type0');
-    return program;
+  let selection: Pick<SimpleTrueTypeInput, 'symbolic' | 'nonsymbolic' | 'encoding'> | undefined;
+
+  // Remembers `program`, which cannot be drawn or kept, for this font, keeping it in the store under `shared` too when given and when it fits, so that other fonts naming the same stream do not read it again.
+  const remember = (program: Program, shared: string | undefined): KeptProgram => {
+    own = keptProgram(undefined, program);
+    if (shared !== undefined) {
+      programs.add(shared, keptProgram(shared, program), programBytes(program, new Uint8Array(0)), false);
+    }
+    return own;
   };
+
+  const replacementOf = (data: Uint8Array): KeptProgram => {
+    const refused = font.subtype === 'Type0' ? type0Refusal(data) : undefined;
+    if (refused !== undefined) {
+      return remember(refused, undefined);
+    }
+    let kept = programs.get(data);
+    if (kept === undefined) {
+      const program = replacementProgram(data);
+      if (program.kind === 'none' || program.kind === 'not-kept') {
+        return remember(program, undefined);
+      }
+      const bytes = programBytes(program, data);
+      kept = keptProgram(data, program);
+      if (!programs.add(data, kept, bytes, true)) {
+        return remember(notKept(doesNotFit('the program fontProvider gave', bytes, programs)), undefined);
+      }
+    }
+    if (font.subtype === 'Type0' && kept.program.kind === 'cff' && kept.program.cff.layout.keying !== 'cid') {
+      return remember(none('unsupported-program', 'a name-keyed CFF program cannot replace the program of a Type 0 font'), undefined);
+    }
+    return kept;
+  };
+
+  const programOf = (): KeptProgram => {
+    if (own !== undefined) {
+      return own;
+    }
+    if (replacement !== undefined) {
+      return replacementOf(replacement);
+    }
+    const known = key === undefined ? undefined : programs.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const location = locateProgram(source, descriptor, font.key);
+    if (location.kind !== 'stream') {
+      return remember(location, undefined);
+    }
+    key = location.key;
+    const shared = programs.get(key);
+    if (shared !== undefined) {
+      return shared.program.kind === 'none' || shared.program.kind === 'not-kept' ? remember(shared.program, undefined) : shared;
+    }
+    const { program, data } = decodeProgram(source, location, programs.maxBytes);
+    if (program.kind === 'none' || program.kind === 'not-kept') {
+      return remember(program, key);
+    }
+    const bytes = programBytes(program, data);
+    const kept = keptProgram(key, program);
+    return programs.add(key, kept, bytes, false) ? kept : remember(notKept(doesNotFit('the font program', bytes, programs)), key);
+  };
+
+  // Counts `bytes` more for a kept program, which a part parsed from it needs; false when it does not fit.
+  const grow = (kept: KeptProgram, bytes: number): boolean => kept.key !== undefined && programs.grow(kept.key, bytes);
+  const countOf = (kept: KeptProgram): number => (kept.key === undefined ? 0 : (programs.bytesOf(kept.key) ?? 0));
 
   // The glyph index in a CFF program, or why it has none.
   const cffGlyph = (cff: CffOutlines, glyph: FontGlyph): number | Refusal => {
@@ -349,13 +558,9 @@ export const fontOutlines = (
     return name === undefined ? 0 : (cff.charset.glyphNamed(name) ?? 0);
   };
 
-  // The glyph index in a TrueType program, or why it has none.
-  const trueTypeGlyph = (tables: (tag: string) => Uint8Array | undefined, outlines: TrueTypeOutlines, glyph: FontGlyph): number | Refusal => {
-    if (font.subtype === 'Type0') {
-      const index = font.descendant?.subtype === 'CIDFontType2' ? glyph.gid : glyph.cid;
-      return index ?? { reason: 'damaged', detail: 'the CIDToGIDMap cannot be read', offset: undefined };
-    }
-    if (selection === undefined) {
+  // The cmap subtable lookups of a kept TrueType program, parsed and counted on the first call; `not-kept` when they do not fit the store.
+  const lookupsOf = (kept: KeptProgram, tables: (tag: string) => Uint8Array | undefined): CmapLookups | Refusal => {
+    if (kept.lookups === undefined) {
       const cmap = ((): Uint8Array | undefined => {
         try {
           return tables('cmap');
@@ -366,6 +571,11 @@ export const fontOutlines = (
           throw error;
         }
       })();
+      const bytes = cmap === undefined ? 0 : RANGE_BYTES * (cmapRanges(cmap, 3, 1) + cmapRanges(cmap, 1, 0) + cmapRanges(cmap, 3, 0));
+      if (bytes > 0 && !grow(kept, bytes)) {
+        kept.lookups = doesNotFit('the font program with its cmap subtable lookups', countOf(kept) + bytes, programs);
+        return { reason: 'not-kept', detail: kept.lookups, offset: undefined };
+      }
       // A damaged subtable maps nothing, so that selection goes on with the others.
       const subtable = (platform: number, encoding: number): CmapLookup => {
         try {
@@ -377,41 +587,77 @@ export const fontOutlines = (
           throw error;
         }
       };
-      let names: ReadonlyMap<string, number> | undefined;
-      selection = {
-        windowsUnicode: subtable(3, 1),
-        macRoman: subtable(1, 0),
-        windowsSymbol: subtable(3, 0),
-        postNames: () => {
-          if (names === undefined) {
-            try {
-              const post = tables('post');
-              names = post === undefined ? new Map() : readPostNames(post, outlines.glyphCount);
-            } catch (error) {
-              if (!(error instanceof ParseError)) {
-                throw error;
-              }
-              names = new Map();
-            }
-          }
-          return names;
-        },
-        symbolic: descriptor.symbolic,
-        nonsymbolic: descriptor.nonsymbolic,
-        encoding: trueTypeEncoding(source, font),
-      };
+      kept.lookups = { windowsUnicode: subtable(3, 1), macRoman: subtable(1, 0), windowsSymbol: subtable(3, 0) };
     }
-    return simpleTrueTypeGlyph({ ...selection, code: glyph.code, name: glyph.glyphName });
+    return typeof kept.lookups === 'string' ? { reason: 'not-kept', detail: kept.lookups, offset: undefined } : kept.lookups;
   };
 
-  // The result for a glyph index, from the cache or drawn and kept there, with the width of the code asked for; `draw` gives the path, the program's advance and the matrix from its units to glyph space.
+  // The post names of a kept TrueType program, parsed and counted on the first call: NAME_BYTES and a byte per character for each name; the detail of why they are not kept when they do not fit the store.
+  const namesOf = (kept: KeptProgram, tables: (tag: string) => Uint8Array | undefined, glyphCount: number): ReadonlyMap<string, number> | string => {
+    if (kept.names === undefined) {
+      let names: ReadonlyMap<string, number>;
+      try {
+        const post = tables('post');
+        names = post === undefined ? new Map() : readPostNames(post, glyphCount);
+      } catch (error) {
+        if (!(error instanceof ParseError)) {
+          throw error;
+        }
+        names = new Map();
+      }
+      let bytes = 0;
+      for (const name of names.keys()) {
+        bytes += NAME_BYTES + name.length;
+      }
+      kept.names = bytes === 0 || grow(kept, bytes) ? names : doesNotFit('the font program with its post names', countOf(kept) + bytes, programs);
+    }
+    return kept.names;
+  };
+
+  // The glyph index in a TrueType program, or why it has none.
+  const trueTypeGlyph = (
+    kept: KeptProgram,
+    tables: (tag: string) => Uint8Array | undefined,
+    outlines: TrueTypeOutlines,
+    glyph: FontGlyph,
+  ): number | Refusal => {
+    if (font.subtype === 'Type0') {
+      const index = font.descendant?.subtype === 'CIDFontType2' ? glyph.gid : glyph.cid;
+      return index ?? { reason: 'damaged', detail: 'the CIDToGIDMap cannot be read', offset: undefined };
+    }
+    const lookups = lookupsOf(kept, tables);
+    if ('reason' in lookups) {
+      return lookups;
+    }
+    selection ??= { symbolic: descriptor.symbolic, nonsymbolic: descriptor.nonsymbolic, encoding: trueTypeEncoding(source, font) };
+    let unkept: string | undefined;
+    const found = simpleTrueTypeGlyph({
+      ...lookups,
+      ...selection,
+      postNames: () => {
+        const names = namesOf(kept, tables, outlines.glyphCount);
+        if (typeof names === 'string') {
+          unkept = names;
+          return undefined;
+        }
+        return names;
+      },
+      code: glyph.code,
+      name: glyph.glyphName,
+    });
+    return unkept === undefined ? found : { reason: 'not-kept', detail: unkept, offset: undefined };
+  };
+
+  // The result for a glyph index of a kept program of `glyphCount` glyphs, from the cache or drawn and kept there, with the width of the code asked for; `draw` gives the path, the program's advance and the matrix from its units to glyph space.
   const read = (
+    kept: KeptProgram,
+    glyphCount: number,
     glyph: FontGlyph,
     index: number,
     draw: () => { readonly path: GlyphPath; readonly advance: number | undefined; readonly matrix: Matrix },
   ): GlyphOutlineResult => {
-    const known = refused.get(index);
-    const knownError = known === undefined ? undefined : firstRefusals.get(known);
+    const known = OUTLINE_LIMITS[(kept.refused?.[index] ?? 0) - 1];
+    const knownError = known === undefined ? undefined : kept.firstRefusals.get(known);
     if (knownError !== undefined) {
       return { kind: 'refused', glyph: index, error: knownError, pdfWidth: pdfWidthOf(glyph) };
     }
@@ -436,10 +682,15 @@ export const fontOutlines = (
         result = cannotDraw(glyph, 'damaged', error.message, error.offset);
       } else if (error instanceof ParseError) {
         result = cannotDraw(glyph, 'damaged', error.message, error.offset);
-      } else if (error instanceof ResourceLimitError && OUTLINE_LIMITS.has(error.reason)) {
-        refused.set(index, error.reason);
-        if (!firstRefusals.has(error.reason)) {
-          firstRefusals.set(error.reason, error);
+      } else if (error instanceof ResourceLimitError && OUTLINE_LIMITS.includes(error.reason)) {
+        // A refusal is kept only while it fits: the glyph's code costs a byte of an array of one per glyph, made on the first refusal, and the first error for each limit REFUSAL_ERROR_BYTES.
+        const first = !kept.firstRefusals.has(error.reason);
+        if (grow(kept, (kept.refused === undefined ? glyphCount : 0) + (first ? REFUSAL_ERROR_BYTES : 0))) {
+          kept.refused ??= new Uint8Array(glyphCount);
+          kept.refused[index] = OUTLINE_LIMITS.indexOf(error.reason) + 1;
+          if (first) {
+            kept.firstRefusals.set(error.reason, error);
+          }
         }
         result = { kind: 'refused', glyph: index, error, pdfWidth: pdfWidthOf(glyph) };
       } else {
@@ -457,37 +708,44 @@ export const fontOutlines = (
 
   return {
     program: () => {
-      const chosen = programOf();
-      return chosen.kind === 'none' ? { kind: 'cannot-draw', reason: chosen.reason, detail: chosen.detail } : { kind: 'drawable' };
+      const { program } = programOf();
+      if (program.kind === 'none') {
+        return { kind: 'cannot-draw', reason: program.reason, detail: program.detail };
+      }
+      return program.kind === 'not-kept' ? { kind: 'not-kept', detail: program.detail } : { kind: 'drawable' };
     },
     outline: glyph => {
       if (font.subtype === 'Type0' && glyph.cid === undefined) {
         return cannotDraw(glyph, 'cid-unknown', `the CID depends on the CMap ${glyph.cmapUnavailable ?? ''}, which was not supplied`);
       }
-      const chosen = programOf();
+      const kept = programOf();
+      const chosen = kept.program;
       if (chosen.kind === 'none') {
         return cannotDraw(glyph, chosen.reason, chosen.detail, chosen.offset);
+      }
+      if (chosen.kind === 'not-kept') {
+        return { kind: 'not-kept', detail: chosen.detail, pdfWidth: pdfWidthOf(glyph) };
       }
       if (chosen.kind === 'cff') {
         const { cff } = chosen;
         const found = cffGlyph(cff, glyph);
         if (typeof found !== 'number') {
-          return cannotDraw(glyph, found.reason, found.detail, found.offset);
+          return refusedResult(glyph, found);
         }
         const index = found >= 0 && found < cff.glyphCount ? found : 0;
-        return read(glyph, index, () => {
+        return read(kept, cff.glyphCount, glyph, index, () => {
           const drawn = cff.outline(index, work);
           return { ...drawn, matrix: toGlyphSpace(drawn.matrix) };
         });
       }
       const { outlines, tables } = chosen;
-      const found = trueTypeGlyph(tables, outlines, glyph);
+      const found = trueTypeGlyph(kept, tables, outlines, glyph);
       if (typeof found !== 'number') {
-        return cannotDraw(glyph, found.reason, found.detail, found.offset);
+        return refusedResult(glyph, found);
       }
       const index = found >= 0 && found < outlines.glyphCount ? found : 0;
       const scale = 1000 / outlines.unitsPerEm;
-      return read(glyph, index, () => ({ ...outlines.outline(index, work), matrix: [scale, 0, 0, scale, 0, 0] }));
+      return read(kept, outlines.glyphCount, glyph, index, () => ({ ...outlines.outline(index, work), matrix: [scale, 0, 0, scale, 0, 0] }));
     },
   };
 };
