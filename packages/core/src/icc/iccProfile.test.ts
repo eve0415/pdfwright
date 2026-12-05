@@ -46,6 +46,26 @@ describe('icc profile basic tags', () => {
     expect(profile.deviceToPcs[0]?.clut?.values).toBeInstanceOf(Uint8Array);
   });
 
+  it('shares one decoded curve across TRC tags whose offset and size match', () => {
+    // rTRC, gTRC and bTRC name one curv of 3 samples (ICC.1:2022, 7.3.1).
+    const curve = sampledCurveTag([0, 0x40_00, 0xff_ff]);
+    const bytes = rawIccProfileBytes({
+      profileClass: 'mntr',
+      colorSpace: 'RGB ',
+      pcs: 'XYZ ',
+      length: 168 + curve.length,
+      tags: ['rTRC', 'gTRC', 'bTRC'].map(signature => ({ signature, offset: 168, size: curve.length })),
+      data: [[168, curve]],
+    });
+    const trc = parseIccProfile(bytes).trc;
+    const red = trc !== undefined && 'red' in trc ? trc.red : undefined;
+    expect([trc !== undefined && 'green' in trc && trc.green === red, trc !== undefined && 'blue' in trc && trc.blue === red, red]).toStrictEqual([
+      true,
+      true,
+      { kind: 'table', values: Uint16Array.of(0, 0x40_00, 0xff_ff) },
+    ]);
+  });
+
   it('limits profile bytes before parsing and accepts an explicit larger limit', () => {
     const bytes = sharedLutProfile();
     expect(() => parseIccProfile(bytes, { maxIccProfileBytes: bytes.length - 1 })).toThrow(ResourceLimitError);
