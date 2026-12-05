@@ -172,20 +172,37 @@ export type ResourceLimitReason =
   | 'xmp-attributes'
   | 'xmp-depth';
 
-/** An input exceeds a documented size, depth or work limit. */
-export class ResourceLimitError extends PdfwrightError {
-  override readonly code = 'resource-limit' as const;
-
-  readonly reason: ResourceLimitReason;
+interface LimitFailure<Reason extends string> extends PdfwrightError {
+  readonly code: 'resource-limit';
+  readonly reason: Reason;
   /** The byte offset where the limit was exceeded, when the reader has one. */
-  declare readonly offset?: number;
-
-  constructor(reason: ResourceLimitReason, message: string, offset?: number, options?: ErrorOptions) {
-    super(message, 'resource-limit', options);
-    this.name = 'ResourceLimitError';
-    this.reason = reason;
-    if (offset !== undefined) {
-      this.offset = offset;
-    }
-  }
+  readonly offset?: number;
 }
+
+type LimitConstructor<Reason extends string> = new (reason: Reason, message: string, offset?: number, options?: ErrorOptions) => LimitFailure<Reason>;
+
+const LimitError: new <Reason extends string>(reason: Reason, message: string, offset?: number, options?: ErrorOptions) => LimitFailure<Reason> =
+  class ResourceLimitError<Reason extends string> extends PdfwrightError {
+    override readonly code = 'resource-limit' as const;
+
+    readonly reason: Reason;
+    /** The byte offset where the limit was exceeded, when the reader has one. */
+    declare readonly offset?: number;
+
+    constructor(reason: Reason, message: string, offset?: number, options?: ErrorOptions) {
+      super(message, 'resource-limit', options);
+      this.name = 'ResourceLimitError';
+      this.reason = reason;
+      if (offset !== undefined) {
+        this.offset = offset;
+      }
+    }
+  };
+
+/** An input exceeds a documented size, depth or work limit. */
+export type ResourceLimitError = LimitFailure<ResourceLimitReason>;
+/** An input exceeds a documented size, depth or work limit. */
+export const ResourceLimitError: LimitConstructor<ResourceLimitReason> = LimitError;
+
+type RenderLimitReason = 'flatten-depth' | 'render-path-segments' | 'render-dash-steps' | 'max-render-pixels' | 'max-render-bytes';
+export const RenderLimitError: LimitConstructor<RenderLimitReason> = LimitError;
