@@ -59,7 +59,7 @@
     "renderPage.rectangleFill": 826,
     "renderPage.curveFill": 1662,
     "renderPage.overlappingFill": 3145,
-    "renderPage.rectangleClips": 1988,
+    "renderPage.rectangleClips": 2068,
     "renderPage.maskClips": 3527,
     "renderPage.trueTypeText": 7012,
     "renderPage.compositeGlyph": 8343,
@@ -67,7 +67,7 @@
     "renderPage.cffText": 6210,
     "renderPage.providedFont": 6317,
     "renderPage.tintTransforms": 5588,
-    "renderPage.shading": 1909,
+    "renderPage.shading": 1989,
     "renderPage.stroke": 1106,
     "renderPage.dashedStroke": 4347,
     "renderPage.segmentLimit": 1049165

@@ -1,4 +1,4 @@
-import type { Bounds, DevicePath, PathSegment, PathSubpath, Point } from './path.ts';
+import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSegment, PathSubpath, Point } from './path.ts';
 
 import { checkPoint, samePoint } from './path.ts';
 
@@ -57,6 +57,10 @@ const powerOfTwo = (exponent: number): number => {
  * Beyond 2^30 the crossing (fy × (tx − side) + ty × (side − fx)) / (tx − fx) is computed exactly in integers scaled by a common power of two and rounded once more than a double's precision.
  */
 const crossingAt = (fx: number, fy: number, tx: number, ty: number, side: number): number => {
+  // The end with the smaller coordinate along the axis comes first, so that a line and its reverse cross at the same rounded point.
+  if (fx > tx) {
+    return crossingAt(tx, ty, fx, fy, side);
+  }
   if (Math.max(Math.abs(fx), Math.abs(fy), Math.abs(tx), Math.abs(ty)) <= EXACT_ABOVE) {
     return fy + ((side - fx) * (ty - fy)) / (tx - fx);
   }
@@ -166,5 +170,22 @@ export const guardBandPath = (path: DevicePath, guard: Bounds): DevicePath => {
     }
   }
   const subpaths = path.subpaths.map(subpath => guardSubpath(subpath, guard));
+  return subpaths.every((subpath, index) => subpath === path.subpaths[index]) ? path : { subpaths, fillRule: path.fillRule };
+};
+
+/**
+ * Returns a flat fill path clipped to `box`, which a clip's rectangle gives (ISO 32000-1:2008, 8.5.4): every line, the implicit closing line included, is projected onto the box piece by piece as guardBandPath projects lines, so that the path's winding number is unchanged at every point inside the box and zero at every point outside it.
+ * The path then covers exactly the part of its inside that lies in the box, so that a pixel on a fractional side of the box is covered by the area of that part rather than by a product of the path's coverage and the box's.
+ * A subpath whose points all lie inside the box is kept as it is, and so is a path all of whose subpaths are; each line can gain up to four points where it crosses the side lines.
+ */
+export const clipToBox = (path: FlatPath, box: Bounds): FlatPath => {
+  const subpaths = path.subpaths.map((subpath): FlatSubpath => {
+    const { start, points, closed } = subpath;
+    if (inside(start, box) && points.every(point => inside(point, box))) {
+      return subpath;
+    }
+    const clipped = guardSubpath({ start, segments: points.map(end => ({ kind: 'line', end })), closed }, box);
+    return { start: clipped.start, points: clipped.segments.map(segment => segment.end), closed: clipped.closed };
+  });
   return subpaths.every((subpath, index) => subpath === path.subpaths[index]) ? path : { subpaths, fillRule: path.fillRule };
 };

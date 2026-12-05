@@ -1,4 +1,4 @@
-import type { Bounds, DevicePath, PathSegment, Point } from './path.ts';
+import type { Bounds, DevicePath, FlatPath, PathSegment, Point } from './path.ts';
 import type { CoverageMode } from './scan.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { flattenPath } from './flatten.ts';
-import { guardBandPath } from './guardBand.ts';
+import { clipToBox, guardBandPath } from './guardBand.ts';
 import { RenderMemory } from './renderMemory.ts';
 import { scanCoverage } from './scan.ts';
 
@@ -146,5 +146,33 @@ describe('guardBandPath', () => {
     expect(() => guardBandPath(fill(point(0, 0), line(Number.POSITIVE_INFINITY, 0), line(0, 1)), GUARD)).toThrow(RangeError);
     expect(() => guardBandPath(fill(point(0, 0), line(1, 0), line(0, 1)), { left: 1, top: 0, right: 0, bottom: 1 })).toThrow(RangeError);
     expect(() => guardBandPath(fill(point(0, 0), line(1, 0), line(0, 1)), { left: 0, top: 0, right: 1, bottom: Number.NaN })).toThrow(RangeError);
+  });
+});
+
+// A path of one open subpath through `points`.
+const flat = (start: Point, ...points: ReadonlyArray<Point>): FlatPath => ({ fillRule: 'nonzero', subpaths: [{ start, points, closed: false }] });
+
+describe('clipToBox', () => {
+  // The triangle (1, 0), (2, 1), (1, 1) under the box x 0 to 1.5: its slanted side is cut where it crosses x = 1.5, and the part beyond runs along that side.
+  it('cuts each line where it crosses a side of the box and projects the part beyond onto the side', () => {
+    const triangle = flat(point(1, 0), point(2, 1), point(1, 1));
+    expect(clipToBox(triangle, { left: 0, top: 0, right: 1.5, bottom: 1 })).toStrictEqual(flat(point(1, 0), point(1.5, 0.5), point(1.5, 1), point(1, 1)));
+  });
+
+  it('returns a path whose points all lie in the box as it is', () => {
+    const triangle = flat(point(1, 0), point(1.5, 1), point(1, 1));
+    expect(clipToBox(triangle, { left: 0, top: 0, right: 1.5, bottom: 1 })).toBe(triangle);
+  });
+
+  // Interpolated from (3.5, 3.5), the end with the smaller y, the crossing of y = 8 rounds to 0.7999999999999998, and from (0.5, 8.5) it would round to 0.8; both directions interpolate from the first.
+  it('cuts a line and its reverse at the same point', () => {
+    const box = { left: 0, top: 0, right: 8, bottom: 8 };
+    const forward = clipToBox(flat(point(0.5, 8.5), point(3.5, 3.5)), box);
+    const reverse = clipToBox(flat(point(3.5, 3.5), point(0.5, 8.5)), box);
+    const x = 0.7999999999999998;
+    expect([forward, reverse]).toStrictEqual([
+      flat(point(0.5, 8), point(x, 8), point(3.5, 3.5), point(x, 8), point(0.5, 8)),
+      flat(point(3.5, 3.5), point(x, 8), point(0.5, 8), point(x, 8), point(3.5, 3.5)),
+    ]);
   });
 });

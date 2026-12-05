@@ -11,7 +11,7 @@ import { clipCoverage } from '../clip.ts';
 import { compositeSpan } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
-import { guardBandPath } from '../guardBand.ts';
+import { clipToBox, guardBandPath } from '../guardBand.ts';
 import { bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
 import { scanCoverage } from '../scan.ts';
 
@@ -93,6 +93,9 @@ export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) =>
   }
 };
 
+// The segments of a flat path: its lines and its closing lines.
+const segmentsOf = (path: FlatPath): number => path.subpaths.reduce((sum, { points, closed }) => sum + points.length + (closed ? 1 : 0), 0);
+
 /** Flattens a device path at a tenth of a pixel, charging each segment it emitted, a throw included. */
 export const chargedFlatten = (charges: RenderCharges, path: DevicePath): FlatPath => withWork(charges, work => flattenPath(path, {}, work));
 
@@ -134,7 +137,7 @@ export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, 
 
 /**
  * Fills a device-space path at an sRGB colour and an alpha from 0 to 255 under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3).
- * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel and scanned over its pixel box within the clip's and the buffer's.
+ * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel, clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged when clipping changes it, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in.
  * It charges the coverage mode test's steps, 16 bytes per segment flattening emits, a throw of a flattening limit included, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when the fill returns, a throw included; the scan's own scratch is reserved on top of it.
  * An alpha of 0 draws and charges nothing. A RangeError from the geometry modules, for a coordinate that is not finite, becomes a GeometryError.
@@ -152,9 +155,13 @@ export const fillDevicePath = (
   }
   geometry(() => {
     const chosen = mode ?? coverageModeOf(path.subpaths, chargeModeSteps);
-    const flat = chargedFlatten(surface.charges, guardBandPath(path, surface.guard));
+    const flattened = chargedFlatten(surface.charges, guardBandPath(path, surface.guard));
+    const flat = clipToBox(flattened, clip.rect);
+    if (flat !== flattened) {
+      surface.charges.segments(segmentsOf(flat));
+    }
     const { target } = surface;
-    let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
+    let band = pixelBounds(pathBounds(flat));
     if (clip.mask !== undefined) {
       band = intersectBounds(band, clip.mask.bounds);
     }

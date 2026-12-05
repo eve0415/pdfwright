@@ -37,6 +37,10 @@ const LEGEND: ReadonlyMap<string, Rgba> = new Map<string, Rgba>([
   ['B', [0, 0, 255, 255]],
   // A glyph box's grey.
   ['G', [204, 204, 204, 255]],
+  // Three quarters: floor(255 × 0.75 + 0.5) = 191.
+  ['t', red(191)],
+  // Three eighths: floor(255 × 0.375 + 0.5) = 96.
+  ['e', red(96)],
 ]);
 
 // The whole page as rows of symbols, each pixel written as the symbol of its colour or as its four bytes.
@@ -134,6 +138,27 @@ const text = (content: string): RenderedPage =>
     0,
     { size: PPI_72 },
   );
+
+// A page of `content` with `cropBox`, drawn at `pixelsPerInch`.
+const page = (content: string, cropBox: string, pixelsPerInch: number): RenderedPage =>
+  renderPage(loadDocument(textPdfBytes({ pages: [{ content, entries: `/CropBox[${cropBox}]` }] })), 0, { size: { kind: 'resolution', pixelsPerInch } });
+
+describe('fractional rectangle clip edges', () => {
+  // At 90 pixels per inch the 4 by 3 point page is 5 by 3.75 pixels, so its last row lies three quarters on the page: a fill of the whole page covers it by three quarters, as the page's own clip does, and not by three quarters of three quarters.
+  it('covers a pixel on a fractional side of the page by the area of the fill on the page', () => {
+    expect(drawn(page('1 0 0 rg 0 0 4 3 re f', '0 0 4 3', 90))).toStrictEqual(clean(['RRRRR', 'RRRRR', 'RRRRR', 'ttttt']));
+  });
+
+  // The clip keeps the left half of the one pixel and the fill covers the right half: they share no area, so nothing is drawn.
+  it('draws nothing for a fill beside a clip that shares its pixel', () => {
+    expect(drawn(page('0 0 0.5 1 re W n 1 0 0 rg 0.5 0 0.5 1 re f', '0 0 1 1', 72))).toStrictEqual(clean(['.']));
+  });
+
+  // The triangle (1, 0), (2, 1), (1, 1), whose slanted side is a curve with its control points on the chord, lies half in pixel 1; the clip to x 0 to 1.5 keeps the part of it left of 1.5, 0.5 − 0.125 = 0.375 of the pixel.
+  it('covers a pixel where a curved fill crosses a fractional clip side by the area they share', () => {
+    expect(drawn(page('1 0 0 -1 0 1 cm 0 0 1.5 1 re W n 1 0 0 rg 1 0 m 1.25 0.25 1.75 0.75 2 1 c 1 1 l f', '0 0 3 1', 72))).toStrictEqual(clean(['.e.']));
+  });
+});
 
 describe('text clips', () => {
   const detail: unknown = expect.stringContaining('Helvetica');

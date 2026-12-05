@@ -90,9 +90,10 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
   });
 };
 
-const overlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
-
-/** Applies a clip to a tightly packed band in place. Integer rectangle interiors need no per-pixel masking. */
+/**
+ * Applies a clip to a tightly packed band in place: clears every pixel outside the pixel box of the clip's rectangle and its mask, and multiplies each pixel inside by the mask's byte there.
+ * The rectangle's partial coverage on its fractional sides is not applied here: a fill is clipped to the rectangle geometrically before it is scanned (clipToBox), so that its coverage there is exact. A mask's coverage is multiplied, an approximation where an edge of the fill and an edge of the mask cross one pixel.
+ */
 export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array): void => {
   if (coverage.length !== bandPixels(band)) {
     throw new RangeError('The coverage buffer must match the band.');
@@ -115,20 +116,12 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array): vo
     const end = row + box.right - band.left;
     coverage.fill(0, row, start);
     coverage.fill(0, end, row + stride);
-
-    const dy = overlap(rect.top, rect.bottom, y);
-    if (mask === undefined && dy === 1) {
-      coverage[start] = Math.floor((coverage[start] ?? 0) * overlap(rect.left, rect.right, box.left) + 0.5);
-      if (end > start + 1) {
-        coverage[end - 1] = Math.floor((coverage[end - 1] ?? 0) * overlap(rect.left, rect.right, box.right - 1) + 0.5);
+    if (mask !== undefined) {
+      let source = (y - mask.bounds.top) * maskStride + box.left - mask.bounds.left;
+      for (let index = start; index < end; index++) {
+        coverage[index] = multiply(coverage[index] ?? 0, mask.coverage[source] ?? 0);
+        source++;
       }
-      continue;
-    }
-    for (let x = box.left; x < box.right; x++) {
-      const index = row + x - band.left;
-      const maskValue = mask === undefined ? 255 : (mask.coverage[(y - mask.bounds.top) * maskStride + x - mask.bounds.left] ?? 0);
-      const clipped = multiply(coverage[index] ?? 0, maskValue);
-      coverage[index] = Math.floor(clipped * (dy * overlap(rect.left, rect.right, x)) + 0.5);
     }
   }
   coverage.fill(0, (box.bottom - band.top) * stride);
