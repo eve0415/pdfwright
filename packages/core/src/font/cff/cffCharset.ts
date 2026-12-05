@@ -75,11 +75,12 @@ export const readCffCharset = (table: Uint8Array, layout: CffLayout): CffCharset
           throw truncated('the charset', field);
         }
         const first = card16(table, field);
-        const left = width === 1 ? byteAt(table, field + 2) : card16(table, field + 2);
-        if (first + left > 0xff_ff) {
+        // A last range may run past the last glyph; only the identifiers of glyphs the font has count.
+        const used = Math.min(width === 1 ? byteAt(table, field + 2) : card16(table, field + 2), glyphCount - glyph - 1);
+        if (first + used > 0xff_ff) {
           throw new ParseError(`a charset range from ${String(first)} runs past identifier 65535`, field, 'font-invalid');
         }
-        for (let step = 0; step <= left && glyph < glyphCount; step++) {
+        for (let step = 0; step <= used; step++) {
           identifiers[glyph++] = first + step;
         }
         field += 2 + width;
