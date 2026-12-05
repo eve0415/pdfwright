@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -25,5 +26,7 @@ it('changes only the desc tag size and the profile ID', async () => {
 it('refuses a profile other than the published one', async () => {
   const altered = Uint8Array.from(await original());
   altered[8000] = (altered[8000] ?? 0) ^ 1;
-  expect(() => correctedProfile(altered)).toThrow(/sha256/u);
+  const sha256 = createHash('sha256').update(altered).digest('hex');
+  expect(() => correctedProfile(altered)).toThrow(Error);
+  expect(() => correctedProfile(altered)).toThrow(expect.objectContaining({ cause: { sha256 } }));
 });

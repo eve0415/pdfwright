@@ -31,8 +31,9 @@ const tagEntries = (view: DataView): Array<{ signature: string; offset: number; 
 
 /** The corrected profile bytes: the desc tag's size cut to end where the next tag begins, and the profile ID computed again. */
 export const correctedProfile = (original: Uint8Array): Uint8Array<ArrayBuffer> => {
-  if (createHash('sha256').update(original).digest('hex') !== SOURCE_SHA256) {
-    throw new Error('CGATS001Compat-v2-micro.icc does not have the sha256 of the published file');
+  const sha256 = createHash('sha256').update(original).digest('hex');
+  if (sha256 !== SOURCE_SHA256) {
+    throw new Error('CGATS001Compat-v2-micro.icc does not have the sha256 of the published file', { cause: { sha256 } });
   }
   const bytes = Uint8Array.from(original);
   const view = new DataView(bytes.buffer);
