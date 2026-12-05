@@ -27,6 +27,8 @@ describe('readme render example', () => {
       objects: [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/NotEmbedded>>' }],
     });
     const { warnings } = previewPage(input, 0);
-    expect(warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: expect.stringContaining('NotEmbedded: not-embedded') }]);
+    expect(warnings.map(({ kind, detail, reason }) => [kind, detail.startsWith('NotEmbedded: not-embedded:'), reason])).toStrictEqual([
+      ['font-not-drawn', true, undefined],
+    ]);
   });
 });
