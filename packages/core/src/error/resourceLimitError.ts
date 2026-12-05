@@ -75,6 +75,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
  * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
+ * - `path-points` — Points one path keeps for drawing, at most 1,048,576.
  * - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
@@ -160,6 +161,7 @@ export type ResourceLimitReason =
   | 'native-group-depth'
   | 'object-values'
   | 'optional-content-entries'
+  | 'path-points'
   | 'read-refused'
   | 'recursive-form'
   | 'reference-cycle-steps'
