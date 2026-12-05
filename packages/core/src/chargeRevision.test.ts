@@ -81,6 +81,7 @@ const expectedInputs = {
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
   textClipMaskSource: 'a1830c3e3dc38a537197ea6eda1cffca15962da673ac844ca21bdee3a3678ba2',
   failedShadingFunctionSource: '6363674dc626bd70b745accac786205873ed681fd464c65ac71ed3a1dd44a167',
+  refusedShadingBuildSource: '4382e09d06bdf04d38e3c9e2261c2ea2a2b58176a6c110e9a32161c01f460fbc',
   clippedFillLimitSource: '00bcd93652b641f639b4edbe562bd975fb196ecb325359d163693f493cece139',
   clippedKnockoutSource: 'cd81dbaf7987c46a1c31994170a93a1251692f8b7e8c2af1ff3fced453bbf82f',
   shadingFunctionArraySource: '7cb2a5a5f7337908dbb864bfdb8e5ebcd0a95dfd6374fbd2ccdb758902dc67ee',
@@ -618,6 +619,16 @@ const failedShadingFunctionSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: '<</FunctionType 3/Domain[0 1]/Bounds[]/Encode[0 1]/Functions[11 0 R]>>' },
   ]);
 
+// A shading painted twice with sh whose sampled Function decodes past the 4 MiB that building the functions of one shading may count: the decode stops there and the build is refused, charging the data decoded, a failed evaluation and the objects it read, and the second paint charges a failed evaluation again without building.
+const refusedShadingBuildSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', 'q 3 4 30 20 re W n /Sh sh /Sh sh Q', [
+    { number: 10, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 40 0]/Function 11 0 R>>' },
+    {
+      number: 11,
+      body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2]/BitsPerSample 8/Filter/RunLengthDecode', `${'\u0081\u0000'.repeat(32_769)}\u0080`),
+    },
+  ]);
+
 // 13,108 triangles filled under a clip whose right side is at 1.5: each clips to 5 segments, so clipping the fill would hold 65,540 segments, past the 65,536 a path holds, and gives up after charging what it emitted.
 const clippedFillLimitSource = (): Uint8Array<ArrayBuffer> => renderSource('', `0 0 1.5 30 re W n 1 0 0 rg ${'0.5 0 m 3 0.5 l 0.5 1 l h '.repeat(13_108)}f`);
 
@@ -789,6 +800,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
     failedShadingFunctionSource: failedShadingFunctionSource(),
+    refusedShadingBuildSource: refusedShadingBuildSource(),
     clippedFillLimitSource: clippedFillLimitSource(),
   };
   assert.deepEqual(
@@ -960,6 +972,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
     'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
     'renderPage.failedShadingFunction': rendered(inputs.failedShadingFunctionSource),
+    'renderPage.refusedShadingBuild': rendered(inputs.refusedShadingBuildSource),
     'renderPage.clippedFillLimit': rendered(inputs.clippedFillLimitSource),
     'renderPage.clippedKnockout': rendered(inputs.clippedKnockoutSource),
     'renderPage.shadingFunctionArray': rendered(inputs.shadingFunctionArraySource),
