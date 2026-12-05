@@ -1,0 +1,123 @@
+/**
+ * The bytes a FontPrograms store counts by default: 41,943,040 (40 MiB).
+ * It holds two programs at the default `maxDecodedBytes` of 16 MiB each with the charset of 65,535 glyphs, or the single faces of Noto Sans CJK Regular and Bold as CIDFontType0C programs (counted 18.4 and 18.9 MiB), or one of those with IPAGothic as a TrueType program (counted 7.3 MiB) and room to spare.
+ */
+export const DEFAULT_FONT_PROGRAM_BYTES = 41_943_040;
+
+// One value the store keeps, with the bytes it is counted for and whether it may be dropped to make room.
+interface Held<Value> {
+  readonly value: Value;
+  bytes: number;
+  readonly pinned: boolean;
+}
+
+/**
+ * The font programs one caller keeps, each counted at the bytes its caller states, at most `maxBytes` (DEFAULT_FONT_PROGRAM_BYTES by default) in all.
+ * A value is kept under a key, a string or the Uint8Array it was read from, compared by identity. A pinned value stays until the store is dropped; any other is dropped, least recently used first, when a value added or grown needs its room. A value that does not fit beside the pinned ones, even with every other value dropped, is not kept, and nothing is dropped for it.
+ */
+export class FontPrograms<Value> {
+  readonly maxBytes: number;
+  private readonly entries = new Map<string | Uint8Array, Held<Value>>();
+  private held = 0;
+  private pinnedBytes = 0;
+
+  constructor(maxBytes: number = DEFAULT_FONT_PROGRAM_BYTES) {
+    this.maxBytes = maxBytes;
+  }
+
+  /** The bytes the kept values count for. */
+  get size(): number {
+    return this.held;
+  }
+
+  /** The bytes the pinned values count for. */
+  get pinnedSize(): number {
+    return this.pinnedBytes;
+  }
+
+  /** The bytes the value under `key` counts for, undefined when none is kept there. */
+  bytesOf(key: string | Uint8Array): number | undefined {
+    return this.entries.get(key)?.bytes;
+  }
+
+  /** The value kept under `key`, which becomes the most recently used. */
+  get(key: string | Uint8Array): Value | undefined {
+    const held = this.entries.get(key);
+    if (held === undefined) {
+      return undefined;
+    }
+    // A hit moves the entry to the end of the map's order, which is the order of use.
+    this.entries.delete(key);
+    this.entries.set(key, held);
+    return held.value;
+  }
+
+  /** Keeps `value` under `key`, counted at `bytes`, dropping unpinned values least recently used first until it fits; false, with nothing dropped, when it does not fit beside the pinned values. */
+  add(key: string | Uint8Array, value: Value, bytes: number, pinned: boolean): boolean {
+    const previous = this.entries.get(key);
+    if (previous !== undefined) {
+      this.remove(key, previous);
+    }
+    if (!this.makeRoom(bytes, undefined)) {
+      return false;
+    }
+    this.entries.set(key, { value, bytes, pinned });
+    this.held += bytes;
+    if (pinned) {
+      this.pinnedBytes += bytes;
+    }
+    return true;
+  }
+
+  /** Counts `bytes` more for the value under `key`, dropping other unpinned values least recently used first until it fits; false, with nothing dropped or counted, when the value is not kept or does not fit beside the pinned values. */
+  grow(key: string | Uint8Array, bytes: number): boolean {
+    const held = this.entries.get(key);
+    if (held === undefined) {
+      return false;
+    }
+    if (!this.makeRoom(bytes, key)) {
+      return false;
+    }
+    held.bytes += bytes;
+    this.held += bytes;
+    if (held.pinned) {
+      this.pinnedBytes += bytes;
+    }
+    return true;
+  }
+
+  /** Drops every unpinned value. */
+  dropUnpinned(): void {
+    for (const [key, held] of this.entries) {
+      if (!held.pinned) {
+        this.remove(key, held);
+      }
+    }
+  }
+
+  private remove(key: string | Uint8Array, held: Held<Value>): void {
+    this.entries.delete(key);
+    this.held -= held.bytes;
+    if (held.pinned) {
+      this.pinnedBytes -= held.bytes;
+    }
+  }
+
+  // Drops unpinned values other than `keep`, least recently used first, until `bytes` more fit; false, with nothing dropped, when they cannot fit beside the pinned values and `keep`.
+  private makeRoom(bytes: number, keep: string | Uint8Array | undefined): boolean {
+    const kept = keep === undefined ? undefined : this.entries.get(keep);
+    const fixed = this.pinnedBytes + (kept === undefined || kept.pinned ? 0 : kept.bytes);
+    if (fixed + bytes > this.maxBytes) {
+      return false;
+    }
+    for (const [key, held] of this.entries) {
+      if (this.held + bytes <= this.maxBytes) {
+        break;
+      }
+      if (!held.pinned && key !== keep) {
+        this.remove(key, held);
+      }
+    }
+    return true;
+  }
+}

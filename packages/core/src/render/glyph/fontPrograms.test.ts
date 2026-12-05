@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+
+import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from './fontPrograms.ts';
+
+// Which of `keys` a store keeps, and the bytes it counts for.
+interface Contents {
+  readonly kept: ReadonlyArray<string>;
+  readonly size: number;
+}
+
+const contents = (store: FontPrograms<string>, keys: ReadonlyArray<string>): Contents => ({
+  kept: keys.filter(key => store.bytesOf(key) !== undefined),
+  size: store.size,
+});
+
+describe('FontPrograms', () => {
+  it('holds 41,943,040 bytes by default', () => {
+    expect(DEFAULT_FONT_PROGRAM_BYTES).toBe(41_943_040);
+    expect(new FontPrograms().maxBytes).toBe(41_943_040);
+  });
+
+  it('keeps values that fill the bound exactly and drops the least recently used for one byte more', () => {
+    const store = new FontPrograms<string>(100);
+    expect(store.add('a', 'A', 40, false)).toBe(true);
+    expect(store.add('b', 'B', 30, false)).toBe(true);
+    expect(store.add('c', 'C', 30, false)).toBe(true);
+    expect(contents(store, ['a', 'b', 'c'])).toStrictEqual({ kept: ['a', 'b', 'c'], size: 100 });
+    // A get makes `a` the most recently used, so `b`, used least recently, is dropped for `d`, and only `b`, though dropping `c` would have made room too.
+    expect(store.get('a')).toBe('A');
+    expect(store.add('d', 'D', 1, false)).toBe(true);
+    expect(contents(store, ['a', 'b', 'c', 'd'])).toStrictEqual({ kept: ['a', 'c', 'd'], size: 71 });
+    expect(store.get('b')).toBeUndefined();
+  });
+
+  it('keeps a value as large as the bound, and not one a byte larger, dropping nothing for it', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('a', 'A', 10, false);
+    expect(store.add('big', 'B', 101, false)).toBe(false);
+    expect(contents(store, ['a', 'big'])).toStrictEqual({ kept: ['a'], size: 10 });
+    expect(store.add('big', 'B', 100, false)).toBe(true);
+    expect(contents(store, ['a', 'big'])).toStrictEqual({ kept: ['big'], size: 100 });
+  });
+
+  it('never drops a pinned value, and refuses a value that does not fit beside the pinned ones without dropping anything', () => {
+    const store = new FontPrograms<string>(100);
+    expect(store.add('p', 'P', 60, true)).toBe(true);
+    expect(store.add('a', 'A', 30, false)).toBe(true);
+    expect(store.pinnedSize).toBe(60);
+    // 40 fits beside the pinned 60 once `a` is dropped; 41 does not, and `a` stays.
+    expect(store.add('b', 'B', 41, false)).toBe(false);
+    expect(contents(store, ['p', 'a', 'b'])).toStrictEqual({ kept: ['p', 'a'], size: 90 });
+    expect(store.add('b', 'B', 40, false)).toBe(true);
+    expect(contents(store, ['p', 'a', 'b'])).toStrictEqual({ kept: ['p', 'b'], size: 100 });
+    // A pinned value is refused like any other when the pinned ones leave no room for it.
+    expect(store.add('q', 'Q', 41, true)).toBe(false);
+    expect(store.add('q', 'Q', 40, true)).toBe(true);
+    expect(contents(store, ['p', 'b', 'q'])).toStrictEqual({ kept: ['p', 'q'], size: 100 });
+    expect(store.pinnedSize).toBe(100);
+  });
+
+  it('keys a Uint8Array by identity', () => {
+    const store = new FontPrograms<string>(100);
+    const program = Uint8Array.of(1, 2, 3);
+    store.add(program, 'P', 10, true);
+    expect(store.get(program)).toBe('P');
+    expect(store.get(Uint8Array.of(1, 2, 3))).toBeUndefined();
+  });
+
+  it('grows a value up to the bound, dropping other unpinned values least recently used first, and refuses a byte more', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('p', 'P', 20, true);
+    store.add('a', 'A', 20, false);
+    store.add('b', 'B', 20, false);
+    store.add('c', 'C', 20, false);
+    // Growing `c` by 40 drops `a`, the least recently used, and no more than it needs: `b` stays.
+    expect(store.grow('c', 40)).toBe(true);
+    expect(contents(store, ['p', 'a', 'b', 'c'])).toStrictEqual({ kept: ['p', 'b', 'c'], size: 100 });
+    expect(store.bytesOf('c')).toBe(60);
+    // `c` can grow by 20 more beside the pinned 20, once `b` is dropped, and not by 21.
+    expect(store.grow('c', 21)).toBe(false);
+    expect(contents(store, ['p', 'b', 'c'])).toStrictEqual({ kept: ['p', 'b', 'c'], size: 100 });
+    expect(store.grow('c', 20)).toBe(true);
+    expect(contents(store, ['p', 'b', 'c'])).toStrictEqual({ kept: ['p', 'c'], size: 100 });
+    expect(store.grow('missing', 0)).toBe(false);
+  });
+
+  it('grows a pinned value only while the pinned values fit, dropping unpinned ones for it', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('p', 'P', 50, true);
+    store.add('a', 'A', 50, false);
+    expect(store.grow('p', 51)).toBe(false);
+    expect(contents(store, ['p', 'a'])).toStrictEqual({ kept: ['p', 'a'], size: 100 });
+    expect(store.grow('p', 50)).toBe(true);
+    expect(contents(store, ['p', 'a'])).toStrictEqual({ kept: ['p'], size: 100 });
+    expect(store.pinnedSize).toBe(100);
+  });
+
+  it('replaces a value added again under its key', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('a', 'A', 60, false);
+    expect(store.add('a', 'A2', 70, false)).toBe(true);
+    expect(store.get('a')).toBe('A2');
+    expect(store.size).toBe(70);
+  });
+
+  it('drops every unpinned value and keeps the pinned ones', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('p', 'P', 10, true);
+    store.add('a', 'A', 20, false);
+    store.add('b', 'B', 30, false);
+    store.dropUnpinned();
+    expect(contents(store, ['p', 'a', 'b'])).toStrictEqual({ kept: ['p'], size: 10 });
+    expect(store.pinnedSize).toBe(10);
+  });
+});
