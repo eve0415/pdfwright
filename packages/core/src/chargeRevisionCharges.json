@@ -56,17 +56,20 @@
     "budget.firstEntry": 36008,
     "budget.bothEntries": 66453,
     "budget.refusedInside": 2197,
-    "renderPage.rectangleFill": 817,
-    "renderPage.curveFill": 1628,
-    "renderPage.overlappingFill": 3128,
-    "renderPage.rectangleClips": 1979,
-    "renderPage.maskClips": 3478,
+    "renderPage.rectangleFill": 826,
+    "renderPage.curveFill": 1662,
+    "renderPage.overlappingFill": 3145,
+    "renderPage.rectangleClips": 1988,
+    "renderPage.maskClips": 3527,
     "renderPage.trueTypeText": 7012,
     "renderPage.compositeGlyph": 8343,
-    "renderPage.textClip": 9533,
+    "renderPage.textClip": 9542,
     "renderPage.cffText": 6210,
     "renderPage.providedFont": 6317,
-    "renderPage.tintTransforms": 5561,
-    "renderPage.shading": 1900
+    "renderPage.tintTransforms": 5588,
+    "renderPage.shading": 1909,
+    "renderPage.stroke": 1106,
+    "renderPage.dashedStroke": 4347,
+    "renderPage.segmentLimit": 1049165
   }
 }

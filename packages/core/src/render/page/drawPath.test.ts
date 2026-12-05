@@ -615,8 +615,8 @@ describe('edges far outside the page', () => {
     const curve = render(curveContent, 6, 6);
     const chord = render(chordContent, 6, 6);
     expect([...curve.rgba]).toStrictEqual([...chord.rgba]);
-    // The curve is flattened as its chord, one segment, so the two pages differ in charge only by what the interpreter charges for reading them: one processed byte per content byte and 16 per recorded point, of which the curve records two more.
-    expect(spent(curveContent, 6, 6) - spent(chordContent, 6, 6)).toBe(curveContent.length - chordContent.length + 2 * 16);
+    // The curve is flattened as its chord, one segment, so the two pages differ in charge by what the interpreter charges for reading them, one processed byte per content byte and 16 per recorded point, of which the curve records two more, and by the coverage mode test, a byte for each step and each piece placed in a sweep: 39 for the curve, whose piece it splits to separate it from the lines beside it, and 9 for the chord.
+    expect(spent(curveContent, 6, 6) - spent(chordContent, 6, 6)).toBe(curveContent.length - chordContent.length + 2 * 16 + (39 - 9));
     const expected = ['.####.', '.####.', '.####.', '.####.', '......', '......'];
     expect(drawn(curve, expected)).toStrictEqual(clean(expected));
   });

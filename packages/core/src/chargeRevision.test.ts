@@ -73,6 +73,9 @@ const expectedInputs = {
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
   shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
+  strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
+  dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
+  segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -555,6 +558,15 @@ const tintSource = (): Uint8Array<ArrayBuffer> =>
     [{ number: 10, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', '{ pop pop pop }') }],
   );
 
+// A right angle 2 wide, stroked: the stroker emits the outline's points, and filling the outline flattens and scans it.
+const strokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 2 w 4 4 m 36 4 l 36 26 l S');
+
+// The same right angle dashed [3 2] from a phase of 1: the dash pattern reads its two entries and takes a step for each dash and gap along the two sides.
+const dashedStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 2 w [3 2] 1 d 4 4 m 36 4 l 36 26 l S');
+
+// A closed curve 3e8 pixels across, whose flattening emits 65,537 segments, the closure first, before the segment limit skips it.
+const segmentLimitSource = (): Uint8Array<ArrayBuffer> => renderSource('', 'q 300000000 0 0 300000000 0 0 cm 0 0 m 0.25 0.5 0.75 0.5 1 0 c h f Q');
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -713,6 +725,9 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
     shadingSource: shadingSource(),
+    strokeSource: strokeSource(),
+    dashedStrokeSource: dashedStrokeSource(),
+    segmentLimitSource: segmentLimitSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -875,6 +890,9 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.providedFont': rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
     'renderPage.tintTransforms': rendered(inputs.tintSource),
     'renderPage.shading': rendered(inputs.shadingSource),
+    'renderPage.stroke': rendered(inputs.strokeSource),
+    'renderPage.dashedStroke': rendered(inputs.dashedStrokeSource),
+    'renderPage.segmentLimit': rendered(inputs.segmentLimitSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { flattenPath } from './flatten.ts';
+import { geometryWork } from './path.ts';
 
 const path = (...subpaths: ReadonlyArray<PathSubpath>): DevicePath => ({ fillRule: 'even-odd', subpaths });
 
@@ -74,6 +75,21 @@ it('counts emitted lines and closures toward the segment limit', () => {
   const over = (): FlatPath => flattenPath(input, { maxSegments: 2 });
   expect(over).toThrow(ResourceLimitError);
   expect(over).toThrow(expect.objectContaining({ reason: 'render-path-segments' }));
+});
+
+it('adds each emitted segment to the work as it is emitted, the one past the limit included', () => {
+  const start = { x: 0, y: 0 };
+  const end = { x: 4, y: 0 };
+  // Two closures and a line: three segments.
+  const input = path({ start, closed: true, segments: [{ kind: 'line', end }] }, { start: end, closed: true, segments: [] });
+  const within = geometryWork();
+  flattenPath(input, { maxSegments: 3 }, within);
+  const past = geometryWork();
+  expect(() => flattenPath(input, { maxSegments: 1 }, past)).toThrow(expect.objectContaining({ reason: 'render-path-segments' }));
+  expect([within, past]).toStrictEqual([
+    { segments: 3, dashSteps: 0 },
+    { segments: 2, dashSteps: 0 },
+  ]);
 });
 
 it('accepts controls exactly a tenth of a pixel from the chord', () => {

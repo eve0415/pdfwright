@@ -1,4 +1,4 @@
-import type { DevicePath, FlatPath, FlatSubpath, Point } from './path.ts';
+import type { DevicePath, FlatPath, FlatSubpath, GeometryWork, Point } from './path.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -53,8 +53,8 @@ const cubic = (emit: (end: Point) => void, a: Point, b: Point, c: Point, d: Poin
   cubic(emit, middle, bcd, cd, d, remaining - 1);
 };
 
-/** Bisects cubics to within one tenth of a device pixel, retaining one point per emitted line and one stack frame per subdivision level. */
-export const flattenPath = (path: DevicePath, { maxDepth = MAX_DEPTH, maxSegments = MAX_PATH_SEGMENTS }: FlattenLimits = {}): FlatPath => {
+/** Bisects cubics to within one tenth of a device pixel, retaining one point per emitted line and one stack frame per subdivision level, and adding each emitted segment to `work` as it is emitted. */
+export const flattenPath = (path: DevicePath, { maxDepth = MAX_DEPTH, maxSegments = MAX_PATH_SEGMENTS }: FlattenLimits = {}, work?: GeometryWork): FlatPath => {
   if (
     !Number.isInteger(maxDepth) ||
     maxDepth < 0 ||
@@ -66,7 +66,7 @@ export const flattenPath = (path: DevicePath, { maxDepth = MAX_DEPTH, maxSegment
     throw new RangeError('Invalid flattening limits.');
   }
   const subpaths: Array<FlatSubpath> = [];
-  const budget = new PathSegments(maxSegments);
+  const budget = new PathSegments(maxSegments, work);
   for (const { start, segments, closed } of path.subpaths) {
     if (segments.length === 0 && !closed) {
       continue;

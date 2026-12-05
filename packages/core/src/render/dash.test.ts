@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { DashPattern } from './dash.ts';
+import { geometryWork } from './path.ts';
 
 const p = (x: number, y: number) => ({ x, y });
 const line = (x: number, y: number, dx: number, dy: number): StrokeLine => {
@@ -65,4 +66,21 @@ it('reduces a phase equal to one fractional dash period to zero', () => {
   const lengths = [0.1, 0.2];
   const lines = [line(0, 0, 0.25, 0)];
   expect(new DashPattern(lengths, 0.1 + 0.2).runs(lines, false)).toStrictEqual([{ points: [p(0, 0), p(0.1, 0)], closed: false }]);
+});
+
+it('counts each entry the pattern reads and each step it takes as dash steps of the work', () => {
+  const work = geometryWork();
+  // The constructor reads both entries, then passes the first, 2 long, to start 0.5 into the gap.
+  const pattern = new DashPattern([2, 1], 2.5, work);
+  const read = work.dashSteps;
+  // Along a line 6 long: the gap's last 0.5, a dash from 0.5 to 2.5, a gap, a dash from 3.5 to 5.5 and the first 0.5 of a gap.
+  const runs = pattern.runs([line(0, 0, 6, 0)], false);
+  expect({ read, steps: work.dashSteps - read, runs }).toStrictEqual({
+    read: 3,
+    steps: 5,
+    runs: [
+      { points: [p(0.5, 0), p(2.5, 0)], closed: false },
+      { points: [p(3.5, 0), p(5.5, 0)], closed: false },
+    ],
+  });
 });

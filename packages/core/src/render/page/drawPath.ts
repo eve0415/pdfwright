@@ -3,7 +3,8 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { Clip } from '../clip.ts';
 import type { StrokeRun } from '../dash.ts';
-import type { Bounds, DevicePath, FillRule, FlatPath, PathSegment, PathSubpath, Point } from '../path.ts';
+import type { Bounds, DevicePath, FillRule, FlatPath, GeometryWork, PathSegment, PathSubpath, Point } from '../path.ts';
+import type { CoverageMode } from '../scan.ts';
 import type { FillSurface } from './pageRender.ts';
 
 import { multiply } from '../../content/matrix.ts';
@@ -13,7 +14,7 @@ import { flattenPath } from '../flatten.ts';
 import { MAX_PATH_SEGMENTS } from '../path.ts';
 import { strokePath } from '../stroke.ts';
 
-import { fillDevicePath, geometry } from './pageRender.ts';
+import { fillDevicePath, geometry, withWork } from './pageRender.ts';
 
 type Colour = readonly [red: number, green: number, blue: number];
 
@@ -144,12 +145,91 @@ const flatToDevice = (path: FlatPath): DevicePath => ({
   subpaths: path.subpaths.map(({ start, points, closed }) => ({ start, segments: points.map(end => ({ kind: 'line', end })), closed })),
 });
 
+// A stroke outline in device space, with the coverage mode its overlaps need.
+interface DeviceOutline {
+  readonly path: DevicePath;
+  readonly mode: CoverageMode;
+}
+
+// The device-space outline of a stroke, as strokeUserPath describes it, or undefined when it draws nothing; the segments flattening and stroking emit and the dash steps taken are added to `work`.
+const strokeOutline = (
+  surface: FillSurface,
+  subpaths: ReadonlyArray<PathSubpath>,
+  toDevice: Matrix,
+  line: LineStyle,
+  work: GeometryWork,
+): DeviceOutline | undefined => {
+  const [a, b, c, d, e, f] = toDevice;
+  if (!toDevice.every(value => Number.isFinite(value))) {
+    throw new RangeError('The stroke matrix must be finite.');
+  }
+  // The 2 × 2 part divided by its largest entry has entries of at most 1, so neither its squares overflow nor its determinant underflows to 0 for a matrix whose scale is a double.
+  const largest = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
+  if (largest === 0) {
+    return undefined;
+  }
+  const [na, nb, nc, nd] = [a / largest, b / largest, c / largest, d / largest];
+  const determinant = na * nd - nb * nc;
+  const sum = na * na + nb * nb + nc * nc + nd * nd;
+  const s = largest * Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * determinant * determinant))) / 2);
+  if (determinant === 0 || s === 0) {
+    return undefined;
+  }
+  if (!Number.isFinite(s)) {
+    throw new RangeError('The stroke matrix must have a finite scale.');
+  }
+  const device = mapSubpaths(subpaths, toDevice);
+  checkFinite(device);
+  const box = controlBox(device);
+  const { width, miterLimit } = line;
+  const join = JOINS[line.join] ?? 'miter';
+  const cap = CAPS[line.cap] ?? 'butt';
+  const reach = width === 0 ? 0.5 : ((width * s) / 2) * (join === 'miter' ? Math.max(miterLimit, SQRT2) : SQRT2);
+  const { guard } = surface;
+  if (
+    box === undefined ||
+    box.right + reach < guard.left ||
+    box.left - reach > guard.right ||
+    box.bottom + reach < guard.top ||
+    box.top - reach > guard.bottom
+  ) {
+    return undefined;
+  }
+  const limit = Math.max(1, miterLimit);
+  const dashed = line.dash.length > 0;
+  if (width === 0 && !dashed) {
+    const outline = strokePath(flattenPath({ subpaths: device, fillRule: 'nonzero' }, {}, work), { width: 0, cap, join, miterLimit: limit }, work);
+    return { path: flatToDevice(outline), mode: outline.coverageMode };
+  }
+  const scaled = flattenPath({ subpaths: mapSubpaths(subpaths, [s, 0, 0, s, 0, 0]), fillRule: 'nonzero' }, {}, work);
+  const unscale: Matrix = [a / s, b / s, c / s, d / s, e, f];
+  const toPixels = ({ x, y }: Point): Point => mapPoint(unscale, { x, y });
+  const dash = line.dash.map(length => length * s);
+  if (width === 0) {
+    // The runs are cut in scaled user space and stroked in device space, each zero-length run keeping its direction, so that a square cap orients its dot along the path (8.4.3.6).
+    const linear: Matrix = [unscale[0], unscale[1], unscale[2], unscale[3], 0, 0];
+    const mapRun = ({ points, closed, direction }: StrokeRun): StrokeRun =>
+      direction === undefined
+        ? { points: points.map(toPixels), closed }
+        : { points: points.map(toPixels), closed, direction: unitOf(mapPoint(linear, direction)) };
+    const outline = strokePath(scaled, { width: 0, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap: mapRun }, work);
+    return { path: flatToDevice(outline), mode: outline.coverageMode };
+  }
+  const outline = strokePath(scaled, { width: width * s, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s }, work);
+  const mapped: FlatPath = {
+    fillRule: 'nonzero',
+    subpaths: outline.subpaths.map(({ start, points, closed }) => ({ start: toPixels(start), points: points.map(toPixels), closed })),
+  };
+  return { path: flatToDevice(mapped), mode: outline.coverageMode };
+};
+
 /**
  * Strokes subpaths given in user space, mapped to device space by `toDevice`, with the line parameters of the graphics state (ISO 32000-1:2008, 8.4.3), at an sRGB colour and an alpha from 0 to 255.
  * The pen is round in user space (8.4.3.2), so under a matrix that is not a similarity the path is stroked in user space scaled by s, the largest singular value of the matrix's 2 × 2 part A, and the outline mapped by A / s and the translation; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
  * A width of 0 is the thinnest line the device can render, one pixel wide (8.4.3.2): the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at the stroker's hairline width.
  * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (w × s / 2) × max(miter limit, √2) for miter joins and (w × s / 2) × √2 otherwise, or half a pixel for a hairline, misses the guard box draws and charges nothing.
  * A miter limit below 1 reads as 1, which changes no join, since the miter ratio is never below 1.
+ * Building the outline charges 16 bytes per segment flattening the path and stroking it emit and per dash step, a throw of a limit included; the outline is then filled as fillDevicePath fills and charges.
  */
 export const strokeUserPath = (
   surface: FillSurface,
@@ -164,84 +244,10 @@ export const strokeUserPath = (
     return;
   }
   geometry(() => {
-    const [a, b, c, d, e, f] = toDevice;
-    if (!toDevice.every(value => Number.isFinite(value))) {
-      throw new RangeError('The stroke matrix must be finite.');
+    const outline = withWork(surface.charges, work => strokeOutline(surface, subpaths, toDevice, line, work));
+    if (outline !== undefined) {
+      fillDevicePath(surface, outline.path, outline.mode, clip, colour, alpha);
     }
-    // The 2 × 2 part divided by its largest entry has entries of at most 1, so neither its squares overflow nor its determinant underflows to 0 for a matrix whose scale is a double.
-    const largest = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
-    if (largest === 0) {
-      return;
-    }
-    const [na, nb, nc, nd] = [a / largest, b / largest, c / largest, d / largest];
-    const determinant = na * nd - nb * nc;
-    const sum = na * na + nb * nb + nc * nc + nd * nd;
-    const s = largest * Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * determinant * determinant))) / 2);
-    if (determinant === 0 || s === 0) {
-      return;
-    }
-    if (!Number.isFinite(s)) {
-      throw new RangeError('The stroke matrix must have a finite scale.');
-    }
-    const device = mapSubpaths(subpaths, toDevice);
-    checkFinite(device);
-    const box = controlBox(device);
-    const { width, miterLimit } = line;
-    const join = JOINS[line.join] ?? 'miter';
-    const cap = CAPS[line.cap] ?? 'butt';
-    const reach = width === 0 ? 0.5 : ((width * s) / 2) * (join === 'miter' ? Math.max(miterLimit, SQRT2) : SQRT2);
-    const { guard } = surface;
-    if (
-      box === undefined ||
-      box.right + reach < guard.left ||
-      box.left - reach > guard.right ||
-      box.bottom + reach < guard.top ||
-      box.top - reach > guard.bottom
-    ) {
-      return;
-    }
-    const limit = Math.max(1, miterLimit);
-    const dashed = line.dash.length > 0;
-    if (width === 0 && !dashed) {
-      const outline = strokePath(flattenPath({ subpaths: device, fillRule: 'nonzero' }), { width: 0, cap, join, miterLimit: limit });
-      fillDevicePath(surface, flatToDevice(outline), outline.coverageMode, clip, colour, alpha);
-      return;
-    }
-    const scaled = flattenPath({ subpaths: mapSubpaths(subpaths, [s, 0, 0, s, 0, 0]), fillRule: 'nonzero' });
-    const unscale: Matrix = [a / s, b / s, c / s, d / s, e, f];
-    const toPixels = ({ x, y }: Point): Point => mapPoint(unscale, { x, y });
-    if (width === 0) {
-      // The runs are cut in scaled user space and stroked in device space, each zero-length run keeping its direction, so that a square cap orients its dot along the path (8.4.3.6).
-      const linear: Matrix = [unscale[0], unscale[1], unscale[2], unscale[3], 0, 0];
-      const mapRun = ({ points, closed, direction }: StrokeRun): StrokeRun =>
-        direction === undefined
-          ? { points: points.map(toPixels), closed }
-          : { points: points.map(toPixels), closed, direction: unitOf(mapPoint(linear, direction)) };
-      const outline = strokePath(scaled, {
-        width: 0,
-        cap,
-        join,
-        miterLimit: limit,
-        dash: line.dash.map(length => length * s),
-        phase: line.dashPhase * s,
-        runMap: mapRun,
-      });
-      fillDevicePath(surface, flatToDevice(outline), outline.coverageMode, clip, colour, alpha);
-      return;
-    }
-    const outline = strokePath(scaled, {
-      width: width * s,
-      cap,
-      join,
-      miterLimit: limit,
-      dash: line.dash.map(length => length * s),
-      phase: line.dashPhase * s,
-    });
-    const mapped: FlatPath = {
-      fillRule: 'nonzero',
-      subpaths: outline.subpaths.map(({ start, points, closed }) => ({ start: toPixels(start), points: points.map(toPixels), closed })),
-    };
-    fillDevicePath(surface, flatToDevice(mapped), outline.coverageMode, clip, colour, alpha);
   });
 };
 

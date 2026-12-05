@@ -250,8 +250,14 @@ const contoursOf = (subpaths: ReadonlyArray<PathSubpath>): Array<Contour> | unde
   return contours;
 };
 
+// The steps left of the test, and the pieces placed in the sweeps so far, which the test does not count against its steps.
+interface Budget {
+  steps: number;
+  placed: number;
+}
+
 /** Splits pieces until every pair is proven apart, returning false when a pair cannot be or the steps run out. */
-const separate = (contours: ReadonlyArray<Contour>, budget: { steps: number }): boolean => {
+const separate = (contours: ReadonlyArray<Contour>, budget: Budget): boolean => {
   for (;;) {
     const marked = new Set<Piece>();
     // Marks the pieces that can still be split, returning false when neither can.
@@ -268,6 +274,7 @@ const separate = (contours: ReadonlyArray<Contour>, budget: { steps: number }): 
     contours.forEach(({ pieces }, subpath) => {
       pieces.forEach((piece, position) => placed.push({ piece, subpath, position }));
     });
+    budget.placed += placed.length;
     placed.sort((a, b) => a.piece.left - b.piece.left || a.subpath - b.subpath || a.position - b.position);
     let active: Array<Placed> = [];
     for (const current of placed) {
@@ -318,8 +325,19 @@ const separate = (contours: ReadonlyArray<Contour>, budget: { steps: number }): 
  * An affine map preserves the condition, a reflection flipping every orientation together, so a glyph outline can be decided once in glyph space.
  * A path of more than 1,024 segments, implicit closing lines included, a coordinate beyond 1e150 in magnitude or a non-finite one is decided overlapping without the test.
  * The test is decided overlapping after 32,768 steps, where a step is a pair of pieces whose horizontal extents overlap in a sweep, and checking whether a subpath lies inside another costs one step per piece of the other.
+ * `charge`, when given, is called once with the work the test did, unless it did none: the steps it took, plus one for each piece placed in each sweep, since a sweep sorts and walks every piece even where it takes no step.
  */
-export const coverageModeOf = (subpaths: ReadonlyArray<PathSubpath>): CoverageMode => {
+export const coverageModeOf = (subpaths: ReadonlyArray<PathSubpath>, charge?: (steps: number) => void): CoverageMode => {
+  const budget: Budget = { steps: MAX_STEPS, placed: 0 };
+  const mode = decide(subpaths, budget);
+  const work = MAX_STEPS - Math.max(0, budget.steps) + budget.placed;
+  if (charge !== undefined && work > 0) {
+    charge(work);
+  }
+  return mode;
+};
+
+const decide = (subpaths: ReadonlyArray<PathSubpath>, budget: Budget): CoverageMode => {
   let segments = 0;
   for (const { start, segments: list } of subpaths) {
     segments += list.length + (samePoint(list.at(-1)?.end ?? start, start) ? 0 : 1);
@@ -331,7 +349,6 @@ export const coverageModeOf = (subpaths: ReadonlyArray<PathSubpath>): CoverageMo
   if (contours === undefined) {
     return 'overlapping';
   }
-  const budget = { steps: MAX_STEPS };
   if (!separate(contours, budget)) {
     return 'overlapping';
   }

@@ -1,11 +1,11 @@
 import type { StrokeLine, StrokeRun } from './dash.ts';
-import type { FlatPath, FlatSubpath, Point } from './path.ts';
+import type { FlatPath, FlatSubpath, GeometryWork, Point } from './path.ts';
 import type { CoverageMode } from './scan.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { DashPattern } from './dash.ts';
-import { PATH_TOLERANCE, PathSegments, checkPoint, samePoint } from './path.ts';
+import { MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, checkPoint, samePoint } from './path.ts';
 
 type Cap = 'butt' | 'round' | 'square';
 type Join = 'miter' | 'round' | 'bevel';
@@ -379,22 +379,24 @@ interface StrokeOutline extends FlatPath {
  * The coverage mode accounts for overlaps between pieces, runs and subpaths.
  * The forward and reverse line lists hold one record per noncoincident segment.
  * Dash runs hold up to two points per dash step, and all output contours together hold at most 65,536 points.
+ * Each output point and each dash step is added to `work` as it is made.
  */
 export const strokePath = (
   path: FlatPath,
   { width, cap = 'butt', join = 'miter', miterLimit = 10, dash = [], phase = 0, runMap }: StrokeStyle,
+  work?: GeometryWork,
 ): StrokeOutline => {
   if (!Number.isFinite(width) || width < 0 || !Number.isFinite(miterLimit) || miterLimit < 1) {
     throw new RangeError('Invalid stroke width or miter limit.');
   }
   // ISO 32000-1:2008, 8.4.3.2 defines a device hairline for zero width.
   const pen = { radius: width === 0 ? 0.5 : width / 2, cap, join, miterLimit };
-  const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase);
+  const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase, work);
   const mapRun = pattern === undefined || runMap === undefined ? (run: StrokeRun): StrokeRun => run : runMap;
   const subpaths: Array<FlatSubpath> = [];
   let overlapping = path.subpaths.length > 1 || pattern !== undefined;
   const input = new PathSegments();
-  const output = new PathSegments();
+  const output = new PathSegments(MAX_PATH_SEGMENTS, work);
   const polygon = (draw: (emit: Emit) => void): void => {
     let start: Point | undefined;
     let previous: Point | undefined;

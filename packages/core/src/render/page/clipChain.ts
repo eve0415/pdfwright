@@ -8,13 +8,13 @@ import type { FillSurface } from './pageRender.ts';
 import { multiply } from '../../content/matrix.ts';
 import { intersectMask, rectangle } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
-import { flattenPath } from '../flatten.ts';
 import { guardBandPath } from '../guardBand.ts';
 import { bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
 
 import { checkRecordedSegments, mapSubpaths, rawSubpaths } from './drawPath.ts';
 import { shapePath } from './drawText.ts';
-import { chargedScan, flatSegments, geometry } from './pageRender.ts';
+import { chargedFlatten, chargedScan, geometry } from './pageRender.ts';
+import { chargeModeSteps } from './renderCharges.ts';
 
 // A clip node as built: what it clips to, and the bytes its mask holds reserved while the node is in the chain.
 interface BuiltNode {
@@ -196,9 +196,8 @@ export class ClipChain {
         return { clip: parent.mask === undefined ? { rect: narrowed } : { rect: narrowed, mask: parent.mask }, bytes: 0 };
       }
     }
-    const mode = coverageModeOf(subpaths);
-    const flat = flattenPath(guardBandPath({ subpaths, fillRule: node.rule }, this.surface.guard));
-    this.surface.charges.segments(flatSegments(flat));
+    const mode = coverageModeOf(subpaths, chargeModeSteps);
+    const flat = chargedFlatten(this.surface.charges, guardBandPath({ subpaths, fillRule: node.rule }, this.surface.guard));
     return this.mask(this.maskBox(pathBounds(flat), parent), parent, mask => {
       chargedScan(this.surface, flat, mask.bounds, mask.coverage, mode);
     });
@@ -233,8 +232,7 @@ export class ClipChain {
     return this.mask(this.maskBox(union, parent), parent, mask => {
       const stride = mask.bounds.right - mask.bounds.left;
       for (const glyph of node.glyphs) {
-        const flat = flattenPath(guardBandPath(pathOf(glyph), guard));
-        charges.segments(flatSegments(flat));
+        const flat = chargedFlatten(charges, guardBandPath(pathOf(glyph), guard));
         const band = intersectBounds(pixelBounds(pathBounds(flat)), mask.bounds);
         const pixels = bandPixels(band);
         if (pixels === 0) {

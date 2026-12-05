@@ -6,6 +6,7 @@ import { expect, it } from 'vitest';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
+import { geometryWork } from './path.ts';
 import { RenderMemory } from './renderMemory.ts';
 import { scanCoverage } from './scan.ts';
 import { strokePath } from './stroke.ts';
@@ -139,6 +140,25 @@ it('limits dash work even for gaps and zero-length dashes', () => {
   const over = (): FlatPath => strokePath(beyond, style);
   expect(over).toThrow(ResourceLimitError);
   expect(over).toThrow(expect.objectContaining({ reason: 'render-dash-steps' }));
+});
+
+it('adds each outline point and each dash step to the work, up to the step past the dash limit', () => {
+  const style = { width: 1, dash: [0, 1 / 65_536] };
+  const atWork = geometryWork();
+  strokePath(path(subpath(p(0, 0), p(0.5 - 1 / 131_072, 0))), style, atWork);
+  const beyondWork = geometryWork();
+  expect(() => strokePath(path(subpath(p(0, 0), p(0.5, 0))), style, beyondWork)).toThrow(expect.objectContaining({ reason: 'render-dash-steps' }));
+  // A butt-capped line 2 wide is a rectangle of four outline points, and a dash pattern [1 1] along a line 3 long takes three steps after reading its two entries.
+  const rectangleWork = geometryWork();
+  strokePath(path(subpath(p(0, 1), p(3, 1))), { width: 2 }, rectangleWork);
+  const dashedWork = geometryWork();
+  const dashed = strokePath(path(subpath(p(0, 1), p(3, 1))), { width: 2, dash: [1, 1] }, dashedWork);
+  expect([atWork, beyondWork, rectangleWork, { work: dashedWork, contours: dashed.subpaths.length }]).toStrictEqual([
+    { segments: 0, dashSteps: 2 + 65_536 },
+    { segments: 0, dashSteps: 2 + 65_537 },
+    { segments: 4, dashSteps: 0 },
+    { work: { segments: 8, dashSteps: 2 + 3 }, contours: 2 },
+  ]);
 });
 
 it('keeps chords of a 100-pixel-radius cap and join within a tenth of the circle', () => {

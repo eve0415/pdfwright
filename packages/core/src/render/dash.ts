@@ -1,4 +1,4 @@
-import type { Point } from './path.ts';
+import type { GeometryWork, Point } from './path.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -41,19 +41,25 @@ const phaseRemainder = (phase: number, period: number): number => {
   return phase >= period ? phase - period : phase;
 };
 
-/** Restarts the same normalized phase in each subpath, per ISO 32000-1:2008, 8.4.3.6. */
+/**
+ * Restarts the same normalized phase in each subpath, per ISO 32000-1:2008, 8.4.3.6.
+ * Each dash step is added to `work` as it is taken, and so is each entry the constructor reads in checking the lengths and in finding where the phase starts the pattern; those reads do not count against the step limit.
+ */
 export class DashPattern {
   private readonly lengths: ReadonlyArray<number>;
   private readonly size: number;
   private readonly initial: DashPosition;
+  private readonly work: GeometryWork | undefined;
   private steps = 0;
 
-  constructor(lengths: ReadonlyArray<number>, phase: number) {
+  constructor(lengths: ReadonlyArray<number>, phase: number, work?: GeometryWork) {
     this.lengths = lengths;
+    this.work = work;
     if (lengths.length > MAX_DASH_STEPS) {
       throw this.limit();
     }
     this.size = even(lengths.length) ? lengths.length : lengths.length * 2;
+    this.count(lengths.length);
     let total = 0;
     for (const length of lengths) {
       if (!Number.isFinite(length) || length < 0) {
@@ -77,8 +83,15 @@ export class DashPattern {
       }
       offset -= position.remaining;
       position = this.next(position);
+      this.count(1);
     }
     this.initial = position;
+  }
+
+  private count(steps: number): void {
+    if (this.work !== undefined) {
+      this.work.dashSteps += steps;
+    }
   }
 
   private at(index: number): DashPosition {
@@ -95,6 +108,7 @@ export class DashPattern {
 
   private step(): void {
     this.steps++;
+    this.count(1);
     if (this.steps > MAX_DASH_STEPS) {
       throw this.limit();
     }

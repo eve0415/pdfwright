@@ -47,16 +47,30 @@ export const PATH_TOLERANCE = 0.1;
 /** A flattened path or stroke outline can retain at most 65,536 line and close segments. */
 export const MAX_PATH_SEGMENTS = 65_536;
 
+/** The work of render geometry calls, counted as it is done so that a caller can charge it even when a limit ends a call: segments a flattened path or a stroke outline emitted, and dash steps taken. */
+export interface GeometryWork {
+  segments: number;
+  dashSteps: number;
+}
+
+export const geometryWork = (): GeometryWork => ({ segments: 0, dashSteps: 0 });
+
+/** Counts segments against `limit`, adding each to `work` when given, the one past the limit included. */
 export class PathSegments {
   private readonly limit: number;
+  private readonly work: GeometryWork | undefined;
   private used = 0;
 
-  constructor(limit: number = MAX_PATH_SEGMENTS) {
+  constructor(limit: number = MAX_PATH_SEGMENTS, work?: GeometryWork) {
     this.limit = limit;
+    this.work = work;
   }
 
   add(count = 1): void {
     this.used += count;
+    if (this.work !== undefined) {
+      this.work.segments += count;
+    }
     if (this.used > this.limit) {
       throw new ResourceLimitError('render-path-segments', `A flattened path exceeds ${String(this.limit)} segments.`);
     }

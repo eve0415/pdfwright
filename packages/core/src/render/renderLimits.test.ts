@@ -127,6 +127,12 @@ const NOT_FINITE = `q 1${'0'.repeat(20)}. 0 0 1 0 0 cm 0 0 m 1${'0'.repeat(300)}
 // The triangle (1, 1), (5, 1), (1, 5) in user space, which on an 8 by 6 page at 72 pixels per inch is (1, 5), (5, 5), (1, 1) in device space: not a rectangle, so its clip node holds a mask.
 const TRIANGLE_CLIP = '1 1 m 5 1 l 1 5 l h W n';
 
+// The same page with the paint replaced by n, which paints nothing: every byte the interpreter charges for reading the two pages is the same, so the difference is what the paint charged.
+const paintCharge = (path: string, paint: string): number => {
+  const page = (operator: string): PageSource => ({ content: `${path} ${operator} Q 0 0 1 1 re f`, cropBox: '0 0 10 10' });
+  return processedBytes(page(paint)) - processedBytes(page('n'));
+};
+
 describe('renderPage limits', () => {
   describe('what ends the page', () => {
     it('throws max-processed-bytes one byte below what the page processes, and draws the page at exactly that many', () => {
@@ -205,6 +211,24 @@ describe('renderPage limits', () => {
     it('skips a fill whose device coordinates are not finite, with a warning without a reason, and draws the fills around it', () => {
       const page = observed({ content: `1 0 0 rg 0 0 1 1 re f ${NOT_FINITE} 0 0 1 rg 1 0 1 1 re f`, cropBox: '0 0 2 1' }, {});
       expect([ink(page), page.warnings]).toStrictEqual([[at(0, 0, RED), at(1, 0, BLUE)], [paintNotDrawn(1)]]);
+    });
+  });
+
+  describe('charges for work a limit ends', () => {
+    // A curve 3e8 pixels across, closed, flattens past 65,536 segments: the closure and 65,536 segments of the curve are emitted and the next one throws, 65,537 × 16 bytes. The 1,025 lines after it take the path past 1,024 segments, which the coverage mode test decides without a step.
+    it('charges a fill the segments flattening emitted before it passed the segment limit', () => {
+      const curve = `q 300000000 0 0 300000000 0 0 cm 0 0 m 0.25 0.5 0.75 0.5 1 0 c${' 1 0 l'.repeat(1025)} h`;
+      expect(paintCharge(curve, 'f')).toBe(65_537 * 16);
+    });
+
+    // The rectangle x 0 to 1e6, y 5 to 6 flattens to three lines and a closure; the dash [0.001] reads its one entry and takes 65,537 steps along the first side before the step limit throws: (4 + 1 + 65,537) × 16 bytes.
+    it('charges a stroke the segments and dash steps it took before it passed the dash step limit', () => {
+      expect(paintCharge('q [0.001] 0 d 1 w 0 5 1000000 1 re', 'S')).toBe((4 + 1 + 65_537) * 16);
+    });
+
+    // The triangle lies beyond the page's bottom left corner, where the guard band projects every point to one and flattening emits nothing; the coverage mode test still takes three steps in one sweep of three pieces, a byte each.
+    it('charges the coverage mode test of a fill wholly off the page', () => {
+      expect(paintCharge('q -100 -100 m -90 -100 l -95 -90 l', 'f')).toBe(6);
     });
   });
 

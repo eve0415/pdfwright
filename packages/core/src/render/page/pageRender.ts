@@ -1,7 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Clip } from '../clip.ts';
 import type { RenderColours } from '../colour/renderColour.ts';
-import type { Bounds, DevicePath, FlatPath } from '../path.ts';
+import type { Bounds, DevicePath, FlatPath, GeometryWork } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { RenderCharges } from './renderCharges.ts';
@@ -12,8 +12,10 @@ import { compositeSpan } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { guardBandPath } from '../guardBand.ts';
-import { bandPixels, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
+import { bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
 import { scanCoverage } from '../scan.ts';
+
+import { chargeModeSteps } from './renderCharges.ts';
 
 /** Where paints are composited: a straight-alpha RGBA buffer of `width` by `height` pixels that takes a band of coverage at a time. */
 export interface CompositeTarget {
@@ -81,8 +83,18 @@ export interface FillSurface {
   readonly guard: Bounds;
 }
 
-/** The segments the scan converter visits in a flat path: each line and each subpath's closing line, implicit or not. */
-export const flatSegments = (path: FlatPath): number => path.subpaths.reduce((sum, { points }) => sum + points.length + 1, 0);
+/** Runs `run` with a fresh count of geometry work and charges what it counted when `run` returns or throws, so that work a limit ends is paid for as work that completes is. */
+export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) => T): T => {
+  const work = geometryWork();
+  try {
+    return run(work);
+  } finally {
+    charges.work(work);
+  }
+};
+
+/** Flattens a device path at a tenth of a pixel, charging each segment it emitted, a throw included. */
+export const chargedFlatten = (charges: RenderCharges, path: DevicePath): FlatPath => withWork(charges, work => flattenPath(path, {}, work));
 
 // 64 sub-scanline samples a row, at the midpoints, as the overlapping scan takes them.
 const SUBROWS = 64;
@@ -123,7 +135,7 @@ export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, 
 /**
  * Fills a device-space path at an sRGB colour and an alpha from 0 to 255 under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3).
  * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel and scanned over its pixel box within the clip's and the buffer's.
- * It charges 16 bytes per flattened segment, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited.
+ * It charges the coverage mode test's steps, 16 bytes per segment flattening emits, a throw of a flattening limit included, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when the fill returns, a throw included; the scan's own scratch is reserved on top of it.
  * An alpha of 0 draws and charges nothing. A RangeError from the geometry modules, for a coordinate that is not finite, becomes a GeometryError.
  */
@@ -139,9 +151,8 @@ export const fillDevicePath = (
     return;
   }
   geometry(() => {
-    const chosen = mode ?? coverageModeOf(path.subpaths);
-    const flat = flattenPath(guardBandPath(path, surface.guard));
-    surface.charges.segments(flatSegments(flat));
+    const chosen = mode ?? coverageModeOf(path.subpaths, chargeModeSteps);
+    const flat = chargedFlatten(surface.charges, guardBandPath(path, surface.guard));
     const { target } = surface;
     let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
     if (clip.mask !== undefined) {

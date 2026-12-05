@@ -1,7 +1,20 @@
+import type { GeometryWork } from '../path.ts';
+
 import { currentMeter } from '../../document/operation.ts';
 
-/** The processed bytes each flattened segment of a filled, stroked or clipping path is charged: the two 8-byte coordinates of its end point. */
+/** The processed bytes each segment a flattened path or a stroke outline emits is charged: the two 8-byte coordinates of its end point. */
 export const SEGMENT_BYTES = 16;
+
+/** The processed bytes each dash step is charged, and each dash array entry a stroke reads: a step adds at most one point to a dash run, the size of a segment. */
+export const DASH_STEP_BYTES = 16;
+
+/** The processed bytes each step of the coverage mode test is charged, and each piece it places in a sweep. */
+export const MODE_STEP_BYTES = 1;
+
+/** Charges `steps` of the coverage mode test (coverageModeOf) to the running operation's meter. */
+export const chargeModeSteps = (steps: number): void => {
+  currentMeter().charge(steps * MODE_STEP_BYTES);
+};
 
 /** The cells swept by the scan converter, and the pixels composited or intersected with a mask, that count as one processed byte. */
 export const CELLS_PER_BYTE = 4;
@@ -16,9 +29,14 @@ export const VISITS_PER_BYTE = 2;
 export class RenderCharges {
   private remainder = 0;
 
-  /** Charges `count` flattened segments. */
+  /** Charges `count` emitted segments. */
   segments(count: number): void {
     currentMeter().charge(count * SEGMENT_BYTES);
+  }
+
+  /** Charges the segments and dash steps counted in `work`. */
+  work({ segments, dashSteps }: GeometryWork): void {
+    currentMeter().charge(segments * SEGMENT_BYTES + dashSteps * DASH_STEP_BYTES);
   }
 
   /** Charges `count` cells swept or pixels composited or intersected. */

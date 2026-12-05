@@ -83,6 +83,13 @@ const windingAt = (subpaths: ReadonlyArray<ReadonlyArray<readonly [number, numbe
 // A rectangle from y = 0 to y = top, clockwise in a y-up frame.
 const under = (top: number): PathSubpath => polygon([0, 0], [0, top], [10, top], [10, 0]);
 
+// The work coverageModeOf reports for a path, one entry per call of its charge.
+const charged = (subpaths: ReadonlyArray<PathSubpath>): Array<number> => {
+  const calls: Array<number> = [];
+  coverageModeOf(subpaths, steps => calls.push(steps));
+  return calls;
+};
+
 describe('coverageModeOf', () => {
   it('accumulates a rectangle, a ring of cubics with an opposite counter, and disjoint same-wound squares', () => {
     expect(coverageModeOf([square(0, 0, 4)])).toBe('accumulate');
@@ -201,6 +208,11 @@ describe('coverageModeOf', () => {
     // A square's top and bottom edges overlap horizontally but not vertically, which is still a step: 25,878 + 6,384 + 3 × 99 + 5 × 42 = 32,769.
     const squares = Array.from({ length: 42 }, (_, j) => square(2000 + 5 * j, 0, 1));
     expect(coverageModeOf([...diamonds, ...triangles(99), ...squares])).toBe('overlapping');
+  });
+
+  it('reports the steps it takes and the pieces each sweep places, and nothing for a path it decides without the test', () => {
+    // The triangle's three edges overlap horizontally in pairs, three steps, in one sweep of three pieces; the unit square's left edge leaves the sweep before its right edge, five steps in a sweep of four.
+    expect([charged([polygon([0, 0], [10, 0], [5, 10])]), charged([square(0, 0, 1)]), charged([staircase(510, true)])]).toStrictEqual([[3 + 3], [5 + 4], []]);
   });
 
   it('decides overlapping for a coordinate past 1e150 or a non-finite one', () => {
