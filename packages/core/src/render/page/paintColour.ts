@@ -5,7 +5,7 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } f
 import type { ColourConverter, RenderColours } from '../colour/renderColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
-import { FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../content/tintTransform.ts';
+import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../content/tintTransform.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -58,10 +58,17 @@ type ShadingFunctions =
 const isFunctionFailure = (error: unknown): error is Error =>
   error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
 
-// The built shadings' functions one call keeps, as the bytes they are counted as holding (the decoded data of their streams and FUNCTION_OBJECT_BYTES for each object read) and as entries; the least recently used are dropped past either, the newest kept whatever its count.
+// The built shadings' functions one call keeps, as entries and as the bytes they are counted as holding (`build`); the least recently used are dropped past either, and an entry that alone counts more than KEPT_BYTES is not kept. A failed build or evaluation is kept as its error, counted as FAILED_BYTES.
 const KEPT_SHADINGS = 64;
 const KEPT_BYTES = 16_777_216;
-const FUNCTION_OBJECT_BYTES = 256;
+const FAILED_BYTES = 256;
+const FILTER = pdfName('Filter').bytes;
+
+// How the functions of a shading are read: `resolve` counts an object each time it is read, `quiet` only the first time.
+interface FunctionReads {
+  readonly resolve: FunctionResolver;
+  readonly quiet: FunctionResolver;
+}
 
 // Where the space a pattern paints in comes from: the space the content interpreter appended to the paint's spaces, if any, or the pattern itself for a space the paint does not list.
 type PaintedSpace = { readonly kind: 'listed'; readonly use: ColorSpaceUse | undefined } | { readonly kind: 'unlisted' };
@@ -88,6 +95,11 @@ export class PaintColours {
     this.document = document;
     this.warn = warn;
     this.revision = document.objects.objectRevision;
+  }
+
+  /** The bytes the kept functions of shadings are counted as holding: at most 16 MiB in all, in at most 64 shadings. */
+  get keptBytes(): number {
+    return this.heldBytes;
   }
 
   /** Forwards the resolver's warnings added since the last call, leaving its list as it is; each warning's subject is its detail. */
@@ -271,17 +283,25 @@ export class PaintColours {
         throw error;
       }
       meter.charge(FAILED_EVALUATION_BYTES);
-      this.keep(shading, { kind: 'failed', error, bytes: FUNCTION_OBJECT_BYTES });
+      this.keep(shading, { kind: 'failed', error, bytes: FAILED_BYTES });
       throw error;
     }
   }
 
   private keep(shading: PdfDictionaryEntries, functions: ShadingFunctions): void {
-    this.heldBytes += functions.bytes - (this.shadings.get(shading)?.bytes ?? 0);
-    this.shadings.delete(shading);
+    const previous = this.shadings.get(shading);
+    if (previous !== undefined) {
+      this.shadings.delete(shading);
+      this.heldBytes -= previous.bytes;
+    }
+    // Functions that alone count more than every kept shading may are built again at each paint, so that what is kept stays within KEPT_BYTES.
+    if (functions.bytes > KEPT_BYTES) {
+      return;
+    }
     this.shadings.set(shading, functions);
+    this.heldBytes += functions.bytes;
     for (const [oldest, { bytes }] of this.shadings) {
-      if (this.shadings.size <= 1 || (this.shadings.size <= KEPT_SHADINGS && this.heldBytes <= KEPT_BYTES)) {
+      if (this.shadings.size <= KEPT_SHADINGS && this.heldBytes <= KEPT_BYTES) {
         break;
       }
       this.shadings.delete(oldest);
@@ -290,54 +310,72 @@ export class PaintColours {
   }
 
   // Builds the functions the entry names and finds what one evaluation of each charges. A build that fails with an error that bounds or spoils one function charges for the objects it read and what a failed evaluation charges, and is kept as failed.
+  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the decoded data of each stream, an unfiltered stream at its own length.
   private build(entry: PdfDirectObject): ShadingFunctions {
     let objects = 0;
-    let held = 0;
-    const resolveFrom = (streams: WeakMap<PdfObject, Uint8Array>): FunctionResolver => {
-      const read = new Map<string, PdfObject>();
-      return item => {
-        const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
-        const known = key === undefined ? undefined : read.get(key);
-        if (known !== undefined) {
-          return known;
-        }
+    const held = { bytes: 0 };
+    // The function reader reads through `resolve` and finding the evaluation cost through `quiet`.
+    const readsFrom = (streams: WeakMap<PdfObject, Uint8Array>): FunctionReads => {
+      const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
+      const first = (item: PdfObject, key: string | undefined): PdfObject => {
         objects++;
         const object = this.read(item);
         if (object === undefined) {
           throw new ParseError('a function object cannot be read', 0);
         }
+        const bytes = key === undefined ? 0 : countedObject(object).bytes;
+        held.bytes += bytes;
         let result = object;
         if (object.kind === 'stream') {
           const data = decodedData(this.document, object);
           if (typeof data === 'string') {
             throw new ParseError(`a function stream cannot be decoded: ${data}`, 0);
           }
-          held += data.length;
+          // An unfiltered stream's data is a view of the document's own bytes, which the document holds whatever the shading does.
+          held.bytes += this.read(object.dictionary.get(FILTER)) === undefined ? data.byteLength : data.buffer.byteLength;
           result = { kind: 'stream', dictionary: object.dictionary, data };
           streams.set(result, data);
         }
         if (key !== undefined) {
-          read.set(key, result);
+          read.set(key, { object: result, bytes });
         }
         return result;
+      };
+      return {
+        resolve: item => {
+          const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
+          const known = key === undefined ? undefined : read.get(key);
+          if (known === undefined) {
+            return first(item, key);
+          }
+          held.bytes += known.bytes;
+          return known.object;
+        },
+        quiet: item => {
+          const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
+          return (key === undefined ? undefined : read.get(key)?.object) ?? first(item, key);
+        },
       };
     };
     try {
       const functions = this.read(entry);
       const array = functions?.kind === 'array';
+      if (functions !== undefined && (entry.kind !== 'reference' || array)) {
+        held.bytes += countedObject(functions).bytes;
+      }
       const built = (array ? functions.items : [entry]).map(item => {
         const streams = new WeakMap<PdfObject, Uint8Array>();
-        const resolve = resolveFrom(streams);
+        const { resolve, quiet } = readsFrom(streams);
         const evaluate = createPdfFunctionReader(resolve)(item);
-        return { evaluate, cost: functionEvaluationCost(item, resolve, streams, { bytes: 0 }) };
+        return { evaluate, cost: functionEvaluationCost(item, quiet, streams, held) };
       });
-      return { kind: 'built', functions: built, array, bytes: held + FUNCTION_OBJECT_BYTES * objects };
+      return { kind: 'built', functions: built, array, bytes: held.bytes };
     } catch (error: unknown) {
       if (!isFunctionFailure(error)) {
         throw error;
       }
       currentMeter().charge(FAILED_EVALUATION_BYTES + objects);
-      return { kind: 'failed', error, bytes: FUNCTION_OBJECT_BYTES };
+      return { kind: 'failed', error, bytes: FAILED_BYTES };
     }
   }
 }
