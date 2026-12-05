@@ -31,16 +31,16 @@ const processedBytes = (digits: ReadonlyArray<number>): number => {
   return budget.processedBytes.spent;
 };
 
-it('charges a full sort of the active crossings 10 × (8 + 3) bytes before it runs, and nothing while insertion keeps them in order', () => {
+it('charges a full sort of the active crossings 10 × (8 + 3) bytes, and nothing while insertion keeps them in order', () => {
   // The two pages have the same content length, edges, samples, band and coverage mode test steps, so only the sort tells their charges apart.
   expect(processedBytes(SORTED_IN_FULL) - processedBytes(ORDERED_BY_INSERTION)).toBe(110);
 });
 
-it('draws the page whose sort reaches maxProcessedBytes and stops the page one byte under it', () => {
-  const total = processedBytes(SORTED_IN_FULL);
+it('draws the page that sorts at the charge of the page that does not plus 110 bytes, and stops it one byte under', () => {
+  const unsorted = processedBytes(ORDERED_BY_INSERTION);
   const render = (maxProcessedBytes: number): number => renderPage(combDocument(SORTED_IN_FULL), 0, { size: PPI_72, maxProcessedBytes }).width;
-  expect(render(total)).toBe(40);
-  const under = (): number => render(total - 1);
+  expect(render(unsorted + 110)).toBe(40);
+  const under = (): number => render(unsorted + 109);
   expect(under).toThrow(ResourceLimitError);
   expect(under).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
 });

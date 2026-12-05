@@ -293,7 +293,7 @@ describe('ordering the crossings of the overlapping scan', () => {
   const band = { left: 0, top: 0, right: 10, bottom: 1 };
   const columns = [255, 0, 255, 0, 255, 0, 255, 0, 255, 0];
 
-  it('sorts in full once insertion has made four moves per crossing, and reports the crossings before it sorts', () => {
+  it('sorts in full once insertion has made four moves per crossing, and reports the crossings it sorts', () => {
     // 40 inversions among ten crossings.
     expect(scanSorting(comb([4, 9, 8, 7, 6, 5, 3, 2, 1, 0]), band)).toStrictEqual({ sorts: [10], coverage: columns });
   });
