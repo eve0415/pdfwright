@@ -5,7 +5,7 @@ import { bandPixels, intersectBounds, pathBounds, pixelBounds } from './path.ts'
 
 // A signed integer per cell keeps addition exact for the path's segment limit, regardless of edge order.
 const AREA_UNIT = 4_294_967_296;
-// At 64 midpoint samples a horizontal boundary contributes at most two levels of vertical quantization error.
+// At 64 midpoint samples each horizontal boundary contributes up to two levels of vertical quantization error to its pixel row.
 const SUBROWS = 64;
 
 export type CoverageMode = 'accumulate' | 'overlapping';
@@ -273,6 +273,7 @@ const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8
  * It integrates area before applying the fill rule and can give incorrect coverage where the windings differ by two or more.
  * Use overlapping for contours that can cross, overlap or meet with opposite winding.
  * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
+ * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
  * Scratch is eight bytes per pixel of the band and path intersection in accumulate mode.
  * Overlapping mode uses eight bytes per column and 1,036 bytes for ordering crossings.
  * It retains one record and up to three array slots per nonhorizontal edge.
