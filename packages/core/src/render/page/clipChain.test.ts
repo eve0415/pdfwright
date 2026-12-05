@@ -421,6 +421,19 @@ describe('text clips as one path', () => {
   });
 });
 
+describe('the rectangle reading of a path clip', () => {
+  // A path whose top side is a curve bulging to y 7.5 is not the rectangle its end points outline, x 0 to 10 and y 0 to 3: the clip reaches the top row, user y 5 to 6, at x 5.
+  it('clips to a path with a curved side by its curve', () => {
+    const page = renderPage(
+      loadDocument(textPdfBytes({ pages: [{ content: '0 0 m 10 0 l 10 3 l 8 9 2 9 0 3 c h W n 0 g 0 0 10 6 re f', entries: '/CropBox[0 0 10 6]' }] })),
+      0,
+      { size: PPI_72 },
+    );
+    const rows = pixelRows(page);
+    expect([rows[0]?.[5], rows[5]?.[5]]).toStrictEqual([grey(255), grey(255)]);
+  });
+});
+
 describe('clips that leave nothing', () => {
   it.each([
     { name: 'two disjoint rectangles', clip: '0 0 2 2 re W n 4 4 2 2 re W n' },
