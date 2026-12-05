@@ -191,6 +191,13 @@ const checked = (options: RenderPageOptions): Checked => {
   if (fontProvider !== undefined && typeof fontProvider !== 'function') {
     throw refused('fontProvider', fontProvider, 'a function');
   }
+  const cmapProvider: unknown = options.cmapProvider;
+  if (
+    cmapProvider !== undefined &&
+    (typeof cmapProvider !== 'object' || cmapProvider === null || !('cmap' in cmapProvider) || typeof cmapProvider.cmap !== 'function')
+  ) {
+    throw refused('cmapProvider', cmapProvider, 'an object with a cmap function');
+  }
   const result: Checked = {
     size: sizeOf(options.size),
     box: oneOf('box', options.box, BOXES, 'CropBox', isBox),
