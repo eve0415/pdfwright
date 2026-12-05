@@ -282,6 +282,40 @@ describe('a decode limit met outside the decoded output of the program', () => {
   });
 });
 
+describe('the Filter objects of a program read before its decode', () => {
+  // Font 10's program stream names its Filter and DecodeParms, empty arrays, as objects 50 and 51, in a document that allows 65,536 decoded bytes and keeps no parsed object but the one parsed last, so that reading both again parses both again.
+  const limit = 65_536;
+  const source = fontDocument(
+    [
+      ...trueTypeFont(10, 100),
+      { number: 100, body: streamBody('/Filter 50 0 R/DecodeParms 51 0 R', latin1Text(program(0))) },
+      { number: 50, body: '[]' },
+      { number: 51, body: '[]' },
+    ],
+    {
+      parsedObjectCacheBytes: 0,
+      maxDecodedBytes: limit,
+    },
+  );
+  const charge = (maxBytes: number): number =>
+    programCharge(fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(maxBytes)));
+
+  it('parses the Filter and DecodeParms objects once when the store holds maxDecodedBytes, and twice, first under the document limits, when it holds a byte less', () => {
+    const filter = charged(() => {
+      source.objects.deref(pdfReference(50, 0));
+      source.objects.deref(pdfReference(51, 0));
+    });
+    expect(filter).toBeGreaterThan(0);
+    const wide = charge(limit);
+    expect(charge(limit - 1) - wide).toBe(filter);
+    expect(
+      inOperation(() => fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms(limit - 1)).program()),
+    ).toStrictEqual({
+      kind: 'drawable',
+    });
+  });
+});
+
 describe('replacement programs in the store', () => {
   it('pins a replacement program filling the store exactly, and refuses one counted a byte more', () => {
     const data = program(0);

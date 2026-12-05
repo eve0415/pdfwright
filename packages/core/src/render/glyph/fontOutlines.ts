@@ -325,12 +325,14 @@ const statedLength = (location: Extract<ProgramLocation, { readonly kind: 'strea
 // The program in a located stream, decoded under the smaller of `maxDecodedBytes` and the bytes the store holds, a program decoding past the latter not kept, with its data.
 const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { readonly kind: 'stream' }>, maxBytes: number): DecodedProgram => {
   const limit = Math.min(source.maxDecodedBytes, maxBytes);
-  // The objects Filter and DecodeParms name are read first, under the document's own limits, so that a limit met while reading them, such as an object stream decoding past maxDecodedBytes, is thrown as it is anywhere else; the decode then reads the same objects, and only its own output can pass the narrowed limit. An object that cannot be read is left to the decode to report.
-  try {
-    readDecodeInputs(location.stream, value => source.objects.deref(value));
-  } catch (error) {
-    if (!unreadable(error)) {
-      throw error;
+  // Under a limit narrower than the document's, the objects Filter and DecodeParms name are read first, under the document's own limits, so that a limit met while reading them, such as an object stream decoding past maxDecodedBytes, is thrown as it is anywhere else; the decode then reads the same objects, and only its own output can pass the narrowed limit. An object that cannot be read is left to the decode to report. Under the document's own limit the decode alone reads them, as any decode does.
+  if (limit < source.maxDecodedBytes) {
+    try {
+      readDecodeInputs(location.stream, value => source.objects.deref(value));
+    } catch (error) {
+      if (!unreadable(error)) {
+        throw error;
+      }
     }
   }
   let data: Uint8Array | string;
@@ -464,7 +466,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font.
  * Each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
  * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`. An outline past the limits of GlyphPathBuilder and readTrueTypeOutlines gives `refused`, and the glyph index is kept with the program, with the limit it passed, which gives `refused` for it again without reading it or charging anything, whatever code or font selects it, with the error of the first glyph the program refused for that limit, while the store keeps the program and has room for them; these are kept apart from `cache`, whose evictions would read the glyph again, and number at most the glyphs of the program.
- * Only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for the processed-bytes meter. A program decoded under the store's smaller bound reads the objects its Filter and DecodeParms name before the decode, under the document's limits, so that a limit met reading them, such as an object stream decoding past maxDecodedBytes, is thrown rather than taken for the program passing the store's bound; where the document's cache has dropped those objects by the time the decode reads them, parsing them again is charged again.
+ * Only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for the processed-bytes meter. Only when the bytes the store holds are less than `maxDecodedBytes`, so that the program is decoded under the store's bound, are the objects its Filter and DecodeParms name read before the decode, under the document's limits, so that a limit met reading them, such as an object stream decoding past maxDecodedBytes, is thrown rather than taken for the program passing the store's bound; where the document's cache has dropped those objects by the time the decode reads them, parsing them again is charged again. Under `maxDecodedBytes` itself the decode alone reads them, once.
  */
 export const fontOutlines = (
   source: FontSource,
