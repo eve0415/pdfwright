@@ -61,10 +61,12 @@ const roundByte = (value: number): number => Math.floor(value + 0.5);
  * The clip of each paint, built from the interpreter's chain of clip nodes (ISO 32000-1:2008, 8.5.4) and kept per node while the node is in the current chain.
  * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once.
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
- * A node whose build fails throws to the paint that needed it; the paints under the same node after it are skipped without building again, and the nodes built before it stay until the chain moves on.
+ * A node whose build fails throws to the paint that needed it and is remembered for the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
+ * The failed nodes are held, one reference each, until `release` at the end of the call.
  */
 export class ClipChain {
   private readonly nodes = new Map<DrawClip, BuiltNode>();
+  private readonly broken = new Set<DrawClip>();
   private current: DrawClip | undefined;
   private failed = false;
 
@@ -80,7 +82,7 @@ export class ClipChain {
     this.text = text;
   }
 
-  /** The clip a paint under `node` is drawn with, `failed` when the node's chain could not be built for an earlier paint; throws what building a node of a new chain throws. */
+  /** The clip a paint under `node` is drawn with, `failed` when a node of its chain could not be built for an earlier paint; throws what building a node of a new chain throws. */
   clipFor(node: DrawClip | undefined): Clip | 'failed' {
     if (node === this.current) {
       return this.failed ? 'failed' : this.clipOf(node);
@@ -96,11 +98,16 @@ export class ClipChain {
       this.drop(old);
     }
     this.current = node;
-    this.failed = false;
+    // A failed node is never built, so a chain that contains one has it among its unbuilt nodes.
+    this.failed = unbuilt.some(next => this.broken.has(next));
+    if (this.failed) {
+      return 'failed';
+    }
     for (const next of unbuilt.reverse()) {
       try {
         this.nodes.set(next, this.build(next, this.clipOf(next.parent)));
       } catch (error: unknown) {
+        this.broken.add(next);
         this.failed = true;
         throw error;
       }
@@ -113,6 +120,7 @@ export class ClipChain {
     for (const node of this.nodes.keys()) {
       this.drop(node);
     }
+    this.broken.clear();
     this.current = undefined;
     this.failed = false;
   }

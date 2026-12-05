@@ -385,3 +385,19 @@ describe('content that cannot be read', () => {
     expect(page.warnings).toStrictEqual([{ kind: 'content-unreadable', detail }]);
   });
 });
+
+describe('a clip that cannot be built', () => {
+  it('skips every later paint under the failed clip, under a clip inside it and back under it, with one warning, and draws the rest', () => {
+    // The triangle's mask is 10 by 6 = 60 bytes, past the 50 maxRenderBytes allows, so each paint under it is skipped.
+    // The green 2 by 2 fill needs 4 coverage bytes and 8 scan bytes per cell, 36 in all, so it is drawn: columns 8 and 9 of rows 0 and 1.
+    const page = render(
+      {
+        content: 'q 0 0 m 10 0 l 0 6 l h W n 1 0 0 rg 0 0 10 6 re f q 0 0 5 3 re W n 0 0 10 6 re f Q 0 0 10 6 re f Q 0 1 0 rg 8 4 2 2 re f',
+      },
+      { maxRenderBytes: 50 },
+    );
+    const detail: unknown = expect.stringContaining('is not drawn');
+    expect(ink(page)).toStrictEqual(block(8, 0, 2, 2, [0, 255, 0]));
+    expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail, reason: 'max-render-bytes' }]);
+  });
+});
