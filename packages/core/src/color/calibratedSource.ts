@@ -42,7 +42,8 @@ const validGamma = (value: number): void => {
   }
 };
 
-const adapt = (value: ReadonlyArray<number>, from: Xyz): Array<number> => {
+/** An XYZ value under the white `from` adapted to the PCS white D50 with the linear Bradford transform. */
+export const adapt = (value: ReadonlyArray<number>, from: Xyz): Array<number> => {
   // ICC.1:2022, Annex E.3 Equations E.1–E.4: linear Bradford adaptation scales cone responses from the declared white to PCS D50.
   const fromCone = applyMatrix([from.x, from.y, from.z], BRADFORD);
   const toCone = applyMatrix([D50.x, D50.y, D50.z], BRADFORD);

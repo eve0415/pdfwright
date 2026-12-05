@@ -1,0 +1,454 @@
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { TextPdf } from '../../testing/textPdf.ts';
+import type { RenderColourWarning, RenderSpace } from './renderColour.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import publishedCmykBytes from '../../../../../tests/fixtures/icc/CGATS001Compat-v2-micro.icc?icc-bytes';
+import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import fograBytes from '../../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import syntheticBytes from '../../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
+import { interpretPage } from '../../content/interpreter.ts';
+import { internalsOf } from '../../document/documentInternals.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
+import { inOperation } from '../../testing/inOperation.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+
+import { defaultCmykProfile } from './defaultCmykProfile.ts';
+import { RenderColours } from './renderColour.ts';
+
+// LittleCMS 2.16 values below come from `transicc -i <profile> -o tests/fixtures/icc/sRGB2014.icc -t 1 -b -n` (relative colorimetric with black point compensation), CMYK entered in percent and RGB and gray from 0 to 255, each rounded to the nearest level.
+// CMYK 30 60 10 5 through each candidate profile, and the formula of ISO 32000-1:2008, 10.3.5 (R = 1 − min(1, C + K) and so on), differ by more than two levels in some channel between any two of them.
+const C1 = '0.3 0.6 0.1 0.05';
+// transicc -i tests/fixtures/icc/CGATS001Compat-v2-micro.icc: 171.2257 115.5564 158.8327.
+const C1_BUILT_IN = [171, 116, 159];
+// transicc -i tests/fixtures/icc/fogra28l.icc: 175.9066 112.2724 156.4786.
+const C1_FOGRA = [176, 112, 156];
+// transicc -i tests/fixtures/icc/synthetic-cmyk.icc: 167.1167 99.4125 133.0584.
+const C1_SYNTHETIC = [167, 99, 133];
+// transicc -i tests/fixtures/icc/DisplayP3-v4.icc, RGB 76.5 153 25.5: 36.4280 155.2412 0.0000.
+const P3_COLOUR = [36, 155, 0];
+// CMYK 0 30 0 0 through the built-in profile, transicc: 248.6031 193.4747 217.1712; at 0 70 0 0, a tint read backwards, it is far darker.
+const MAGENTA_30_BUILT_IN = [249, 193, 217];
+
+const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+const iccStream = (number: number, components: number, bytes: Uint8Array, entries = ''): TestObject => ({
+  number,
+  body: streamBody(`/N ${String(components)}${entries}/Filter/ASCIIHexDecode`, `${hex(bytes)}>`),
+});
+const outputIntents = (...intents: ReadonlyArray<readonly [subtype: string, profile: number]>): string =>
+  `/OutputIntents[${intents.map(([subtype, profile]) => `<</Type/OutputIntent/S/${subtype}/OutputConditionIdentifier(Test)/DestOutputProfile ${String(profile)} 0 R>>`).join(' ')}]`;
+
+interface Painted {
+  readonly space: RenderSpace;
+  readonly components: ReadonlyArray<number>;
+}
+
+// The fill space and colour of each fill a page paints, resolved as a renderer resolves them, with the warnings resolving gave.
+const paintsOf = (input: TextPdf): { readonly paints: Array<Painted>; readonly warnings: ReadonlyArray<RenderColourWarning> } =>
+  inOperation(() => {
+    const document = loadDocument(textPdfBytes(input));
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const colours = new RenderColours(internals, document.catalog());
+    const paints: Array<Painted> = [];
+    interpretPage(internals, 0, {
+      paint: event => {
+        const [use] = event.colorSpaces;
+        // The page's own paints, not those of a tiling pattern's cell.
+        if (use !== undefined && event.context.sources.length === 1) {
+          paints.push({ space: colours.resolve(use.space, event.resources), components: use.components });
+        }
+        return undefined;
+      },
+    });
+    return { paints, warnings: colours.warnings };
+  });
+
+const rgb = (value: number): Array<number> => [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+const shown = ({ space, components }: Painted): Array<number> | string => (space.kind === 'colour' ? rgb(space.toSrgb(components)) : space.kind);
+
+// Each fill of `content` against the page resources and objects, as sRGB levels or the kind of space that paints no colour.
+const fills = (content: string, resources = '', objects: ReadonlyArray<TestObject> = [], catalog = ''): Array<Array<number> | string> =>
+  paintsOf({ pages: [{ content, resources }], objects, catalog }).paints.map(shown);
+
+// Pattern spaces nested `depth` deep through indirect objects, ending in DeviceRGB.
+const nested = (depth: number): Array<TestObject> =>
+  Array.from({ length: depth }, (_, level) => ({
+    number: 100 + level,
+    body: level === depth - 1 ? '[/Pattern/DeviceRGB]' : `[/Pattern ${String(101 + level)} 0 R]`,
+  }));
+
+// The space of the one fill of a page whose colour space is P, nested `depth` deep.
+const nestedSpace = (depth: number): RenderSpace | undefined =>
+  paintsOf({ pages: [{ content: '/P cs 0 0 1 1 re f', resources: '/ColorSpace<</P 100 0 R>>' }], objects: nested(depth) }).paints[0]?.space;
+
+const converter = (content: string, resources = '', objects: ReadonlyArray<TestObject> = []): Extract<RenderSpace, { kind: 'colour' }> => {
+  const space = paintsOf({ pages: [{ content, resources }], objects }).paints[0]?.space;
+  if (space?.kind !== 'colour') {
+    throw new Error('the space converts no colours');
+  }
+  return space;
+};
+const row = (
+  space: Extract<RenderSpace, { kind: 'colour' }>,
+  decode: ReadonlyArray<number>,
+  bits: number,
+  samples: ReadonlyArray<number>,
+): Array<Array<number>> => {
+  const pixels = samples.length / space.components;
+  // Alpha bytes start at 7 and must stay so.
+  const output = new Uint8Array(pixels * 4).fill(7);
+  space.rows(decode, bits)(Uint8Array.from(samples), output, pixels);
+  return Array.from({ length: pixels }, (_, pixel) => [...output.subarray(pixel * 4, pixel * 4 + 4)]);
+};
+
+// The slot of a row converter's cache that a key of up to four sample bytes falls in.
+const slot = (key: number): number => Math.imul(key, 0x9e_37_79_b1) >>> 16;
+
+describe('colour spaces', () => {
+  it('converts device colours with no characterisation as sRGB, its grey axis and the built-in CMYK profile', () => {
+    // 0.2 × 255 is 51, 0.4 × 255 is 102 and 0.6 × 255 is 153.
+    expect(fills(`0.2 g 0 0 1 1 re f 0.2 0.4 0.6 rg 0 0 1 1 re f ${C1} k 0 0 1 1 re f`)).toStrictEqual([[51, 51, 51], [51, 102, 153], C1_BUILT_IN]);
+  });
+
+  it('converts CalGray, CalRGB and Lab through their dictionaries', () => {
+    // LittleCMS 2.16, cmsCreateGrayProfile and cmsCreateRGBProfile from the same white point, gammas and primaries (the matrix columns as xyY), into sRGB2014.icc relative colorimetric with black point compensation: gray 0.3 gives 75.1868 75.2062 75.1868; RGB 0.3 0.6 0.1 gives 94.9883 154.4202 12.8366.
+    // Lab: XYZ under the D65 white by cmsLab2XYZ, as ISO 32000-1:2008, 8.6.5.4 decodes it, adapted to D50 by cmsAdaptToIlluminant (Bradford), then from cmsCreateXYZProfile into sRGB2014.icc: 50 30 -20 gives 153.4708 100.9066 153.3424, and 50 60 -60 gives 163.3385 76.8677 222.5875. Taking the values as D50 L*a*b* instead gives 156.0817 99.6109 153.7860 for the first (transicc -i *Lab).
+    const resources =
+      '/ColorSpace<</CG[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]/CR[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 2.2 2.4]/Matrix[0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505]>>]/L[/Lab<</WhitePoint[0.9505 1 1.089]>>]/L50[/Lab<</WhitePoint[0.9642 1 0.8249]>>]>>';
+    expect(
+      fills(
+        '/CG cs 0.3 sc 0 0 1 1 re f /CR cs 0.3 0.6 0.1 sc 0 0 1 1 re f /L cs 50 30 -20 sc 0 0 1 1 re f 50 60 -60 sc 0 0 1 1 re f /L50 cs 50 30 -20 sc 0 0 1 1 re f',
+        resources,
+      ),
+    ).toStrictEqual([
+      [75, 75, 75],
+      [95, 154, 13],
+      [153, 101, 153],
+      [163, 77, 223],
+      [156, 100, 154],
+    ]);
+  });
+
+  it('converts ICCBased spaces of one, three and four components through their profiles', () => {
+    const gray = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] });
+    const objects = [iccStream(100, 1, gray), iccStream(101, 3, displayP3Bytes), iccStream(102, 4, fograBytes)];
+    // That gray profile written to a file, transicc gray 76.5: 95.0117 95.0311 95.0117.
+    expect(
+      fills(
+        '/G1 cs 0.3 sc 0 0 1 1 re f /P3 cs 0.3 0.6 0.1 sc 0 0 1 1 re f /F cs 0.3 0.6 0.1 0.05 sc 0 0 1 1 re f',
+        '/ColorSpace<</G1[/ICCBased 100 0 R]/P3[/ICCBased 101 0 R]/F[/ICCBased 102 0 R]>>',
+        objects,
+      ),
+    ).toStrictEqual([[95, 95, 95], P3_COLOUR, C1_FOGRA]);
+  });
+
+  it('maps ICCBased components from their Range onto the profile', () => {
+    // Range 0 to 2 for each component halves the values, so 0.6 1.2 0.2 is the colour 0.3 0.6 0.1.
+    expect(
+      fills('/P3 cs 0.6 1.2 0.2 sc 0 0 1 1 re f', '/ColorSpace<</P3[/ICCBased 100 0 R]>>', [iccStream(100, 3, displayP3Bytes, '/Range[0 2 0 2 0 2]')]),
+    ).toStrictEqual([P3_COLOUR]);
+  });
+
+  it('converts each Indexed entry in its base, rounding the index and holding it within 0 to hival', () => {
+    // ISO 32000-1:2008, 8.6.6.3: entries ff0000, 00ff00 and 3366cc; 1.6 rounds to 2, -1 and 9 are held at 0 and 2.
+    const resources = '/ColorSpace<</I[/Indexed/DeviceRGB 2<ff000000ff003366cc>]>>';
+    const { paints } = paintsOf({ pages: [{ content: '/I cs 1 sc 0 0 1 1 re f', resources }] });
+    const [painted] = paints;
+    const space = painted?.space;
+    expect(space?.kind === 'colour' ? [1, 1.6, 1.4, -1, 9].map(index => rgb(space.toSrgb([index]))) : space?.kind).toStrictEqual([
+      [0, 255, 0],
+      [51, 102, 204],
+      [0, 255, 0],
+      [255, 0, 0],
+      [51, 102, 204],
+    ]);
+  });
+
+  it('scales Indexed entries to the ranges of the base', () => {
+    // A Lab base: bytes 80 80 80 are L* 50.19608 and a* and b* 0.39216 on the default ranges -100 to 100, which transicc -i *Lab gives as 120.3191 119.1829 118.7432.
+    const lab = '/ColorSpace<</I[/Indexed[/Lab<</WhitePoint[0.9642 1 0.8249]>>]0<808080>]/J[/Indexed[/ICCBased 100 0 R]0<4d9919>]>>';
+    // An ICCBased base with Range 0 to 2: bytes 4d 99 19 are the components 0.604, 1.2 and 0.196, the P3 colour 77 153 25 of 255, which transicc gives as 37.7899 155.2296 0.0000.
+    expect(fills('/I cs 0 sc 0 0 1 1 re f /J cs 0 sc 0 0 1 1 re f', lab, [iccStream(100, 3, displayP3Bytes, '/Range[0 2 0 2 0 2]')])).toStrictEqual([
+      [120, 119, 119],
+      [38, 155, 0],
+    ]);
+  });
+
+  it('evaluates Separation and DeviceN tint transforms into their alternate spaces', () => {
+    const resources =
+      '/ColorSpace<</M[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]/N2[/DeviceN[/Cyan/Spot]/DeviceRGB 100 0 R]/NN[/DeviceN[/None/Spot]/DeviceRGB 100 0 R]>>';
+    // The calculator function swaps the two tints into red and green: tints 0.25 and 0.6 give RGB 0.6 0.25 0, which is 153 and 63.75.
+    const swap = { number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{exch 0}') };
+    expect(fills('/M cs 0.3 sc 0 0 1 1 re f /N2 cs 0.25 0.6 sc 0 0 1 1 re f /NN cs 0.25 0.6 sc 0 0 1 1 re f', resources, [swap])).toStrictEqual([
+      MAGENTA_30_BUILT_IN,
+      [153, 64, 0],
+      [153, 64, 0],
+    ]);
+  });
+
+  it('paints All as the grey of every colorant at the tint and None as nothing', () => {
+    // ISO 32000-1:2008, 8.6.6.4: the alternate and tint transform of All and None are ignored; tint 0.2 of every colorant is grey 0.8, 204, where the tint transform would give magenta. 8.6.6.5: a DeviceN space of None components alone paints nothing, and so does an Indexed space over None.
+    const magenta = '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>';
+    const resources = `/ColorSpace<</A[/Separation/All/DeviceCMYK ${magenta}]/N[/Separation/None/DeviceCMYK ${magenta}]/NN[/DeviceN[/None/None]/DeviceCMYK ${magenta}]/IN[/Indexed[/Separation/None/DeviceCMYK ${magenta}]0<00>]>>`;
+    expect(fills('/A cs 0.2 sc 0 0 1 1 re f /N cs 1 sc 0 0 1 1 re f /NN cs 1 1 sc 0 0 1 1 re f /IN cs 0 sc 0 0 1 1 re f', resources)).toStrictEqual([
+      [204, 204, 204],
+      'none',
+      'none',
+      'none',
+    ]);
+  });
+
+  it('reports a Pattern space with the space of an uncoloured pattern', () => {
+    const { paints } = paintsOf({
+      pages: [
+        {
+          content: '/Pattern cs /P scn 0 0 1 1 re f /U cs 0.2 0.4 0.6 /P scn 0 0 1 1 re f',
+          resources: '/ColorSpace<</U[/Pattern/DeviceRGB]>>/Pattern<</P 100 0 R>>',
+        },
+      ],
+      objects: [{ number: 100, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 0 1 1 re f') }],
+    });
+    const [coloured, uncoloured] = paints;
+    expect(coloured?.space).toStrictEqual({ kind: 'pattern', underlying: undefined });
+    const underlying = uncoloured?.space.kind === 'pattern' ? uncoloured.space.underlying : undefined;
+    expect(underlying === undefined ? undefined : rgb(underlying.toSrgb([0.2, 0.4, 0.6]))).toStrictEqual([51, 102, 153]);
+  });
+});
+
+describe('precedence', () => {
+  const fogra = iccStream(100, 4, fograBytes);
+  const synthetic = iccStream(101, 4, syntheticBytes);
+
+  it('converts DeviceCMYK through the output intent, whatever its subtype, before the built-in profile', () => {
+    expect(fills(`${C1} k 0 0 1 1 re f`, '', [fogra], outputIntents(['GTS_PDFX', 100]))).toStrictEqual([C1_FOGRA]);
+    expect(fills(`${C1} k 0 0 1 1 re f`, '', [fogra], outputIntents(['GTS_PDFA1', 100]))).toStrictEqual([C1_FOGRA]);
+  });
+
+  it('takes the first GTS_PDFX output intent, else the first with a profile', () => {
+    expect(fills(`${C1} k 0 0 1 1 re f`, '', [fogra, synthetic], outputIntents(['GTS_PDFA1', 101], ['GTS_PDFX', 100]))).toStrictEqual([C1_FOGRA]);
+    expect(fills(`${C1} k 0 0 1 1 re f`, '', [fogra, synthetic], outputIntents(['GTS_PDFA1', 101], ['ISO_PDFE1', 100]))).toStrictEqual([C1_SYNTHETIC]);
+  });
+
+  it('converts DeviceCMYK through DefaultCMYK before the output intent', () => {
+    expect(fills(`${C1} k 0 0 1 1 re f`, '/ColorSpace<</DefaultCMYK[/ICCBased 101 0 R]>>', [fogra, synthetic], outputIntents(['GTS_PDFX', 100]))).toStrictEqual(
+      [C1_SYNTHETIC],
+    );
+  });
+
+  it('converts an ICCBased space through its own profile, not the output intent', () => {
+    expect(fills(`/S cs ${C1} sc 0 0 1 1 re f`, '/ColorSpace<</S[/ICCBased 101 0 R]>>', [fogra, synthetic], outputIntents(['GTS_PDFX', 100]))).toStrictEqual([
+      C1_SYNTHETIC,
+    ]);
+  });
+
+  it('applies DefaultCMYK to the base of an Indexed space and the alternate of a Separation space', () => {
+    // Entry 0 is CMYK 4d 99 1a 0d, 30.19608 60 10.19608 5.09804 percent, which transicc -i tests/fixtures/icc/synthetic-cmyk.icc gives as 166.5953 99.1984 132.5564.
+    const resources =
+      '/ColorSpace<</DefaultCMYK[/ICCBased 101 0 R]/I[/Indexed/DeviceCMYK 0<4d991a0d>]/M[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.3 0.6 0.1 0.05]/N 1>>]>>';
+    expect(fills('/I cs 0 sc 0 0 1 1 re f /M cs 1 sc 0 0 1 1 re f', resources, [synthetic])).toStrictEqual([[167, 99, 133], C1_SYNTHETIC]);
+  });
+
+  it('converts DeviceRGB through DefaultRGB, else an RGB output intent, and leaves DeviceCMYK to the built-in profile', () => {
+    const p3 = iccStream(100, 3, displayP3Bytes);
+    expect(fills(`0.3 0.6 0.1 rg 0 0 1 1 re f ${C1} k 0 0 1 1 re f`, '', [p3], outputIntents(['GTS_PDFX', 100]))).toStrictEqual([P3_COLOUR, C1_BUILT_IN]);
+    // DefaultRGB as CalRGB with unit gammas and the identity matrix under a D50 white is linear light, far from the P3 colour.
+    expect(
+      fills('0.3 0.6 0.1 rg 0 0 1 1 re f', '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9642 1 0.8249]>>]>>', [p3], outputIntents(['GTS_PDFX', 100])),
+    ).not.toStrictEqual([P3_COLOUR]);
+  });
+
+  it('converts DeviceGray through DefaultGray, else a Gray output intent', () => {
+    const gray = iccStream(100, 1, iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] }));
+    // The gray profile gives 95 for 0.3, as above; CalGray of gamma 2.2 gives 75.
+    expect(fills('0.3 g 0 0 1 1 re f', '', [gray], outputIntents(['GTS_PDFX', 100]))).toStrictEqual([[95, 95, 95]]);
+    expect(
+      fills('0.3 g 0 0 1 1 re f', '/ColorSpace<</DefaultGray[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]>>', [gray], outputIntents(['GTS_PDFX', 100])),
+    ).toStrictEqual([[75, 75, 75]]);
+  });
+});
+
+describe('fallbacks', () => {
+  it('falls back to the Alternate of an ICCBased profile the parser refuses, with a warning', () => {
+    // The published copy of the built-in profile, whose desc tag runs into the next tag.
+    const { paints, warnings } = paintsOf({
+      pages: [{ content: '/B cs 0.3 0.6 0.1 0.05 sc 0 0 1 1 re f', resources: '/ColorSpace<</B[/ICCBased 100 0 R]>>' }],
+      objects: [iccStream(100, 4, publishedCmykBytes, '/Alternate[/ICCBased 101 0 R]'), iccStream(101, 4, syntheticBytes)],
+    });
+    expect(paints.map(shown)).toStrictEqual([C1_SYNTHETIC]);
+    expect(warnings).toStrictEqual([{ kind: 'icc-profile-unusable', detail: 'ICC tags overlap' }]);
+  });
+
+  it('falls back to the device space of N components, through the output intent but not the Default space', () => {
+    const objects = [iccStream(100, 4, publishedCmykBytes), iccStream(101, 4, fograBytes), iccStream(102, 4, syntheticBytes)];
+    expect(fills(`/B cs ${C1} sc 0 0 1 1 re f`, '/ColorSpace<</B[/ICCBased 100 0 R]/DefaultCMYK[/ICCBased 102 0 R]>>', objects)).toStrictEqual([C1_BUILT_IN]);
+    expect(fills(`/B cs ${C1} sc 0 0 1 1 re f`, '/ColorSpace<</B[/ICCBased 100 0 R]>>', objects, outputIntents(['GTS_PDFX', 101]))).toStrictEqual([C1_FOGRA]);
+  });
+
+  it('falls back when N disagrees with the profile', () => {
+    const { paints, warnings } = paintsOf({
+      pages: [{ content: '/B cs 0.2 0.4 0.6 sc 0 0 1 1 re f', resources: '/ColorSpace<</B[/ICCBased 100 0 R]>>' }],
+      objects: [iccStream(100, 3, fograBytes)],
+    });
+    expect(paints.map(shown)).toStrictEqual([[51, 102, 153]]);
+    expect(warnings.map(warning => warning.kind)).toStrictEqual(['icc-profile-unusable']);
+  });
+
+  it('ignores an unusable output intent or Default space, with a warning', () => {
+    const damaged = paintsOf({
+      pages: [{ content: `${C1} k 0 0 1 1 re f` }],
+      objects: [iccStream(100, 4, publishedCmykBytes)],
+      catalog: outputIntents(['GTS_PDFX', 100]),
+    });
+    expect([damaged.paints.map(shown), damaged.warnings.map(warning => warning.kind)]).toStrictEqual([[C1_BUILT_IN], ['output-intent-unusable']]);
+    const wrongCount = paintsOf({ pages: [{ content: `${C1} k 0 0 1 1 re f`, resources: '/ColorSpace<</DefaultCMYK/DeviceRGB>>' }] });
+    expect([wrongCount.paints.map(shown), wrongCount.warnings.map(warning => warning.kind)]).toStrictEqual([[C1_BUILT_IN], ['default-space-unusable']]);
+  });
+
+  it('converts a calibrated space without a WhitePoint as the device space, with a warning', () => {
+    const { paints, warnings } = paintsOf({
+      pages: [{ content: '/C cs 0.2 0.4 0.6 sc 0 0 1 1 re f', resources: '/ColorSpace<</C[/CalRGB<</Gamma[2.2 2.2 2.2]>>]>>' }],
+    });
+    expect([paints.map(shown), warnings.map(warning => warning.kind)]).toStrictEqual([[[51, 102, 153]], ['calibrated-space-unusable']]);
+  });
+
+  it('takes the minimum of each alternate component where a tint transform fails, warning once', () => {
+    // The calculator function pops two values from a stack holding one.
+    const resources = '/ColorSpace<</S[/Separation/Spot/DeviceRGB 100 0 R]>>';
+    const { paints, warnings } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f 0.6 sc 0 0 1 1 re f', resources }],
+      objects: [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{pop pop 0 0 0}') }],
+    });
+    expect([paints.map(shown), warnings.map(warning => warning.kind)]).toStrictEqual([
+      [
+        [0, 0, 0],
+        [0, 0, 0],
+      ],
+      ['tint-transform-failed'],
+    ]);
+  });
+
+  it('reports a space it cannot read as unreadable, with a warning', () => {
+    // An unknown family, and an Indexed lookup one byte short of 3 × (hival + 1).
+    const { paints, warnings } = paintsOf({
+      pages: [{ content: '/X cs 0.5 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</X[/Unknown]/I[/Indexed/DeviceRGB 1<ff000000ff>]>>' }],
+    });
+    expect([paints.map(shown), warnings.map(warning => warning.kind)]).toStrictEqual([
+      ['unreadable', 'unreadable'],
+      ['colour-space-unreadable', 'colour-space-unreadable'],
+    ]);
+  });
+
+  it('resolves colour spaces nested 32 deep and refuses 33', () => {
+    // The outermost Pattern space is level 0, so 32 spaces put DeviceRGB at level 32.
+    expect(nestedSpace(32)?.kind).toBe('pattern');
+    expect(() => nestedSpace(33)).toThrow(expect.objectContaining({ reason: 'color-space-depth' }));
+    expect(() => nestedSpace(33)).toThrow(ResourceLimitError);
+  });
+});
+
+describe('the built-in profile', () => {
+  it('parses without warnings and with the corrected desc tag', () => {
+    const profile = defaultCmykProfile();
+    expect([
+      profile.header.profileClass,
+      profile.header.colorSpace,
+      profile.header.pcs,
+      profile.description,
+      profile.copyright,
+      profile.warnings,
+    ]).toStrictEqual(['input', 'CMYK', 'Lab', 'uCMY', 'CC0', []]);
+  });
+});
+
+describe('sample rows', () => {
+  it('maps samples through Decode before converting them', () => {
+    const gray = converter('0 g 0 0 1 1 re f');
+    // ISO 32000-1:2008, 8.9.5.2: 1-bit samples with Decode [1 0] are white for 0 and black for 1; 2-bit sample 1 with Decode [0 1] is 1/3, 85.
+    expect([row(gray, [1, 0], 1, [0, 1]), row(gray, [0, 1], 2, [1])]).toStrictEqual([
+      [
+        [255, 255, 255, 7],
+        [0, 0, 0, 7],
+      ],
+      [[85, 85, 85, 7]],
+    ]);
+  });
+
+  it('reads Indexed samples as indices', () => {
+    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', '/ColorSpace<</I[/Indexed/DeviceRGB 2<ff000000ff003366cc>]>>');
+    expect(row(indexed, [0, 3], 2, [2, 0, 3])).toStrictEqual([
+      [51, 102, 204, 7],
+      [255, 0, 0, 7],
+      [51, 102, 204, 7],
+    ]);
+  });
+
+  it('converts CMYK samples as paints of the same colour are converted', () => {
+    const cmyk = converter(`${C1} k 0 0 1 1 re f`);
+    // 77 153 26 13 are 0.302 0.6 0.102 0.051; the samples repeat, so the second comes from the cache.
+    const samples = [77, 153, 26, 13, 255, 0, 0, 0, 77, 153, 26, 13];
+    const exact = (offset: number): Array<number> => [...rgb(cmyk.toSrgb(samples.slice(offset, offset + 4).map(sample => sample / 255))), 7];
+    expect(row(cmyk, [0, 1, 0, 1, 0, 1, 0, 1], 8, samples)).toStrictEqual([exact(0), exact(4), exact(8)]);
+  });
+
+  it('converts samples that share a cache slot each as itself', () => {
+    const rgbSpace = converter('0 0 0 rg 0 0 1 1 re f');
+    // Two RGB colours whose keys red × 65,536 + green × 256 + blue fall in one of the 65,536 slots, found by search.
+    const first = 0x12_34_56;
+    let second = first + 1;
+    while (slot(second) !== slot(first)) {
+      second++;
+    }
+    const samples = [first, second, first].flatMap(key => [(key >> 16) & 0xff, (key >> 8) & 0xff, key & 0xff]);
+    expect(row(rgbSpace, [0, 1, 0, 1, 0, 1], 8, samples)).toStrictEqual(
+      [first, second, first].map(key => [(key >> 16) & 0xff, (key >> 8) & 0xff, key & 0xff, 7]),
+    );
+  });
+
+  it('converts DeviceN samples of more than four components', () => {
+    // Five tints whose function outputs the last three as RGB.
+    const space = converter('/N cs 0 0 0 0 0 sc 0 0 1 1 re f', '/ColorSpace<</N[/DeviceN[/A/B/C/D/E]/DeviceRGB 100 0 R]>>', [
+      { number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1]/Range[0 1 0 1 0 1]', '{5 -2 roll pop pop}') },
+    ]);
+    expect(row(space, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1], 8, [9, 9, 51, 102, 153])).toStrictEqual([[51, 102, 153, 7]]);
+  });
+
+  it('refuses buffers too short for the pixels', () => {
+    const gray = converter('0 g 0 0 1 1 re f');
+    const convert = gray.rows([0, 1], 8);
+    expect(() => {
+      convert(new Uint8Array(2), new Uint8Array(12), 3);
+    }).toThrow(InvalidArgumentError);
+    expect(() => {
+      convert(new Uint8Array(3), new Uint8Array(8), 3);
+    }).toThrow(InvalidArgumentError);
+  });
+
+  describe('properties', () => {
+    it('converts every CMYK and RGB sample row as the paints of its colours convert', () => {
+      const cmyk = converter(`${C1} k 0 0 1 1 re f`, '', []);
+      const p3 = converter('/P cs 0 0 0 sc 0 0 1 1 re f', '/ColorSpace<</P[/ICCBased 100 0 R]>>', [iccStream(100, 3, displayP3Bytes)]);
+      const byte = fc.integer({ min: 0, max: 255 });
+      fc.assert(
+        fc.property(fc.array(fc.tuple(byte, byte, byte, byte), { minLength: 1, maxLength: 16 }), pixels => {
+          for (const [space, width] of [
+            [cmyk, 4],
+            [p3, 3],
+          ] as const) {
+            const samples = pixels.flatMap(pixel => pixel.slice(0, width));
+            const expected = pixels.map(pixel => [...rgb(space.toSrgb(pixel.slice(0, width).map(sample => sample / 255))), 7]);
+            expect(row(space, Array.from({ length: width }, () => [0, 1]).flat(), 8, samples)).toStrictEqual(expected);
+          }
+        }),
+      );
+    });
+  });
+});

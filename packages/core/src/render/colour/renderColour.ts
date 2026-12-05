@@ -1,0 +1,800 @@
+import type { ColorSource, ColorTransformOptions } from '../../color/createColorTransform.ts';
+import type { FontSource } from '../../font/fontValues.ts';
+import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
+import type { IccProfile } from '../../icc/iccProfile.ts';
+import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+
+import { adapt } from '../../color/calibratedSource.ts';
+import { createColorTransform } from '../../color/createColorTransform.ts';
+import { D50, labToXyz } from '../../color/pcs.ts';
+import { destinationEvaluator } from '../../color/profilePipeline.ts';
+import { srgbColorSource } from '../../color/srgbSource.ts';
+import { unreadable } from '../../content/unreadable.ts';
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { InvalidProfileError } from '../../error/invalidProfileError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { decodedData, dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
+import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
+import { parseIccProfile } from '../../icc/iccProfile.ts';
+import { colorSpaceChannels } from '../../icc/iccStructure.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+
+import { defaultCmykProfile } from './defaultCmykProfile.ts';
+
+/** Something the resolver could not use as written, and what it did instead; it never throws for a damaged colour space or profile. */
+export interface RenderColourWarning {
+  /**
+   * `icc-profile-unusable`: an ICCBased profile that cannot be read or used, converted through its Alternate or the device space of its component count instead.
+   * `calibrated-space-unusable`: a CalGray or CalRGB space whose dictionary cannot be used, converted as the device space of its component count.
+   * `default-space-unusable`: a DefaultGray, DefaultRGB or DefaultCMYK space that cannot be read or has another number of components, ignored.
+   * `output-intent-unusable`: an output intent profile that cannot be read or used, ignored.
+   * `tint-transform-failed`: a tint transform that failed for a colour, which then takes the alternate space's minimum of each component.
+   * `colour-space-unreadable`: a colour space that cannot be read at all, which paints nothing.
+   */
+  readonly kind:
+    | 'icc-profile-unusable'
+    | 'calibrated-space-unusable'
+    | 'default-space-unusable'
+    | 'output-intent-unusable'
+    | 'tint-transform-failed'
+    | 'colour-space-unreadable';
+  readonly detail: string;
+}
+
+/**
+ * Converts the 8-bit samples of `pixels` pixels, each as many bytes as the space has components, to sRGB: the red, green and blue of pixel p go to bytes 4p to 4p + 2 of `output`, and byte 4p + 3 is left as it is.
+ * It allocates nothing per pixel.
+ */
+export type SampleRowConverter = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number) => void;
+
+/** A colour space whose colours convert to sRGB. */
+export interface ColourConverter {
+  readonly kind: 'colour';
+  /** How many components a colour in the space has. */
+  readonly components: number;
+  /** The minimum and maximum of each component, flattened: what an image's Decode array maps samples onto by default (ISO 32000-1:2008, 8.9.5.2, Table 90). */
+  readonly ranges: ReadonlyArray<number>;
+  /** A colour's components, in their ranges, as 8-bit sRGB packed into one number: red × 65,536 + green × 256 + blue. */
+  readonly toSrgb: (components: ReadonlyArray<number>) => number;
+  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2). */
+  readonly rows: (decode: ReadonlyArray<number>, bitsPerComponent: number) => SampleRowConverter;
+}
+
+/**
+ * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2); `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4); `unreadable` for a space that cannot be read, which the resolver warns of.
+ */
+export type RenderSpace =
+  | ColourConverter
+  | { readonly kind: 'pattern'; readonly underlying: ColourConverter | undefined }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unreadable' };
+
+// A colour space's conversion before memoising: components in their ranges to packed 8-bit sRGB.
+interface Converter {
+  readonly components: number;
+  readonly ranges: ReadonlyArray<number>;
+  readonly convert: (components: ArrayLike<number>) => number;
+}
+
+type DeviceFamily = 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK';
+
+// Every conversion is relative colorimetric with black point compensation into sRGB2014.
+const TRANSFORM_OPTIONS: ColorTransformOptions = { intent: 'relativeColorimetric', blackPointCompensation: true };
+
+// The colours one space keeps converted for paints, cleared when full.
+const MEMO_COLOURS = 1024;
+// The resolved spaces one resolver keeps, and the bytes of ICC profiles and Indexed lookups they hold in all, before it drops them all.
+const KEPT_SPACES = 256;
+const KEPT_BYTES = 16 * 1024 * 1024;
+// The slots of the direct-mapped cache of a row converter for two to four components: 65,536 keys and 65,536 colours, 512 KiB.
+const ROW_CACHE_SLOTS = 65_536;
+// How deep colour spaces may nest within one another, as conversion to CMYK allows.
+const MAX_SPACE_DEPTH = 32;
+
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
+const OUTPUT_INTENTS = pdfName('OutputIntents').bytes;
+const DEST_OUTPUT_PROFILE = pdfName('DestOutputProfile').bytes;
+const SUBTYPE = pdfName('S').bytes;
+const N = pdfName('N').bytes;
+const RANGE = pdfName('Range').bytes;
+const ALTERNATE = pdfName('Alternate').bytes;
+const WHITE_POINT = pdfName('WhitePoint').bytes;
+const GAMMA = pdfName('Gamma').bytes;
+const MATRIX = pdfName('Matrix').bytes;
+
+// ISO 32000-1:2008, 8.6.5.6: the Default space of each device family.
+const DEFAULT_KEYS: Readonly<Record<DeviceFamily, Uint8Array>> = {
+  DeviceGray: pdfName('DefaultGray').bytes,
+  DeviceRGB: pdfName('DefaultRGB').bytes,
+  DeviceCMYK: pdfName('DefaultCMYK').bytes,
+};
+
+// 8.9.7, Table 93: the abbreviations an inline image may use for a family name.
+const FAMILY_NAMES: ReadonlyMap<string, string> = new Map([
+  ['G', 'DeviceGray'],
+  ['RGB', 'DeviceRGB'],
+  ['CMYK', 'DeviceCMYK'],
+  ['I', 'Indexed'],
+]);
+
+const DEVICE_COMPONENTS: Readonly<Record<DeviceFamily, number>> = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 };
+const deviceOf = (components: number): DeviceFamily => (components === 1 ? 'DeviceGray' : components === 3 ? 'DeviceRGB' : 'DeviceCMYK');
+const profileDevice = (profile: IccProfile): DeviceFamily | undefined =>
+  profile.header.colorSpace === 'Gray'
+    ? 'DeviceGray'
+    : profile.header.colorSpace === 'RGB'
+      ? 'DeviceRGB'
+      : profile.header.colorSpace === 'CMYK'
+        ? 'DeviceCMYK'
+        : undefined;
+
+const unitRanges = (components: number): Array<number> => Array.from({ length: components * 2 }, (_, index) => index % 2);
+
+// A value as a fraction of 0 to 1, NaN as 0.
+const unit = (value: number): number => (value > 0 ? (value < 1 ? value : 1) : 0);
+const level = (value: number): number => Math.round(unit(value) * 255);
+const packed = (red: number, green: number, blue: number): number => level(red) * 65_536 + level(green) * 256 + level(blue);
+const clamped = (value: number, minimum: number, maximum: number): number => (value > minimum ? (value < maximum ? value : maximum) : minimum);
+
+// Errors that mean a profile, a colour space dictionary or a function cannot be used as written, as opposed to a limit or a missing operation, which propagate.
+const unusable = (error: unknown): boolean => unreadable(error) || error instanceof InvalidProfileError || error instanceof InvalidArgumentError;
+
+const detailOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const memoised = (converter: Converter): ((components: ReadonlyArray<number>) => number) => {
+  // At most MEMO_COLOURS colours, by their components exactly, dropped all at once when full and with the space.
+  const memo = new Map<number | string, number>();
+  return components => {
+    const key = components.length === 1 ? (components[0] ?? 0) : components.join(' ');
+    const known = memo.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const value = converter.convert(components);
+    if (memo.size >= MEMO_COLOURS) {
+      memo.clear();
+    }
+    memo.set(key, value);
+    return value;
+  };
+};
+
+const writePixel = (output: Uint8Array | Uint8ClampedArray, offset: number, value: number): void => {
+  output[offset] = (value >> 16) & 0xff;
+  output[offset + 1] = (value >> 8) & 0xff;
+  output[offset + 2] = value & 0xff;
+};
+
+const rowConverter = (converter: Converter, decode: ReadonlyArray<number>, bitsPerComponent: number): SampleRowConverter => {
+  const { components } = converter;
+  if (![1, 2, 4, 8].includes(bitsPerComponent) || decode.length !== components * 2 || decode.some(value => !Number.isFinite(value))) {
+    throw new InvalidArgumentError('sample rows need 1, 2, 4 or 8 bits per component and a finite minimum and maximum for each component');
+  }
+  // ISO 32000-1:2008, 8.9.5.2: a sample s of n bits is Dmin + s × (Dmax − Dmin) / (2^n − 1).
+  const maxCode = 2 ** bitsPerComponent - 1;
+  const codes = maxCode + 1;
+  const values = new Float64Array(components * codes);
+  for (let component = 0; component < components; component++) {
+    const minimum = decode[component * 2] ?? 0;
+    const maximum = decode[component * 2 + 1] ?? 0;
+    for (let code = 0; code < codes; code++) {
+      values[component * codes + code] = minimum + (code * (maximum - minimum)) / maxCode;
+    }
+  }
+  const check = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number): void => {
+    if (!Number.isSafeInteger(pixels) || pixels < 0 || pixels * components > samples.length || pixels * 4 > output.length) {
+      throw new InvalidArgumentError('sample row buffers do not hold the requested pixels');
+    }
+  };
+  const scratch = new Float64Array(components);
+  if (components === 1) {
+    // One component: every code converted once, into a table of 2^n colours.
+    const table = new Int32Array(codes);
+    for (let code = 0; code < codes; code++) {
+      scratch[0] = values[code] ?? 0;
+      table[code] = converter.convert(scratch);
+    }
+    return (samples, output, pixels) => {
+      check(samples, output, pixels);
+      for (let pixel = 0; pixel < pixels; pixel++) {
+        writePixel(output, pixel * 4, table[Math.min(samples[pixel] ?? 0, maxCode)] ?? 0);
+      }
+    };
+  }
+  const convertPixel = (samples: Uint8Array, start: number): number => {
+    for (let component = 0; component < components; component++) {
+      scratch[component] = values[component * codes + Math.min(samples[start + component] ?? 0, maxCode)] ?? 0;
+    }
+    return converter.convert(scratch);
+  };
+  if (components > 4) {
+    return (samples, output, pixels) => {
+      check(samples, output, pixels);
+      for (let pixel = 0; pixel < pixels; pixel++) {
+        writePixel(output, pixel * 4, convertPixel(samples, pixel * components));
+      }
+    };
+  }
+  // Two to four components: a direct-mapped cache of ROW_CACHE_SLOTS colours by their samples, kept with the converter and dropped with it; a colour in it is the one converting again gives.
+  const keys = new Uint32Array(ROW_CACHE_SLOTS);
+  const colours = new Int32Array(ROW_CACHE_SLOTS).fill(-1);
+  return (samples, output, pixels) => {
+    check(samples, output, pixels);
+    for (let pixel = 0; pixel < pixels; pixel++) {
+      const start = pixel * components;
+      let key = 0;
+      for (let component = 0; component < components; component++) {
+        key = key * 256 + (samples[start + component] ?? 0);
+      }
+      const slot = Math.imul(key, 0x9e_37_79_b1) >>> 16;
+      let value = colours[slot] ?? -1;
+      if (value < 0 || keys[slot] !== key) {
+        value = convertPixel(samples, start);
+        keys[slot] = key;
+        colours[slot] = value;
+      }
+      writePixel(output, pixel * 4, value);
+    }
+  };
+};
+
+const colourSpace = (converter: Converter): ColourConverter => ({
+  kind: 'colour',
+  components: converter.components,
+  ranges: converter.ranges,
+  toSrgb: memoised(converter),
+  rows: (decode, bitsPerComponent) => rowConverter(converter, decode, bitsPerComponent),
+});
+
+// The resolved form of a space, with the bytes it holds counted against KEPT_BYTES.
+interface Resolved {
+  readonly space: RenderSpace;
+  readonly converter: Converter | undefined;
+  readonly bytes: number;
+}
+
+const UNREADABLE: Resolved = { space: { kind: 'unreadable' }, converter: undefined, bytes: 0 };
+const NONE: Resolved = { space: { kind: 'none' }, converter: undefined, bytes: 0 };
+
+/**
+ * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`.
+ * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent, else as sRGB; DeviceGray through DefaultGray, else a Gray output intent, else as sRGB's grey axis.
+ * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
+ * The resolver keeps up to 256 resolved spaces holding up to 16 MiB of ICC profiles and Indexed lookups in all, keyed by the space object or family name and the resources, and drops them all when either bound would be passed; each space keeps up to 1,024 colours converted for paints. It reads objects under the running operation, which decoding streams charges.
+ */
+export class RenderColours {
+  private readonly document: FontSource;
+  private readonly catalog: PdfDictionaryEntries | undefined;
+  /** What the resolver could not use, in the order it met it. */
+  readonly warnings: Array<RenderColourWarning> = [];
+  private kept = new Map<PdfDictionaryEntries | undefined, Map<PdfObject | string, Resolved>>();
+  private keptSpaces = 0;
+  private keptBytes = 0;
+  // ICCBased conversions by the reference of their profile stream, so that spaces naming one stream, or one space parsed again, parse it once; dropped with the kept spaces, and their profiles counted in `keptBytes`.
+  private iccKept = new Map<string, Converter>();
+  private srgbProfile: IccProfile | undefined;
+  private intent: { readonly family: DeviceFamily; readonly converter: Converter } | undefined | 'unread';
+  private readonly devices = new Map<DeviceFamily, Converter>();
+
+  constructor(document: FontSource, catalog: PdfDictionaryEntries | undefined) {
+    this.document = document;
+    this.catalog = catalog;
+    this.intent = 'unread';
+  }
+
+  /** The conversion of colours in `space`, a colour space as a paint event's `ColorSpaceUse.space` gives it, with `resources` the paint's resource dictionary, whose ColorSpace entries supply the Default spaces. */
+  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): RenderSpace {
+    return this.resolved(space, resources, { depth: 0, defaults: true }).space;
+  }
+
+  private warn(kind: RenderColourWarning['kind'], detail: string): void {
+    this.warnings.push({ kind, detail });
+  }
+
+  private read(value: PdfObject | undefined): PdfObject | undefined {
+    if (value?.kind !== 'reference') {
+      return value;
+    }
+    try {
+      const object = this.document.objects.deref(value);
+      return object?.kind === 'null' ? undefined : object;
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
+  private numbers(value: PdfObject | undefined, length: number): Array<number> | undefined {
+    const array = this.read(value);
+    if (array?.kind !== 'array' || array.items.length !== length) {
+      return undefined;
+    }
+    const values = array.items.map(item => numberOf(this.read(item)));
+    return values.every(item => item !== undefined && Number.isFinite(item)) ? values.map(item => item ?? 0) : undefined;
+  }
+
+  private srgb(): IccProfile {
+    this.srgbProfile ??= srgbColorSource().profile;
+    return this.srgbProfile;
+  }
+
+  // A transform into sRGB, tried on one colour so that a profile that fails only when it converts fails here.
+  private transform(source: ColorSource, components: number, ranges: ReadonlyArray<number>): Converter {
+    const transform = createColorTransform(source, this.srgb(), TRANSFORM_OPTIONS);
+    if (transform.inputChannels !== components) {
+      throw new InvalidProfileError(`the profile converts ${String(transform.inputChannels)} components, not ${String(components)}`, 'channel-mismatch', {
+        offset: 0,
+      });
+    }
+    const input = new Float64Array(components);
+    const output = new Float64Array(3);
+    transform.convert(input, output);
+    return {
+      components,
+      ranges,
+      convert: values => {
+        for (let component = 0; component < components; component++) {
+          const minimum = ranges[component * 2] ?? 0;
+          const maximum = ranges[component * 2 + 1] ?? 1;
+          input[component] = maximum > minimum ? unit(((values[component] ?? 0) - minimum) / (maximum - minimum)) : 0;
+        }
+        transform.convert(input, output);
+        return packed(output[0] ?? 0, output[1] ?? 0, output[2] ?? 0);
+      },
+    };
+  }
+
+  private decoded(stream: PdfObject & { readonly kind: 'stream' }): Uint8Array {
+    const data = decodedData(this.document, stream);
+    if (typeof data === 'string') {
+      throw new ParseError(`the stream cannot be decoded: ${data}`, 0);
+    }
+    return data;
+  }
+
+  // ISO 32000-1:2008, 14.11.5: the output intent's DestOutputProfile characterises the intended output device; the first intent whose S is GTS_PDFX, else the first with a DestOutputProfile, read once.
+  private outputIntent(): { readonly family: DeviceFamily; readonly converter: Converter } | undefined {
+    if (this.intent !== 'unread') {
+      return this.intent;
+    }
+    this.intent = undefined;
+    const intents = this.read(this.catalog?.get(OUTPUT_INTENTS));
+    if (intents?.kind !== 'array') {
+      return undefined;
+    }
+    const entries = intents.items.map(item => dictionaryOf(this.read(item))).filter(entry => entry?.get(DEST_OUTPUT_PROFILE) !== undefined);
+    const chosen =
+      entries.find(entry => {
+        const subtype = this.read(entry?.get(SUBTYPE));
+        return subtype?.kind === 'name' && latin1(subtype.bytes) === 'GTS_PDFX';
+      }) ?? entries[0];
+    const stream = this.read(chosen?.get(DEST_OUTPUT_PROFILE));
+    if (stream === undefined) {
+      return undefined;
+    }
+    try {
+      if (stream.kind !== 'stream') {
+        throw new ParseError('DestOutputProfile is not a stream', 0);
+      }
+      const profile = parseIccProfile(this.decoded(stream));
+      const family = profileDevice(profile);
+      if (family === undefined) {
+        throw new InvalidProfileError('the output intent profile is not a Gray, RGB or CMYK profile', 'channel-mismatch', { offset: 16 });
+      }
+      const components = DEVICE_COMPONENTS[family];
+      this.intent = { family, converter: this.transform({ kind: 'icc', profile }, components, unitRanges(components)) };
+    } catch (error: unknown) {
+      if (!unusable(error)) {
+        throw error;
+      }
+      this.warn('output-intent-unusable', detailOf(error));
+    }
+    return this.intent;
+  }
+
+  // A device space without a Default space: the output intent's profile when it is one of this family, else sRGB, sRGB's grey axis or the built-in CMYK profile.
+  private device(family: DeviceFamily): Converter {
+    const intent = this.outputIntent();
+    if (intent?.family === family) {
+      return intent.converter;
+    }
+    let converter = this.devices.get(family);
+    if (converter === undefined) {
+      if (family === 'DeviceGray') {
+        converter = { components: 1, ranges: unitRanges(1), convert: values => packed(values[0] ?? 0, values[0] ?? 0, values[0] ?? 0) };
+      } else if (family === 'DeviceRGB') {
+        converter = { components: 3, ranges: unitRanges(3), convert: values => packed(values[0] ?? 0, values[1] ?? 0, values[2] ?? 0) };
+      } else {
+        converter = this.transform({ kind: 'icc', profile: defaultCmykProfile() }, 4, unitRanges(4));
+      }
+      this.devices.set(family, converter);
+    }
+    return converter;
+  }
+
+  private deviceSpace(family: DeviceFamily, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
+    if (scope.defaults) {
+      // ISO 32000-1:2008, 8.6.5.6: the Default space in the ColorSpace subdictionary of the current resources "shall be used as the colour space for the operation currently being performed"; it is resolved with no Default space of its own.
+      const value = dictionaryOf(this.read(resources?.get(COLOR_SPACE)))?.get(DEFAULT_KEYS[family]);
+      const replacement = this.read(value);
+      if (replacement !== undefined) {
+        const resolved = this.resolved(replacement, resources, { depth: scope.depth + 1, defaults: false });
+        if (resolved.converter?.components === DEVICE_COMPONENTS[family]) {
+          return resolved;
+        }
+        this.warn('default-space-unusable', `the Default space for ${family} is not a colour space of ${String(DEVICE_COMPONENTS[family])} components`);
+      }
+    }
+    const converter = this.device(family);
+    return { space: colourSpace(converter), converter, bytes: 0 };
+  }
+
+  private resolved(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
+    if (scope.depth > MAX_SPACE_DEPTH) {
+      throw new ResourceLimitError('color-space-depth', `colour spaces nest deeper than ${String(MAX_SPACE_DEPTH)} levels`);
+    }
+    const value = this.read(space);
+    if (value === undefined) {
+      this.warn('colour-space-unreadable', 'the colour space is missing');
+      return UNREADABLE;
+    }
+    // Spaces where Default spaces apply are kept, a name by its family and any other space by its object; the others are parts of a kept space.
+    if (!scope.defaults) {
+      return this.build(value, resources, scope);
+    }
+    const key = value.kind === 'name' ? latin1(value.bytes) : value;
+    const known = this.kept.get(resources)?.get(key);
+    if (known !== undefined) {
+      return known;
+    }
+    const resolved = this.build(value, resources, scope);
+    if (this.keptSpaces >= KEPT_SPACES || this.keptBytes + resolved.bytes > KEPT_BYTES) {
+      this.kept = new Map();
+      this.iccKept = new Map();
+      this.keptSpaces = 0;
+      this.keptBytes = 0;
+    }
+    let entries = this.kept.get(resources);
+    if (entries === undefined) {
+      entries = new Map();
+      this.kept.set(resources, entries);
+    }
+    entries.set(key, resolved);
+    this.keptSpaces++;
+    this.keptBytes += resolved.bytes;
+    return resolved;
+  }
+
+  private build(value: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
+    const familyObject = value?.kind === 'array' ? this.read(value.items[0]) : value;
+    if (familyObject?.kind !== 'name') {
+      this.warn('colour-space-unreadable', 'the colour space is neither a family name nor an array beginning with one');
+      return UNREADABLE;
+    }
+    const written = latin1(familyObject.bytes);
+    const family = FAMILY_NAMES.get(written) ?? written;
+    const items = value?.kind === 'array' ? value.items : [];
+    if (family === 'DeviceGray' || family === 'DeviceRGB' || family === 'DeviceCMYK') {
+      return this.deviceSpace(family, resources, scope);
+    }
+    if (family === 'Pattern') {
+      // 8.6.6.2: [/Pattern underlying] gives the space of an uncoloured tiling pattern's colour; its Default space applies (8.6.5.6).
+      const underlying = items[1] === undefined ? undefined : this.resolved(items[1], resources, { depth: scope.depth + 1, defaults: scope.defaults });
+      if (underlying !== undefined && underlying.converter === undefined) {
+        this.warn('colour-space-unreadable', 'the underlying space of a Pattern space is not a colour space');
+      }
+      return {
+        space: { kind: 'pattern', underlying: underlying?.space.kind === 'colour' ? underlying.space : undefined },
+        converter: undefined,
+        bytes: underlying?.bytes ?? 0,
+      };
+    }
+    if (family === 'ICCBased') {
+      return this.icc(items[1], resources, scope);
+    }
+    if (family === 'CalGray' || family === 'CalRGB') {
+      return this.calibrated(family, items[1]);
+    }
+    if (family === 'Lab') {
+      return this.lab(items[1]);
+    }
+    if (family === 'Indexed') {
+      return this.indexed(items, resources, scope);
+    }
+    if (family === 'Separation' || family === 'DeviceN') {
+      return this.special(family, items, resources, scope);
+    }
+    this.warn('colour-space-unreadable', `${written} is not a colour space family`);
+    return UNREADABLE;
+  }
+
+  private icc(value: PdfDirectObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
+    // ISO 32000-1:2008, 8.6.5.5, Table 66: N is 1, 3 or 4, Range defaults to 0 to 1 for each component, and Alternate, or else the device space of N components, is used for a profile the reader cannot use.
+    const stream = this.read(value);
+    const dictionary = stream?.kind === 'stream' ? stream.dictionary : undefined;
+    const components = numberOf(this.read(dictionary?.get(N)));
+    if (stream?.kind !== 'stream' || dictionary === undefined || (components !== 1 && components !== 3 && components !== 4)) {
+      this.warn('colour-space-unreadable', 'an ICCBased space has no profile stream with N of 1, 3 or 4');
+      return UNREADABLE;
+    }
+    const ranges = this.numbers(dictionary.get(RANGE), components * 2) ?? unitRanges(components);
+    const referenceKey = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${ranges.join(' ')}` : undefined;
+    const known = referenceKey === undefined ? undefined : this.iccKept.get(referenceKey);
+    if (known !== undefined) {
+      return { space: colourSpace(known), converter: known, bytes: 0 };
+    }
+    try {
+      const profile = parseIccProfile(this.decoded(stream));
+      if (colorSpaceChannels(profile.header.colorSpace) !== components) {
+        throw new InvalidProfileError(
+          `the profile has ${String(colorSpaceChannels(profile.header.colorSpace))} components and N is ${String(components)}`,
+          'channel-mismatch',
+          { offset: 16 },
+        );
+      }
+      const converter = this.transform({ kind: 'icc', profile }, components, ranges);
+      if (referenceKey !== undefined) {
+        this.iccKept.set(referenceKey, converter);
+      }
+      return { space: colourSpace(converter), converter, bytes: profile.bytes.byteLength };
+    } catch (error: unknown) {
+      if (!unusable(error)) {
+        throw error;
+      }
+      this.warn('icc-profile-unusable', detailOf(error));
+    }
+    const alternate = this.read(dictionary.get(ALTERNATE));
+    if (alternate !== undefined) {
+      const resolved = this.resolved(alternate, resources, { depth: scope.depth + 1, defaults: false });
+      if (resolved.converter?.components === components) {
+        return resolved;
+      }
+    }
+    const converter = this.device(deviceOf(components));
+    return { space: colourSpace(converter), converter, bytes: 0 };
+  }
+
+  private calibrated(family: 'CalGray' | 'CalRGB', value: PdfDirectObject | undefined): Resolved {
+    // ISO 32000-1:2008, 8.6.5.2 and 8.6.5.3: WhitePoint is required; Gamma defaults to 1 and Matrix to the identity.
+    const dictionary = dictionaryOf(this.read(value));
+    const white = this.numbers(dictionary?.get(WHITE_POINT), 3);
+    const components = family === 'CalGray' ? 1 : 3;
+    try {
+      if (white === undefined) {
+        throw new InvalidArgumentError(`${family} has no WhitePoint of three numbers`);
+      }
+      const whitePoint = { x: white[0] ?? 0, y: white[1] ?? 0, z: white[2] ?? 0 };
+      let source: ColorSource;
+      if (family === 'CalGray') {
+        source = { kind: 'calGray', whitePoint, gamma: numberOf(this.read(dictionary?.get(GAMMA))) ?? 1 };
+      } else {
+        const gamma = this.numbers(dictionary?.get(GAMMA), 3) ?? [1, 1, 1];
+        const matrix = this.numbers(dictionary?.get(MATRIX), 9) ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        source = {
+          kind: 'calRGB',
+          whitePoint,
+          gamma: [gamma[0] ?? 1, gamma[1] ?? 1, gamma[2] ?? 1],
+          matrix: [
+            matrix[0] ?? 1,
+            matrix[1] ?? 0,
+            matrix[2] ?? 0,
+            matrix[3] ?? 0,
+            matrix[4] ?? 1,
+            matrix[5] ?? 0,
+            matrix[6] ?? 0,
+            matrix[7] ?? 0,
+            matrix[8] ?? 1,
+          ],
+        };
+      }
+      const converter = this.transform(source, components, unitRanges(components));
+      return { space: colourSpace(converter), converter, bytes: 0 };
+    } catch (error: unknown) {
+      if (!unusable(error)) {
+        throw error;
+      }
+      this.warn('calibrated-space-unusable', detailOf(error));
+    }
+    const converter = this.device(deviceOf(components));
+    return { space: colourSpace(converter), converter, bytes: 0 };
+  }
+
+  private lab(value: PdfDirectObject | undefined): Resolved {
+    // ISO 32000-1:2008, 8.6.5.4, Table 65: L* is 0 to 100, Range bounds a* and b*, -100 to 100 by default, and the components decode to XYZ under the space's WhitePoint, which is then adapted to the PCS white as CalGray and CalRGB are (ICC.1:2022, Annex E.3).
+    const dictionary = dictionaryOf(this.read(value));
+    const white = this.numbers(dictionary?.get(WHITE_POINT), 3);
+    const [whiteX = 0, whiteY = 0, whiteZ = 0] = white ?? [];
+    if (!(whiteX > 0 && whiteY === 1 && whiteZ > 0)) {
+      this.warn('colour-space-unreadable', 'a Lab space has no WhitePoint with positive X and Z and Y of 1');
+      return UNREADABLE;
+    }
+    const whitePoint = { x: whiteX, y: whiteY, z: whiteZ };
+    const range = this.numbers(dictionary?.get(RANGE), 4) ?? [-100, 100, -100, 100];
+    const ranges = [0, 100, ...range];
+    const toSrgb = destinationEvaluator(this.srgb(), 'relativeColorimetric', 'icc');
+    const converter: Converter = {
+      components: 3,
+      ranges,
+      convert: values => {
+        // 8.6.5.4: X = XW × g(L*/116 + 16/116 + a*/500) and likewise for Y and Z, which is labToXyz's D50 result rescaled to the WhitePoint.
+        const xyz = labToXyz([
+          clamped(values[0] ?? 0, 0, 100),
+          clamped(values[1] ?? 0, ranges[2] ?? 0, ranges[3] ?? 0),
+          clamped(values[2] ?? 0, ranges[4] ?? 0, ranges[5] ?? 0),
+        ]);
+        const underWhite = [((xyz[0] ?? 0) * whiteX) / D50.x, ((xyz[1] ?? 0) * whiteY) / D50.y, ((xyz[2] ?? 0) * whiteZ) / D50.z];
+        const rgb = toSrgb({ space: 'XYZ', values: adapt(underWhite, whitePoint) });
+        return packed(rgb[0] ?? 0, rgb[1] ?? 0, rgb[2] ?? 0);
+      },
+    };
+    return { space: colourSpace(converter), converter, bytes: 0 };
+  }
+
+  private indexed(items: ReadonlyArray<PdfDirectObject>, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
+    // ISO 32000-1:2008, 8.6.6.3: [/Indexed base hival lookup]; the base's Default space applies (8.6.5.6).
+    const base = this.resolved(items[1], resources, { depth: scope.depth + 1, defaults: scope.defaults });
+    if (base.space.kind === 'none') {
+      return NONE;
+    }
+    const hival = this.read(items[2]);
+    const lookup = this.read(items[3]);
+    let table: Uint8Array | undefined;
+    try {
+      table = lookup?.kind === 'string' ? lookup.bytes : lookup?.kind === 'stream' ? this.decoded(lookup) : undefined;
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+    }
+    const baseConverter = base.converter;
+    // 8.6.6.3: hival is an integer from 0 to 255 and the lookup holds m × (hival + 1) bytes.
+    if (
+      baseConverter === undefined ||
+      hival?.kind !== 'integer' ||
+      hival.value < 0 ||
+      hival.value > 255 ||
+      table === undefined ||
+      table.length < baseConverter.components * (hival.value + 1)
+    ) {
+      this.warn('colour-space-unreadable', 'an Indexed space has no usable base, hival or lookup');
+      return UNREADABLE;
+    }
+    const entries = hival.value + 1;
+    const width = baseConverter.components;
+    const lookupBytes = table;
+    let palette: Int32Array | undefined;
+    const converter: Converter = {
+      components: 1,
+      ranges: [0, hival.value],
+      convert: values => {
+        if (palette === undefined) {
+          // Each entry converted once: its bytes "scaled to the range of the corresponding colour component in the base colour space" (8.6.6.3).
+          palette = new Int32Array(entries);
+          const components = new Float64Array(width);
+          for (let entry = 0; entry < entries; entry++) {
+            for (let component = 0; component < width; component++) {
+              const minimum = baseConverter.ranges[component * 2] ?? 0;
+              const maximum = baseConverter.ranges[component * 2 + 1] ?? 1;
+              components[component] = minimum + ((lookupBytes[entry * width + component] ?? 0) / 255) * (maximum - minimum);
+            }
+            palette[entry] = baseConverter.convert(components);
+          }
+        }
+        // 8.6.6.3: an index "shall be rounded to the nearest integer" and one outside 0 to hival "adjusted to the nearest value within that range".
+        const index = Math.floor(clamped(values[0] ?? 0, 0, hival.value) + 0.5);
+        return palette[Math.min(index, hival.value)] ?? 0;
+      },
+    };
+    return { space: colourSpace(converter), converter, bytes: base.bytes + width * entries };
+  }
+
+  private special(
+    family: 'Separation' | 'DeviceN',
+    items: ReadonlyArray<PdfDirectObject>,
+    resources: PdfDictionaryEntries | undefined,
+    scope: Scope,
+  ): Resolved {
+    const names = this.read(items[1]);
+    const colorants =
+      family === 'Separation'
+        ? names?.kind === 'name'
+          ? [latin1(names.bytes)]
+          : undefined
+        : names?.kind === 'array'
+          ? names.items.map(item => this.read(item)).map(item => (item?.kind === 'name' ? latin1(item.bytes) : undefined))
+          : undefined;
+    if (colorants === undefined || colorants.length === 0 || colorants.some(name => name === undefined)) {
+      this.warn('colour-space-unreadable', `a ${family} space has no colorant names`);
+      return UNREADABLE;
+    }
+    if (family === 'Separation') {
+      // ISO 32000-1:2008, 8.6.6.4: None "shall never produce any visible output", and All applies the tint "to all available colorants at once", the alternate space and tint transform ignored for both; on sRGB, every colorant at the tint is the grey 1 − tint, as Ghostscript 10.05 draws it.
+      if (colorants[0] === 'None') {
+        return NONE;
+      }
+      if (colorants[0] === 'All') {
+        const converter: Converter = {
+          components: 1,
+          ranges: unitRanges(1),
+          convert: values => packed(1 - (values[0] ?? 0), 1 - (values[0] ?? 0), 1 - (values[0] ?? 0)),
+        };
+        return { space: colourSpace(converter), converter, bytes: 0 };
+      }
+    }
+    // 8.6.6.5: a None component "shall never be painted", so a DeviceN space of None components alone paints nothing, as a Separation None does.
+    if (colorants.every(name => name === 'None')) {
+      return NONE;
+    }
+    // 8.6.6.4 and 8.6.6.5: a device without the colorants paints the alternate space's colour the tint transform gives, which compositing in sRGB always does; the alternate's Default space then applies, the alternate being "actually selected" (8.6.5.6).
+    const alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
+    const alternateConverter = alternate.converter;
+    let tint: PdfFunction | undefined;
+    try {
+      const transform = items[3];
+      tint = transform === undefined ? undefined : createPdfFunctionReader(this.functionResolver())(transform);
+    } catch (error: unknown) {
+      if (!unusable(error)) {
+        throw error;
+      }
+    }
+    if (alternateConverter === undefined || tint === undefined) {
+      this.warn('colour-space-unreadable', `a ${family} space has no usable alternate space or tint transform`);
+      return UNREADABLE;
+    }
+    const tintTransform = tint;
+    const inputs = colorants.length;
+    const outputs = new Float64Array(alternateConverter.components);
+    const tints: Array<number> = Array.from({ length: inputs }, () => 0);
+    let failed = false;
+    const converter: Converter = {
+      components: inputs,
+      ranges: unitRanges(inputs),
+      convert: values => {
+        for (let component = 0; component < inputs; component++) {
+          tints[component] = values[component] ?? 0;
+        }
+        let result: ReadonlyArray<number> | undefined;
+        try {
+          result = tintTransform(tints);
+        } catch (error: unknown) {
+          if (!unusable(error)) {
+            throw error;
+          }
+          if (!failed) {
+            failed = true;
+            this.warn('tint-transform-failed', detailOf(error));
+          }
+        }
+        // The outputs clipped to the alternate space's ranges, a missing one at its minimum.
+        for (let component = 0; component < outputs.length; component++) {
+          const minimum = alternateConverter.ranges[component * 2] ?? 0;
+          const maximum = alternateConverter.ranges[component * 2 + 1] ?? 1;
+          outputs[component] = clamped(result?.[component] ?? minimum, minimum, maximum);
+        }
+        return alternateConverter.convert(outputs);
+      },
+    };
+    return { space: colourSpace(converter), converter, bytes: alternate.bytes };
+  }
+
+  // Reads a function's objects, each stream decoded, so that the function reader builds it.
+  private functionResolver(): FunctionResolver {
+    return value => {
+      const object = this.read(value);
+      if (object === undefined) {
+        throw new ParseError('a function object cannot be read', 0);
+      }
+      return object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: this.decoded(object) } : object;
+    };
+  }
+}
+
+interface Scope {
+  readonly depth: number;
+  /** Whether Default spaces replace device spaces here: not inside a Default space itself, nor in an ICCBased space's alternate. */
+  readonly defaults: boolean;
+}
