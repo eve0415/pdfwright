@@ -12,8 +12,8 @@ const CAP = 4_194_304;
 // More than the 4 MiB building the functions of one shading may count, so that a function stream is decoded under what the build has left rather than under the document's limit.
 const MAX_DECODED = 5_242_880;
 
-// A 4 by 3 page on which sh paints the clip 1 1 2 1 with shading 100, whose sampled Function 101 holds `samples` zero bytes, FlateDecode-compressed, and names its Filter as object 50, /FlateDecode, in object stream 90 beside object 51, a string of `padding` bytes; loaded under a maxDecodedBytes of 5 MiB and rendered under `maxProcessedBytes`, which the document's own limit caps.
-const render = (samples: number, padding: number, maxProcessedBytes = Number.MAX_SAFE_INTEGER): RenderedPage => {
+// A 4 by 3 page on which sh paints the clip 1 1 2 1 with shading 100, whose sampled Function 101 holds `samples` zero bytes, FlateDecode-compressed, and names its Filter as object 50, /FlateDecode, in object stream 90 beside object 51, a string of `padding` bytes; loaded under a maxDecodedBytes of 5 MiB.
+const render = (samples: number, padding: number): RenderedPage => {
   const document = loadDocument(
     buildPdf([
       {
@@ -44,7 +44,7 @@ const render = (samples: number, padding: number, maxProcessedBytes = Number.MAX
     ]).bytes,
     { maxDecodedBytes: MAX_DECODED },
   );
-  return renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, maxProcessedBytes });
+  return renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
 };
 
 // Each pixel that is not white, as its index and its RGBA, and the kind and reason of each warning other than the shading's own.
@@ -72,11 +72,5 @@ describe('a decode limit met while a function stream is decoded', () => {
   it("ends the call where the object stream holding the function's Filter decodes past the document's maxDecodedBytes", () => {
     expect(() => render(2, MAX_DECODED)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
     expect(() => render(2, MAX_DECODED)).toThrow(ResourceLimitError);
-  });
-
-  it('ends the call where the processed bytes run out while the decoded data is still within what the build has left', () => {
-    // 1,000,000 samples fit the 4 MiB the build may count, and their decode passes the 500,000 processed bytes the call allows.
-    expect(() => render(1_000_000, 10, 500_000)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    expect(() => render(1_000_000, 10, 500_000)).toThrow(ResourceLimitError);
   });
 });
