@@ -10,6 +10,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { pdfInteger, pdfReference } from '../object/pdfObject.ts';
 import { checkRecordedSegments } from '../render/page/drawPath.ts';
 import { MAX_PATH_SEGMENTS } from '../render/path.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -283,25 +284,40 @@ const chargedForDraws = (options: InterpretOptions): number => {
   });
 };
 
-// The bytes charged to interpret a page that draws form 110 `draws` times, or forms 110 and 112 in turn, where the document keeps no parsed object but the one read last, so that a draw that decodes a form again parses its filter object, 111 or 113, and then the form again.
-const used = (draws: number, options: InterpretOptions, draw = '/Fm1 Do\n'): number => {
+// The bytes charged to interpret a page that draws form 110 `draws` times, or forms 110 and 112 in turn, after `prefix`, where the document keeps no parsed object but the one read last, so that a draw that decodes a form again parses its filter object, 111 or 113, and then the form again. With `edit`, a paint of the page itself edits object 114, which no stream reads.
+const used = (draws: number, options: InterpretOptions, draw = '/Fm1 Do\n', { prefix = '', edit = false } = {}): number => {
   const bytes = textPdfBytes({
-    pages: [{ content: draw.repeat(draws).padEnd(16_000, ' '), resources: '/XObject<</Fm1 110 0 R/Fm2 112 0 R>>' }],
+    pages: [{ content: `${prefix}${draw.repeat(draws)}`.padEnd(16_000, ' '), resources: '/XObject<</Fm1 110 0 R/Fm2 112 0 R>>' }],
     objects: [
       { number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 111 0 R', `${hex(FORM_CONTENT)}>`) },
       { number: 111, body: '/ASCIIHexDecode' },
       { number: 112, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 113 0 R', `${hex(FORM_CONTENT)}>`) },
       { number: 113, body: '/ASCIIHexDecode' },
+      { number: 114, body: '<<>>' },
     ],
   });
   const document = internalsOf(loadDocument(bytes, { parsedObjectCacheBytes: 0 }));
   if (document === undefined) {
     throw new Error('the document has no internals');
   }
+  const editing: InterpretOptions = {
+    paint: event => {
+      if (event.context.sources.length === 1) {
+        document.objects.set(pdfReference(114, 0), pdfInteger(1));
+      }
+    },
+  };
   return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
-    interpretPage(document, 0, options);
+    interpretPage(document, 0, edit ? { ...options, ...editing } : options);
     return currentMeter().used;
   });
+};
+
+// What 97 more draws of form 112 charge after the page draws form 110 twice, keeping its content, and paints, with or without an edit at that paint.
+const drawnAfterPrefix = (bound: number | undefined, edit: boolean): number => {
+  const options = bound === undefined ? {} : { maxKeptContentBytes: bound };
+  const around = { prefix: '/Fm1 Do /Fm1 Do 0 0 1 1 re f\n', edit };
+  return used(100, options, '/Fm2 Do\n', around) - used(3, options, '/Fm2 Do\n', around);
 };
 
 describe('form content kept for later draws', () => {
@@ -325,6 +341,12 @@ describe('form content kept for later draws', () => {
     expect(drawn(32)).toBe(unbounded);
     expect(drawn(31)).toBeGreaterThan(unbounded);
     expect(drawn(31)).toBeLessThan(drawn(15));
+  });
+
+  // An edit drops the content kept before it, and with it the bytes counted.
+  it('counts no content kept before an edit of the document against maxKeptContentBytes', () => {
+    expect(drawnAfterPrefix(16, true)).toBe(drawnAfterPrefix(undefined, true));
+    expect(drawnAfterPrefix(16, false)).toBeGreaterThan(drawnAfterPrefix(undefined, false));
   });
 
   it('charges the draws of content it does not keep what kept content charges, when the document keeps the objects its filter names', () => {
