@@ -2,6 +2,7 @@ import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { Clip, Mask } from '../clip.ts';
 import type { Bounds, DevicePath, FlatSubpath, PathSubpath } from '../path.ts';
+import type { CoverageMode } from '../scan.ts';
 import type { TextDrawer } from './drawText.ts';
 import type { FillSurface } from './pageRender.ts';
 
@@ -206,21 +207,44 @@ export class ClipChain {
   // ISO 32000-1:2008, 9.3.6: the glyph outlines of a text object in render modes 4 to 7 "shall be combined into a single path, treating the individual outlines as subpaths of that path and applying the nonzero winding number rule", and added to the clip at ET.
   private glyphNode(node: Extract<DrawClip, { readonly kind: 'glyphs' }>, parent: Clip): BuiltNode {
     this.text.refresh();
-    // Each glyph's device path is made once to find the union of their boxes and again to flatten it, so that the unflattened outlines are not all held at once; an outline's points are charged before each of the two mappings.
-    const pathOf = (glyph: DrawGlyph): DevicePath => {
-      const shape = this.text.shape(glyph);
-      if (shape.kind === 'outline') {
-        chargeOutlinePoints(shape.path);
+    const measured = this.measureGlyphs(node, parent);
+    if (measured === 'unclipped') {
+      return { clip: parent, bytes: 0 };
+    }
+    if (measured === 'nothing') {
+      return { clip: NOTHING, bytes: 0 };
+    }
+    const { box, mode } = measured;
+    const { charges, guard } = this.surface;
+    // The mask over the union of the glyphs' boxes is cleared and walked whatever the glyphs cover, so its pixels are charged as cells before it is reserved.
+    charges.cells(bandPixels(box));
+    return this.mask(box, parent, mask => {
+      // One scan takes the whole path, so the flattened glyphs together are held to the segments one flattened path can hold, and flattening stops at the glyph that passes them.
+      const segments = new PathSegments();
+      const flat: Array<FlatSubpath> = [];
+      for (const glyph of node.glyphs) {
+        const { subpaths } = chargedFlatten(charges, guardBandPath(this.glyphPath(glyph), guard));
+        for (const subpath of subpaths) {
+          segments.add(subpath.points.length + (subpath.closed ? 1 : 0));
+          flat.push(subpath);
+        }
       }
-      return shapePath(shape, multiply(multiply(GLYPH_SPACE, glyph.matrix), this.device));
-    };
+      chargedScan(this.surface, { fillRule: 'nonzero', subpaths: flat }, mask.bounds, mask.coverage, mode);
+    });
+  }
+
+  // The first pass over a text clip's glyphs: `unclipped` when no glyph has an outline and `nothing` when the outlines enclose no area or the mask would cover no pixel (ISO 32000-1:2008, 9.3.6), else the mask's box and the coverage mode of the whole path, so that the unflattened subpaths kept to decide it are released before the glyphs are flattened.
+  private measureGlyphs(
+    node: Extract<DrawClip, { readonly kind: 'glyphs' }>,
+    parent: Clip,
+  ): 'unclipped' | 'nothing' | { readonly box: Bounds; readonly mode: CoverageMode } {
     let union: Bounds | undefined;
     let outlined = false;
     // The subpaths whose coverage mode is decided, kept while they hold at most MAX_PATH_SEGMENTS segments with a closing line each: coverageModeOf decides any path of more than 1,024 overlapping without reading it, and overlapping is right for any path.
     let decided: Array<PathSubpath> | undefined = [];
     let recorded = 0;
     for (const glyph of node.glyphs) {
-      const { subpaths } = pathOf(glyph);
+      const { subpaths } = this.glyphPath(glyph);
       checkSubpaths(subpaths);
       outlined ||= subpaths.length > 0;
       for (const subpath of subpaths) {
@@ -244,34 +268,27 @@ export class ClipChain {
               };
       }
     }
-    // ISO 32000-1:2008, 9.3.6: when the only glyphs shown have no outlines, such as spaces, no clipping occurs; outlines that enclose no area clip to nothing.
+    // When the only glyphs shown have no outlines, such as spaces, no clipping occurs; outlines that enclose no area clip to nothing.
     if (!outlined) {
-      return { clip: parent, bytes: 0 };
+      return 'unclipped';
     }
     if (union === undefined) {
-      return { clip: NOTHING, bytes: 0 };
+      return 'nothing';
     }
     const box = this.maskBox(union, parent);
     if (bandPixels(box) === 0) {
-      return { clip: NOTHING, bytes: 0 };
+      return 'nothing';
     }
     // The accumulate mode reads a pixel wrongly where the windings inside it differ by two or more, as where glyphs overlap or meet with opposite winding, so the mode is decided for the whole path, as for any fill.
-    const mode = decided === undefined ? 'overlapping' : coverageModeOf(decided, chargeModeSteps);
-    const { charges, guard } = this.surface;
-    // The mask over the union of the glyphs' boxes is cleared and walked whatever the glyphs cover, so its pixels are charged as cells before it is reserved.
-    charges.cells(bandPixels(box));
-    return this.mask(box, parent, mask => {
-      // One scan takes the whole path, so the flattened glyphs together are held to the segments one flattened path can hold.
-      const segments = new PathSegments();
-      const flat: Array<FlatSubpath> = [];
-      for (const glyph of node.glyphs) {
-        const { subpaths } = chargedFlatten(charges, guardBandPath(pathOf(glyph), guard));
-        for (const subpath of subpaths) {
-          segments.add(subpath.points.length + (subpath.closed ? 1 : 0));
-          flat.push(subpath);
-        }
-      }
-      chargedScan(this.surface, { fillRule: 'nonzero', subpaths: flat }, mask.bounds, mask.coverage, mode);
-    });
+    return { box, mode: decided === undefined ? 'overlapping' : coverageModeOf(decided, chargeModeSteps) };
+  }
+
+  // A glyph's device path, made once as the union of the glyphs' boxes is measured and again as the glyph is flattened, so that the unflattened outlines are not all held at once; an outline's points are charged before each of the two mappings.
+  private glyphPath(glyph: DrawGlyph): DevicePath {
+    const shape = this.text.shape(glyph);
+    if (shape.kind === 'outline') {
+      chargeOutlinePoints(shape.path);
+    }
+    return shapePath(shape, multiply(multiply(GLYPH_SPACE, glyph.matrix), this.device));
   }
 }
