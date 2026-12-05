@@ -1,6 +1,17 @@
+import type { LoadedDocument } from '../../document/loadDocument.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { SyntheticCffGlyph } from '../../testing/syntheticCff.ts';
+import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
+import type { MissingFont } from './drawText.ts';
+
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
+import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
@@ -17,6 +28,123 @@ const unembedded = (mode: number) =>
 
 const paper = (width: number, height: number): Array<number> => Array.from({ length: width * height * 4 }, () => 255);
 
+const symbols = new Map([
+  ['.', [255, 255, 255, 255]],
+  ['R', [255, 0, 0, 255]],
+  ['B', [0, 0, 255, 255]],
+  ['G', [0, 255, 0, 255]],
+  ['K', [204, 204, 204, 255]],
+  ['k', [224, 224, 224, 255]],
+  ['r', [255, 127, 127, 255]],
+]);
+
+// One letter for each pixel, rows top to bottom: `.` is paper, `R` red, `B` blue, `G` green, `K` the box grey 204 opaque, `k` that grey at alpha 153 over paper and `r` red at coverage 128 over paper.
+// Over opaque paper a colour c at alpha a and coverage v composites to (c × a × v + 255 × (65025 − a × v)) / 65025 per channel, rounded half up: grey 204 at 153 gives (204 × 153 + 255 × 102) / 255 = 224.4, so 224, and red at coverage 128 gives green and blue 255 × 127 / 255 = 127.
+const grid = (...rows: ReadonlyArray<string>): Array<number> =>
+  rows.flatMap(row =>
+    Array.from(row).flatMap(symbol => {
+      const pixel = symbols.get(symbol);
+      if (pixel === undefined) {
+        throw new RangeError(`no pixel for ${symbol}`);
+      }
+      return pixel;
+    }),
+  );
+
+const hex = (bytes: Uint8Array): string => `${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;
+
+const programObject = (number: number, dictionary: string, bytes: Uint8Array): TestObject => ({
+  number,
+  body: streamBody(`${dictionary}/Filter/ASCIIHexDecode`, hex(bytes)),
+});
+
+interface Page {
+  readonly content: string;
+  readonly fonts: string;
+  readonly box: string;
+  readonly objects: ReadonlyArray<TestObject>;
+  readonly resources?: string;
+}
+
+const pageDocument = ({ content, fonts, box, objects, resources = '' }: Page): LoadedDocument =>
+  loadDocument(textPdfBytes({ pages: [{ content, resources: `/Font<<${fonts}>>${resources}`, entries: `/CropBox[${box}]` }], objects }));
+
+// A rectangle glyph of the given box in font units, from the lower left corner clockwise.
+const trueTypeBox = (advance: number, box: readonly [number, number, number, number]): SyntheticGlyph => ({ advance, box });
+
+// A simple TrueType font, object `number`, whose descriptor `number + 1` embeds `program` as FontFile2 in object `number + 2` and whose WinAnsiEncoding names each code; Flags 32 makes it nonsymbolic, so codes select glyphs by name through the (3, 1) cmap subtable.
+const trueTypeFont = (number: number, program: Uint8Array, widths: string, extent = '/Ascent 800/Descent -200'): ReadonlyArray<TestObject> => [
+  { number, body: `<</Type/Font/Subtype/TrueType/BaseFont/TrueTest/Encoding/WinAnsiEncoding${widths}/FontDescriptor ${String(number + 1)} 0 R>>` },
+  { number: number + 1, body: `<</Type/FontDescriptor/FontName/TrueTest/Flags 32${extent}/FontFile2 ${String(number + 2)} 0 R>>` },
+  programObject(number + 2, '', program),
+];
+
+const trueTypeProgram = (glyphs: ReadonlyArray<SyntheticGlyph>, characters: ReadonlyArray<readonly [number, number]>, unitsPerEm = 1000): Uint8Array =>
+  syntheticTrueType({ name: 'Test', glyphs, characters, unitsPerEm });
+
+// A warning whose detail matches `pattern`, the detail being prose around the names it must carry.
+const warningMatching = (kind: string, pattern: RegExp, reason?: string): { readonly kind: string; readonly detail: unknown; readonly reason?: string } => {
+  const detail: unknown = expect.stringMatching(pattern);
+  return reason === undefined ? { kind, detail } : { kind, detail, reason };
+};
+
+// A glyph of 500 by 300 units at 10 points, shown at (2, 2) on a page 8 high, covers x 2 to 7 and y 2 to 5, so columns 2 to 6 and rows 3 to 5.
+// The stroke, 2 units wide in user space with mitred corners, covers everything within 1 unit of the outline: columns 1 to 7 and rows 2 to 6 except the inner columns 3 to 5 of row 4.
+// The green fill after ET covers x 0 to 4, columns 0 to 3 of every row, which the clip of modes 4 to 6 narrows to the glyph's columns 2 and 3 in rows 3 to 5.
+const modes = (mode: number): LoadedDocument =>
+  pageDocument({
+    content: `1 0 0 rg 0 0 1 RG 2 w BT /F1 10 Tf ${String(mode)} Tr 2 2 Td (A) Tj ET 0 1 0 rg 0 0 4 8 re f`,
+    fonts: '/F1 100 0 R',
+    box: '0 0 10 8',
+    objects: trueTypeFont(100, trueTypeProgram([{ advance: 500 }, trueTypeBox(500, [0, 0, 500, 300])], [[0x41, 1]]), '/FirstChar 65/LastChar 65/Widths[500]'),
+  });
+
+// Mystery, a TrueType font with no program, and Other, whose FontFile holds a Type 1 program, which is not read; Mystery is shown in two strings.
+const providerPage = (): LoadedDocument =>
+  pageDocument({
+    content: 'BT 1 0 0 rg /F1 10 Tf 1 1 Td (A) Tj (A) Tj /F2 10 Tf (A) Tj ET',
+    fonts: '/F1 100 0 R/F2 102 0 R',
+    box: '0 0 16 6',
+    objects: [
+      {
+        number: 100,
+        body: '<</Type/Font/Subtype/TrueType/BaseFont/Mystery/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 101 0 R>>',
+      },
+      { number: 101, body: '<</Type/FontDescriptor/FontName/Mystery/Flags 32/Ascent 300/Descent -100>>' },
+      {
+        number: 102,
+        body: '<</Type/Font/Subtype/Type1/BaseFont/Other/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[400]/FontDescriptor 103 0 R>>',
+      },
+      { number: 103, body: '<</Type/FontDescriptor/FontName/Other/Flags 34/Ascent 500/Descent 0/FontFile 104 0 R>>' },
+      { number: 104, body: streamBody('', '%!PS-AdobeFont-1.0: Other') },
+    ],
+  });
+
+// A Type 0 font named Mincho whose descendant, of the given Subtype, has no program; Identity-H takes each two-byte code as its CID.
+const type0Page = (subtype: string, codes: string, box: string): LoadedDocument =>
+  pageDocument({
+    content: `BT 1 0 0 rg /F0 4 Tf 1 1 Td <${codes}> Tj ET`,
+    fonts: '/F0 100 0 R',
+    box,
+    objects: [
+      { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/Mincho/Encoding/Identity-H/DescendantFonts[101 0 R]>>' },
+      {
+        number: 101,
+        body: `<</Type/Font/Subtype/${subtype}/BaseFont/Mincho/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>/FontDescriptor 102 0 R/DW 1000/CIDToGIDMap/Identity>>`,
+      },
+      { number: 102, body: '<</Type/FontDescriptor/FontName/Mincho/Flags 4/Ascent 500/Descent 0>>' },
+    ],
+  });
+
+const mincho = (): MissingFont => ({ name: 'Mincho', subtype: 'Type0', reason: 'not-embedded', flags: 4, ordering: 'Japan1' });
+
+// The processed bytes a renderPage call charges.
+const charged = (document: LoadedDocument): number => {
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+  return budget.processedBytes.spent;
+};
+
 describe('render modes', () => {
   it.each([3, 7])('draws nothing and warns of nothing for text in render mode %i, whose glyphs paint nothing', mode => {
     const page = renderPage(unembedded(mode), 0, { size: PPI_72 });
@@ -26,7 +154,344 @@ describe('render modes', () => {
 
   it.each([0, 1, 2, 4, 5, 6])('draws boxes with a font-not-drawn warning for the same text in render mode %i', mode => {
     const page = renderPage(unembedded(mode), 0, { size: PPI_72 });
-    expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: expect.stringContaining('Helvetica') }]);
+    expect(page.warnings).toStrictEqual([warningMatching('font-not-drawn', /Helvetica/u)]);
     expect([...page.rgba]).not.toStrictEqual(paper(16, 14));
+  });
+
+  // ISO 32000-1:2008, 9.3.6, Table 106: modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, filling before stroking, and 4 to 7 add the glyph outlines to the clip at ET.
+  it.each([
+    [0, ['GGGG......', 'GGGG......', 'GGGG......', 'GGGGRRR...', 'GGGGRRR...', 'GGGGRRR...', 'GGGG......', 'GGGG......']],
+    [1, ['GGGG......', 'GGGG......', 'GGGGBBBB..', 'GGGGBBBB..', 'GGGG..BB..', 'GGGGBBBB..', 'GGGGBBBB..', 'GGGG......']],
+    [2, ['GGGG......', 'GGGG......', 'GGGGBBBB..', 'GGGGBBBB..', 'GGGGRRBB..', 'GGGGBBBB..', 'GGGGBBBB..', 'GGGG......']],
+    [4, ['..........', '..........', '..........', '..GGRRR...', '..GGRRR...', '..GGRRR...', '..........', '..........']],
+    [5, ['..........', '..........', '.BBBBBBB..', '.BGGBBBB..', '.BGG..BB..', '.BGGBBBB..', '.BBBBBBB..', '..........']],
+    [6, ['..........', '..........', '.BBBBBBB..', '.BGGBBBB..', '.BGGRRBB..', '.BGGBBBB..', '.BBBBBBB..', '..........']],
+  ] as const)('paints the fill colour inside and the stroke colour along the outline of a glyph as render mode %i says', (mode, rows) => {
+    const page = renderPage(modes(mode), 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid(...rows));
+  });
+});
+
+describe('glyph placement', () => {
+  it('places a CFF glyph by its FontMatrix, then the font size, horizontal scaling and rise, then the text matrix, and moves the next by its width and the character spacing', () => {
+    // ISO 32000-1:2008, 9.4.4: Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM, applied to glyph space, a thousandth of text space.
+    // The FontMatrix [0.002 0 0 0.001 0.2 0.1] maps the charstring box 0 to 200 square to glyph space x 200 to 600 and y 100 to 300 (Adobe Technical Note #5176, Table 9).
+    // Text space x 0.2 to 0.6 times Tfs × Th = 10 × 0.5 is 1 to 3, and y 0.1 to 0.3 times 10 plus the rise 1 is 2 to 4; Tm adds 1 to each: x 2 to 4, y 3 to 5, rows 7 − 5 = 2 to 3.
+    // 9.4.4: the second glyph moves by (w0 × Tfs + Tc) × Th = (0.6 × 10 + 2) × 0.5 = 4, to x 6 to 8.
+    const glyphs = [{ advance: 0 }, { advance: 600, box: [0, 0, 200, 200], sid: 34 }] as const satisfies Array<SyntheticCffGlyph>;
+    const program = syntheticCffTable({
+      name: 'Test',
+      characters: [],
+      glyphs,
+      extraDict: { top: [...[0.002, 0, 0, 0.001, 0.2, 0.1].flatMap(dictNumber), 12, 7] },
+    }).bytes;
+    const document = pageDocument({
+      content: 'BT 1 0 0 rg /F1 10 Tf 50 Tz 2 Tc 1 Ts 1 0 0 1 1 1 Tm (AA) Tj ET',
+      fonts: '/F1 100 0 R',
+      box: '0 0 10 7',
+      objects: [
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/Type1/BaseFont/CffTest/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 101 0 R>>',
+        },
+        { number: 101, body: '<</Type/FontDescriptor/FontName/CffTest/Flags 32/Ascent 800/Descent -200/FontFile3 102 0 R>>' },
+        programObject(102, '/Subtype/Type1C', program),
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('..........', '..........', '..RR..RR..', '..RR..RR..', '..........', '..........', '..........'));
+  });
+
+  it('places a TrueType glyph scaled by 1000 / unitsPerEm, then by the text matrix, then by the CTM', () => {
+    // The box 400 by 600 units at 2,000 units per em is 200 by 300 in glyph space, 2 by 3 at 10 points; Tm moves it to x 1 to 3 and y 1 to 4.
+    // The CTM [2 0 0 1 1 0] maps x to 2x + 1, so x 3 to 7, columns 3 to 6; y 1 to 4 is rows 6 − 4 = 2 to 4.
+    const document = pageDocument({
+      content: '2 0 0 1 1 0 cm BT 1 0 0 rg /F1 10 Tf 1 0 0 1 1 1 Tm (A) Tj ET',
+      fonts: '/F1 100 0 R',
+      box: '0 0 9 6',
+      objects: trueTypeFont(
+        100,
+        trueTypeProgram([{ advance: 1000 }, trueTypeBox(1200, [0, 0, 400, 600])], [[0x41, 1]], 2000),
+        '/FirstChar 65/LastChar 65/Widths[600]',
+      ),
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('.........', '.........', '...RRRR..', '...RRRR..', '...RRRR..', '.........'));
+  });
+
+  it('runs a Type 3 glyph procedure under its FontMatrix, a d0 glyph in its own colour and a d1 glyph in the colour of the text', () => {
+    // ISO 32000-1:2008, 9.6.5: a glyph procedure runs under FontMatrix × [Tfs, 0, 0, Tfs, 0, 0] × Tm, here (x, y) → (0.02x + 1, 0.04y + 1).
+    // The d0 glyph's 100 by 50 rectangle covers x 1 to 3 and y 1 to 3, rows 4 − 3 = 1 to 2, in the blue it sets.
+    // Its width 200 × 0.01 × 2 = 4 moves the d1 glyph to x 5, whose 150 by 50 rectangle covers x 5 to 8.
+    // Table 113: a d1 glyph is painted in the text's fill colour, red, and 8.6.8 ignores its 0 1 0 rg.
+    const document = pageDocument({
+      content: 'BT 1 0 0 rg /T3 2 Tf 1 1 Td (ab) Tj ET',
+      fonts: '/T3 100 0 R',
+      box: '0 0 9 4',
+      objects: [
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 150 50]/FontMatrix[0.01 0 0 0.02 0 0]/CharProcs<</a 101 0 R/b 102 0 R>>/Encoding<</Type/Encoding/Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[200 150]>>',
+        },
+        { number: 101, body: streamBody('', '200 0 d0 0 0 1 rg 0 0 100 50 re f') },
+        { number: 102, body: streamBody('', '150 0 0 0 150 50 d1 0 1 0 rg 0 0 150 50 re f') },
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('.........', '.BB..RRR.', '.BB..RRR.', '.........'));
+  });
+});
+
+describe('fonts without a program', () => {
+  it('draws each glyph as a grey box at the fill alpha, its width wide and from Descent to Ascent, else 500 wide from −200 to 800, with one warning per font', () => {
+    // At 10 points, Mystery's box is its width 400 → 4 wide and its Descent −100 to Ascent 600 → y 2 to 9 about the baseline at 3, rows 12 − 9 = 3 to 9, at x 1 and 6.
+    // Anonymous, with neither Widths nor a descriptor, is 5 wide from y −2 + 3 = 1 to 8 + 3 = 11, rows 1 to 10, at x 11 and 17.
+    // Mode 2 fills and strokes; the box is drawn once at the fill alpha 0.6, 153 of 255, not at the stroke alpha 0.3, and not in the red fill colour.
+    const document = pageDocument({
+      content: '/GS0 gs 1 0 0 rg 0 0 1 RG BT 2 Tr /F1 10 Tf 1 3 Td (A) Tj 5 0 Td (A) Tj /F2 10 Tf 5 0 Td (A) Tj 6 0 Td (A) Tj ET',
+      fonts: '/F1 100 0 R/F2 102 0 R',
+      box: '0 0 23 12',
+      resources: '/ExtGState<</GS0<</ca 0.6/CA 0.3>>>>',
+      objects: [
+        { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Mystery/FirstChar 65/LastChar 65/Widths[400]/FontDescriptor 101 0 R>>' },
+        { number: 101, body: '<</Type/FontDescriptor/FontName/Mystery/Flags 32/Ascent 600/Descent -100>>' },
+        { number: 102, body: '<</Type/Font/Subtype/Type1/BaseFont/Anonymous>>' },
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([
+      warningMatching('font-not-drawn', /^Mystery: not-embedded: /u),
+      warningMatching('font-not-drawn', /^Anonymous: not-embedded: /u),
+    ]);
+    expect([...page.rgba]).toStrictEqual(
+      grid(
+        '.......................',
+        '...........kkkkk.kkkkk.',
+        '...........kkkkk.kkkkk.',
+        '.kkkk.kkkk.kkkkk.kkkkk.',
+        '.kkkk.kkkk.kkkkk.kkkkk.',
+        '.kkkk.kkkk.kkkkk.kkkkk.',
+        '.kkkk.kkkk.kkkkk.kkkkk.',
+        '.kkkk.kkkk.kkkkk.kkkkk.',
+        '.kkkk.kkkk.kkkkk.kkkkk.',
+        '.kkkk.kkkk.kkkkk.kkkkk.',
+        '...........kkkkk.kkkkk.',
+        '.......................',
+      ),
+    );
+  });
+});
+
+describe('fontProvider', () => {
+  const MYSTERY: MissingFont = { name: 'Mystery', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
+  const OTHER: MissingFont = { name: 'Other', subtype: 'Type1', reason: 'type1', flags: 34, ordering: undefined };
+
+  // A TrueType program whose A is a 300 by 200 box, and a bare CFF program whose A (SID 34) is a 200 by 400 box.
+  const trueType = trueTypeProgram([{ advance: 500 }, trueTypeBox(500, [0, 0, 300, 200])], [[0x41, 1]]);
+  const cff = syntheticCffTable({ name: 'Other', characters: [], glyphs: [{ advance: 0 }, { advance: 400, box: [0, 0, 200, 400], sid: 34 }] }).bytes;
+
+  it('draws a font without a program from the program the provider gives, asking once per font in each call', () => {
+    const asked: Array<MissingFont> = [];
+    const fontProvider = (font: MissingFont): Uint8Array => {
+      asked.push(font);
+      return font.name === 'Mystery' ? trueType : cff;
+    };
+    const document = providerPage();
+    // At 10 points Mystery's A is 3 by 2, at x 1 and, moved by its width 500, at x 6, y 1 to 3, rows 6 − 3 = 3 to 4.
+    // Other's A, 2 by 4, follows at x 11, y 1 to 5, rows 1 to 4.
+    const drawn = grid('................', '...........RR...', '...........RR...', '.RRR..RRR..RR...', '.RRR..RRR..RR...', '................');
+    const first = renderPage(document, 0, { size: PPI_72, fontProvider });
+    expect(first.warnings).toStrictEqual([]);
+    expect([...first.rgba]).toStrictEqual(drawn);
+    expect(asked).toStrictEqual([MYSTERY, OTHER]);
+    const second = renderPage(document, 0, { size: PPI_72, fontProvider });
+    expect([...second.rgba]).toStrictEqual(drawn);
+    expect(asked).toStrictEqual([MYSTERY, OTHER, MYSTERY, OTHER]);
+  });
+
+  // Mystery's boxes are 5 wide from y 0 to 4, rows 2 to 5, at x 1 and 6; Other's box is 4 wide from y 1 to 6, rows 0 to 4, at x 11.
+  const boxes = grid('...........KKKK.', '...........KKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKKKKKK.', '.KKKKKKKKKK.....');
+
+  it.each([
+    ['gives nothing', (): undefined => undefined, 'fontProvider gave no program'],
+    ['gives bytes that are no font program', (): Uint8Array => latin1Bytes('not a font program'), 'the program fontProvider gave cannot be drawn: damaged'],
+  ] as const)('draws boxes with a warning that says so when the provider %s', (_, given, note) => {
+    const asked: Array<MissingFont> = [];
+    const page = renderPage(providerPage(), 0, {
+      size: PPI_72,
+      fontProvider: font => {
+        asked.push(font);
+        return given();
+      },
+    });
+    expect(asked).toStrictEqual([MYSTERY, OTHER]);
+    expect(page.warnings).toStrictEqual([
+      warningMatching('font-not-drawn', new RegExp(`^Mystery: not-embedded: .*; ${note}$`, 'u')),
+      warningMatching('font-not-drawn', new RegExp(`^Other: type1: .*; ${note}$`, 'u')),
+    ]);
+    expect([...page.rgba]).toStrictEqual(boxes);
+  });
+
+  it('does not draw a CIDFontType2 from a TrueType program the provider gives, whose glyphs its CIDToGIDMap cannot name', () => {
+    // ISO 32000-1:2008, 9.7.4.2: a CIDToGIDMap names glyphs of the program the font was made for.
+    // Each CID is a box DW 1000 × 4 / 1000 = 4 wide from y 1 + 0 to 1 + 2, rows 2 to 3, at x 1 and 5.
+    const asked: Array<MissingFont> = [];
+    const page = renderPage(type0Page('CIDFontType2', '00010001', '0 0 10 5'), 0, {
+      size: PPI_72,
+      fontProvider: font => {
+        asked.push(font);
+        return trueType;
+      },
+    });
+    expect(asked).toStrictEqual([mincho()]);
+    expect(page.warnings).toStrictEqual([
+      warningMatching('font-not-drawn', /^Mincho: not-embedded: .*; the program fontProvider gave cannot be drawn: unsupported-program$/u),
+    ]);
+    expect([...page.rgba]).toStrictEqual(grid('..........', '..........', '.KKKKKKKK.', '.KKKKKKKK.', '..........'));
+  });
+
+  // A CID-keyed program whose glyph 1 has CID 5 and is a 500 units square, and whose glyph 2 has CID 9 and is 250 by 750 in a Font DICT whose FontMatrix [0.002 0 0 0.001 0 0] doubles its x.
+  const cidKeyed = {
+    name: 'Mincho',
+    characters: [],
+    glyphs: [{ advance: 0 }, { advance: 1000, box: [0, 0, 500, 500], cid: 5 }, { advance: 1000, box: [0, 0, 250, 750], cid: 9, fd: 1 }],
+    keying: { kind: 'cid', fontDicts: [{}, { fontMatrix: [0.002, 0, 0, 0.001, 0, 0] }] },
+  } as const;
+
+  it.each([
+    ['a bare CID-keyed CFF program', syntheticCffTable(cidKeyed).bytes],
+    ['a CID-keyed CFF program in an OpenType font', syntheticCff(cidKeyed)],
+  ] as const)('draws a CIDFontType0 from %s the provider gives, mapping each CID to a glyph through its charset', (_, program) => {
+    // Adobe Technical Note #5176, 13: CID 5 is glyph 1, 2 by 2 at 4 points, at x 1 to 3, y 1 to 3, rows 2 to 3.
+    // CID 9 is glyph 2, 500 by 750 in glyph space, so 2 by 3, at x 1 + 4 = 5 to 7, y 1 to 4, rows 1 to 3; a CID taken as the glyph index would name no glyph and draw nothing.
+    const asked: Array<MissingFont> = [];
+    const page = renderPage(type0Page('CIDFontType0', '00050009', '0 0 8 5'), 0, {
+      size: PPI_72,
+      fontProvider: font => {
+        asked.push(font);
+        return program;
+      },
+    });
+    expect(asked).toStrictEqual([mincho()]);
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('........', '.....RR.', '.RR..RR.', '.RR..RR.', '........'));
+  });
+
+  const PAINT = 'BT /F1 10 Tf 1 1 Td (A) Tj ET';
+  const CLIP = 'BT /F1 10 Tf 7 Tr 1 1 Td (A) Tj ET 0 0 1 rg 0 0 4 4 re f';
+  const failure = new Error('no font program');
+  const notAnError = { code: 'no-font-program' };
+  // A ParseError is what a paint that cannot be read throws, which would otherwise skip the paint with a warning.
+  const parseError = new ParseError('the font program is damaged', 0, 'font-invalid');
+
+  it.each([
+    ['an Error, from a text paint', failure, PAINT],
+    ['a value that is not an Error, from a text paint', notAnError, PAINT],
+    ['a ParseError, from a text paint', parseError, PAINT],
+    ['an Error, from a text clip', failure, CLIP],
+    ['a value that is not an Error, from a text clip', notAnError, CLIP],
+    ['a ParseError, from a text clip', parseError, CLIP],
+  ] as const)('lets what the provider throws, %s, out of renderPage unchanged', (_, value: unknown, content) => {
+    const document = pageDocument({
+      content,
+      fonts: '/F1 100 0 R',
+      box: '0 0 8 6',
+      objects: [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Mystery/FirstChar 65/LastChar 65/Widths[500]>>' }],
+    });
+    const fontProvider = (): never => {
+      throw value;
+    };
+    let thrown: unknown;
+    try {
+      renderPage(document, 0, { size: PPI_72, fontProvider });
+    } catch (error: unknown) {
+      thrown = error;
+    }
+    expect(thrown).toBe(value);
+  });
+});
+
+describe('coverage mode of glyphs', () => {
+  // A is one 400 by 200 rectangle; B is two rectangles of the same orientation, x 0 to 250 and x 100 to 250, both y 0 to 200, which overlap from x 100 to 250.
+  const overlapping: SyntheticGlyph = {
+    advance: 0,
+    box: [0, 0, 250, 200],
+    contours: [
+      [
+        [0, 0, true],
+        [0, 200, true],
+        [250, 200, true],
+        [250, 0, true],
+      ],
+      [
+        [100, 0, true],
+        [100, 200, true],
+        [250, 200, true],
+        [250, 0, true],
+      ],
+    ],
+  };
+  const font = trueTypeFont(
+    100,
+    trueTypeProgram(
+      [{ advance: 500 }, trueTypeBox(0, [0, 0, 400, 200]), overlapping],
+      [
+        [0x41, 1],
+        [0x42, 2],
+      ],
+    ),
+    '/FirstChar 65/LastChar 66/Widths[0 0]',
+  );
+  const glyphPage = (content: string): LoadedDocument => pageDocument({ content, fonts: '/F1 100 0 R', box: '0 0 8 6', objects: font });
+
+  it('fills a glyph whose contours overlap by sampling the winding, not by adding their areas', () => {
+    // At 10 points shown at (2, 2), B's contours cover x 2 to 4.5 and x 3 to 4.5, y 2 to 4, rows 2 to 3.
+    // Column 4 is half covered by both contours: sampling the nonzero winding gives coverage 0.5, 128 of 255, where adding the two areas would give 1.
+    const page = renderPage(glyphPage('BT 1 0 0 rg /F1 10 Tf 2 2 Td (B) Tj ET'), 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('........', '........', '..RRr...', '..RRr...', '........', '........'));
+  });
+
+  it.each([
+    // A: 4 flattened segments × 16 = 64, and its 4 by 2 band of 8 pixels charged twice as cells, before the scan and in it, 16 / 4 = 4: 68.
+    ['A, one rectangle, in the accumulate mode', 'A', 68],
+    // B: 8 segments × 16 = 128, its 3 by 2 band charged twice as cells, 12 / 4 = 3, and 4 vertical edges × 2 rows × 64 samples = 512 sample-edge visits, 512 / 2 = 256: 387.
+    ['B, two overlapping rectangles, in the overlapping mode', 'B', 387],
+  ] as const)('charges a second fill of glyph %s its segments, cells and, in the overlapping mode only, sample-edge visits', (_, code, expected) => {
+    // The two pages differ only in the render mode of the second string, which repeats the first at the same place: 0 fills it, 3 paints nothing.
+    // The outline is read once for the first string, so the difference is what the second fill charges.
+    const fill = (mode: number): LoadedDocument => glyphPage(`BT 1 0 0 rg /F1 10 Tf 2 2 Td (${code}) Tj ${String(mode)} Tr (${code}) Tj ET`);
+    expect(charged(fill(0)) - charged(fill(3))).toBe(expected);
+  });
+});
+
+describe('glyph outline limits', () => {
+  it('draws a glyph whose outline nests 17 levels of composites as a box at every occurrence, with one warning naming the limit, and one of 16 levels as its outline', () => {
+    // Glyph 1 is a 200 by 300 box and glyph k + 1 places glyph k, so A, glyph 18, has 16 levels of composites below it and B, glyph 19, has 17.
+    const chain = Array.from({ length: 18 }, (_, index): SyntheticGlyph => ({ advance: 300, components: [{ glyph: index + 1 }] }));
+    const program = trueTypeProgram(
+      [{ advance: 500 }, trueTypeBox(300, [0, 0, 200, 300]), ...chain],
+      [
+        [0x41, 18],
+        [0x42, 19],
+      ],
+    );
+    // At 10 points A covers x 1 to 3 and y 1 to 4, rows 7 − 4 = 3 to 5.
+    // Each B is a box its width 400 → 4 wide from Descent −100 to Ascent 500, y 0 to 6, rows 1 to 6, at x 4 and 8.
+    const document = pageDocument({
+      content: 'BT 1 0 0 rg /F1 10 Tf 1 1 Td (AB) Tj (B) Tj ET',
+      fonts: '/F1 100 0 R',
+      box: '0 0 13 7',
+      objects: trueTypeFont(100, program, '/FirstChar 65/LastChar 66/Widths[300 400]', '/Ascent 500/Descent -100'),
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([warningMatching('paint-not-drawn', /drawn as a box/u, 'glyph-outline-depth')]);
+    expect([...page.rgba]).toStrictEqual(
+      grid('.............', '....KKKKKKKK.', '....KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '....KKKKKKKK.'),
+    );
   });
 });
