@@ -43,14 +43,13 @@ const phaseRemainder = (phase: number, period: number): number => {
 
 /** Restarts the same normalized phase in each subpath, per ISO 32000-1:2008, 8.4.3.6. */
 export class DashPattern {
+  private readonly lengths: ReadonlyArray<number>;
   private readonly size: number;
   private readonly initial: DashPosition;
   private steps = 0;
 
-  constructor(
-    private readonly lengths: ReadonlyArray<number>,
-    phase: number,
-  ) {
+  constructor(lengths: ReadonlyArray<number>, phase: number) {
+    this.lengths = lengths;
     if (lengths.length > MAX_DASH_STEPS) {
       throw this.limit();
     }

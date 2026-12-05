@@ -68,12 +68,17 @@ export class ClipChain {
   private current: DrawClip | undefined;
   private failed = false;
 
-  constructor(
-    private readonly surface: FillSurface,
-    private readonly root: Clip,
-    private readonly device: Matrix,
-    private readonly text: TextDrawer,
-  ) {}
+  private readonly surface: FillSurface;
+  private readonly root: Clip;
+  private readonly device: Matrix;
+  private readonly text: TextDrawer;
+
+  constructor(surface: FillSurface, root: Clip, device: Matrix, text: TextDrawer) {
+    this.surface = surface;
+    this.root = root;
+    this.device = device;
+    this.text = text;
+  }
 
   /** The clip a paint under `node` is drawn with, `failed` when the node's chain could not be built for an earlier paint; throws what building a node of a new chain throws. */
   clipFor(node: DrawClip | undefined): Clip | 'failed' {

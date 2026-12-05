@@ -37,11 +37,15 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
  * Patterns are drawn flat: a coloured tiling pattern in sRGB 128 128 128 and an uncoloured one in the colour scn gave in its base space, each with `pattern-approximated`; a shading pattern in the colour of its shading at the middle of its Domain, or its Background for a mesh, with `shading-approximated`.
  */
 export class PaintColours {
-  constructor(
-    private readonly colours: RenderColours,
-    private readonly document: DocumentInternals,
-    private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
-  ) {}
+  private readonly colours: RenderColours;
+  private readonly document: DocumentInternals;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+
+  constructor(colours: RenderColours, document: DocumentInternals, warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void) {
+    this.colours = colours;
+    this.document = document;
+    this.warn = warn;
+  }
 
   /** Forwards the resolver's warnings and empties its list; each warning's subject is its detail. */
   drain(): void {

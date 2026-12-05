@@ -48,9 +48,12 @@ export const PATH_TOLERANCE = 0.1;
 export const MAX_PATH_SEGMENTS = 65_536;
 
 export class PathSegments {
+  private readonly limit: number;
   private used = 0;
 
-  constructor(private readonly limit: number = MAX_PATH_SEGMENTS) {}
+  constructor(limit: number = MAX_PATH_SEGMENTS) {
+    this.limit = limit;
+  }
 
   add(count = 1): void {
     this.used += count;
