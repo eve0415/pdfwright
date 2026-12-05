@@ -1,0 +1,285 @@
+import type { DrawEvent, DrawShape, PaintEvent } from '../../content/interpreter.ts';
+import type { Matrix } from '../../content/matrix.ts';
+import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { Clip } from '../clip.ts';
+import type { RenderColours } from '../colour/renderColour.ts';
+import type { DevicePath, PathSegment, Point } from '../path.ts';
+import type { ClipChain } from './clipChain.ts';
+import type { TextDrawer } from './drawText.ts';
+import type { FillSurface, PageRender } from './pageRender.ts';
+import type { PaintColours, Srgb } from './paintColour.ts';
+import type { RenderWarningKind } from './renderWarnings.ts';
+
+import { FILLING_MODES, STROKING_MODES, paintAlpha } from '../../content/interpreter.ts';
+import { multiply } from '../../content/matrix.ts';
+import { currentMeter } from '../../document/operation.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { drawImage } from '../image/drawImage.ts';
+
+import { fillRawPath, strokeRawPath, strokeUserPath } from './drawPath.ts';
+import { glyphSubpaths, shapePath } from './drawText.ts';
+import { GeometryError, fillDevicePath } from './pageRender.ts';
+import { referenceSubject } from './paintColour.ts';
+
+/** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. */
+const OBJECT_LIMITS: ReadonlySet<string> = new Set([
+  'flatten-depth',
+  'render-path-segments',
+  'render-dash-steps',
+  'max-render-bytes',
+  'glyph-outline-points',
+  'glyph-outline-contours',
+  'glyph-outline-depth',
+  'glyph-outline-components',
+]);
+
+/** The colour of a glyph drawn as a box. */
+const BOX_GREY: Srgb = [204, 204, 204];
+
+const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
+
+// Why an error skips one object, or undefined when it ends the page.
+const skipped = (error: unknown): { readonly reason: string | undefined } | undefined => {
+  if (error instanceof ResourceLimitError) {
+    return OBJECT_LIMITS.has(error.reason) ? { reason: error.reason } : undefined;
+  }
+  if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+    return { reason: error.reason };
+  }
+  return error instanceof GeometryError ? { reason: undefined } : undefined;
+};
+
+const inverse = ([a, b, c, d, e, f]: Matrix): Matrix | undefined => {
+  const determinant = a * d - b * c;
+  if (determinant === 0 || !Number.isFinite(determinant)) {
+    return undefined;
+  }
+  return [d / determinant, -b / determinant, -c / determinant, a / determinant, (c * f - d * e) / determinant, (b * e - a * f) / determinant];
+};
+
+const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [number, number, number, number]): DevicePath => {
+  const at = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+  const edge = (x: number, y: number): PathSegment => ({ kind: 'line', end: at(x, y) });
+  return { subpaths: [{ start: at(left, bottom), segments: [edge(right, bottom), edge(right, top), edge(left, top)], closed: true }], fillRule: 'nonzero' };
+};
+
+const byte = (alpha: number): number => Math.round(alpha * 255);
+
+/** What the draw handler of one renderPage call draws with. */
+export interface PageDrawerParts {
+  readonly surface: FillSurface;
+  readonly device: Matrix;
+  readonly root: Clip;
+  readonly chain: ClipChain;
+  readonly paints: PaintColours;
+  readonly text: TextDrawer;
+  readonly colours: RenderColours;
+  readonly document: DocumentInternals;
+  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+}
+
+/**
+ * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip, folding the enclosing groups' alpha into the paint's (stage 1 draws a transparency group's content directly), and discards every event between `begin-soft-mask` and `begin-tiling` and their ends, nesting included.
+ * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides or a soft mask or tiling cell holds.
+ * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason; everything else ends the call.
+ */
+export class PageDrawer {
+  readonly page: PageRender;
+  private readonly parts: PageDrawerParts;
+  private suppressed = 0;
+  private clip: Clip;
+  private sequence = 0;
+
+  constructor(parts: PageDrawerParts) {
+    this.parts = parts;
+    this.clip = parts.root;
+    const { surface, colours, document, warn } = parts;
+    // The getters read the paint being drawn.
+    const clipOf = (): Clip => this.clip;
+    const sequenceOf = (): number => this.sequence;
+    this.page = {
+      target: surface.target,
+      get clip() {
+        return clipOf();
+      },
+      colours,
+      memory: surface.memory,
+      document,
+      charge: bytes => {
+        currentMeter().charge(bytes);
+      },
+      warn,
+      fillPath: (path, colour, alpha) => {
+        fillDevicePath(surface, path, undefined, this.clip, colour, alpha);
+      },
+      get sequence() {
+        return sequenceOf();
+      },
+    };
+  }
+
+  /** Handles one draw event; never stops the interpretation. */
+  draw(event: DrawEvent): undefined {
+    const { warn } = this.parts;
+    switch (event.kind) {
+      case 'paint':
+        if (this.suppressed === 0 && !event.event.hidden) {
+          this.paint(event.event, event.shape, event.sequence);
+        }
+        return undefined;
+      case 'begin-group':
+        if (this.suppressed === 0 && !event.hidden && (event.alpha < 1 || event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout)) {
+          const subject = event.reference === undefined ? `group:${String(event.sequence)}` : referenceSubject(event.reference);
+          warn(
+            'transparency-approximated',
+            subject,
+            'a transparency group is drawn directly, its paints at the folded alpha, without its blend mode, soft mask or knockout',
+          );
+        }
+        return undefined;
+      case 'begin-soft-mask':
+        if (this.suppressed === 0) {
+          const subject = event.mask.group === undefined ? `soft-mask:${String(event.sequence)}` : referenceSubject(event.mask.group);
+          warn('transparency-approximated', subject, 'a soft mask is not applied, and its group is not drawn');
+        }
+        this.suppressed++;
+        return undefined;
+      case 'begin-tiling':
+        this.suppressed++;
+        return undefined;
+      case 'end-soft-mask':
+      case 'end-tiling':
+        this.suppressed--;
+        return undefined;
+      default:
+        // A clip is built at the next paint under it; the end of a group changes nothing drawn.
+        return undefined;
+    }
+  }
+
+  private paint(event: PaintEvent, shape: DrawShape, sequence: number): void {
+    // A path ended by n after W or W* paints nothing; its clip arrives as a clip event.
+    if (event.kind === 'clip') {
+      return;
+    }
+    this.sequence = sequence;
+    try {
+      const clip = this.parts.chain.clipFor(event.state.drawClip);
+      if (clip === 'failed') {
+        return;
+      }
+      this.clip = clip;
+      this.approximations(event);
+      this.dispatch(event, shape, sequence);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      const detail = `paint ${String(sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
+      this.parts.warn('paint-not-drawn', String(sequence), detail, skip.reason);
+    }
+  }
+
+  private approximations({ state }: PaintEvent): void {
+    const { warn } = this.parts;
+    if (state.softMask !== undefined) {
+      const subject = state.softMask.group === undefined ? `soft-mask:${String(this.sequence)}` : referenceSubject(state.softMask.group);
+      warn('transparency-approximated', subject, 'a soft mask is not applied, and the paint is drawn unmasked');
+    }
+    // ISO 32000-1:2008, 11.3.5: the interpreter reads Compatible as Normal.
+    if (state.blendMode !== 'Normal') {
+      warn('transparency-approximated', state.blendMode, `the blend mode ${state.blendMode} is drawn as Normal`);
+    }
+  }
+
+  private dispatch(event: PaintEvent, shape: DrawShape, sequence: number): void {
+    const { surface, device, paints } = this.parts;
+    const { clip } = this;
+    const { state } = event;
+    switch (shape.kind) {
+      case 'path': {
+        // ISO 32000-1:2008, 8.5.3.1: B and its variants fill, then stroke.
+        if (event.kind === 'fill' || event.kind === 'fill-stroke') {
+          const colour = paints.colourOf(event, 0, sequence);
+          if (colour !== undefined) {
+            fillRawPath(surface, clip, shape.path, shape.rule, device, colour, byte(paintAlpha(event, 0)));
+          }
+        }
+        const strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
+        if (strokeIndex !== undefined) {
+          const colour = paints.colourOf(event, strokeIndex, sequence);
+          if (colour !== undefined) {
+            strokeRawPath(surface, clip, shape.path, device, state.line, colour, byte(paintAlpha(event, strokeIndex)));
+          }
+        }
+        return;
+      }
+      case 'glyphs':
+        this.text(event, shape.glyphs, sequence);
+        return;
+      case 'image':
+      case 'inline-image': {
+        const mask = event.kind === 'image-mask' || event.kind === 'inline-image-mask';
+        drawImage(this.page, {
+          paint: event,
+          shape,
+          toDevice: multiply(state.ctm, device),
+          alpha: byte(paintAlpha(event, 0)),
+          fill: mask ? paints.colourOf(event, 0, sequence) : undefined,
+        });
+        return;
+      }
+      case 'shading': {
+        const use = event.colorSpaces[0];
+        const colour = use === undefined ? undefined : paints.shadingColour(shape.shading, use, event.resources, false);
+        if (colour === undefined) {
+          return;
+        }
+        // ISO 32000-1:2008, 8.7.4.2 and 8.7.4.5.1: sh paints the current clip, within the shading's BBox when it has one.
+        const box = paints.shadingBox(shape.shading);
+        const { width, height } = surface.target;
+        const area = box === undefined ? quad([1, 0, 0, 1, 0, 0], [0, 0, width, height]) : quad(multiply(state.ctm, device), box);
+        const subject = shape.reference === undefined ? `paint:${String(sequence)}` : referenceSubject(shape.reference);
+        this.parts.warn('shading-approximated', subject, 'a shading is drawn in one flat colour');
+        fillDevicePath(surface, area, undefined, clip, colour, byte(paintAlpha(event, 0)));
+        return;
+      }
+    }
+  }
+
+  // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, filling first.
+  private text(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number): void {
+    const { surface, device, paints, text } = this.parts;
+    const { clip } = this;
+    const { state } = event;
+    text.refresh();
+    const filling = FILLING_MODES.has(state.renderMode);
+    const stroking = STROKING_MODES.has(state.renderMode);
+    const strokeIndex = filling ? 1 : 0;
+    const fillColour = filling ? paints.colourOf(event, 0, sequence) : undefined;
+    const strokeColour = stroking ? paints.colourOf(event, strokeIndex, sequence) : undefined;
+    const fillAlpha = byte(paintAlpha(event, 0));
+    const strokeAlpha = byte(paintAlpha(event, strokeIndex));
+    const boxAlpha = byte(state.fillAlpha * state.group.alpha);
+    const userFromPage = inverse(state.ctm);
+    const strokeMatrix = multiply(state.ctm, device);
+    for (const glyph of glyphs) {
+      const shape = text.shape(glyph);
+      const toGlyph = multiply(GLYPH_SPACE, glyph.matrix);
+      if (shape.kind === 'box') {
+        fillDevicePath(surface, shapePath(shape, multiply(toGlyph, device)), undefined, clip, BOX_GREY, boxAlpha);
+        continue;
+      }
+      if (fillColour !== undefined) {
+        fillDevicePath(surface, shapePath(shape, multiply(toGlyph, device)), shape.mode, clip, fillColour, fillAlpha);
+      }
+      // The pen is round in user space, so a glyph is stroked from user space: glyph space × 1/1000 × Trm × CTM⁻¹; a singular CTM strokes nothing.
+      if (strokeColour !== undefined && userFromPage !== undefined) {
+        strokeUserPath(surface, clip, glyphSubpaths(shape.path, multiply(toGlyph, userFromPage)), strokeMatrix, state.line, strokeColour, strokeAlpha);
+      }
+    }
+  }
+}
