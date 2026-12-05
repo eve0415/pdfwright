@@ -4,6 +4,7 @@ import type { GlyphPath } from './glyphPath.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { ParseError } from '../../error/parseError.ts';
 import { CharstringRefusalError } from '../../font/cff/charstring.ts';
 import { dictNumber, syntheticCffTable } from '../../testing/syntheticCff.ts';
 
@@ -210,6 +211,39 @@ describe('the built-in encoding', () => {
     const expertEncoding = outlinesOf({ glyphs, keying: { kind: 'name', encoding: 'expert' } });
     expect(expertCharset.charset.kind).toBe('predefined-expert');
     expect(expertCharset.encoding()).toBe(expertCharset.charset);
-    expect([expertEncoding.charset.kind, expertEncoding.encoding()?.kind]).toStrictEqual(['charset', 'predefined-expert']);
+    expect(expertEncoding.charset.kind).toBe('charset');
+    expect(expertEncoding.encoding()).toMatchObject({ kind: 'predefined-expert' });
+  });
+
+  it('is the ParseError of a damaged Encoding, returned rather than thrown, the same one on every call', () => {
+    const table = syntheticCffTable({
+      name: 'Test',
+      characters: [],
+      glyphs: [NOTDEF, { advance: 500, box: [0, 0, 10, 10] }, { advance: 500, box: [0, 0, 20, 20] }],
+      keying: { kind: 'name', encoding: [0x41, 0x42] },
+    });
+    // Format 2 is neither of the two formats an Encoding may have (Adobe Technical Note #5176, 12).
+    const bytes = table.bytes.slice();
+    bytes[table.layout.auxiliary] = 2;
+    const cff = readCffOutlines(bytes);
+    const encoding = cff.encoding();
+    expect(encoding).toBeInstanceOf(ParseError);
+    expect(encoding).toMatchObject({ reason: 'font-invalid', offset: table.layout.auxiliary });
+    expect(cff.encoding()).toBe(encoding);
+  });
+});
+
+describe('the lenient charstring walk', () => {
+  it.each([
+    ['a glyph charstring that ends without endchar, ending it there', charstring(250, -5, 7, 'rmoveto', 100, -50, 'rlineto'), ONE_LINE_PATH, 250],
+    [
+      'a line drawn before the first moveto, starting its contour at the origin',
+      charstring(100, -50, 'rlineto', 'endchar'),
+      path([MOVE, LINE, CLOSE], [0, 0, 100, -50]),
+      0,
+    ],
+  ] as const)('draws %s', (_, data, expected, advance) => {
+    const cff = outlinesOf({ glyphs: [NOTDEF, { advance, data }] });
+    expect(cff.outline(1)).toStrictEqual({ path: expected, advance, matrix: [0.001, 0, 0, 0.001, 0, 0] });
   });
 });
