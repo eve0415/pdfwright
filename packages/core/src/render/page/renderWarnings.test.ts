@@ -1,3 +1,5 @@
+import type { RenderWarning } from './renderWarnings.ts';
+
 import { describe, expect, it } from 'vitest';
 
 import { RenderWarnings } from './renderWarnings.ts';
@@ -9,6 +11,12 @@ const distinct = (count: number): RenderWarnings => {
   }
   return warnings;
 };
+
+// The truncation warning for `dropped` warnings, whose detail begins with that count.
+const truncated = (dropped: number): RenderWarning => ({
+  kind: 'warnings-truncated',
+  detail: `${String(dropped)} further warnings were not kept past the first 256`,
+});
 
 const firstKept = (count: number): ReadonlyArray<{ kind: 'image-not-drawn'; detail: string }> =>
   Array.from({ length: count }, (_, index) => ({ kind: 'image-not-drawn' as const, detail: `detail ${String(index)}` }));
@@ -57,11 +65,8 @@ describe('RenderWarnings', () => {
   });
 
   it('keeps 256 warnings and counts the 257th in one truncation warning', () => {
-    expect(distinct(257).list()).toStrictEqual([
-      ...firstKept(256),
-      { kind: 'warnings-truncated', detail: expect.stringMatching(/^1 /u) },
-    ]);
-    expect(distinct(258).list().at(-1)).toStrictEqual({ kind: 'warnings-truncated', detail: expect.stringMatching(/^2 /u) });
+    expect(distinct(257).list()).toStrictEqual([...firstKept(256), truncated(1)]);
+    expect(distinct(258).list().at(-1)).toStrictEqual(truncated(2));
   });
 
   it('counts each repeat of a dropped key and none of a kept key after the cap', () => {
@@ -78,14 +83,14 @@ describe('RenderWarnings', () => {
     const list = warnings.list();
     expect(list).toHaveLength(257);
     expect(list.slice(0, 256)).toStrictEqual(firstKept(256));
-    expect(list[256]).toStrictEqual({ kind: 'warnings-truncated', detail: expect.stringMatching(/^5 /u) });
+    expect(list[256]).toStrictEqual(truncated(5));
   });
 
   it('lists the truncation warning once however often it is listed, and counts what is added between lists', () => {
     const warnings = distinct(257);
     expect(warnings.list()).toHaveLength(257);
     warnings.add('image-not-drawn', 'image 300', 'dropped');
-    expect(warnings.list().at(-1)).toStrictEqual({ kind: 'warnings-truncated', detail: expect.stringMatching(/^2 /u) });
+    expect(warnings.list().at(-1)).toStrictEqual(truncated(2));
     expect(warnings.list()).toHaveLength(257);
   });
 });

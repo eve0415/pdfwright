@@ -31,6 +31,22 @@ const spaceOf = (geometry: PageGeometry, size: RenderSize, memory = new RenderMe
 
 const documentOf = (entries: string, content = '') => loadDocument(textPdfBytes({ pages: [{ content, entries }] }));
 
+// A page whose MediaBox is `media` and which has nothing else.
+const pageOf = (media: string): ReturnType<typeof loadDocument> =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[${media}]>>` },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
 const symbols = new Map([
@@ -43,7 +59,7 @@ const symbols = new Map([
 // One letter for each pixel, rows top to bottom: `.` is paper, `R` red, `G` green and `P` red at coverage 191 of 255 over paper.
 const grid = (...rows: ReadonlyArray<string>): Array<number> =>
   rows.flatMap(row =>
-    [...row].flatMap(symbol => {
+    Array.from(row, symbol => symbol).flatMap(symbol => {
       const pixel = symbols.get(symbol);
       if (pixel === undefined) {
         throw new RangeError(`no pixel for ${symbol}`);
@@ -189,9 +205,10 @@ describe('deviceSpace', () => {
 
   it('accepts a buffer of exactly maxPixels and refuses one pixel more, before anything is allocated', () => {
     expect(deviceSpace(geometryOf([0, 0, 4, 3]), PPI_72, new RenderMemory({ maxPixels: 12 }))).toMatchObject({ width: 4, height: 3 });
-    const over = (): unknown => deviceSpace(geometryOf([0, 0, 4, 3]), PPI_72, new RenderMemory({ maxPixels: 11 }));
-    expect(over).toThrow(ResourceLimitError);
-    expect(over).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+    expect(() => deviceSpace(geometryOf([0, 0, 4, 3]), PPI_72, new RenderMemory({ maxPixels: 11 }))).toThrow(ResourceLimitError);
+    expect(() => deviceSpace(geometryOf([0, 0, 4, 3]), PPI_72, new RenderMemory({ maxPixels: 11 }))).toThrow(
+      expect.objectContaining({ reason: 'max-render-pixels' }),
+    );
   });
 
   it('counts the rounded buffer, not the exact area, against maxPixels', () => {
@@ -206,9 +223,10 @@ describe('deviceSpace', () => {
   it('refuses an area that is not a safe integer however large maxPixels is', () => {
     const memory = new RenderMemory({ maxPixels: Number.MAX_SAFE_INTEGER });
     // 1e9 by 1e9 pixels is 1e18, past 2^53, so no maxPixels admits it.
-    const huge = (): unknown => deviceSpace(geometryOf([0, 0, 1e9, 1e9], 0, 1, [0, 0, 1e9, 1e9]), PPI_72, memory);
-    expect(huge).toThrow(ResourceLimitError);
-    expect(huge).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+    expect(() => deviceSpace(geometryOf([0, 0, 1e9, 1e9], 0, 1, [0, 0, 1e9, 1e9]), PPI_72, memory)).toThrow(ResourceLimitError);
+    expect(() => deviceSpace(geometryOf([0, 0, 1e9, 1e9], 0, 1, [0, 0, 1e9, 1e9]), PPI_72, memory)).toThrow(
+      expect.objectContaining({ reason: 'max-render-pixels' }),
+    );
     // The same area just inside 2^53 (94,906,265 squared is 9,007,199,136,250,225) is a safe integer and passes a limit that large.
     expect(deviceSpace(geometryOf([0, 0, 94_906_265, 94_906_265], 0, 1, [0, 0, 94_906_265, 94_906_265]), PPI_72, memory)).toMatchObject({
       width: 94_906_265,
@@ -218,9 +236,10 @@ describe('deviceSpace', () => {
 
   it('refuses a size that is not finite', () => {
     // A scale of 1e308 / 72 times 600 points overflows to Infinity.
-    const infinite = (): unknown => deviceSpace(geometryOf([0, 0, 600, 800]), { kind: 'resolution', pixelsPerInch: 1e308 }, new RenderMemory());
-    expect(infinite).toThrow(ResourceLimitError);
-    expect(infinite).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+    expect(() => deviceSpace(geometryOf([0, 0, 600, 800]), { kind: 'resolution', pixelsPerInch: 1e308 }, new RenderMemory())).toThrow(ResourceLimitError);
+    expect(() => deviceSpace(geometryOf([0, 0, 600, 800]), { kind: 'resolution', pixelsPerInch: 1e308 }, new RenderMemory())).toThrow(
+      expect.objectContaining({ reason: 'max-render-pixels' }),
+    );
   });
 });
 
@@ -357,9 +376,10 @@ describe('device space through renderPage', () => {
     });
 
     it('refuses a page one pixel past maxPixels', () => {
-      const render = (): unknown => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: PPI_72, maxPixels: 11 });
-      expect(render).toThrow(ResourceLimitError);
-      expect(render).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+      expect(() => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: PPI_72, maxPixels: 11 })).toThrow(ResourceLimitError);
+      expect(() => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: PPI_72, maxPixels: 11 })).toThrow(
+        expect.objectContaining({ reason: 'max-render-pixels' }),
+      );
     });
 
     it('counts the rounded buffer of a fractional size against maxPixels', () => {
@@ -370,67 +390,37 @@ describe('device space through renderPage', () => {
     });
 
     it('takes a maxPixels of 0 as a limit that refuses every page', () => {
-      const render = (): unknown => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: PPI_72, maxPixels: 0 });
-      expect(render).toThrow(ResourceLimitError);
-      expect(render).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+      expect(() => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: PPI_72, maxPixels: 0 })).toThrow(ResourceLimitError);
+      expect(() => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: PPI_72, maxPixels: 0 })).toThrow(
+        expect.objectContaining({ reason: 'max-render-pixels' }),
+      );
     });
 
     it('applies the default limit of 2,097,152 pixels', () => {
       // A MediaBox of 1,448 by 1,448 points at 72 pixels per inch is 2,096,704 pixels; one of 1,449 by 1,448 is 2,098,152, past the limit.
-      const wide = (media: string): ReturnType<typeof loadDocument> =>
-        loadDocument(
-          buildPdf([
-            {
-              xref: 'classic',
-              objects: [
-                { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-                { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-                { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[${media}]>>` },
-              ],
-              trailer: '/Root 1 0 R',
-            },
-          ]).bytes,
-        );
-      expect(renderPage(wide('0 0 1448 1448'), 0, { size: PPI_72 })).toMatchObject({ width: 1448, height: 1448 });
-      expect(() => renderPage(wide('0 0 1449 1448'), 0, { size: PPI_72 })).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+      expect(renderPage(pageOf('0 0 1448 1448'), 0, { size: PPI_72 })).toMatchObject({ width: 1448, height: 1448 });
+      expect(() => renderPage(pageOf('0 0 1449 1448'), 0, { size: PPI_72 })).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
     });
-
-    const pageOf = (media: string): ReturnType<typeof loadDocument> =>
-      loadDocument(
-        buildPdf([
-          {
-            xref: 'classic',
-            objects: [
-              { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
-              { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-              { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[${media}]>>` },
-            ],
-            trailer: '/Root 1 0 R',
-          },
-        ]).bytes,
-      );
 
     it('refuses an enormous page with max-render-pixels rather than failing to allocate its buffer', () => {
       // 1e9 by 1e9 pixels would need 4e18 bytes, which allocating throws a RangeError for, and the area is not even a safe integer.
       const huge = pageOf('0 0 1000000000 1000000000');
-      const render = (): unknown => renderPage(huge, 0, { size: PPI_72 });
-      expect(render).toThrow(ResourceLimitError);
-      expect(render).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
-      const raised = (): unknown => renderPage(huge, 0, { size: PPI_72, maxPixels: Number.MAX_SAFE_INTEGER });
-      expect(raised).toThrow(ResourceLimitError);
-      expect(raised).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+      expect(() => renderPage(huge, 0, { size: PPI_72 })).toThrow(ResourceLimitError);
+      expect(() => renderPage(huge, 0, { size: PPI_72 })).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+      expect(() => renderPage(huge, 0, { size: PPI_72, maxPixels: Number.MAX_SAFE_INTEGER })).toThrow(ResourceLimitError);
+      expect(() => renderPage(huge, 0, { size: PPI_72, maxPixels: Number.MAX_SAFE_INTEGER })).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
     });
 
     it('refuses a safe area past maxPixels before allocating its 40 gigabytes', () => {
-      const render = (): unknown => renderPage(pageOf('0 0 100000 100000'), 0, { size: PPI_72 });
-      expect(render).toThrow(ResourceLimitError);
-      expect(render).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+      expect(() => renderPage(pageOf('0 0 100000 100000'), 0, { size: PPI_72 })).toThrow(ResourceLimitError);
+      expect(() => renderPage(pageOf('0 0 100000 100000'), 0, { size: PPI_72 })).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
     });
 
     it('refuses a size that is not finite', () => {
-      const render = (): unknown => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: { kind: 'resolution', pixelsPerInch: 1e308 } });
-      expect(render).toThrow(ResourceLimitError);
-      expect(render).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+      expect(() => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: { kind: 'resolution', pixelsPerInch: 1e308 } })).toThrow(ResourceLimitError);
+      expect(() => renderPage(documentOf('/CropBox[0 0 4 3]'), 0, { size: { kind: 'resolution', pixelsPerInch: 1e308 } })).toThrow(
+        expect.objectContaining({ reason: 'max-render-pixels' }),
+      );
     });
   });
 });
