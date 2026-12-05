@@ -1020,7 +1020,7 @@ class Interpreter {
   private readonly draw: ((event: DrawEvent) => InterpretControl) | undefined;
   private readonly maxPathPoints: number;
   private readonly maxClipGlyphs: number;
-  // The glyphs added to clips so far on the page, which glyph procedures do not reset as they reset shownGlyphs.
+  // The glyphs added to clips so far on the page, in every stream, which nothing resets; unlike shownGlyphs, it counts text in glyph procedures too.
   private clipGlyphCount = 0;
   private drawSequence = 0;
   private rawPath: PathRecorder | undefined = undefined;
