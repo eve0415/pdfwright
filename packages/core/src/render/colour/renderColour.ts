@@ -45,6 +45,8 @@ export interface RenderColourWarning {
     | 'tint-transform-failed'
     | 'colour-space-unreadable';
   readonly detail: string;
+  /** The `reason` of the error behind the warning, where it carries one, as an InvalidProfileError does. */
+  readonly reason?: string;
 }
 
 /**
@@ -148,6 +150,8 @@ const clamped = (value: number, minimum: number, maximum: number): number => (va
 const unusable = (error: unknown): boolean => unreadable(error) || error instanceof InvalidProfileError || error instanceof InvalidArgumentError;
 
 const detailOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+const reasonOf = (error: unknown): string | undefined =>
+  error instanceof Error && 'reason' in error && typeof error.reason === 'string' ? error.reason : undefined;
 
 const memoised = (converter: Converter): ((components: ReadonlyArray<number>) => number) => {
   // At most MEMO_COLOURS colours, by their components exactly, dropped all at once when full and with the space.
@@ -326,8 +330,9 @@ export class RenderColours {
     return this.resolved(space, resources, { depth: 0, defaults: true }).space;
   }
 
-  private warn(kind: RenderColourWarning['kind'], detail: string): void {
-    this.warnings.push({ kind, detail });
+  private warn(kind: RenderColourWarning['kind'], detail: string, error?: unknown): void {
+    const reason = reasonOf(error);
+    this.warnings.push(reason === undefined ? { kind, detail } : { kind, detail, reason });
   }
 
   private read(value: PdfObject | undefined): PdfObject | undefined {
@@ -429,7 +434,7 @@ export class RenderColours {
       if (!unusable(error)) {
         throw error;
       }
-      this.warn('output-intent-unusable', detailOf(error));
+      this.warn('output-intent-unusable', detailOf(error), error);
     }
     return this.intent;
   }
@@ -584,7 +589,7 @@ export class RenderColours {
       if (!unusable(error)) {
         throw error;
       }
-      this.warn('icc-profile-unusable', detailOf(error));
+      this.warn('icc-profile-unusable', detailOf(error), error);
     }
     const alternate = this.read(dictionary.get(ALTERNATE));
     if (alternate !== undefined) {
@@ -634,7 +639,7 @@ export class RenderColours {
       if (!unusable(error)) {
         throw error;
       }
-      this.warn('calibrated-space-unusable', detailOf(error));
+      this.warn('calibrated-space-unusable', detailOf(error), error);
     }
     return holdingNothing(this.device(deviceOf(components)));
   }
@@ -814,7 +819,7 @@ export class RenderColours {
           meter.charge(FAILED_EVALUATION_BYTES);
           if (!failed) {
             failed = true;
-            this.warn('tint-transform-failed', detailOf(error));
+            this.warn('tint-transform-failed', detailOf(error), error);
           }
         }
         // The outputs clipped to the alternate space's ranges, a missing one at its minimum.

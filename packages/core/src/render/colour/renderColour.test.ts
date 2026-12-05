@@ -323,7 +323,7 @@ describe('fallbacks', () => {
       objects: [iccStream(100, 4, publishedCmykBytes, '/Alternate[/ICCBased 101 0 R]'), iccStream(101, 4, syntheticBytes)],
     });
     expect(paints.map(shown)).toStrictEqual([C1_SYNTHETIC]);
-    expect(warnings).toStrictEqual([{ kind: 'icc-profile-unusable', detail: 'ICC tags overlap' }]);
+    expect(warnings.map(warning => [warning.kind, warning.reason])).toStrictEqual([['icc-profile-unusable', 'tag-overlap']]);
   });
 
   it('falls back to the device space of N components, through the output intent but not the Default space', () => {
