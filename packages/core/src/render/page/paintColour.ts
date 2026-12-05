@@ -58,7 +58,7 @@ type ShadingFunctions =
 const isFunctionFailure = (error: unknown): error is Error =>
   error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
 
-// The built shadings' functions one call keeps, as entries and as the bytes they are counted as holding (`build`); the least recently used are dropped past either, and an entry that alone counts more than KEPT_BYTES is not kept. A failed build or evaluation is kept as its error, counted as FAILED_BYTES.
+// The built shadings' functions one call keeps, as entries and as the bytes they are counted as holding (`build`); the least recently used are dropped past either, and the newest is kept whatever it counts, alone when it counts more than KEPT_BYTES, so that a shading painted again is never built again while it stays kept. A failed build or evaluation is kept as its error, counted as FAILED_BYTES.
 const KEPT_SHADINGS = 64;
 const KEPT_BYTES = 16_777_216;
 const FAILED_BYTES = 256;
@@ -87,6 +87,8 @@ export class PaintColours {
   private shadings = new Map<PdfDictionaryEntries, ShadingFunctions>();
   private heldBytes = 0;
   private revision: number;
+  // What each object a shading's functions read is counted as holding (`countedObject`), walked once for each parsed object, a stream known by its dictionary, since each build decodes it into a new object; an edit stores new objects and changes none in place, so a count kept for an object stays true.
+  private readonly counted = new WeakMap<object, number>();
   // How many of the resolver's warnings have been forwarded.
   private forwarded = 0;
 
@@ -97,7 +99,7 @@ export class PaintColours {
     this.revision = document.objects.objectRevision;
   }
 
-  /** The bytes the kept functions of shadings are counted as holding: at most 16 MiB in all, in at most 64 shadings. */
+  /** The bytes the kept functions of shadings are counted as holding: at most 16 MiB in all, in at most 64 shadings, unless the functions of the shading painted last alone count more, which are then the only ones kept. */
   get keptBytes(): number {
     return this.heldBytes;
   }
@@ -288,20 +290,26 @@ export class PaintColours {
     }
   }
 
+  private countOf(object: PdfObject): number {
+    const key = object.kind === 'stream' ? object.dictionary : object;
+    let bytes = this.counted.get(key);
+    if (bytes === undefined) {
+      bytes = countedObject(object).bytes;
+      this.counted.set(key, bytes);
+    }
+    return bytes;
+  }
+
   private keep(shading: PdfDictionaryEntries, functions: ShadingFunctions): void {
     const previous = this.shadings.get(shading);
     if (previous !== undefined) {
       this.shadings.delete(shading);
       this.heldBytes -= previous.bytes;
     }
-    // Functions that alone count more than every kept shading may are built again at each paint, so that what is kept stays within KEPT_BYTES.
-    if (functions.bytes > KEPT_BYTES) {
-      return;
-    }
     this.shadings.set(shading, functions);
     this.heldBytes += functions.bytes;
     for (const [oldest, { bytes }] of this.shadings) {
-      if (this.shadings.size <= KEPT_SHADINGS && this.heldBytes <= KEPT_BYTES) {
+      if (this.shadings.size <= 1 || (this.shadings.size <= KEPT_SHADINGS && this.heldBytes <= KEPT_BYTES)) {
         break;
       }
       this.shadings.delete(oldest);
@@ -323,7 +331,7 @@ export class PaintColours {
         if (object === undefined) {
           throw new ParseError('a function object cannot be read', 0);
         }
-        const bytes = key === undefined ? 0 : countedObject(object).bytes;
+        const bytes = key === undefined ? 0 : this.countOf(object);
         held.bytes += bytes;
         let result = object;
         if (object.kind === 'stream') {
@@ -361,7 +369,7 @@ export class PaintColours {
       const functions = this.read(entry);
       const array = functions?.kind === 'array';
       if (functions !== undefined && (entry.kind !== 'reference' || array)) {
-        held.bytes += countedObject(functions).bytes;
+        held.bytes += this.countOf(functions);
       }
       const built = (array ? functions.items : [entry]).map(item => {
         const streams = new WeakMap<PdfObject, Uint8Array>();

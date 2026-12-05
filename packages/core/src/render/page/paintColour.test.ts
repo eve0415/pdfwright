@@ -610,10 +610,11 @@ const wide = (count: number): ReadonlyArray<TestObject> => [
   },
 ];
 
-// The processed bytes renderPage charges for `paints` paints of the shading made of `objects`, or what a cap of `cap` bytes throws.
-const spent = (objects: ReadonlyArray<TestObject>, paints: number, cap: number = Number.MAX_SAFE_INTEGER): number => {
+// The processed bytes renderPage charges for `paints` paints of the shading made of `objects`, or what a cap of `cap` bytes throws, from a document that keeps up to `parsedObjectCacheBytes` of parsed objects.
+const spent = (objects: ReadonlyArray<TestObject>, paints: number, cap: number = Number.MAX_SAFE_INTEGER, parsedObjectCacheBytes?: number): number => {
   const document = loadDocument(
     textPdfBytes({ pages: [{ content: `1 1 2 1 re W n ${'/S1 sh '.repeat(paints)}`, resources: '/Shading<</S1 100 0 R>>', entries: SMALL }], objects }),
+    parsedObjectCacheBytes === undefined ? {} : { parsedObjectCacheBytes },
   );
   const budget = createBudget([document]);
   budget.run(() => renderPage(document, 0, { size: PPI_72, maxProcessedBytes: cap }));
@@ -622,6 +623,10 @@ const spent = (objects: ReadonlyArray<TestObject>, paints: number, cap: number =
 
 // The processed bytes each paint of the shading made of `objects` charges after the first.
 const perPaint = (objects: ReadonlyArray<TestObject>): number => (spent(objects, 3) - spent(objects, 1)) / 2;
+
+// The same from a document that keeps every object it parses, so that reading a shading again gives the same object.
+const perPaintCached = (objects: ReadonlyArray<TestObject>): number =>
+  (spent(objects, 3, Number.MAX_SAFE_INTEGER, 1_073_741_824) - spent(objects, 1, Number.MAX_SAFE_INTEGER, 1_073_741_824)) / 2;
 
 describe('the Function of a shading painted again', () => {
   // One evaluation of an exponential function with no C0 charges 192 for the evaluation and 96 for its output: 288; of a stitching function of 100 exponential subfunctions, 192, 16 for the stitching function, 5 for each subfunction and 96 for the costliest of them: 804.
@@ -841,10 +846,23 @@ describe('what the kept functions of shadings are counted as holding', () => {
     expect(rows.filter(row => row.counted < row.estimate)).toStrictEqual([]);
   });
 
-  it('keeps functions counted at 16 MiB and none counted one byte more', () => {
+  it('keeps functions counted at 16 MiB, and functions counted one byte more alone, dropping those kept before', () => {
     const base = keptBytes(padded(100, 52_000, 0), [100]);
     const pad = LIMIT - base;
-    expect([pad > 0, keptBytes(padded(100, 52_000, pad), [100]), keptBytes(padded(100, 52_000, pad + 1), [100])]).toStrictEqual([true, LIMIT, 0]);
+    expect([
+      pad > 0,
+      keptBytes(padded(100, 52_000, pad), [100]),
+      keptBytes(padded(100, 52_000, pad + 1), [100]),
+      keptBytes([...padded(110, 1, 0), ...padded(100, 52_000, pad)], [110, 100]),
+      keptBytes([...padded(110, 1, 0), ...padded(100, 52_000, pad + 1)], [110, 100]),
+    ]).toStrictEqual([true, LIMIT, LIMIT + 1, LIMIT, LIMIT + 1]);
+  });
+
+  it('builds the functions of a shading counted past 16 MiB once however often it is painted', () => {
+    // Shading 100's functions count more than 16 MiB with a pad of 200,000 bytes and less without it, and one evaluation of either charges the same, so each paint after the first charges the same for both only when neither is built again.
+    const over = padded(100, 52_000, 200_000);
+    const under = padded(100, 52_000, 0);
+    expect([keptBytes(over, [100]) > LIMIT, keptBytes(under, [100]) < LIMIT, perPaintCached(over) - perPaintCached(under)]).toStrictEqual([true, true, 0]);
   });
 
   it('keeps two shadings counted at 16 MiB together, and drops the first for one byte more', () => {
