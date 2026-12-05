@@ -1,20 +1,22 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticCffGlyph, SyntheticCffOptions } from '../../testing/syntheticCff.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
-import type { CannotDrawReason, GlyphOutlineResult } from './fontOutlines.ts';
-import type { GlyphPath } from './glyphPath.ts';
+import type { CannotDrawReason, FontOutlines, GlyphOutlineResult } from './fontOutlines.ts';
+import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../../testing/pdfBuilder.ts';
 import { dictNumber, syntheticCff, syntheticCffTable } from '../../testing/syntheticCff.ts';
-import { syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
+import { i16, syntheticFontTables, syntheticSfnt, syntheticTrueType, u16, u32 } from '../../testing/syntheticTrueType.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
@@ -48,8 +50,8 @@ interface Loaded {
   readonly font: FontModel;
 }
 
-const load = (font: string, objects: ReadonlyArray<TestObject>): Loaded => {
-  const source = fontDocument([{ number: 10, body: font }, ...objects]);
+const load = (font: string, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): Loaded => {
+  const source = fontDocument([{ number: 10, body: font }, ...objects], options);
   return { source, font: inOperation(() => new FontCache(source, undefined).font(pdfReference(10, 0), '10.0')) };
 };
 
@@ -59,6 +61,15 @@ const glyphsOf = (font: FontModel, shown: Uint8Array): ReadonlyArray<FontGlyph> 
     throw new Error(`the string does not split: ${result.kind}`);
   }
   return result.glyphs;
+};
+
+// The two glyphs of a string of two codes.
+const pairOf = (glyphs: ReadonlyArray<FontGlyph>): readonly [FontGlyph, FontGlyph] => {
+  const [first, second] = glyphs;
+  if (first === undefined || second === undefined || glyphs.length !== 2) {
+    throw new Error('the string does not have two codes');
+  }
+  return [first, second];
 };
 
 const bytesOf = (shown: Uint8Array | string): Uint8Array => (typeof shown === 'string' ? latin1Bytes(shown) : shown);
@@ -78,12 +89,12 @@ const outlinesOf = (
 // A result with its cannot-draw detail, which is prose, left out.
 type Summary =
   | Exclude<GlyphOutlineResult, { readonly kind: 'cannot-draw' }>
-  | { readonly kind: 'cannot-draw'; readonly reason: CannotDrawReason; readonly offset: number | undefined; readonly advance: number | undefined };
+  | { readonly kind: 'cannot-draw'; readonly reason: CannotDrawReason; readonly offset: number | undefined; readonly pdfWidth: number | undefined };
 
 const summary = (result: GlyphOutlineResult): Summary =>
-  result.kind === 'cannot-draw' ? { kind: result.kind, reason: result.reason, offset: result.offset, advance: result.advance } : result;
+  result.kind === 'cannot-draw' ? { kind: result.kind, reason: result.reason, offset: result.offset, pdfWidth: result.pdfWidth } : result;
 
-const cannotDraw = (reason: CannotDrawReason, advance: number | undefined, offset?: number): Summary => ({ kind: 'cannot-draw', reason, offset, advance });
+const cannotDraw = (reason: CannotDrawReason, pdfWidth: number | undefined, offset?: number): Summary => ({ kind: 'cannot-draw', reason, offset, pdfWidth });
 
 const path = (verbs: ReadonlyArray<number>, points: ReadonlyArray<number>): GlyphPath => ({ verbs: Uint8Array.from(verbs), points: Float64Array.from(points) });
 
@@ -94,12 +105,25 @@ const cffBox = (x0: number, y0: number, x1: number, y1: number): GlyphPath =>
 // The rectangle syntheticTrueType writes for a box: four on-curve points from the lower left corner clockwise, closed back to it.
 const trueTypeBox = (x0: number, y0: number, x1: number, y1: number): GlyphPath => path([MOVE, LINE, LINE, LINE, CLOSE], [x0, y0, x0, y1, x1, y1, x1, y0]);
 
-const outline = (glyph: number, glyphPath: GlyphPath, advance: number | undefined): GlyphOutlineResult => ({
+type Outline = Extract<GlyphOutlineResult, { readonly kind: 'outline' }>;
+
+const outline = (glyph: number, glyphPath: GlyphPath, programAdvance: number | undefined, pdfWidth?: number): Outline => ({
   kind: 'outline',
   glyph,
   path: glyphPath,
-  advance,
+  programAdvance,
+  pdfWidth,
 });
+
+const pathOf = (result: GlyphOutlineResult): GlyphPath => {
+  if (result.kind !== 'outline') {
+    throw new Error(`the result is ${result.kind}, not an outline`);
+  }
+  return result.path;
+};
+
+// An outline as a font whose dictionary gives every code the width `pdfWidth` draws it.
+const widthOf = (result: Outline, pdfWidth: number): Outline => ({ ...result, pdfWidth });
 
 const BOXES = [
   [0, 0, 50, 60],
@@ -149,12 +173,9 @@ const codes = (...cids: ReadonlyArray<number>): Uint8Array => Uint8Array.from(ci
 
 describe('a Type 0 font with a CIDFontType0 descendant', () => {
   it.each([0, 1, 2] as const)('maps each CID through the charset of a CID-keyed program, charset format %i, with the matrix of its Font DICT', format => {
-    expect(outlinesOf(type0Font('/Identity-H', CID_FONT_TYPE0), cidFontType0C(cidKeyed(format)), codes(9, 5, 6, 7))).toStrictEqual([
-      CID_OUTLINES[3],
-      CID_OUTLINES[1],
-      CID_OUTLINES[2],
-      CID_OUTLINES[0],
-    ]);
+    expect(outlinesOf(type0Font('/Identity-H', CID_FONT_TYPE0), cidFontType0C(cidKeyed(format)), codes(9, 5, 6, 7))).toStrictEqual(
+      [CID_OUTLINES[3], CID_OUTLINES[1], CID_OUTLINES[2], CID_OUTLINES[0]].map(result => widthOf(result, 1000)),
+    );
   });
 
   it('takes the CIDs an embedded CMap stream gives the codes', () => {
@@ -162,23 +183,17 @@ describe('a Type 0 font with a CIDFontType0 descendant', () => {
       number: 13,
       body: streamBody('/Type/CMap', '1 begincodespacerange <00> <FF> endcodespacerange 3 begincidchar <41> 6 <42> 9 <43> 5 endcidchar'),
     };
-    expect(outlinesOf(type0Font('13 0 R', CID_FONT_TYPE0), [...cidFontType0C(cidKeyed(2)), cmap], 'ABCD')).toStrictEqual([
-      CID_OUTLINES[2],
-      CID_OUTLINES[3],
-      CID_OUTLINES[1],
-      CID_OUTLINES[0],
-    ]);
+    expect(outlinesOf(type0Font('13 0 R', CID_FONT_TYPE0), [...cidFontType0C(cidKeyed(2)), cmap], 'ABCD')).toStrictEqual(
+      [CID_OUTLINES[2], CID_OUTLINES[3], CID_OUTLINES[1], CID_OUTLINES[0]].map(result => widthOf(result, 1000)),
+    );
   });
 
   it('takes the CID as the glyph index of a name-keyed program, not as a SID through its charset', () => {
     // The charset gives glyph 1 SID 2 and glyph 2 SID 1, so a lookup through it swaps CIDs 1 and 2.
     const bytes = cffTable({ glyphs: [CFF_GLYPHS[0], { ...CFF_GLYPHS[1], sid: 2 }, { ...CFF_GLYPHS[2], sid: 1 }, { ...CFF_GLYPHS[3], sid: 3 }] });
-    expect(outlinesOf(type0Font('/Identity-H', CID_FONT_TYPE0), cidFontType0C(bytes), codes(1, 2, 3, 4))).toStrictEqual([
-      CFF_OUTLINES[1],
-      CFF_OUTLINES[2],
-      CFF_OUTLINES[3],
-      CFF_OUTLINES[0],
-    ]);
+    expect(outlinesOf(type0Font('/Identity-H', CID_FONT_TYPE0), cidFontType0C(bytes), codes(1, 2, 3, 4))).toStrictEqual(
+      [CFF_OUTLINES[1], CFF_OUTLINES[2], CFF_OUTLINES[3], CFF_OUTLINES[0]].map(result => widthOf(result, 1000)),
+    );
   });
 });
 
@@ -353,21 +368,16 @@ describe('a Type 0 font with a CIDFontType2 descendant', () => {
   const bytes = syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [] });
 
   it('takes the CID as the glyph index under CIDToGIDMap Identity', () => {
-    expect(outlinesOf(type0Font('/Identity-H', cidFont('/CIDToGIDMap/Identity')), fontFile2(4, bytes), codes(1, 2, 3, 4))).toStrictEqual([
-      TRUE_TYPE_OUTLINES[1],
-      TRUE_TYPE_OUTLINES[2],
-      TRUE_TYPE_OUTLINES[3],
-      TRUE_TYPE_OUTLINES[0],
-    ]);
+    expect(outlinesOf(type0Font('/Identity-H', cidFont('/CIDToGIDMap/Identity')), fontFile2(4, bytes), codes(1, 2, 3, 4))).toStrictEqual(
+      [TRUE_TYPE_OUTLINES[1], TRUE_TYPE_OUTLINES[2], TRUE_TYPE_OUTLINES[3], TRUE_TYPE_OUTLINES[0]].map(result => widthOf(result, 1000)),
+    );
   });
 
   it('takes the glyph index a CIDToGIDMap stream gives the CID', () => {
     const map: TestObject = { number: 13, body: streamBody('/Filter/ASCIIHexDecode', '0000000300010002>') };
-    expect(outlinesOf(type0Font('/Identity-H', cidFont('/CIDToGIDMap 13 0 R')), [...fontFile2(4, bytes), map], codes(1, 2, 3))).toStrictEqual([
-      TRUE_TYPE_OUTLINES[3],
-      TRUE_TYPE_OUTLINES[1],
-      TRUE_TYPE_OUTLINES[2],
-    ]);
+    expect(outlinesOf(type0Font('/Identity-H', cidFont('/CIDToGIDMap 13 0 R')), [...fontFile2(4, bytes), map], codes(1, 2, 3))).toStrictEqual(
+      [TRUE_TYPE_OUTLINES[3], TRUE_TYPE_OUTLINES[1], TRUE_TYPE_OUTLINES[2]].map(result => widthOf(result, 1000)),
+    );
   });
 });
 
@@ -393,7 +403,7 @@ describe('cannot-draw', () => {
     ],
     ['a FontFile3 without a Subtype', descriptor(32, '/FontFile3 12 0 R'), [program('', named)], 'unsupported-program'],
     ['a bare CFF2 program', descriptor(32, '/FontFile3 12 0 R'), [program('/Subtype/Type1C', Uint8Array.of(2, 0, 5, 0, 0))], 'cff2'],
-  ] as const)('gives the reason for %s, with the advance from the widths', (_, fontDescriptor, objects, reason) => {
+  ] as const)('gives the reason for %s, with the width from the font dictionary', (_, fontDescriptor, objects, reason) => {
     expect(outlinesOf(simpleFont('Type1', WIDTHS), [fontDescriptor, ...objects], 'AB').map(summary)).toStrictEqual([
       cannotDraw(reason, 500),
       cannotDraw(reason, 250),
@@ -451,7 +461,7 @@ describe('cannot-draw', () => {
     });
     expect(outlinesOf(simpleFont('Type1', WIDTHS), type1C(table.bytes), 'AB').map(summary)).toStrictEqual([
       cannotDraw('damaged', 500, table.layout.charStrings + 9),
-      outline(2, path([MOVE, LINE, CLOSE], [0, 0, 5, 5]), 250),
+      outline(2, path([MOVE, LINE, CLOSE], [0, 0, 5, 5]), 250, 250),
     ]);
   });
 
@@ -467,17 +477,17 @@ describe('cannot-draw', () => {
     });
     expect(outlinesOf(simpleFont('TrueType', `/Encoding/WinAnsiEncoding${WIDTHS}`), fontFile2(32, bytes), 'AB').map(summary)).toStrictEqual([
       cannotDraw('damaged', 500, 46),
-      TRUE_TYPE_OUTLINES[2],
+      widthOf(TRUE_TYPE_OUTLINES[2], 250),
     ]);
   });
 
-  it('gives cid-unknown, with no advance, for a code whose CID only an unsupplied predefined CMap could give', () => {
+  it('gives cid-unknown, with no width, for a code whose CID only an unsupplied predefined CMap could give', () => {
     const cmap: TestObject = {
       number: 13,
       body: streamBody('/Type/CMap', '/UniJIS-UTF16-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0041> 5 endcidchar'),
     };
     const results = outlinesOf(type0Font('13 0 R', `${CID_FONT_TYPE0}/W[5[500]]`), [...cidFontType0C(cidKeyed(0)), cmap], codes(0x41, 0x42));
-    expect(results.map(summary)).toStrictEqual([CID_OUTLINES[1], cannotDraw('cid-unknown', undefined)]);
+    expect(results.map(summary)).toStrictEqual([widthOf(CID_OUTLINES[1], 500), cannotDraw('cid-unknown', undefined)]);
   });
 });
 
@@ -485,25 +495,26 @@ describe('the cache', () => {
   const bytes = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
 
   it('keeps each result under the font key and glyph index, and returns it on the next call without reading the glyph again', () => {
-    const loaded = load(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), type1C(bytes));
+    const loaded = load(simpleFont('Type1', `/Encoding/WinAnsiEncoding${WIDTHS}`), type1C(bytes));
     const cache = new GlyphOutlineCache();
-    const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, cache));
-    const [a, b] = glyphsOf(loaded.font, latin1Bytes('AB'));
-    if (a === undefined || b === undefined) {
-      throw new Error('the string has two codes');
-    }
+    const work = { points: 0, components: 0 };
+    const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, cache, work));
+    const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
     const first = inOperation(() => outlines.outline(a));
     const size = cache.size;
-    expect([first, cache.get('10.0', 1)]).toStrictEqual([CFF_OUTLINES[1], first]);
-    expect(inOperation(() => outlines.outline(a))).toBe(first);
-    expect(cache.size).toBe(size);
-    // A result placed in the cache for glyph 2 is what the next call for B returns.
-    const placed = outline(2, cffBox(1, 2, 3, 4), 7);
+    expect([first, cache.get('10.0', 1), { ...work }]).toStrictEqual([widthOf(CFF_OUTLINES[1], 500), first, { points: 5, components: 0 }]);
+    const again = inOperation(() => outlines.outline(a));
+    expect([again, work, cache.size]).toStrictEqual([first, { points: 5, components: 0 }, size]);
+    expect(pathOf(again)).toBe(pathOf(first));
+    // A result placed in the cache for glyph 2 is what the next call for B returns, with B's width.
+    const placed = outline(2, cffBox(1, 2, 3, 4), 7, 8);
     cache.set('10.0', 2, placed);
-    expect(inOperation(() => outlines.outline(b))).toBe(placed);
+    const taken = inOperation(() => outlines.outline(b));
+    expect(taken).toStrictEqual(widthOf(placed, 250));
+    expect(pathOf(taken)).toBe(placed.path);
   });
 
-  it('gives a cannot-draw result taken from the cache the advance of the code asked for', () => {
+  it('gives a cannot-draw result taken from the cache the width of the code asked for', () => {
     // Codes 0x41 and 0x42 both select glyph 1, the second through a supplement, and the widths give them 500 and 250.
     // Glyph 1's reserved operator 2 follows the CharStrings INDEX header (a count of 2 bytes, an offSize byte and 3 one-byte offsets), .notdef's endchar and one operand byte.
     const damaged = syntheticCffTable({
@@ -518,10 +529,7 @@ describe('the cache', () => {
     const loaded = load(simpleFont('Type1', WIDTHS), type1C(damaged.bytes));
     const cache = new GlyphOutlineCache();
     const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, cache));
-    const [a, b] = glyphsOf(loaded.font, latin1Bytes('AB'));
-    if (a === undefined || b === undefined) {
-      throw new Error('the string has two codes');
-    }
+    const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
     const first = inOperation(() => outlines.outline(a));
     const size = cache.size;
     const second = inOperation(() => outlines.outline(b));
@@ -530,8 +538,401 @@ describe('the cache', () => {
       cannotDraw('damaged', 250, damaged.layout.charStrings + 8),
       size,
     ]);
-    // A cannot-draw result placed in the cache for glyph 1 comes back with the advance of the code asked for.
-    cache.set('10.0', 1, { kind: 'cannot-draw', reason: 'damaged', detail: 'placed', offset: 3, advance: 1 });
-    expect(inOperation(() => outlines.outline(b))).toStrictEqual({ kind: 'cannot-draw', reason: 'damaged', detail: 'placed', offset: 3, advance: 250 });
+    // A cannot-draw result placed in the cache for glyph 1 comes back with the width of the code asked for.
+    cache.set('10.0', 1, { kind: 'cannot-draw', reason: 'damaged', detail: 'placed', offset: 3, pdfWidth: 1 });
+    expect(inOperation(() => outlines.outline(b))).toStrictEqual({ kind: 'cannot-draw', reason: 'damaged', detail: 'placed', offset: 3, pdfWidth: 250 });
+  });
+});
+
+interface DamagedProgram {
+  readonly bytes: Uint8Array;
+  readonly offset: number;
+}
+
+// A name-keyed program over NAMED_GLYPHS with the built-in encoding `keying` describes, which `patch` damages, given where the Encoding starts, returning the offset of the damage.
+// The Encoding sits after the CharStrings INDEX and before the Private DICT, so a count that runs past the Private DICT runs past the table.
+const damagedEncoding = (
+  keying: { readonly encoding: ReadonlyArray<number>; readonly encodingFormat?: 0 | 1; readonly supplements?: ReadonlyArray<readonly [number, number]> },
+  patch: (bytes: Uint8Array, encoding: number) => number,
+): DamagedProgram => {
+  const table = syntheticCffTable({ name: 'Test', characters: [], glyphs: NAMED_GLYPHS, keying: { kind: 'name', ...keying } });
+  const bytes = table.bytes.slice();
+  return { bytes, offset: patch(bytes, table.layout.auxiliary) };
+};
+
+describe('a damaged built-in Encoding', () => {
+  it.each([
+    [
+      'a format other than 0 or 1',
+      () =>
+        damagedEncoding({ encoding: ROTATED }, (bytes, encoding) => {
+          bytes[encoding] = 2;
+          return encoding;
+        }),
+    ],
+    [
+      'a format 0 code count past the table',
+      () =>
+        damagedEncoding({ encoding: ROTATED }, (bytes, encoding) => {
+          bytes[encoding + 1] = 255;
+          return encoding;
+        }),
+    ],
+    [
+      'a format 1 range count past the table',
+      () =>
+        damagedEncoding({ encoding: [0x61, 0x62, 0x63], encodingFormat: 1 }, (bytes, encoding) => {
+          bytes[encoding + 1] = 255;
+          return encoding;
+        }),
+    ],
+    [
+      'supplements past the table',
+      () =>
+        // The supplement count follows the format byte, the code count and three codes.
+        damagedEncoding({ encoding: ROTATED, supplements: [[0x5a, 34]] }, (bytes, encoding) => {
+          bytes[encoding + 5] = 255;
+          return encoding + 5;
+        }),
+    ],
+  ] as const)('gives damaged with the offset for %s, for every code the built-in encoding selects', (_, fixture) => {
+    const { bytes, offset } = fixture();
+    expect(outlinesOf(simpleFont('Type1', WIDTHS), type1C(bytes), 'AB').map(summary)).toStrictEqual([
+      cannotDraw('damaged', 500, offset),
+      cannotDraw('damaged', 250, offset),
+    ]);
+  });
+
+  it('draws the codes Differences names through the charset, since only the others need the Encoding', () => {
+    const { bytes, offset } = damagedEncoding({ encoding: ROTATED }, (data, encoding) => {
+      data[encoding] = 2;
+      return encoding;
+    });
+    expect(outlinesOf(simpleFont('Type1', `/Encoding<</Differences[66/A]>>${WIDTHS}`), type1C(bytes), 'AB').map(summary)).toStrictEqual([
+      cannotDraw('damaged', 500, offset),
+      widthOf(CFF_OUTLINES[1], 250),
+    ]);
+  });
+});
+
+describe('the program the descriptor embeds', () => {
+  const named = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } });
+
+  it('reads FontFile3 when the descriptor has both FontFile2 and FontFile3', () => {
+    const trueType = syntheticTrueType({
+      name: 'Test',
+      glyphs: TRUE_TYPE_GLYPHS,
+      characters: [
+        [0x41, 2],
+        [0x42, 3],
+        [0x43, 1],
+      ],
+    });
+    const cff: TestObject = { number: 14, body: streamBody('/Subtype/Type1C/Filter/ASCIIHexDecode', hex(named)) };
+    expect(
+      outlinesOf(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), [descriptor(32, '/FontFile2 12 0 R/FontFile3 14 0 R'), program('', trueType), cff], 'ABCD'),
+    ).toStrictEqual([CFF_OUTLINES[1], CFF_OUTLINES[2], CFF_OUTLINES[3], CFF_OUTLINES[0]]);
+  });
+
+  it('gives damaged, with no offset, for a program stream that cannot be decoded', () => {
+    const objects = [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: streamBody('/Subtype/Type1C/Filter/FlateDecode', 'not deflate data') }];
+    expect(outlinesOf(simpleFont('Type1', WIDTHS), objects, 'AB').map(summary)).toStrictEqual([cannotDraw('damaged', 500), cannotDraw('damaged', 250)]);
+  });
+
+  it('gives damaged, with no offset, for an OpenType program with neither a CFF nor a glyf table', () => {
+    const bytes = syntheticSfnt(
+      [
+        ...syntheticFontTables({ name: 'Test', glyphs: CFF_GLYPHS, characters: [] }, 'truetype', false),
+        ['maxp', [...u32(0x00_00_50_00), ...u16(CFF_GLYPHS.length)]],
+      ],
+      'truetype',
+    );
+    expect(outlinesOf(simpleFont('TrueType', WIDTHS), embedded(32, 'FontFile3', '/Subtype/OpenType', bytes), 'AB').map(summary)).toStrictEqual([
+      cannotDraw('damaged', 500),
+      cannotDraw('damaged', 250),
+    ]);
+  });
+
+  it('reads a decoded program of exactly maxDecodedBytes and throws ResourceLimitError for one a byte past it', () => {
+    const at = load(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), type1C(named), { maxDecodedBytes: named.length });
+    const [a] = glyphsOf(at.font, latin1Bytes('A'));
+    const past = load(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), type1C(named), { maxDecodedBytes: named.length - 1 });
+    const [b] = glyphsOf(past.font, latin1Bytes('A'));
+    if (a === undefined || b === undefined) {
+      throw new Error('the string has one code');
+    }
+    expect(inOperation(() => fontOutlines(at.source, at.font, new GlyphOutlineCache()).outline(a))).toStrictEqual(CFF_OUTLINES[1]);
+    const outlines = inOperation(() => fontOutlines(past.source, past.font, new GlyphOutlineCache()));
+    expect(() => inOperation(() => outlines.outline(b))).toThrow(ResourceLimitError);
+    expect(() => inOperation(() => outlines.outline(b))).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+});
+
+describe('a TrueType program under a Type 0 font', () => {
+  const bytes = syntheticTrueType({ name: 'Test', glyphs: TRUE_TYPE_GLYPHS, characters: [] });
+
+  it('takes the CID as the glyph index under a CIDFontType0 descendant', () => {
+    expect(outlinesOf(type0Font('/Identity-H', CID_FONT_TYPE0), fontFile2(4, bytes), codes(3, 1, 2, 4))).toStrictEqual(
+      [TRUE_TYPE_OUTLINES[3], TRUE_TYPE_OUTLINES[1], TRUE_TYPE_OUTLINES[2], TRUE_TYPE_OUTLINES[0]].map(result => widthOf(result, 1000)),
+    );
+  });
+
+  it.each([
+    ['a name other than Identity', '/CIDToGIDMap/Other', []],
+    ['a stream that cannot be decoded', '/CIDToGIDMap 13 0 R', [{ number: 13, body: streamBody('/Filter/FlateDecode', 'not deflate data') }]],
+  ] as const)('gives damaged, with no offset, under a CIDFontType2 descendant whose CIDToGIDMap is %s', (_, map, objects) => {
+    expect(outlinesOf(type0Font('/Identity-H', cidFont(map)), [...fontFile2(4, bytes), ...objects], codes(1, 2)).map(summary)).toStrictEqual([
+      cannotDraw('damaged', 1000),
+      cannotDraw('damaged', 1000),
+    ]);
+  });
+});
+
+describe('widths', () => {
+  it("gives each code the font dictionary's width, beside the program's advance, also when a second code takes the cached outline of the same glyph", () => {
+    // Codes 0x41 and 0x42 both select glyph 1, whose advance in the program is 500, the second through a supplement; the widths give them 750 and 250.
+    const bytes = cffTable({ glyphs: [CFF_GLYPHS[0], { ...CFF_GLYPHS[1], sid: 34 }], keying: { kind: 'name', encoding: [0x41], supplements: [[0x42, 34]] } });
+    const loaded = load(simpleFont('Type1', '/FirstChar 65/LastChar 66/Widths[750 250]'), type1C(bytes));
+    const work = { points: 0, components: 0 };
+    const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), work));
+    const [a, b] = pairOf(glyphsOf(loaded.font, latin1Bytes('AB')));
+    const first = inOperation(() => outlines.outline(a));
+    const second = inOperation(() => outlines.outline(b));
+    expect([first, second, work]).toStrictEqual([
+      outline(1, CFF_OUTLINES[1].path, 500, 750),
+      outline(1, CFF_OUTLINES[1].path, 500, 250),
+      { points: 5, components: 0 },
+    ]);
+    expect(pathOf(second)).toBe(pathOf(first));
+  });
+});
+
+// The result for each glyph of `shown` and the work after each, through one fontOutlines value.
+const readWithWork = (font: string, objects: ReadonlyArray<TestObject>, shown: Uint8Array): Array<readonly [GlyphOutlineResult, OutlineWork]> => {
+  const loaded = load(font, objects);
+  const work = { points: 0, components: 0 };
+  const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), work));
+  return glyphsOf(loaded.font, shown).map(glyph => [inOperation(() => outlines.outline(glyph)), { ...work }]);
+};
+
+describe('the work counter', () => {
+  // Glyph 4 places glyph 1, four points, and glyph 2, three points, moved right by 300.
+  const bytes = syntheticTrueType({
+    name: 'Test',
+    glyphs: [...TRUE_TYPE_GLYPHS, { advance: 600, box: [10, 0, 500, 200], components: [{ glyph: 1 }, { glyph: 2, offset: [300, 0], words: true }] }],
+    characters: [],
+  });
+  const font = type0Font('/Identity-H', cidFont('/CIDToGIDMap/Identity'));
+
+  it('adds the points of a CFF glyph once, and nothing when the same glyph is read again', () => {
+    expect(
+      readWithWork(
+        simpleFont('Type1', '/Encoding/WinAnsiEncoding'),
+        type1C(cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED } })),
+        latin1Bytes('BAB'),
+      ),
+    ).toStrictEqual([
+      [CFF_OUTLINES[2], { points: 5, components: 0 }],
+      [CFF_OUTLINES[1], { points: 10, components: 0 }],
+      [CFF_OUTLINES[2], { points: 10, components: 0 }],
+    ]);
+  });
+
+  it('adds the points a TrueType composite reads and copies and its component records, and nothing when the same glyph is read again', () => {
+    // Each component's points are read and copied into the composite, 2 × (4 + 3), and the composite's seven points are copied into the outline.
+    const composite = outline(
+      4,
+      path([MOVE, LINE, LINE, LINE, CLOSE, MOVE, QUADRATIC, CLOSE], [10, 0, 10, 100, 110, 100, 110, 0, 300, 0, 400, 200, 500, 0]),
+      600,
+      1000,
+    );
+    expect(readWithWork(font, fontFile2(4, bytes), codes(4, 4))).toStrictEqual([
+      [composite, { points: 21, components: 2 }],
+      [composite, { points: 21, components: 2 }],
+    ]);
+  });
+
+  it('adds the points of a simple TrueType glyph as read and as copied into the outline', () => {
+    expect(readWithWork(font, fontFile2(4, bytes), codes(1, 1))).toStrictEqual([
+      [widthOf(TRUE_TYPE_OUTLINES[1], 1000), { points: 8, components: 0 }],
+      [widthOf(TRUE_TYPE_OUTLINES[1], 1000), { points: 8, components: 0 }],
+    ]);
+  });
+
+  it('adds only the points copied into the outline for a glyph read before as a component', () => {
+    expect(readWithWork(font, fontFile2(4, bytes), codes(4, 1)).map(([, work]) => work)).toStrictEqual([
+      { points: 21, components: 2 },
+      { points: 25, components: 2 },
+    ]);
+  });
+});
+
+describe('the origin of a TrueType outline', () => {
+  it.each([
+    [1000, [100, 0, 100, 500, 400, 500, 400, 0], 700],
+    [2000, [50, 0, 50, 250, 200, 250, 200, 0], 350],
+  ] as const)(
+    'moves the outline by lsb − xMin, so that the first phantom point lies on the origin, at %i units per em',
+    (unitsPerEm, points, programAdvance) => {
+      // The glyf header gives xMin 300 and the points run from x 300 to 600, while hmtx gives the glyph a left side bearing of 100.
+      const shifted = {
+        advance: 700,
+        box: [100, 0, 400, 500],
+        data: [...u16(1), ...i16(300, 0, 600, 500), ...u16(3, 0), 1, 1, 1, 1, ...i16(300, 0, 300, 0), ...i16(0, 500, 0, -500)],
+      } as const satisfies SyntheticGlyph;
+      const bytes = syntheticTrueType({ name: 'Test', glyphs: [TRUE_TYPE_GLYPHS[0], shifted], characters: [], unitsPerEm });
+      expect(outlinesOf(type0Font('/Identity-H', cidFont('/CIDToGIDMap/Identity')), fontFile2(4, bytes), codes(1))).toStrictEqual([
+        outline(1, path([MOVE, LINE, LINE, LINE, CLOSE], points), programAdvance, 1000),
+      ]);
+    },
+  );
+});
+
+describe('damaged programs', () => {
+  // The values each byte of a program is changed to in turn.
+  const VALUES = [0x00, 0x01, 0x7f, 0x80, 0xff] as const;
+
+  // Every truncation of `bytes`, and every change of one byte to one of VALUES other than the byte there, each with a description.
+  function* damaged(bytes: Uint8Array): Generator<readonly [string, Uint8Array]> {
+    for (let length = 0; length < bytes.length; length++) {
+      yield [`cut to ${String(length)} bytes`, bytes.slice(0, length)];
+    }
+    for (const [at, byte] of bytes.entries()) {
+      for (const value of VALUES) {
+        if (value !== byte) {
+          const changed = bytes.slice();
+          changed[at] = value;
+          yield [`byte ${String(at)} set to ${String(value)}`, changed];
+        }
+      }
+    }
+  }
+
+  // The shapes of font this file reads, each with the program it embeds and a string that reads every glyph.
+  const namedCff = cffTable({ glyphs: NAMED_GLYPHS, keying: { kind: 'name', encoding: ROTATED, supplements: [[0x5a, 34]] } });
+  const sweepTrueType = syntheticTrueType({
+    name: 'Test',
+    glyphs: [
+      ...TRUE_TYPE_GLYPHS,
+      { advance: 600, box: [10, 0, 500, 200], components: [{ glyph: 1 }, { glyph: 2, offset: [300, 0], words: true, flags: 0x02_00 }] },
+    ],
+    characters: [],
+    cmapSubtables: [
+      {
+        platform: 3,
+        encoding: 0,
+        format: 4,
+        mappings: [
+          [0x41, 1],
+          [0x42, 2],
+          [0x43, 3],
+          [0x44, 4],
+        ],
+      },
+      {
+        platform: 3,
+        encoding: 1,
+        format: 4,
+        mappings: [
+          [0x41, 4],
+          [0x42, 3],
+          [0x43, 2],
+          [0x44, 1],
+        ],
+      },
+      {
+        platform: 1,
+        encoding: 0,
+        format: 0,
+        mappings: [
+          [0x41, 2],
+          [0x42, 4],
+          [0x43, 1],
+          [0x44, 3],
+        ],
+      },
+    ],
+    post: { names: [0, 'one', 'two', 'three', 'four'] },
+    omit: ['name', 'OS/2', 'vhea', 'vmtx'],
+  });
+  const shapes: ReadonlyArray<readonly [string, string, Uint8Array, (bytes: Uint8Array) => ReadonlyArray<TestObject>, Uint8Array]> = [
+    ['Type1C with WinAnsiEncoding', simpleFont('Type1', '/Encoding/WinAnsiEncoding'), namedCff, type1C, latin1Bytes('ABCD')],
+    ['Type1C without an Encoding', simpleFont('Type1'), namedCff, type1C, latin1Bytes('ABCZD')],
+    ['Type1C with Differences', simpleFont('Type1', '/Encoding<</Differences[66/A/B]>>'), namedCff, type1C, latin1Bytes('ABCD')],
+    ['CIDFontType0C', type0Font('/Identity-H', CID_FONT_TYPE0), cidKeyed(2), cidFontType0C, codes(9, 5, 6, 7)],
+    ['TrueType, Symbolic, without an Encoding', simpleFont('TrueType'), sweepTrueType, bytes => fontFile2(4, bytes), latin1Bytes('ABCDE')],
+    [
+      'TrueType, Nonsymbolic, WinAnsiEncoding',
+      simpleFont('TrueType', '/Encoding/WinAnsiEncoding'),
+      sweepTrueType,
+      bytes => fontFile2(32, bytes),
+      latin1Bytes('ABCDE'),
+    ],
+    [
+      'TrueType, neither flag, MacRomanEncoding',
+      simpleFont('TrueType', '/Encoding/MacRomanEncoding'),
+      sweepTrueType,
+      bytes => fontFile2(0, bytes),
+      latin1Bytes('ABCDE'),
+    ],
+    [
+      'TrueType, Nonsymbolic, Differences',
+      simpleFont('TrueType', '/Encoding<</Differences[65/four/two/missing]>>'),
+      sweepTrueType,
+      bytes => fontFile2(32, bytes),
+      latin1Bytes('ABC'),
+    ],
+    ['CIDFontType2', type0Font('/Identity-H', cidFont('/CIDToGIDMap/Identity')), sweepTrueType, bytes => fontFile2(4, bytes), codes(1, 2, 3, 4, 5)],
+    ['TrueType under CIDFontType0', type0Font('/Identity-H', CID_FONT_TYPE0), sweepTrueType, bytes => fontFile2(4, bytes), codes(1, 2, 3, 4, 5)],
+    [
+      'OpenType wrapping CFF',
+      simpleFont('Type1'),
+      syntheticCff({ name: 'Test', glyphs: NAMED_GLYPHS, characters: [], keying: { kind: 'name', encoding: ROTATED }, omit: ['name', 'OS/2'] }),
+      bytes => embedded(32, 'FontFile3', '/Subtype/OpenType', bytes),
+      latin1Bytes('ABCD'),
+    ],
+    [
+      'OpenType wrapping glyf',
+      simpleFont('TrueType', '/Encoding/WinAnsiEncoding'),
+      sweepTrueType,
+      bytes => embedded(32, 'FontFile3', '/Subtype/OpenType', bytes),
+      latin1Bytes('ABCDE'),
+    ],
+  ];
+
+  it.each(shapes)('throw nothing but ResourceLimitError for every truncation and changed byte of the program of %s', (_, font, bytes, objects, shown) => {
+    const kinds = (program: Uint8Array): Array<GlyphOutlineResult['kind']> => {
+      const loaded = load(font, objects(program));
+      const outlines = inOperation(() => fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache()));
+      return glyphsOf(loaded.font, shown).map(glyph => inOperation(() => outlines.outline(glyph)).kind);
+    };
+    expect(kinds(bytes).every(kind => kind === 'outline')).toBe(true);
+    const escaped: Array<string> = [];
+    for (const [damage, program] of damaged(bytes)) {
+      const loaded = load(font, objects(program));
+      const glyphs = glyphsOf(loaded.font, shown);
+      const record = (where: string, error: unknown): void => {
+        if (!(error instanceof ResourceLimitError)) {
+          escaped.push(`${damage}, ${where}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+        }
+      };
+      // Each glyph is read in a try of its own, so that a ResourceLimitError for one glyph cannot hide what a later one throws.
+      inOperation(() => {
+        let outlines: FontOutlines | undefined;
+        try {
+          outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache());
+        } catch (error) {
+          record('fontOutlines', error);
+        }
+        for (const [index, glyph] of glyphs.entries()) {
+          try {
+            outlines?.outline(glyph);
+          } catch (error) {
+            record(`glyph ${String(index)} of the string`, error);
+          }
+        }
+      });
+    }
+    expect(escaped).toStrictEqual([]);
   });
 });
