@@ -8,6 +8,8 @@ import { PATH_CLOSE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
@@ -222,6 +224,74 @@ describe('text clips', () => {
     const page = text('BT /F1 5 Tf 1 Tc 4 Tr 1 2 Td (AB) Tj ET 1 0 0 rg 0 3 8 2 re f');
     expect(page.warnings).toStrictEqual(FONT_WARNING);
     expect(rowsOf(page)).toStrictEqual(['........', '.GGG.GG.', '.RRR.RR.', '.RRR.RR.', '.GGG.GG.', '.GGG.GG.', '........']);
+  });
+});
+
+// An embedded TrueType program whose space is a glyph with no outline and 200 units wide, whose A is a box 300 by 200 units, and whose B is one contour of three points on a line, an outline that encloses no area.
+const OUTLINES = syntheticTrueType({
+  name: 'Outlines',
+  unitsPerEm: 1000,
+  glyphs: [
+    { advance: 500 },
+    { advance: 200 },
+    { advance: 300, box: [0, 0, 300, 200] },
+    {
+      advance: 300,
+      box: [0, 100, 300, 100],
+      contours: [
+        [
+          [0, 100, true],
+          [300, 100, true],
+          [150, 100, true],
+        ],
+      ],
+    },
+  ],
+  characters: [
+    [0x20, 1],
+    [0x41, 2],
+    [0x42, 3],
+  ],
+});
+const hexOf = (bytes: Uint8Array): string => `${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;
+
+// `content` on an 8 by 6 page at one pixel a point, y up, with that program as F1: at 10 points from (0, 1) a space advances 2, so an A after it covers x 2 to 5, y 1 to 3, which are columns 2 to 4 and rows 3 and 4.
+const embedded = (content: string): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 8 6]' }],
+        objects: [
+          {
+            number: 100,
+            body: `<</Type/Font/Subtype/TrueType/BaseFont/Outlines/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 66/Widths[200 ${'0 '.repeat(32)}300 300]/FontDescriptor 101 0 R>>`,
+          },
+          { number: 101, body: '<</Type/FontDescriptor/FontName/Outlines/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
+          { number: 102, body: streamBody('/Filter/ASCIIHexDecode', hexOf(OUTLINES)) },
+        ],
+      }),
+    ),
+    0,
+    { size: PPI_72 },
+  );
+
+const BLUE_PAGE = '0 0 1 rg 0 0 8 6 re f';
+
+describe('text clips of glyphs without outlines', () => {
+  // ISO 32000-1:2008, 9.3.6: "If no glyphs are shown or if the only glyphs shown have no outlines (for example, if they are ASCII SPACE characters (20h)), no clipping shall occur."
+  it.each([
+    ['one space in render mode 7', 'BT /F1 10 Tf 7 Tr 0 1 Td ( ) Tj ET'],
+    ['three spaces in render mode 4', 'BT /F1 10 Tf 4 Tr 0 1 Td (   ) Tj ET'],
+  ])('leaves the clip as it was after a text object that shows %s', (_, clip) => {
+    expect(drawn(embedded(`${clip} ${BLUE_PAGE}`))).toStrictEqual(clean(['BBBBBBBB', 'BBBBBBBB', 'BBBBBBBB', 'BBBBBBBB', 'BBBBBBBB', 'BBBBBBBB']));
+  });
+
+  // A glyph with an outline clips, even to nothing: a contour that encloses no area leaves no pixel, and beside it a space adds nothing to the A.
+  it.each([
+    ['an outline of no area', 'BT /F1 10 Tf 7 Tr 0 1 Td ( B) Tj ET', ['........', '........', '........', '........', '........', '........']],
+    ['a space and a box', 'BT /F1 10 Tf 7 Tr 0 1 Td ( A) Tj ET', ['........', '........', '........', '..BBB...', '..BBB...', '........']],
+  ])('clips to the glyphs that have outlines after a text object that shows %s', (_, clip, rows) => {
+    expect(drawn(embedded(`${clip} ${BLUE_PAGE}`))).toStrictEqual(clean(rows));
   });
 });
 

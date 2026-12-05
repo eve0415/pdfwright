@@ -59,7 +59,7 @@ const roundByte = (value: number): number => Math.floor(value + 0.5);
 
 /**
  * The clip of each paint, built from the interpreter's chain of clip nodes (ISO 32000-1:2008, 8.5.4) and kept per node while the node is in the current chain.
- * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once.
+ * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once; a text clip node none of whose glyphs has an outline is its parent's clip.
  * A text clip node charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is scanned, and the pixels of its mask as cells, beside what flattening and scanning each glyph charge.
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
@@ -216,9 +216,11 @@ export class ClipChain {
       return shapePath(shape, multiply(multiply(GLYPH_SPACE, glyph.matrix), this.device));
     };
     let union: Bounds | undefined;
+    let outlined = false;
     for (const glyph of node.glyphs) {
       const { subpaths } = pathOf(glyph);
       checkSubpaths(subpaths);
+      outlined ||= subpaths.length > 0;
       const box = controlBounds(subpaths);
       if (box !== undefined) {
         union =
@@ -231,6 +233,10 @@ export class ClipChain {
                 bottom: Math.max(union.bottom, box.bottom),
               };
       }
+    }
+    // ISO 32000-1:2008, 9.3.6: when the only glyphs shown have no outlines, such as spaces, no clipping occurs; outlines that enclose no area clip to nothing.
+    if (!outlined) {
+      return { clip: parent, bytes: 0 };
     }
     if (union === undefined) {
       return { clip: NOTHING, bytes: 0 };
