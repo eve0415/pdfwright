@@ -43,7 +43,7 @@ const phaseRemainder = (phase: number, period: number): number => {
 
 /**
  * Restarts the same normalized phase in each subpath, per ISO 32000-1:2008, 8.4.3.6.
- * Each dash step is added to `work` as it is taken, and so is each entry the constructor reads in checking the lengths and in finding where the phase starts the pattern; those reads do not count against the step limit.
+ * Each dash step is added to `work` as it is taken, and so is each entry the constructor reads in checking the lengths, a pattern of more than 65,536 entries included, and in finding where the phase starts the pattern; those reads do not count against the step limit.
  */
 export class DashPattern {
   private readonly lengths: ReadonlyArray<number>;
@@ -55,11 +55,11 @@ export class DashPattern {
   constructor(lengths: ReadonlyArray<number>, phase: number, work?: GeometryWork) {
     this.lengths = lengths;
     this.work = work;
+    this.count(lengths.length);
     if (lengths.length > MAX_DASH_STEPS) {
       throw this.limit();
     }
     this.size = even(lengths.length) ? lengths.length : lengths.length * 2;
-    this.count(lengths.length);
     let total = 0;
     for (const length of lengths) {
       if (!Number.isFinite(length) || length < 0) {

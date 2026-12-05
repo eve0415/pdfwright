@@ -68,6 +68,26 @@ it('reduces a phase equal to one fractional dash period to zero', () => {
   expect(new DashPattern(lengths, 0.1 + 0.2).runs(lines, false)).toStrictEqual([{ points: [p(0, 0), p(0.1, 0)], closed: false }]);
 });
 
+// A pattern of 65,536 entries is read whole; one of 65,537 is refused, its entries counted as read all the same.
+it('counts the entries of a pattern at the entry limit and of one past it before refusing it', () => {
+  const atLimit = geometryWork();
+  new DashPattern(
+    Array.from({ length: 65_536 }, () => 1),
+    0,
+    atLimit,
+  );
+  const past = geometryWork();
+  expect(
+    () =>
+      new DashPattern(
+        Array.from({ length: 65_537 }, () => 1),
+        0,
+        past,
+      ),
+  ).toThrow(expect.objectContaining({ reason: 'render-dash-steps' }));
+  expect([atLimit.dashSteps, past.dashSteps]).toStrictEqual([65_536, 65_537]);
+});
+
 it('counts each entry the pattern reads and each step it takes as dash steps of the work', () => {
   const work = geometryWork();
   // The constructor reads both entries, then passes the first, 2 long, to start 0.5 into the gap.

@@ -133,6 +133,14 @@ const paintCharge = (path: string, paint: string): number => {
   return processedBytes(page(paint)) - processedBytes(page('n'));
 };
 
+// A stroke of the rectangle x 0 to 10, y 5 to 6 under a dash array of 65,537 entries in a graphics state parameter dictionary, or the same path ended by `operator`.
+const longDash = (operator: string): PageSource => ({
+  content: `q /D0 gs 1 w 0 5 10 1 re ${operator} Q 0 0 1 1 re f`,
+  cropBox: '0 0 10 10',
+  resources: '/ExtGState<</D0 100 0 R>>',
+  objects: [{ number: 100, body: `<</D[[${' 1'.repeat(65_537)}] 0]>>` }],
+});
+
 describe('renderPage limits', () => {
   describe('what ends the page', () => {
     it('throws max-processed-bytes one byte below what the page processes, and draws the page at exactly that many', () => {
@@ -224,6 +232,11 @@ describe('renderPage limits', () => {
     // The rectangle x 0 to 1e6, y 5 to 6 flattens to three lines and a closure; the dash [0.001] reads its one entry and takes 65,537 steps along the first side before the step limit throws: (4 + 1 + 65,537) × 16 bytes.
     it('charges a stroke the segments and dash steps it took before it passed the dash step limit', () => {
       expect(paintCharge('q [0.001] 0 d 1 w 0 5 1000000 1 re', 'S')).toBe((4 + 1 + 65_537) * 16);
+    });
+
+    // A graphics state parameter dictionary's dash array, an object of its own, can hold more entries than an operand array: one of 65,537 is refused before a step is taken, after the rectangle's four segments are flattened and every entry is read, (4 + 65,537) × 16 bytes.
+    it('charges a stroke the entries of a dash array past the dash step limit', () => {
+      expect(processedBytes(longDash('S')) - processedBytes(longDash('n'))).toBe((4 + 65_537) * 16);
     });
 
     // The triangle lies beyond the page's bottom left corner, where the guard band projects every point to one and flattening emits nothing; the coverage mode test still takes three steps in one sweep of three pieces, a byte each.
