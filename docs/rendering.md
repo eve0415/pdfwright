@@ -143,7 +143,19 @@ The built-in CMYK profile is an assumption made for rendering only. It is a corr
 
 ## Render revisions
 
-`@pdfwright/core/render` exports a positive integer `RENDER_REVISION`, starting at 1. For the pages its render revision test pins, identical input and options produce identical RGBA samples from `renderPage` and identical PNG bytes from `encodePng` in Node, Chromium, Cloudflare Workers, Bun and Deno while the revision stays the same.
+`@pdfwright/core/render` exports a positive integer `RENDER_REVISION`, starting at 1. For the pages its render revision test pins, identical input and options produce identical RGBA samples from `renderPage` and identical PNG bytes from `encodePng` in Node, Chromium, Cloudflare Workers, Bun and Deno while the revision stays the same. Each page is drawn at 144 pixels per inch without a warning.
+
+| Pinned page     | What it draws                                                                                                                          |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `fillRules`     | A star and two nested squares wound the same way, filled under the nonzero rule and under the even-odd rule.                           |
+| `strokes`       | Open polylines with each cap style and join style, a dashed curve with round caps, and a rectangle filled and stroked.                 |
+| `clips`         | Fills inside a rectangular clip, a curved clip and the clip of two TrueType glyphs in render mode 7.                                   |
+| `trueTypeText`  | Simple and composite glyphs of an embedded TrueType font under a skewing text matrix, filled, stroked, and filled and stroked.         |
+| `cffText`       | Glyphs of an embedded CFF font with horizontal scaling and character spacing.                                                          |
+| `type3Text`     | A Type 3 glyph set with `d0` that paints in its own colour and one set with `d1` that paints in the fill colour with an even-odd hole. |
+| `colourSpaces`  | Fills in DeviceCMYK, an Indexed space, a Separation space with a Type 2 tint transform, DeviceGray and DeviceRGB.                      |
+| `constantAlpha` | A fill and a stroke at constant alpha 0.3 over opaque fills.                                                                           |
+| `rotatedPage`   | A page rotated 90 degrees clockwise with a CropBox inside its MediaBox and a UserUnit of 2.                                            |
 
 | Revision | What changed                                                                                                                                    |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
