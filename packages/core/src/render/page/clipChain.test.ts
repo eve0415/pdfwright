@@ -5,6 +5,7 @@ import type { RenderedPage } from '../renderPage.ts';
 import { describe, expect, it } from 'vitest';
 
 import { PATH_CLOSE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
+import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -158,6 +159,20 @@ const quarter = (content: string): RenderedPage => page(content, '0 0 4 3', 90);
 const triangles = (count: number): RenderedPage =>
   page(`0 0 1.5 1 re W n 1 0 0 rg ${Array.from({ length: count }, () => '0.5 0 m 3 0.5 l 0.5 1 l h').join(' ')} f`, '0 0 2 1', 72);
 
+// The processed bytes renderPage charges for `triangles(count)`.
+const trianglesCharge = (count: number): number => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        { content: `0 0 1.5 1 re W n 1 0 0 rg ${Array.from({ length: count }, () => '0.5 0 m 3 0.5 l 0.5 1 l h').join(' ')} f`, entries: '/CropBox[0 0 2 1]' },
+      ],
+    }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+  return budget.processedBytes.spent;
+};
+
 describe('fractional rectangle clip edges', () => {
   // At 90 pixels per inch the 4 by 3 point page is 5 by 3.75 pixels, so its last row lies three quarters on the page: a fill of the whole page covers it by three quarters, as the page's own clip does, and not by three quarters of three quarters, whether the fill is scanned in accumulate mode or, traced twice, in overlapping mode. A stroke 1.5 wide along y = 1 covers device rows 1.5625 to 3.4375, 0.4375 of the last row, which lies within the page and is not multiplied by it.
   it('covers a pixel on a fractional side of the page by the area of the paint on the page', () => {
@@ -176,6 +191,13 @@ describe('fractional rectangle clip edges', () => {
   // The triangle (0.5, 0), (3, 0.5), (0.5, 1), 3 flattened segments, clipped to x 0 to 1.5 holds 5: (1.5, 0.2), (1.5, 0.5), (1.5, 0.8), (0.5, 1) and the closing line. It covers 0.45 of pixel 0 and 0.35 of pixel 1 left of 1.5; 13,107 copies clip to 65,535 segments and are drawn exactly, while 13,108 would clip to 65,540, past the 65,536 a path holds, and are scanned unclipped, pixel 1's 0.6 then multiplied by the clip's half of it.
   it('clips a fill of up to 65,536 clipped segments to the rectangle and multiplies a larger one by its area', () => {
     expect([drawn(triangles(13_107)), drawn(triangles(13_108))]).toStrictEqual([clean(['fg']), clean(['fh'])]);
+  });
+
+  // Each copy adds the same reading, flattening and scanning work, and the 5 segments clipping emits for it at 16 bytes each, 80; when clipping gives up at the 13,108th copy, the 65,540 segments it emitted are charged as the 65,535 of 13,107 copies were, plus that copy's 5, so the step past the limit costs what a step below it does, and the next copy, which clipping never reaches, costs 80 less.
+  it('charges the segments clipping to the rectangle emitted when it gives up past 65,536 of them', () => {
+    const [below, at, past, beyond] = [13_106, 13_107, 13_108, 13_109].map(count => trianglesCharge(count));
+    const step = (at ?? 0) - (below ?? 0);
+    expect([(past ?? 0) - (at ?? 0), (beyond ?? 0) - (past ?? 0)]).toStrictEqual([step, step - 80]);
   });
 
   // The triangle (1, 0), (2, 1), (1, 1), whose slanted side is a curve with its control points on the chord, lies half in pixel 1; the clip to x 0 to 1.5 keeps the part of it left of 1.5, 0.5 − 0.125 = 0.375 of the pixel.

@@ -7,6 +7,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { flattenPath } from './flatten.ts';
 import { clipToBox, guardBandPath } from './guardBand.ts';
+import { geometryWork } from './path.ts';
 import { RenderMemory } from './renderMemory.ts';
 import { scanCoverage } from './scan.ts';
 
@@ -181,6 +182,17 @@ describe('clipToBox', () => {
     const box = { left: 0, top: 0, right: 1, bottom: 1 };
     const segments = clipToBox(zigzag(1), box)?.subpaths.reduce((sum, { points, closed }) => sum + points.length + (closed ? 1 : 0), 0);
     expect({ segments, past: clipToBox(zigzag(2), box) }).toStrictEqual({ segments: 65_536, past: undefined });
+  });
+
+  // The work clipping does is counted whichever way it ends: the 65,536 segments of the clipped zigzag, the 65,537 of the one it stops at, and nothing for a path it returns unchanged.
+  it('counts the segments it emits when it clips, when it gives up and not when nothing changes', () => {
+    const box = { left: 0, top: 0, right: 1, bottom: 1 };
+    const counted = (path: FlatPath): number => {
+      const work = geometryWork();
+      clipToBox(path, box, work);
+      return work.segments;
+    };
+    expect([counted(zigzag(1)), counted(zigzag(2)), counted(flat(point(0.5, 0), point(1, 1), point(0, 1)))]).toStrictEqual([65_536, 65_537, 0]);
   });
 
   // Interpolated from (3.5, 3.5), the end with the smaller y, the crossing of y = 8 rounds to 0.7999999999999998, and from (0.5, 8.5) it would round to 0.8; both directions interpolate from the first.

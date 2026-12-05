@@ -99,9 +99,6 @@ export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) =>
   }
 };
 
-// The segments of a flat path: its lines and its closing lines.
-const segmentsOf = (path: FlatPath): number => path.subpaths.reduce((sum, { points, closed }) => sum + points.length + (closed ? 1 : 0), 0);
-
 /** Flattens a device path at a tenth of a pixel, charging each segment it emitted, a throw included. */
 export const chargedFlatten = (charges: RenderCharges, path: DevicePath): FlatPath => withWork(charges, work => flattenPath(path, {}, work));
 
@@ -149,7 +146,7 @@ export interface PartCoverage {
 
 /**
  * Computes the coverage of a device-space path under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the path covers no pixel of the clip and the buffer.
- * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel, clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged when clipping changes it, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
+ * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel, clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
  * It charges the coverage mode test's steps, 16 bytes per segment flattening emits, a throw of a flattening limit included, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when `use` returns, a throw included; the scan's own scratch is reserved on top of it and released before `use` is called.
  */
@@ -162,10 +159,7 @@ export const withCoverage = <T>(
 ): T => {
   const chosen = mode ?? coverageModeOf(path.subpaths, chargeModeSteps);
   const flattened = chargedFlatten(surface.charges, guardBandPath(path, surface.guard));
-  const clipped = clipToBox(flattened, clip.rect);
-  if (clipped !== undefined && clipped !== flattened) {
-    surface.charges.segments(segmentsOf(clipped));
-  }
+  const clipped = withWork(surface.charges, work => clipToBox(flattened, clip.rect, work));
   const flat = clipped ?? flattened;
   const { target } = surface;
   let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));

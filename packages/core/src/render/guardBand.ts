@@ -1,4 +1,4 @@
-import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSegment, PathSubpath, Point } from './path.ts';
+import type { Bounds, DevicePath, FlatPath, FlatSubpath, GeometryWork, PathSegment, PathSubpath, Point } from './path.ts';
 
 import { MAX_PATH_SEGMENTS, checkPoint, samePoint } from './path.ts';
 
@@ -178,8 +178,9 @@ export const guardBandPath = (path: DevicePath, guard: Bounds): DevicePath => {
  * The path then covers exactly the part of its inside that lies in the box, so that a pixel on a fractional side of the box is covered by the area of that part rather than by a product of the path's coverage and the box's.
  * A subpath whose points all lie inside the box is kept as it is, and so is a path all of whose subpaths are.
  * Each line can gain up to four points where it crosses the side lines, so the result is undefined when it would hold more than 65,536 line and close segments, the most a flattened path holds; clipping stops at the subpath that passes them.
+ * When clipping changes the path, or stops, the segments of the subpaths it went through, the one that passed the limit included, are added to `work.segments`; a path returned unchanged adds nothing.
  */
-export const clipToBox = (path: FlatPath, box: Bounds): FlatPath | undefined => {
+export const clipToBox = (path: FlatPath, box: Bounds, work?: GeometryWork): FlatPath | undefined => {
   const subpaths: Array<FlatSubpath> = [];
   let segments = 0;
   let changed = false;
@@ -193,9 +194,18 @@ export const clipToBox = (path: FlatPath, box: Bounds): FlatPath | undefined => 
     }
     segments += kept.points.length + (kept.closed ? 1 : 0);
     if (segments > MAX_PATH_SEGMENTS) {
+      if (work !== undefined) {
+        work.segments += segments;
+      }
       return undefined;
     }
     subpaths.push(kept);
   }
-  return changed ? { subpaths, fillRule: path.fillRule } : path;
+  if (!changed) {
+    return path;
+  }
+  if (work !== undefined) {
+    work.segments += segments;
+  }
+  return { subpaths, fillRule: path.fillRule };
 };
