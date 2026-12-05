@@ -681,6 +681,28 @@ describe('kept spaces', () => {
     expect([paints.map(shown), colours.keptBytes]).toStrictEqual([[[0, 0, 0]], 968 + 807 + 817 + 2 * colorants + 3 * 2135]);
   });
 
+  it('keeps the first 256 characters of a warning', () => {
+    // Family names of 227, 228 and 65,000 bytes: the first warning is 256 characters whole, and the others are cut to 256.
+    const families = [
+      ['A', 227],
+      ['B', 228],
+      ['C', 65_000],
+    ] as const;
+    const { colours } = paintsOf({
+      pages: [
+        {
+          content: families.map(([letter]) => `/${letter} cs 0 0 1 1 re f`).join(' '),
+          resources: `/ColorSpace<<${families.map(([letter, length]) => `/${letter}/${letter.repeat(length)}`).join('')}>>`,
+        },
+      ],
+    });
+    expect(colours.warnings.map(warning => warning.detail)).toStrictEqual([
+      `${'A'.repeat(227)} is not a colour space family`,
+      `${'B'.repeat(228)} is not a colour space famil`,
+      'C'.repeat(256),
+    ]);
+  });
+
   it('records each warning once and at most 1,024 warnings', () => {
     // A missing space, resolved three times, warns once; 1,025 unknown families, each kept by its name, warn of the first 1,024.
     const { colours } = paintsOf({ pages: [{ content: '' }] });

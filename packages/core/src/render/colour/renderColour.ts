@@ -106,6 +106,8 @@ const KEPT_BYTES = 16 * 1024 * 1024;
 const ROW_CACHE_SLOTS = 65_536;
 // The warnings one resolver records, each kind and detail once.
 const MAX_WARNINGS = 1024;
+// The characters a warning's detail keeps; a family name may run to the lexer's token limit.
+const DETAIL_CHARACTERS = 256;
 // How deep colour spaces may nest within one another, as conversion to CMYK allows.
 const MAX_SPACE_DEPTH = 32;
 
@@ -324,7 +326,7 @@ const profileBytes = (profile: IccProfile): number => PROFILE_FACTOR * retained(
  */
 export class RenderColours {
   private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
-  /** What the resolver could not use, in the order it met it, each kind and detail once and at most 1,024 in all, so that a space met again, or read again after the kept spaces are dropped, adds nothing. */
+  /** What the resolver could not use, in the order it met it, each detail cut to its first 256 characters, each kind and detail once and at most 1,024 in all, so that a space met again, or read again after the kept spaces are dropped, adds nothing. */
   readonly warnings: Array<RenderColourWarning> = [];
   private readonly warned = new Set<string>();
   // The kept spaces by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none.
@@ -369,7 +371,11 @@ export class RenderColours {
     return this.resolved(space, resources, { depth: 0, defaults: true }).space;
   }
 
-  private warn(kind: RenderColourWarning['kind'], detail: string, error?: unknown): void {
+  private warn(kind: RenderColourWarning['kind'], whole: string, error?: unknown): void {
+    // Rebuilt from its characters, since a slice of a string can keep the whole string alive.
+    const detail = Array.from(whole.slice(0, 2 * DETAIL_CHARACTERS))
+      .slice(0, DETAIL_CHARACTERS)
+      .join('');
     const key = `${kind} ${detail}`;
     if (this.warnings.length >= MAX_WARNINGS || this.warned.has(key)) {
       return;
