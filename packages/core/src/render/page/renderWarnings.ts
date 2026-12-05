@@ -8,7 +8,7 @@
  * - `pattern-approximated`: a tiling pattern drawn in one flat colour;
  * - `paint-not-drawn`: one object skipped, or glyphs of a text paint skipped alone, one warning for each reason (subject the paint's sequence and the position of the first glyph skipped for that reason, the count of them in the detail), or one glyph drawn as a box past a glyph outline limit (subject the font's key and the glyph's index in its program), with `reason` naming the limit or error that skipped it;
  * - `content-unreadable`: content the interpreter could not read and did not draw: a content stream that cannot be decoded, an object or nested stream that cannot be read, which alone is skipped, or content it cannot parse, which ends the content being read: the rest of the page's content streams, which are read as one (ISO 32000-1:2008, 7.8.2), or the rest of the form, pattern cell, glyph procedure or appearance it is in; a resource the content names that its resource dictionary does not define, or defines as something other than the object the operator needs, whose operator then draws or sets nothing; a text-showing operator with no font set; an operator whose operands are wrong, which is skipped whole and leaves what it would draw out; and a form or pattern that is already being drawn, which is not drawn again; a missing resource is reported once for each category and name, text with no font set once, and a skipped operator once for each operator;
- * - `warnings-truncated`: the warnings past the first 256 were dropped, with their count in the detail.
+ * - `warnings-truncated`: warnings past the 256 kept were dropped, with their count in the detail; a warning the content interpreter reports (`content-unreadable`, and `font-not-drawn` for a font it could not read) is kept in place of a renderer warning, so the renderer's warnings are the ones dropped while any is kept.
  */
 export type RenderWarningKind =
   | 'icc-profile-unusable'
@@ -48,35 +48,64 @@ const cut = (text: string): string =>
         .slice(0, MAX_WARNING_CHARACTERS)
         .join('');
 
+// A kept warning, its key, and whether it reports what the content interpreter found, which a renderer warning never displaces.
+interface Kept {
+  readonly key: string;
+  readonly warning: RenderWarning;
+  forwarded: boolean;
+}
+
 /**
- * The warnings of one page: one per kind and subject (a font's key, an image's reference, a paint's sequence, a colour warning's detail), the first kept, each subject and detail cut to its first 256 code points, so that subjects alike in those are one subject.
+ * The warnings of one page: one per kind and subject (a font's key, an image's reference, the stream that holds an object with no identity of its own, a colour warning's detail), the first kept, each subject and detail cut to its first 256 code points, so that subjects alike in those are one subject.
  * It keeps at most 256 warnings and their keys, and past that counts every warning whose key is not a kept one, repeats included, so its memory does not grow with the warnings a page produces; it is dropped when the call returns.
+ * A forwarded warning, one the content interpreter found, is kept within the 256 in place of the renderer's warning added last when the store is full, which is then counted as dropped, so that renderer warnings never crowd out what the interpreter reports; it is dropped only when all 256 kept warnings are forwarded ones.
  */
 export class RenderWarnings {
-  private readonly kept: Array<RenderWarning> = [];
-  private readonly keys = new Set<string>();
+  private readonly kept: Array<Kept> = [];
+  private readonly keys = new Map<string, Kept>();
   private dropped = 0;
 
+  /** Adds a warning the renderer found. */
   add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+    this.keep(kind, subject, detail, reason, false);
+  }
+
+  /** Adds a warning the content interpreter found; one whose key is already kept from the renderer marks that warning forwarded, as if it had been added so. */
+  addForwarded(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+    this.keep(kind, subject, detail, reason, true);
+  }
+
+  private keep(kind: RenderWarningKind, subject: string, detail: string, reason: string | undefined, forwarded: boolean): void {
     const key = `${kind}\u0000${cut(subject)}`;
-    if (this.keys.has(key)) {
+    const found = this.keys.get(key);
+    if (found !== undefined) {
+      found.forwarded ||= forwarded;
       return;
     }
     if (this.kept.length === MAX_RENDER_WARNINGS) {
       this.dropped++;
-      return;
+      const displaced = forwarded ? this.kept.findLastIndex(entry => !entry.forwarded) : -1;
+      if (displaced < 0) {
+        return;
+      }
+      const [removed] = this.kept.splice(displaced, 1);
+      if (removed !== undefined) {
+        this.keys.delete(removed.key);
+      }
     }
-    this.keys.add(key);
     const kept = cut(detail);
-    this.kept.push(reason === undefined ? { kind, detail: kept } : { kind, detail: kept, reason });
+    const entry: Kept = { key, warning: reason === undefined ? { kind, detail: kept } : { kind, detail: kept, reason }, forwarded };
+    this.keys.set(key, entry);
+    this.kept.push(entry);
   }
 
   /** The kept warnings in the order they were first added, then a `warnings-truncated` warning when any were dropped. */
   list(): ReadonlyArray<RenderWarning> {
+    const kept = this.kept.map(({ warning }) => warning);
     return this.dropped === 0
-      ? [...this.kept]
+      ? kept
       : [
-          ...this.kept,
+          ...kept,
           { kind: 'warnings-truncated', detail: `${String(this.dropped)} further warnings were not kept past the first ${String(MAX_RENDER_WARNINGS)}` },
         ];
   }

@@ -314,7 +314,7 @@ const render = (
   for (const { code, detail } of result.warnings) {
     const found = forwarded(code, detail);
     if (found !== undefined) {
-      warn(found.kind, found.subject, detail);
+      warnings.addForwarded(found.kind, found.subject, detail);
     }
   }
   return { width, height, rgba, warnings: warnings.list() };

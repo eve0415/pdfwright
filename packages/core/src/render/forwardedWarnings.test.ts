@@ -4,6 +4,7 @@ import type { RenderedPage } from './renderPage.ts';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { renderPage } from './renderPage.ts';
@@ -143,6 +144,29 @@ describe('warnings forwarded from the interpreter', () => {
         },
         { kind: 'content-unreadable', detail: 'Do at offset 5 of content stream 0: the XObject resource Im9 is not defined' },
         { kind: 'content-unreadable', detail: 'Do at offset 349 of content stream 0: the XObject resource Im8 is not defined' },
+      ]);
+    });
+  });
+
+  describe('past the most warnings a page keeps', () => {
+    // 300 image XObjects, each its own object, give 300 renderer warnings, more than the 256 a page keeps, before the missing XObject is forwarded.
+    const images = Array.from({ length: 300 }, (_, index) => ({
+      number: 100 + index,
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'A'),
+    }));
+
+    it('keeps the forwarded warning in place of the renderer warning added last', () => {
+      const page = render({
+        content: `/Nope Do ${images.map((_, index) => `/I${String(index)} Do`).join(' ')}`,
+        resources: `/XObject<<${images.map(({ number }, index) => `/I${String(index)} ${String(number)} 0 R`).join('')}>>`,
+        objects: images,
+      });
+      expect([page.warnings.map(({ kind }) => kind), page.warnings.slice(255)]).toStrictEqual([
+        [...Array.from({ length: 255 }, () => 'image-not-drawn'), 'content-unreadable', 'warnings-truncated'],
+        [
+          { kind: 'content-unreadable', detail: 'Do at offset 6 of content stream 0: the XObject resource Nope is not defined' },
+          { kind: 'warnings-truncated', detail: '45 further warnings were not kept past the first 256' },
+        ],
       ]);
     });
   });

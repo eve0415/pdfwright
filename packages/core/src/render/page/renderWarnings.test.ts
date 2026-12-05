@@ -106,4 +106,49 @@ describe('RenderWarnings', () => {
     expect(warnings.list().at(-1)).toStrictEqual(truncated(2));
     expect(warnings.list()).toHaveLength(257);
   });
+
+  describe('forwarded warnings', () => {
+    const unreadable = { kind: 'content-unreadable', detail: 'forwarded' } as const;
+
+    it('keeps a forwarded warning added to 255 renderer warnings beside them, with no truncation warning', () => {
+      const warnings = distinct(255);
+      warnings.addForwarded('content-unreadable', 'resource:XObject:Nope', 'forwarded');
+      expect(warnings.list()).toStrictEqual([...firstKept(255), unreadable]);
+    });
+
+    it('keeps a forwarded warning added to 256 renderer warnings in place of the renderer warning added last, which is counted as dropped', () => {
+      const warnings = distinct(256);
+      warnings.addForwarded('content-unreadable', 'resource:XObject:Nope', 'forwarded');
+      expect(warnings.list()).toStrictEqual([...firstKept(255), unreadable, truncated(1)]);
+    });
+
+    it('keeps a renderer warning whose key a forwarded warning joined in place of an earlier renderer warning', () => {
+      const warnings = distinct(255);
+      warnings.add('font-not-drawn', '100.0', 'from the renderer');
+      warnings.addForwarded('font-not-drawn', '100.0', 'from the interpreter');
+      warnings.addForwarded('content-unreadable', 'resource:XObject:Nope', 'forwarded');
+      expect(warnings.list()).toStrictEqual([...firstKept(254), { kind: 'font-not-drawn', detail: 'from the renderer' }, unreadable, truncated(1)]);
+    });
+
+    it('drops a renderer warning added after forwarded warnings filled the store, and a forwarded one only when every kept warning is forwarded', () => {
+      const warnings = new RenderWarnings();
+      for (let index = 0; index < 256; index++) {
+        warnings.addForwarded('content-unreadable', `operator:${String(index)}`, `forwarded ${String(index)}`);
+      }
+      warnings.add('image-not-drawn', 'image 0', 'dropped');
+      warnings.addForwarded('content-unreadable', 'operator:256', 'dropped');
+      const list = warnings.list();
+      expect(list.slice(0, 256)).toStrictEqual(
+        Array.from({ length: 256 }, (_, index) => ({ kind: 'content-unreadable', detail: `forwarded ${String(index)}` })),
+      );
+      expect(list.slice(256)).toStrictEqual([truncated(2)]);
+    });
+
+    it('counts a displaced renderer warning added again as dropped', () => {
+      const warnings = distinct(256);
+      warnings.addForwarded('content-unreadable', 'resource:XObject:Nope', 'forwarded');
+      warnings.add('image-not-drawn', 'image 255', 'again');
+      expect(warnings.list()).toStrictEqual([...firstKept(255), unreadable, truncated(2)]);
+    });
+  });
 });
