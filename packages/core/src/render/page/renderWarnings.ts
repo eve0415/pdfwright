@@ -1,13 +1,13 @@
 /**
  * What a render warning reports:
  * - `icc-profile-unusable`, `calibrated-space-unusable`, `default-space-unusable`, `output-intent-unusable`, `indexed-lookup-short`, `tint-transform-failed`, `colour-space-unreadable`: a colour space or profile that could not be used as written, and what was drawn instead;
- * - `font-not-drawn`: a font whose glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines;
+ * - `font-not-drawn`: a font whose glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines, or a font, or a part of one, that could not be read, or whose predefined Encoding CMap is not available, so that its text is drawn from what could be read or not drawn;
  * - `image-not-drawn`: an image drawn as a grey placeholder, since images are not decoded;
  * - `transparency-approximated`: a transparency group drawn directly at its folded alpha, a paint under a soft mask drawn unmasked, or a blend mode drawn as Normal;
  * - `shading-approximated`: a shading or shading pattern drawn in one flat colour;
  * - `pattern-approximated`: a tiling pattern drawn in one flat colour;
  * - `paint-not-drawn`: one object skipped, with `reason` naming the limit or error that skipped it;
- * - `content-unreadable`: content the interpreter could not read and did not draw: a content stream that cannot be decoded, an object or nested stream that cannot be read, which alone is skipped, or content it cannot parse, which ends the content being read: the rest of the page's content streams, which are read as one (ISO 32000-1:2008, 7.8.2), or the rest of the form, pattern cell, glyph procedure or appearance it is in;
+ * - `content-unreadable`: content the interpreter could not read and did not draw: a content stream that cannot be decoded, an object or nested stream that cannot be read, which alone is skipped, or content it cannot parse, which ends the content being read: the rest of the page's content streams, which are read as one (ISO 32000-1:2008, 7.8.2), or the rest of the form, pattern cell, glyph procedure or appearance it is in; a resource the content names that its resource dictionary does not define, or defines as something other than the object the operator needs, whose operator then draws or sets nothing; a text-showing operator with no font set; and a form or pattern that is already being drawn, which is not drawn again;
  * - `warnings-truncated`: the warnings past the first 256 were dropped, with their count in the detail.
  */
 export type RenderWarningKind =

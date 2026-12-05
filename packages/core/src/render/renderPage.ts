@@ -1,3 +1,4 @@
+import type { InspectWarningCode } from '../content/inspectWarning.ts';
 import type { InterpretResult } from '../content/interpreter.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
@@ -5,7 +6,7 @@ import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
 import type { RenderSize } from './page/deviceSpace.ts';
 import type { FontProvider } from './page/drawText.ts';
-import type { RenderWarning } from './page/renderWarnings.ts';
+import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
 
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
@@ -213,6 +214,23 @@ const checked = (options: RenderPageOptions): Checked => {
   return { ...result, defaultCmykProfile: cmykProfileOf(options.defaultCmykProfile) };
 };
 
+// The render warning that reports an interpreter warning, or undefined for one that says nothing was left out: an unknown operator or one with bad operands, unbalanced marked content, a font's widths or Unicode mapping, and what optional content reading recovered from.
+// A font's `font-unreadable` and `cmap-unavailable` for its Encoding (the other `cmap-unavailable` is the CID-to-Unicode map, which only text extraction reads) leave glyphs undrawn, and a missing resource, a form that draws itself and unreadable content leave what they name undrawn.
+const forwardedKind = (code: InspectWarningCode, detail: string): RenderWarningKind | undefined => {
+  switch (code) {
+    case 'content-unreadable':
+    case 'content-cycle':
+    case 'resource-missing':
+      return 'content-unreadable';
+    case 'font-unreadable':
+      return 'font-not-drawn';
+    case 'cmap-unavailable':
+      return detail.includes(': the predefined CMap ') ? 'font-not-drawn' : undefined;
+    default:
+      return undefined;
+  }
+};
+
 const render = (
   parts: DocumentInternals,
   document: LoadedDocument,
@@ -265,9 +283,10 @@ const render = (
     chain.release();
   }
   paints.drain();
-  for (const warning of result.warnings) {
-    if (warning.code === 'content-unreadable') {
-      warn('content-unreadable', warning.detail, warning.detail);
+  for (const { code, detail } of result.warnings) {
+    const kind = forwardedKind(code, detail);
+    if (kind !== undefined) {
+      warn(kind, detail, detail);
     }
   }
   return { width, height, rgba, warnings: warnings.list() };

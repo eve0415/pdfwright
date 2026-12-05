@@ -401,3 +401,70 @@ describe('a clip that cannot be built', () => {
     expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail, reason: 'max-render-bytes' }]);
   });
 });
+
+const warnedOf = (page: RenderedPage): Array<{ readonly kind: string; readonly detail: string }> => page.warnings.map(({ kind, detail }) => ({ kind, detail }));
+const containing = (kind: string, text: string) => {
+  const detail: unknown = expect.stringContaining(text);
+  return { kind, detail };
+};
+
+describe('content the interpreter leaves out', () => {
+  const RED = '1 0 0 rg 0 5 1 1 re f';
+  const GREEN = '0 1 0 rg 2 5 1 1 re f';
+  const AROUND: ReadonlyArray<Ink> = [
+    [0, 0, 255, 0, 0, 255],
+    [2, 0, 0, 255, 0, 255],
+  ];
+  it.each([
+    ['a Do naming no XObject', `${RED} /Missing Do ${GREEN}`, 'the XObject resource Missing is not defined'],
+    ['a Do naming an object that is not a stream', `${RED} /Odd Do ${GREEN}`, 'the XObject resource Odd is not a stream'],
+    ['an sh naming no shading', `${RED} /Missing sh ${GREEN}`, 'the Shading resource Missing is not defined'],
+    ['a gs naming no ExtGState', `${RED} /Missing gs ${GREEN}`, 'the ExtGState resource Missing is not defined'],
+    ['a text-showing operator with no font set', `${RED} BT (A) Tj ET ${GREEN}`, 'no font is set'],
+  ])('warns of %s with content-unreadable, and draws the rest', (_name, content, text) => {
+    const page = render({ content, resources: '/XObject<</Odd 100 0 R>>', objects: [{ number: 100, body: '<</Length 0>>' }] });
+    expect([ink(page), warnedOf(page)]).toStrictEqual([AROUND, [containing('content-unreadable', text)]]);
+  });
+
+  it('warns of a form that draws itself with content-unreadable, once, and draws what is not recursive', () => {
+    const page = render({
+      content: `/Fm Do ${GREEN}`,
+      resources: '/XObject<</Fm 100 0 R>>',
+      objects: [form(100, '/Resources<</XObject<</Fm 100 0 R>>>>', `${RED} /Fm Do`)],
+    });
+    expect([ink(page), warnedOf(page)]).toStrictEqual([AROUND, [containing('content-unreadable', 'is already being drawn')]]);
+  });
+
+  it('warns of a font that cannot be read with font-not-drawn, naming its key, and then of the text that has no font', () => {
+    // The Encoding object of font 100 is not a dictionary that parses, so the font cannot be read and the font operator sets none.
+    const page = render({
+      content: `${RED} BT /F1 10 Tf (A) Tj ET ${GREEN}`,
+      resources: '/Font<</F1 100 0 R>>',
+      objects: [
+        { number: 100, body: '<</Type/Font/Subtype/TrueType/BaseFont/Helvetica/Encoding 101 0 R>>' },
+        { number: 101, body: '<<<<' },
+      ],
+    });
+    expect([ink(page), warnedOf(page)]).toStrictEqual([
+      AROUND,
+      [containing('font-not-drawn', 'font 100.0:'), containing('content-unreadable', 'no font is set')],
+    ]);
+  });
+
+  it('warns of a Type 0 font whose predefined Encoding CMap is not available with font-not-drawn', () => {
+    const page = render({
+      content: `${RED} BT /F1 10 Tf <82a0> Tj ET ${GREEN}`,
+      resources: '/Font<</F1 100 0 R>>',
+      objects: [
+        { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/90ms-RKSJ-H/DescendantFonts[101 0 R]>>' },
+        { number: 101, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>/DW 1000>>' },
+      ],
+    });
+    expect([ink(page), warnedOf(page)]).toStrictEqual([AROUND, [containing('font-not-drawn', 'the predefined CMap 90ms-RKSJ-H is not available')]]);
+  });
+
+  it('says nothing of an operator it does not know or of marked content left open, which leave nothing out', () => {
+    const page = render({ content: `${RED} unknownOperator EMC /Tag BMC ${GREEN}` });
+    expect([ink(page), page.warnings]).toStrictEqual([AROUND, []]);
+  });
+});
