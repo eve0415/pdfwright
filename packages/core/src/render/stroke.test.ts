@@ -1,4 +1,5 @@
 import type { Bounds, FlatPath, FlatSubpath, Point } from './path.ts';
+import type { CoverageMode } from './scan.ts';
 import type { StrokeStyle } from './stroke.ts';
 
 import { expect, it } from 'vitest';
@@ -13,18 +14,27 @@ const p = (x: number, y: number): Point => ({ x, y });
 const subpath = (start: Point, ...points: ReadonlyArray<Point>): FlatSubpath => ({ start, points, closed: false });
 const path = (...subpaths: ReadonlyArray<FlatSubpath>): FlatPath => ({ fillRule: 'even-odd', subpaths });
 const band: Bounds = { left: 0, top: 0, right: 8, bottom: 7 };
-const draw = (shape: FlatPath, bounds = band): Array<number> => {
+const draw = (shape: FlatPath, bounds = band, mode: CoverageMode = 'accumulate'): Array<number> => {
   const bytes = new Uint8Array((bounds.right - bounds.left) * (bounds.bottom - bounds.top));
-  scanCoverage(shape, bounds, bytes, new RenderMemory());
+  scanCoverage(shape, bounds, bytes, new RenderMemory(), mode);
   return [...bytes];
 };
-const stroke = (shape: FlatSubpath, style: StrokeStyle): Array<number> => draw(strokePath(path(shape), style));
+const stroke = (shape: FlatSubpath, style: StrokeStyle): Array<number> => {
+  const outline = strokePath(path(shape), style);
+  return draw(outline, band, outline.coverageMode);
+};
 const polygon = (...points: Parameters<typeof subpath>): FlatPath => ({ fillRule: 'nonzero', subpaths: [subpath(...points)] });
 const box = (l: number, t: number, r: number, b: number): FlatSubpath => subpath(p(l, t), p(r, t), p(r, b), p(l, b));
 
 const quarter: ReadonlyArray<readonly [number, number]> = [
   [1, 0],
+  [0.9807852804032304, 0.1950903220161283],
+  [0.9238795325112867, 0.3826834323650898],
+  [0.8314696123025452, 0.5555702330196022],
   [Math.sqrt(0.5), Math.sqrt(0.5)],
+  [0.5555702330196022, 0.8314696123025452],
+  [0.3826834323650898, 0.9238795325112867],
+  [0.1950903220161283, 0.9807852804032304],
   [0, 1],
 ];
 
@@ -77,7 +87,8 @@ it('restarts a phased dash pattern at each subpath and repeats an odd dash array
     box(5, 3.5, 6, 4.5),
     box(7, 3.5, 8, 4.5),
   );
-  expect(draw(strokePath(input, { width: 1, dash: [2, 1, 1], phase: 1 }))).toStrictEqual(draw(expected));
+  const outline = strokePath(input, { width: 1, dash: [2, 1, 1], phase: 1 });
+  expect(draw(outline, band, outline.coverageMode)).toStrictEqual(draw(expected));
 });
 
 it('ends a dash exactly at a corner and preserves a join inside a dash', () => {
@@ -124,7 +135,7 @@ it('limits dash work even for gaps and zero-length dashes', () => {
   const style = { width: 1, dash: [0, 1 / 65_536] };
   const at = path(subpath(p(0, 0), p(0.5 - 1 / 131_072, 0)));
   const beyond = path(subpath(p(0, 0), p(0.5, 0)));
-  expect(strokePath(at, style)).toStrictEqual({ fillRule: 'nonzero', subpaths: [] });
+  expect(strokePath(at, style)).toStrictEqual({ fillRule: 'nonzero', subpaths: [], coverageMode: 'overlapping' });
   const over = (): FlatPath => strokePath(beyond, style);
   expect(over).toThrow(ResourceLimitError);
   expect(over).toThrow(expect.objectContaining({ reason: 'render-dash-steps' }));
@@ -159,4 +170,24 @@ it('outlines 5,000 round dots within the path segment limit', () => {
   const input = path(subpath(p(0, 0), p(4999, 0)));
   const { subpaths } = strokePath(input, { width: 1, cap: 'round', dash: [0, 1] });
   expect(subpaths.map(({ start }) => start)).toStrictEqual(Array.from({ length: 5000 }, (_, i) => p(i + 0.5, 0)));
+});
+
+const squareDots = (end: number) => strokePath(path(subpath(p(0, 0), p(end, 0))), { width: 1, cap: 'square', dash: [0, 1] });
+
+it('bounds the points in a stroke outline independently of dash steps', () => {
+  expect(squareDots(16_383).subpaths.map(({ start, points }) => [start, ...points])).toStrictEqual(
+    Array.from({ length: 16_384 }, (_, i) => [p(i - 0.5, -0.5), p(i + 0.5, -0.5), p(i + 0.5, 0.5), p(i - 0.5, 0.5)]),
+  );
+  const beyond = () => squareDots(16_384);
+  expect(beyond).toThrow(ResourceLimitError);
+  expect(beyond).toThrow(expect.objectContaining({ reason: 'render-path-segments' }));
+});
+
+it('discards successive identical vertices when both sides of a round cap emit an endpoint', () => {
+  const outline = strokePath(path(subpath(p(2, 3), p(6, 3))), { width: 2, cap: 'round' });
+  const duplicates = outline.subpaths.flatMap(({ start, points }) => {
+    const previous = [start, ...points];
+    return points.filter(({ x, y }, i) => x === previous[i]?.x && y === previous[i].y);
+  });
+  expect(duplicates).toStrictEqual([]);
 });

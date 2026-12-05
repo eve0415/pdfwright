@@ -1,5 +1,6 @@
 import type { StrokeLine, StrokeRun } from './dash.ts';
 import type { FlatPath, FlatSubpath, Point } from './path.ts';
+import type { CoverageMode } from './scan.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
@@ -63,6 +64,12 @@ const linesOf = (start: Point, points: ReadonlyArray<Point>, closed: boolean): R
 
 type Emit = (p: Point) => void;
 
+// A round edge can cross a pixel diagonally, so use a tighter chord tolerance to bound the coverage error.
+const ROUND_TOLERANCE = PATH_TOLERANCE * 0.18;
+const COS_THIRTY = Math.sqrt(3) / 2;
+const OCTAGON_SAGITTA = 1 - Math.sqrt((1 + Math.sqrt(0.5)) / 2);
+const DODECAGON_SAGITTA = 1 - Math.sqrt((1 + COS_THIRTY) / 2);
+
 // A branch stops after 16 bisections, when a single arc can already exhaust the 65,536-segment outline budget.
 const MAX_ARC_DEPTH = 16;
 
@@ -72,12 +79,12 @@ const arc = (emit: Emit, centre: Point, radius: number, a: Point, b: Point, dept
   const cosineHalf = Math.sqrt(Math.max(0, (1 + dot(a, b)) / 2));
   // The unit chord squared is four times sin² of the half-angle.
   const sagitta = radius * ((dx * dx + dy * dy) / (4 * (1 + cosineHalf)));
-  if (sagitta <= PATH_TOLERANCE) {
+  if (sagitta <= ROUND_TOLERANCE) {
     emit(offset(centre, b, radius));
     return;
   }
   if (depth === 0) {
-    throw new ResourceLimitError('render-path-segments', 'A round stroke exceeds the outline segment limit at a tolerance of one tenth of a pixel.');
+    throw new ResourceLimitError('render-path-segments', 'A round stroke exceeds the outline segment limit at the round stroke tolerance.');
   }
   const x = a.x + b.x;
   const y = a.y + b.y;
@@ -260,21 +267,21 @@ const strokePieces = (lines: ReadonlyArray<StrokeLine>, first: StrokeLine, last:
   }
 };
 
-const outline = (lines: ReadonlyArray<StrokeLine>, closed: boolean, pen: Pen, polygon: Polygon): void => {
+const outline = (lines: ReadonlyArray<StrokeLine>, closed: boolean, pen: Pen, polygon: Polygon): boolean => {
   const first = lines[0];
   const last = lines.at(-1);
   if (first === undefined || last === undefined) {
-    return;
+    return false;
   }
   if (needsPieces(lines, first, last, closed, pen.radius)) {
     strokePieces(lines, first, last, closed, pen, polygon);
-    return;
+    return true;
   }
   const reverse = reverseLines(lines);
   const reverseFirst = reverse[0];
   const reverseLast = reverse.at(-1);
   if (reverseFirst === undefined || reverseLast === undefined) {
-    return;
+    return false;
   }
 
   if (closed) {
@@ -284,7 +291,7 @@ const outline = (lines: ReadonlyArray<StrokeLine>, closed: boolean, pen: Pen, po
     polygon(emit => {
       sideOf(emit, reverse, reverseFirst, reverseLast, true, -1, pen);
     });
-    return;
+    return true;
   }
   polygon(emit => {
     sideOf(emit, lines, first, last, false, -1, pen);
@@ -298,6 +305,8 @@ const outline = (lines: ReadonlyArray<StrokeLine>, closed: boolean, pen: Pen, po
       halfCircle(emit, first.from, pen.radius, outward, opposite(first.direction));
     }
   });
+  // With three or more segments, nonadjacent parts of the outline can overlap.
+  return lines.length > 2;
 };
 
 const dotOutline = (emit: Emit, centre: Point, pen: Pen, direction: Point | undefined): void => {
@@ -307,6 +316,16 @@ const dotOutline = (emit: Emit, centre: Point, pen: Pen, direction: Point | unde
     const right = { x: 1, y: 0 };
     const down = { x: 0, y: 1 };
     emit(offset(centre, right, radius));
+    if (radius * OCTAGON_SAGITTA > ROUND_TOLERANCE && radius * DODECAGON_SAGITTA <= ROUND_TOLERANCE) {
+      // Three chords per quadrant keep small dots within tolerance without doubling the outline to 16 chords.
+      for (const axis of [right, down, opposite(right), opposite(down)]) {
+        const next = normal(axis, 1);
+        emit(offset(centre, offset({ x: axis.x * COS_THIRTY, y: axis.y * COS_THIRTY }, next, 0.5), radius));
+        emit(offset(centre, offset({ x: axis.x * 0.5, y: axis.y * 0.5 }, next, COS_THIRTY), radius));
+        emit(offset(centre, next, radius));
+      }
+      return;
+    }
     halfCircle(emit, centre, radius, right, down);
     halfCircle(emit, centre, radius, opposite(right), opposite(down));
   } else if (cap === 'square' && direction !== undefined) {
@@ -335,12 +354,17 @@ const strokeRun = (run: StrokeRun, pen: Pen, polygon: Polygon): void => {
   }
 };
 
+interface StrokeOutline extends FlatPath {
+  readonly coverageMode: CoverageMode;
+}
+
 /**
  * Builds a nonzero fill outline for device-space stroke parameters (ISO 32000-1:2008, 8.4.3).
+ * The coverage mode accounts for overlaps between pieces, runs and subpaths.
  * The forward and reverse line lists hold one record per noncoincident segment.
  * Dash runs hold up to two points per dash step, and all output contours together hold at most 65,536 points.
  */
-export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter', miterLimit = 10, dash = [], phase = 0 }: StrokeStyle): FlatPath => {
+export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter', miterLimit = 10, dash = [], phase = 0 }: StrokeStyle): StrokeOutline => {
   if (!Number.isFinite(width) || width < 0 || !Number.isFinite(miterLimit) || miterLimit < 1) {
     throw new RangeError('Invalid stroke width or miter limit.');
   }
@@ -348,6 +372,7 @@ export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter'
   const pen = { radius: width === 0 ? 0.5 : width / 2, cap, join, miterLimit };
   const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase);
   const subpaths: Array<FlatSubpath> = [];
+  let overlapping = path.subpaths.length > 1 || pattern !== undefined;
   const input = new PathSegments();
   const output = new PathSegments();
   const polygon = (draw: (emit: Emit) => void): void => {
@@ -381,12 +406,12 @@ export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter'
         });
       }
     } else if (pattern === undefined) {
-      outline(lines, closed, pen, polygon);
+      overlapping = outline(lines, closed, pen, polygon) || overlapping;
     } else {
       for (const run of pattern.runs(lines, closed)) {
         strokeRun(run, pen, polygon);
       }
     }
   }
-  return { fillRule: 'nonzero', subpaths };
+  return { fillRule: 'nonzero', subpaths, coverageMode: overlapping ? 'overlapping' : 'accumulate' };
 };

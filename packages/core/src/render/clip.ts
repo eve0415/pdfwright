@@ -1,5 +1,6 @@
 import type { Bounds, FlatPath, Point } from './path.ts';
 import type { RenderMemory } from './renderMemory.ts';
+import type { CoverageMode } from './scan.ts';
 
 import { bandPixels, intersectBounds, pathBounds, pixelBounds, samePoint } from './path.ts';
 import { scanCoverage } from './scan.ts';
@@ -59,9 +60,10 @@ const intersectMask = (child: Mask, parent: Mask): void => {
 
 /**
  * Intersects a clip for the duration of a band operation, per ISO 32000-1:2008, 8.5.4.
+ * The coverage mode has the same winding requirements as scanCoverage.
  * Rectangles share the existing mask and intersect as bounds, while arbitrary paths retain one byte per pixel in their clipped band box.
  */
-export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: RenderMemory, use: (clip: Clip) => T): T => {
+export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: RenderMemory, mode: CoverageMode, use: (clip: Clip) => T): T => {
   const rect = rectangle(path);
   if (rect !== undefined) {
     return use({ ...parent, rect: intersectBounds(parent.rect, rect) });
@@ -75,7 +77,7 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
   }
   return memory.withBytes(pixels, () => {
     const coverage = new Uint8Array(pixels);
-    scanCoverage(path, bounds, coverage, memory);
+    scanCoverage(path, bounds, coverage, memory, mode);
     const mask = { bounds, coverage };
     if (parent.mask !== undefined) {
       intersectMask(mask, parent.mask);
