@@ -1,5 +1,4 @@
 import type { InspectWarningCode } from '../content/inspectWarning.ts';
-import type { InterpretResult } from '../content/interpreter.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
@@ -30,7 +29,7 @@ import { MissingAppearances } from './page/missingAppearances.ts';
 import { pageTarget } from './page/pageRender.ts';
 import { PaintColours } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
-import { RenderWarnings } from './page/renderWarnings.ts';
+import { PendingWarnings, RenderWarnings } from './page/renderWarnings.ts';
 import { RenderMemory } from './renderMemory.ts';
 
 export type { MissingFontReason } from './page/drawText.ts';
@@ -308,9 +307,9 @@ const render = (
   const paints = new PaintColours(colours, parts, warn);
   const drawer = new PageDrawer({ surface, device: device.matrix, root, chain, paints, text, colours, document: parts, warn });
   const missing = new MissingAppearances(parts, pageIndex);
-  let result: InterpretResult;
+  const pending = new PendingWarnings();
   try {
-    result = interpretPage(parts, pageIndex, {
+    interpretPage(parts, pageIndex, {
       fonts: new FontCache(parts, options.cmapProvider),
       optionalContent: settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
       annotations: settings.annotations,
@@ -323,17 +322,18 @@ const render = (
         drawer.draw(event);
         return undefined;
       },
+      warning: ({ code, detail }) => {
+        const found = forwarded(code, detail);
+        if (found !== undefined) {
+          pending.add(found.kind, found.subject, detail);
+        }
+      },
     });
   } finally {
     chain.release();
   }
   paints.drain();
-  for (const { code, detail } of result.warnings) {
-    const found = forwarded(code, detail);
-    if (found !== undefined) {
-      warnings.addForwarded(found.kind, found.subject, detail);
-    }
-  }
+  pending.addTo(warnings);
   for (const { reason, detail } of missing.warnings()) {
     warnings.addForwarded('annotation-not-drawn', reason, detail, reason);
   }

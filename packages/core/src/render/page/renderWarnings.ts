@@ -50,6 +50,9 @@ const cut = (text: string): string =>
         .slice(0, MAX_WARNING_CHARACTERS)
         .join('');
 
+// The key a warning is deduplicated under: its kind and its subject cut as kept.
+const keyOf = (kind: RenderWarningKind, subject: string): string => `${kind}\u0000${cut(subject)}`;
+
 // A kept warning, its key, and whether it reports what the content interpreter found, which a renderer warning never displaces.
 interface Kept {
   readonly key: string;
@@ -78,7 +81,7 @@ export class RenderWarnings {
   }
 
   private keep(kind: RenderWarningKind, subject: string, detail: string, reason: string | undefined, forwarded: boolean): void {
-    const key = `${kind}\u0000${cut(subject)}`;
+    const key = keyOf(kind, subject);
     const found = this.keys.get(key);
     if (found !== undefined) {
       found.forwarded ||= forwarded;
@@ -101,6 +104,11 @@ export class RenderWarnings {
     this.kept.push(entry);
   }
 
+  /** Counts `count` further warnings as dropped: the forwarded warnings past those PendingWarnings holds, which adding them would each have dropped. */
+  countDropped(count: number): void {
+    this.dropped += count;
+  }
+
   /** The kept warnings in the order they were first added, then a `warnings-truncated` warning when any were dropped. */
   list(): ReadonlyArray<RenderWarning> {
     const kept = this.kept.map(({ warning }) => warning);
@@ -110,5 +118,48 @@ export class RenderWarnings {
           ...kept,
           { kind: 'warnings-truncated', detail: `${String(this.dropped)} further warnings were not kept past the first ${String(MAX_RENDER_WARNINGS)}` },
         ];
+  }
+}
+
+// A forwarded warning PendingWarnings holds, its subject and detail cut as RenderWarnings keeps them.
+interface Pending {
+  readonly kind: RenderWarningKind;
+  readonly subject: string;
+  readonly detail: string;
+  readonly reason: string | undefined;
+}
+
+/**
+ * The forwarded warnings of a page, gathered while the content interpreter runs and added to the page's RenderWarnings after it returns, with the same result as adding each when it is reported: the first warning of each of the first 256 keys, in the order they were first reported, and a count of the warnings reported past them whose key is not among them, repeats included.
+ * Adding the first 256 keys' warnings leaves 256 forwarded warnings kept, which none displaces, so each later warning with another key would only be counted as dropped; its memory is therefore at most 256 warnings and their keys, each subject and detail cut to 256 code points, whatever the count of warnings reported, and it is dropped when the call returns.
+ */
+export class PendingWarnings {
+  private readonly first = new Map<string, Pending>();
+  private past = 0;
+
+  /** Holds a warning the content interpreter found, for `addTo`. */
+  add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+    const key = keyOf(kind, subject);
+    if (this.first.has(key)) {
+      return;
+    }
+    if (this.first.size < MAX_RENDER_WARNINGS) {
+      this.first.set(key, { kind, subject: cut(subject), detail: cut(detail), reason });
+    } else {
+      this.past++;
+    }
+  }
+
+  /** The warnings held, at most MAX_RENDER_WARNINGS. */
+  get held(): number {
+    return this.first.size;
+  }
+
+  /** Adds the warnings held to `warnings`, which must hold no forwarded warning yet, as forwarded ones, as if each warning given to `add` were added in turn. */
+  addTo(warnings: RenderWarnings): void {
+    for (const { kind, subject, detail, reason } of this.first.values()) {
+      warnings.addForwarded(kind, subject, detail, reason);
+    }
+    warnings.countDropped(this.past);
   }
 }
