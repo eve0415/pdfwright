@@ -206,13 +206,20 @@ const checked = (options: RenderPageOptions): Checked => {
   return { ...result, defaultCmykProfile: cmykProfileOf(options.defaultCmykProfile) };
 };
 
-const render = (parts: DocumentInternals, document: LoadedDocument, pageIndex: number, options: RenderPageOptions): RenderedPage => {
+const render = (
+  parts: DocumentInternals,
+  document: LoadedDocument,
+  pageIndex: number,
+  options: RenderPageOptions,
+  observe: (memory: RenderMemory) => void,
+): RenderedPage => {
   const settings = checked(options);
   if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= parts.pages.length) {
     throw refused('pageIndex', pageIndex, `a page index from 0 to ${String(parts.pages.length - 1)}`);
   }
   const { maxPixels, maxRenderBytes } = settings;
   const memory = new RenderMemory({ maxPixels, maxRenderBytes });
+  observe(memory);
   const geometry = readPageGeometry(document, pageIndex, settings.box);
   const device = deviceSpace(geometry, settings.size, memory);
   const { width, height } = device;
@@ -264,7 +271,16 @@ const render = (parts: DocumentInternals, document: LoadedDocument, pageIndex: n
  * Paths, text and clips are drawn with anti-aliasing; transparency groups, soft masks, blend modes, shadings and patterns are approximated, images are drawn as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
  * Throws InvalidArgumentError for a document this library did not load, a page index that is not a page and an option outside its domain, naming it; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning.
  */
-export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage => {
+export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage =>
+  renderPageObserved(document, pageIndex, options, () => undefined);
+
+/** renderPage, giving `observe` the call's render memory once it is made, so that a test can read what stays reserved after the call returns or throws. */
+export const renderPageObserved = (
+  document: LoadedDocument,
+  pageIndex: number,
+  options: RenderPageOptions,
+  observe: (memory: RenderMemory) => void,
+): RenderedPage => {
   try {
     return withCappedDocumentOperation(document, processedBytesCap('renderPage', options), () => {
       const parts = internalsOf(document);
@@ -275,7 +291,7 @@ export const renderPage = (document: LoadedDocument, pageIndex: number, options:
       if (typeof given !== 'object' || given === null) {
         throw refused('options', given, 'an object');
       }
-      return render(parts, document, pageIndex, options);
+      return render(parts, document, pageIndex, options, observe);
     });
   } catch (error: unknown) {
     if (error instanceof FontProviderError) {
