@@ -56,12 +56,12 @@ export interface ColourConverter {
   readonly kind: 'colour';
   /** How many components a colour in the space has. */
   readonly components: number;
-  /** The minimum and maximum of each component, flattened: what an image's Decode array maps samples onto by default (ISO 32000-1:2008, 8.9.5.2, Table 90). */
+  /** The minimum and maximum valid value of each component, flattened. */
   readonly ranges: ReadonlyArray<number>;
   /** A colour's components, in their ranges, as 8-bit sRGB packed into one number: red × 65,536 + green × 256 + blue. */
   readonly toSrgb: (components: ReadonlyArray<number>) => number;
-  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2). */
-  readonly rows: (decode: ReadonlyArray<number>, bitsPerComponent: number) => SampleRowConverter;
+  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise. */
+  readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number) => SampleRowConverter;
 }
 
 /**
@@ -78,6 +78,8 @@ interface Converter {
   readonly components: number;
   readonly ranges: ReadonlyArray<number>;
   readonly convert: (components: ArrayLike<number>) => number;
+  // An image's Decode where it gives none, for `bitsPerComponent` bits, when it is not `ranges`.
+  readonly defaultDecode?: (bitsPerComponent: number) => ReadonlyArray<number>;
 }
 
 type DeviceFamily = 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK';
@@ -169,9 +171,11 @@ const writePixel = (output: Uint8Array | Uint8ClampedArray, offset: number, valu
   output[offset + 2] = value & 0xff;
 };
 
-const rowConverter = (converter: Converter, decode: ReadonlyArray<number>, bitsPerComponent: number): SampleRowConverter => {
+const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undefined, bitsPerComponent: number): SampleRowConverter => {
   const { components } = converter;
-  if (![1, 2, 4, 8].includes(bitsPerComponent) || decode.length !== components * 2 || decode.some(value => !Number.isFinite(value))) {
+  const valid = [1, 2, 4, 8].includes(bitsPerComponent);
+  const decode = given ?? (valid ? converter.defaultDecode?.(bitsPerComponent) : undefined) ?? converter.ranges;
+  if (!valid || decode.length !== components * 2 || decode.some(value => !Number.isFinite(value))) {
     throw new InvalidArgumentError('sample rows need 1, 2, 4 or 8 bits per component and a finite minimum and maximum for each component');
   }
   // ISO 32000-1:2008, 8.9.5.2: a sample s of n bits is Dmin + s × (Dmax − Dmin) / (2^n − 1).
@@ -697,6 +701,8 @@ export class RenderColours {
     const converter: Converter = {
       components: 1,
       ranges: [0, hival.value],
+      // 8.9.5.2, Table 90: an Indexed image's samples are indices, from 0 to 2^n − 1 by default.
+      defaultDecode: bitsPerComponent => [0, (1 << bitsPerComponent) - 1],
       convert: values => {
         if (palette === undefined) {
           // Each entry converted once: its bytes "scaled to the range of the corresponding colour component in the base colour space" (8.6.6.3).

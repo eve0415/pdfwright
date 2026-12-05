@@ -112,7 +112,7 @@ const converter = (content: string, resources = '', objects: ReadonlyArray<TestO
 };
 const row = (
   space: Extract<RenderSpace, { kind: 'colour' }>,
-  decode: ReadonlyArray<number>,
+  decode: ReadonlyArray<number> | undefined,
   bits: number,
   samples: ReadonlyArray<number>,
 ): Array<Array<number>> => {
@@ -575,6 +575,17 @@ describe('sample rows', () => {
       ],
       [[85, 85, 85, 7]],
     ]);
+  });
+
+  it('maps samples through the default Decode, 0 to 2^n − 1 for an Indexed space and the component ranges otherwise', () => {
+    // 8-bit samples 0, 1 and 2 are indices 0, 1 and 2, where Decode [0 hival] would map sample 2 to 2 × 2 / 255, index 0; a DeviceGray sample of 51 is 0.2.
+    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', '/ColorSpace<</I[/Indexed/DeviceRGB 2<ff000000ff003366cc>]>>');
+    expect(row(indexed, undefined, 8, [0, 1, 2])).toStrictEqual([
+      [255, 0, 0, 7],
+      [0, 255, 0, 7],
+      [51, 102, 204, 7],
+    ]);
+    expect(row(converter('0 g 0 0 1 1 re f'), undefined, 8, [51])).toStrictEqual([[51, 51, 51, 7]]);
   });
 
   it('reads Indexed samples as indices', () => {
