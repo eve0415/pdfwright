@@ -18,6 +18,8 @@
 
 `Rec2020-v4.icc` and `ProPhoto-v4.icc` come from the same CC0 source at that commit. Their SHA-256 values are `135ebd418b668c0ca56a8dea6d262c4deccae8166e0ca8264b7d7f35863ccb4b` and `090daf740c136b4a63bf979d64f034b4a65aa5abbb04a0917729222afe2bb5c2` respectively.
 
+`CGATS001Compat-v2-micro.icc` comes from the same CC0 source at that commit, <https://github.com/saucecontrol/Compact-ICC-Profiles/blob/bdd84663061bc4ae95ca70decff54f581e27f702/profiles/CGATS001Compat-v2-micro.icc>, under [CC0 1.0](https://github.com/saucecontrol/Compact-ICC-Profiles/blob/bdd84663061bc4ae95ca70decff54f581e27f702/license), copied byte for byte: 8,464 bytes with SHA-256 `73e1ba37d2bad5bab2a964f40a9eed96209666efc067c3322626214bbef234a0`. It is an input class CMYK profile with a single CMYK-to-Lab table. `scripts/generateDefaultCmykProfile.ts` corrects the size of its `desc` tag, which runs into the next tag, computes its profile ID again, and writes the result to `packages/core/src/render/colour/defaultCmykProfileData.ts`, the profile rendering uses for DeviceCMYK when neither the page nor the document's output intent characterises it.
+
 `samples.ts` is source code in this repository that generates the 6,189 RGB samples the colour tests convert: a 17-step grid, the 256 greys, a list of colours next to the gamut edges and 1,000 pseudo-random colours from a fixed seed. `packages/core/src/color/createColorTransform.test.ts`, `packages/core/src/color/srgbSource.test.ts` and `packages/core/src/icc/iccComparison.oracle.test.ts` read it.
 
 `lcmsOracle.c` compares float64 RGB to CMYK conversion with LittleCMS 2.16 and measures each output in Lab through the destination profile. It is source code in this repository under MIT OR Apache-2.0.

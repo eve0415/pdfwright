@@ -209,11 +209,15 @@ const buildFunction = (object: PdfObject, resolve: FunctionResolver, recurse: (i
   const entries: FunctionEntries = {
     entry,
     array,
-    optionalArray: (name, fallback) => (entry(name) === undefined ? fallback : array(name)),
+    optionalArray: (name, fallback) => {
+      const value = entry(name);
+      return value === undefined ? fallback : numberArray(value, name, resolve);
+    },
   };
   const type = numeric(entry('FunctionType'), 'FunctionType');
   const domain = array('Domain');
-  const range = entry('Range') === undefined ? undefined : array('Range');
+  const rangeEntry = entry('Range');
+  const range = rangeEntry === undefined ? undefined : numberArray(rangeEntry, 'Range', resolve);
   pairs(domain, 'Domain');
   if (range !== undefined) {
     pairs(range, 'Range');

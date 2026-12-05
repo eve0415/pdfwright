@@ -75,9 +75,20 @@ const parseProfile = <Buffer extends ArrayBufferLike>(
     const tag = tags.get(name);
     return tag === undefined ? undefined : readXyz(structure.bytes, tag.offset, tag.offset + tag.size);
   };
+  const decodedCurves = new Map<string, Curve<ArrayBuffer>>();
   const curve = (name: string): Curve<ArrayBuffer> | undefined => {
     const tag = tags.get(name);
-    return tag === undefined ? undefined : readCurve(structure.bytes, tag.offset, tag.offset + tag.size).curve;
+    if (tag === undefined) {
+      return undefined;
+    }
+    // ICC.1:2022, 7.3.1: tags whose offset and size match share one element, so its curve is decoded once.
+    const key = `${String(tag.offset)}:${String(tag.size)}`;
+    let decoded = decodedCurves.get(key);
+    if (decoded === undefined) {
+      decoded = readCurve(structure.bytes, tag.offset, tag.offset + tag.size).curve;
+      decodedCurves.set(key, decoded);
+    }
+    return decoded;
   };
   const text = (name: string): string | undefined => {
     const tag = tags.get(name);

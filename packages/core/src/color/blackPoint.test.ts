@@ -164,6 +164,37 @@ describe('the destination black of a LUT profile', () => {
   });
 });
 
+describe('an output profile that converts only from device values', () => {
+  // An output-class CMYK profile with an AToB0 table and no BToA table, whose lightness falls by L* 20 for each ink, so that 400 % ink is L* 20, not zero, and neutral throughout.
+  const inkOnly = iccProfile({
+    header: { profileClass: 'output', colorSpace: 'CMYK', pcs: 'Lab' },
+    colorants: undefined,
+    trc: undefined,
+    deviceToPcs: { 0: lut8(4, 3, bits => [255 - 51 * bits.filter(bit => bit === 1).length, 128, 128]) },
+  });
+
+  // LittleCMS 2.16 cmssamp.c, BlackPointUsingPerceptualBlack: the black of an output CMYK profile under the relative intent comes from a perceptual round trip, and a profile that cannot make one, having no BToA table, gives a zero black, so compensation into the zero black of the destination changes nothing; compensating from its L* 20 ink black instead would lighten every colour's shadow.
+  it('reads its black as zero and converts as without compensation', () => {
+    const input = [0.3, 0.6, 0.1, 0.05];
+    const compensated = converted(inkOnly, xyzDestination(), options('relativeColorimetric', true), input);
+    expect(compensated).toStrictEqual(converted(inkOnly, xyzDestination(), options('relativeColorimetric', false), input));
+  });
+
+  // The perceptual round trip needs a perceptual BToA table, BToA0: a colorimetric BToA1 alone does not make one.
+  it('reads the black of one whose only BToA table is colorimetric as zero too', () => {
+    const colorimetricOnly = iccProfile({
+      header: { profileClass: 'output', colorSpace: 'CMYK', pcs: 'Lab' },
+      colorants: undefined,
+      trc: undefined,
+      deviceToPcs: { 0: lut8(4, 3, bits => [255 - 51 * bits.filter(bit => bit === 1).length, 128, 128]) },
+      pcsToDevice: { 1: lut8(3, 4, ([lightness = 0]) => [0, 0, 0, (1 - lightness) * 255]) },
+    });
+    const input = [0.3, 0.6, 0.1, 0.05];
+    const compensated = converted(colorimetricOnly, xyzDestination(), options('relativeColorimetric', true), input);
+    expect(compensated).toStrictEqual(converted(colorimetricOnly, xyzDestination(), options('relativeColorimetric', false), input));
+  });
+});
+
 // Device value v gives lift + (1 - lift) · v on each D50 axis (ICC.1:2022, 10.18, Table 68, function type 2).
 const liftedBy = (lift: number): Curve => ({ kind: 'parametric', functionType: 2, params: [1, 1 - lift, 0, lift] });
 const liftedProfile = (lift: number): IccProfile =>
