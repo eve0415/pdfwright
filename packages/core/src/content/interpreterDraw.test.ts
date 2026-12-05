@@ -226,7 +226,7 @@ const drawRun = (page: TestPage, objects: ReadonlyArray<TestObject> = [], option
   const events: Array<DrawEvent> = [];
   const result = inOperation(() =>
     interpretPage(document, 0, {
-      ...(catalog.includes('/OCProperties') ? { optionalContent: new OptionalContent(document) } : {}),
+      optionalContent: catalog.includes('/OCProperties') ? new OptionalContent(document) : 'ignore',
       ...options,
       draw: event => {
         events.push(event);
@@ -640,6 +640,18 @@ describe('annotations', () => {
   });
 });
 
+// The processed bytes a page that shows three glyphs in a render mode charges, with or without a draw handler.
+const charged = (mode: number, draw: boolean): number => {
+  const document = textPdf({
+    pages: [{ content: `BT /F1 10 Tf ${String(mode)} Tr (AAA) Tj ET`, resources: '/Font<</F1 101 0 R>>' }],
+    objects: [SIMPLE_FONT],
+  });
+  return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    interpretPage(document, 0, draw ? { draw: () => undefined } : {});
+    return currentMeter().used;
+  });
+};
+
 describe('limits and charges', () => {
   it('numbers the events of the other handlers as it does without a draw handler', () => {
     const document = textPdf({
@@ -704,16 +716,6 @@ describe('limits and charges', () => {
   });
 
   it('charges 48 processed bytes for each glyph a draw handler is given in a clip', () => {
-    const charged = (mode: number, draw: boolean): number => {
-      const document = textPdf({
-        pages: [{ content: `BT /F1 10 Tf ${String(mode)} Tr (AAA) Tj ET`, resources: '/Font<</F1 101 0 R>>' }],
-        objects: [SIMPLE_FONT],
-      });
-      return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
-        interpretPage(document, 0, draw ? { draw: () => undefined } : {});
-        return currentMeter().used;
-      });
-    };
     // Mode 7 adds the glyphs to the clip, and mode 3 shows them invisibly and adds none.
     expect([charged(7, true) - charged(3, true), charged(7, false) - charged(3, false)]).toStrictEqual([3 * 48, 0]);
     expect(CLIP_GLYPH_BYTES).toBe(48);
