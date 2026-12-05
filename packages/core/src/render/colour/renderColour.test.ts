@@ -681,6 +681,24 @@ describe('kept spaces', () => {
     expect([paints.map(shown), colours.keptBytes]).toStrictEqual([[[0, 0, 0]], 968 + 807 + 817 + 2 * colorants + 3 * 2135]);
   });
 
+  it('records each warning once and at most 1,024 warnings', () => {
+    // A missing space, resolved three times, warns once; 1,025 unknown families, each kept by its name, warn of the first 1,024.
+    const { colours } = paintsOf({ pages: [{ content: '' }] });
+    const details = inOperation(() => {
+      for (let turn = 0; turn < 3; turn++) {
+        colours.resolve(pdfReference(999, 0), undefined);
+      }
+      for (let index = 0; index < 1025; index++) {
+        colours.resolve(pdfName(`F${String(index)}`), undefined);
+      }
+      return colours.warnings.map(warning => warning.detail);
+    });
+    expect(details).toStrictEqual([
+      'the colour space is missing',
+      ...Array.from({ length: 1023 }, (_, index) => `F${String(index)} is not a colour space family`),
+    ]);
+  });
+
   it('counts neither the output intent nor the ColorSpace dictionary of the resources against a space', () => {
     // DeviceCMYK, kept by name, reads an indirect ColorSpace dictionary with no DefaultCMYK and converts through the output intent, which live as long as the resources and the resolver.
     const { paints, colours } = paintsOf({

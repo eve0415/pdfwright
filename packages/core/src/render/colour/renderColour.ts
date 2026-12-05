@@ -104,6 +104,8 @@ const KEPT_SPACES = 256;
 const KEPT_BYTES = 16 * 1024 * 1024;
 // The slots of the direct-mapped cache of a row converter for two to four components: 65,536 keys and 65,536 colours, 512 KiB.
 const ROW_CACHE_SLOTS = 65_536;
+// The warnings one resolver records, each kind and detail once.
+const MAX_WARNINGS = 1024;
 // How deep colour spaces may nest within one another, as conversion to CMYK allows.
 const MAX_SPACE_DEPTH = 32;
 
@@ -322,8 +324,9 @@ const profileBytes = (profile: IccProfile): number => PROFILE_FACTOR * retained(
  */
 export class RenderColours {
   private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
-  /** What the resolver could not use, in the order it met it. */
+  /** What the resolver could not use, in the order it met it, each kind and detail once and at most 1,024 in all, so that a space met again, or read again after the kept spaces are dropped, adds nothing. */
   readonly warnings: Array<RenderColourWarning> = [];
+  private readonly warned = new Set<string>();
   // The kept spaces by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none.
   private kept = new WeakMap<PdfDictionaryEntries, Map<PdfObject | string, Resolved>>();
   private keptWithoutResources = new Map<PdfObject | string, Resolved>();
@@ -367,6 +370,11 @@ export class RenderColours {
   }
 
   private warn(kind: RenderColourWarning['kind'], detail: string, error?: unknown): void {
+    const key = `${kind} ${detail}`;
+    if (this.warnings.length >= MAX_WARNINGS || this.warned.has(key)) {
+      return;
+    }
+    this.warned.add(key);
     const reason = reasonOf(error);
     this.warnings.push(reason === undefined ? { kind, detail } : { kind, detail, reason });
   }
