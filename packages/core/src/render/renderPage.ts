@@ -65,7 +65,7 @@ export interface RenderPageOptions {
   readonly maxRenderBytes?: number;
   /** The most bytes the call may process, capped by the document's own limit. */
   readonly maxProcessedBytes?: number;
-  /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data and what reading its glyphs keeps; past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
+  /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data, with a CFF program's charset and Font DICTs, and, as reading its glyphs parses or keeps them, its cmap subtable lookups, post names and refused glyphs and, for a TrueType program, 56 bytes for each unit of the component glyphs it keeps for reuse, at most 65,536 units (3,670,016 bytes); past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
   readonly maxFontBytes?: number;
 }
 

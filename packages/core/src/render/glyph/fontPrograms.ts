@@ -1,6 +1,6 @@
 /**
  * The bytes a FontPrograms store counts by default: 25,165,824 (24 MiB).
- * Embedded programs are nearly always subsets, which count far less. Among whole programs it holds one program at the default `maxDecodedBytes` of 16 MiB with the charset of 65,535 glyphs, or the single face of Noto Sans CJK Regular or Bold as a CIDFontType0C program (counted 18.4 and 18.9 MiB), or IPAGothic as a TrueType program (counted 7.3 MiB) three times over as separate streams; two of the Noto faces, or one with IPAGothic, do not fit together.
+ * Embedded programs are nearly always subsets, which count far less. Among whole programs it holds one program at the default `maxDecodedBytes` of 16 MiB with the charset of 65,535 glyphs, or the single face of Noto Sans CJK Regular or Bold as a CIDFontType0C program (counted 18.4 and 18.9 MiB), or IPAGothic as a TrueType program (counted 7.3 MiB) three times over as separate streams; two of the Noto faces, or one with IPAGothic, do not fit together. Each TrueType program can count up to 3,670,016 bytes more for the component glyphs it keeps for reuse, as its composite glyphs are read.
  */
 export const DEFAULT_FONT_PROGRAM_BYTES = 25_165_824;
 

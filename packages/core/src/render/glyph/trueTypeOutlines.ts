@@ -74,10 +74,10 @@ export interface TrueTypeOutlines {
   /**
    * The outline of a glyph from 0 to glyphCount − 1; an empty path for a glyph whose loca entry has no data.
    * The points it reads from simple glyphs, the points it copies into composites and the points of the finished outline are added to `work.points`, and the component records it walks, those of a component copied rather than read included, to `work.components`.
-   * A component glyph read before, and a glyph read before as a component, are copied rather than read again while the components kept fit MAX_REUSED_POINTS. An outline that is returned adds at most (MAX_COMPONENT_DEPTH + 3) × MAX_OUTLINE_POINTS = 1,245,184 to `work.points`: MAX_OUTLINE_POINTS read from simple glyphs, as many copied at each of the MAX_COMPONENT_DEPTH + 1 levels a composite may stand at, and as many in the outline itself; a 16-byte composite entry can cost all of it. One that ends in ResourceLimitError can add more, since each level of a composite holds the points of its components until one of them passes MAX_OUTLINE_POINTS as it is copied in.
+   * A component glyph read before, and a glyph read before as a component, are copied rather than read again while the components kept fit MAX_REUSED_POINTS. `keep`, when given, is asked before a component is kept, with the units it would count, and a component it refuses is not kept, so that it is read again wherever it is placed again; absent, every component that fits is kept. An outline that is returned adds at most (MAX_COMPONENT_DEPTH + 3) × MAX_OUTLINE_POINTS = 1,245,184 to `work.points`: MAX_OUTLINE_POINTS read from simple glyphs, as many copied at each of the MAX_COMPONENT_DEPTH + 1 levels a composite may stand at, and as many in the outline itself; a 16-byte composite entry can cost all of it. One that ends in ResourceLimitError can add more, since each level of a composite holds the points of its components until one of them passes MAX_OUTLINE_POINTS as it is copied in.
    * Damaged glyph data throws ParseError with reason `font-truncated` or `font-invalid`; an outline past MAX_OUTLINE_POINTS points, MAX_OUTLINE_CONTOURS contours, MAX_OUTLINE_COMPONENTS component records or MAX_COMPONENT_DEPTH levels throws ResourceLimitError with reason `glyph-outline-points`, `glyph-outline-contours`, `glyph-outline-components` or `glyph-outline-depth`, the reason being the limit a reading in order meets first, whatever was read before.
    */
-  readonly outline: (glyph: number, work?: OutlineWork) => TrueTypeGlyph;
+  readonly outline: (glyph: number, work?: OutlineWork, keep?: (units: number) => boolean) => TrueTypeGlyph;
   /** The part of MAX_REUSED_POINTS the components kept for reuse count for. */
   readonly retained: () => number;
 }
@@ -215,12 +215,12 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     return { xs, ys, on: Array.from(flags, flag => (flag & ON_CURVE) !== 0), ends };
   };
 
-  // The glyphs read as components, kept for the life of this value while they count for at most MAX_REUSED_POINTS, so that a component placed again is copied rather than read again.
+  // The glyphs read as components, kept for the life of this value while they count for at most MAX_REUSED_POINTS and the caller's `keep` admits them, so that a component placed again is copied rather than read again.
   const reused = new Map<number, Assembled>();
   let reusedUnits = 0;
 
-  // The points of a glyph, its components placed and transformed (the glyf chapter's composite glyph description), with `placed` counting the component records of the whole outline and `work` the points produced and records walked.
-  const assemble = (glyph: number, path: ReadonlyArray<number>, placed: { count: number }, work: OutlineWork): Assembled => {
+  // The points of a glyph, its components placed and transformed (the glyf chapter's composite glyph description), with `placed` counting the component records of the whole outline, `work` the points produced and records walked, and `keep` admitting each component kept for reuse.
+  const assemble = (glyph: number, path: ReadonlyArray<number>, placed: { count: number }, work: OutlineWork, keep: (units: number) => boolean): Assembled => {
     const start = location(glyph);
     const end = location(glyph + 1);
     if (end === start) {
@@ -300,9 +300,9 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
       const recordsHere = placed.count - recordsBefore;
       let child = reused.get(component);
       if (child === undefined) {
-        child = assemble(component, [...path, glyph], placed, work);
+        child = assemble(component, [...path, glyph], placed, work, keep);
         const units = REUSED_ENTRY_UNITS + child.raw.xs.length;
-        if (reusedUnits + units <= MAX_REUSED_POINTS) {
+        if (reusedUnits + units <= MAX_REUSED_POINTS && keep(units)) {
           reused.set(component, child);
           reusedUnits += units;
         }
@@ -386,11 +386,11 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
   return {
     unitsPerEm,
     glyphCount,
-    outline: (glyph, work = { points: 0, components: 0 }) => {
+    outline: (glyph, work = { points: 0, components: 0 }, keep = () => true) => {
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
         throw fail(`glyph ${String(glyph)} is not one of the program's ${String(glyphCount)} glyphs`, 0);
       }
-      const { raw, metrics } = reused.get(glyph) ?? assemble(glyph, [], { count: 0 }, work);
+      const { raw, metrics } = reused.get(glyph) ?? assemble(glyph, [], { count: 0 }, work, keep);
       work.points += raw.xs.length;
       return { path: quadraticPath(raw, originShift(metrics)), advance: advanceOf(metrics) };
     },
