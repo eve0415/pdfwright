@@ -783,7 +783,8 @@ export class RenderColours {
       const transform = items[3];
       if (transform !== undefined) {
         tint = createPdfFunctionReader(resolve)(transform);
-        cost = functionEvaluationCost(transform, resolve, streams);
+        // The function objects and calculator programs built, counted as the content interpreter's tint transforms count them, with the decoded streams already in `functionBytes`.
+        cost = functionEvaluationCost(transform, resolve, streams, functionBytes);
       }
     } catch (error: unknown) {
       if (!unusable(error)) {

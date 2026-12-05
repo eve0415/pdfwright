@@ -646,9 +646,38 @@ describe('kept spaces', () => {
     expect(dropped[257]).not.toBe(dropped[0]);
   });
 
+  it('counts the function objects a tint transform builds, as the content interpreter counts them', () => {
+    // A stitching function of 2,000 direct exponential subfunctions builds 2,001 function objects, each counted as 3,072 bytes; it reads no stream, and DeviceGray holds nothing.
+    const subfunctions = Array.from({ length: 2000 }, () => '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>').join('');
+    const bounds = Array.from({ length: 1999 }, (_, index) => String((index + 1) / 2000)).join(' ');
+    const encode = Array.from({ length: 2000 }, () => '0 1').join(' ');
+    const { colours } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [{ number: 100, body: `<</FunctionType 3/Domain[0 1]/Functions[${subfunctions}]/Bounds[${bounds}]/Encode[${encode}]>>` }],
+    });
+    expect(colours.keptBytes).toBe(2001 * 3072);
+  });
+
+  it('counts a calculator program as its function object, 23 bytes for each byte of the program and its decoded data', () => {
+    // A program of 12,002 bytes, compressed: 3,072 + 23 × 12,002 + 12,002 bytes.
+    const program = `{${'0 add '.repeat(2000)}}`;
+    const { colours } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [
+        {
+          number: 100,
+          body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]/Filter/FlateDecode', latin1Text(deflateZlib(new TextEncoder().encode(program)))),
+        },
+      ],
+    });
+    expect(program.length).toBe(12_002);
+    expect(colours.keptBytes).toBe(3072 + 24 * 12_002);
+  });
+
   it('keeps spaces that hold 16 MiB in all and drops them all for one byte more', () => {
-    // Separation spaces A and B over DeviceGray, which is kept by name and holds nothing, painted A, B, A; their sampled tint transforms hold their decoded samples, A 8 MiB and B 8 MiB, or 8 MiB and one byte.
+    // Separation spaces A and B over DeviceGray, which is kept by name and holds nothing, painted A, B, A; each sampled tint transform holds its function object, counted as 3,072 bytes, and its decoded samples, so that A holds 8 MiB and B 8 MiB, or 8 MiB and one byte.
     const half = 8 * 1024 * 1024;
+    const samples = half - 3072;
     const turns = (second: number) => {
       const { paints, colours } = paintsOf({
         pages: [
@@ -657,15 +686,15 @@ describe('kept spaces', () => {
             resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]>>',
           },
         ],
-        objects: [sampled(100, half), sampled(101, second)],
+        objects: [sampled(100, samples), sampled(101, second)],
       });
       return { spaces: paints.map(paint => paint.space), bytes: colours.keptBytes };
     };
-    const kept = turns(half);
+    const kept = turns(samples);
     expect(kept.spaces[2]).toBe(kept.spaces[0]);
     expect(kept.bytes).toBe(2 * half);
     // B's extra byte drops A, and A, kept again, drops B.
-    const dropped = turns(half + 1);
+    const dropped = turns(samples + 1);
     expect(dropped.spaces[2]).not.toBe(dropped.spaces[0]);
     expect(dropped.bytes).toBe(half);
   });
