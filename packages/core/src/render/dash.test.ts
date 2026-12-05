@@ -22,6 +22,15 @@ it('retains a trailing zero-length dash at a closed seam without duplicating a d
   expect(new DashPattern([0, 10], 0).runs(square, true).flatMap(run => run.points)).toStrictEqual([p(0, 0), p(10, 0), p(10, 10), p(0, 10)]);
 });
 
+const dot = (x: number, y: number, dx: number, dy: number) => ({ points: [p(x, y)], closed: false, direction: p(dx, dy) });
+
+it('paints consecutive zero-length dashes at one point as one dot, at the seam and along the path', () => {
+  const square = [line(0, 0, 10, 0), line(10, 0, 0, 10), line(10, 10, -10, 0), line(0, 10, 0, -10)];
+  const corners = [dot(0, 0, 1, 0), dot(10, 0, 0, 1), dot(10, 10, -1, 0), dot(0, 10, 0, -1)];
+  expect(new DashPattern([0, 0, 0, 10], 0).runs(square, true)).toStrictEqual(corners);
+  expect(new DashPattern([0, 0, 0, 10], 0).runs(square, false)).toStrictEqual([...corners, dot(0, 0, 0, -1)]);
+});
+
 it('starts at the exact phase boundary and wraps negative phases', () => {
   const lines = [line(0, 0, 7, 0)];
   const expected = [{ points: [p(4, 0), p(6, 0)], closed: false }];

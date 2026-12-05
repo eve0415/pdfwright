@@ -123,11 +123,14 @@ export class DashPattern {
         points = undefined;
       }
     };
+    // Consecutive zero-length dashes share one point and direction, so one dot paints them all.
     const zeros = (at: Point, direction: Point, paint = true): void => {
+      let painted = !paint;
       while (position.remaining === 0) {
         this.step();
-        if (paint && even(position.index)) {
+        if (!painted && even(position.index)) {
           runs.push({ points: [at], closed: false, direction });
+          painted = true;
         }
         position = this.next(position);
       }
