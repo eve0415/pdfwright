@@ -26,8 +26,8 @@ export const validatePredictor = ({ predictor, colors, bitsPerComponent, columns
   throw new UnsupportedFeatureError(`predictor ${String(predictor)} is not defined by ISO 32000-1 Table 10`, 'stream-filter');
 };
 
-// RFC 2083, 6.6: the Paeth predictor picks whichever of left, above and upper left is closest to left + above - upper left, preferring them in that order.
-const paeth = (left: number, above: number, upperLeft: number): number => {
+// PNG Third Edition, 9.4: the Paeth predictor picks whichever of left, above and upper left is closest to left + above - upper left, preferring them in that order.
+export const paeth = (left: number, above: number, upperLeft: number): number => {
   const estimate = left + above - upperLeft;
   const toLeft = Math.abs(estimate - left);
   const toAbove = Math.abs(estimate - above);
