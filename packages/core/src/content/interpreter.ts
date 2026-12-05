@@ -88,12 +88,18 @@ export const MAX_CLIP_GLYPHS = 262_144;
 /** The processed bytes a glyph kept in a clip is charged: the six 8-byte numbers of the matrix it keeps, as a recorded point is charged its two coordinates. */
 export const CLIP_GLYPH_BYTES = 48;
 
+/**
+ * The bytes a glyph added to a clip is counted against `InterpretOptions.maxClipPathBytes`, from the show operator that adds it until the clip node that keeps it is dropped: the glyph's entry, its matrix and its slot in the node's array.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, at a paint after ET, with 10,000 to 60,000 glyphs of one string kept in a text clip against the same string in render mode 0: 159 to 164 bytes a glyph.
+ */
+export const CLIP_GLYPH_HEAP_BYTES = 164;
+
 /** The default for `InterpretOptions.maxClipPaths`: 65,536 clipping paths, about 37 MB of heap at CLIP_PATH_BYTES and one point each. */
 export const MAX_CLIP_PATHS = 65_536;
 
 /**
  * The processed bytes a clipping path kept for a draw handler is charged as a node of the clip, beside the PATH_POINT_BYTES of each point of its path: the heap the node, its path and the path's two typed arrays hold.
- * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200,000 nodes kept against the same content keeping none: 560, 576 and 608 bytes a node for paths of one, two and four points, which is 544 beside the 16 charged for each point. A text clip holds about 240 bytes beside about 143 for each glyph, against this and CLIP_GLYPH_BYTES for each glyph.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200,000 nodes kept against the same content keeping none: 560, 576 and 608 bytes a node for paths of one, two and four points, which is 544 beside the 16 charged for each point. A text clip holds about 240 bytes beside CLIP_GLYPH_HEAP_BYTES for each glyph, against this and CLIP_GLYPH_BYTES for each glyph.
  */
 export const CLIP_PATH_BYTES = 544;
 
@@ -498,7 +504,7 @@ export interface InterpretOptions extends InterpretHandlers {
   /** The clipping paths a draw handler is given that the page keeps at once, every path and text clip and every form's and tiling cell's BBox, counting those of every stream drawing the current one, MAX_CLIP_PATHS by default; past it ResourceLimitError `clip-paths` is thrown. A clipping path is kept until Q or the end of its stream. */
   readonly maxClipPaths?: number;
   /**
-   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a segment, and points, 16 bytes each, as its RawPath keeps them from the node's clip event until Q or the end of its stream drops the node, and none for a text clip or a node's own record; past it ResourceLimitError `clip-paths` is thrown, before the node is kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`.
+   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a segment, and points, 16 bytes each, as its RawPath keeps them from the node's clip event until Q or the end of its stream drops the node, and CLIP_GLYPH_HEAP_BYTES for each glyph of a text clip, from the show operator that adds it, in the text object of the current stream or of a stream drawing it, until its node is dropped or its text object or stream ends without making one; none for a node's own record. Past it ResourceLimitError `clip-paths` is thrown, before the node or the glyphs are kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`, and the glyphs apart from `maxClipGlyphs`.
    */
   readonly maxClipPathBytes?: number;
   /** The most lines, curves and closing lines a draw handler can draw of one clipping path: a clipping path of more is given to it with every verb and no points, which holds and is counted against `maxClipPathBytes` as its verbs only. Absent, every clipping path keeps its points. */
@@ -1067,6 +1073,8 @@ class Interpreter {
   private readonly maxDrawnClipSegments: number | undefined;
   private clipPathBytes = 0;
   private clipByteMarks: Array<number> = [];
+  // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
+  private pendingClipGlyphs = 0;
   private drawSequence = 0;
   private rawPath: PathRecorder | undefined = undefined;
   private recorded: RawPath | undefined = undefined;
@@ -1149,13 +1157,13 @@ class Interpreter {
     this.maxKeptContentBytes = optionalLimit('maxKeptContentBytes', options.maxKeptContentBytes);
   }
 
-  // Counts a clip node against maxClipPaths and the bytes its path keeps against maxClipPathBytes, and charges it, before it is kept.
+  // Counts a clip node against maxClipPaths and the bytes its path or glyphs keep against maxClipPathBytes, and charges it, before it is kept; a text clip's glyphs leave pendingClipGlyphs as its node counts them.
   private keepClipNode(clip: DrawClip): void {
     if (this.clipNodes >= this.maxClipPaths) {
       throw new ResourceLimitError('clip-paths', `a page keeps more than ${String(this.maxClipPaths)} clipping paths`);
     }
-    const bytes = clip.kind === 'path' ? clip.path.verbs.byteLength + clip.path.points.byteLength : 0;
-    if (this.maxClipPathBytes !== undefined && this.clipPathBytes + bytes > this.maxClipPathBytes) {
+    const bytes = clip.kind === 'path' ? clip.path.verbs.byteLength + clip.path.points.byteLength : clip.glyphs.length * CLIP_GLYPH_HEAP_BYTES;
+    if (this.maxClipPathBytes !== undefined && this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + bytes > this.maxClipPathBytes) {
       throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
     }
     currentMeter().charge(CLIP_PATH_BYTES);
@@ -2017,7 +2025,7 @@ class Interpreter {
       throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
     }
     // The stream's BBox node, and every node the stream makes, are dropped when it ends.
-    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks } = this;
+    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, pendingClipGlyphs } = this;
     if (boxClip !== undefined) {
       this.keepClipNode(boxClip);
     }
@@ -2095,6 +2103,7 @@ class Interpreter {
       this.clipMarks = clipMarks;
       this.clipPathBytes = clipPathBytes;
       this.clipByteMarks = clipByteMarks;
+      this.pendingClipGlyphs = pendingClipGlyphs;
       if (key !== undefined) {
         this.active.delete(key);
       }
@@ -2283,6 +2292,7 @@ class Interpreter {
     else if (operator === 'BT') {
       this.setLine(IDENTITY);
       this.textClip = false;
+      this.pendingClipGlyphs -= this.clipGlyphs?.length ?? 0;
       this.clipGlyphs = undefined;
       this.textObject = this.textObjects++;
     } else if (operator === 'ET') {
@@ -2315,6 +2325,7 @@ class Interpreter {
     }
     this.textClip = false;
     if (this.clipGlyphs !== undefined) {
+      this.pendingClipGlyphs -= this.clipGlyphs.length;
       this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope.context);
       this.clipGlyphs = undefined;
     }
@@ -2626,8 +2637,12 @@ class Interpreter {
       if (this.clipGlyphCount + drawn.length > this.maxClipGlyphs) {
         throw new ResourceLimitError('clip-glyphs', `a page adds more than ${String(this.maxClipGlyphs)} glyphs to clips`);
       }
+      if (this.maxClipPathBytes !== undefined && this.clipPathBytes + (this.pendingClipGlyphs + drawn.length) * CLIP_GLYPH_HEAP_BYTES > this.maxClipPathBytes) {
+        throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path and glyphs`);
+      }
       currentMeter().charge(drawn.length * CLIP_GLYPH_BYTES);
       this.clipGlyphCount += drawn.length;
+      this.pendingClipGlyphs += drawn.length;
       this.clipGlyphs ??= [];
       for (const glyph of drawn) {
         this.clipGlyphs.push(glyph);

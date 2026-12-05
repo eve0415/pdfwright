@@ -61,6 +61,39 @@ const peakBytes = (page: TestPage, objects: ReadonlyArray<TestObject>, bytes: nu
   return { made, refused };
 };
 
+// The bytes a glyph of a text clip is counted.
+const GLYPH = 164;
+const FONT_RESOURCES = '/Font<</F1 101 0 R>>';
+const TYPE3_FONT: TestObject = {
+  number: 131,
+  body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 132 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</F1 101 0 R>>>>>>',
+};
+
+// The paint events the page makes with maxClipPathBytes at `bytes`, and the reason of the ResourceLimitError that ends it, if any.
+const paintsBefore = (page: TestPage, objects: ReadonlyArray<TestObject>, bytes: number) => {
+  const document = textPdf({ pages: [page], objects: [SIMPLE_FONT, ...objects] });
+  let paints = 0;
+  let reason: string | undefined;
+  try {
+    inOperation(() =>
+      interpretPage(document, 0, {
+        maxClipPathBytes: bytes,
+        draw: event => {
+          if (event.kind === 'paint') {
+            paints++;
+          }
+        },
+      }),
+    );
+  } catch (error: unknown) {
+    if (!(error instanceof ResourceLimitError)) {
+      throw error;
+    }
+    ({ reason } = error);
+  }
+  return { paints, reason };
+};
+
 describe('bytes of the clip paths kept on a page', () => {
   it("counts each path's verbs and points, so a closing verb counts though it takes no point", () => {
     expect(peakBytes({ content: `${POINT_CLIP}${POINT_CLIP}${RECT_CLIP}` }, [], 17 + 17 + 69)).toStrictEqual({ made: 3, refused: 'clip-paths' });
@@ -95,9 +128,39 @@ describe('bytes of the clip paths kept on a page', () => {
     expect(peakBytes({ content: `${RECT_CLIP}Q ${RECT_CLIP}` }, [], 2 * 69)).toStrictEqual({ made: 2, refused: 'clip-paths' });
   });
 
-  it('counts a text clip as no bytes of path', () => {
-    const page = { content: `BT /F1 10 Tf 7 Tr (AAA) Tj ET ${POINT_CLIP}`, resources: '/Font<</F1 101 0 R>>' };
-    expect(peakBytes(page, [], 17)).toStrictEqual({ made: 2, refused: 'clip-paths' });
+  it('counts 164 bytes for each glyph of a text clip', () => {
+    const page = { content: `BT /F1 10 Tf 7 Tr (AAA) Tj ET ${POINT_CLIP}`, resources: FONT_RESOURCES };
+    expect(peakBytes(page, [], 3 * GLYPH + 17)).toStrictEqual({ made: 2, refused: 'clip-paths' });
+  });
+
+  it('counts the glyphs a text object adds to the clip from the show operator that adds them, before ET', () => {
+    // Render mode 4 fills each string and adds it to the clip, so the paints made before the throw show which string passed the bound.
+    const page = { content: 'BT /F1 10 Tf 4 Tr (AAA) Tj (AA) Tj ET', resources: FONT_RESOURCES };
+    expect(paintsBefore(page, [], 5 * GLYPH)).toStrictEqual({ paints: 2, reason: undefined });
+    expect(paintsBefore(page, [], 5 * GLYPH - 1)).toStrictEqual({ paints: 1, reason: 'clip-paths' });
+  });
+
+  it('counts the glyphs a text object has added beside the nodes the page keeps', () => {
+    const page = { content: `${POINT_CLIP}BT /F1 10 Tf 4 Tr (AAA) Tj ET`, resources: FONT_RESOURCES };
+    expect(paintsBefore(page, [], 17 + 3 * GLYPH)).toStrictEqual({ paints: 1, reason: undefined });
+    expect(paintsBefore(page, [], 17 + 3 * GLYPH - 1)).toStrictEqual({ paints: 0, reason: 'clip-paths' });
+  });
+
+  // 9.3.6: a Type 3 glyph is drawn by its procedure in every render mode but 3, so a procedure runs while the text object drawing it holds the glyphs it has added to the clip.
+  it('counts the glyphs of the text object a Type 3 glyph procedure runs in beside those of the procedure', () => {
+    const page = { content: 'BT /F1 10 Tf 7 Tr (AAA) Tj /T3 10 Tf (a) Tj ET', resources: '/Font<</F1 101 0 R/T3 131 0 R>>' };
+    const objects = [TYPE3_FONT, { number: 132, body: streamBody('', '1000 0 d0 BT /F1 10 Tf 7 Tr (AA) Tj ET') }];
+    expect(peakBytes(page, objects, 5 * GLYPH)).toStrictEqual({ made: 2, refused: 'clip-paths' });
+    const clipped = [TYPE3_FONT, { number: 132, body: streamBody('', `1000 0 d0 ${POINT_CLIP}`) }];
+    expect(peakBytes(page, clipped, 3 * GLYPH + 17)).toStrictEqual({ made: 2, refused: 'clip-paths' });
+  });
+
+  it('drops the glyphs of a text object that BT or the end of its stream ends without ET', () => {
+    const restarted = { content: 'BT /F1 10 Tf 7 Tr (AAA) Tj BT (AA) Tj ET', resources: FONT_RESOURCES };
+    expect(peakBytes(restarted, [], 3 * GLYPH)).toStrictEqual({ made: 1, refused: 'clip-paths' });
+    const page = { content: 'BT /T3 10 Tf 7 Tr (a) Tj /F1 10 Tf (AAA) Tj ET', resources: '/Font<</F1 101 0 R/T3 131 0 R>>' };
+    const objects = [TYPE3_FONT, { number: 132, body: streamBody('', '1000 0 d0 BT /F1 10 Tf 7 Tr (AA) Tj') }];
+    expect(peakBytes(page, objects, 3 * GLYPH)).toStrictEqual({ made: 1, refused: 'clip-paths' });
   });
 
   // 8.10.1: Do clips by the form's BBox; each form's BBox and clips are kept while the forms it draws run.
