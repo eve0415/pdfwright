@@ -154,7 +154,7 @@ describe('a font program shared by several font dictionaries', () => {
 });
 
 describe('programs fontProvider gives', () => {
-  // A program of 21,000,000 bytes, counted with its objects 21,001,024 bytes and its cmap lookups, 3 segments of 72 bytes, 21,001,240: one fits the default 41,943,040 bytes held for font programs, two do not.
+  // A program of 21,000,000 bytes, counted with its objects 21,001,024 bytes and its cmap lookups, 3 segments of 72 bytes, 21,001,240: one fits the default 25,165,824 bytes held for font programs, two do not.
   const large = withTable(program(0), 21_000_000 - program(0).length - 16);
 
   it('counts one Uint8Array given for several fonts once', () => {
@@ -188,7 +188,7 @@ describe('programs fontProvider gives', () => {
     // Missing82 is shown again after the revision change, so its font is read again, without asking the provider.
     expect(asked).toStrictEqual(['Missing80', 'Missing82', 'Missing84']);
     const notKept: unknown = expect.stringMatching(
-      /^Missing82: not-embedded: .*; the program fontProvider gave is not kept: the program fontProvider gave counts 21001024 bytes, which does not fit the 41943040 bytes held for font programs beside the 21001240 bytes/u,
+      /^Missing82: not-embedded: .*; the program fontProvider gave is not kept: the program fontProvider gave counts 21001024 bytes, which does not fit the 25165824 bytes held for font programs beside the 21001240 bytes/u,
     );
     const noProgram: unknown = expect.stringMatching(/^Missing84: not-embedded: .*; fontProvider gave no program$/u);
     expect(drawn.warnings).toStrictEqual([
