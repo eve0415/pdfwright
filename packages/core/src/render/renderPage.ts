@@ -4,6 +4,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
+import type { CannotDrawReason } from './glyph/fontOutlines.ts';
 import type { RenderSize } from './page/deviceSpace.ts';
 import type { FontProvider } from './page/drawText.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
@@ -32,6 +33,16 @@ import { PaintColours } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
 import { RenderWarnings } from './page/renderWarnings.ts';
 import { RenderMemory } from './renderMemory.ts';
+
+/**
+ * Why a font's own program cannot be drawn, as `MissingFont.reason` gives it to `fontProvider`:
+ * - `not-embedded` — The font descriptor holds no font program, as for the standard 14 fonts.
+ * - `type1` — The program is a Type 1 program (FontFile), which is not read.
+ * - `cff2` — The program has CFF2 outlines, which are not read.
+ * - `unsupported-program` — The program is of another kind, or uses a feature that is not read.
+ * - `damaged` — The program, or the object or stream that holds it, cannot be read.
+ */
+export type MissingFontReason = Exclude<CannotDrawReason, 'cid-unknown'>;
 
 /** A page boundary renderPage can draw: the page is drawn inside the box, intersected with the MediaBox (ISO 32000-1:2008, 14.11.2). */
 export type RenderBox = 'CropBox' | 'MediaBox' | 'BleedBox' | 'TrimBox' | 'ArtBox';

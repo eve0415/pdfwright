@@ -1339,6 +1339,16 @@ Why `readXmp` cannot read a packet (XMP Part 1, 7.4).
 - `multiple-rdf` — The packet has more than one rdf:RDF element.
 - `not-xmp` — The RDF does not follow the XMP subset.
 
+### `MissingFontReason`
+
+Why `renderPage` cannot draw a font from its own program, as `MissingFont.reason` gives it to `fontProvider`; `@pdfwright/core/render` exports the type.
+
+- `not-embedded` — The font descriptor holds no font program, as for the standard 14 fonts.
+- `type1` — The program is a Type 1 program (FontFile), which is not read.
+- `cff2` — The program has CFF2 outlines, which are not read.
+- `unsupported-program` — The program is of another kind, or uses a feature that is not read.
+- `damaged` — The program, or the object or stream that holds it, cannot be read.
+
 ### `BuildPdfReason`
 
 `BuildPdfError.buildReason` reports why the fixture builder refused input.
