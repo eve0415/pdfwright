@@ -83,8 +83,8 @@ export class PaintColours {
   private readonly colours: RenderColours;
   private readonly document: DocumentInternals;
   private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
-  // The functions of each shading read, by the shading object, least recently used first, and the bytes they are counted as holding; dropped when the document's objects are edited.
-  private shadings = new Map<PdfDictionaryEntries, ShadingFunctions>();
+  // The functions of each shading read, by the reference of a shading that is an indirect object, which stays the same however often the document parses it again, and by the dictionary of a direct one, least recently used first, and the bytes they are counted as holding; dropped when the document's objects are edited.
+  private shadings = new Map<PdfDictionaryEntries | string, ShadingFunctions>();
   private heldBytes = 0;
   private revision: number;
   // What each object a shading's functions read is counted as holding (`countedObject`), walked once for each parsed object, a stream known by its dictionary, since each build decodes it into a new object; an edit stores new objects and changes none in place, so a count kept for an object stays true.
@@ -201,9 +201,16 @@ export class PaintColours {
 
   /**
    * The one colour a shading is drawn in, in its ColorSpace `use` resolved against `resources`, or undefined when the space paints nothing: for types 1 to 3 its Function at the middle of its Domain (for type 1 the centre of the Domain rectangle, [0 1 0 1] by default; for types 2 and 3 (t0 + t1) / 2 of [0 1] by default), each evaluation charged as the content interpreter charges a function's; for types 4 to 7 the Background of a shading pattern when it has one (ISO 32000-1:2008, 8.7.4.5.1, Table 78: Background applies only to a shading pattern), else sRGB 128 128 128.
+   * `reference` is the indirect object the shading was read from, if any, under which its functions are kept.
    * A shading that cannot be read throws ParseError.
    */
-  shadingColour(shading: PdfObject | undefined, use: ColorSpaceUse, resources: PdfDictionaryEntries | undefined, pattern: boolean): Srgb | undefined {
+  shadingColour(
+    shading: PdfObject | undefined,
+    use: ColorSpaceUse,
+    resources: PdfDictionaryEntries | undefined,
+    pattern: boolean,
+    reference: PdfReference | undefined = shading?.kind === 'reference' ? shading : undefined,
+  ): Srgb | undefined {
     const object = this.read(shading);
     const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
     if (dictionary === undefined) {
@@ -229,7 +236,7 @@ export class PaintColours {
     if (entry === undefined || this.read(entry) === undefined) {
       throw new ParseError('the shading has no Function', 0);
     }
-    return this.convert(space, this.evaluate(dictionary, entry, input));
+    return this.convert(space, this.evaluate(reference === undefined ? dictionary : referenceSubject(reference), entry, input));
   }
 
   /** A shading's BBox in shading space as left, bottom, right and top (ISO 32000-1:2008, 8.7.4.5.1, Table 78), or undefined when it has none or it is not four numbers. */
@@ -253,7 +260,7 @@ export class PaintColours {
   }
 
   // Evaluates the Function of a shading at `input`, charging what the content interpreter charges for one evaluation of each function it holds. The functions are built once for each shading and kept, with the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work.
-  private evaluate(shading: PdfDictionaryEntries, entry: PdfDirectObject, input: ReadonlyArray<number>): ReadonlyArray<number> {
+  private evaluate(shading: PdfDictionaryEntries | string, entry: PdfDirectObject, input: ReadonlyArray<number>): ReadonlyArray<number> {
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
       this.shadings = new Map();
@@ -300,7 +307,7 @@ export class PaintColours {
     return bytes;
   }
 
-  private keep(shading: PdfDictionaryEntries, functions: ShadingFunctions): void {
+  private keep(shading: PdfDictionaryEntries | string, functions: ShadingFunctions): void {
     const previous = this.shadings.get(shading);
     if (previous !== undefined) {
       this.shadings.delete(shading);

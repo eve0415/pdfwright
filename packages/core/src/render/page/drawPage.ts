@@ -261,7 +261,7 @@ export class PageDrawer {
       }
       case 'shading': {
         const use = event.colorSpaces[0];
-        const colour = use === undefined ? undefined : paints.shadingColour(shape.shading, use, event.resources, false);
+        const colour = use === undefined ? undefined : paints.shadingColour(shape.shading, use, event.resources, false, shape.reference);
         if (colour === undefined) {
           return;
         }

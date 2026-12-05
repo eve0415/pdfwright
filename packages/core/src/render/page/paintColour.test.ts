@@ -11,6 +11,7 @@ import { srgbColorSource } from '../../color/srgbSource.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { currentMeter } from '../../document/operation.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { gammaCurveTag, iccProfileBytes, xyzTag } from '../../testing/iccProfileBytes.ts';
@@ -610,11 +611,10 @@ const wide = (count: number): ReadonlyArray<TestObject> => [
   },
 ];
 
-// The processed bytes renderPage charges for `paints` paints of the shading made of `objects`, or what a cap of `cap` bytes throws, from a document that keeps up to `parsedObjectCacheBytes` of parsed objects.
-const spent = (objects: ReadonlyArray<TestObject>, paints: number, cap: number = Number.MAX_SAFE_INTEGER, parsedObjectCacheBytes?: number): number => {
+// The processed bytes renderPage charges for `paints` paints of the shading made of `objects`, or what a cap of `cap` bytes throws.
+const spent = (objects: ReadonlyArray<TestObject>, paints: number, cap: number = Number.MAX_SAFE_INTEGER): number => {
   const document = loadDocument(
     textPdfBytes({ pages: [{ content: `1 1 2 1 re W n ${'/S1 sh '.repeat(paints)}`, resources: '/Shading<</S1 100 0 R>>', entries: SMALL }], objects }),
-    parsedObjectCacheBytes === undefined ? {} : { parsedObjectCacheBytes },
   );
   const budget = createBudget([document]);
   budget.run(() => renderPage(document, 0, { size: PPI_72, maxProcessedBytes: cap }));
@@ -623,10 +623,6 @@ const spent = (objects: ReadonlyArray<TestObject>, paints: number, cap: number =
 
 // The processed bytes each paint of the shading made of `objects` charges after the first.
 const perPaint = (objects: ReadonlyArray<TestObject>): number => (spent(objects, 3) - spent(objects, 1)) / 2;
-
-// The same from a document that keeps every object it parses, so that reading a shading again gives the same object.
-const perPaintCached = (objects: ReadonlyArray<TestObject>): number =>
-  (spent(objects, 3, Number.MAX_SAFE_INTEGER, 1_073_741_824) - spent(objects, 1, Number.MAX_SAFE_INTEGER, 1_073_741_824)) / 2;
 
 describe('the Function of a shading painted again', () => {
   // One evaluation of an exponential function with no C0 charges 192 for the evaluation and 96 for its output: 288; of a stitching function of 100 exponential subfunctions, 192, 16 for the stitching function, 5 for each subfunction and 96 for the costliest of them: 804.
@@ -859,10 +855,54 @@ describe('what the kept functions of shadings are counted as holding', () => {
   });
 
   it('builds the functions of a shading counted past 16 MiB once however often it is painted', () => {
-    // Shading 100's functions count more than 16 MiB with a pad of 200,000 bytes and less without it, and one evaluation of either charges the same, so each paint after the first charges the same for both only when neither is built again.
-    const over = padded(100, 52_000, 200_000);
-    const under = padded(100, 52_000, 0);
-    expect([keptBytes(over, [100]) > LIMIT, keptBytes(under, [100]) < LIMIT, perPaintCached(over) - perPaintCached(under)]).toStrictEqual([true, true, 0]);
+    // A stitching function of 8 exponential functions that each name the arrays 102 and 103 of 6,600 numbers, counted once for each of them: more than 16 MiB, in objects the document keeps parsed.
+    // One evaluation charges 192, 16 for the stitching function, 5 for each subfunction and 96 for each of the 6,600 outputs of the costliest: 633,848, all that a paint after the first charges when nothing is built again.
+    const subfunctions = Array.from({ length: 8 }, () => '<</FunctionType 2/Domain[0 1]/C0 102 0 R/C1 103 0 R/N 1>>').join('');
+    const objects: Array<TestObject> = [
+      axialShading(100, '101 0 R'),
+      {
+        number: 101,
+        body: `<</FunctionType 3/Domain[0 1]/Functions[${subfunctions}]/Bounds[0.125 0.25 0.375 0.5 0.625 0.75 0.875]/Encode[${'0 1 '.repeat(8)}]>>`,
+      },
+      { number: 102, body: `[${'0 '.repeat(6600)}]` },
+      { number: 103, body: `[${'1 '.repeat(6600)}]` },
+    ];
+    const charged = inOperation(() => {
+      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
+      const each = [0, 1, 2].map(() => {
+        const before = currentMeter().used;
+        paints.shadingColour(pdfReference(100, 0), GRAY, undefined, false);
+        return currentMeter().used - before;
+      });
+      return [paints.keptBytes > LIMIT, ...each.slice(1)];
+    });
+    expect(charged).toStrictEqual([true, 633_848, 633_848]);
+  });
+
+  it('keeps the functions of a shading under its reference, so that the shading parsed again builds nothing', () => {
+    // The same shading read from a second load of the file is another dictionary under the same reference; drawing it charges one evaluation of the exponential function, 192 and 96 for its output.
+    const objects = [axialShading(100, '101 0 R'), { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' }];
+    const bytes = textPdfBytes({ pages: [{ content: '' }], objects });
+    const charged = inOperation(() => {
+      const internals = internalsOf(loadDocument(bytes));
+      const other = internalsOf(loadDocument(bytes));
+      if (internals === undefined || other === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const reference = pdfReference(100, 0);
+      const first = internals.objects.deref(reference);
+      const again = other.objects.deref(reference);
+      const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
+      paints.shadingColour(first, GRAY, undefined, false, reference);
+      const before = currentMeter().used;
+      paints.shadingColour(again, GRAY, undefined, false, reference);
+      return [first === again, currentMeter().used - before];
+    });
+    expect(charged).toStrictEqual([false, 288]);
   });
 
   it('keeps two shadings counted at 16 MiB together, and drops the first for one byte more', () => {
