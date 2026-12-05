@@ -562,7 +562,7 @@ describe('room made before a program is decoded', () => {
   });
 });
 
-// Font 10, whose program's glyph 1 is one contour of `points` points; A selects glyph 2, which places glyph 1 `twice` or once, B glyph 3, which places it once, and C glyph 1 itself. Returned with the program's data and the store's count and the charges of A and B after C, in a store of `maxBytes`.
+// Font 10, whose program's glyph 1 is one contour of `points` points; A selects glyph 2, which places glyph 1 `twice` or once, B glyph 3, which places it once, C glyph 1 itself, and D glyph 4, which places glyph 3. Returned with the program's data and the store's count and the charges of `drawn`, A and B by default, after C, in a store of `maxBytes`.
 const reuse = (points: number, twice: boolean) => {
   const contour = Array.from({ length: points }, (_, index) => [(index % 50) * 10, (index * 7) % 300, index % 3 !== 1] as const);
   const data = syntheticTrueType({
@@ -572,17 +572,19 @@ const reuse = (points: number, twice: boolean) => {
       { advance: 500, contours: [contour] },
       { advance: 500, components: twice ? [{ glyph: 1 }, { glyph: 1, offset: [400, 0] }] : [{ glyph: 1 }] },
       { advance: 500, components: [{ glyph: 1, offset: [0, 300] }] },
+      { advance: 500, components: [{ glyph: 3, offset: [100, 0] }] },
     ],
     characters: [
       [0x41, 2],
       [0x42, 3],
       [0x43, 1],
+      [0x44, 4],
     ],
   });
   const source = fontDocument([
     {
       number: 10,
-      body: '<</Type/Font/Subtype/TrueType/BaseFont/Reused/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 67/Widths[500 500 500]/FontDescriptor 11 0 R>>',
+      body: '<</Type/Font/Subtype/TrueType/BaseFont/Reused/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 68/Widths[500 500 500 500]/FontDescriptor 11 0 R>>',
     },
     { number: 11, body: '<</Type/FontDescriptor/FontName/Reused/Flags 32/Ascent 800/Descent -200/FontFile2 100 0 R>>' },
     streamObject(100, data),
@@ -595,13 +597,13 @@ const reuse = (points: number, twice: boolean) => {
     }
     return glyph;
   };
-  // The bytes the store counts after C, then after A and B, with the charges of A and B.
-  const counts = (maxBytes: number) => {
+  // The bytes the store counts after C, then after `drawn`, with the charges of `drawn`.
+  const counts = (maxBytes: number, drawn: ReadonlyArray<string> = ['A', 'B']) => {
     const programs = new FontPrograms<KeptProgram>(maxBytes);
     const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
     expect(inOperation(() => outlines.outline(glyphOf('C')).kind)).toBe('outline');
     const before = programs.size;
-    const charges = ['A', 'B'].map(character =>
+    const charges = drawn.map(character =>
       charged(() => {
         expect(outlines.outline(glyphOf(character)).kind).toBe('outline');
       }),
@@ -611,13 +613,13 @@ const reuse = (points: number, twice: boolean) => {
   return { data, counts };
 };
 
-// C, glyph 1 drawn alone, keeps nothing for reuse: the program counts 1,024 bytes and its data, and its (3, 1) subtable 72 bytes for each of its 4 segments, A, B, C and the closing 0xFFFF. Glyph 1 kept for reuse counts 16 units for its entry and one for each point, 56 bytes a unit.
+// C, glyph 1 drawn alone, keeps nothing for reuse: the program counts 1,024 bytes and its data, and its (3, 1) subtable 72 bytes for each of its 5 segments, A, B, C, D and the closing 0xFFFF. Glyph 1 kept for reuse counts 16 units for its entry and one for each point, 56 bytes a unit.
 describe('component glyphs a kept TrueType program keeps for reuse', () => {
   it('counts a component kept for reuse in the store, keeping it when it fits exactly and reading it again, charged again, when it does not', () => {
     const points = 40;
     const { data, counts } = reuse(points, true);
     const plain = counts(Number.MAX_SAFE_INTEGER).sizes[0] ?? 0;
-    expect(plain).toBe(KEPT_BYTES(data) + 4 * 72);
+    expect(plain).toBe(KEPT_BYTES(data) + 5 * 72);
     const reused = (16 + points) * 56;
     // Kept: A reads glyph 1's 40 points once, copies them twice and holds the 80 points of its own outline, with 2 component records; B copies them once and holds its 40, with 1 record.
     expect(counts(plain + reused)).toStrictEqual({ sizes: [plain, plain + reused], charges: [16 * (5 * points + 2), 16 * (2 * points + 1)] });
@@ -625,11 +627,19 @@ describe('component glyphs a kept TrueType program keeps for reuse', () => {
     expect(counts(plain + reused - 1)).toStrictEqual({ sizes: [plain, plain], charges: [16 * (6 * points + 2), 16 * (3 * points + 1)] });
   });
 
+  it('counts each component kept for reuse inside a component, as well as the component itself', () => {
+    const points = 40;
+    const { data, counts } = reuse(points, true);
+    const plain = KEPT_BYTES(data) + 5 * 72;
+    // D reads glyph 1 inside glyph 3 and keeps both, each of 40 points; it holds glyph 1's points read, copied into glyph 3, copied into D and in D's outline, with 2 component records.
+    expect(counts(Number.MAX_SAFE_INTEGER, ['D'])).toStrictEqual({ sizes: [plain, plain + 2 * (16 + points) * 56], charges: [16 * (4 * points + 2)] });
+  });
+
   it('counts nothing for a component past MAX_REUSED_POINTS, which is not kept however much room the store has', () => {
     // 65,520 points and the entry's 16 units fill MAX_REUSED_POINTS exactly; a point more passes it. A copies or reads glyph 1 once, B again.
     const results = [65_520, 65_521].map(points => {
       const { data, counts } = reuse(points, false);
-      return { points, plain: KEPT_BYTES(data) + 4 * 72, ...counts(Number.MAX_SAFE_INTEGER) };
+      return { points, plain: KEPT_BYTES(data) + 5 * 72, ...counts(Number.MAX_SAFE_INTEGER) };
     });
     expect(results.map(({ points, plain, sizes, charges }) => ({ points, sizes: sizes.map(size => size - plain), charges }))).toStrictEqual([
       { points: 65_520, sizes: [0, 65_536 * 56], charges: [16 * (3 * 65_520 + 1), 16 * (2 * 65_520 + 1)] },
