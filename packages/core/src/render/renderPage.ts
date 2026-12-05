@@ -81,7 +81,7 @@ export interface RenderedPage {
  */
 const RENDER_CLIP_PATH_BYTES = 4_718_592;
 
-/** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation: 8,192, which hold about 560 to 610 bytes a node in the interpreter and 218 to 273 in the renderer's clip chain beside their paths and masks, at most about 7 MiB; past it ResourceLimitError `clip-paths` ends the page. */
+/** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation: 8,192: measured on Node 26, 8,191 clipping rectangles hold 7.5 MiB with their paths, about 960 bytes each between the interpreter's node and the renderer's record, beside a mask for a node that is not a rectangle, which maxRenderBytes reserves; past it ResourceLimitError `clip-paths` ends the page. */
 const RENDER_CLIP_PATHS = 8192;
 
 /** The decoded form, pattern cell and annotation content a page keeps for later draws, `maxKeptContentBytes` of the interpretation: 4 MiB; content past it is decoded again at each draw, charged as a draw of kept content is, beside parsing again the objects its Filter and DecodeParms name when the document's cache has dropped them. */

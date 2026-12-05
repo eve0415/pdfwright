@@ -29,7 +29,7 @@ export type RenderWarningKind =
   | 'annotation-not-drawn'
   | 'warnings-truncated';
 
-/** Something renderPage drew otherwise than the page describes, or did not draw: its kind, a detail for a person, and for a colour warning the reason of the error behind it, for `paint-not-drawn` the limit or error reason that skipped the object, or for `annotation-not-drawn` the reason its appearance is not drawn as it stands. */
+/** Something renderPage drew otherwise than the page describes, or did not draw: its kind, a detail for a person, and for a colour warning the reason of the error behind it, where it carries one, or `color-space-bytes` for a `colour-space-unreadable` space refused because it counts more than the colour resolver's bound, with no error behind it, for `paint-not-drawn` the limit or error reason that skipped the object, or for `annotation-not-drawn` the reason its appearance is not drawn as it stands. */
 export interface RenderWarning {
   readonly kind: RenderWarningKind;
   readonly detail: string;
