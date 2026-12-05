@@ -1,0 +1,71 @@
+/**
+ * What a render warning reports:
+ * - `icc-profile-unusable`, `calibrated-space-unusable`, `default-space-unusable`, `output-intent-unusable`, `indexed-lookup-short`, `tint-transform-failed`, `colour-space-unreadable`: a colour space or profile that could not be used as written, and what was drawn instead;
+ * - `font-not-drawn`: a font whose glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines;
+ * - `image-not-drawn`: an image drawn as a grey placeholder, since images are not decoded;
+ * - `transparency-approximated`: a transparency group drawn directly at its folded alpha, a soft mask's group not drawn and its paints drawn unmasked, or a blend mode drawn as Normal;
+ * - `shading-approximated`: a shading or shading pattern drawn in one flat colour;
+ * - `pattern-approximated`: a tiling pattern drawn in one flat colour;
+ * - `paint-not-drawn`: one object skipped, with `reason` naming the limit or error that skipped it;
+ * - `content-unreadable`: content the interpreter could not read, after which the rest of that stream is not drawn;
+ * - `warnings-truncated`: the warnings past the first 256 were dropped, with their count in the detail.
+ */
+export type RenderWarningKind =
+  | 'icc-profile-unusable'
+  | 'calibrated-space-unusable'
+  | 'default-space-unusable'
+  | 'output-intent-unusable'
+  | 'indexed-lookup-short'
+  | 'tint-transform-failed'
+  | 'colour-space-unreadable'
+  | 'font-not-drawn'
+  | 'image-not-drawn'
+  | 'transparency-approximated'
+  | 'shading-approximated'
+  | 'pattern-approximated'
+  | 'paint-not-drawn'
+  | 'content-unreadable'
+  | 'warnings-truncated';
+
+/** Something renderPage drew otherwise than the page describes, or did not draw: its kind, a detail for a person, and for a colour warning the reason of the error behind it, or for `paint-not-drawn` the limit or error reason that skipped the object. */
+export interface RenderWarning {
+  readonly kind: RenderWarningKind;
+  readonly detail: string;
+  readonly reason?: string;
+}
+
+/** The most warnings a page keeps before the rest are counted in one `warnings-truncated` warning. */
+export const MAX_RENDER_WARNINGS = 256;
+
+/**
+ * The warnings of one page: one per kind and subject (a font's key, an image's reference, a paint's sequence, a colour warning's detail), the first kept.
+ * It keeps at most 256 warnings and their keys, and past that counts every warning whose key is not a kept one, repeats included, so its memory does not grow with the warnings a page produces; it is dropped when the call returns.
+ */
+export class RenderWarnings {
+  private readonly kept: Array<RenderWarning> = [];
+  private readonly keys = new Set<string>();
+  private dropped = 0;
+
+  add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+    const key = `${kind}\u0000${subject}`;
+    if (this.keys.has(key)) {
+      return;
+    }
+    if (this.kept.length === MAX_RENDER_WARNINGS) {
+      this.dropped++;
+      return;
+    }
+    this.keys.add(key);
+    this.kept.push(reason === undefined ? { kind, detail } : { kind, detail, reason });
+  }
+
+  /** The kept warnings in the order they were first added, then a `warnings-truncated` warning when any were dropped. */
+  list(): ReadonlyArray<RenderWarning> {
+    return this.dropped === 0
+      ? [...this.kept]
+      : [
+          ...this.kept,
+          { kind: 'warnings-truncated', detail: `${String(this.dropped)} further warnings were not kept past the first ${String(MAX_RENDER_WARNINGS)}` },
+        ];
+  }
+}
