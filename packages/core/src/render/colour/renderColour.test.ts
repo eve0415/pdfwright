@@ -61,6 +61,9 @@ const iccStream = (number: number, components: number, bytes: Uint8Array, entrie
   number,
   body: streamBody(`/N ${String(components)}${entries}/Filter/ASCIIHexDecode`, `${hex(bytes)}>`),
 });
+// What an ICCBased space counts for reading its array, [/ICCBased n 0 R], the array and its 2 values with 8 bytes of name, and its profile stream's dictionary of N, Filter and Length as `iccStream` writes it: 352 bytes for the dictionary, 64 and a byte of name for each key and 160 and a byte of name for each value.
+const ICC_SPACE = 160 + 160 + 8 + 160;
+const ICC_STREAM = 352 + 3 * 64 + (1 + 6 + 6) + 3 * 160 + 14;
 const outputIntents = (...intents: ReadonlyArray<readonly [subtype: string, profile: number]>): string =>
   `/OutputIntents[${intents.map(([subtype, profile]) => `<</Type/OutputIntent/S/${subtype}/OutputConditionIdentifier(Test)/DestOutputProfile ${String(profile)} 0 R>>`).join(' ')}]`;
 
@@ -631,8 +634,8 @@ describe('edges of the rules', () => {
 });
 
 describe('kept spaces', () => {
-  it('counts an Indexed space as the lookup bytes its entries use and their palette, however long its lookup stream', () => {
-    // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: 3 bytes of lookup and a 4-byte colour each, and DeviceRGB, kept by name, holds nothing.
+  it('counts an Indexed space as at least what it read, its whole lookup stream, though it keeps only the bytes its entries use', () => {
+    // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: each keeps 3 bytes of lookup and a 4-byte colour, but counts what it read, its array of 5 values and 16 bytes of names, 816 bytes, the lookup stream's dictionary of Filter and Length, 823, and the 65,536 bytes decoded. DeviceRGB, kept by name, holds nothing.
     const objects = Array.from({ length: 20 }, (_, index) => zeroStream(100 + index, '', 65_536));
     const names = objects.map((_, index) => `I${String(index)}`);
     const { paints, colours } = paintsOf({
@@ -645,11 +648,11 @@ describe('kept spaces', () => {
       objects,
     });
     expect(paints.map(shown)).toStrictEqual(names.map(() => [0, 0, 0]));
-    expect(colours.keptBytes).toBe(20 * 7);
+    expect(colours.keptBytes).toBe(20 * (816 + 823 + 65_536));
   });
 
   it('keeps no conversion of a Default space it does not use, so a space naming the same profile counts it', () => {
-    // DefaultCMYK names a three-component profile of 480 bytes, which DeviceCMYK cannot use; the ICCBased space then parses it for itself and counts it as twice its bytes.
+    // DefaultCMYK names a three-component profile of 480 bytes, which DeviceCMYK cannot use, though DeviceCMYK counts what it read: the array, ICC_SPACE, the stream's dictionary, ICC_STREAM, and the profile. The ICCBased space then parses the profile for itself, counting what it read, the profile at twice its bytes among it.
     const { paints, warnings, colours } = paintsOf({
       pages: [
         { content: `${C1} k 0 0 1 1 re f /P cs 0.3 0.6 0.1 sc 0 0 1 1 re f`, resources: '/ColorSpace<</DefaultCMYK[/ICCBased 100 0 R]/P[/ICCBased 100 0 R]>>' },
@@ -659,11 +662,24 @@ describe('kept spaces', () => {
     expect(paints.map(shown)).toStrictEqual([C1_BUILT_IN, P3_COLOUR]);
     expect(warnings.map(warning => warning.kind)).toStrictEqual(['default-space-unusable']);
     expect(displayP3Bytes.length).toBe(480);
-    expect(colours.keptBytes).toBe(2 * 480);
+    expect(colours.keptBytes).toBe(2 * (ICC_SPACE + ICC_STREAM + 480));
+  });
+
+  it('counts neither the output intent nor the ColorSpace dictionary of the resources against a space', () => {
+    // DeviceCMYK, kept by name, reads an indirect ColorSpace dictionary with no DefaultCMYK and converts through the output intent, which live as long as the resources and the resolver.
+    const { paints, colours } = paintsOf({
+      pages: [{ content: `${C1} k 0 0 1 1 re f`, resources: '/ColorSpace 101 0 R' }],
+      objects: [
+        iccStream(100, 4, fograBytes),
+        { number: 101, body: `<<${Array.from({ length: 100 }, (_, index) => `/P${String(index)}[/ICCBased 100 0 R]`).join('')}>>` },
+      ],
+      catalog: outputIntents(['GTS_PDFX', 100]),
+    });
+    expect([paints.map(shown), colours.keptBytes]).toStrictEqual([[C1_FOGRA], 0]);
   });
 
   it('counts a profile that several kept spaces share once', () => {
-    // Three spaces, each its own array, name one profile of 480 bytes, counted once as twice its bytes.
+    // Three spaces, each its own array, name one profile of 480 bytes: A counts what it read, the profile at twice its bytes among it, and B and C, which find the profile kept, count their array and the stream's dictionary.
     const { paints, colours } = paintsOf({
       pages: [
         {
@@ -674,7 +690,7 @@ describe('kept spaces', () => {
       objects: [iccStream(100, 3, displayP3Bytes)],
     });
     expect(paints.map(shown)).toStrictEqual([P3_COLOUR, P3_COLOUR, P3_COLOUR]);
-    expect(colours.keptBytes).toBe(2 * 480);
+    expect(colours.keptBytes).toBe(ICC_SPACE + ICC_STREAM + 480 + 2 * (ICC_SPACE + ICC_STREAM));
   });
 
   it('counts what the base of an Indexed space and the alternate of a Separation space hold in the space that uses them', () => {
@@ -683,7 +699,7 @@ describe('kept spaces', () => {
       pages: [{ content: '/I cs 1 sc 0 0 1 1 re f', resources: '/ColorSpace<</I[/Indexed[/Separation/S/DeviceGray 100 0 R]1<00ff>]>>' }],
       objects: [{ number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[1000]/BitsPerSample 8', '\u0000'.repeat(1000)) }],
     });
-    // The alternate, an Indexed space of 2 entries over DeviceRGB, holds 6 lookup bytes and 8 of colours and is kept as well; the Separation space adds its direct exponential function object, 3,072 bytes, and the 2,135 bytes its values are counted as: 352 for the dictionary, 64 and a byte of name for each of its 5 keys, and 160 for each of its 9 values and array entries.
+    // The alternate, an Indexed space of 2 entries over DeviceRGB, holds 6 lookup bytes and 8 of colours but counts what it read, its array of 4 values and a string of 6 bytes, with 16 bytes of names, 918 bytes, and is kept as well; the Separation space adds its direct exponential function object, 3,072 bytes, and the 2,135 bytes its values are counted as: 352 for the dictionary, 64 and a byte of name for each of its 5 keys, and 160 for each of its 9 values and array entries.
     const separation = paintsOf({
       pages: [
         {
@@ -696,12 +712,12 @@ describe('kept spaces', () => {
       [[0, 0, 0]],
       6614 + (6614 + 2 + 8),
       [[0, 255, 0]],
-      14 + (14 + 3072 + 2135),
+      918 + (918 + 3072 + 2135),
     ]);
   });
 
   it('counts a profile it already held again when the space that names it starts the cache anew', () => {
-    // A names the 480-byte profile, 255 Lab spaces fill the 256 kept spaces, and B, naming the profile again, is the 257th: the cache is cleared and B's profile is kept and counted afresh, as twice its bytes.
+    // A names the 480-byte profile, 255 Lab spaces fill the 256 kept spaces, and B, naming the profile again, is the 257th: the cache is cleared, and B counts its array and the stream's dictionary and the profile it then keeps afresh, as twice its bytes.
     const labs = Array.from({ length: 255 }, (_, index) => `L${String(index)}`);
     const { paints, colours } = paintsOf({
       pages: [
@@ -712,7 +728,7 @@ describe('kept spaces', () => {
       ],
       objects: [iccStream(100, 3, displayP3Bytes)],
     });
-    expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, 2 * 480]);
+    expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, ICC_SPACE + ICC_STREAM + 2 * 480]);
   });
 
   it('keeps a colour converted by the components of its space alone', () => {
