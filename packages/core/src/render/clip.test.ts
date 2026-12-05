@@ -2,6 +2,8 @@ import type { Bounds, FlatPath } from './path.ts';
 
 import { expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+
 import { clipCoverage, rectangleClip, withClip } from './clip.ts';
 import { RenderMemory } from './renderMemory.ts';
 
@@ -77,3 +79,123 @@ it('clears coverage when the clip and band are disjoint', () => {
   expect([...coverage]).toStrictEqual([0, 0, 0, 0, 0, 0]);
 });
 
+it('clips a negative one-column rectangle and clears the rows below it', () => {
+  const band = { left: -3, top: -2, right: 0, bottom: 1 };
+  const coverage = new Uint8Array(9).fill(255);
+  const rect = rectangleClip({ left: -1.875, top: -1, right: -1.125, bottom: 0 });
+  clipCoverage(rect, band, coverage);
+  expect([...coverage]).toStrictEqual([0, 0, 0, 0, 191, 0, 0, 0, 0]);
+});
+
+it('scans a rectangle with a displaced closing point', () => {
+  const shape: FlatPath = {
+    fillRule: 'nonzero',
+    subpaths: [
+      {
+        start: { x: 0, y: 0 },
+        points: [
+          { x: 2, y: 0 },
+          { x: 2, y: 2 },
+          { x: 0, y: 2 },
+          { x: 1, y: 1 },
+        ],
+        closed: true,
+      },
+    ],
+  };
+  const coverage = new Uint8Array(6).fill(255);
+  withClip(rectangleClip(band), shape, band, new RenderMemory(), 'accumulate', clip => {
+    clipCoverage(clip, band, coverage);
+  });
+  expect([...coverage]).toStrictEqual([128, 255, 0, 128, 255, 0]);
+});
+
+it('bounds scratch for a rectangle followed by a retraced edge', () => {
+  const shape: FlatPath = {
+    fillRule: 'nonzero',
+    subpaths: [
+      {
+        start: { x: 0, y: 0 },
+        points: [
+          { x: 2, y: 0 },
+          { x: 2, y: 2 },
+          { x: 0, y: 2 },
+          { x: 0, y: 0 },
+          { x: 2.5, y: 1 },
+        ],
+        closed: false,
+      },
+    ],
+  };
+  const coverage = new Uint8Array(6).fill(255);
+  const use = (maxRenderBytes: number): void => {
+    withClip(rectangleClip(band), shape, band, new RenderMemory({ maxRenderBytes }), 'accumulate', clip => {
+      clipCoverage(clip, band, coverage);
+    });
+  };
+  const beyond = (): void => {
+    use(53);
+  };
+  expect(beyond).toThrow(ResourceLimitError);
+  expect(beyond).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+  use(54);
+  expect([...coverage]).toStrictEqual([255, 255, 0, 255, 255, 0]);
+});
+
+it('clears a disjoint fractional path and rectangle within the same pixel', () => {
+  const shape: FlatPath = {
+    fillRule: 'nonzero',
+    subpaths: [
+      {
+        start: { x: 0, y: 0 },
+        points: [
+          { x: 0.5, y: 0 },
+          { x: 0, y: 1 },
+        ],
+        closed: true,
+      },
+    ],
+  };
+  const coverage = new Uint8Array(6).fill(255);
+  const outer = rectangleClip({ ...band, left: 0.75 });
+  withClip(outer, shape, band, new RenderMemory({ maxRenderBytes: 0 }), 'accumulate', clip => {
+    clipCoverage(clip, band, coverage);
+  });
+  expect([...coverage]).toStrictEqual([0, 0, 0, 0, 0, 0]);
+});
+
+it('rounds mask products up when their fractional part is greater than one half', () => {
+  const coverage = new Uint8Array(6).fill(128);
+  const shape: FlatPath = {
+    fillRule: 'nonzero',
+    subpaths: [
+      {
+        start: { x: 0, y: 0 },
+        points: [
+          { x: 1.5, y: 0 },
+          { x: 0, y: 1.5 },
+        ],
+        closed: true,
+      },
+    ],
+  };
+  withClip(rectangleClip(band), shape, band, new RenderMemory(), 'accumulate', clip => {
+    clipCoverage(clip, band, coverage);
+  });
+  expect([...coverage]).toStrictEqual([112, 16, 0, 16, 0, 0]);
+});
+
+it('uses the chosen fill rule on overlapping clip contours', () => {
+  const shape: FlatPath = {
+    fillRule: 'even-odd',
+    subpaths: [
+      ...rect({ left: 0.125, top: 0.25, right: 0.625, bottom: 0.75 }).subpaths,
+      ...rect({ left: 0.375, top: 0.25, right: 0.875, bottom: 0.75 }).subpaths,
+    ],
+  };
+  const coverage = new Uint8Array(6).fill(255);
+  withClip(rectangleClip(band), shape, band, new RenderMemory(), 'overlapping', clip => {
+    clipCoverage(clip, band, coverage);
+  });
+  expect([...coverage]).toStrictEqual([64, 0, 0, 0, 0, 0]);
+});

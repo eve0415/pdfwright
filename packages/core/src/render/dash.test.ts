@@ -35,10 +35,10 @@ it('starts at the exact phase boundary and wraps negative phases', () => {
 
 it('joins a painted seam only when both runs reach it and closes a continuous dash', () => {
   const lines = [line(0, 0, 4, 0), line(4, 0, 0, 3), line(4, 3, -4, 0), line(0, 3, 0, -3)];
-  expect(new DashPattern([2, 3], 4).runs(lines, true)).toStrictEqual([
-    { points: [p(1, 0), p(3, 0)], closed: false },
-    { points: [p(4, 2), p(4, 3), p(3, 3)], closed: false },
-    { points: [p(0, 3), p(0, 1)], closed: false },
+  expect(new DashPattern([2, 3], 3).runs(lines, true)).toStrictEqual([
+    { points: [p(2, 0), p(4, 0)], closed: false },
+    { points: [p(4, 3), p(2, 3)], closed: false },
+    { points: [p(0, 2), p(0, 0)], closed: false },
   ]);
   expect(new DashPattern([13, 2], 3).runs(lines, true)).toStrictEqual([{ points: [p(0, 2), p(0, 0), p(4, 0), p(4, 3), p(1, 3)], closed: false }]);
   expect(new DashPattern([15, 2], 0).runs(lines, true)).toStrictEqual([{ points: [p(0, 0), p(4, 0), p(4, 3), p(0, 3), p(0, 0)], closed: true }]);
@@ -50,4 +50,10 @@ it('accepts a dash array at the length limit and refuses one extra entry', () =>
   const beyond = () => new DashPattern([...lengths, 1], 0);
   expect(beyond).toThrow(ResourceLimitError);
   expect(beyond).toThrow(expect.objectContaining({ reason: 'render-dash-steps' }));
+});
+
+it('reduces a phase equal to one fractional dash period to zero', () => {
+  const lengths = [0.1, 0.2];
+  const lines = [line(0, 0, 0.25, 0)];
+  expect(new DashPattern(lengths, 0.1 + 0.2).runs(lines, false)).toStrictEqual([{ points: [p(0, 0), p(0.1, 0)], closed: false }]);
 });

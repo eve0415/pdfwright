@@ -75,3 +75,15 @@ it('counts emitted lines and closures toward the segment limit', () => {
   expect(over).toThrow(ResourceLimitError);
   expect(over).toThrow(expect.objectContaining({ reason: 'render-path-segments' }));
 });
+
+it('accepts controls exactly a tenth of a pixel from the chord', () => {
+  const start = { x: 0, y: 0 };
+  const end = { x: 4, y: 0 };
+  const input = path({ start, closed: false, segments: [{ kind: 'cubic', first: { x: 1, y: 0.1 }, second: { x: 3, y: 0.1 }, end }] });
+  expect(flattenPath(input, { maxDepth: 0 }).subpaths).toStrictEqual([{ start, closed: false, points: [end] }]);
+});
+
+it('accepts a depth setting of 16 and rejects 17', () => {
+  expect(flattenPath(path(), { maxDepth: 16 })).toStrictEqual({ fillRule: 'even-odd', subpaths: [] });
+  expect(() => flattenPath(path(), { maxDepth: 17 })).toThrow(RangeError);
+});

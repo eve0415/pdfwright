@@ -13,3 +13,9 @@ it('preserves straight source colour on a transparent backdrop and rounds effect
   compositeSpan(rgba, 0, Uint8Array.of(191, 1), [30, 90, 210, 96]);
   expect([...rgba]).toStrictEqual([30, 90, 210, 72, 0, 0, 0, 0]);
 });
+
+it('retains one coverage level at full source alpha', () => {
+  const rgba = new Uint8ClampedArray(8);
+  compositeSpan(rgba, 0, Uint8Array.of(1, 0), [30, 90, 210, 255]);
+  expect([...rgba]).toStrictEqual([30, 90, 210, 1, 0, 0, 0, 0]);
+});
