@@ -687,7 +687,7 @@ export class RenderColours {
         if (known !== undefined) {
           return { known };
         }
-        if (value.kind !== 'name') {
+        if (space?.kind === 'reference' || value.kind !== 'name') {
           this.note(value);
         }
         return { built: this.build(value, resources, scope) };

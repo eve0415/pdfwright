@@ -1,4 +1,5 @@
 import type { IccProfile } from '../../icc/iccProfile.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
@@ -1067,6 +1068,18 @@ const REFUSED: RenderColourWarning = {
   reason: 'color-space-bytes',
 };
 
+// What the resolver keeps counted after resolving `space` against no resources, in a document whose object 12 is the name DeviceRGB.
+const keptAfterNaming = (space: PdfObject): number =>
+  inOperation(() => {
+    const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: [{ number: 12, body: '/DeviceRGB' }] })));
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const colours = new RenderColours(internals);
+    colours.resolve(space, undefined);
+    return colours.keptBytes;
+  });
+
 describe('spaces past the bound', () => {
   const cap = 16 * 1024 * 1024;
   // A sampled tint transform counted as its function object, 3,072 bytes, its dictionary with a Filter, FUNCTION_DICTIONARY + 241 bytes, and its samples.
@@ -1171,6 +1184,11 @@ describe('spaces past the bound', () => {
       return { kinds: [first, second], reads: [readsAfterFirst, reads], warnings: colours.warnings };
     });
     expect(outcome).toStrictEqual({ kinds: ['unreadable', 'unreadable'], reads: [1, 1], warnings: [REFUSED] });
+  });
+
+  it('counts a space read through a reference to a name at the name object it read', () => {
+    // Object 12 is the name DeviceRGB, counted at 160 bytes and a byte for each of its 9 bytes; the same name given directly reads no object.
+    expect([keptAfterNaming(pdfReference(12, 0)), keptAfterNaming(pdfName('DeviceRGB'))]).toStrictEqual([169, 0]);
   });
 
   it('refuses a Default space past the bound alone, so that the device space ignores it', () => {
