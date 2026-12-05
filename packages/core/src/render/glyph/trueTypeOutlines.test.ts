@@ -731,10 +731,10 @@ const limitFixture = (chainFirst: boolean, before: number): Uint8Array => {
   ]);
 };
 
-// The limit the outline of P2 is refused for, or 'drawn' when it is not refused.
-const refusalOf = (outlines: TrueTypeOutlines): ResourceLimitReason | 'drawn' => {
+// The limit the outline of `glyph`, P2 by default, is refused for, or 'drawn' when it is not refused.
+const refusalOf = (outlines: TrueTypeOutlines, glyph = 22): ResourceLimitReason | 'drawn' => {
   try {
-    outlines.outline(22);
+    outlines.outline(glyph);
   } catch (error) {
     if (error instanceof ResourceLimitError) {
       return error.reason;
@@ -750,6 +750,32 @@ const refusals = (font: Uint8Array) => {
   const afterQ = readTrueTypeOutlines(tablesOf(font));
   const { work } = workedOutline(afterQ, 19);
   return { qRecords: work.components, fresh, reused: refusalOf(afterQ) };
+};
+
+// Glyphs 2 to 16 are a chain of 15 composites over A, glyph k + 1 placing glyph k, so that D, glyph 16, nests 15 levels of composites; Z, glyph 17, places A 100 times.
+// X, glyph 18, places D, Z and D again: X walks 16 + 101 + 16 = 133 records, and first enters a composite at level 15 below itself after 15 records, last after 118 + 14 = 132.
+// Y and V, glyphs 19 and 20, each place X; T, glyph 21, places A `before` times and then V, so that below T the lowest composite of the chain stands at level 17, which a reading enters after before + 1 + 1 + 15 records.
+const reentryFixture = (before: number): Uint8Array => {
+  const chain = Array.from({ length: 15 }, (_, index): SyntheticGlyph => ({ advance: 0, components: [place(index + 1)] }));
+  return fontOf([
+    EMPTY,
+    A,
+    ...chain,
+    { advance: 0, components: Array.from({ length: 100 }, () => place(1)) },
+    { advance: 0, components: [place(16), place(17), place(16, [100, 0])] },
+    { advance: 0, components: [place(18)] },
+    { advance: 0, components: [place(18)] },
+    { advance: 0, components: [...Array.from({ length: before }, () => place(1)), place(20)] },
+  ]);
+};
+
+// The limit T is refused for by a fresh value and by one that read Y first, which keeps X for reuse, with the records Y walked.
+const reentryRefusals = (before: number) => {
+  const font = reentryFixture(before);
+  const fresh = refusalOf(readTrueTypeOutlines(tablesOf(font)), 21);
+  const afterY = readTrueTypeOutlines(tablesOf(font));
+  const { work } = workedOutline(afterY, 19);
+  return { yRecords: work.components, fresh, reused: refusalOf(afterY, 21) };
 };
 
 describe('component glyphs read before', () => {
@@ -902,6 +928,15 @@ describe('component glyphs read before', () => {
       // 4,078 + 18 = 4,096 records before the level-17 composite, and 4,079 + 18 = 4,097.
       expect(refusals(limitFixture(true, 4078))).toEqual({ qRecords: 4018, fresh: 'glyph-outline-depth', reused: 'glyph-outline-depth' });
       expect(refusals(limitFixture(true, 4079))).toEqual({ qRecords: 4018, fresh: 'glyph-outline-components', reused: 'glyph-outline-components' });
+    });
+
+    it('refuses for depth after reuse by where a component first enters its deepest level, not where it last does', () => {
+      // After Y, T places X at its record before + 2; X first reaches the 17th level below T 15 records later, at or before the 4,096th record for each `before` here but 4,080, and last 132 records later, past the 4,096th for each.
+      expect([4000, 4079, 4080].map(reentryRefusals)).toEqual([
+        { yRecords: 134, fresh: 'glyph-outline-depth', reused: 'glyph-outline-depth' },
+        { yRecords: 134, fresh: 'glyph-outline-depth', reused: 'glyph-outline-depth' },
+        { yRecords: 134, fresh: 'glyph-outline-components', reused: 'glyph-outline-components' },
+      ]);
     });
   });
 });
