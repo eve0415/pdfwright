@@ -2,9 +2,9 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 interface RenderLimits {
   /** Maximum area of a pixel buffer, by default 2,097,152 pixels. */
-  readonly maxPixels?: number;
+  readonly maxPixels?: number | undefined;
   /** Maximum live scratch and clip buffer bytes, by default 32 MiB. */
-  readonly maxRenderBytes?: number;
+  readonly maxRenderBytes?: number | undefined;
 }
 
 const checkBytes = (bytes: number): void => {
