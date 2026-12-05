@@ -3,7 +3,7 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { FontModel } from '../../font/fontModel.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { FontOutlines, GlyphOutlineResult, ProgramCannotDrawReason } from '../glyph/fontOutlines.ts';
+import type { FontOutlines, ProgramCannotDrawReason } from '../glyph/fontOutlines.ts';
 import type { GlyphPath, OutlineWork } from '../glyph/glyphPath.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
@@ -12,7 +12,6 @@ import type { RenderWarningKind } from './renderWarnings.ts';
 import { isUint8Array } from '../../bytes/isUint8Array.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
-import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { coverageModeOf } from '../coverageMode.ts';
@@ -66,13 +65,6 @@ interface FontEntry {
   readonly outlines: FontOutlines;
   readonly note: string;
 }
-
-const GLYPH_OUTLINE_LIMITS: ReadonlySet<string> = new Set([
-  'glyph-outline-points',
-  'glyph-outline-contours',
-  'glyph-outline-depth',
-  'glyph-outline-components',
-]);
 
 const mapPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
@@ -138,7 +130,7 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
 
 /**
  * The glyph outlines of one renderPage call: each font's outlines read once through fontOutlines, a program from the caller's fontProvider for a font whose own program cannot be drawn as a whole, and grey boxes for glyphs neither gives.
- * Bounds and lifetimes: the outline cache holds at most its default 4 MiB of outlines; the per-font map retains each font's decoded program, bounded by the decoded bytes the call charged; the memo of glyphs past a glyph-outline limit holds one key per such glyph shown; all three are replaced when the document's object revision changes during the call, since font keys name objects of one revision. The provider's results, a program or undefined per font key, are kept for the whole call, a revision change included, so that the provider is called once per font. Everything is dropped when the call returns.
+ * Bounds and lifetimes: the outline cache holds at most its default 4 MiB of outlines; the per-font map retains each font's decoded program, bounded by the decoded bytes the call charged, and the glyph indices fontOutlines refused for a glyph-outline limit, at most one per glyph of the program; both are replaced when the document's object revision changes during the call, since font keys name objects of one revision. The provider's results, a program or undefined per font key, are kept for the whole call, a revision change included, so that the provider is called once per font. Everything is dropped when the call returns.
  */
 export class TextDrawer {
   private readonly document: DocumentInternals;
@@ -150,7 +142,6 @@ export class TextDrawer {
   private readonly work: OutlineWork = { points: 0, components: 0 };
   private cache = new GlyphOutlineCache();
   private fonts = new Map<string, FontEntry>();
-  private failed = new Set<string>();
   private revision: number;
 
   constructor(
@@ -171,7 +162,6 @@ export class TextDrawer {
       this.revision = revision;
       this.cache = new GlyphOutlineCache();
       this.fonts = new Map();
-      this.failed = new Set();
     }
   }
 
@@ -250,26 +240,21 @@ export class TextDrawer {
 
   /**
    * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (FontModel `verticalExtent`), with one `font-not-drawn` warning per font naming its BaseFont and reason.
-   * A glyph whose outline passes a glyph-outline limit is drawn as a box with a `paint-not-drawn` warning naming the limit, and is not read again in the call.
+   * A glyph whose outline passes a glyph-outline limit is drawn as a box with a `paint-not-drawn` warning naming the limit, whose subject is the font key and the glyph's index in the program, so that every code selecting that glyph shares the warning; fontOutlines does not read it again in the call.
    */
   shape(glyph: DrawGlyph): GlyphShape {
     const { font } = glyph;
-    const failedKey = `${font.key}\u0000${String(glyph.glyph.code)}`;
-    const pdfWidth = glyph.glyph.width === undefined ? undefined : glyph.glyph.width * 1000;
-    if (this.failed.has(failedKey)) {
-      return this.box(glyph, pdfWidth);
-    }
     const entry = this.entry(font);
-    let result: GlyphOutlineResult;
-    try {
-      result = entry.outlines.outline(glyph.glyph);
-    } catch (error: unknown) {
-      if (!(error instanceof ResourceLimitError) || !GLYPH_OUTLINE_LIMITS.has(error.reason)) {
-        throw error;
-      }
-      this.failed.add(failedKey);
-      this.warn('paint-not-drawn', `glyph:${font.key}#${String(glyph.glyph.code)}`, `a glyph is drawn as a box: ${error.message}`, error.reason);
-      return this.box(glyph, pdfWidth);
+    const result = entry.outlines.outline(glyph.glyph);
+    if (result.kind === 'refused') {
+      const { error } = result;
+      this.warn(
+        'paint-not-drawn',
+        `glyph:${font.key}#${String(result.glyph)}`,
+        `glyph ${String(result.glyph)} is drawn as a box: ${error.message}`,
+        error.reason,
+      );
+      return this.box(glyph, result.pdfWidth);
     }
     if (result.kind === 'outline') {
       let mode = this.modes.get(result.path);
@@ -285,6 +270,6 @@ export class TextDrawer {
       this.warn('font-not-drawn', font.key, `${name}: ${result.reason}: ${result.detail}${entry.note}`);
       return this.box(glyph, result.pdfWidth);
     }
-    return this.box(glyph, pdfWidth);
+    return this.box(glyph, glyph.glyph.width === undefined ? undefined : glyph.glyph.width * 1000);
   }
 }

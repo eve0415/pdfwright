@@ -519,16 +519,16 @@ describe('coverage mode of glyphs', () => {
 });
 
 describe('glyph outline limits', () => {
+  // Glyph 1 is a 200 by 300 box and glyph k + 1 places glyph k, so glyph 18 has 16 levels of composites below it and glyph 19 has 17.
+  const chain = Array.from({ length: 18 }, (_, index): SyntheticGlyph => ({ advance: 300, components: [{ glyph: index + 1 }] }));
+  const chainGlyphs = [{ advance: 500 }, trueTypeBox(300, [0, 0, 200, 300]), ...chain];
+
   it('draws a glyph whose outline nests 17 levels of composites as a box at every occurrence, with one warning naming the limit, and one of 16 levels as its outline', () => {
-    // Glyph 1 is a 200 by 300 box and glyph k + 1 places glyph k, so A, glyph 18, has 16 levels of composites below it and B, glyph 19, has 17.
-    const chain = Array.from({ length: 18 }, (_, index): SyntheticGlyph => ({ advance: 300, components: [{ glyph: index + 1 }] }));
-    const program = trueTypeProgram(
-      [{ advance: 500 }, trueTypeBox(300, [0, 0, 200, 300]), ...chain],
-      [
-        [0x41, 18],
-        [0x42, 19],
-      ],
-    );
+    // A selects glyph 18 and B glyph 19.
+    const program = trueTypeProgram(chainGlyphs, [
+      [0x41, 18],
+      [0x42, 19],
+    ]);
     // At 10 points A covers x 1 to 3 and y 1 to 4, rows 7 − 4 = 3 to 5.
     // Each B is a box its width 400 → 4 wide from Descent −100 to Ascent 500, y 0 to 6, rows 1 to 6, at x 4 and 8.
     const document = pageDocument({
@@ -542,5 +542,54 @@ describe('glyph outline limits', () => {
     expect([...page.rgba]).toStrictEqual(
       grid('.............', '....KKKKKKKK.', '....KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '....KKKKKKKK.'),
     );
+  });
+
+  it('warns once for a glyph past a limit that three codes select through Differences, drawing each as a box', () => {
+    // Differences names codes 1 to 3 B, which the (3, 1) subtable maps to glyph 19 (ISO 32000-1:2008, 9.6.6.4).
+    // Each box is its width 400 → 4 wide from Descent −100 to Ascent 500, y 0 to 6, rows 1 to 6, at x 1, 5 and 9.
+    const program = trueTypeProgram(chainGlyphs, [[0x42, 19]]);
+    const document = pageDocument({
+      content: 'BT 1 0 0 rg /F1 10 Tf 1 1 Td <010203> Tj ET',
+      fonts: '/F1 100 0 R',
+      box: '0 0 14 7',
+      objects: [
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/TrueTest/Encoding<</BaseEncoding/WinAnsiEncoding/Differences[1/B/B/B]>>/FirstChar 1/LastChar 3/Widths[400 400 400]/FontDescriptor 101 0 R>>',
+        },
+        { number: 101, body: '<</Type/FontDescriptor/FontName/TrueTest/Flags 32/Ascent 500/Descent -100/FontFile2 102 0 R>>' },
+        programObject(102, '', program),
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([warningMatching('paint-not-drawn', /drawn as a box/u, 'glyph-outline-depth')]);
+    expect([...page.rgba]).toStrictEqual(grid('..............', ...Array.from({ length: 6 }, () => '.KKKKKKKKKKKK.')));
+  });
+
+  it('draws a glyph past a limit as a box and another glyph whose code has the same value in a codespace of another length as its outline', () => {
+    // The one-byte code <41> selects CID 19 and the two-byte code <0041>, also 65, CID 18; CIDToGIDMap Identity makes each CID its glyph index.
+    // <41> is a box DW 400 → 4 wide from y 0 to 6, rows 1 to 6, at x 1; <0041> is glyph 1's box, 2 by 3 at x 5, y 1 to 4, rows 3 to 5.
+    const program = trueTypeProgram(chainGlyphs, []);
+    const document = pageDocument({
+      content: 'BT 1 0 0 rg /F0 10 Tf 1 1 Td <410041> Tj ET',
+      fonts: '/F0 100 0 R',
+      box: '0 0 8 7',
+      objects: [
+        { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/TrueTest/Encoding 104 0 R/DescendantFonts[101 0 R]>>' },
+        {
+          number: 101,
+          body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/TrueTest/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 102 0 R/DW 400/CIDToGIDMap/Identity>>',
+        },
+        { number: 102, body: '<</Type/FontDescriptor/FontName/TrueTest/Flags 4/Ascent 500/Descent -100/FontFile2 103 0 R>>' },
+        programObject(103, '', program),
+        {
+          number: 104,
+          body: streamBody('/Type/CMap', '2 begincodespacerange <41> <41> <0000> <00FF> endcodespacerange 2 begincidchar <41> 19 <0041> 18 endcidchar'),
+        },
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([warningMatching('paint-not-drawn', /drawn as a box/u, 'glyph-outline-depth')]);
+    expect([...page.rgba]).toStrictEqual(grid('........', '.KKKK...', '.KKKK...', '.KKKKRR.', '.KKKKRR.', '.KKKKRR.', '.KKKK...'));
   });
 });

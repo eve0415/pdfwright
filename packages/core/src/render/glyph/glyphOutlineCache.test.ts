@@ -1,11 +1,11 @@
-import type { GlyphOutlineResult } from './fontOutlines.ts';
+import type { CachedGlyphResult } from './glyphOutlineCache.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { cachedBytes, DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from './glyphOutlineCache.ts';
 
 // An outline result whose path holds `bytes` bytes of verbs, so that the cache counts it as 616 + bytes under a key of 4 characters such as F1#1: 96 for the entry, 8 for the key and 512 for the path.
-const outline = (glyph: number, bytes: number): GlyphOutlineResult => ({
+const outline = (glyph: number, bytes: number): CachedGlyphResult => ({
   kind: 'outline',
   glyph,
   path: { verbs: new Uint8Array(bytes), points: new Float64Array(0) },
@@ -14,28 +14,28 @@ const outline = (glyph: number, bytes: number): GlyphOutlineResult => ({
 });
 
 // A result the cache counts as 700 bytes under a key of 4 characters.
-const unit = (glyph: number): GlyphOutlineResult => outline(glyph, 84);
+const unit = (glyph: number): CachedGlyphResult => outline(glyph, 84);
 
 // A result that cannot be drawn, with a detail of the given text.
-const refusal = (detail: string): GlyphOutlineResult => ({ kind: 'cannot-draw', reason: 'damaged', detail, offset: 12, pdfWidth: 600 });
+const refusal = (detail: string): CachedGlyphResult => ({ kind: 'cannot-draw', reason: 'damaged', detail, offset: 12, pdfWidth: 600 });
 
 describe('cachedBytes', () => {
   it('counts 96 bytes, 2 for each character of the key, 512 and the bytes of the path arrays for an outline', () => {
     const path = { verbs: new Uint8Array(3), points: new Float64Array(4) };
-    const result: GlyphOutlineResult = { kind: 'outline', glyph: 1, path, programAdvance: 500, pdfWidth: 510 };
+    const result: CachedGlyphResult = { kind: 'outline', glyph: 1, path, programAdvance: 500, pdfWidth: 510 };
     expect(cachedBytes('F1#1', result)).toBe(96 + 8 + 512 + 3 + 32);
     expect(cachedBytes('Font12#345', result)).toBe(96 + 20 + 512 + 3 + 32);
   });
 
   it('counts the bytes of both path arrays of an outline, a point as 16 bytes and a verb as 1', () => {
-    const verbsOnly: GlyphOutlineResult = {
+    const verbsOnly: CachedGlyphResult = {
       kind: 'outline',
       glyph: 1,
       path: { verbs: new Uint8Array(10), points: new Float64Array(0) },
       programAdvance: 1,
       pdfWidth: 1,
     };
-    const pointsOnly: GlyphOutlineResult = {
+    const pointsOnly: CachedGlyphResult = {
       kind: 'outline',
       glyph: 1,
       path: { verbs: new Uint8Array(0), points: new Float64Array(10) },
@@ -90,8 +90,8 @@ describe('GlyphOutlineCache', () => {
 
   it('keeps results of every kind', () => {
     const cache = new GlyphOutlineCache();
-    const type3: GlyphOutlineResult = { kind: 'type3' };
-    const refused: GlyphOutlineResult = { kind: 'cannot-draw', reason: 'not-embedded', detail: 'no program', offset: undefined, pdfWidth: undefined };
+    const type3: CachedGlyphResult = { kind: 'type3' };
+    const refused: CachedGlyphResult = { kind: 'cannot-draw', reason: 'not-embedded', detail: 'no program', offset: undefined, pdfWidth: undefined };
     cache.set('F1', 0, type3);
     cache.set('F1', 1, refused);
     expect(cache.get('F1', 0)).toBe(type3);

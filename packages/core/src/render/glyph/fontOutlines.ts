@@ -1,4 +1,5 @@
 import type { Matrix } from '../../content/matrix.ts';
+import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
@@ -11,6 +12,7 @@ import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { CharstringRefusalError } from '../../font/cff/charstring.ts';
 import { readDescriptor } from '../../font/fontDescriptor.ts';
@@ -69,7 +71,8 @@ export type ProgramStatus = { readonly kind: 'drawable' } | { readonly kind: 'ca
  * A glyph's outline, or why it has none:
  * - `outline`: the path in glyph space, whose units are a thousandth of text space (ISO 32000-1:2008, 9.2.4), the glyph's index in the program, `programAdvance`, the advance width the font program itself gives the glyph in glyph space (undefined for a TrueType program without horizontal metrics), and `pdfWidth`;
  * - `type3`: the font is a Type 3 font, whose glyphs are content streams (9.6.5);
- * - `cannot-draw`: the reason, a detail, the offset in the program when the reason is damage there, and `pdfWidth`, so that a box of the right size can stand in for the glyph.
+ * - `cannot-draw`: the reason, a detail, the offset in the program when the reason is damage there, and `pdfWidth`, so that a box of the right size can stand in for the glyph;
+ * - `refused`: reading the outline of the glyph at index `glyph` in the program passed a limit that bounds one outline, the ResourceLimitError `error` with a `glyph-outline-*` reason, and `pdfWidth`.
  *
  * `pdfWidth` is the code's width from the font dictionary, FontGlyph `width` × 1000 in glyph space (`Widths`, or `W` and `DW` for a CIDFont: ISO 32000-1:2008, 9.2.4 and 9.7.4.3), undefined when the font gives no width for the code. It, not `programAdvance`, is the displacement text showing uses: the two differ wherever the PDF's widths do not match the program's metrics, as in a subset whose widths were rewritten.
  */
@@ -88,7 +91,16 @@ export type GlyphOutlineResult =
       readonly detail: string;
       readonly offset: number | undefined;
       readonly pdfWidth: number | undefined;
-    };
+    }
+  | { readonly kind: 'refused'; readonly glyph: number; readonly error: ResourceLimitError; readonly pdfWidth: number | undefined };
+
+// The limits that bound one glyph outline, which give a `refused` result rather than a throw.
+const OUTLINE_LIMITS: ReadonlySet<ResourceLimitReason> = new Set([
+  'glyph-outline-points',
+  'glyph-outline-contours',
+  'glyph-outline-depth',
+  'glyph-outline-components',
+]);
 
 // Why a glyph index cannot be found, as a cannot-draw result gives it.
 interface Refusal {
@@ -284,8 +296,9 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
  * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above. For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
  * Results are kept in `cache` under the font's key whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
- * The program is decoded and parsed on the first call, through `decodedData`, and kept for the life of the returned value; each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws; a result taken from the cache charges nothing.
- * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`; only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for an outline past the limits of GlyphPathBuilder and readTrueTypeOutlines.
+ * The program is decoded and parsed on the first call, through `decodedData`, and kept for the life of the returned value; each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
+ * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`. An outline past the limits of GlyphPathBuilder and readTrueTypeOutlines gives `refused`, and the glyph index is kept with the returned value, which gives `refused` for it again without reading it or charging anything, whatever code selects it; these are kept apart from `cache`, whose evictions would read the glyph again, and number at most the glyphs of the program.
+ * Only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for the processed-bytes meter.
  */
 export const fontOutlines = (
   source: FontSource,
@@ -301,6 +314,7 @@ export const fontOutlines = (
   let program: Program | undefined;
   let codes: CffCodes | undefined;
   let selection: Omit<SimpleTrueTypeInput, 'code' | 'name'> | undefined;
+  const refused = new Map<number, ResourceLimitError>();
   const programOf = (): Program => {
     program ??= replacement === undefined ? readProgram(source, descriptor) : replacementProgram(replacement, font.subtype === 'Type0');
     return program;
@@ -394,6 +408,10 @@ export const fontOutlines = (
     index: number,
     draw: () => { readonly path: GlyphPath; readonly advance: number | undefined; readonly matrix: Matrix },
   ): GlyphOutlineResult => {
+    const known = refused.get(index);
+    if (known !== undefined) {
+      return { kind: 'refused', glyph: index, error: known, pdfWidth: pdfWidthOf(glyph) };
+    }
     const cached = cache.get(font.key, index);
     if (cached !== undefined) {
       return cached.kind === 'type3' ? cached : { ...cached, pdfWidth: pdfWidthOf(glyph) };
@@ -415,6 +433,9 @@ export const fontOutlines = (
         result = cannotDraw(glyph, 'damaged', error.message, error.offset);
       } else if (error instanceof ParseError) {
         result = cannotDraw(glyph, 'damaged', error.message, error.offset);
+      } else if (error instanceof ResourceLimitError && OUTLINE_LIMITS.has(error.reason)) {
+        refused.set(index, error);
+        result = { kind: 'refused', glyph: index, error, pdfWidth: pdfWidthOf(glyph) };
       } else {
         throw error;
       }
@@ -422,7 +443,9 @@ export const fontOutlines = (
       // A read that ends in ResourceLimitError can add far more than a returned outline holds, so the work is charged whichever way the read ends.
       currentMeter().charge((work.points - points) * OUTLINE_POINT_BYTES + (work.components - components) * OUTLINE_COMPONENT_BYTES);
     }
-    cache.set(font.key, index, result);
+    if (result.kind !== 'refused') {
+      cache.set(font.key, index, result);
+    }
     return result;
   };
 

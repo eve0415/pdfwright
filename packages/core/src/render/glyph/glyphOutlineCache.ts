@@ -1,5 +1,8 @@
 import type { GlyphOutlineResult } from './fontOutlines.ts';
 
+/** A result a GlyphOutlineCache keeps: any GlyphOutlineResult but `refused`, which fontOutlines keeps apart. */
+export type CachedGlyphResult = Exclude<GlyphOutlineResult, { readonly kind: 'refused' }>;
+
 import { pathBytes } from './glyphPath.ts';
 
 /** The bytes of outline data a GlyphOutlineCache keeps by default: 4,194,304. */
@@ -16,7 +19,7 @@ const CANNOT_DRAW_BYTES = 80;
  * What an entry of the cache is counted as: 96 bytes for the entry and 2 bytes for each character of its key, for a cannot-draw result 80 bytes and 2 for each character of its detail, and for an outline 512 bytes for its path object and arrays plus the bytes the arrays hold.
  * Measured under V8 with a full default cache of one kind of entry at a time, the memory retained is at worst 1.02 times what it counts: 0.97 to 1.02 for outlines of 4 to 4,000 segments, 0.61 to 0.82 for cannot-draw results with details of 30 to 70 characters.
  */
-export const cachedBytes = (key: string, result: GlyphOutlineResult): number =>
+export const cachedBytes = (key: string, result: CachedGlyphResult): number =>
   ENTRY_BYTES +
   2 * key.length +
   (result.kind === 'outline' ? OUTLINE_BYTES + pathBytes(result.path) : result.kind === 'cannot-draw' ? CANNOT_DRAW_BYTES + 2 * result.detail.length : 0);
@@ -27,7 +30,7 @@ export const cachedBytes = (key: string, result: GlyphOutlineResult): number =>
  */
 export class GlyphOutlineCache {
   readonly maxBytes: number;
-  private readonly entries = new Map<string, GlyphOutlineResult>();
+  private readonly entries = new Map<string, CachedGlyphResult>();
   private bytes = 0;
 
   constructor(maxBytes: number = DEFAULT_GLYPH_OUTLINE_CACHE_BYTES) {
@@ -39,7 +42,7 @@ export class GlyphOutlineCache {
     return this.bytes;
   }
 
-  get(font: string, glyph: number): GlyphOutlineResult | undefined {
+  get(font: string, glyph: number): CachedGlyphResult | undefined {
     const key = `${font}#${String(glyph)}`;
     const result = this.entries.get(key);
     if (result !== undefined) {
@@ -50,7 +53,7 @@ export class GlyphOutlineCache {
     return result;
   }
 
-  set(font: string, glyph: number, result: GlyphOutlineResult): void {
+  set(font: string, glyph: number, result: CachedGlyphResult): void {
     const key = `${font}#${String(glyph)}`;
     const cost = cachedBytes(key, result);
     const previous = this.entries.get(key);

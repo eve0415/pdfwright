@@ -1019,15 +1019,8 @@ const chargesOf = (font: string, objects: ReadonlyArray<TestObject>, warm: Uint8
     return glyphs.map(glyph => {
       const before = currentMeter().used;
       const { points, components } = work;
-      let outcome: Charged['outcome'];
-      try {
-        outcome = outlines.outline(glyph).kind;
-      } catch (error) {
-        if (!(error instanceof ResourceLimitError)) {
-          throw error;
-        }
-        outcome = error.reason;
-      }
+      const result = outlines.outline(glyph);
+      const outcome = result.kind === 'refused' ? result.error.reason : result.kind;
       return { charged: currentMeter().used - before, points: work.points - points, components: work.components - components, outcome };
     });
   });
@@ -1068,6 +1061,43 @@ describe('the charge for outline work', () => {
     });
     expect(chargesOf(cidFontType2, fontFile2(4, bytes), codes(0), codes(2))).toStrictEqual([
       { charged: 3_145_760, points: 196_608, components: 2, outcome: 'glyph-outline-points' },
+    ]);
+  });
+});
+
+describe('an outline past a glyph-outline limit', () => {
+  // Glyph 1 is a box and glyph k + 1 places glyph k, so glyph 18 has 16 levels of composites below it, glyphs 17 to 2, MAX_COMPONENT_DEPTH, and glyph 19 has 17.
+  const chain = Array.from({ length: 18 }, (_, index): SyntheticGlyph => ({ advance: 300, components: [{ glyph: index + 1 }] }));
+  const bytes = syntheticTrueType({ name: 'Test', glyphs: [TRUE_TYPE_GLYPHS[0], { advance: 300, box: [0, 0, 200, 300] }, ...chain], characters: [] });
+  // The CIDToGIDMap gives CID 0 glyph 0, CIDs 1 and 2 glyph 19 and CID 3 glyph 18.
+  const map: TestObject = { number: 13, body: streamBody('/Filter/ASCIIHexDecode', '0000001300130012>') };
+
+  it('gives refused with the glyph index, and gives it again for another code selecting that glyph without reading it or charging anything', () => {
+    const loaded = load(type0Font('/Identity-H', cidFont('/CIDToGIDMap 13 0 R/W[1[400]]')), [...fontFile2(4, bytes), map]);
+    const reads = inOperation(() => {
+      const work = { points: 0, components: 0 };
+      const outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), work);
+      // Reading glyph 0 first decodes the program, so that what follows charges outline work alone.
+      const [warm] = glyphsOf(loaded.font, codes(0));
+      if (warm === undefined) {
+        throw new Error('the warming string has no code');
+      }
+      outlines.outline(warm);
+      return glyphsOf(loaded.font, codes(1, 2, 3)).map(glyph => {
+        const before = currentMeter().used;
+        const { points, components } = work;
+        const result = outlines.outline(glyph);
+        const shown =
+          result.kind === 'refused' ? { kind: result.kind, glyph: result.glyph, reason: result.error.reason, pdfWidth: result.pdfWidth } : result.kind;
+        return { shown, charged: currentMeter().used - before, points: work.points - points, components: work.components - components };
+      });
+    });
+    // CID 1 walks 17 component records, glyph 19 placing 18 down to glyph 3 placing 2, and reads no point before glyph 2, the 17th level, passes the limit: 17 × 16 = 272.
+    // CID 3 walks glyph 18's 17 records down to glyph 1, whose 4 points are read, copied at each of the 17 levels and copied into the outline, 4 + 68 + 4 = 76: (76 + 17) × 16 = 1488.
+    expect(reads).toStrictEqual([
+      { shown: { kind: 'refused', glyph: 19, reason: 'glyph-outline-depth', pdfWidth: 400 }, charged: 272, points: 0, components: 17 },
+      { shown: { kind: 'refused', glyph: 19, reason: 'glyph-outline-depth', pdfWidth: 1000 }, charged: 0, points: 0, components: 0 },
+      { shown: 'outline', charged: 1488, points: 76, components: 17 },
     ]);
   });
 });
