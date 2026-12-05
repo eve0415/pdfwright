@@ -7,7 +7,7 @@
  * - `shading-approximated`: a shading or shading pattern drawn in one flat colour;
  * - `pattern-approximated`: a tiling pattern drawn in one flat colour;
  * - `paint-not-drawn`: one object skipped, with `reason` naming the limit or error that skipped it;
- * - `content-unreadable`: content the interpreter could not read and did not draw: a content stream that cannot be decoded, an object or nested stream that cannot be read, which alone is skipped, or content it cannot parse, which ends the stream it is in;
+ * - `content-unreadable`: content the interpreter could not read and did not draw: a content stream that cannot be decoded, an object or nested stream that cannot be read, which alone is skipped, or content it cannot parse, which ends the content being read: the rest of the page's content streams, which are read as one (ISO 32000-1:2008, 7.8.2), or the rest of the form, pattern cell, glyph procedure or appearance it is in;
  * - `warnings-truncated`: the warnings past the first 256 were dropped, with their count in the detail.
  */
 export type RenderWarningKind =
