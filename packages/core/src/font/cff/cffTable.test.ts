@@ -598,3 +598,79 @@ describe('checkCffTable', () => {
     });
   });
 });
+
+// What checkCffTable throws for a table of a bare program, whose glyph count is left to the CharStrings INDEX.
+const bareFailure = (table: Uint8Array): readonly [ParseReason | undefined, number] => {
+  try {
+    checkCffTable(table, undefined);
+  } catch (error) {
+    if (error instanceof ParseError) {
+      return [error.reason, error.offset];
+    }
+    throw error;
+  }
+  throw new Error('the table was accepted');
+};
+
+describe('checkCffTable of a bare program', () => {
+  const OTHER_COUNT: SyntheticCffOptions = { ...NAME, glyphs: Array.from({ length: 7 }, () => ({ advance: 500 })), characters: [] };
+
+  it.each([
+    ['a name-keyed font', NAME, GLYPHS],
+    ['a name-keyed font of another glyph count', OTHER_COUNT, 7],
+    ['a name-keyed font with the predefined ISOAdobe charset', { ...NAME, predefinedCharset: 0 }, GLYPHS],
+    ['a CID-keyed font with FDSelect format 3', CID, GLYPHS],
+    ['a CID-keyed font with FDSelect format 0', { ...CID, keying: { kind: 'cid', fontDicts: [{}, {}, {}], fdSelect: 0 } }, GLYPHS],
+    ['a font of one glyph, .notdef', { ...NAME, glyphs: [{ advance: 500 }], characters: [] }, 1],
+  ] as const)('takes the glyph count of %s from its CharStrings INDEX and reads what it reads with the same count from maxp', (_, options, count) => {
+    const { bytes } = tableOf(options);
+    const found = checkCffTable(bytes, undefined);
+    expect(found.charStrings.count).toBe(count);
+    expect(found).toStrictEqual(checkCffTable(bytes, count));
+  });
+
+  it.each([
+    ['the charset cut short', (): Uint8Array => relocated(tableOf(NAME).bytes, need(tableOf(NAME).layout.topOffsets.get(15)), [0, 1, 0x87, 1, 0x88, 1])],
+    ['an FDSelect with a sentinel past the CharStrings count', (): Uint8Array => patched(tableOf(CID).bytes, tableOf(CID).layout.auxiliary + 12, [0, 5])],
+    ['an FDSelect with a sentinel below it', (): Uint8Array => patched(tableOf(CID).bytes, tableOf(CID).layout.auxiliary + 12, [0, 3])],
+    [
+      'an FD index past the FDArray',
+      (): Uint8Array => tableOf({ ...CID, keying: { kind: 'cid', fontDicts: [{}, {}, {}], fdSelect: 0 }, malformed: 'missing-fd' }).bytes,
+    ],
+  ] as const)('refuses %s as it does with a maxp count equal to the CharStrings count', (_, build) => {
+    const bytes = build();
+    expect(bareFailure(bytes)).toStrictEqual(failure(bytes));
+  });
+
+  it('accepts an FDSelect whose sentinel is the CharStrings count', () => {
+    const { bytes, layout } = tableOf(CID);
+    expect([...bytes.subarray(layout.auxiliary + 12, layout.auxiliary + 14)]).toStrictEqual([0, GLYPHS]);
+    expect(checkCffTable(bytes, undefined).charStrings.count).toBe(GLYPHS);
+  });
+
+  it('refuses a bare program with no charstrings at the CharStrings INDEX, in either keying', () => {
+    const cid = tableOf({ ...CID, glyphs: [], keying: { kind: 'cid', fontDicts: [{}] } });
+    expect(bareFailure(cid.bytes)).toStrictEqual(['font-invalid', cid.layout.charStrings]);
+    const name = tableOf({ ...NAME, glyphs: [{ advance: 500 }] });
+    expect(bareFailure(patched(name.bytes, name.layout.charStrings, [0, 0]))).toStrictEqual(['font-invalid', name.layout.charStrings]);
+  });
+
+  it('keeps checking an OpenType table against maxp: a count that differs is refused at the CharStrings INDEX, and 0 matches an empty INDEX as before', () => {
+    const { bytes, layout } = tableOf(NAME);
+    expect(failure(bytes, GLYPHS - 1)).toStrictEqual(['font-invalid', layout.charStrings]);
+    expect(failure(bytes, GLYPHS + 1)).toStrictEqual(['font-invalid', layout.charStrings]);
+    const empty = patched(bytes, layout.charStrings, [0, 0]);
+    expect(checkCffTable(empty, 0).charStrings.count).toBe(0);
+    expect(failure(empty, 1)).toStrictEqual(['font-invalid', layout.charStrings]);
+  });
+
+  it('exposes the String INDEX, whose objects are the strings after the 391 standard ones', () => {
+    const { bytes } = tableOf(NAME);
+    const { strings } = checkCffTable(bytes, undefined);
+    expect(Array.from({ length: strings.count }, (_, index) => String.fromCodePoint(...bytes.subarray(...objectAt(bytes, strings, index))))).toStrictEqual([
+      'glyph1',
+      'glyph2',
+      'glyph3',
+    ]);
+  });
+});
