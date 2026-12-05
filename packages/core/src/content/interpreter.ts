@@ -427,7 +427,7 @@ export type DrawEvent =
       readonly kind: 'begin-tiling';
       readonly pattern: PdfStream;
       readonly reference: PdfReference | undefined;
-      /** The `sequence` of the draw event of the paint the cell is drawn for; undefined for a Type 3 glyph's paint, which has none. */
+      /** The `sequence` of the draw event of the paint the cell is drawn for; undefined when that paint has no draw event, as for a Type 3 glyph's paint or a path paint with no path. */
       readonly paint: number | undefined;
       /** The alpha constant of the paint's fill or stroke, not folded into any enclosing group's, which the cell's result is composited with (11.6.7). */
       readonly alpha: number;
@@ -1567,9 +1567,11 @@ class Interpreter {
       return;
     }
     const transfer = this.takeShadingTransfer();
-    if (this.handlers.paint === undefined && this.counters.length === 0 && this.draw === undefined) {
+    const unseen = this.handlers.paint === undefined && this.counters.length === 0;
+    if (unseen && (this.draw === undefined || shape === undefined)) {
       return;
     }
+    const sequence = this.sequence;
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
     if (first === undefined) {
       this.emitSpaces(kind, [], [], step.scope, hidden, state, undefined, shape);
@@ -1577,6 +1579,10 @@ class Interpreter {
       this.emitSpaces(kind, [first], [0], step.scope, hidden, state, undefined, shape);
     } else {
       this.emitSpaces(kind, [first, second], [0, 1], step.scope, hidden, state, undefined, shape);
+    }
+    // A paint only the draw handler sees takes no number in the sequence the other handlers share.
+    if (unseen) {
+      this.sequence = sequence;
     }
   }
 
@@ -1712,7 +1718,16 @@ class Interpreter {
       alpha: number;
     },
   ): void {
-    const initial: GraphicsState = { ...parent.parentState, fillAlpha: 1, strokeAlpha: 1, blendMode: 'Normal', softMask: undefined, group };
+    // A renderer draws the cell once and repeats it, so the cell starts with no clip of the parent stream, whose space is not the cell's; the paint's own clip bounds where the cell is repeated.
+    const initial: GraphicsState = {
+      ...parent.parentState,
+      fillAlpha: 1,
+      strokeAlpha: 1,
+      blendMode: 'Normal',
+      softMask: undefined,
+      group,
+      drawClip: undefined,
+    };
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, initial.ctm);
     const state: GraphicsState = base === undefined ? { ...initial, ctm } : { ...initial, ctm, fill: base, stroke: base };
     const reference = value.kind === 'reference' ? value : undefined;

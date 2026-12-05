@@ -414,6 +414,8 @@ describe('groups', () => {
       '5 end-tiling 3',
       '6 end-group 0',
     ]);
+    // The cell's paint is clipped by nothing of the group's stream: its BBox clip lies in the page space the cell is repeated across.
+    expect(paints(events).map(({ event }) => clipChain(event.state.drawClip).length)).toStrictEqual([1, 0]);
   });
 
   it('gives the group events of a group drawn at alpha 0.25 inside one at 0.5 apart from the inspection alpha', () => {
@@ -545,6 +547,26 @@ describe('annotations', () => {
 });
 
 describe('limits and charges', () => {
+  it('numbers the events of the other handlers as it does without a draw handler', () => {
+    const document = textPdf({
+      pages: [{ content: '0 0 1 1 re f BT /F1 10 Tf (A) Tj ET 0 0 1 1 re f', resources: '/Font<</F1 101 0 R>>' }],
+      objects: [SIMPLE_FONT],
+    });
+    const sequences = (options: InterpretOptions): Array<number> => {
+      const seen: Array<number> = [];
+      inOperation(() =>
+        interpretPage(document, 0, {
+          ...options,
+          text: event => {
+            seen.push(event.sequence);
+          },
+        }),
+      );
+      return seen;
+    };
+    expect([sequences({}), sequences({ draw: () => undefined })]).toStrictEqual([[0], [0]]);
+  });
+
   it('refuses forms once-per-state with a draw handler, whose events a skipped draw would lose', () => {
     expect(() => drawRun({ content: '' }, [], { forms: 'once-per-state' })).toThrow(InvalidArgumentError);
     expect(() => drawRun({ content: '' }, [], { forms: 'once-per-state' })).toThrow(/draw handler/u);
