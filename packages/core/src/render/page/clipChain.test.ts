@@ -1,5 +1,6 @@
 import type { DrawClip } from '../../content/interpreter.ts';
 import type { RawPath } from '../../content/rawPath.ts';
+import type { LoadedDocument } from '../../document/loadDocument.ts';
 import type { RenderedPage } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -256,24 +257,22 @@ const OUTLINES = syntheticTrueType({
 const hexOf = (bytes: Uint8Array): string => `${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;
 
 // `content` on an 8 by 6 page at one pixel a point, y up, with that program as F1: at 10 points from (0, 1) a space advances 2, so an A after it covers x 2 to 5, y 1 to 3, which are columns 2 to 4 and rows 3 and 4.
-const embedded = (content: string): RenderedPage =>
-  renderPage(
-    loadDocument(
-      textPdfBytes({
-        pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 8 6]' }],
-        objects: [
-          {
-            number: 100,
-            body: `<</Type/Font/Subtype/TrueType/BaseFont/Outlines/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 66/Widths[200 ${'0 '.repeat(32)}300 300]/FontDescriptor 101 0 R>>`,
-          },
-          { number: 101, body: '<</Type/FontDescriptor/FontName/Outlines/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
-          { number: 102, body: streamBody('/Filter/ASCIIHexDecode', hexOf(OUTLINES)) },
-        ],
-      }),
-    ),
-    0,
-    { size: PPI_72 },
+const embeddedDocument = (content: string): LoadedDocument =>
+  loadDocument(
+    textPdfBytes({
+      pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 8 6]' }],
+      objects: [
+        {
+          number: 100,
+          body: `<</Type/Font/Subtype/TrueType/BaseFont/Outlines/Encoding/WinAnsiEncoding/FirstChar 32/LastChar 66/Widths[200 ${'0 '.repeat(32)}300 300]/FontDescriptor 101 0 R>>`,
+        },
+        { number: 101, body: '<</Type/FontDescriptor/FontName/Outlines/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
+        { number: 102, body: streamBody('/Filter/ASCIIHexDecode', hexOf(OUTLINES)) },
+      ],
+    }),
   );
+
+const embedded = (content: string): RenderedPage => renderPage(embeddedDocument(content), 0, { size: PPI_72 });
 
 const BLUE_PAGE = '0 0 1 rg 0 0 8 6 re f';
 
@@ -310,14 +309,14 @@ const grey = (coverage: number): string => `${String(255 - coverage)} ${String(2
 const blue = (coverage: number): string => `${String(255 - coverage)} ${String(255 - coverage)} 255`;
 const PAPER = grey(0);
 
-// Helvetica with no program, as in `text`, on a 10 by 6 page at one pixel a point, y up: A is a grey box 400 thousandths wide and B one 350 wide, each from the descent −200 to the ascent 800, so at 10 points from a baseline at y 1 both cover every row of the page.
-const boxes = (content: string): RenderedPage =>
+// Helvetica with no program, as in `text`, on a 10 by 6 page at one pixel a point, y up: A is a grey box 400 thousandths wide and B one 350 wide unless `widths` gives others, each from the descent −200 to the ascent 800, so at 10 points from a baseline at y 1 both cover every row of the page.
+const boxes = (content: string, widths = '400 350'): RenderedPage =>
   renderPage(
     loadDocument(
       textPdfBytes({
         pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 10 6]' }],
         objects: [
-          { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[400 350]/FontDescriptor 101 0 R>>' },
+          { number: 100, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[${widths}]/FontDescriptor 101 0 R>>` },
           {
             number: 101,
             body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 800]/ItalicAngle 0/Ascent 800/Descent -200/StemV 80>>',
@@ -403,6 +402,20 @@ const boxAndOutline = (content: string): RenderedPage =>
 // `b` copies of B and then `a` copies of A of OUTLINES clipped to in render mode 7 at (2, 1), where −3 of character spacing keeps them all, and the blue page filled under the clip.
 const stacked = (b: number, a: number): RenderedPage => embedded(`BT /F1 10 Tf -3 Tc 7 Tr 2 1 Td (${'B'.repeat(b)}${'A'.repeat(a)}) Tj ET ${BLUE_PAGE}`);
 
+// The processed bytes renderPage charges for `content` on the page of `embedded`.
+const embeddedCharge = (content: string): number => {
+  const document = embeddedDocument(content);
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+  return budget.processedBytes.spent;
+};
+
+// What building the clip of `stacked(b, a)` charges: the page with the fill that builds it, less the same page without one.
+const stackedBuildCharge = (b: number, a: number): number => {
+  const text = `BT /F1 10 Tf -3 Tc 7 Tr 2 1 Td (${'B'.repeat(b)}${'A'.repeat(a)}) Tj ET`;
+  return embeddedCharge(`${text} ${BLUE_PAGE}`) - embeddedCharge(text);
+};
+
 describe('text clips as one path', () => {
   // ISO 32000-1:2008, 9.3.6: the glyph outlines of a text object in a clipping mode are combined into one path and clipped to by the nonzero rule.
   // With −0.25 of character spacing the boxes span x 0.75 to 4.75 and 4.5 to 8.5, so pixel 4 is three quarters inside the first and half inside the second, and wholly inside the path; a union of each glyph's coverage would give it 191 + 128 − 96 = 223 of 255. Pixel 0 is a quarter inside, 64, and pixel 8 half, 128.
@@ -463,6 +476,22 @@ describe('text clips as one path', () => {
       clean([empty, empty, empty, '..BBB...', '..BBB...', empty]),
       { warnings: [expect.objectContaining({ kind: 'paint-not-drawn', reason: 'render-path-segments' })], rows: [empty, empty, empty, empty, empty, empty] },
     ]);
+  });
+});
+
+describe('text clips as one path, past their limits', () => {
+  // The A appended after the glyph that passes 65,536 segments is measured with the others, its 4 points × 16 bytes = 64, and is never flattened, since flattening stops at the glyph that passes the limit.
+  it('stops flattening a text clip at the glyph that passes 65,536 segments', () => {
+    expect(stackedBuildCharge(3, 16_383) - stackedBuildCharge(3, 16_382)).toBe(64);
+  });
+
+  // 16,385 more As at (−9,999.5, −9,998.5), far beyond the page's corner, record 4 segments each and so more than 65,536 in all, but each collapses onto the corner of the guard band to one closing line: the path is drawn, and decided overlapping without the coverage mode test, so the A drawn twice clips exactly as once.
+  it('scans a text clip of more recorded segments than the coverage mode test takes in the overlapping mode', () => {
+    const empty = Array.from({ length: 8 }, () => PAPER);
+    const edge = [blue(64), blue(128), blue(128), blue(64), PAPER, PAPER, PAPER, PAPER];
+    const inside = [blue(128), blue(255), blue(255), blue(128), PAPER, PAPER, PAPER, PAPER];
+    const page = embedded(`BT /F1 10 Tf -3 Tc 7 Tr 0.5 1.5 Td (AA) Tj -10000 -10000 Td (${'A'.repeat(16_385)}) Tj ET ${BLUE_PAGE}`);
+    expect({ warnings: page.warnings, rows: pixelRows(page) }).toStrictEqual({ warnings: [], rows: [empty, empty, edge, inside, edge, empty] });
   });
 });
 

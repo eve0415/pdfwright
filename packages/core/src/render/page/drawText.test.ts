@@ -796,7 +796,7 @@ const clipPage = (copies: number, step: number, paint: boolean): LoadedDocument 
 const clipCharge = (copies: number, step: number): number => charged(clipPage(copies, step, true)) - charged(clipPage(copies, step, false));
 
 describe('text clip charges', () => {
-  // From two As on one place, decided in the overlapping mode as a contour traced twice, each further A adds, while the clip is built: its outline's 4 points × 16 bytes, charged as the union of the boxes is measured and again as it is scanned, 128; its 4 flattened segments × 16 = 64; its 4 pieces placed in the sweep of the coverage mode test of the whole path, which decides it at the same step, 4; and its 2 vertical edges × 2 rows × 64 samples = 256 sample-edge visits, 256 / 2 = 128. The union of the boxes, and so the mask and the cells the scan sweeps, is the same: 324.
+  // From two As on one place, decided in the overlapping mode as a contour traced twice, each further A adds, while the clip is built: its outline's 4 points × 16 bytes, charged as the union of the boxes is measured and again as it is flattened, 128; its 4 flattened segments × 16 = 64; its 4 pieces placed in the sweep of the coverage mode test of the whole path, which decides it at the same step, 4; and its 2 vertical edges × 2 rows × 64 samples = 256 sample-edge visits, 256 / 2 = 128. The union of the boxes, and so the mask and the cells the scan sweeps, is the same: 324.
   it('charges each glyph of a text clip its outline points as the boxes are measured and as it is flattened, whether its outline was read or cached', () => {
     expect(clipCharge(3, 0) - clipCharge(2, 0)).toBe(324);
     expect(clipCharge(4, 0) - clipCharge(3, 0)).toBe(324);
