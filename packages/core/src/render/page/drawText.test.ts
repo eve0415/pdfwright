@@ -136,6 +136,26 @@ const type0Page = (subtype: string, codes: string, box: string): LoadedDocument 
     ],
   });
 
+// Damaged, a TrueType font whose FontFile2 names an object that does not parse.
+const damagedPage = (content: string): LoadedDocument =>
+  pageDocument({
+    content,
+    fonts: '/F1 100 0 R',
+    box: '0 0 12 6',
+    objects: [
+      {
+        number: 100,
+        body: '<</Type/Font/Subtype/TrueType/BaseFont/Damaged/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 101 0 R>>',
+      },
+      { number: 101, body: '<</Type/FontDescriptor/FontName/Damaged/Flags 32/Ascent 300/Descent -100/FontFile2 102 0 R>>' },
+      { number: 102, body: '<</Length 3>> ]]] ' },
+    ],
+  });
+
+// Damaged's two boxes at 10 points, 5 wide from Descent −100 to Ascent 300, y 0 to 4 about the baseline at 1, rows 2 to 5, at x 1 and 6, each pixel the symbol `box`.
+const damagedRows = (box: string): Array<number> =>
+  grid('............', '............', `.${box.repeat(10)}.`, `.${box.repeat(10)}.`, `.${box.repeat(10)}.`, `.${box.repeat(10)}.`);
+
 const mincho = (): MissingFont => ({ name: 'Mincho', subtype: 'Type0', reason: 'not-embedded', flags: 4, ordering: 'Japan1' });
 
 // The processed bytes a renderPage call charges.
@@ -379,6 +399,35 @@ describe('fontProvider', () => {
     expect(asked).toStrictEqual([mincho()]);
     expect(page.warnings).toStrictEqual([]);
     expect([...page.rgba]).toStrictEqual(grid('........', '.....RR.', '.RR..RR.', '.RR..RR.', '........'));
+  });
+
+  const DAMAGED: MissingFont = { name: 'Damaged', subtype: 'TrueType', reason: 'damaged', flags: 32, ordering: undefined };
+  const TWO_STRINGS = 'BT 1 0 0 rg /F1 10 Tf 1 1 Td (A) Tj (A) Tj ET';
+
+  it('draws a font whose program object does not parse as boxes, with one font-not-drawn warning, in a paint and in a text clip', () => {
+    // In mode 7 the boxes are the clip, so the blue fill after ET shows inside them and nowhere else.
+    const paint = renderPage(damagedPage(TWO_STRINGS), 0, { size: PPI_72 });
+    const clip = renderPage(damagedPage('BT /F1 10 Tf 7 Tr 1 1 Td (A) Tj (A) Tj ET 0 0 1 rg 0 0 12 6 re f'), 0, { size: PPI_72 });
+    expect([paint.warnings, clip.warnings]).toStrictEqual([
+      [warningMatching('font-not-drawn', /^Damaged: damaged: /u)],
+      [warningMatching('font-not-drawn', /^Damaged: damaged: /u)],
+    ]);
+    expect([[...paint.rgba], [...clip.rgba]]).toStrictEqual([damagedRows('K'), damagedRows('B')]);
+  });
+
+  it('asks the provider once for a font whose program object does not parse, as damaged, and draws the program it gives', () => {
+    // The provider's A, 3 by 2 at 10 points, at x 1 and, moved by the width 500, at x 6, y 1 to 3, rows 3 to 4.
+    const asked: Array<MissingFont> = [];
+    const page = renderPage(damagedPage(TWO_STRINGS), 0, {
+      size: PPI_72,
+      fontProvider: font => {
+        asked.push(font);
+        return trueType;
+      },
+    });
+    expect(asked).toStrictEqual([DAMAGED]);
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('............', '............', '............', '.RRR..RRR...', '.RRR..RRR...', '............'));
   });
 
   const PAINT = 'BT /F1 10 Tf 1 1 Td (A) Tj ET';

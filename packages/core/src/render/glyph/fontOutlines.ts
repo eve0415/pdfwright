@@ -1,12 +1,14 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { CffOutlines } from './cffOutlines.ts';
 import type { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 import type { CmapLookup, SimpleTrueTypeInput } from './trueTypeGlyphs.ts';
 import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
 
+import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
@@ -48,12 +50,12 @@ export const OUTLINE_COMPONENT_BYTES = 16;
  * - `type1`: the program is a Type 1 program (FontFile), which is not read;
  * - `cff2`: the program has CFF2 outlines, which are not read;
  * - `unsupported-program`: the program is of another kind or uses a feature that is not read, such as a synthetic CFF font, the predefined Expert charsets or encoding, a FontFile3 Subtype other than Type1C, CIDFontType0C and OpenType, or a program read in place of a Type 0 font's that is not a CID-keyed CFF program;
- * - `damaged`: the program, its stream or the glyph's charstring or glyf entry cannot be read;
+ * - `damaged`: the program, the object or stream that holds it, or the glyph's charstring or glyf entry cannot be read;
  * - `cid-unknown`: the code's CID depends on a predefined CMap that was not supplied.
  */
 export type CannotDrawReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged' | 'cid-unknown';
 
-/** Why a font's program as a whole cannot be drawn: a CannotDrawReason other than `cid-unknown`, which concerns one code, with `damaged` meaning that the program or its stream cannot be read. */
+/** Why a font's program as a whole cannot be drawn: a CannotDrawReason other than `cid-unknown`, which concerns one code, with `damaged` meaning that the program or the object or stream that holds it cannot be read. */
 export type ProgramCannotDrawReason = Exclude<CannotDrawReason, 'cid-unknown'>;
 
 /**
@@ -172,20 +174,35 @@ const replacementProgram = (data: Uint8Array, type0: boolean): Program =>
   });
 
 // ISO 32000-1:2008, Table 122 and Table 126: FontFile holds a Type 1 program, FontFile2 a TrueType program, and FontFile3 a program its Subtype names, Type1C and CIDFontType0C bare CFF and OpenType (PDF 1.6) an OpenType font.
+// The first of FontFile3 and FontFile2 that is a stream is read, FontFile only when neither is; an entry looked at whose object cannot be read, or a FontFile3 Subtype that cannot be read, makes the program one that cannot be read, `damaged`.
 const readProgram = (source: FontSource, descriptor: ReturnType<typeof readDescriptor>): Program => {
+  const damage: Array<string> = [];
+  const read = (value: PdfDirectObject | undefined): PdfObject | undefined => {
+    try {
+      return source.objects.deref(value);
+    } catch (error) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      damage.push(error.message);
+      return undefined;
+    }
+  };
   const stream = (key: Uint8Array): PdfStream | undefined => {
-    const value = source.objects.deref(descriptor.dictionary?.get(key));
+    const value = read(descriptor.dictionary?.get(key));
     return value?.kind === 'stream' ? value : undefined;
   };
   const fontFile3 = stream(FONT_FILE_3);
-  const fontFile2 = stream(FONT_FILE_2);
-  const chosen = fontFile3 ?? fontFile2;
-  if (chosen === undefined) {
-    return stream(FONT_FILE) === undefined
-      ? none('not-embedded', 'the font embeds no program')
-      : none('type1', 'the font embeds a Type 1 program, which is not read');
+  const chosen = fontFile3 ?? stream(FONT_FILE_2);
+  const type1 = chosen === undefined && stream(FONT_FILE) !== undefined;
+  const subtype = fontFile3 === undefined ? 'FontFile2' : nameOf(read(fontFile3.dictionary.get(SUBTYPE)));
+  const [first] = damage;
+  if (first !== undefined) {
+    return none('damaged', `the font program cannot be read: ${first}`);
   }
-  const subtype = fontFile3 === undefined ? 'FontFile2' : nameOf(source.objects.deref(fontFile3.dictionary.get(SUBTYPE)));
+  if (chosen === undefined) {
+    return type1 ? none('type1', 'the font embeds a Type 1 program, which is not read') : none('not-embedded', 'the font embeds no program');
+  }
   if (subtype !== 'FontFile2' && subtype !== 'Type1C' && subtype !== 'CIDFontType0C' && subtype !== 'OpenType') {
     return none('unsupported-program', `the FontFile3 Subtype ${subtype ?? '(none)'} is not read`);
   }

@@ -635,6 +635,12 @@ describe('the program the descriptor embeds', () => {
     ).toStrictEqual([CFF_OUTLINES[1], CFF_OUTLINES[2], CFF_OUTLINES[3], CFF_OUTLINES[0]]);
   });
 
+  it('reads FontFile3 and not FontFile2, whose object does not parse, when the descriptor has both', () => {
+    const cff: TestObject = { number: 14, body: streamBody('/Subtype/Type1C/Filter/ASCIIHexDecode', hex(named)) };
+    const objects = [descriptor(32, '/FontFile2 12 0 R/FontFile3 14 0 R'), { number: 12, body: '<</Length 3>> ]]] ' }, cff];
+    expect(outlinesOf(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), objects, 'AB')).toStrictEqual([CFF_OUTLINES[1], CFF_OUTLINES[2]]);
+  });
+
   it('gives damaged, with no offset, for a program stream that cannot be decoded', () => {
     const objects = [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: streamBody('/Subtype/Type1C/Filter/FlateDecode', 'not deflate data') }];
     expect(outlinesOf(simpleFont('Type1', WIDTHS), objects, 'AB').map(summary)).toStrictEqual([cannotDraw('damaged', 500), cannotDraw('damaged', 250)]);
@@ -807,6 +813,15 @@ describe('the program status', () => {
     [
       'a program stream that cannot be decoded',
       [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: streamBody('/Subtype/Type1C/Filter/FlateDecode', 'not deflate data') }],
+      'damaged',
+      undefined,
+    ],
+    ['a FontFile2 whose object does not parse', [descriptor(32, '/FontFile2 12 0 R'), { number: 12, body: '<</Length 3>> ]]] ' }], 'damaged', undefined],
+    ['a FontFile3 whose object does not parse', [descriptor(32, '/FontFile3 12 0 R'), { number: 12, body: ') garbage (' }], 'damaged', undefined],
+    ['a FontFile whose object does not parse', [descriptor(32, '/FontFile 12 0 R'), { number: 12, body: '<</A <</B ' }], 'damaged', undefined],
+    [
+      'a FontFile3 whose Subtype names an object that does not parse',
+      [descriptor(32, '/FontFile3 12 0 R'), program('/Subtype 13 0 R', named), { number: 13, body: ') garbage (' }],
       'damaged',
       undefined,
     ],
