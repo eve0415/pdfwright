@@ -83,7 +83,7 @@ export interface PageDrawerParts {
 /**
  * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip, folding the enclosing groups' alpha into the paint's, so that a transparency group's content is drawn directly, and discards every event between `begin-soft-mask` and `begin-tiling` and their ends, nesting included.
  * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides or a soft mask or tiling cell holds: a group as it begins, a soft mask or blend mode at each paint it applies to.
- * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason; everything else ends the call.
+ * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason; a glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font and glyph code; everything else ends the call.
  */
 export class PageDrawer {
   readonly page: PageRender;
