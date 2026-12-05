@@ -109,7 +109,9 @@ describe('sh', () => {
       '/ExtGState<</Half<</ca 0.5>>>>/Shading<</S1<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>>>',
       [],
     );
-    expect(page.warnings).toStrictEqual([{ kind: 'shading-approximated', detail: 'a shading is drawn in one flat colour' }]);
+    expect(page.warnings).toStrictEqual([
+      { kind: 'shading-approximated', detail: "the shadings with no object number in the page's content, the first /S1, are drawn in one flat colour" },
+    ]);
     expect(rowsOf(page)).toStrictEqual(['.rr.......', '.rr.......', '..........', '..........', '..........', '..........']);
   });
 });
