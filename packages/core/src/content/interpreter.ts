@@ -954,6 +954,8 @@ interface Nested {
   readonly scope: Scope;
   /** An annotation appearance starts with no marked-content sequence open; other streams continue those of the stream that draws them. */
   readonly markedContent: 'inherit' | 'fresh';
+  /** The clip of a form's or a tiling cell's BBox, reported to a draw handler as the stream's first event, so that content the handler cannot read there ends the stream and not the one drawing it. */
+  readonly boxClip?: DrawClip | undefined;
 }
 
 /** How a form-like stream is drawn: under which source, in which starting state, with which enclosing sources. */
@@ -1228,13 +1230,16 @@ class Interpreter {
     }
   }
 
-  run(streams: ReadonlyArray<StreamBytes>, scope: Scope): void {
+  run(streams: ReadonlyArray<StreamBytes>, scope: Scope, boxClip?: DrawClip): void {
     // Bytes that produce no operations, such as comments, are invisible to maxOperations, so the bytes lexed are bounded apart.
     this.contentBytes += streams.reduce((sum, stream) => sum + stream.byteLength, 0);
     if (this.contentBytes > this.maxContentBytes) {
       throw new ResourceLimitError('max-content-bytes', `the page interprets more than maxContentBytes (${String(this.maxContentBytes)} bytes) of content`);
     }
     try {
+      if (boxClip !== undefined) {
+        stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
+      }
       const step = new Step(scope);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
       for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken)) {
@@ -1759,10 +1764,7 @@ class Interpreter {
         () => ({ kind: 'begin-tiling', pattern: stream, reference, paint: drawn, alpha, coloured: base === undefined, state, hidden: hidden !== false }),
         'end-tiling',
         () => {
-          if (boxClip !== undefined) {
-            stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
-          }
-          this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
+          this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit', boxClip });
         },
       );
     }
@@ -1906,7 +1908,7 @@ class Interpreter {
   }
 
   // Interprets a stream inside the current one, with its own graphics state stack, and restores everything the stream could change.
-  private nested(where: string, { value, data, scope, markedContent }: Nested): void {
+  private nested(where: string, { value, data, scope, markedContent, boxClip }: Nested): void {
     const key = value?.kind === 'reference' ? referenceKey(value) : undefined;
     if (key !== undefined && this.active.has(key)) {
       this.warn('content-cycle', `${where}: ${scope.label(0)} is already being drawn`, true);
@@ -1958,7 +1960,7 @@ class Interpreter {
     }
     this.depth++;
     try {
-      this.run([data], scope);
+      this.run([data], scope, boxClip);
       if (this.markedContent.length > this.markedFloor) {
         this.warn(
           'marked-content-unbalanced',
@@ -2030,10 +2032,7 @@ class Interpreter {
       return;
     }
     const run = (): void => {
-      if (boxClip !== undefined) {
-        stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
-      }
-      this.nested(where, { value, data, scope, markedContent: drawing.markedContent });
+      this.nested(where, { value, data, scope, markedContent: drawing.markedContent, boxClip });
     };
     // A soft mask's group is reported by the soft mask's events.
     if (!group || source.kind === 'soft-mask') {
@@ -2952,7 +2951,15 @@ class Interpreter {
         hidden,
         skippable: hidden !== false,
       };
-      this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
+      // A draw handler's error read as unreadable content ends the appearance, as it ends a content stream, and the next annotation is drawn.
+      try {
+        this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
+      } catch (error: unknown) {
+        if (this.draw === undefined || !unreadable(error)) {
+          throw error;
+        }
+        this.warn('content-unreadable', `${where} cannot be drawn further: ${error.message}`, true);
+      }
     }
   }
 
