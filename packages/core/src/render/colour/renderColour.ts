@@ -360,6 +360,7 @@ export class RenderColours {
   }
 
   // A transform into sRGB, tried on one colour so that a profile that fails only when it converts fails here.
+  // ISO 32000-1:2008, 8.6.5.5, Table 66: Range gives "the minimum and maximum valid values" of the components and "shall match the information in the ICC profile", so a component is clipped to its range and taken in the profile's own encoding: the component itself for device data, and for Lab data L* from 0 to 100 and a* and b* from −128 to 127 onto 0 to 1, the PCSLAB encoding of ICC.1:2022, 6.3.4.2. A Range that does not match its profile is not used to rescale the components: 0.3 under Range 0 to 2 stays 0.3.
   private transform(source: ColorSource, components: number, ranges: ReadonlyArray<number>): Converter {
     const transform = createColorTransform(source, this.srgb(), TRANSFORM_OPTIONS);
     if (transform.inputChannels !== components) {
@@ -367,6 +368,7 @@ export class RenderColours {
         offset: 0,
       });
     }
+    const lab = source.kind === 'icc' && source.profile.header.colorSpace === 'Lab';
     const input = new Float64Array(components);
     const output = new Float64Array(3);
     transform.convert(input, output);
@@ -375,9 +377,8 @@ export class RenderColours {
       ranges,
       convert: values => {
         for (let component = 0; component < components; component++) {
-          const minimum = ranges[component * 2] ?? 0;
-          const maximum = ranges[component * 2 + 1] ?? 1;
-          input[component] = maximum > minimum ? unit(((values[component] ?? 0) - minimum) / (maximum - minimum)) : 0;
+          const value = clamped(values[component] ?? 0, ranges[component * 2] ?? 0, ranges[component * 2 + 1] ?? 1);
+          input[component] = unit(lab ? (component === 0 ? value / 100 : (value + 128) / 255) : value);
         }
         transform.convert(input, output);
         return packed(output[0] ?? 0, output[1] ?? 0, output[2] ?? 0);

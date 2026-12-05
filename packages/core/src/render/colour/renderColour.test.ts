@@ -22,7 +22,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
-import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
+import { gammaCurveTag, iccProfileBytes, matrixLutTag } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -48,6 +48,13 @@ const MAGENTA_30_BUILT_IN = [249, 193, 217];
 
 // CalRGB under a D65 white with gammas 1.8, 2.2 and 2.4 and the matrix of the sRGB primaries, whose columns sum to the white.
 const CAL_RGB = '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 2.2 2.4]/Matrix[0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505]>>]';
+// An abstract profile of Lab data whose A2B0 maps each Lab colour to itself.
+const labDataProfile = iccProfileBytes({
+  profileClass: 'spac',
+  colorSpace: 'Lab ',
+  pcs: 'Lab ',
+  tags: [['A2B0', matrixLutTag('mAB ', [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])]],
+});
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const iccStream = (number: number, components: number, bytes: Uint8Array, entries = ''): TestObject => ({
   number,
@@ -178,11 +185,16 @@ describe('colour spaces', () => {
     ).toStrictEqual([[95, 95, 95], P3_COLOUR, C1_FOGRA]);
   });
 
-  it('maps ICCBased components from their Range onto the profile', () => {
-    // Range 0 to 2 for each component halves the values, so 0.6 1.2 0.2 is the colour 0.3 0.6 0.1.
+  it('takes the components of an ICCBased space of Lab data, within their Range, in the Lab encoding of the profile', () => {
+    // A Lab-to-Lab profile whose A2B0 is the identity, with the Range its Lab data takes: transicc -i on it gives 156.0817 99.6109 153.7860 for 50 30 -20 and 174.2802 70.6732 223.4397 for 50 60 -60, as D50 L*a*b* does. Read as device values from 0 to 1, L* 50 would be white.
     expect(
-      fills('/P3 cs 0.6 1.2 0.2 sc 0 0 1 1 re f', '/ColorSpace<</P3[/ICCBased 100 0 R]>>', [iccStream(100, 3, displayP3Bytes, '/Range[0 2 0 2 0 2]')]),
-    ).toStrictEqual([P3_COLOUR]);
+      fills('/L cs 50 30 -20 sc 0 0 1 1 re f 50 60 -60 sc 0 0 1 1 re f', '/ColorSpace<</L[/ICCBased 100 0 R]>>', [
+        iccStream(100, 3, labDataProfile, '/Range[0 100 -128 127 -128 127]'),
+      ]),
+    ).toStrictEqual([
+      [156, 100, 154],
+      [174, 71, 223],
+    ]);
   });
 
   it('converts each Indexed entry in its base, rounding the index and holding it within 0 to hival', () => {
@@ -202,12 +214,14 @@ describe('colour spaces', () => {
 
   it('scales Indexed entries to the ranges of the base', () => {
     // A Lab base: bytes 80 80 80 are L* 50.19608 and a* and b* 0.39216 on the default ranges -100 to 100, which transicc -i *Lab gives as 120.3191 119.1829 118.7432.
-    const lab = '/ColorSpace<</I[/Indexed[/Lab<</WhitePoint[0.9642 1 0.8249]>>]0<808080>]/J[/Indexed[/ICCBased 100 0 R]0<4d9919>]>>';
-    // An ICCBased base with Range 0 to 2: bytes 4d 99 19 are the components 0.604, 1.2 and 0.196, the P3 colour 77 153 25 of 255, which transicc gives as 37.7899 155.2296 0.0000.
-    expect(fills('/I cs 0 sc 0 0 1 1 re f /J cs 0 sc 0 0 1 1 re f', lab, [iccStream(100, 3, displayP3Bytes, '/Range[0 2 0 2 0 2]')])).toStrictEqual([
-      [120, 119, 119],
-      [38, 155, 0],
-    ]);
+    const lab = '/ColorSpace<</I[/Indexed[/Lab<</WhitePoint[0.9642 1 0.8249]>>]0<808080>]/J[/Indexed[/ICCBased 100 0 R]0<809e6c>]>>';
+    // An ICCBased base of Lab data with Range 0 to 100 and -128 to 127: bytes 80 9e 6c are L* 50.19608, a* 30 and b* -20, which transicc -i on the Lab-to-Lab profile gives as 156.6109 100.1012 154.3074.
+    expect(fills('/I cs 0 sc 0 0 1 1 re f /J cs 0 sc 0 0 1 1 re f', lab, [iccStream(100, 3, labDataProfile, '/Range[0 100 -128 127 -128 127]')])).toStrictEqual(
+      [
+        [120, 119, 119],
+        [157, 100, 154],
+      ],
+    );
   });
 
   it('evaluates Separation and DeviceN tint transforms into their alternate spaces', () => {
