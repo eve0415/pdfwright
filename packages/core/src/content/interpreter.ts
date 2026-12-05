@@ -82,6 +82,12 @@ const TRANSFER_2 = pdfName('TR2').bytes;
 const ROOT = pdfName('Root').bytes;
 const ACRO_FORM = pdfName('AcroForm').bytes;
 const NEED_APPEARANCES = pdfName('NeedAppearances').bytes;
+/** The default for `InterpretOptions.maxClipGlyphs`: 262,144 glyphs. */
+export const MAX_CLIP_GLYPHS = 262_144;
+
+/** The processed bytes a glyph kept in a clip is charged: the six 8-byte numbers of the matrix it keeps, as a recorded point is charged its two coordinates. */
+export const CLIP_GLYPH_BYTES = 48;
+
 const ISOLATED = pdfName('I').bytes;
 const KNOCKOUT = pdfName('K').bytes;
 const LINE_WIDTH = pdfName('LW').bytes;
@@ -476,6 +482,8 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly annotations?: 'printable' | 'none' | 'all' | 'view';
   /** The points one path keeps for a draw handler, MAX_PATH_POINTS by default; past it ResourceLimitError `path-points` is thrown. */
   readonly maxPathPoints?: number;
+  /** The glyphs text in render modes 4 to 7 adds to clips for a draw handler over a page, counting text in Type 3 glyph procedures, forms and patterns each time it is drawn, MAX_CLIP_GLYPHS by default; past it ResourceLimitError `clip-glyphs` is thrown. */
+  readonly maxClipGlyphs?: number;
   /** The operations a page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. */
   readonly maxOperations?: number;
   /**
@@ -1011,6 +1019,9 @@ class Interpreter {
   // For a draw handler: the path as content builds it, what it recorded up to the paint, and the glyphs a text object adds to the clip.
   private readonly draw: ((event: DrawEvent) => InterpretControl) | undefined;
   private readonly maxPathPoints: number;
+  private readonly maxClipGlyphs: number;
+  // The glyphs added to clips so far on the page, which glyph procedures do not reset as they reset shownGlyphs.
+  private clipGlyphCount = 0;
   private drawSequence = 0;
   private rawPath: PathRecorder | undefined = undefined;
   private recorded: RawPath | undefined = undefined;
@@ -1076,6 +1087,11 @@ class Interpreter {
       throw refusedLimit('interpretPage', 'maxPathPoints', maxPathPoints);
     }
     this.maxPathPoints = maxPathPoints;
+    const maxClipGlyphs: unknown = options.maxClipGlyphs ?? MAX_CLIP_GLYPHS;
+    if (typeof maxClipGlyphs !== 'number' || !Number.isSafeInteger(maxClipGlyphs) || maxClipGlyphs < 0) {
+      throw refusedLimit('interpretPage', 'maxClipGlyphs', maxClipGlyphs);
+    }
+    this.maxClipGlyphs = maxClipGlyphs;
   }
 
   // The clip of a form's or a tiling cell's BBox under the matrix that maps it to page space (8.10.1; 8.7.3.1, Table 75).
@@ -2490,12 +2506,15 @@ class Interpreter {
       const vertical = font.writingMode === 1 ? glyph.vertical : undefined;
       return { font, glyph, matrix: vertical === undefined ? matrix : multiply([1, 0, 0, 1, -vertical.vx, -vertical.vy], matrix), positionKnown };
     });
-    // 9.3.6 combines the accumulated outlines "if any", so a string that added none leaves the clip as it is. Glyphs a text object adds are bounded as a page's shown glyphs are.
+    // 9.3.6 combines the accumulated outlines "if any", so a string that added none leaves the clip as it is.
+    // A clip keeps its glyphs until Q or the end of its stream, so the glyphs kept are bounded over the page, glyph procedures included, and charged as they are kept.
     if (clips && drawn.length > 0) {
-      this.clipGlyphs ??= [];
-      if (this.clipGlyphs.length + drawn.length > this.maxGlyphs) {
-        throw new ResourceLimitError('max-glyphs', `a text object adds more than maxGlyphs (${String(this.maxGlyphs)}) glyphs to the clip`);
+      if (this.clipGlyphCount + drawn.length > this.maxClipGlyphs) {
+        throw new ResourceLimitError('clip-glyphs', `a page adds more than ${String(this.maxClipGlyphs)} glyphs to clips`);
       }
+      currentMeter().charge(drawn.length * CLIP_GLYPH_BYTES);
+      this.clipGlyphCount += drawn.length;
+      this.clipGlyphs ??= [];
       for (const glyph of drawn) {
         this.clipGlyphs.push(glyph);
       }

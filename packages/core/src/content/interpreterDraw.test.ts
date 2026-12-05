@@ -12,7 +12,7 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
 
-import { interpretPage, paintAlpha } from './interpreter.ts';
+import { CLIP_GLYPH_BYTES, interpretPage, MAX_CLIP_GLYPHS, paintAlpha } from './interpreter.ts';
 import { OptionalContent } from './optionalContent.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from './rawPath.ts';
 
@@ -677,8 +677,50 @@ describe('limits and charges', () => {
     expect(() => drawRun(page, [], { maxPathPoints: 4.5 })).toThrow(InvalidArgumentError);
   });
 
-  it('charges 16 processed bytes for each point a draw handler is given, and inspection sees what it saw', () => {
-    // The page's paths and BBox rectangles keep 71 points: 5 and 2 in the first two paths, 4 in each of 4 rectangles on the page, 4 in each of 7 rectangles in forms, the cell and the glyph procedure, and 4 in each of 4 form BBox clips and the cell's.
-    expect(inspectRich({ draw: () => undefined })).toStrictEqual({ ...RICH_INSPECTION, charged: RICH_INSPECTION.charged + 71 * 16 });
+  // The glyphs a page adds to clips, across text objects and in glyph procedures, which glyph procedure text does not take from the page's maxGlyphs.
+  it('keeps maxClipGlyphs glyphs in clips over a page and throws ResourceLimitError clip-glyphs at one more, only for a draw handler', () => {
+    const page = { content: 'BT /F1 10 Tf 7 Tr (AA) Tj ET BT /F1 10 Tf 7 Tr (AAA) Tj ET', resources: '/Font<</F1 101 0 R>>' };
+    expect(drawRun(page, [], { maxClipGlyphs: 5 }).events.filter(event => event.kind === 'clip')).toHaveLength(2);
+    expect(() => drawRun(page, [], { maxClipGlyphs: 4 })).toThrow(ResourceLimitError);
+    expect(() => drawRun(page, [], { maxClipGlyphs: 4 })).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
+    expect(inOperation(() => interpretPage(textPdf({ pages: [page], objects: [SIMPLE_FONT] }), 0, { maxClipGlyphs: 0 })).complete).toBe(true);
+    expect(() => drawRun(page, [], { maxClipGlyphs: -1 })).toThrow(InvalidArgumentError);
+    expect(() => drawRun(page, [], { maxClipGlyphs: 4.5 })).toThrow(InvalidArgumentError);
+    expect(MAX_CLIP_GLYPHS).toBe(262_144);
+  });
+
+  it('counts the clip glyphs of every text object in a glyph procedure against maxClipGlyphs', () => {
+    const procedure = `1000 0 d0 ${'BT /F1 10 Tf 7 Tr (AA) Tj ET '.repeat(5)}`;
+    const objects: ReadonlyArray<TestObject> = [
+      {
+        number: 114,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 115 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</F1 101 0 R>>>>>>',
+      },
+      { number: 115, body: streamBody('', procedure) },
+    ];
+    const page = { content: 'BT /T3 10 Tf (a) Tj ET', resources: '/Font<</T3 114 0 R>>' };
+    expect(drawRun(page, objects, { maxClipGlyphs: 10, maxGlyphs: 2 }).events.filter(event => event.kind === 'clip')).toHaveLength(5);
+    expect(() => drawRun(page, objects, { maxClipGlyphs: 9, maxGlyphs: 2 })).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
+  });
+
+  it('charges 48 processed bytes for each glyph a draw handler is given in a clip', () => {
+    const charged = (mode: number, draw: boolean): number => {
+      const document = textPdf({
+        pages: [{ content: `BT /F1 10 Tf ${String(mode)} Tr (AAA) Tj ET`, resources: '/Font<</F1 101 0 R>>' }],
+        objects: [SIMPLE_FONT],
+      });
+      return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+        interpretPage(document, 0, draw ? { draw: () => undefined } : {});
+        return currentMeter().used;
+      });
+    };
+    // Mode 7 adds the glyphs to the clip, and mode 3 shows them invisibly and adds none.
+    expect([charged(7, true) - charged(3, true), charged(7, false) - charged(3, false)]).toStrictEqual([3 * 48, 0]);
+    expect(CLIP_GLYPH_BYTES).toBe(48);
+  });
+
+  it('charges 16 processed bytes for each point and 48 for each clip glyph a draw handler is given, and inspection sees what it saw', () => {
+    // The page's paths and BBox rectangles keep 71 points: 5 and 2 in the first two paths, 4 in each of 4 rectangles on the page, 4 in each of 7 rectangles in forms, the cell and the glyph procedure, and 4 in each of 4 form BBox clips and the cell's; the text clip keeps 2 glyphs.
+    expect(inspectRich({ draw: () => undefined })).toStrictEqual({ ...RICH_INSPECTION, charged: RICH_INSPECTION.charged + 71 * 16 + 2 * 48 });
   });
 });
