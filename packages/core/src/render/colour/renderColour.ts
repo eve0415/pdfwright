@@ -10,7 +10,9 @@ import { createColorTransform } from '../../color/createColorTransform.ts';
 import { D50, labToXyz } from '../../color/pcs.ts';
 import { destinationEvaluator } from '../../color/profilePipeline.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
+import { FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
+import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../../error/invalidProfileError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -280,7 +282,7 @@ const retained = (view: Uint8Array): number => view.buffer.byteLength;
  * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`.
  * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent, else as sRGB; DeviceGray through DefaultGray, else a Gray output intent, else as sRGB's grey axis.
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
- * The resolver keeps up to 256 resolved spaces, keyed by the space object or family name and the resources, whose conversions hold up to 16 MiB in all, and drops them all when either bound would be passed, keeping a space that alone holds more. A space counts the whole buffer of each ICC profile and decoded function stream it holds, and its Indexed lookups, copied to the bytes their entries use, and palettes; a part that two kept spaces hold is counted for each. An edit of the document's objects drops the kept spaces and the output intent read. ICC conversions of kept spaces are shared by profile stream, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept. Each space keeps up to 1,024 colours converted for paints, and the output intent's conversion and the device conversions live as long as the resolver. It reads objects under the running operation, which decoding streams charges.
+ * The resolver keeps up to 256 resolved spaces, keyed by the space object or family name and the resources, whose conversions hold up to 16 MiB in all, and drops them all when either bound would be passed, keeping a space that alone holds more. A space counts the whole buffer of each ICC profile and decoded function stream it holds, and its Indexed lookups, copied to the bytes their entries use, and palettes; a part that two kept spaces hold is counted for each. An edit of the document's objects drops the kept spaces and the output intent read. ICC conversions of kept spaces are shared by profile stream, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept. Each space keeps up to 1,024 colours converted for paints, and the output intent's conversion and the device conversions live as long as the resolver. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation.
  */
 export class RenderColours {
   private readonly document: FontSource;
@@ -767,10 +769,16 @@ export class RenderColours {
     const alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
     const alternateConverter = alternate.converter;
     const functionBytes = { bytes: 0 };
+    const streams = new WeakMap<PdfObject, Uint8Array>();
+    const resolve = this.functionResolver(functionBytes, streams);
     let tint: PdfFunction | undefined;
+    let cost = 0;
     try {
       const transform = items[3];
-      tint = transform === undefined ? undefined : createPdfFunctionReader(this.functionResolver(functionBytes))(transform);
+      if (transform !== undefined) {
+        tint = createPdfFunctionReader(resolve)(transform);
+        cost = functionEvaluationCost(transform, resolve, streams);
+      }
     } catch (error: unknown) {
       if (!unusable(error)) {
         throw error;
@@ -792,6 +800,9 @@ export class RenderColours {
         for (let component = 0; component < inputs; component++) {
           tints[component] = values[component] ?? 0;
         }
+        // Each evaluation charges the operation what the content interpreter's tint transforms charge for it.
+        const meter = currentMeter();
+        meter.charge(cost);
         let result: ReadonlyArray<number> | undefined;
         try {
           result = tintTransform(tints);
@@ -799,6 +810,7 @@ export class RenderColours {
           if (!unusable(error)) {
             throw error;
           }
+          meter.charge(FAILED_EVALUATION_BYTES);
           if (!failed) {
             failed = true;
             this.warn('tint-transform-failed', detailOf(error));
@@ -816,19 +828,30 @@ export class RenderColours {
     return { space: colourSpace(converter), converter, bytes: alternate.bytes + functionBytes.bytes, profiles: alternate.profiles };
   }
 
-  // Reads a function's objects, each stream decoded, so that the function reader builds it, adding the decoded bytes to `held`, which the space keeps.
-  private functionResolver(held: { bytes: number }): FunctionResolver {
+  // Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding the decoded bytes to `held`, which the space keeps, and recording each stream's data in `streams`.
+  private functionResolver(held: { bytes: number }, streams: WeakMap<PdfObject, Uint8Array>): FunctionResolver {
+    const read = new Map<string, PdfObject>();
     return value => {
+      const key = value.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined;
+      const known = key === undefined ? undefined : read.get(key);
+      if (known !== undefined) {
+        return known;
+      }
       const object = this.read(value);
       if (object === undefined) {
         throw new ParseError('a function object cannot be read', 0);
       }
-      if (object.kind !== 'stream') {
-        return object;
+      let result = object;
+      if (object.kind === 'stream') {
+        const data = this.decoded(object);
+        held.bytes += retained(data);
+        result = { kind: 'stream', dictionary: object.dictionary, data };
+        streams.set(result, data);
       }
-      const data = this.decoded(object);
-      held.bytes += retained(data);
-      return { kind: 'stream', dictionary: object.dictionary, data };
+      if (key !== undefined) {
+        read.set(key, result);
+      }
+      return result;
     };
   }
 }

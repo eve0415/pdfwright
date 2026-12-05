@@ -16,6 +16,7 @@ import { srgbColorSource } from '../../color/srgbSource.ts';
 import { interpretPage } from '../../content/interpreter.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
@@ -86,7 +87,9 @@ const paintsOf = (
   });
 
 const rgb = (value: number): Array<number> => [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
-const shown = ({ space, components }: Painted): Array<number> | string => (space.kind === 'colour' ? rgb(space.toSrgb(components)) : space.kind);
+// A paint's colour, converted inside an operation, as a renderer converts it, since tint transforms charge it.
+const shown = ({ space, components }: Painted): Array<number> | string =>
+  space.kind === 'colour' ? inOperation(() => rgb(space.toSrgb(components))) : space.kind;
 
 // Each fill of `content` against the page resources and objects, as sRGB levels or the kind of space that paints no colour.
 const fills = (content: string, resources = '', objects: ReadonlyArray<TestObject> = [], catalog = ''): Array<Array<number> | string> =>
@@ -119,12 +122,24 @@ const row = (
   const pixels = samples.length / space.components;
   // Alpha bytes start at 7 and must stay so.
   const output = new Uint8Array(pixels * 4).fill(7);
-  space.rows(decode, bits)(Uint8Array.from(samples), output, pixels);
+  inOperation(() => {
+    space.rows(decode, bits)(Uint8Array.from(samples), output, pixels);
+  });
   return Array.from({ length: pixels }, (_, pixel) => [...output.subarray(pixel * 4, pixel * 4 + 4)]);
 };
 
 // The slot of a row converter's cache that a key of up to four sample bytes falls in.
 const slot = (key: number): number => Math.imul(key, 0x9e_37_79_b1) >>> 16;
+
+// The processed bytes converting each tint in `space` charges, in one operation.
+const charges = (space: Extract<RenderSpace, { kind: 'colour' }>, tints: ReadonlyArray<number>): Array<number> =>
+  inOperation(() =>
+    tints.map(tint => {
+      const before = currentMeter().used;
+      space.toSrgb([tint]);
+      return currentMeter().used - before;
+    }),
+  );
 
 describe('colour spaces', () => {
   it('converts device colours with no characterisation as sRGB, its grey axis and the built-in CMYK profile', () => {
@@ -335,6 +350,21 @@ describe('fallbacks', () => {
       pages: [{ content: '/C cs 0.2 0.4 0.6 sc 0 0 1 1 re f', resources: '/ColorSpace<</C[/CalRGB<</Gamma[2.2 2.2 2.2]>>]>>' }],
     });
     expect([paints.map(shown), warnings.map(warning => warning.kind)]).toStrictEqual([[[51, 102, 153]], ['calibrated-space-unusable']]);
+  });
+
+  it('charges each tint transform evaluation what the content interpreter charges for it, and a colour converted before nothing', () => {
+    // M's type 2 function of four outputs charges 192 bytes for the evaluation and 96 for each output, 576. F's calculator function of 15 bytes, with a Domain and Range of four pairs, charges 192, 3 for each byte and 16 for each pair, 301, and 512 more as it fails.
+    const spot = converter(
+      '/M cs 0.3 sc 0 0 1 1 re f',
+      '/ColorSpace<</M[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 1 0 0]/N 1>>]>>',
+    );
+    const failing = converter('/F cs 0.3 sc 0 0 1 1 re f', '/ColorSpace<</F[/Separation/Spot/DeviceRGB 100 0 R]>>', [
+      { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{pop pop 0 0 0}') },
+    ]);
+    expect([charges(spot, [0.3, 0.3, 0.4]), charges(failing, [0.3, 0.6])]).toStrictEqual([
+      [576, 0, 576],
+      [813, 813],
+    ]);
   });
 
   it('takes the minimum of each alternate component where a tint transform fails, warning once', () => {

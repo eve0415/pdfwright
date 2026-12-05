@@ -61,7 +61,7 @@ const FUNCTIONS = pdfName('Functions').bytes;
 const DOMAIN = pdfName('Domain').bytes;
 // The processed bytes an evaluation charges, measured to follow the time it takes whatever the functions' types: for the work of an evaluation besides its functions; for an evaluation that fails, which builds an error; for each output of a sampled function, which it also reads on bounds, and each of the 2^m samples it interpolates for it and each bit and input of each; for each output of an exponential function; for a stitching function, for each of its subfunctions, whose Bounds it searches on bounds too, and for each output of its Range, which it clips and checks on bounds; for each byte of a calculator program, for each of its inputs and outputs, which it clips and copies, and for each operator in it that does more than one step of arithmetic.
 const EVALUATION_BYTES = 192;
-const FAILED_EVALUATION_BYTES = 512;
+export const FAILED_EVALUATION_BYTES = 512;
 const SAMPLE_BYTES = 3;
 const SAMPLED_OUTPUT_BYTES = 64;
 const EXPONENTIAL_OUTPUT_BYTES = 96;
@@ -205,6 +205,10 @@ const evaluationCost = (
   known.set(object, cost);
   return cost;
 };
+
+/** The processed bytes one evaluation of the function `value` charges, EVALUATION_BYTES and its `evaluationCost`, with `streams` giving the decoded data of each stream `resolve` returns; an evaluation that fails charges FAILED_EVALUATION_BYTES more. */
+export const functionEvaluationCost = (value: PdfObject, resolve: FunctionResolver, streams: WeakMap<PdfObject, Uint8Array>): number =>
+  EVALUATION_BYTES + evaluationCost(value, resolve, streams, new Map(), { bytes: 0 });
 
 /**
  * Whether a component of an alternate colour is the one every renderer computes, within what the walk reports: its bounds lie within the component's range, so that no renderer clamps it, and either every arithmetic gives the same value, or every one gives a value strictly inside the range within NEAR × the range of the others, which differ by rounding only.
