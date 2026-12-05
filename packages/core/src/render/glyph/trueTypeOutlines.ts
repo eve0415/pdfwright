@@ -51,8 +51,11 @@ interface Assembled {
   readonly depth: number;
 }
 
-/** The most points the component glyphs a TrueTypeOutlines keeps for reuse may hold together: 65,536. */
+/** The budget the component glyphs a TrueTypeOutlines keeps for reuse share: 65,536 units, each kept component counting REUSED_ENTRY_UNITS plus its points. */
 export const MAX_REUSED_POINTS = 65_536;
+
+/** What a kept component counts against MAX_REUSED_POINTS beyond its points, so that components with no points cannot fill the map without bound: 16. */
+export const REUSED_ENTRY_UNITS = 16;
 
 /**
  * A TrueType glyph's outline in font units, placed so that its first phantom point lies on the origin, and its advance width from hmtx, undefined when the program has no hhea or hmtx table.
@@ -74,6 +77,8 @@ export interface TrueTypeOutlines {
    * Damaged glyph data throws ParseError with reason `font-truncated` or `font-invalid`; an outline past MAX_OUTLINE_POINTS points, MAX_OUTLINE_CONTOURS contours, MAX_OUTLINE_COMPONENTS component records or MAX_COMPONENT_DEPTH levels throws ResourceLimitError with reason `glyph-outline-points`, `glyph-outline-contours`, `glyph-outline-components` or `glyph-outline-depth`.
    */
   readonly outline: (glyph: number, work?: OutlineWork) => TrueTypeGlyph;
+  /** The part of MAX_REUSED_POINTS the components kept for reuse count for. */
+  readonly retained: () => number;
 }
 
 const signed16 = (value: number): number => (value >= 0x80_00 ? value - 0x1_00_00 : value);
@@ -209,9 +214,9 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     return { xs, ys, on: Array.from(flags, flag => (flag & ON_CURVE) !== 0), ends };
   };
 
-  // The glyphs read as components, kept for the life of this value while their points total at most MAX_REUSED_POINTS, so that a component placed again is copied rather than read again.
+  // The glyphs read as components, kept for the life of this value while they count for at most MAX_REUSED_POINTS, so that a component placed again is copied rather than read again.
   const reused = new Map<number, Assembled>();
-  let reusedPoints = 0;
+  let reusedUnits = 0;
 
   // The points of a glyph, its components placed and transformed (the glyf chapter's composite glyph description), with `placed` counting the component records of the whole outline and `work` the points produced and records walked.
   const assemble = (glyph: number, path: ReadonlyArray<number>, placed: { count: number }, work: OutlineWork): Assembled => {
@@ -291,12 +296,11 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
       at += transformBytes;
       let child = reused.get(component);
       if (child === undefined) {
-        const recordsAt = placed.count;
-        const read = assemble(component, [...path, glyph], placed, work);
-        child = { ...read, records: placed.count - recordsAt };
-        if (reusedPoints + child.raw.xs.length <= MAX_REUSED_POINTS) {
+        child = assemble(component, [...path, glyph], placed, work);
+        const units = REUSED_ENTRY_UNITS + child.raw.xs.length;
+        if (reusedUnits + units <= MAX_REUSED_POINTS) {
           reused.set(component, child);
-          reusedPoints += child.raw.xs.length;
+          reusedUnits += units;
         }
       } else {
         // A component read before counts its records and nesting as if it were read again.
@@ -382,6 +386,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
       work.points += raw.xs.length;
       return { path: quadraticPath(raw, originShift(metrics)), advance: advanceOf(metrics) };
     },
+    retained: () => reusedUnits,
   };
 };
 
