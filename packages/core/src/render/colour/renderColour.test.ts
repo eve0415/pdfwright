@@ -1,7 +1,7 @@
 import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
-import type { RenderColourWarning, RenderSpace } from './renderColour.ts';
+import type { RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -71,6 +71,7 @@ interface Painted {
 // The fill space and colour of each fill a page paints, resolved as a renderer resolves them, with the warnings resolving gave.
 const paintsOf = (
   input: TextPdf,
+  options?: RenderColoursOptions,
 ): { readonly paints: Array<Painted>; readonly warnings: ReadonlyArray<RenderColourWarning>; readonly colours: RenderColours } =>
   inOperation(() => {
     const document = loadDocument(textPdfBytes(input));
@@ -78,7 +79,7 @@ const paintsOf = (
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
-    const colours = new RenderColours(internals, document.catalog());
+    const colours = new RenderColours(internals, document.catalog(), options);
     const paints: Array<Painted> = [];
     interpretPage(internals, 0, {
       paint: event => {
@@ -99,8 +100,13 @@ const shown = ({ space, components }: Painted): Array<number> | string =>
   space.kind === 'colour' ? inOperation(() => rgb(space.toSrgb(components))) : space.kind;
 
 // Each fill of `content` against the page resources and objects, as sRGB levels or the kind of space that paints no colour.
-const fills = (content: string, resources = '', objects: ReadonlyArray<TestObject> = [], catalog = ''): Array<Array<number> | string> =>
-  paintsOf({ pages: [{ content, resources }], objects, catalog }).paints.map(shown);
+const fills = (
+  content: string,
+  resources = '',
+  objects: ReadonlyArray<TestObject> = [],
+  catalog = '',
+  options?: RenderColoursOptions,
+): Array<Array<number> | string> => paintsOf({ pages: [{ content, resources }], objects, catalog }, options).paints.map(shown);
 
 // Pattern spaces nested `depth` deep through indirect objects, ending in DeviceRGB.
 const nested = (depth: number): Array<TestObject> =>
@@ -831,5 +837,98 @@ describe('sample rows', () => {
         }),
       );
     });
+  });
+});
+
+// The sRGB levels a profile gives a colour under the options the resolver converts with, each channel rounded to the nearest level.
+const through = (profile: IccProfile, colour: ReadonlyArray<number>): Array<number> => {
+  const transform = createColorTransform({ kind: 'icc', profile }, srgbColorSource().profile, {
+    intent: 'relativeColorimetric',
+    blackPointCompensation: true,
+  });
+  const output = new Float64Array(3);
+  transform.convert(Float64Array.from(colour), output);
+  return [...output].map(value => Math.round(value * 255));
+};
+
+describe('options', () => {
+  const fogra = parseIccProfile(fograBytes);
+  const synthetic = parseIccProfile(syntheticBytes);
+  const fograStream = iccStream(100, 4, fograBytes);
+  const syntheticStream = iccStream(101, 4, syntheticBytes);
+  const grayStream = iccStream(103, 1, iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] }));
+  const p3Stream = iccStream(102, 3, displayP3Bytes);
+  const cmyk = [0.3, 0.6, 0.1, 0.05];
+  const expectedFogra = through(fogra, cmyk);
+  const expectedSynthetic = through(synthetic, cmyk);
+  const expectedBuiltIn = through(defaultCmykProfile(), cmyk);
+  const paintC1 = `${C1} k 0 0 1 1 re f`;
+  // DeviceCMYK, DeviceRGB and DeviceGray fills.
+  const allFamilies = `${paintC1} 0.2 0.4 0.6 rg 0 0 1 1 re f 0.2 g 0 0 1 1 re f`;
+  const p3Colour = through(parseIccProfile(displayP3Bytes), [0.2, 0.4, 0.6]);
+  const unconverted = [
+    [51, 102, 153],
+    [51, 51, 51],
+  ];
+
+  it('picks a DeviceCMYK value the three profiles convert to three different colours', () => {
+    expect(new Set([expectedFogra, expectedSynthetic, expectedBuiltIn].map(colour => colour.join(' '))).size).toBe(3);
+  });
+
+  it('converts DeviceCMYK through the output intent, else the given profile, else the built-in profile', () => {
+    const objects = [fograStream, syntheticStream];
+    expect([
+      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { defaultCmykProfile: synthetic }),
+      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 101]), { defaultCmykProfile: fogra }),
+      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { outputIntent: 'honour', defaultCmykProfile: synthetic }),
+      fills(paintC1, '', [], '', { defaultCmykProfile: synthetic }),
+      fills(paintC1, '', [], '', { defaultCmykProfile: fogra }),
+      fills(paintC1, '', [], '', {}),
+    ]).toStrictEqual([[expectedFogra], [expectedSynthetic], [expectedFogra], [expectedSynthetic], [expectedFogra], [expectedBuiltIn]]);
+  });
+
+  it('converts DeviceCMYK through DefaultCMYK before the output intent and the given profile', () => {
+    expect(
+      fills(paintC1, '/ColorSpace<</DefaultCMYK[/ICCBased 101 0 R]>>', [fograStream, syntheticStream], outputIntents(['GTS_PDFX', 100]), {
+        defaultCmykProfile: fogra,
+      }),
+    ).toStrictEqual([expectedSynthetic]);
+    expect(fills(paintC1, '/ColorSpace<</DefaultCMYK[/ICCBased 101 0 R]>>', [syntheticStream], '', { defaultCmykProfile: fogra })).toStrictEqual([
+      expectedSynthetic,
+    ]);
+  });
+
+  it('honours an RGB and a Gray output intent by default, and reads none for any device family when it is ignored', () => {
+    const objects = [fograStream, p3Stream, grayStream];
+    const ignored = { outputIntent: 'ignore' } as const;
+    expect(fills('0.2 0.4 0.6 rg 0 0 1 1 re f', '', objects, outputIntents(['GTS_PDFX', 102]))).toStrictEqual([p3Colour]);
+    expect(p3Colour).not.toStrictEqual(unconverted[0]);
+    // The Gray intent's gamma 1.8 profile gives 95 for 0.3, as above, so it moves 0.2 off the 51 of an unconverted grey.
+    expect(fills('0.2 g 0 0 1 1 re f', '', objects, outputIntents(['GTS_PDFX', 103]))).not.toStrictEqual([unconverted[1]]);
+    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 100]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
+    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 102]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
+    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 103]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
+    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 100]), { ...ignored, defaultCmykProfile: synthetic })).toStrictEqual([
+      expectedSynthetic,
+      ...unconverted,
+    ]);
+  });
+
+  it('gives no output intent warning when the output intent is ignored, however damaged it is', () => {
+    const objects = [{ number: 100, body: streamBody('/N 4', 'not a profile') }];
+    const catalog = outputIntents(['GTS_PDFX', 100]);
+    const honoured = paintsOf({ pages: [{ content: allFamilies }], objects, catalog });
+    const ignored = paintsOf({ pages: [{ content: allFamilies }], objects, catalog }, { outputIntent: 'ignore' });
+    expect([honoured.warnings.map(warning => warning.kind), ignored.warnings, ignored.paints.map(shown)]).toStrictEqual([
+      ['output-intent-unusable'],
+      [],
+      [expectedBuiltIn, ...unconverted],
+    ]);
+  });
+
+  it('uses the built-in profile, with a warning, for a given profile that cannot convert DeviceCMYK', () => {
+    const { paints, warnings } = paintsOf({ pages: [{ content: `${paintC1} ${paintC1}` }] }, { defaultCmykProfile: parseIccProfile(displayP3Bytes) });
+    expect(paints.map(shown)).toStrictEqual([expectedBuiltIn, expectedBuiltIn]);
+    expect(warnings).toStrictEqual([expect.objectContaining({ kind: 'default-cmyk-profile-unusable', reason: 'channel-mismatch' })]);
   });
 });
