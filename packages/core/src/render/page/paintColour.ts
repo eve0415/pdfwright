@@ -1,5 +1,6 @@
 import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { WorkMeter } from '../../error/workBudget.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, RenderColours } from '../colour/renderColour.ts';
@@ -10,7 +11,8 @@ import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { decodedData, dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
+import { decodeStream } from '../../filter/decodeStream.ts';
+import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
@@ -94,6 +96,44 @@ const settled = (error: Error): Error => {
 const pastBuildBytes = (): ResourceLimitError =>
   new ResourceLimitError('shading-function-bytes', `the functions of the shading count more than ${String(KEPT_BYTES)} bytes while they are built`);
 
+// The meter a function stream's filters charge their output to while a shading's functions are built: it charges the running operation's meter too, and refuses with `shading-function-bytes` once the output would pass `room`, what the build has left, before a filter writes it, keeping the operation meter's own error where that meter has no more room.
+class BuildOutputMeter implements WorkMeter {
+  used = 0;
+  private readonly room: number;
+  private readonly operation: WorkMeter;
+
+  constructor(room: number, operation: WorkMeter) {
+    this.room = room;
+    this.operation = operation;
+  }
+
+  get remaining(): number {
+    return Math.max(0, Math.min(this.room - this.used, this.operation.remaining));
+  }
+
+  charge(bytes: number): void {
+    const left = this.room - this.used;
+    if (bytes > left && left < this.operation.remaining) {
+      throw pastBuildBytes();
+    }
+    this.operation.charge(bytes);
+    this.used += bytes;
+  }
+
+  refuse(): never {
+    if (this.room - this.used < this.operation.remaining) {
+      throw pastBuildBytes();
+    }
+    return this.operation.refuse();
+  }
+}
+
+// A function stream's decoded data and the bytes its filters wrote.
+interface DecodedStream {
+  readonly data: Uint8Array;
+  readonly written: number;
+}
+
 // How the functions of a shading are read: `resolve` counts an object each time it is read, `quiet` only the first time.
 interface FunctionReads {
   readonly resolve: FunctionResolver;
@@ -117,7 +157,7 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
  *
  * The Functions of a shading are built at its first paint, evaluated at the one input a flat colour needs and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges what its evaluation charged, or a failed evaluation.
  * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_BYTES) at most together with the build running: an entry of outputs at 256 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of outputs holds less than it is counted as holding, from one output to 6,000, and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
- * Building one shading counts what the colour resolver counts for a tint transform (`build`), and refuses the shading with ResourceLimitError `shading-function-bytes`, kept as failed, as soon as that passes 4 MiB, before it reads or decodes more: a stream is decoded under the document's maxDecodedBytes or what the build has left, whichever is less. The kept entries are dropped, least recently used first, while they and the build would count more than 4 MiB together. What a build holds beyond its count is the decoder's working buffers while a stream is decoded, up to about three times what the build has left while a filter's output grows, with the output of the filter before it in the stream's filter chain, and the function objects of the function it is building, which are counted at 3,072 bytes each once the function reader has built that function: measured on Node 26 at under 1 KiB each, and under 2.3 MiB for the 2,275 exponential functions in one stitching function whose reading alone counts 4 MiB.
+ * Building one shading counts its function objects, calculator programs and the objects they read as the colour resolver counts those of a tint transform (`build`), and the data of each stream: an unfiltered stream at its own length, and a filtered one at every byte its filters write, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both. It refuses the shading with ResourceLimitError `shading-function-bytes`, kept as failed, as soon as that count passes 4 MiB, before it reads more or a filter writes more: the filters charge their output through a meter that refuses the write that would take the count past 4 MiB, while the stream is decoded under the document's own maxDecodedBytes, whose refusal, like the processed-bytes meter's, ends the call. The kept entries are dropped, least recently used first, while they and the build would count more than 4 MiB together. What a build holds beyond its count is the decoder's working buffers while a filter writes, up to about three times the output that filter is writing, which can reach what the build has left, and the function objects of the function it is building, which are counted at 3,072 bytes each once the function reader has built that function: measured on Node 26 at under 1 KiB each, and under 2.3 MiB for the 2,275 exponential functions in one stitching function whose reading alone counts 4 MiB.
  */
 export class PaintColours {
   private readonly colours: RenderColours;
@@ -413,7 +453,7 @@ export class PaintColours {
   }
 
   // Builds the functions the entry names and finds what one evaluation of each charges. A build that fails with an error that bounds or spoils one function charges for the objects it read and what a failed evaluation charges.
-  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the decoded data of each stream, an unfiltered stream at its own length. The count is checked at each step: past KEPT_BYTES the build fails with `shading-function-bytes`, and below it the kept entries make room for it.
+  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the data of each stream, an unfiltered stream at its own length and a filtered one at every byte its filters write. The count is checked at each step: past KEPT_BYTES the build fails with `shading-function-bytes`, and below it the kept entries make room for it.
   private build(entry: PdfDirectObject): BuiltFunctions {
     let objects = 0;
     const held = new BuildBytes(bytes => {
@@ -422,17 +462,28 @@ export class PaintColours {
       }
       this.makeRoom(bytes);
     });
-    // A stream is decoded under what the build has left when that is less than the document's limit, so that decoding it stops there.
-    const decode = (object: PdfObject & { readonly kind: 'stream' }): Uint8Array | string => {
-      const left = KEPT_BYTES - held.bytes;
-      const { objects: store, maxDecodedBytes, maxNesting } = this.document;
-      if (left >= maxDecodedBytes) {
-        return decodedData(this.document, object);
-      }
+    // A stream is decoded under the document's limits, its filters' output charged through a meter that refuses the build once that output and what the build has counted would pass KEPT_BYTES, before a filter writes it; it gives the data and the bytes its filters wrote.
+    const decode = (object: PdfObject & { readonly kind: 'stream' }): DecodedStream => {
+      const { objects, maxDecodedBytes } = this.document;
+      const meter = currentMeter();
+      const outputMeter = new BuildOutputMeter(KEPT_BYTES - held.bytes, meter);
       try {
-        return decodedData({ objects: store, maxDecodedBytes: left, maxNesting }, object);
+        const data = decodeStream(object, {
+          maxDecodedBytes,
+          joinIdentity: objects.store.joinStream,
+          meter,
+          outputMeter,
+          warn: (): void => {
+            // Flate trailer warnings leave the decoded data usable; the function reader reports what it lacks.
+          },
+          deref: value => objects.deref(value),
+        });
+        return { data, written: outputMeter.used };
       } catch (error: unknown) {
-        throw error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes' ? pastBuildBytes() : error;
+        if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+          throw new ParseError(`a function stream cannot be decoded: ${error.message}`, 0);
+        }
+        throw error;
       }
     };
     // The function reader reads through `resolve` and finding the evaluation cost through `quiet`.
@@ -448,12 +499,9 @@ export class PaintColours {
         held.bytes += bytes;
         let result = object;
         if (object.kind === 'stream') {
-          const data = decode(object);
-          if (typeof data === 'string') {
-            throw new ParseError(`a function stream cannot be decoded: ${data}`, 0);
-          }
-          // An unfiltered stream's data is a view of the document's own bytes, which the document holds whatever the shading does.
-          held.bytes += this.read(object.dictionary.get(FILTER)) === undefined ? data.byteLength : data.buffer.byteLength;
+          const { data, written } = decode(object);
+          // An unfiltered stream counts its own length. A filtered one counts every byte its filters wrote, the output of each filter in its chain and of each predictor, or the whole buffer its data is a view of where no filter wrote it, as with an empty Filter array.
+          held.bytes += this.read(object.dictionary.get(FILTER)) === undefined ? data.byteLength : Math.max(written, data.buffer.byteLength);
           result = { kind: 'stream', dictionary: object.dictionary, data };
           streams.set(result, data);
         }

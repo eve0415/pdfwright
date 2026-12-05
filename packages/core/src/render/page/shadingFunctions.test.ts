@@ -9,9 +9,10 @@ import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
-import { streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderColours } from '../colour/renderColour.ts';
 import { renderPage } from '../renderPage.ts';
@@ -90,9 +91,29 @@ const decoded = (data: string): Array<TestObject> => [
   { number: 101, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2]/BitsPerSample 8/Filter/RunLengthDecode', data) },
 ];
 
+// A sampled function whose data, 1,396,000 zero bytes, is written in ASCIIHex with `spaces` spaces before its end of data and FlateDecode-compressed, so that the FlateDecode output holds 2 × 1,396,000 + `spaces` + 1 bytes and the ASCIIHexDecode output 1,396,000.
+// Building it counts the stream's dictionary, 352, its 7 keys at 64 and a byte for each of their 52 bytes, and 160 for each value, each number in an array and each name in the Filter array, with a byte for each of their 25 bytes: 3,117; the output of each filter; and 3,072 for the function object built.
+const HEX_DATA = 1_396_000;
+const chained = (spaces: number): Array<TestObject> => [
+  { number: 100, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 4 0]/Function 101 0 R>>' },
+  {
+    number: 101,
+    body: streamBody(
+      '/FunctionType 0/Domain[0 1]/Range[0 1]/Size[2]/BitsPerSample 8/Filter[/FlateDecode/ASCIIHexDecode]',
+      latin1Text(deflateZlib(new TextEncoder().encode(`${'00'.repeat(HEX_DATA)}${' '.repeat(spaces)}>`))),
+    ),
+  },
+];
+const chainedCount = (spaces: number): number => 3117 + 2 * HEX_DATA + spaces + 1 + HEX_DATA + 3072;
+
 describe('the bytes building the functions of one shading may count', () => {
   it('draws a shading whose functions count 4 MiB as they are built, and skips one that counts one byte more, with shading-function-bytes', () => {
     expect([render(sampled(VALUES, lengthFor(CAP))), render(sampled(VALUES, lengthFor(CAP) + 1))].map(outcome)).toStrictEqual([DRAWN_BLACK, REFUSED]);
+  });
+
+  it("counts the output of every filter in a stream's chain, not only the last, and refuses the build as soon as that passes 4 MiB", () => {
+    expect([chainedCount(114), chainedCount(115)]).toStrictEqual([CAP, CAP + 1]);
+    expect([render(chained(114)), render(chained(115))].map(outcome)).toStrictEqual([DRAWN_BLACK, REFUSED]);
   });
 
   it('counts a stream whose Filter leaves its data a view of the whole file at the length of the file', () => {
