@@ -1,4 +1,5 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
@@ -173,6 +174,8 @@ describe('font programs shared through one store', () => {
     const refused = fontOutlines(past, fontAt(past, 10), new GlyphOutlineCache(), undefined, undefined, programs);
     const detail = `the font program counts ${String(KEPT_BYTES(data))} bytes, which does not fit the ${String(KEPT_BYTES(data) - 1)} bytes held for font programs`;
     expect(inOperation(() => refused.program())).toStrictEqual({ kind: 'not-kept', detail });
+    // The store holds the verdict alone, counted 1,024 bytes and 2 for each character of its detail, and not the program.
+    expect(programs.size).toBe(1024 + 2 * detail.length);
     expect(charged(() => kindOf(refused.outline(glyphA(fontAt(past, 10)))))).toBe(0);
     expect(inOperation(() => kindOf(refused.outline(glyphA(fontAt(past, 10)))))).toBe(`not-kept: ${detail}`);
   });
@@ -365,5 +368,76 @@ describe('what a kept program is counted for', () => {
     // The verdict is kept for the font, too large for the store itself, so that the stream is not decoded again.
     expect(programs.size).toBe(0);
     expect(charged(() => outlines.program())).toBe(0);
+  });
+});
+
+// A simple font, object `number`, whose descriptor names the FontFile3 Type1C stream `stream`, a CFF program whose glyph A is SID 34; WinAnsiEncoding selects A by name.
+const cffFont = (number: number, stream: number): ReadonlyArray<TestObject> => [
+  {
+    number,
+    body: `<</Type/Font/Subtype/Type1/BaseFont/Shared/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor ${String(number + 1)} 0 R>>`,
+  },
+  { number: number + 1, body: `<</Type/FontDescriptor/FontName/Shared/Flags 32/Ascent 800/Descent -200/FontFile3 ${String(stream)} 0 R>>` },
+];
+
+const cffData = syntheticCffTable({ name: 'Shared', characters: [], glyphs: [{ advance: 0 }, { advance: 500, box: BOX, sid: 34 }] }).bytes;
+
+// Fonts 10, 20 and 30 naming three streams of the same program, the third stream's dictionary holding the `entries` given the bytes one program is counted for, in a store with room for two programs and a byte less than a third: the charges of reading A, B and, after C is read, B again, and the bytes the store counts after them.
+// C's read drops A, the least recently used, once it is counted; when C's stream states a decoded length that needs B's room too, B is dropped before C is decoded and read again, charged its data.
+const rereads = (kind: 'truetype' | 'cff', entries: (kept: number) => string, options: LoadOptions = {}): Charges => {
+  const bytes = kind === 'truetype' ? program(0) : cffData;
+  const font = kind === 'truetype' ? trueTypeFont : cffFont;
+  const dictionary = kind === 'truetype' ? '' : '/Subtype/Type1C';
+  const stream = (number: number, extra: string): TestObject => ({ number, body: streamBody(`${dictionary}${extra}`, latin1Text(bytes)) });
+  const one = new FontPrograms<KeptProgram>();
+  const alone = fontDocument([...font(10, 100), stream(100, '')], options);
+  inOperation(() => fontOutlines(alone, fontAt(alone, 10), new GlyphOutlineCache(), undefined, undefined, one).program());
+  const objects = [...font(10, 100), ...font(20, 200), ...font(30, 300), stream(100, ''), stream(200, ''), stream(300, entries(one.size))];
+  const source = fontDocument(objects, options);
+  const programs = new FontPrograms<KeptProgram>(3 * one.size - 1);
+  const cache = new GlyphOutlineCache();
+  const [a, b, c] = [10, 20, 30].map(number => fontOutlines(source, fontAt(source, number), cache, undefined, undefined, programs));
+  const charges = [a, b].map(outlines => programCharge(outlines));
+  expect(programCharge(c)).toBeGreaterThan(bytes.length);
+  return { charges: [...charges, programCharge(b)], size: programs.size };
+};
+
+// The dictionary entry `entry` stating a decoded length of twice what one program is counted for, which needs the room of both programs kept.
+const overstated =
+  (entry: string) =>
+  (kept: number): string =>
+    `/${entry} ${String(2 * kept)}`;
+
+// The dictionary entries `entries`, whatever one program is counted for.
+const stating = (entries: string) => (): string => entries;
+
+describe('room made before a program is decoded', () => {
+  const data = program(0);
+  const kept = KEPT_BYTES(data);
+
+  it('drops only what counting the program needs when its stream states no decoded length, or states its own', () => {
+    const plain = rereads('truetype', stating(''));
+    const first = plain.charges[0] ?? 0;
+    expect(first).toBeGreaterThan(data.length);
+    expect(plain).toStrictEqual({ charges: [first, first, 0], size: 2 * kept });
+    expect(rereads('truetype', stating(`/Length1 ${String(data.length)}`))).toStrictEqual({ charges: [first, first, 0], size: 2 * kept });
+  });
+
+  it('drops the programs a stated Length1 needs room for before the program is decoded, even when it overstates', () => {
+    const first = rereads('truetype', stating('')).charges[0] ?? 0;
+    expect(rereads('truetype', overstated('Length1'))).toStrictEqual({ charges: [first, first, data.length], size: 2 * kept });
+  });
+
+  it('ignores a stated length past the document maxDecodedBytes, which the decode cannot produce', () => {
+    // Room for B is needed when the length is 2 × data + 1,024 or more; the document allows exactly that.
+    const limit = 2 * data.length + 1024;
+    const at = rereads('truetype', stating(`/Length1 ${String(limit)}`), { maxDecodedBytes: limit });
+    const past = rereads('truetype', stating(`/Length1 ${String(limit + 1)}`), { maxDecodedBytes: limit });
+    expect([at.charges[2], past.charges[2]]).toStrictEqual([data.length, 0]);
+  });
+
+  it('reads DL, not Length1, from a FontFile3 stream, and Length1, not DL, from a FontFile2 stream', () => {
+    expect([rereads('cff', overstated('DL')).charges[2], rereads('cff', overstated('Length1')).charges[2]]).toStrictEqual([cffData.length, 0]);
+    expect([rereads('truetype', overstated('Length1')).charges[2], rereads('truetype', overstated('DL')).charges[2]]).toStrictEqual([data.length, 0]);
   });
 });

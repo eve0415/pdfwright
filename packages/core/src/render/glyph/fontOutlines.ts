@@ -35,6 +35,8 @@ const SUBTYPE = pdfName('Subtype').bytes;
 const ENCODING = pdfName('Encoding').bytes;
 const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
+const LENGTH_1 = pdfName('Length1').bytes;
+const DL = pdfName('DL').bytes;
 
 const PREDEFINED_ENCODINGS = new Set(['MacRomanEncoding', 'WinAnsiEncoding', 'MacExpertEncoding']);
 
@@ -313,6 +315,12 @@ interface DecodedProgram {
   readonly data: Uint8Array;
 }
 
+// The decoded length a located stream states, when it is a direct positive integer: Length1 for a FontFile2 stream, the length of the whole TrueType program once decoded (ISO 32000-1:2008, 9.9, Table 127), else DL, the decoded length any stream may state as a hint (7.3.8.2, Table 5). It is a claim the decode does not check.
+const statedLength = (location: Extract<ProgramLocation, { readonly kind: 'stream' }>): number | undefined => {
+  const value = location.stream.dictionary.get(location.subtype === 'FontFile2' ? LENGTH_1 : DL);
+  return value?.kind === 'integer' && value.value > 0 ? value.value : undefined;
+};
+
 // The program in a located stream, decoded under the smaller of `maxDecodedBytes` and the bytes the store holds, a program decoding past the latter not kept, with its data.
 const decodeProgram = (source: FontSource, location: Extract<ProgramLocation, { readonly kind: 'stream' }>, maxBytes: number): DecodedProgram => {
   const limit = Math.min(source.maxDecodedBytes, maxBytes);
@@ -443,6 +451,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above. For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
  * Results are kept in `cache` under the font's key whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
  * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedData` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, which are counted as they are parsed; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
+ * A program the descriptor embeds whose stream states its decoded length, Length1 for FontFile2 or else DL, as a direct positive integer no greater than that limit, has the store make room for that length and PROGRAM_BYTES before it is decoded, dropping unpinned programs least recently used first, and nothing when the length does not fit beside the pinned programs; a length that understates leaves the rest to be dropped once the program is counted, and one that overstates drops programs that are then read again when needed, charged again.
  * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font.
  * Each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
  * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`. An outline past the limits of GlyphPathBuilder and readTrueTypeOutlines gives `refused`, and the glyph index is kept with the program, with the limit it passed, which gives `refused` for it again without reading it or charging anything, whatever code or font selects it, with the error of the first glyph the program refused for that limit, while the store keeps the program and has room for them; these are kept apart from `cache`, whose evictions would read the glyph again, and number at most the glyphs of the program.
@@ -521,6 +530,11 @@ export const fontOutlines = (
     const shared = programs.get(key);
     if (shared !== undefined) {
       return shared.program.kind === 'none' || shared.program.kind === 'not-kept' ? remember(shared.program, undefined) : shared;
+    }
+    // Room for a program that states its decoded length is made before it is decoded, so that the programs it would drop once counted are not held beside it while it is decoded.
+    const stated = statedLength(location);
+    if (stated !== undefined && stated <= Math.min(source.maxDecodedBytes, programs.maxBytes)) {
+      programs.reserve(PROGRAM_BYTES + stated);
     }
     const { program, data } = decodeProgram(source, location, programs.maxBytes);
     if (program.kind === 'none' || program.kind === 'not-kept') {

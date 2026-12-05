@@ -1,8 +1,8 @@
 /**
- * The bytes a FontPrograms store counts by default: 41,943,040 (40 MiB).
- * It holds two programs at the default `maxDecodedBytes` of 16 MiB each with the charset of 65,535 glyphs, or the single faces of Noto Sans CJK Regular and Bold as CIDFontType0C programs (counted 18.4 and 18.9 MiB), or one of those with IPAGothic as a TrueType program (counted 7.3 MiB) and room to spare.
+ * The bytes a FontPrograms store counts by default: 25,165,824 (24 MiB).
+ * Embedded programs are nearly always subsets, which count far less. Among whole programs it holds one program at the default `maxDecodedBytes` of 16 MiB with the charset of 65,535 glyphs, or the single face of Noto Sans CJK Regular or Bold as a CIDFontType0C program (counted 18.4 and 18.9 MiB), or IPAGothic as a TrueType program (counted 7.3 MiB) three times over as separate streams; two of the Noto faces, or one with IPAGothic, do not fit together.
  */
-export const DEFAULT_FONT_PROGRAM_BYTES = 41_943_040;
+export const DEFAULT_FONT_PROGRAM_BYTES = 25_165_824;
 
 // One value the store keeps, with the bytes it is counted for and whether it may be dropped to make room.
 interface Held<Value> {
@@ -84,6 +84,11 @@ export class FontPrograms<Value> {
       this.pinnedBytes += bytes;
     }
     return true;
+  }
+
+  /** Drops unpinned values least recently used first until `bytes` more fit; false, with nothing dropped, when they cannot fit beside the pinned values. */
+  reserve(bytes: number): boolean {
+    return this.makeRoom(bytes, undefined);
   }
 
   /** Drops every unpinned value. */

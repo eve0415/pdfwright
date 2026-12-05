@@ -14,9 +14,13 @@ const contents = (store: FontPrograms<string>, keys: ReadonlyArray<string>): Con
 });
 
 describe('FontPrograms', () => {
-  it('holds 41,943,040 bytes by default', () => {
-    expect(DEFAULT_FONT_PROGRAM_BYTES).toBe(41_943_040);
-    expect(new FontPrograms().maxBytes).toBe(41_943_040);
+  it('holds 25,165,824 bytes by default, keeping a value counted that much and refusing one counted a byte more', () => {
+    expect(DEFAULT_FONT_PROGRAM_BYTES).toBe(25_165_824);
+    const store = new FontPrograms<string>();
+    expect(store.maxBytes).toBe(25_165_824);
+    expect(store.add('past', 'P', 25_165_825, false)).toBe(false);
+    expect(store.add('at', 'A', 25_165_824, false)).toBe(true);
+    expect(contents(store, ['past', 'at'])).toStrictEqual({ kept: ['at'], size: 25_165_824 });
   });
 
   it('keeps values that fill the bound exactly and drops the least recently used for one byte more', () => {
@@ -101,6 +105,23 @@ describe('FontPrograms', () => {
     expect(store.add('a', 'A2', 70, false)).toBe(true);
     expect(store.get('a')).toBe('A2');
     expect(store.size).toBe(70);
+  });
+
+  it('reserves room by dropping unpinned values least recently used first, no more than it needs, and drops nothing for room that does not fit beside the pinned values', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('p', 'P', 20, true);
+    store.add('a', 'A', 20, false);
+    store.add('b', 'B', 20, false);
+    store.add('c', 'C', 20, false);
+    store.get('a');
+    // 81 bytes cannot fit beside the pinned 20, so nothing is dropped; 80 can, once every unpinned value is dropped.
+    expect(store.reserve(81)).toBe(false);
+    expect(contents(store, ['p', 'a', 'b', 'c'])).toStrictEqual({ kept: ['p', 'a', 'b', 'c'], size: 80 });
+    // 40 bytes need one value dropped: `b`, since the get made `a` the most recently used, and not `c` too.
+    expect(store.reserve(40)).toBe(true);
+    expect(contents(store, ['p', 'a', 'b', 'c'])).toStrictEqual({ kept: ['p', 'a', 'c'], size: 60 });
+    expect(store.reserve(80)).toBe(true);
+    expect(contents(store, ['p', 'a', 'c'])).toStrictEqual({ kept: ['p'], size: 20 });
   });
 
   it('drops every unpinned value and keeps the pinned ones', () => {
