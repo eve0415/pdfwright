@@ -2,12 +2,11 @@ import type { DeflateOptions } from '../flate/deflate.ts';
 
 import { isUint8Array, isUint8ClampedArray } from '../bytes/isUint8Array.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
-import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { paeth } from '../filter/predictor.ts';
 import { createDeflateStream } from '../flate/deflate.ts';
 import { crc32 } from '../png/crc32.ts';
 
-import { DEFAULT_MAX_RENDER_PIXELS, RenderMemory } from './renderMemory.ts';
+import { RenderMemory } from './renderMemory.ts';
 
 interface EncodePngOptions {
   /** Writes RGB when every alpha sample is 255. Defaults to RGBA even for opaque images. */
@@ -189,7 +188,7 @@ const assemblePng = (width: number, height: number, colorType: 2 | 6, compressed
   return png;
 };
 
-/** Encodes tightly packed, straight-alpha 8-bit sRGB samples, up to 2,097,152 pixels (max-render-pixels). */
+/** Encodes tightly packed, straight-alpha 8-bit sRGB samples, up to the memory's pixel limit, by default 2,097,152 pixels (max-render-pixels). */
 export const encodePng = (
   width: number,
   height: number,
@@ -200,9 +199,7 @@ export const encodePng = (
     throw new InvalidArgumentError('PNG dimensions must be integers from 1 to 2,147,483,647.', 'invalid-image-options');
   }
   const pixels = width * height;
-  if (pixels > DEFAULT_MAX_RENDER_PIXELS) {
-    throw new ResourceLimitError('max-render-pixels', 'The PNG exceeds the render pixel limit.');
-  }
+  memory.checkPixels(pixels);
   if (!(isUint8Array(rgba) || isUint8ClampedArray(rgba)) || rgba.length !== pixels * 4) {
     throw new InvalidArgumentError('PNG samples must contain four bytes per pixel.', 'invalid-stream-data');
   }

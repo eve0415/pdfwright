@@ -178,6 +178,19 @@ it('accepts exactly 2,097,152 pixels and rejects the next pixel', async () => {
   expect(over).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
 });
 
+it('takes the pixel limit from the render memory it is given', () => {
+  const memory = new RenderMemory({ maxPixels: 10 });
+  const rgba = noise(10 * 4);
+  expect(pngToRgba8(decodePng(encodePng(5, 2, rgba, { memory })))).toEqual(rgba);
+  const over = (): Uint8Array => encodePng(11, 1, noise(11 * 4), { memory });
+  expect(over).toThrow(ResourceLimitError);
+  expect(over).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
+  // A raised pixel limit lets the encoder reach its byte reservation, which a zero byte limit refuses.
+  const raised = new RenderMemory({ maxPixels: 2_097_153, maxRenderBytes: 0 });
+  const beyondDefault = (): Uint8Array => encodePng(2_097_153, 1, new Uint8Array(2_097_153 * 4), { memory: raised });
+  expect(beyondDefault).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+});
+
 it('rejects invalid PNG dimensions', () => {
   const rgba = new Uint8Array();
   for (const [width, height] of [

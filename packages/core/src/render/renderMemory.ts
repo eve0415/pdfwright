@@ -1,7 +1,5 @@
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-export const DEFAULT_MAX_RENDER_PIXELS = 2_097_152;
-
 interface RenderLimits {
   /** Maximum area of a pixel buffer, by default 2,097,152 pixels. */
   readonly maxPixels?: number;
@@ -21,7 +19,7 @@ export class RenderMemory {
   private readonly maxRenderBytes: number;
   private used = 0;
 
-  constructor({ maxPixels = DEFAULT_MAX_RENDER_PIXELS, maxRenderBytes = 33_554_432 }: RenderLimits = {}) {
+  constructor({ maxPixels = 2_097_152, maxRenderBytes = 33_554_432 }: RenderLimits = {}) {
     if (!Number.isSafeInteger(maxPixels) || maxPixels < 0 || !Number.isSafeInteger(maxRenderBytes) || maxRenderBytes < 0) {
       throw new RangeError('Invalid render limits.');
     }
