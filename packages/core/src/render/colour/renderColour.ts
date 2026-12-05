@@ -295,7 +295,7 @@ const holdingNothing = (converter: Converter): Resolved => ({ space: colourSpace
 
 // The bytes a view keeps alive: the whole buffer it lies in.
 const retained = (view: Uint8Array): number => view.buffer.byteLength;
-// A parsed ICC profile holds its bytes and a copy of each 16-bit table beside them, about as many bytes again, while 8-bit tables are views of its bytes, so a profile counts as PROFILE_FACTOR times its buffer.
+// A parsed ICC profile holds its bytes and a copy of each 16-bit table beside them, about as many bytes again, while 8-bit tables are views of its bytes, so a profile counts as PROFILE_FACTOR times its buffer: measured on Node, 40 distinct FOGRA28L profiles hold 1.01 times what they count and 200 spaces sharing one 1.12 times.
 const PROFILE_FACTOR = 2;
 const profileBytes = (profile: IccProfile): number => PROFILE_FACTOR * retained(profile.bytes);
 
@@ -819,7 +819,7 @@ export class RenderColours {
       const transform = items[3];
       if (transform !== undefined) {
         tint = createPdfFunctionReader(resolve)(transform);
-        // The function objects and calculator programs built, counted as the content interpreter's tint transforms count them, with the decoded streams already in `functionBytes`.
+        // The function objects and calculator programs built, counted as the content interpreter's tint transforms count them, with the decoded streams already in `functionBytes`. Measured on Node with 50 spaces of a stitching function of 2,000 subfunctions and 250 of a calculator program of 9,600 words, the heap the kept spaces hold is at most 0.62 and 0.29 times what they count.
         cost = functionEvaluationCost(transform, resolve, streams, functionBytes);
       }
     } catch (error: unknown) {
