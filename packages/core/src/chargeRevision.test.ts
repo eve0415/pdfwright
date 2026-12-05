@@ -76,6 +76,7 @@ const expectedInputs = {
   strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
   dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
   segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
+  imagePlaceholderSource: '01ef11f8902c166a0e096ac4a9d864c794d610d1ffdae5ffa53da48cfb26ef26',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -567,6 +568,18 @@ const dashedStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 
 // A closed curve 3e8 pixels across, whose flattening emits 65,537 segments, the closure first, before the segment limit skips it.
 const segmentLimitSource = (): Uint8Array<ArrayBuffer> => renderSource('', 'q 300000000 0 0 300000000 0 0 cm 0 0 m 0.25 0.5 0.75 0.5 1 0 c h f Q');
 
+// An RGB image of 4 by 4 samples painted over 30 by 20 pixels, which is drawn as a placeholder: the interpreter reads the image object and the unit square is filled as a path.
+const imagePlaceholderSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 4/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8',
+        Uint8Array.from({ length: 48 }, (_, index) => (index * 37 + 11) % 256),
+      ),
+    },
+  ]);
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -728,6 +741,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     strokeSource: strokeSource(),
     dashedStrokeSource: dashedStrokeSource(),
     segmentLimitSource: segmentLimitSource(),
+    imagePlaceholderSource: imagePlaceholderSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -893,6 +907,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.stroke': rendered(inputs.strokeSource),
     'renderPage.dashedStroke': rendered(inputs.dashedStrokeSource),
     'renderPage.segmentLimit': rendered(inputs.segmentLimitSource),
+    'renderPage.imagePlaceholder': rendered(inputs.imagePlaceholderSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

@@ -70,6 +70,7 @@
     "renderPage.shading": 1989,
     "renderPage.stroke": 1106,
     "renderPage.dashedStroke": 4347,
-    "renderPage.segmentLimit": 1049165
+    "renderPage.segmentLimit": 1049165,
+    "renderPage.imagePlaceholder": 3136
   }
 }
