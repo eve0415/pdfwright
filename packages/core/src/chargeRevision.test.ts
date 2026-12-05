@@ -86,6 +86,7 @@ const expectedInputs = {
   clippedKnockoutSource: 'cd81dbaf7987c46a1c31994170a93a1251692f8b7e8c2af1ff3fced453bbf82f',
   shadingFunctionArraySource: '7cb2a5a5f7337908dbb864bfdb8e5ebcd0a95dfd6374fbd2ccdb758902dc67ee',
   sharedFontProgramSource: '0ae5063ab41ab0dd4bef025a638f0d78fcf363fb3f54aa051a6fa5605c3dc058',
+  evictedFontProgramSource: 'f59347780744d5219d91c5f77066157e6a23974cfa33fd69aaf8e816647613b9',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -561,6 +562,45 @@ const sharedFontProgramSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =
     { number: 21, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 32/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
   ]);
 
+// The padding in zeros of the three TrueType programs of the evicted-program page, in the order of their fonts, so that their lengths differ.
+const EVICTED_PADDING = [500, 0, 250] as const;
+
+// A TrueType program whose glyph for A is a rectangle, with a table of `padding` zeros no reader looks at.
+const paddedTrueTypeProgram = (padding: number): Uint8Array =>
+  syntheticTrueType({
+    name: 'Boxes',
+    glyphs: [{ advance: 500 }, { advance: 500, box: [40, 0, 460, 700] }],
+    characters: [[0x41, 1]],
+    extraTables: padding === 0 ? [] : [['zzzz', Array.from({ length: padding }, () => 0)]],
+  });
+
+// What one of those programs counts once its glyph for A is selected: 1,024 bytes beside its data, and 72 bytes for each of the 2 segments of its (3, 1) cmap subtable.
+const countedEvictedProgram = (padding: number): number => 1024 + paddedTrueTypeProgram(padding).length + 2 * 72;
+
+// The bytes held for font programs that leave room for two of the three, the largest pair: the programs of the first and third fonts.
+const EVICTED_ROOM = countedEvictedProgram(EVICTED_PADDING[0]) + countedEvictedProgram(EVICTED_PADDING[2]);
+
+// A shown in fonts 10, 20, 10, 30 and 20, each its own TrueType font naming its own FontFile2 stream (12, 22, 32), the three programs of different lengths: with room for two, the third font's read drops the second's, the least recently used, which is read again, charged again, when its A is shown last, and the glyph comes from the outline cache.
+const evictedFontProgramSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Font<</F1 10 0 R/F2 20 0 R/F3 30 0 R>>',
+    '0 0 1 rg BT /F1 8 Tf 2 6 Td (A) Tj /F2 8 Tf (A) Tj /F1 8 Tf (A) Tj /F3 8 Tf (A) Tj /F2 8 Tf (A) Tj ET',
+    EVICTED_PADDING.flatMap((padding, index): ReadonlyArray<TestObject> => {
+      const font = 10 + 10 * index;
+      return [
+        {
+          number: font,
+          body: `<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor ${String(font + 1)} 0 R>>`,
+        },
+        {
+          number: font + 1,
+          body: `<</Type/FontDescriptor/FontName/Boxes/Flags 32/Ascent 800/Descent -200/FontFile2 ${String(font + 2)} 0 R>>`,
+        },
+        { number: font + 2, body: streamBody('', latin1Text(paddedTrueTypeProgram(padding))) },
+      ];
+    }),
+  );
+
 // A CFF font whose glyphs A (SID 34) and B (SID 35) are rectangles, embedded as FontFile3 with Subtype Type1C; showing A, B and A again builds two outlines of 5 points each.
 const cffProgram = (): Uint8Array =>
   syntheticCffTable({
@@ -812,6 +852,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
     sharedFontProgramSource: sharedFontProgramSource(trueTypeProgram()),
+    evictedFontProgramSource: evictedFontProgramSource(),
     failedShadingFunctionSource: failedShadingFunctionSource(),
     refusedShadingBuildSource: refusedShadingBuildSource(),
     clippedFillLimitSource: clippedFillLimitSource(),
@@ -990,6 +1031,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.clippedKnockout': rendered(inputs.clippedKnockoutSource),
     'renderPage.shadingFunctionArray': rendered(inputs.shadingFunctionArraySource),
     'renderPage.sharedFontProgram': rendered(inputs.sharedFontProgramSource),
+    'renderPage.evictedFontProgram': rendered(inputs.evictedFontProgramSource, { maxFontBytes: EVICTED_ROOM }),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
