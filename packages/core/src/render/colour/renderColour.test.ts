@@ -198,6 +198,18 @@ describe('colour spaces', () => {
     ]);
   });
 
+  it('takes the range of Lab values for an ICCBased space of Lab data with no Range', () => {
+    // The same Lab-to-Lab profile with no Range draws as with Range 0 to 100 and -128 to 127, both for a colour and for Indexed entries 80 9e 6c over it; read on 0 to 1, 50 30 -20 would clip to 1 1 0, L* 1, and draw 6 3 4.
+    const resources = '/ColorSpace<</L[/ICCBased 100 0 R]/I[/Indexed[/ICCBased 100 0 R]0<809e6c>]>>';
+    expect(
+      fills('/L cs 50 30 -20 sc 0 0 1 1 re f 50 60 -60 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f', resources, [iccStream(100, 3, labDataProfile)]),
+    ).toStrictEqual([
+      [156, 100, 154],
+      [174, 71, 223],
+      [157, 100, 154],
+    ]);
+  });
+
   it('converts each Indexed entry in its base, rounding the index and holding it within 0 to hival', () => {
     // ISO 32000-1:2008, 8.6.6.3: entries ff0000, 00ff00 and 3366cc; 1.6 rounds to 2, -1 and 9 are held at 0 and 2.
     const resources = '/ColorSpace<</I[/Indexed/DeviceRGB 2<ff000000ff003366cc>]>>';

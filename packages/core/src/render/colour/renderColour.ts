@@ -142,6 +142,7 @@ const profileDevice = (profile: IccProfile): DeviceFamily | undefined =>
         : undefined;
 
 const unitRanges = (components: number): Array<number> => Array.from({ length: components * 2 }, (_, index) => index % 2);
+const LAB_DATA_RANGES = [0, 100, -128, 127, -128, 127] as const;
 
 // A value as a fraction of 0 to 1, NaN as 0.
 const unit = (value: number): number => (value > 0 ? (value < 1 ? value : 1) : 0);
@@ -594,8 +595,8 @@ export class RenderColours {
       this.warn('colour-space-unreadable', 'an ICCBased space has no profile stream with N of 1, 3 or 4');
       return UNREADABLE;
     }
-    const ranges = this.numbers(dictionary.get(RANGE), components * 2) ?? unitRanges(components);
-    const referenceKey = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${ranges.join(' ')}` : undefined;
+    const given = this.numbers(dictionary.get(RANGE), components * 2);
+    const referenceKey = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)} ${given?.join(' ') ?? 'default'}` : undefined;
     const known = referenceKey === undefined ? undefined : this.iccKept.get(referenceKey);
     if (known !== undefined) {
       return { space: colourSpace(known.converter), converter: known.converter, bytes: 0, profiles: [known] };
@@ -609,6 +610,8 @@ export class RenderColours {
           { offset: 16 },
         );
       }
+      // Table 66 requires Range to match the profile, so a profile whose data is Lab takes the range of Lab values, L* from 0 to 100 and a* and b* from -128 to 127, when Range is absent.
+      const ranges = given ?? (profile.header.colorSpace === 'Lab' ? LAB_DATA_RANGES : unitRanges(components));
       const converter = this.transform({ kind: 'icc', profile }, components, ranges);
       const bytes = profileBytes(profile);
       return referenceKey === undefined
