@@ -773,20 +773,24 @@ type StatusSummary = { readonly kind: 'drawable' } | { readonly kind: 'cannot-dr
 
 const statusSummary = (status: ProgramStatus): StatusSummary => (status.kind === 'cannot-draw' ? { kind: status.kind, reason: status.reason } : status);
 
-// The program status and the result for each code of `shown`, through one fontOutlines value reading `replacement`, when given, in place of the descriptor's program.
+// The program status before and after the glyphs are read, and the result for each code of `shown`, through one fontOutlines value reading `replacement`, when given, in place of the descriptor's program.
 const readingOf = (
   font: string,
   objects: ReadonlyArray<TestObject>,
   shown: Uint8Array | string,
   replacement?: Uint8Array,
-): { readonly program: StatusSummary; readonly results: Array<Summary> } => {
+): { readonly program: readonly [StatusSummary, StatusSummary]; readonly results: Array<Summary> } => {
   const loaded = load(font, objects);
   const glyphs = glyphsOf(loaded.font, bytesOf(shown));
   return inOperation(() => {
     const outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), undefined, replacement);
-    return { program: statusSummary(outlines.program()), results: glyphs.map(glyph => summary(outlines.outline(glyph))) };
+    const before = statusSummary(outlines.program());
+    const results = glyphs.map(glyph => summary(outlines.outline(glyph)));
+    return { program: [before, statusSummary(outlines.program())], results };
   });
 };
+
+const twice = (status: StatusSummary): readonly [StatusSummary, StatusSummary] => [status, status];
 
 const DRAWABLE = { kind: 'drawable' } as const;
 const refused = (reason: ProgramCannotDrawReason): StatusSummary => ({ kind: 'cannot-draw', reason });
@@ -808,7 +812,7 @@ describe('the program status', () => {
     ],
   ] as const)('reports %s as a program that cannot be drawn', (_, objects, reason, offset) => {
     // The Name INDEX of a program that cannot be read starts after its 4-byte header.
-    expect(readingOf(simpleFont('Type1', WIDTHS), objects, 'A')).toStrictEqual({ program: refused(reason), results: [cannotDraw(reason, 500, offset)] });
+    expect(readingOf(simpleFont('Type1', WIDTHS), objects, 'A')).toStrictEqual({ program: twice(refused(reason)), results: [cannotDraw(reason, 500, offset)] });
   });
 
   it('reports drawable for a program one of whose glyphs gives damaged', () => {
@@ -823,7 +827,7 @@ describe('the program status', () => {
       keying: { kind: 'name', encoding: [0x41] },
     });
     expect(readingOf(simpleFont('Type1', WIDTHS), type1C(table.bytes), 'A')).toStrictEqual({
-      program: DRAWABLE,
+      program: twice(DRAWABLE),
       results: [cannotDraw('damaged', 500, table.layout.charStrings + 8)],
     });
   });
@@ -834,7 +838,7 @@ describe('the program status', () => {
       body: streamBody('/Type/CMap', '/UniJIS-UTF16-H usecmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidchar <0041> 5 endcidchar'),
     };
     expect(readingOf(type0Font('13 0 R', CID_FONT_TYPE0), [...cidFontType0C(cidKeyed(0)), cmap], codes(0x41, 0x42))).toStrictEqual({
-      program: DRAWABLE,
+      program: twice(DRAWABLE),
       results: [widthOf(CID_OUTLINES[1], 1000), cannotDraw('cid-unknown', undefined)],
     });
   });
@@ -842,7 +846,10 @@ describe('the program status', () => {
   it('reports drawable for a Type 3 font', () => {
     const font =
       '<</Type/Font/Subtype/Type3/FontBBox[0 0 750 750]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 12 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 98/Widths[500 250]>>';
-    expect(readingOf(font, [{ number: 12, body: streamBody('', '0 0 m 10 10 l S') }], 'a')).toStrictEqual({ program: DRAWABLE, results: [{ kind: 'type3' }] });
+    expect(readingOf(font, [{ number: 12, body: streamBody('', '0 0 m 10 10 l S') }], 'a')).toStrictEqual({
+      program: twice(DRAWABLE),
+      results: [{ kind: 'type3' }],
+    });
   });
 });
 
@@ -867,7 +874,7 @@ describe("a program read in place of the descriptor's", () => {
       ['a bare CID-keyed CFF program, for a font that embeds a TrueType program', cidKeyed(2), [...fontFile2(4, trueType), map]],
     ] as const)('draws each CID through the charset of %s, not through the CIDToGIDMap', (_, replacement, objects) => {
       expect(readingOf(cidFontType2, objects, codes(9, 5, 6, 7), replacement)).toStrictEqual({
-        program: DRAWABLE,
+        program: twice(DRAWABLE),
         results: [CID_OUTLINES[3], CID_OUTLINES[1], CID_OUTLINES[2], CID_OUTLINES[0]].map(result => widthOf(result, 1000)),
       });
     });
@@ -907,7 +914,7 @@ describe("a program read in place of the descriptor's", () => {
     ] as const)('uses no glyph of %s, for the whole font', (_, font, replacement, reason, offset) => {
       // Codes 1 and 2 are glyphs 1 and 2 of each program, by glyph index or through the charset of a name-keyed program; the Name INDEX of the program that cannot be read starts after its 4-byte header.
       expect(readingOf(font, [descriptor(4, '')], codes(1, 2), replacement)).toStrictEqual({
-        program: refused(reason),
+        program: twice(refused(reason)),
         results: [cannotDraw(reason, 1000, offset), cannotDraw(reason, 1000, offset)],
       });
     });
@@ -927,7 +934,7 @@ describe("a program read in place of the descriptor's", () => {
         unitsPerEm: 2000,
       });
       expect(readingOf(simpleFont('TrueType', '/Encoding/WinAnsiEncoding'), type1C(named), Uint8Array.of(0x41, 0x80, 0x44), replacement)).toStrictEqual({
-        program: DRAWABLE,
+        program: twice(DRAWABLE),
         results: [outline(3, trueTypeBox(10, 10, 20, 45), 200), outline(1, trueTypeBox(5, 0, 55, 50), 250), outline(0, trueTypeBox(0, 0, 25, 30), 50)],
       });
     });
@@ -935,7 +942,7 @@ describe("a program read in place of the descriptor's", () => {
     it('reads an sfnt with CFF outlines as FontFile3 OpenType, in place of an embedded CFF program', () => {
       const replacement = syntheticCff({ name: 'Test', glyphs: NAMED_GLYPHS, characters: [], unitsPerEm: 2000, keying: { kind: 'name', encoding: ROTATED } });
       expect(readingOf(simpleFont('Type1', '/Encoding/WinAnsiEncoding'), type1C(named), 'ABCD', replacement)).toStrictEqual({
-        program: DRAWABLE,
+        program: twice(DRAWABLE),
         results: [
           outline(1, cffBox(5, 0, 55, 50), 250),
           outline(2, cffBox(0, 5, 100, 15), 150),
@@ -947,7 +954,7 @@ describe("a program read in place of the descriptor's", () => {
 
     it('reads anything else as a bare CFF program, FontFile3 Type1C, through its built-in encoding, in place of an embedded TrueType program', () => {
       expect(readingOf(simpleFont('Type1'), fontFile2(32, trueType), 'ABC', named)).toStrictEqual({
-        program: DRAWABLE,
+        program: twice(DRAWABLE),
         results: [CFF_OUTLINES[2], CFF_OUTLINES[3], CFF_OUTLINES[1]],
       });
     });
@@ -968,7 +975,7 @@ describe("a program read in place of the descriptor's", () => {
       ['no bytes', new Uint8Array(), 'damaged', 0],
     ] as const)('reports %s as a program that cannot be drawn, in place of a drawable embedded one', (_, replacement, reason, offset) => {
       expect(readingOf(simpleFont('Type1', `/Encoding/WinAnsiEncoding${WIDTHS}`), type1C(named), 'AB', replacement)).toStrictEqual({
-        program: refused(reason),
+        program: twice(refused(reason)),
         results: [cannotDraw(reason, 500, offset), cannotDraw(reason, 250, offset)],
       });
     });
@@ -1225,19 +1232,39 @@ describe('damaged programs', () => {
     (_, font, bytes, shown) => {
       const loaded = load(font, [descriptor(32, '')]);
       const glyphs = glyphsOf(loaded.font, shown);
-      const kinds = (replacement: Uint8Array): Array<GlyphOutlineResult['kind'] | ProgramStatus['kind']> => {
-        const outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), undefined, replacement);
-        return [outlines.program().kind, ...glyphs.map(glyph => outlines.outline(glyph).kind)];
-      };
-      expect(inOperation(() => kinds(bytes))).toStrictEqual(['drawable', ...glyphs.map(() => 'outline')]);
+      const outlinesOf = (replacement: Uint8Array): FontOutlines => fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache(), undefined, replacement);
+      expect(
+        inOperation(() => {
+          const outlines = outlinesOf(bytes);
+          return [outlines.program().kind, ...glyphs.map(glyph => outlines.outline(glyph).kind)];
+        }),
+      ).toStrictEqual(['drawable', ...glyphs.map(() => 'outline')]);
       const escaped: Array<string> = [];
       inOperation(() => {
         for (const [damage, replacement] of damaged(bytes)) {
-          try {
-            kinds(replacement);
-          } catch (error) {
-            if (!(error instanceof ResourceLimitError)) {
-              escaped.push(`${damage}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+          const outlines = outlinesOf(replacement);
+          // The status and each glyph are read in a try of their own, so that a ResourceLimitError for one cannot hide what a later one throws.
+          const reads: ReadonlyArray<readonly [string, () => void]> = [
+            [
+              'the program status',
+              () => {
+                outlines.program();
+              },
+            ],
+            ...glyphs.map((glyph, index): readonly [string, () => void] => [
+              `glyph ${String(index)} of the string`,
+              () => {
+                outlines.outline(glyph);
+              },
+            ]),
+          ];
+          for (const [where, read] of reads) {
+            try {
+              read();
+            } catch (error) {
+              if (!(error instanceof ResourceLimitError)) {
+                escaped.push(`${damage}, ${where}: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+              }
             }
           }
         }
