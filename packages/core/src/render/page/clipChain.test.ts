@@ -295,6 +295,132 @@ describe('text clips of glyphs without outlines', () => {
   });
 });
 
+// Each pixel as `r g b` when it is opaque, or as its four bytes when it is not.
+const pixelRows = (page: RenderedPage): Array<Array<string>> =>
+  Array.from({ length: page.height }, (_, y) =>
+    Array.from({ length: page.width }, (_, x) => {
+      const at = (y * page.width + x) * 4;
+      const [r, g, b, a] = page.rgba.subarray(at, at + 4);
+      return a === 255 ? `${String(r)} ${String(g)} ${String(b)}` : `[${String([r, g, b, a])}]`;
+    }),
+  );
+
+// Black at coverage c of 255 over paper, and blue at coverage c, as `red` composites red.
+const grey = (coverage: number): string => `${String(255 - coverage)} ${String(255 - coverage)} ${String(255 - coverage)}`;
+const blue = (coverage: number): string => `${String(255 - coverage)} ${String(255 - coverage)} 255`;
+const PAPER = grey(0);
+
+// Helvetica with no program, as in `text`, on a 10 by 6 page at one pixel a point, y up: A is a grey box 400 thousandths wide and B one 350 wide, each from the descent −200 to the ascent 800, so at 10 points from a baseline at y 1 both cover every row of the page.
+const boxes = (content: string): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 10 6]' }],
+        objects: [
+          { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[400 350]/FontDescriptor 101 0 R>>' },
+          {
+            number: 101,
+            body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 800]/ItalicAngle 0/Ascent 800/Descent -200/StemV 80>>',
+          },
+        ],
+      }),
+    ),
+    0,
+    { size: PPI_72 },
+  );
+
+// A TrueType program whose A is the box 0 0 300 200 traced clockwise, as glyf contours run, and whose B is the same box traced counterclockwise.
+const OPPOSITE = syntheticTrueType({
+  name: 'Opposite',
+  unitsPerEm: 1000,
+  glyphs: [
+    { advance: 500 },
+    { advance: 300, box: [0, 0, 300, 200] },
+    {
+      advance: 300,
+      box: [0, 0, 300, 200],
+      contours: [
+        [
+          [0, 0, true],
+          [300, 0, true],
+          [300, 200, true],
+          [0, 200, true],
+        ],
+      ],
+    },
+  ],
+  characters: [
+    [0x41, 1],
+    [0x42, 2],
+  ],
+});
+
+// `content` on an 8 by 6 page at one pixel a point, y up, with OPPOSITE as F1.
+const opposite = (content: string): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 8 6]' }],
+        objects: [
+          {
+            number: 100,
+            body: '<</Type/Font/Subtype/TrueType/BaseFont/Opposite/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[300 300]/FontDescriptor 101 0 R>>',
+          },
+          { number: 101, body: '<</Type/FontDescriptor/FontName/Opposite/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
+          { number: 102, body: streamBody('/Filter/ASCIIHexDecode', hexOf(OPPOSITE)) },
+        ],
+      }),
+    ),
+    0,
+    { size: PPI_72 },
+  );
+
+// `b` copies of B and then `a` copies of A of OUTLINES clipped to in render mode 7 at (2, 1), where −3 of character spacing keeps them all, and the blue page filled under the clip.
+const stacked = (b: number, a: number): RenderedPage => embedded(`BT /F1 10 Tf -3 Tc 7 Tr 2 1 Td (${'B'.repeat(b)}${'A'.repeat(a)}) Tj ET ${BLUE_PAGE}`);
+
+describe('text clips as one path', () => {
+  // ISO 32000-1:2008, 9.3.6: the glyph outlines of a text object in a clipping mode are combined into one path and clipped to by the nonzero rule.
+  // With −0.25 of character spacing the boxes span x 0.75 to 4.75 and 4.5 to 8.5, so pixel 4 is three quarters inside the first and half inside the second, and wholly inside the path; a union of each glyph's coverage would give it 191 + 128 − 96 = 223 of 255. Pixel 0 is a quarter inside, 64, and pixel 8 half, 128.
+  it('covers a pixel that two overlapping glyphs share by the area of their union', () => {
+    const row = [grey(64), grey(255), grey(255), grey(255), grey(255), grey(255), grey(255), grey(255), grey(128), PAPER];
+    expect(pixelRows(boxes('BT /F1 10 Tf -0.25 Tc 7 Tr 0.75 1 Td (AA) Tj ET 0 g 0 0 10 6 re f'))).toStrictEqual(Array.from({ length: 6 }, () => row));
+  });
+
+  // The boxes span x 0.75 to 4.25 and 4.25 to 7.75 and meet inside pixel 4, which a quarter of one and three quarters of the other cover: the path covers it whole, where a union of each glyph's coverage would leave 255 − 207 = 48 of paper showing through.
+  it('leaves no seam where two glyphs meet inside a pixel', () => {
+    const row = [grey(64), grey(255), grey(255), grey(255), grey(255), grey(255), grey(255), grey(191), PAPER, PAPER];
+    expect(pixelRows(boxes('BT /F1 10 Tf 7 Tr 0.75 1 Td (BB) Tj ET 0 g 0 0 10 6 re f'))).toStrictEqual(Array.from({ length: 6 }, () => row));
+  });
+
+  // A spans x 0.5 to 3.5 and B, at 1.5 back, x 2 to 5, both y 1 to 3, rows 3 and 4: where they overlap their windings +1 and −1 sum to 0, outside the path, so pixel 2 is empty and pixel 3 is covered only by its right half, which B alone covers.
+  it('cancels two glyphs of opposite winding where they overlap', () => {
+    const empty = Array.from({ length: 8 }, () => PAPER);
+    const row = [blue(128), blue(255), PAPER, blue(128), blue(255), PAPER, PAPER, PAPER];
+    expect(pixelRows(opposite(`BT /F1 10 Tf -1.5 Tc 7 Tr 0.5 1 Td (AB) Tj ET ${BLUE_PAGE}`))).toStrictEqual([empty, empty, empty, row, row, empty]);
+  });
+
+  // A at 10 points from (0.5, 1.5) spans x 0.5 to 3.5 and y 1.5 to 3.5, rows 2.5 to 4.5, so its edges cut pixels in half and its corners in quarters; drawn twice at that place, with −3 of character spacing, it winds twice inside and covers each pixel as once, where a union of the two coverages would cover a half pixel 128 + 128 − 64 = 192.
+  it('clips to a glyph drawn twice at one place as to the glyph drawn once', () => {
+    const empty = Array.from({ length: 8 }, () => PAPER);
+    const edge = [blue(64), blue(128), blue(128), blue(64), PAPER, PAPER, PAPER, PAPER];
+    const inside = [blue(128), blue(255), blue(255), blue(128), PAPER, PAPER, PAPER, PAPER];
+    const expected = [empty, empty, edge, inside, edge, empty];
+    expect([
+      pixelRows(embedded(`BT /F1 10 Tf 7 Tr 0.5 1.5 Td (A) Tj ET ${BLUE_PAGE}`)),
+      pixelRows(embedded(`BT /F1 10 Tf -3 Tc 7 Tr 0.5 1.5 Td (AA) Tj ET ${BLUE_PAGE}`)),
+    ]).toStrictEqual([expected, expected]);
+  });
+
+  // A flattens to 4 segments, its 3 lines and its closing line, and B to 3: 4 B and 16,381 A make 65,536, the most one scan takes, and 3 B and 16,382 A make 65,537, so the clip is refused and the fill under it is not drawn.
+  it('refuses a text clip whose flattened glyph outlines pass 65,536 segments', () => {
+    const empty = '........';
+    expect([drawn(stacked(4, 16_381)), drawn(stacked(3, 16_382))]).toStrictEqual([
+      clean([empty, empty, empty, '..BBB...', '..BBB...', empty]),
+      { warnings: [expect.objectContaining({ kind: 'paint-not-drawn', reason: 'render-path-segments' })], rows: [empty, empty, empty, empty, empty, empty] },
+    ]);
+  });
+});
+
 describe('clips that leave nothing', () => {
   it.each([
     { name: 'two disjoint rectangles', clip: '0 0 2 2 re W n 4 4 2 2 re W n' },

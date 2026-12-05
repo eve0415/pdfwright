@@ -796,15 +796,15 @@ const clipPage = (copies: number, step: number, paint: boolean): LoadedDocument 
 const clipCharge = (copies: number, step: number): number => charged(clipPage(copies, step, true)) - charged(clipPage(copies, step, false));
 
 describe('text clip charges', () => {
-  // A second A on the first adds, while the clip is built: its outline's 4 points × 16 bytes, charged as the union of the boxes is measured and again as it is scanned, 128; its 4 flattened segments × 16 = 64; its 4 by 2 band charged twice as cells, 16 / 4 = 4; and in the overlapping mode its 2 vertical edges × 2 rows × 64 samples = 256 sample-edge visits, 256 / 2 = 128. The union of the boxes, and so the mask, is the same: 324.
+  // From two As on one place, decided in the overlapping mode as a contour traced twice, each further A adds, while the clip is built: its outline's 4 points × 16 bytes, charged as the union of the boxes is measured and again as it is scanned, 128; its 4 flattened segments × 16 = 64; its 4 pieces placed in the sweep of the coverage mode test of the whole path, which decides it at the same step, 4; and its 2 vertical edges × 2 rows × 64 samples = 256 sample-edge visits, 256 / 2 = 128. The union of the boxes, and so the mask and the cells the scan sweeps, is the same: 324.
   it('charges each glyph of a text clip its outline points as the boxes are measured and as it is scanned, whether its outline was read or cached', () => {
-    expect(clipCharge(2, 0) - clipCharge(1, 0)).toBe(324);
     expect(clipCharge(3, 0) - clipCharge(2, 0)).toBe(324);
+    expect(clipCharge(4, 0) - clipCharge(3, 0)).toBe(324);
   });
 
-  // Two As 100 points apart instead of 4 span a union box 100 + 4 pixels wide instead of 8, 2 rows high: 96 × 2 = 192 more mask pixels, charged as cells, 192 / 4 = 48; the glyphs themselves cost the same.
+  // Two As 100 points apart instead of 50, apart in both and so decided in the accumulate mode by the same steps, span a union box 100 + 4 pixels wide instead of 54, 2 rows high: 50 × 2 = 100 more mask pixels, charged as cells once for the mask and once as the scan sweeps them, 200 / 4 = 50; the glyphs themselves cost the same.
   it('charges the pixels of the mask over the union of the glyph boxes', () => {
-    expect(clipCharge(2, 100) - clipCharge(2, 4)).toBe(48);
+    expect(clipCharge(2, 100) - clipCharge(2, 50)).toBe(50);
   });
 });
 

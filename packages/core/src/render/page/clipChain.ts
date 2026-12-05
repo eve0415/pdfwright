@@ -1,7 +1,7 @@
 import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { Clip, Mask } from '../clip.ts';
-import type { Bounds, DevicePath, PathSubpath } from '../path.ts';
+import type { Bounds, DevicePath, FlatSubpath, PathSubpath } from '../path.ts';
 import type { TextDrawer } from './drawText.ts';
 import type { FillSurface } from './pageRender.ts';
 
@@ -9,7 +9,7 @@ import { multiply } from '../../content/matrix.ts';
 import { intersectMask, rectangle } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { guardBandPath } from '../guardBand.ts';
-import { bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
+import { MAX_PATH_SEGMENTS, PathSegments, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
 
 import { checkRecordedSegments, mapSubpaths, rawSubpaths } from './drawPath.ts';
 import { chargeOutlinePoints, shapePath } from './drawText.ts';
@@ -55,12 +55,11 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
   return left < right && top < bottom ? { left, top, right, bottom } : undefined;
 };
 
-const roundByte = (value: number): number => Math.floor(value + 0.5);
-
 /**
  * The clip of each paint, built from the interpreter's chain of clip nodes (ISO 32000-1:2008, 8.5.4) and kept per node while the node is in the current chain.
  * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once; a text clip node none of whose glyphs has an outline is its parent's clip.
- * A text clip node charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is scanned, and the pixels of its mask as cells, beside what flattening and scanning each glyph charge.
+ * A text clip node scans its glyphs as one nonzero path, each glyph outline, or the box of a glyph drawn as a box as shapePath traces it, a subpath of that path, in the coverage mode coverageModeOf decides for the whole path; the glyphs flattened together are held to MAX_PATH_SEGMENTS, past which the node fails with `render-path-segments`.
+ * It charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is flattened, the coverage mode test of the whole path, and the pixels of its mask as cells, beside what flattening each glyph and scanning the path charge.
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
  * Each node found under a failed node is remembered as failed too, so that a later walk up a chain stops at the first such node: every node is walked a bounded number of times however deep the chain under a failed node grows.
@@ -204,10 +203,10 @@ export class ClipChain {
     });
   }
 
-  // ISO 32000-1:2008, 9.3.6: the glyphs of a text object in render modes 4 to 7 are added together to the clip at ET; each is united into the mask on its own, so glyphs of opposite orientation never cancel.
+  // ISO 32000-1:2008, 9.3.6: the glyph outlines of a text object in render modes 4 to 7 "shall be combined into a single path, treating the individual outlines as subpaths of that path and applying the nonzero winding number rule", and added to the clip at ET.
   private glyphNode(node: Extract<DrawClip, { readonly kind: 'glyphs' }>, parent: Clip): BuiltNode {
     this.text.refresh();
-    // Each glyph's device path is made once to find the union of their boxes and again to scan it, so that no more than one is held at a time; an outline's points are charged before each of the two mappings.
+    // Each glyph's device path is made once to find the union of their boxes and again to flatten it, so that the unflattened outlines are not all held at once; an outline's points are charged before each of the two mappings.
     const pathOf = (glyph: DrawGlyph): DevicePath => {
       const shape = this.text.shape(glyph);
       if (shape.kind === 'outline') {
@@ -217,10 +216,21 @@ export class ClipChain {
     };
     let union: Bounds | undefined;
     let outlined = false;
+    // The subpaths whose coverage mode is decided, kept while they hold at most MAX_PATH_SEGMENTS segments with a closing line each: coverageModeOf decides any path of more than 1,024 overlapping without reading it, and overlapping is right for any path.
+    let decided: Array<PathSubpath> | undefined = [];
+    let recorded = 0;
     for (const glyph of node.glyphs) {
       const { subpaths } = pathOf(glyph);
       checkSubpaths(subpaths);
       outlined ||= subpaths.length > 0;
+      for (const subpath of subpaths) {
+        recorded += subpath.segments.length + 1;
+      }
+      if (recorded > MAX_PATH_SEGMENTS) {
+        decided = undefined;
+      } else {
+        decided?.push(...subpaths);
+      }
       const box = controlBounds(subpaths);
       if (box !== undefined) {
         union =
@@ -241,38 +251,27 @@ export class ClipChain {
     if (union === undefined) {
       return { clip: NOTHING, bytes: 0 };
     }
-    const { memory, charges, guard } = this.surface;
-    // The mask over the union of the glyphs' boxes is cleared and walked whatever the glyphs cover, so its pixels are charged as cells before it is reserved.
     const box = this.maskBox(union, parent);
+    if (bandPixels(box) === 0) {
+      return { clip: NOTHING, bytes: 0 };
+    }
+    // The accumulate mode reads a pixel wrongly where the windings inside it differ by two or more, as where glyphs overlap or meet with opposite winding, so the mode is decided for the whole path, as for any fill.
+    const mode = decided === undefined ? 'overlapping' : coverageModeOf(decided, chargeModeSteps);
+    const { charges, guard } = this.surface;
+    // The mask over the union of the glyphs' boxes is cleared and walked whatever the glyphs cover, so its pixels are charged as cells before it is reserved.
     charges.cells(bandPixels(box));
     return this.mask(box, parent, mask => {
-      const stride = mask.bounds.right - mask.bounds.left;
+      // One scan takes the whole path, so the flattened glyphs together are held to the segments one flattened path can hold.
+      const segments = new PathSegments();
+      const flat: Array<FlatSubpath> = [];
       for (const glyph of node.glyphs) {
-        const flat = chargedFlatten(charges, guardBandPath(pathOf(glyph), guard));
-        const band = intersectBounds(pixelBounds(pathBounds(flat)), mask.bounds);
-        const pixels = bandPixels(band);
-        if (pixels === 0) {
-          continue;
+        const { subpaths } = chargedFlatten(charges, guardBandPath(pathOf(glyph), guard));
+        for (const subpath of subpaths) {
+          segments.add(subpath.points.length + (subpath.closed ? 1 : 0));
+          flat.push(subpath);
         }
-        charges.cells(pixels);
-        memory.withBytes(pixels, () => {
-          const coverage = new Uint8Array(pixels);
-          // A glyph's contours can overlap, so the overlapping mode reads each glyph exactly.
-          chargedScan(this.surface, flat, band, coverage, 'overlapping');
-          const width = band.right - band.left;
-          for (let y = band.top; y < band.bottom; y++) {
-            let source = (y - band.top) * width;
-            let target = (y - mask.bounds.top) * stride + band.left - mask.bounds.left;
-            for (let x = band.left; x < band.right; x++) {
-              const a = mask.coverage[target] ?? 0;
-              const b = coverage[source] ?? 0;
-              mask.coverage[target] = a + b - roundByte((a * b) / 255);
-              source++;
-              target++;
-            }
-          }
-        });
       }
+      chargedScan(this.surface, { fillRule: 'nonzero', subpaths: flat }, mask.bounds, mask.coverage, mode);
     });
   }
 }
