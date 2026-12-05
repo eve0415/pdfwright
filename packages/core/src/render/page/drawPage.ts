@@ -105,7 +105,7 @@ export interface PageDrawerParts {
  * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip, folding the enclosing groups' alpha into the paint's, so that a transparency group's content is drawn directly, and discards every event between `begin-soft-mask` and `begin-tiling` and their ends, nesting included.
  * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides or a soft mask or tiling cell holds: a group as it begins, a soft mask or blend mode at each paint it applies to.
  * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason; everything else ends the call.
- * Each glyph of a text paint is its own object: one that fails so is skipped alone, with a `paint-not-drawn` whose subject is the paint's sequence and the glyph's position in it, `<sequence>:<position>`, and the other glyphs are drawn. A glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font key and glyph index in the program.
+ * Each glyph of a text paint is its own object: one that fails so is skipped alone and the other glyphs are drawn, with one `paint-not-drawn` for each reason glyphs of the paint were skipped for, whose subject is the paint's sequence and the position of the first glyph skipped for that reason, `<sequence>:<position>`. A glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font key and glyph index in the program.
  */
 export class PageDrawer {
   readonly page: PageRender;
@@ -268,7 +268,8 @@ export class PageDrawer {
   }
 
   // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, and 2 and 6 fill and stroke each glyph as one object (11.7.4.4).
-  // Each glyph is its own object: one that meets a limit bounding one object, or a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with a `paint-not-drawn` warning whose subject is the paint's sequence and the glyph's position in it, and the others are drawn.
+  // Each glyph is its own object: one that meets a limit bounding one object, or a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped and the others are drawn.
+  // The paint warns once for each reason a glyph was skipped, with the subject `<sequence>:<position>` of the first glyph skipped for it, and a detail that gives the count of glyphs skipped for it and the first one's message.
   private text(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number): void {
     const { paints, text, warn } = this.parts;
     const { state } = event;
@@ -285,6 +286,7 @@ export class PageDrawer {
       userFromPage: inverse(state.ctm),
       strokeMatrix: multiply(state.ctm, this.parts.device),
     };
+    const failures = new Map<string | undefined, { readonly first: number; readonly message: string; count: number }>();
     for (const [index, glyph] of glyphs.entries()) {
       try {
         this.glyph(event, glyph, paint);
@@ -293,9 +295,20 @@ export class PageDrawer {
         if (skip === undefined) {
           throw error;
         }
-        const detail = `glyph ${String(index)} of paint ${String(sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
-        warn('paint-not-drawn', `${String(sequence)}:${String(index)}`, detail, skip.reason);
+        const failure = failures.get(skip.reason);
+        if (failure === undefined) {
+          failures.set(skip.reason, { first: index, message: error instanceof Error ? error.message : String(error), count: 1 });
+        } else {
+          failure.count++;
+        }
       }
+    }
+    for (const [reason, { first, message, count }] of failures) {
+      const detail =
+        count === 1
+          ? `glyph ${String(first)} of paint ${String(sequence)} is not drawn: ${message}`
+          : `${String(count)} glyphs of paint ${String(sequence)} are not drawn, the first is glyph ${String(first)}: ${message}`;
+      warn('paint-not-drawn', `${String(sequence)}:${String(first)}`, detail, reason);
     }
   }
 

@@ -12,10 +12,11 @@ interface Spec {
   readonly content: string;
   readonly resources?: string;
   readonly objects?: ReadonlyArray<TestObject>;
+  readonly maxRenderBytes?: number;
 }
 
 // The page box is 10 by 6 points, so one point is one pixel.
-const render = ({ content, resources, objects = [] }: Spec): RenderedPage =>
+const render = ({ content, resources, objects = [], maxRenderBytes }: Spec): RenderedPage =>
   renderPage(
     loadDocument(
       textPdfBytes({
@@ -24,7 +25,7 @@ const render = ({ content, resources, objects = [] }: Spec): RenderedPage =>
       }),
     ),
     0,
-    { size: { kind: 'resolution', pixelsPerInch: 72 } },
+    maxRenderBytes === undefined ? { size: { kind: 'resolution', pixelsPerInch: 72 } } : { size: { kind: 'resolution', pixelsPerInch: 72 }, maxRenderBytes },
   );
 
 // Every pixel that is not opaque white, in reading order.
@@ -122,6 +123,27 @@ describe('warnings forwarded from the interpreter', () => {
         objects: [{ number: 100, body: `<</Type/ExtGState/Font[${BAD_ENCODING} 10]>>` }],
       });
       expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program' }]);
+    });
+  });
+
+  describe('with a text paint whose glyphs are all skipped', () => {
+    // 300 boxes at a character spacing that stacks them, none of which fits maxRenderBytes, warn once, so the warnings of the missing XObjects, which are added after the page is drawn, are kept.
+    it('keeps the warnings forwarded after drawing', () => {
+      const page = render({
+        content: `/Im9 Do BT /F1 10 Tf 2 2 Td -10 Tc (${'A'.repeat(300)}) Tj ET /Im8 Do`,
+        resources: '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/NoSuch>>>>',
+        maxRenderBytes: 0,
+      });
+      expect(page.warnings).toStrictEqual([
+        { kind: 'font-not-drawn', detail: 'NoSuch: not-embedded: the font embeds no program' },
+        {
+          kind: 'paint-not-drawn',
+          detail: '300 glyphs of paint 0 are not drawn, the first is glyph 0: The live render buffers exceed the render byte limit.',
+          reason: 'max-render-bytes',
+        },
+        { kind: 'content-unreadable', detail: 'Do at offset 5 of content stream 0: the XObject resource Im9 is not defined' },
+        { kind: 'content-unreadable', detail: 'Do at offset 349 of content stream 0: the XObject resource Im8 is not defined' },
+      ]);
     });
   });
 

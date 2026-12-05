@@ -421,13 +421,21 @@ describe('glyphs as objects', () => {
     expect([...whole.rgba]).toStrictEqual(grid('............', '...RRRRR....', '...RRRRR....', '...RRRRR....', '...RRRRR....', '.R.RRRRR.R..', '............'));
   });
 
-  // Each glyph skipped is warned of under its own subject, so a string of 257 glyphs none of which fits keeps the first 256 warnings and counts the one dropped; a character spacing of −2 cancels A's width, so every A lies on the page at column 1.
-  it.each([{ count: 256 }, { count: 257 }])('warns once for each of $count glyphs skipped, within the 256 kept warnings', ({ count }) => {
-    const page = renderPage(objectsPage('A'.repeat(count), -2), 0, { size: PPI_72, maxRenderBytes: 0 });
-    const kept = Array.from({ length: Math.min(count, 256) }, (_, index) =>
-      warningMatching('paint-not-drawn', new RegExp(`^glyph ${String(index)} of paint 0 is not drawn: `, 'u'), 'max-render-bytes'),
-    );
-    expect(page.warnings).toStrictEqual(count > 256 ? [...kept, warningMatching('warnings-truncated', /^1 /u)] : kept);
+  // A string of 300 glyphs none of which fits is one warning for the paint, naming the first glyph and the count, so it cannot fill the 256 kept warnings; a character spacing of −2 cancels A's width, so every A lies on the page at column 1.
+  it('warns once for a paint whose glyphs all fail the same way', () => {
+    const page = renderPage(objectsPage('A'.repeat(300), -2), 0, { size: PPI_72, maxRenderBytes: 0 });
+    expect(page.warnings).toStrictEqual([
+      warningMatching('paint-not-drawn', /^300 glyphs of paint 0 are not drawn, the first is glyph 0: /u, 'max-render-bytes'),
+    ]);
+  });
+
+  it('names the first glyph that fails and the count of those that do in the detail, and draws the others', () => {
+    // B's buffers are 225 bytes and A's 9, so only the Bs fail at 224, the first and third glyphs of BAB; a character spacing of −2 puts the A at column 5, after the first B's advance of 4.
+    const page = renderPage(objectsPage('BAB', -2), 0, { size: PPI_72, maxRenderBytes: 224 });
+    expect(page.warnings).toStrictEqual([
+      warningMatching('paint-not-drawn', /^2 glyphs of paint 0 are not drawn, the first is glyph 0: /u, 'max-render-bytes'),
+    ]);
+    expect([...page.rgba]).toStrictEqual(grid('............', '............', '............', '............', '............', '.....R......', '............'));
   });
 
   // ISO 32000-1:2008, 11.7.4.4: in render mode 2 each glyph's fill and stroke are one object, so the blue stroke at CA 0.3 replaces the red fill at ca 0.6 where it covers it: `b`, blue at 77 over paper, not blue over the fill.
