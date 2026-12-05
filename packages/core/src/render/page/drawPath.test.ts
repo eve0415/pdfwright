@@ -1,0 +1,584 @@
+import type { RenderedPage } from '../renderPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../../document/loadDocument.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPage } from '../renderPage.ts';
+
+const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
+
+// A page `width` by `height` points drawn at one pixel a point, with `content` after `prefix`.
+const renderRaw = (prefix: string, content: string, width: number, height: number, resources = ''): RenderedPage =>
+  renderPage(
+    loadDocument(textPdfBytes({ pages: [{ content: `${prefix} ${content}`, entries: `/CropBox[0 0 ${String(width)} ${String(height)}]`, resources }] })),
+    0,
+    { size: PPI_72 },
+  );
+
+// The page's own device matrix is [1 0 0 -1 0 height], so after the prefix `1 0 0 -1 0 height cm` user space is device space: x right and y down from the top left corner, and each later cm matrix is the whole map from user space to device pixels.
+const render = (content: string, width: number, height: number, resources?: string): RenderedPage =>
+  renderRaw(`1 0 0 -1 0 ${String(height)} cm`, content, width, height, resources);
+
+// After this prefix the matrix `2 0 0 1 10 20` set with cm maps user space to device pixels as x' = 2x and y' = y: the prefix times the page's device matrix is [1 0 0 1 -10 -20], which cancels the translation (10, 20).
+const renderStretched = (content: string, width: number, height: number): RenderedPage =>
+  renderRaw(`1 0 0 -1 -10 ${String(height + 20)} cm 2 0 0 1 10 20 cm`, content, width, height);
+
+// After the device prefix, `1 0 0.5 1 0 0` maps user space to device pixels as x' = x + 0.5y and y' = y.
+const renderSheared = (content: string, width: number, height: number): RenderedPage => render(`1 0 0.5 1 0 0 cm ${content}`, width, height);
+
+type Rgba = readonly [red: number, green: number, blue: number, alpha: number];
+// Black ink at a coverage from `low` to `high` of 255.
+interface Band {
+  readonly low: number;
+  readonly high: number;
+}
+
+// Black ink at coverage c of 255 over paper composites to 255 − c in each channel: compositeSpan's weights are 255c × 255 for the ink and 255 × (65,025 − 255c) for the paper.
+const grey = (coverage: number): Rgba => [255 - coverage, 255 - coverage, 255 - coverage, 255];
+
+const LEGEND: ReadonlyMap<string, Rgba> = new Map<string, Rgba>([
+  ['.', [255, 255, 255, 255]],
+  ['#', grey(255)],
+  // A quarter of a pixel: round(255 × 0.25) = round(63.75) = 64.
+  ['a', grey(64)],
+  // Three quarters: round(191.25) = 191.
+  ['b', grey(191)],
+  // A half: 127.5 rounds half up to 128.
+  ['h', grey(128)],
+  ['R', [255, 0, 0, 255]],
+  ['B', [0, 0, 255, 255]],
+]);
+
+// A pixel token: the symbol whose colour or band the pixel matches, else its four bytes.
+const token = (pixel: Rgba, expected: string, legend: ReadonlyMap<string, Rgba | Band>): string => {
+  const wanted = legend.get(expected) ?? LEGEND.get(expected);
+  if (wanted !== undefined && 'low' in wanted) {
+    const [red, green, blue, alpha] = pixel;
+    const coverage = 255 - red;
+    if (green === red && blue === red && alpha === 255 && coverage >= wanted.low && coverage <= wanted.high) {
+      return expected;
+    }
+  }
+  for (const [symbol, colour] of [...LEGEND, ...legend]) {
+    if (!('low' in colour) && colour.every((value, index) => value === pixel[index])) {
+      return symbol;
+    }
+  }
+  return `[${pixel.join(',')}]`;
+};
+
+// The whole page as rows of symbols, each pixel written as the symbol of its colour, or as the band symbol the expected row names there when it lies in that band, or as its four bytes.
+const rowsOf = (page: RenderedPage, expected: ReadonlyArray<string>, legend: ReadonlyMap<string, Rgba | Band> = new Map()): Array<string> => {
+  const rows: Array<string> = [];
+  for (let y = 0; y < page.height; y++) {
+    let row = '';
+    for (let x = 0; x < page.width; x++) {
+      const at = (y * page.width + x) * 4;
+      const [red = -1, green = -1, blue = -1, alpha = -1] = page.rgba.subarray(at, at + 4);
+      row += token([red, green, blue, alpha], expected[y]?.[x] ?? '', legend);
+    }
+    rows.push(row);
+  }
+  return rows;
+};
+
+// What a page drew, its warnings and rows, to compare with `clean`.
+const drawn = (page: RenderedPage, expected: ReadonlyArray<string>, legend?: ReadonlyMap<string, Rgba | Band>) => ({
+  warnings: page.warnings,
+  rows: rowsOf(page, expected, legend),
+});
+
+const clean = (rows: ReadonlyArray<string>) => ({ warnings: [], rows });
+
+// The stroker flattens a round cap or join into chords whose sagitta is at most PATH_TOLERANCE × 0.18 = 0.018 in the space it strokes in, user space scaled by s, so the chords cut off at most 0.018 × the arc length there, at most half the circumference π × r for the scaled pen radius r, and A / s maps that area to device space with factor det(A) / s².
+// Under 2 0 0 1, s = 2, r = 2 and det(A) / s² = 0.5: at most 0.018 × 2π × 0.5 < 0.0566.
+const STRETCH_DEFICIT = 0.0566;
+// Under 1 0 0.5 1, s² = (2.25 + √(2.25² − 4)) / 2 ≈ 1.6404, so s ≈ 1.2808 = r and det(A) / s² ≈ 0.6096: at most 0.018 × 1.2808π × 0.6096 < 0.0442.
+const SHEAR_DEFICIT = 0.0442;
+
+// A round pixel whose exact area is `area` covers at most round(255 × area) of 255, and at least what is left after the chords' deficit; one level more each way for the coverage mode's rounding.
+const band = (area: number, deficit: number): Band => ({ low: Math.floor(255 * (area - deficit)) - 1, high: Math.round(255 * area) + 1 });
+
+const big = (zeros: number): string => `1${'0'.repeat(zeros)}.`;
+
+describe('fills', () => {
+  // Two squares traced the same way, the inner one inside the outer: the nonzero rule fills the inner square, whose winding number is 2, and the even-odd rule leaves it empty (ISO 32000-1:2008, 8.5.3.3.2 and 8.5.3.3.3).
+  const SQUARES = '1 0 0 rg 0 0 1 RG 2 w 1 1 10 10 re 4 4 4 4 re';
+
+  it('fills both squares under the nonzero rule with f', () => {
+    const expected = [
+      '............',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '............',
+    ];
+    expect(drawn(render(`${SQUARES} f`, 12, 12), expected)).toStrictEqual(clean(expected));
+  });
+
+  it('leaves the inner square empty under the even-odd rule with f*', () => {
+    const expected = [
+      '............',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRR....RRR.',
+      '.RRR....RRR.',
+      '.RRR....RRR.',
+      '.RRR....RRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '.RRRRRRRRRR.',
+      '............',
+    ];
+    expect(drawn(render(`${SQUARES} f*`, 12, 12), expected)).toStrictEqual(clean(expected));
+  });
+
+  // ISO 32000-1:2008, 8.5.3.1: B fills and then strokes, so the blue stroke, 2 wide on each square's edge with mitered corners, covers the red fill from 0 to 2 and 10 to 12 around the outer square and from 3 to 5 and 7 to 9 around the inner one.
+  it('fills under the nonzero rule and then strokes with B', () => {
+    const expected = [
+      'BBBBBBBBBBBB',
+      'BBBBBBBBBBBB',
+      'BBRRRRRRRRBB',
+      'BBRBBBBBBRBB',
+      'BBRBBBBBBRBB',
+      'BBRBBRRBBRBB',
+      'BBRBBRRBBRBB',
+      'BBRBBBBBBRBB',
+      'BBRBBBBBBRBB',
+      'BBRRRRRRRRBB',
+      'BBBBBBBBBBBB',
+      'BBBBBBBBBBBB',
+    ];
+    expect(drawn(render(`${SQUARES} B`, 12, 12), expected)).toStrictEqual(clean(expected));
+  });
+
+  it('fills under the even-odd rule and then strokes with B*', () => {
+    const expected = [
+      'BBBBBBBBBBBB',
+      'BBBBBBBBBBBB',
+      'BBRRRRRRRRBB',
+      'BBRBBBBBBRBB',
+      'BBRBBBBBBRBB',
+      'BBRBB..BBRBB',
+      'BBRBB..BBRBB',
+      'BBRBBBBBBRBB',
+      'BBRBBBBBBRBB',
+      'BBRRRRRRRRBB',
+      'BBBBBBBBBBBB',
+      'BBBBBBBBBBBB',
+    ];
+    expect(drawn(render(`${SQUARES} B*`, 12, 12), expected)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('caps under a matrix that stretches x by 2', () => {
+  // Under the device prefix alone, 2 0 0 1 10 20 maps (x, y) to (2x + 10, y + 20) with its translation unscaled: the segment (−4, −16) to (−2, −16), 2 wide, covers x 2 to 6 and y 3 to 5.
+  it('translates a stroke by the matrix translation, which the pen scale does not scale', () => {
+    const expected = ['..........', '..........', '..........', '..####....', '..####....', '..........', '..........', '..........'];
+    expect(drawn(render('2 0 0 1 10 20 cm 2 w -4 -16 m -2 -16 l S', 10, 8), expected)).toStrictEqual(clean(expected));
+  });
+
+  // The segments (1, 2) to (4, 2) and (6, 5) to (6, 8), 2 wide: the round pen of radius 1 in user space is 2 pixels wide across the vertical segment and 1 pixel tall across the horizontal one (ISO 32000-1:2008, 8.4.3.2).
+  const CAPS = '2 w 1 2 m 4 2 l 6 5 m 6 8 l S';
+
+  // ISO 32000-1:2008, 8.4.3.3, Table 54: a butt cap ends the stroke at the end point, so the horizontal segment covers x 2 to 8 and y 1 to 3, and the vertical one x 10 to 14 and y 5 to 8.
+  it('ends a butt cap at the end point', () => {
+    const expected = [
+      '................',
+      '..######........',
+      '..######........',
+      '................',
+      '................',
+      '..........####..',
+      '..........####..',
+      '..........####..',
+      '................',
+      '................',
+    ];
+    expect(drawn(renderStretched(`0 J ${CAPS}`, 16, 10), expected)).toStrictEqual(clean(expected));
+  });
+
+  // A square cap extends the stroke by half its width, 1 in user space: 2 pixels along x and 1 along y.
+  it('extends a square cap by half the width in user space', () => {
+    const expected = [
+      '................',
+      '##########......',
+      '##########......',
+      '................',
+      '..........####..',
+      '..........####..',
+      '..........####..',
+      '..........####..',
+      '..........####..',
+      '................',
+    ];
+    expect(drawn(renderStretched(`2 J ${CAPS}`, 16, 10), expected)).toStrictEqual(clean(expected));
+  });
+
+  // A round cap is a half disc of radius 1 in user space, a half ellipse of radii 2 and 1 in device space.
+  // In the quarter of the ellipse (x/2)² + y² ≤ 1 that a pixel's corner centres, the pixel next to the centre holds ∫₀¹ √(1 − x²/4) dx = √3/4 + π/6 ≈ 0.9566 and the next one π/2 − 0.9566 ≈ 0.6142.
+  it('ends a round cap in a half disc of user space', () => {
+    const legend = new Map([
+      ['w', band(0.9566, STRETCH_DEFICIT)],
+      ['o', band(0.6142, STRETCH_DEFICIT)],
+    ]);
+    const expected = [
+      '................',
+      'ow######wo......',
+      'ow######wo......',
+      '................',
+      '..........owwo..',
+      '..........####..',
+      '..........####..',
+      '..........####..',
+      '..........owwo..',
+      '................',
+    ];
+    expect(drawn(renderStretched(`1 J ${CAPS}`, 16, 10), expected, legend)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('caps under a shear', () => {
+  // The same segments under x' = x + 0.5y: each outline is the sheared user-space outline, its vertical sides slanted half a pixel across each row, so a pixel a slanted side crosses from its left edge to its middle, or from its middle to its right edge, is a quarter or three quarters covered.
+  const CAPS = '2 w 1 2 m 4 2 l 6 5 m 6 8 l S';
+
+  // The horizontal segment's outline is (1.5, 1), (4.5, 1), (5.5, 3), (2.5, 3) and the vertical one's (7.5, 5), (9.5, 5), (11, 8), (9, 8).
+  it('ends a butt cap at the end point', () => {
+    const expected = [
+      '................',
+      '.a##b...........',
+      '..b##a..........',
+      '................',
+      '................',
+      '.......a#b......',
+      '........b#a.....',
+      '........a#b.....',
+      '................',
+      '................',
+    ];
+    expect(drawn(renderSheared(`0 J ${CAPS}`, 16, 10), expected)).toStrictEqual(clean(expected));
+  });
+
+  // The square caps extend the user-space outlines to x 0 to 5 and y 4 to 9: (0.5, 1), (5.5, 1), (6.5, 3), (1.5, 3) and (7, 4), (9, 4), (11.5, 9), (9.5, 9).
+  it('extends a square cap by half the width in user space', () => {
+    const expected = [
+      '................',
+      'a####b..........',
+      '.b####a.........',
+      '................',
+      '.......b#a......',
+      '.......a#b......',
+      '........b#a.....',
+      '........a#b.....',
+      '.........b#a....',
+      '................',
+    ];
+    expect(drawn(renderSheared(`2 J ${CAPS}`, 16, 10), expected)).toStrictEqual(clean(expected));
+  });
+
+  // Each round pixel's area is the part of the half discs and the body inside the pixel's preimage, the parallelogram x + 0.5y from i to i + 1, y from j to j + 1, which the shear maps with area 1.
+  // The disc of the cap at (1, 2) reaches left of x' = 1 in row 1 where √(1 − v²) − 0.5v > 1, for v from −0.8 to 0, so pixel (0, 1) holds ∫(√(1 − v²) − 0.5v − 1) dv = (0.48 + asin 0.8) / 2 + 0.16 − 0.8 ≈ 0.0636; the other areas are the same integral over each pixel, integrated numerically.
+  it('ends a round cap in a half disc of user space', () => {
+    const legend = new Map([
+      ['1', band(0.0636, SHEAR_DEFICIT)],
+      ['2', band(0.9718, SHEAR_DEFICIT)],
+      ['3', band(0.9818, SHEAR_DEFICIT)],
+      ['4', band(0.5536, SHEAR_DEFICIT)],
+      ['5', band(0.5354, SHEAR_DEFICIT)],
+      ['6', band(0.8637, SHEAR_DEFICIT)],
+      ['7', band(0.1718, SHEAR_DEFICIT)],
+      ['8', band(0.9536, SHEAR_DEFICIT)],
+    ]);
+    const expected = [
+      '................',
+      '12##34..........',
+      '.43##21.........',
+      '................',
+      '.......567......',
+      '.......a#b......',
+      '........b#a.....',
+      '........a#b.....',
+      '.........481....',
+      '................',
+    ];
+    expect(drawn(renderSheared(`1 J ${CAPS}`, 16, 10), expected, legend)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('joins', () => {
+  // The path (1, 2), (5, 2), (5, 7), 2 wide with butt caps, turning a right angle at (5, 2).
+  const JOIN = '2 w 1 2 m 5 2 l 5 7 l S';
+
+  // ISO 32000-1:2008, 8.4.3.4, Table 55: under x' = 2x the miter fills the outer corner up to (12, 1).
+  it('fills a miter join to the corner under the stretch', () => {
+    const expected = [
+      '..............',
+      '..##########..',
+      '..##########..',
+      '........####..',
+      '........####..',
+      '........####..',
+      '........####..',
+      '..............',
+    ];
+    expect(drawn(renderStretched(`0 j ${JOIN}`, 14, 8), expected)).toStrictEqual(clean(expected));
+  });
+
+  // A bevel cuts the corner from (10, 1) to (12, 2): pixel (10, 1) keeps 1 − ∫₀¹ t/2 dt = 0.75 and pixel (11, 1) keeps ∫₁² (1 − t/2) dt = 0.25.
+  it('cuts a bevel join across the corner under the stretch', () => {
+    const expected = [
+      '..............',
+      '..########ba..',
+      '..##########..',
+      '........####..',
+      '........####..',
+      '........####..',
+      '........####..',
+      '..............',
+    ];
+    expect(drawn(renderStretched(`2 j ${JOIN}`, 14, 8), expected)).toStrictEqual(clean(expected));
+  });
+
+  // A round join is a disc of radius 1 at the corner, a quarter ellipse of radii 2 and 1 in the corner's two pixels: √3/4 + π/6 and π/2 minus that.
+  it('rounds a round join under the stretch', () => {
+    const legend = new Map([
+      ['w', band(0.9566, STRETCH_DEFICIT)],
+      ['o', band(0.6142, STRETCH_DEFICIT)],
+    ]);
+    const expected = [
+      '..............',
+      '..########wo..',
+      '..##########..',
+      '........####..',
+      '........####..',
+      '........####..',
+      '........####..',
+      '..............',
+    ];
+    expect(drawn(renderStretched(`1 j ${JOIN}`, 14, 8), expected, legend)).toStrictEqual(clean(expected));
+  });
+
+  // Under x' = x + 0.5y the mitered outline is (1.5, 1), (6.5, 1), (9.5, 7), (7.5, 7), (5.5, 3), (2.5, 3), its slanted sides half a pixel across each row.
+  it('fills a miter join to the corner under the shear', () => {
+    const expected = ['............', '.a####b.....', '..b####a....', '.....a#b....', '......b#a...', '......a#b...', '.......b#a..', '............'];
+    expect(drawn(renderSheared(`0 j ${JOIN}`, 12, 8), expected)).toStrictEqual(clean(expected));
+  });
+
+  // The bevel runs from (5.5, 1) to (7, 2), x' = 5.5 + 1.5t across row 1: pixel 5 holds ∫₀^⅓ (0.5 + 1.5t) dt + ⅔ = 11/12, 233.75 of 255, and pixel 6 holds ∫⅓¹ (1.5t − 0.5) dt = ⅓, 85 of 255.
+  it('cuts a bevel join across the corner under the shear', () => {
+    const legend = new Map([
+      ['c', grey(234)],
+      ['d', grey(85)],
+    ]);
+    const expected = ['............', '.a###cd.....', '..b####a....', '.....a#b....', '......b#a...', '......a#b...', '.......b#a..', '............'];
+    expect(drawn(renderSheared(`2 j ${JOIN}`, 12, 8), expected, legend)).toStrictEqual(clean(expected));
+  });
+
+  // The disc at the corner sheared: pixels 5 and 6 of row 1 hold the parts of the body and the disc inside their preimages, 0.9818 and 0.5536, integrated numerically as for the caps.
+  it('rounds a round join under the shear', () => {
+    const legend = new Map([
+      ['3', band(0.9818, SHEAR_DEFICIT)],
+      ['4', band(0.5536, SHEAR_DEFICIT)],
+    ]);
+    const expected = ['............', '.a###34.....', '..b####a....', '.....a#b....', '......b#a...', '......a#b...', '.......b#a..', '............'];
+    expect(drawn(renderSheared(`1 j ${JOIN}`, 12, 8), expected, legend)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('dashes', () => {
+  // ISO 32000-1:2008, 8.4.3.6: the dash [2 1] is measured in user space along each subpath and restarts in each one: on from 0 to 2, 3 to 5 and 6 to 7 along (0, 2) to (7, 2), and from 4 to 6 and 7 to 9 along (7, 4) to (7, 9).
+  const DASHED = '[2 1] 0 d 2 w 0 2 m 7 2 l 7 4 m 7 9 l S';
+
+  // Under x' = 2x the horizontal dashes are 4 pixels long at x 0, 6 and 12, and the vertical ones 2 long at y 4 and 7, 4 wide.
+  it('measures a dash in user space under the stretch', () => {
+    const expected = [
+      '................',
+      '####..####..##..',
+      '####..####..##..',
+      '................',
+      '............####',
+      '............####',
+      '................',
+      '............####',
+      '............####',
+      '................',
+    ];
+    expect(drawn(renderStretched(DASHED, 16, 10), expected)).toStrictEqual(clean(expected));
+  });
+
+  // Under x' = x + 0.5y each dash is the sheared user-space dash, a parallelogram whose slanted sides cross half a pixel in each row.
+  it('measures a dash in user space under the shear', () => {
+    const expected = [
+      '................',
+      'a#ba#bab........',
+      '.b#ab#aba.......',
+      '................',
+      '........b#a.....',
+      '........a#b.....',
+      '................',
+      '.........a#b....',
+      '..........b#a...',
+      '................',
+    ];
+    expect(drawn(renderSheared(DASHED, 16, 10), expected)).toStrictEqual(clean(expected));
+  });
+
+  const LINE = '2 w 0 2 m 12 2 l S';
+
+  // ISO 32000-1:2008, 8.4.3.6 does not allow a dash array whose lengths are all 0, so the interpreter ignores [0 0] 0 d and the line stays solid from the initial state.
+  it('strokes solid after a dash array of zeros from the initial state', () => {
+    const expected = ['............', '############', '############', '............'];
+    expect(drawn(render(`[0 0] 0 d ${LINE}`, 12, 4), expected)).toStrictEqual(clean(expected));
+  });
+
+  // [3] 0 d is on for 3 and off for 3 from 0, and the ignored [0 0] 0 d after it keeps it.
+  it('keeps the dash after a dash array of zeros', () => {
+    const expected = ['............', '###...###...', '###...###...', '............'];
+    expect(drawn(render(`[3] 0 d [0 0] 0 d ${LINE}`, 12, 4), expected)).toStrictEqual(clean(expected));
+  });
+
+  // A phase of 1 starts the pattern 1 into its first dash: on from 0 to 2, 5 to 8 and 11 to 12.
+  it('starts the pattern at the phase', () => {
+    const expected = ['............', '##...###...#', '##...###...#', '............'];
+    expect(drawn(render(`[3] 1 d ${LINE}`, 12, 4), expected)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('hairlines', () => {
+  // ISO 32000-1:2008, 8.4.3.2: a line width of 0 is the thinnest line the device can render, one pixel; without the device prefix y' = 6 − y, so y = 3.5 is the middle of row 2.
+  it('strokes a hairline one pixel wide', () => {
+    const page = renderRaw('0 w', '1 3.5 m 7 3.5 l S', 8, 6);
+    const expected = ['........', '........', '.######.', '........', '........', '........'];
+    expect(drawn(page, expected)).toStrictEqual(clean(expected));
+  });
+
+  // The dash [2 1] is on from 1 to 3 and 4 to 6 along the line.
+  it('strokes a dashed hairline one pixel wide', () => {
+    const page = renderRaw('0 w [2 1] 0 d', '1 3.5 m 7 3.5 l S', 8, 6);
+    const expected = ['........', '........', '.##.##..', '........', '........', '........'];
+    expect(drawn(page, expected)).toStrictEqual(clean(expected));
+  });
+
+  // Under x' = 2x a dashed hairline along y = 1.5 is dashed in user space, 4 pixels on and 2 off, and a vertical one at x = 2.25 lies in column 4, still one pixel wide rather than two.
+  it('keeps a hairline one device pixel wide under the stretch', () => {
+    const expected = ['............', '####..####..', '............', '............', '....#.......', '....#.......', '....#.......', '............'];
+    expect(drawn(renderStretched('0 w [2 1] 0 d 0 1.5 m 5 1.5 l S [] 0 d 2.25 4 m 2.25 7 l S', 12, 8), expected)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('miter limits', () => {
+  // The right-angle join of (1, 2), (5, 2), (5, 7), 2 wide: its miter length over the width is √2 (ISO 32000-1:2008, 8.4.3.5), so a limit below √2 bevels it, cutting pixel (5, 1) in half along its diagonal.
+  const JOIN = '2 w 1 2 m 5 2 l 5 7 l S';
+  const BEVELLED = ['........', '.####h..', '.#####..', '....##..', '....##..', '....##..', '....##..', '........'];
+  const MITERED = ['........', '.#####..', '.#####..', '....##..', '....##..', '....##..', '....##..', '........'];
+
+  it.each([
+    { limit: '0.5', expected: BEVELLED },
+    { limit: '1', expected: BEVELLED },
+    { limit: '1.41', expected: BEVELLED },
+    { limit: '1.42', expected: MITERED },
+  ])('strokes a right angle under the miter limit $limit as at max(1, limit)', ({ limit, expected }) => {
+    expect(drawn(render(`${limit} M ${JOIN}`, 8, 8), expected)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('constant alpha', () => {
+  // ISO 32000-1:2008, 11.6.4.4: ca applies to fills and CA to strokes, as bytes round(0.3 × 255) = round(76.5) = 77 and round(0.6 × 255) = 153.
+  // compositeSpan over opaque paper or blue: each channel is round((ink × 255α + backdrop × (65,025 − 255α)) / 65,025), so a zero channel is 255 − α over paper, and red over blue is (α, 0, 255 − α).
+  it('composites a fill at ca and a stroke at CA over paper and over another colour', () => {
+    const legend = new Map<string, Rgba>([
+      ['x', [77, 0, 178, 255]],
+      ['y', [255, 178, 178, 255]],
+      ['z', [153, 0, 102, 255]],
+      ['w', [255, 102, 102, 255]],
+    ]);
+    const page = render('0 0 1 rg 0 0 3 6 re f /GS0 gs 1 0 0 rg 1 0 0 RG 2 1 4 1 re f 2 w 2 4 m 6 4 l S', 6, 6, '/ExtGState<</GS0<</ca 0.3/CA 0.6>>>>');
+    const expected = ['BBB...', 'BBxyyy', 'BBB...', 'BBzwww', 'BBzwww', 'BBB...'];
+    expect(drawn(page, expected, legend)).toStrictEqual(clean(expected));
+  });
+
+  // CA 0.3 alone strokes at byte 77 and leaves the fill after it opaque.
+  it('composites a stroke at CA 0.3 and leaves fills opaque', () => {
+    const legend = new Map<string, Rgba>([
+      ['x', [77, 0, 178, 255]],
+      ['y', [255, 178, 178, 255]],
+    ]);
+    const page = render('0 0 1 rg 0 0 3 6 re f /GS1 gs 1 0 0 RG 2 w 2 2 m 6 2 l S 1 0 0 rg 2 4 4 1 re f', 6, 6, '/ExtGState<</GS1<</CA 0.3>>>>');
+    const expected = ['BBB...', 'BBxyyy', 'BBxyyy', 'BBB...', 'BBRRRR', 'BBB...'];
+    expect(drawn(page, expected, legend)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('coverage modes', () => {
+  // Two rectangles traced the same way share the left edge x = 1.5, so the left half of pixel 1 has winding number 0 and the right half 2.
+  // The overlapping mode applies the rule at each sub-scanline: the nonzero rule covers half of pixel 1, and the even-odd rule leaves pixels 1 and 2, at winding 2, empty.
+  // The accumulate mode would sum the winding area first, 2 × 0.5 = 1 in pixel 1, and cover it whole under both rules.
+  it('fills two overlapping rectangles by the winding at each sample under the nonzero rule', () => {
+    const expected = ['......', '.h###.', '.h###.', '.h###.', '.h###.', '......'];
+    expect(drawn(render('1.5 1 3.5 4 re 1.5 1 1.5 4 re f', 6, 6), expected)).toStrictEqual(clean(expected));
+  });
+
+  it('fills two overlapping rectangles by the winding at each sample under the even-odd rule', () => {
+    const expected = ['......', '...##.', '...##.', '...##.', '...##.', '......'];
+    expect(drawn(render('1.5 1 3.5 4 re 1.5 1 1.5 4 re f*', 6, 6), expected)).toStrictEqual(clean(expected));
+  });
+
+  // The X (1, 1), (4, 4), (4, 1), (1, 4) crosses itself at (2.5, 2.5), inside pixel (2, 2), whose left quarter winds +1 and right quarter −1: the overlapping mode covers 0.25 + 0.25 = 0.5 of it, where the accumulate mode's signed areas would cancel to 0.
+  // The triangles' other pixels are whole or cut in half along their diagonals.
+  it('fills both halves of an X whose crossing lies inside a pixel', () => {
+    const expected = ['.....', '.h.h.', '.#h#.', '.h.h.', '.....'];
+    expect(drawn(render('1 1 m 4 4 l 4 1 l 1 4 l f', 5, 5), expected)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('edges far outside the page', () => {
+  // The half plane below the line from (−1e16, 3) to (1e16, 3) covers rows 3 to 5 of 6 whole.
+  it('fills a half plane bounded by a line from x = -1e16 to x = 1e16', () => {
+    const page = render(`-${big(16)} 3 m ${big(16)} 3 l ${big(16)} ${big(16)} l -${big(16)} ${big(16)} l f`, 8, 6);
+    const expected = ['........', '........', '........', '########', '########', '########'];
+    expect(drawn(page, expected)).toStrictEqual(clean(expected));
+  });
+
+  // The half plane above the line y = x from (−1e17, −1e17) to (1e17, 1e17): pixels right of the diagonal whole, those on it cut in half, half the page in all; 1e17 is exact in a double, and interpolating in doubles would put the line's crossings with the guard box's sides x = −1 and x = 9 both at y = 0, since −1 + 1e17 and 9 + 1e17 round to 1e17.
+  it('fills a half plane bounded by a diagonal line with end points at -1e17 and 1e17', () => {
+    const page = render(`-${big(17)} -${big(17)} m ${big(17)} ${big(17)} l ${big(17)} -${big(17)} l f`, 8, 8);
+    const expected = ['h#######', '.h######', '..h#####', '...h####', '....h###', '.....h##', '......h#', '.......h'];
+    expect(drawn(page, expected)).toStrictEqual(clean(expected));
+  });
+
+  // A curve from (5, −3) to (1, −3) whose control points lie at y = −1e12, every point above the page, draws as its chord: the rectangle x 1 to 5, y 0 to 4 on the page.
+  it('draws a curve whose control points lie at 1e12 outside the page as its chord', () => {
+    const curve = render('5 -3 m 5 -1000000000000 1 -1000000000000 1 -3 c 1 4 l 5 4 l f', 6, 6);
+    const chord = render('5 -3 m 1 -3 l 1 4 l 5 4 l f', 6, 6);
+    expect([...curve.rgba]).toStrictEqual([...chord.rgba]);
+    const expected = ['.####.', '.####.', '.####.', '.####.', '......', '......'];
+    expect(drawn(curve, expected)).toStrictEqual(clean(expected));
+  });
+});
+
+describe('paths that cannot be drawn', () => {
+  // 1e200 × 1e200 overflows, so the second cm makes the matrix's scale infinite and the rectangle's device coordinates not finite; the fill after Q is drawn.
+  it('skips a path with a non-finite device coordinate with one warning and draws the rest', () => {
+    const page = render(`q ${big(200)} 0 0 ${big(200)} 0 0 cm ${big(200)} 0 0 ${big(200)} 0 0 cm 0 0 1 1 re f Q 1 1 2 2 re f`, 4, 4);
+    const detail: unknown = expect.stringContaining('paint 0 is not drawn');
+    expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail }]);
+    expect(rowsOf(page, [])).toStrictEqual(['....', '.##.', '.##.', '....']);
+  });
+
+  // ISO 32000-1:2008, 8.4.3.6 allows each length, 1e308 is finite, but the pattern's period 2e308 is not.
+  it('skips a stroke whose dash lengths are finite but whose sum is not', () => {
+    const page = render(`[${big(308)} ${big(308)}] 0 d 2 w 0 1 m 4 1 l S [] 0 d 0 3 m 4 3 l S`, 4, 4);
+    const detail: unknown = expect.stringContaining('paint 0 is not drawn');
+    expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail }]);
+    expect(rowsOf(page, [])).toStrictEqual(['....', '....', '####', '####']);
+  });
+});
