@@ -90,11 +90,20 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
   });
 };
 
+const overlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
+
 /**
- * Applies a clip to a tightly packed band in place: clears every pixel outside the pixel box of the clip's rectangle and its mask, and multiplies each pixel inside by the mask's byte there.
- * The rectangle's partial coverage on its fractional sides is not applied here: a fill is clipped to the rectangle geometrically before it is scanned (clipToBox), so that its coverage there is exact. A mask's coverage is multiplied, an approximation where an edge of the fill and an edge of the mask cross one pixel.
+ * How a fill met the clip's rectangle before its coverage was scanned:
+ * - `clipped`: the fill was clipped to the rectangle geometrically (clipToBox), so its coverage on the rectangle's fractional sides is already exact;
+ * - `unclipped`: it was not, because clipping would have passed the segment limit, so each pixel is multiplied by the rectangle's area in it, an approximation where an edge of the fill and a fractional side share a pixel.
  */
-export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array): void => {
+export type RectangleCoverage = 'clipped' | 'unclipped';
+
+/**
+ * Applies a clip to a tightly packed band in place: clears every pixel outside the pixel box of the clip's rectangle and its mask, multiplies each pixel inside by the mask's byte there, and by the rectangle's area in it when `rectangle` is `unclipped`.
+ * A mask's coverage is always multiplied, an approximation where an edge of the fill and an edge of the mask cross one pixel.
+ */
+export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rectangle: RectangleCoverage): void => {
   if (coverage.length !== bandPixels(band)) {
     throw new RangeError('The coverage buffer must match the band.');
   }
@@ -116,12 +125,16 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array): vo
     const end = row + box.right - band.left;
     coverage.fill(0, row, start);
     coverage.fill(0, end, row + stride);
-    if (mask !== undefined) {
-      let source = (y - mask.bounds.top) * maskStride + box.left - mask.bounds.left;
-      for (let index = start; index < end; index++) {
-        coverage[index] = multiply(coverage[index] ?? 0, mask.coverage[source] ?? 0);
-        source++;
-      }
+    if (rectangle === 'clipped' && mask === undefined) {
+      continue;
+    }
+    const dy = rectangle === 'clipped' ? 1 : overlap(rect.top, rect.bottom, y);
+    let source = mask === undefined ? 0 : (y - mask.bounds.top) * maskStride + box.left - mask.bounds.left;
+    for (let x = box.left; x < box.right; x++) {
+      const index = row + x - band.left;
+      const masked = mask === undefined ? (coverage[index] ?? 0) : multiply(coverage[index] ?? 0, mask.coverage[source] ?? 0);
+      coverage[index] = rectangle === 'clipped' ? masked : Math.floor(masked * (dy * overlap(rect.left, rect.right, x)) + 0.5);
+      source++;
     }
   }
   coverage.fill(0, (box.bottom - band.top) * stride);

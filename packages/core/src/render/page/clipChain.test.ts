@@ -41,6 +41,14 @@ const LEGEND: ReadonlyMap<string, Rgba> = new Map<string, Rgba>([
   ['t', red(191)],
   // Three eighths: floor(255 × 0.375 + 0.5) = 96.
   ['e', red(96)],
+  // 0.45 of a pixel: floor(255 × 0.45 + 0.5) = 115.
+  ['f', red(115)],
+  // 0.35 of a pixel: floor(255 × 0.35 + 0.5) = 89.
+  ['g', red(89)],
+  // 0.6 of a pixel times half of it: floor(153 × 0.5 + 0.5) = 77.
+  ['h', red(77)],
+  // 0.4375 of a pixel: floor(255 × 0.4375 + 0.5) = 112.
+  ['r', red(112)],
 ]);
 
 // The whole page as rows of symbols, each pixel written as the symbol of its colour or as its four bytes.
@@ -143,15 +151,31 @@ const text = (content: string): RenderedPage =>
 const page = (content: string, cropBox: string, pixelsPerInch: number): RenderedPage =>
   renderPage(loadDocument(textPdfBytes({ pages: [{ content, entries: `/CropBox[${cropBox}]` }] })), 0, { size: { kind: 'resolution', pixelsPerInch } });
 
+// The 4 by 3 point page of `content` at 90 pixels per inch.
+const quarter = (content: string): RenderedPage => page(content, '0 0 4 3', 90);
+
+// `count` copies of the triangle (0.5, 0), (3, 0.5), (0.5, 1) filled under the clip x 0 to 1.5 on a 2 by 1 page.
+const triangles = (count: number): RenderedPage =>
+  page(`0 0 1.5 1 re W n 1 0 0 rg ${Array.from({ length: count }, () => '0.5 0 m 3 0.5 l 0.5 1 l h').join(' ')} f`, '0 0 2 1', 72);
+
 describe('fractional rectangle clip edges', () => {
-  // At 90 pixels per inch the 4 by 3 point page is 5 by 3.75 pixels, so its last row lies three quarters on the page: a fill of the whole page covers it by three quarters, as the page's own clip does, and not by three quarters of three quarters.
-  it('covers a pixel on a fractional side of the page by the area of the fill on the page', () => {
-    expect(drawn(page('1 0 0 rg 0 0 4 3 re f', '0 0 4 3', 90))).toStrictEqual(clean(['RRRRR', 'RRRRR', 'RRRRR', 'ttttt']));
+  // At 90 pixels per inch the 4 by 3 point page is 5 by 3.75 pixels, so its last row lies three quarters on the page: a fill of the whole page covers it by three quarters, as the page's own clip does, and not by three quarters of three quarters, whether the fill is scanned in accumulate mode or, traced twice, in overlapping mode. A stroke 1.5 wide along y = 1 covers device rows 1.5625 to 3.4375, 0.4375 of the last row, which lies within the page and is not multiplied by it.
+  it('covers a pixel on a fractional side of the page by the area of the paint on the page', () => {
+    expect([
+      drawn(quarter('1 0 0 rg 0 0 4 3 re f')),
+      drawn(quarter('1 0 0 rg 0 0 4 3 re 0 0 4 3 re f')),
+      drawn(quarter('1 0 0 RG 1.5 w 0 1 m 4 1 l S')),
+    ]).toStrictEqual([clean(['RRRRR', 'RRRRR', 'RRRRR', 'ttttt']), clean(['RRRRR', 'RRRRR', 'RRRRR', 'ttttt']), clean(['.....', 'rrrrr', 'RRRRR', 'rrrrr'])]);
   });
 
   // The clip keeps the left half of the one pixel and the fill covers the right half: they share no area, so nothing is drawn.
   it('draws nothing for a fill beside a clip that shares its pixel', () => {
     expect(drawn(page('0 0 0.5 1 re W n 1 0 0 rg 0.5 0 0.5 1 re f', '0 0 1 1', 72))).toStrictEqual(clean(['.']));
+  });
+
+  // The triangle (0.5, 0), (3, 0.5), (0.5, 1), 3 flattened segments, clipped to x 0 to 1.5 holds 5: (1.5, 0.2), (1.5, 0.5), (1.5, 0.8), (0.5, 1) and the closing line. It covers 0.45 of pixel 0 and 0.35 of pixel 1 left of 1.5; 13,107 copies clip to 65,535 segments and are drawn exactly, while 13,108 would clip to 65,540, past the 65,536 a path holds, and are scanned unclipped, pixel 1's 0.6 then multiplied by the clip's half of it.
+  it('clips a fill of up to 65,536 clipped segments to the rectangle and multiplies a larger one by its area', () => {
+    expect([drawn(triangles(13_107)), drawn(triangles(13_108))]).toStrictEqual([clean(['fg']), clean(['fh'])]);
   });
 
   // The triangle (1, 0), (2, 1), (1, 1), whose slanted side is a curve with its control points on the chord, lies half in pixel 1; the clip to x 0 to 1.5 keeps the part of it left of 1.5, 0.5 − 0.125 = 0.375 of the pixel.

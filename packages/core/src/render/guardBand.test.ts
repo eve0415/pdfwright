@@ -152,6 +152,18 @@ describe('guardBandPath', () => {
 // A path of one open subpath through `points`.
 const flat = (start: Point, ...points: ReadonlyArray<Point>): FlatPath => ({ fillRule: 'nonzero', subpaths: [{ start, points, closed: false }] });
 
+// 21,844 lines from x = -1 to x = 2 and back at heights that differ from line to line, then `inside` points inside the box x 0 to 1, y 0 to 1.
+const zigzag = (inside: number): FlatPath => {
+  const points: Array<Point> = [];
+  for (let index = 1; index <= 21_844; index++) {
+    points.push(point(index % 2 === 1 ? 2 : -1, index / 65_536));
+  }
+  for (let index = 1; index <= inside; index++) {
+    points.push(point(0.5, 0.5 + index / 65_536));
+  }
+  return flat(point(-1, 0), ...points);
+};
+
 describe('clipToBox', () => {
   // The triangle (1, 0), (2, 1), (1, 1) under the box x 0 to 1.5: its slanted side is cut where it crosses x = 1.5, and the part beyond runs along that side.
   it('cuts each line where it crosses a side of the box and projects the part beyond onto the side', () => {
@@ -162,6 +174,13 @@ describe('clipToBox', () => {
   it('returns a path whose points all lie in the box as it is', () => {
     const triangle = flat(point(1, 0), point(1.5, 1), point(1, 1));
     expect(clipToBox(triangle, { left: 0, top: 0, right: 1.5, bottom: 1 })).toBe(triangle);
+  });
+
+  // 21,844 lines from x = -1 to x = 2 and back, at heights that differ from line to line, each cut at both sides of the box x 0 to 1, y 0 to 1, then points inside the box: with one inside point the clipped path holds 65,536 segments, the most a flattened path holds, and with two it would hold more.
+  it('clips to at most 65,536 segments and gives undefined past them', () => {
+    const box = { left: 0, top: 0, right: 1, bottom: 1 };
+    const segments = clipToBox(zigzag(1), box)?.subpaths.reduce((sum, { points, closed }) => sum + points.length + (closed ? 1 : 0), 0);
+    expect({ segments, past: clipToBox(zigzag(2), box) }).toStrictEqual({ segments: 65_536, past: undefined });
   });
 
   // Interpolated from (3.5, 3.5), the end with the smaller y, the crossing of y = 8 rounds to 0.7999999999999998, and from (0.5, 8.5) it would round to 0.8; both directions interpolate from the first.

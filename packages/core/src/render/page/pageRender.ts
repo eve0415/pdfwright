@@ -137,7 +137,7 @@ export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, 
 
 /**
  * Fills a device-space path at an sRGB colour and an alpha from 0 to 255 under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3).
- * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel, clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged when clipping changes it, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in.
+ * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel, clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged when clipping changes it, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
  * It charges the coverage mode test's steps, 16 bytes per segment flattening emits, a throw of a flattening limit included, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when the fill returns, a throw included; the scan's own scratch is reserved on top of it.
  * An alpha of 0 draws and charges nothing. A RangeError from the geometry modules, for a coordinate that is not finite, becomes a GeometryError.
@@ -156,12 +156,13 @@ export const fillDevicePath = (
   geometry(() => {
     const chosen = mode ?? coverageModeOf(path.subpaths, chargeModeSteps);
     const flattened = chargedFlatten(surface.charges, guardBandPath(path, surface.guard));
-    const flat = clipToBox(flattened, clip.rect);
-    if (flat !== flattened) {
-      surface.charges.segments(segmentsOf(flat));
+    const clipped = clipToBox(flattened, clip.rect);
+    if (clipped !== undefined && clipped !== flattened) {
+      surface.charges.segments(segmentsOf(clipped));
     }
+    const flat = clipped ?? flattened;
     const { target } = surface;
-    let band = pixelBounds(pathBounds(flat));
+    let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
     if (clip.mask !== undefined) {
       band = intersectBounds(band, clip.mask.bounds);
     }
@@ -174,7 +175,7 @@ export const fillDevicePath = (
     surface.memory.withBytes(pixels, () => {
       const coverage = new Uint8Array(pixels);
       chargedScan(surface, flat, band, coverage, chosen);
-      clipCoverage(clip, band, coverage);
+      clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped');
       target.composite(band, coverage, [colour[0], colour[1], colour[2], alpha]);
     });
   });

@@ -54,7 +54,7 @@ it('pins the RGBA bytes of a filled cubic, a clipped dashed stroke and a round d
   withClip(rectangleClip({ ...band, left: 1 }), triangle, band, memory, 'accumulate', clip => {
     const stroke = strokePath(line, { width: 2, dash: [1.5, 2.5], phase: 0.5 });
     scanCoverage(stroke, band, coverage, memory, stroke.coverageMode);
-    clipCoverage(clip, band, coverage);
+    clipCoverage(clip, band, coverage, 'clipped');
     compositeSpan(rgba, 0, coverage, [239, 103, 29, 187]);
   });
   const clippedStroke = await digest(rgba);
