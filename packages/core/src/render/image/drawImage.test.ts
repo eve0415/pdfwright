@@ -1,0 +1,266 @@
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../../document/loadDocument.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPage } from '../renderPage.ts';
+
+const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
+
+// The page box is 8 by 6 points, so one point is one pixel and device row r covers the page's y from 5 - r to 6 - r.
+const render = (content: string) =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            content,
+            resources: '/XObject<</Im1 100 0 R/Im2 101 0 R/Mk 102 0 R>>/ExtGState<</Faint<</ca 0.3/CA 0.6>>>>',
+            entries: '/CropBox[0 0 8 6]',
+          },
+        ],
+        // The interpreter never reads the data of an image, so these streams are not JPEG 2000 codestreams.
+        objects: [
+          { number: 100, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'zzzz') },
+          { number: 101, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'yyyy') },
+          { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1/Filter/JPXDecode', 'xxxx') },
+        ],
+      }),
+    ),
+    0,
+    { size: PPI_72 },
+  );
+
+const INLINE = 'BI /W 1 /H 1 /BPC 8 /CS /G /F /JPXDecode ID zzzz EI';
+const INLINE_MASK = 'BI /W 1 /H 1 /IM true /BPC 1 /F /JPXDecode ID zzzz EI';
+
+const IMAGES = [
+  ['an image XObject', '/Im1 Do'],
+  ['an inline image', INLINE],
+] as const;
+
+const MASKS = [
+  ['an image mask XObject', '/Mk Do'],
+  ['an inline image mask', INLINE_MASK],
+] as const;
+
+// Over white paper with alpha 255, a pixel of coverage c (0 to 255) is 255 - 127 × c / 255 rounded, since the placeholder is 128 on a backdrop of 255.
+// Over black with alpha 77, a pixel of full coverage is 128 × 77 / 255 = 38.65, which is 39.
+const symbols = new Map([
+  ['.', [255, 255, 255, 255]],
+  // Coverage 255: 255 - 127 = 128.
+  ['G', [128, 128, 128, 255]],
+  // Coverage 191, three quarters of a pixel: 255 - 127 × 191 / 255 = 159.88, which is 160.
+  ['g', [160, 160, 160, 255]],
+  // Coverage 64, a quarter of a pixel: 255 - 127 × 64 / 255 = 223.13, which is 223.
+  ['h', [223, 223, 223, 255]],
+  // Coverage 128, half a pixel: 255 - 127 × 128 / 255 = 191.25, which is 191.
+  ['H', [191, 191, 191, 255]],
+  ['#', [0, 0, 0, 255]],
+  ['M', [39, 39, 39, 255]],
+]);
+
+// One letter for each pixel, rows top to bottom.
+const grid = (...rows: ReadonlyArray<string>): Array<number> =>
+  rows.flatMap(row =>
+    Array.from(row).flatMap(symbol => {
+      const pixel = symbols.get(symbol);
+      if (pixel === undefined) {
+        throw new RangeError(`no pixel for ${symbol}`);
+      }
+      return pixel;
+    }),
+  );
+
+const notDrawn = (count: number): Array<{ readonly kind: string; readonly detail: unknown }> => {
+  const detail: unknown = expect.stringContaining('placeholder');
+  return Array.from({ length: count }, () => ({ kind: 'image-not-drawn', detail }));
+};
+
+describe('placeholder geometry', () => {
+  describe.each(IMAGES)('%s', (_name, draw) => {
+    it('fills the unit square under a quarter-turn matrix inside a clip that cuts it', () => {
+      // ISO 32000-1:2008, 8.9.4: 0 2 -3 0 5 1 sends (x, y) to (5 - 3y, 1 + 2x), so the unit square is the rectangle from x 2 to 5 and y 1 to 3.
+      // The device matrix turns y down from 6, so that is device x 2 to 5 and device y 3 to 5: rows 3 and 4, columns 2 to 4.
+      // The clip is x 3 to 8, so columns 3 and 4 stay and column 2 is cut away.
+      const page = render(`q 3 0 5 6 re W n 0 2 -3 0 5 1 cm ${draw} Q`);
+      expect([...page.rgba]).toStrictEqual(
+        grid(
+          //
+          '........',
+          '........',
+          '........',
+          '...GG...',
+          '...GG...',
+          '........',
+        ),
+      );
+      expect(page.warnings).toStrictEqual(notDrawn(1));
+    });
+
+    it('fills a mirrored square the same way, by the nonzero rule', () => {
+      // -3 0 0 2 6 1 sends (x, y) to (6 - 3x, 1 + 2y): the rectangle from x 3 to 6 and y 1 to 3, traversed the opposite way round, so device columns 3 to 5, rows 3 and 4.
+      const page = render(`-3 0 0 2 6 1 cm ${draw}`);
+      expect([...page.rgba]).toStrictEqual(
+        grid(
+          //
+          '........',
+          '........',
+          '........',
+          '...GGG..',
+          '...GGG..',
+          '........',
+        ),
+      );
+    });
+
+    it('covers each pixel of a skewed parallelogram by its area inside a clip that cuts it', () => {
+      // 3 0 1 2 1 1 sends (x, y) to (1 + 3x + y, 1 + 2y): the corners (1, 1), (4, 1), (5, 3) and (2, 3), with sides that move one unit right for each two up.
+      // The left side is x = 1 + (y - 1) / 2 and the right side x = 4 + (y - 1) / 2, so the page row y 1 to 2 (device row 4) has the left side crossing column 1 from 1 to 1.5 and the right side crossing column 4 from 4 to 4.5.
+      // Device row 4: column 1 has x from the left side to 2, three quarters on average, and column 4 a quarter; columns 2 and 3 are whole.
+      // Device row 3, the page row y 2 to 3: the sides run from 1.5 to 2 and from 4.5 to 5, so column 1 has a quarter and column 4 three quarters.
+      // The clip is x 2 to 5, which removes column 1.
+      const page = render(`q 2 0 3 6 re W n 3 0 1 2 1 1 cm ${draw} Q`);
+      expect([...page.rgba]).toStrictEqual(
+        grid(
+          //
+          '........',
+          '........',
+          '........',
+          '..GGg...',
+          '..GGh...',
+          '........',
+        ),
+      );
+    });
+
+    it('covers each pixel of a rectangle turned an eighth of a turn, inside a clip that cuts it', () => {
+      // 2 2 -1 1 3 1 sends (x, y) to (3 + 2x - y, 1 + 2x + y): the corners (3, 1), (5, 3), (4, 4) and (2, 2), a rectangle of area 4 whose sides run along y = x - 2, x + y = 8, y = x and x + y = 4.
+      // Each page pixel (column cx, page row cy) is covered by half where a side runs corner to corner: (2, 2) below y = x, (4, 2) above y = x - 2, (2, 1) above x + y = 4, (3, 1) above y = x - 2, (3, 3) below y = x and (4, 3) below x + y = 8.
+      // (3, 2) is whole, and (4, 1) and (2, 3) are empty: 0.5 × 6 + 1 = 4, the area.
+      // Device rows are 5 - cy, so cy 3, 2 and 1 are rows 2, 3 and 4.
+      // The clip is x 0 to 4, which removes column 4.
+      const page = render(`q 0 0 4 6 re W n 2 2 -1 1 3 1 cm ${draw} Q`);
+      expect([...page.rgba]).toStrictEqual(
+        grid(
+          //
+          '........',
+          '........',
+          '...H....',
+          '..HG....',
+          '..HH....',
+          '........',
+        ),
+      );
+    });
+  });
+
+  describe.each(MASKS)('%s', (_name, draw) => {
+    it('is the grey placeholder at the fill alpha, not the fill colour', () => {
+      // The page is black, the fill colour red, and ca 0.3 with CA 0.6: the placeholder is grey 128 at the fill alpha round(0.3 × 255) = 77, so the pixel is 128 × 77 / 255 = 38.65, which is 39, in all three channels.
+      // The stroke alpha 0.6 is not used (it would give 77), nor is the fill colour: 1 0 0 would show red.
+      // 2 0 0 3 3 1 cm is the rectangle from x 3 to 5 and y 1 to 4: columns 3 and 4, device rows 2 to 4.
+      const page = render(`0 g 0 0 8 6 re f 1 0 0 rg /Faint gs q 2 0 0 3 3 1 cm ${draw} Q`);
+      expect([...page.rgba]).toStrictEqual(
+        grid(
+          //
+          '########',
+          '########',
+          '###MM###',
+          '###MM###',
+          '###MM###',
+          '########',
+        ),
+      );
+      expect(page.warnings).toStrictEqual(notDrawn(1));
+    });
+  });
+});
+
+describe('warnings', () => {
+  it('warns once for an image XObject drawn three times', () => {
+    const page = render('q /Im1 Do Q q 1 0 0 1 2 0 cm /Im1 Do Q q 1 0 0 1 4 0 cm /Im1 Do Q');
+    expect([...page.rgba]).toStrictEqual(
+      grid(
+        //
+        '........',
+        '........',
+        '........',
+        '........',
+        '........',
+        'G.G.G...',
+      ),
+    );
+    expect(page.warnings).toStrictEqual(notDrawn(1));
+  });
+
+  it('warns once for each of two image XObjects', () => {
+    const page = render('/Im1 Do 1 0 0 1 2 0 cm /Im2 Do 1 0 0 1 2 0 cm /Im1 Do');
+    expect([...page.rgba]).toStrictEqual(
+      grid(
+        //
+        '........',
+        '........',
+        '........',
+        '........',
+        '........',
+        'G.G.G...',
+      ),
+    );
+    expect(page.warnings).toStrictEqual(notDrawn(2));
+  });
+
+  it('warns once for each of an image and an image mask drawn from separate XObjects', () => {
+    const page = render('/Im1 Do 1 0 0 1 2 0 cm /Mk Do 1 0 0 1 2 0 cm /Mk Do /Im1 Do');
+    expect([...page.rgba]).toStrictEqual(
+      grid(
+        //
+        '........',
+        '........',
+        '........',
+        '........',
+        '........',
+        'G.G.G...',
+      ),
+    );
+    expect(page.warnings).toStrictEqual(notDrawn(2));
+  });
+
+  it('warns once for one inline image', () => {
+    const page = render(`1 0 0 1 3 2 cm ${INLINE}`);
+    expect([...page.rgba]).toStrictEqual(
+      grid(
+        //
+        '........',
+        '........',
+        '........',
+        '...G....',
+        '........',
+        '........',
+      ),
+    );
+    expect(page.warnings).toStrictEqual(notDrawn(1));
+  });
+
+  it('warns once for each of several inline images with identical bytes', () => {
+    // An inline image has no identity beyond its place in the content, so three that are byte for byte the same are three images.
+    const page = render(`${INLINE} 1 0 0 1 2 0 cm ${INLINE} 1 0 0 1 2 0 cm ${INLINE}`);
+    expect([...page.rgba]).toStrictEqual(
+      grid(
+        //
+        '........',
+        '........',
+        '........',
+        '........',
+        '........',
+        'G.G.G...',
+      ),
+    );
+    expect(page.warnings).toStrictEqual(notDrawn(3));
+  });
+
+  it('warns once for each inline image mask with identical bytes', () => {
+    const page = render(`${INLINE_MASK} 1 0 0 1 2 0 cm ${INLINE_MASK}`);
+    expect(page.warnings).toStrictEqual(notDrawn(2));
+  });
+});
