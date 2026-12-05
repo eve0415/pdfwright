@@ -1,9 +1,10 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { CffCharset, CffEncoding, CffPredefinedExpert } from '../../font/cff/cffCharset.ts';
 import type { CffLayout, CffOperator } from '../../font/cff/cffTable.ts';
-import type { GlyphPath } from './glyphPath.ts';
+import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { multiply } from '../../content/matrix.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { readCffCharset, readCffEncoding } from '../../font/cff/cffCharset.ts';
 import { checkCffTable, fdIndexOf } from '../../font/cff/cffTable.ts';
 import { CharstringRefusalError, walkGlyph } from '../../font/cff/charstring.ts';
@@ -32,14 +33,15 @@ export interface CffOutlines {
   readonly layout: CffLayout;
   readonly glyphCount: number;
   readonly charset: CffCharset | CffPredefinedExpert;
-  /** The built-in encoding of a name-keyed font, read on the first call; undefined for a CID-keyed font. */
-  readonly encoding: () => CffEncoding | CffPredefinedExpert | undefined;
+  /** The built-in encoding of a name-keyed font, read on the first call, or the ParseError readCffEncoding threw for a damaged one, returned on every call rather than thrown; undefined for a CID-keyed font. */
+  readonly encoding: () => CffEncoding | CffPredefinedExpert | ParseError | undefined;
   /**
    * The outline of a glyph from 0 to glyphCount − 1, walked by walkGlyph in its lenient mode, each moveto closing the contour before it.
    * The seac form of endchar in a name-keyed font draws the accent, the glyph StandardEncoding names by `achar`, moved by (adx, ady), and then the base glyph `bchar`, after the glyph's own path, as FreeType does.
+   * The points of the path are added to `work`.
    * Throws CharstringRefusalError for a glyph walkGlyph refuses, a seac in a CID-keyed font, inside a seac component or naming a character the font lacks, and ResourceLimitError past the outline limits of GlyphPathBuilder.
    */
-  readonly outline: (glyph: number) => CffGlyph;
+  readonly outline: (glyph: number, work?: OutlineWork) => CffGlyph;
 }
 
 /**
@@ -56,7 +58,7 @@ export const readCffOutlines = (table: Uint8Array, maxpGlyphs?: number): CffOutl
     const own = layout.keying === 'cid' ? matrixOf(dict.operators) : undefined;
     return own === undefined ? (top ?? DEFAULT_FONT_MATRIX) : top === undefined ? own : multiply(own, top);
   });
-  let encoding: CffEncoding | CffPredefinedExpert | undefined;
+  let encoding: CffEncoding | CffPredefinedExpert | ParseError | undefined;
 
   const walk = (glyph: number, builder: GlyphPathBuilder, dx: number, dy: number, inSeac: boolean): number => {
     let accented: readonly [number, number, number, number] | undefined;
@@ -112,16 +114,27 @@ export const readCffOutlines = (table: Uint8Array, maxpGlyphs?: number): CffOutl
       if (charset.kind !== 'charset') {
         return charset;
       }
-      encoding ??= readCffEncoding(table, layout, charset);
+      if (encoding === undefined) {
+        try {
+          encoding = readCffEncoding(table, layout, charset);
+        } catch (error) {
+          if (!(error instanceof ParseError)) {
+            throw error;
+          }
+          encoding = error;
+        }
+      }
       return encoding;
     },
-    outline: glyph => {
+    outline: (glyph, work = { points: 0, components: 0 }) => {
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
         throw new CharstringRefusalError('invalid', `glyph ${String(glyph)} is not one of the program's ${String(glyphCount)} glyphs`, 0, 0);
       }
       const builder = new GlyphPathBuilder();
       const advance = walk(glyph, builder, 0, 0, false);
-      return { path: builder.build(), advance, matrix: matrices[fdIndexOf(table, layout, glyph)] ?? DEFAULT_FONT_MATRIX };
+      const path = builder.build();
+      work.points += path.points.length / 2;
+      return { path, advance, matrix: matrices[fdIndexOf(table, layout, glyph)] ?? DEFAULT_FONT_MATRIX };
     },
   };
 };

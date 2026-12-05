@@ -3,7 +3,7 @@ import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
 import type { CffOutlines } from './cffOutlines.ts';
 import type { GlyphOutlineCache } from './glyphOutlineCache.ts';
-import type { GlyphPath } from './glyphPath.ts';
+import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 import type { CmapLookup, SimpleTrueTypeInput } from './trueTypeGlyphs.ts';
 import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
 
@@ -45,20 +45,35 @@ export type CannotDrawReason = 'not-embedded' | 'type1' | 'cff2' | 'unsupported-
 
 /**
  * A glyph's outline, or why it has none:
- * - `outline`: the path in glyph space, whose units are a thousandth of text space (ISO 32000-1:2008, 9.2.4), the glyph's index in the program, and the advance width the program gives it in glyph space, undefined for a TrueType program without horizontal metrics;
+ * - `outline`: the path in glyph space, whose units are a thousandth of text space (ISO 32000-1:2008, 9.2.4), the glyph's index in the program, `programAdvance`, the advance width the font program itself gives the glyph in glyph space (undefined for a TrueType program without horizontal metrics), and `pdfWidth`;
  * - `type3`: the font is a Type 3 font, whose glyphs are content streams (9.6.5);
- * - `cannot-draw`: the reason, a detail, the offset in the program when the reason is damage there, and the advance in glyph space from the font's widths, FontGlyph `width` × 1000, so that a box of the right size can stand in for the glyph; undefined when the font gives no width for the code.
+ * - `cannot-draw`: the reason, a detail, the offset in the program when the reason is damage there, and `pdfWidth`, so that a box of the right size can stand in for the glyph.
+ *
+ * `pdfWidth` is the code's width from the font dictionary, FontGlyph `width` × 1000 in glyph space (`Widths`, or `W` and `DW` for a CIDFont: ISO 32000-1:2008, 9.2.4 and 9.7.4.3), undefined when the font gives no width for the code. It, not `programAdvance`, is the displacement text showing uses: the two differ wherever the PDF's widths do not match the program's metrics, as in a subset whose widths were rewritten.
  */
 export type GlyphOutlineResult =
-  | { readonly kind: 'outline'; readonly glyph: number; readonly path: GlyphPath; readonly advance: number | undefined }
+  | {
+      readonly kind: 'outline';
+      readonly glyph: number;
+      readonly path: GlyphPath;
+      readonly programAdvance: number | undefined;
+      readonly pdfWidth: number | undefined;
+    }
   | { readonly kind: 'type3' }
   | {
       readonly kind: 'cannot-draw';
       readonly reason: CannotDrawReason;
       readonly detail: string;
       readonly offset: number | undefined;
-      readonly advance: number | undefined;
+      readonly pdfWidth: number | undefined;
     };
+
+// Why a glyph index cannot be found, as a cannot-draw result gives it.
+interface Refusal {
+  readonly reason: CannotDrawReason;
+  readonly detail: string;
+  readonly offset: number | undefined;
+}
 
 /** The outlines of one font's glyphs. */
 export interface FontOutlines {
@@ -176,13 +191,19 @@ const trueTypeEncoding = (source: FontSource, font: FontModel): SimpleTrueTypeIn
   return name === 'MacRomanEncoding' ? 'mac-roman' : name === 'WinAnsiEncoding' ? 'win-ansi' : 'other-name';
 };
 
-// A cannot-draw result, with the advance in glyph space from the font's widths.
+// A refusal for a program feature that is not read.
+const unsupported = (detail: string): Refusal => ({ reason: 'unsupported-program', detail, offset: undefined });
+
+// The code's width from the font dictionary in glyph space.
+const pdfWidthOf = (glyph: FontGlyph): number | undefined => (glyph.width === undefined ? undefined : glyph.width * 1000);
+
+// A cannot-draw result, with the code's width from the font dictionary.
 const cannotDraw = (glyph: FontGlyph, reason: CannotDrawReason, detail: string, offset?: number): GlyphOutlineResult => ({
   kind: 'cannot-draw',
   reason,
   detail,
   offset,
-  advance: glyph.width === undefined ? undefined : glyph.width * 1000,
+  pdfWidth: pdfWidthOf(glyph),
 });
 
 // The matrix from a program's units to glyph space, a thousand units to the text space unit.
@@ -195,10 +216,10 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * - a simple font with a CFF program maps the code to a glyph name through the font's Encoding and Differences, the name to a glyph through the charset, and the code to a glyph through the program's built-in encoding where the Encoding defers to it (9.6.6.1, Table 114);
  * - a simple font with a TrueType program selects as simpleTrueTypeGlyph describes (9.6.6.4).
  * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
- * The program is decoded and parsed on the first call, through `decodedData`, and kept for the life of the returned value; each glyph's result is kept in `cache` under the font's key.
- * A program that cannot be read, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`; only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for an outline past the limits of GlyphPathBuilder and readTrueTypeOutlines.
+ * The program is decoded and parsed on the first call, through `decodedData`, and kept for the life of the returned value; each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes.
+ * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`; only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for an outline past the limits of GlyphPathBuilder and readTrueTypeOutlines.
  */
-export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOutlineCache): FontOutlines => {
+export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOutlineCache, work: OutlineWork = { points: 0, components: 0 }): FontOutlines => {
   if (font.subtype === 'Type3') {
     return { outline: () => ({ kind: 'type3' }) };
   }
@@ -211,14 +232,14 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
     return program;
   };
 
-  // The glyph index in a CFF program, or a reason it has none.
-  const cffGlyph = (cff: CffOutlines, glyph: FontGlyph): number | string => {
+  // The glyph index in a CFF program, or why it has none.
+  const cffGlyph = (cff: CffOutlines, glyph: FontGlyph): number | Refusal => {
     if (font.subtype === 'Type0') {
       const cid = glyph.cid ?? 0;
       if (cff.layout.keying === 'name') {
         return cid;
       }
-      return cff.charset.kind === 'charset' ? (cff.charset.glyphOf(cid) ?? 0) : cff.charset.detail;
+      return cff.charset.kind === 'charset' ? (cff.charset.glyphOf(cid) ?? 0) : unsupported(cff.charset.detail);
     }
     codes ??= cffCodes(source, font);
     if (codes.kind === 'built-in' && !codes.differences.has(glyph.code)) {
@@ -226,20 +247,23 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
       if (encoding === undefined) {
         return glyph.code;
       }
-      return encoding.kind === 'encoding' ? (encoding.glyphs[glyph.code] ?? 0) : encoding.detail;
+      if (encoding instanceof ParseError) {
+        return { reason: 'damaged', detail: encoding.message, offset: encoding.offset };
+      }
+      return encoding.kind === 'encoding' ? (encoding.glyphs[glyph.code] ?? 0) : unsupported(encoding.detail);
     }
     if (cff.charset.kind !== 'charset') {
-      return cff.charset.detail;
+      return unsupported(cff.charset.detail);
     }
     const name = glyph.glyphName;
     return name === undefined ? 0 : (cff.charset.glyphNamed(name) ?? 0);
   };
 
-  // The glyph index in a TrueType program, or a reason it has none.
-  const trueTypeGlyph = (tables: (tag: string) => Uint8Array | undefined, outlines: TrueTypeOutlines, glyph: FontGlyph): number | string => {
+  // The glyph index in a TrueType program, or why it has none.
+  const trueTypeGlyph = (tables: (tag: string) => Uint8Array | undefined, outlines: TrueTypeOutlines, glyph: FontGlyph): number | Refusal => {
     if (font.subtype === 'Type0') {
       const index = font.descendant?.subtype === 'CIDFontType2' ? glyph.gid : glyph.cid;
-      return index ?? 'the CIDToGIDMap cannot be read';
+      return index ?? { reason: 'damaged', detail: 'the CIDToGIDMap cannot be read', offset: undefined };
     }
     if (selection === undefined) {
       const cmap = ((): Uint8Array | undefined => {
@@ -290,7 +314,7 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
     return simpleTrueTypeGlyph({ ...selection, code: glyph.code, name: glyph.glyphName });
   };
 
-  // The result for a glyph index, from the cache or drawn and kept there; `draw` gives the path, its advance and the matrix from its units to glyph space.
+  // The result for a glyph index, from the cache or drawn and kept there, with the width of the code asked for; `draw` gives the path, the program's advance and the matrix from its units to glyph space.
   const read = (
     glyph: FontGlyph,
     index: number,
@@ -298,12 +322,18 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
   ): GlyphOutlineResult => {
     const cached = cache.get(font.key, index);
     if (cached !== undefined) {
-      return cached.kind === 'cannot-draw' ? { ...cached, advance: glyph.width === undefined ? undefined : glyph.width * 1000 } : cached;
+      return cached.kind === 'type3' ? cached : { ...cached, pdfWidth: pdfWidthOf(glyph) };
     }
     let result: GlyphOutlineResult;
     try {
       const { path, advance, matrix } = draw();
-      result = { kind: 'outline', glyph: index, path: transformPath(path, matrix), advance: advance === undefined ? undefined : advance * matrix[0] };
+      result = {
+        kind: 'outline',
+        glyph: index,
+        path: transformPath(path, matrix),
+        programAdvance: advance === undefined ? undefined : advance * matrix[0],
+        pdfWidth: pdfWidthOf(glyph),
+      };
     } catch (error) {
       if (error instanceof CharstringRefusalError) {
         result = cannotDraw(glyph, 'damaged', error.message, error.offset);
@@ -329,23 +359,23 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
       if (chosen.kind === 'cff') {
         const { cff } = chosen;
         const found = cffGlyph(cff, glyph);
-        if (typeof found === 'string') {
-          return cannotDraw(glyph, 'unsupported-program', found);
+        if (typeof found !== 'number') {
+          return cannotDraw(glyph, found.reason, found.detail, found.offset);
         }
         const index = found >= 0 && found < cff.glyphCount ? found : 0;
         return read(glyph, index, () => {
-          const drawn = cff.outline(index);
+          const drawn = cff.outline(index, work);
           return { ...drawn, matrix: toGlyphSpace(drawn.matrix) };
         });
       }
       const { outlines, tables } = chosen;
       const found = trueTypeGlyph(tables, outlines, glyph);
-      if (typeof found === 'string') {
-        return cannotDraw(glyph, 'damaged', found);
+      if (typeof found !== 'number') {
+        return cannotDraw(glyph, found.reason, found.detail, found.offset);
       }
       const index = found >= 0 && found < outlines.glyphCount ? found : 0;
       const scale = 1000 / outlines.unitsPerEm;
-      return read(glyph, index, () => ({ ...outlines.outline(index), matrix: [scale, 0, 0, scale, 0, 0] }));
+      return read(glyph, index, () => ({ ...outlines.outline(index, work), matrix: [scale, 0, 0, scale, 0, 0] }));
     },
   };
 };
