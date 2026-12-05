@@ -78,6 +78,22 @@ describe('guardBandPath', () => {
     }
   });
 
+  it('fills the page above a line through end points of very different sizes', () => {
+    // The line runs from (-3e15, 3 - 3e15) on y = x + 3 to (7e40, 7e40), which lies 1e-25 off y = x + 3 at the page; halving it toward the page would put its crossing with x = -1 at y = 1.75 instead of 2.
+    const above = Array.from({ length: 64 }, (_, index) => {
+      const column = index % 8;
+      const row = (index - column) / 8;
+      if (row === column + 3) {
+        return 128;
+      }
+      return row > column + 3 ? 255 : 0;
+    });
+    const halfPlane = fill(point(-3e15, 3 - 3e15), line(7e40, 7e40), line(-7e40, 7e40));
+    for (const mode of ['accumulate', 'overlapping'] as const) {
+      expect(draw(guardBandPath(halfPlane, GUARD), PAGE, mode)).toStrictEqual(above);
+    }
+  });
+
   it('draws a cubic with control points at 1e12 beyond one side as its chord', () => {
     const curved = fill(point(2, 2), line(20, 2), cubic(point(1e12, -1e12), point(1e12, 1e12), point(20, 6)), line(2, 6));
     const chord = fill(point(2, 2), line(20, 2), line(20, 6), line(2, 6));

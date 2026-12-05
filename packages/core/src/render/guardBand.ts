@@ -16,32 +16,62 @@ const beyondOneSide = (points: ReadonlyArray<Point>, box: Bounds): boolean =>
   points.every(({ y }) => y < box.top) ||
   points.every(({ y }) => y > box.bottom);
 
-// Halving before subtracting keeps the difference of two finite coordinates finite.
-const along = (from: number, to: number, t: number): number => from + (to / 2 - from / 2) * t * 2;
-
 const straddles = (from: number, to: number, side: number): boolean => (from < side && to > side) || (from > side && to < side);
 
-// Halving a bracket from 2^1024 to the smallest subnormal takes 2,098 steps.
-const MAX_HALVINGS = 2100;
+// Below 2^30 in magnitude, the rounding of the interpolation below moves a crossing by less than 1e-5 units.
+const EXACT_ABOVE = 1_073_741_824;
+
+const bits = new DataView(new ArrayBuffer(Float64Array.BYTES_PER_ELEMENT));
+
+interface Dyadic {
+  readonly mantissa: bigint;
+  readonly exponent: number;
+}
+
+/** Splits a finite double into an integer and a power of two, exactly: value = mantissa × 2^exponent. */
+const dyadic = (value: number): Dyadic => {
+  bits.setFloat64(0, value);
+  const high = bits.getUint32(0);
+  const biased = (high >>> 20) & 0x7_ff;
+  const fraction = (BigInt(high & 0xf_ff_ff) << 32n) | BigInt(bits.getUint32(4));
+  const magnitude = biased === 0 ? fraction : fraction | (1n << 52n);
+  return { mantissa: high >>> 31 === 1 ? -magnitude : magnitude, exponent: (biased === 0 ? 1 : biased) - 1075 };
+};
+
+const bitLength = (value: bigint): number => (value < 0n ? -value : value).toString(2).length;
+
+const powerOfTwo = (exponent: number): number => {
+  let value = 1;
+  for (let step = exponent; step > 0; step--) {
+    value *= 2;
+  }
+  for (let step = exponent; step < 0; step++) {
+    value /= 2;
+  }
+  return value;
+};
 
 /**
- * Finds where the line crosses the line through the box side, by halving the bracket until it spans at most the box's size and then interpolating.
- * Interpolating over the whole line would lose the crossing to rounding: a parameter rounded to a unit in the last place moves a point of a line 1e17 long by about 10 units.
- * A midpoint is rounded relative to its own magnitude, so the points that bracket the crossing are as accurate as coordinates of the crossing's size.
+ * Returns the coordinate, along the other axis, where the line from one point to another crosses the side line, which the points straddle.
+ * Interpolating in doubles cancels two terms the size of the end points, so a crossing between end points near 1e17 would move by about 10 units.
+ * Beyond 2^30 the crossing (fy × (tx − side) + ty × (side − fx)) / (tx − fx) is computed exactly in integers scaled by a common power of two and rounded once more than a double's precision.
  */
-const cut = (from: Point, to: Point, axis: 'x' | 'y', side: number, span: number): Point => {
-  let near = from;
-  let far = to;
-  for (let step = 0; step < MAX_HALVINGS && (Math.abs(far.x / 2 - near.x / 2) > span / 2 || Math.abs(far.y / 2 - near.y / 2) > span / 2); step++) {
-    const middle = { x: near.x / 2 + far.x / 2, y: near.y / 2 + far.y / 2 };
-    if (middle[axis] < side === near[axis] < side) {
-      near = middle;
-    } else {
-      far = middle;
-    }
+const crossingAt = (fx: number, fy: number, tx: number, ty: number, side: number): number => {
+  if (Math.max(Math.abs(fx), Math.abs(fy), Math.abs(tx), Math.abs(ty)) <= EXACT_ABOVE) {
+    return fy + ((side - fx) * (ty - fy)) / (tx - fx);
   }
-  const t = (side / 2 - near[axis] / 2) / (far[axis] / 2 - near[axis] / 2);
-  return axis === 'x' ? { x: side, y: along(near.y, far.y, t) } : { x: along(near.x, far.x, t), y: side };
+  const values = [fx, fy, tx, ty, side].map(dyadic);
+  const scale = Math.min(...values.map(({ exponent }) => exponent));
+  const [x0, y0, x1, y1, s] = values.map(({ mantissa, exponent }) => mantissa << BigInt(exponent - scale));
+  if (x0 === undefined || y0 === undefined || x1 === undefined || y1 === undefined || s === undefined) {
+    return fy;
+  }
+  const numerator = y0 * (x1 - s) + y1 * (s - x0);
+  const denominator = x1 - x0;
+  // A quotient of 64 to 66 bits keeps the truncation below the final rounding to 53 bits.
+  const shift = 64 + bitLength(denominator) - bitLength(numerator);
+  const quotient = shift >= 0 ? (numerator << BigInt(shift)) / denominator : numerator / (denominator << BigInt(-shift));
+  return Number(quotient) * powerOfTwo(scale - shift);
 };
 
 /**
@@ -49,16 +79,15 @@ const cut = (from: Point, to: Point, axis: 'x' | 'y', side: number, span: number
  * Projection onto the box is affine on each region, so projecting a piece's end points projects the whole piece.
  */
 const clippedLine = (from: Point, to: Point, box: Bounds): ReadonlyArray<Point> => {
-  const span = Math.max(1, box.right - box.left, box.bottom - box.top);
   const cuts: Array<Point> = [];
   for (const side of [box.left, box.right]) {
     if (straddles(from.x, to.x, side)) {
-      cuts.push(cut(from, to, 'x', side, span));
+      cuts.push({ x: side, y: crossingAt(from.x, from.y, to.x, to.y, side) });
     }
   }
   for (const side of [box.top, box.bottom]) {
     if (straddles(from.y, to.y, side)) {
-      cuts.push(cut(from, to, 'y', side, span));
+      cuts.push({ x: crossingAt(from.y, from.x, to.y, to.x, side), y: side });
     }
   }
   // The coordinate that changes more along the line orders its points.
@@ -117,7 +146,8 @@ const guardSubpath = (subpath: PathSubpath, box: Bounds): PathSubpath => {
  * The winding number is kept because each moved point travels along the segment to its projection, which never enters the box's open interior, so the path's deformation never crosses an interior point; a replaced cubic and its chord stay in an open half-plane outside the box while one deforms into the other.
  * A box equal to the page's pixel box would suffice, but one device pixel of margin on every side keeps the projected edges off the pixels the page writes, so that they add only whole-pixel winding.
  * A path whose points all lie inside the box is returned as it is.
- * Each crossing of a line through a side takes at most 2,100 halvings, and none for a line no longer than the box's larger side.
+ * Projected edges can run back and forth along the box's sides, so the coverage mode is decided on the path before it is guarded; the winding inside the box, and so either mode's coverage there, is unchanged.
+ * A line with a coordinate beyond 2^30 in magnitude has its crossings with the side lines computed exactly, in integers of up to about 2,100 bits.
  * Throws RangeError for a non-finite coordinate or a box with non-finite or unordered sides.
  */
 export const guardBandPath = (path: DevicePath, guard: Bounds): DevicePath => {
