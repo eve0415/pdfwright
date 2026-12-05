@@ -283,7 +283,7 @@ const render = (
   const warnings = new RenderWarnings();
   const warn = warnings.add.bind(warnings);
   const { outputIntent, defaultCmykProfile } = settings;
-  const colours = new RenderColours(parts, document.catalog(), defaultCmykProfile === undefined ? { outputIntent } : { outputIntent, defaultCmykProfile });
+  const colours = new RenderColours(parts, defaultCmykProfile === undefined ? { outputIntent } : { outputIntent, defaultCmykProfile });
   const surface = {
     target: pageTarget(rgba, width, height),
     memory,
