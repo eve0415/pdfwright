@@ -1,0 +1,41 @@
+{
+  "revision": 1,
+  "hashes": {
+    "fillRules": {
+      "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
+      "png": "4324d9cb83015f58652a4c516345e807efd47031faa9100df5f773f6a46a8544"
+    },
+    "strokes": {
+      "rgba": "833bf380cb8366da7751933b245d54ba2f267830ba2ca9ce0ee4d229bd148d3e",
+      "png": "f36eba6f0358f1a7c76284d16caa894eff76b35443d3341aef1b80769d812def"
+    },
+    "clips": {
+      "rgba": "782b4f82a6ebf90247903c6751086dedda2fcd762427a27b1ffa37b3234b8ce9",
+      "png": "6621ad3cb875ba1c0c392cecacff2f9ea5c1652cc991ba359360e75cac0b7eee"
+    },
+    "trueTypeText": {
+      "rgba": "333c7cc55355becc00be7bb27231d87cbd36fcf824295a4b9fc744515b9e97de",
+      "png": "df2a27f4d6901851fe1e632cb23557a4f7ecce18da59ec7f427b025b674fbe29"
+    },
+    "cffText": {
+      "rgba": "51cfd878fee627a1aca2f2b1cd30b722d719ef54aec977949a10e46ca36b3787",
+      "png": "f47744c91e39434461602dee5208ca94cb0f67129cd635f3a752e316f2597128"
+    },
+    "type3Text": {
+      "rgba": "11473d78bfc294e7a10f3b9a78e195c2337010a6ffbc9d6e437bb1ff24c6e244",
+      "png": "d2d13e730080781ca89acf49f9c165bf988617a3aebe89a4d0f32f57911e8dc5"
+    },
+    "colourSpaces": {
+      "rgba": "c21620dedd21719ecaeb9ae623e4894b67b893a927798eadb9aac6c11ce425af",
+      "png": "22cad883661fe47699698214286dc9b0f579b4c87ba5be121773dbab7656f86d"
+    },
+    "constantAlpha": {
+      "rgba": "8c26507617ee7c557ad97c14073a0cc9ded9be20dca70fdb1fef0196cf638ee7",
+      "png": "7c205007d7ef9fc278bbfc3127d8e3f8ee52c240579ba690866b935bfe08f0b8"
+    },
+    "rotatedPage": {
+      "rgba": "04c7ffbe9a91deef95496e0ca826f0b1e648b02f5531aa1d68918f037d31ad4f",
+      "png": "5c3297ea88bf261ddf0a591cc407ec69f1efa816d14ddc52f2cf5f55e6689d00"
+    }
+  }
+}
