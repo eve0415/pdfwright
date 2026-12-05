@@ -128,7 +128,7 @@ it('paints a degenerate subpath as a circle for round caps and skips a lone move
 
 it('limits dash work even for gaps and zero-length dashes', () => {
   const style = { width: 1, dash: [0, 1 / 65_536] };
-  const at = path(subpath(p(0, 0), p(0.5 - 1 / 65_536, 0)));
+  const at = path(subpath(p(0, 0), p(0.5 - 1 / 131_072, 0)));
   const beyond = path(subpath(p(0, 0), p(0.5, 0)));
   expect(strokePath(at, style)).toStrictEqual({ fillRule: 'nonzero', subpaths: [] });
   const over = (): FlatPath => strokePath(beyond, style);

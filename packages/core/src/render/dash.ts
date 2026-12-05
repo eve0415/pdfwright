@@ -109,6 +109,7 @@ export class DashPattern {
     let seamStart: StrokeRun | undefined;
     let seamEnd: StrokeRun | undefined;
     let startsAtSeam = false;
+    let dotAtSeam = false;
     const finish = (endsAtSeam: boolean): void => {
       if (points !== undefined) {
         const run = { points, closed: false };
@@ -122,10 +123,10 @@ export class DashPattern {
         points = undefined;
       }
     };
-    const zeros = (at: Point, direction: Point): void => {
+    const zeros = (at: Point, direction: Point, paint = true): void => {
       while (position.remaining === 0) {
         this.step();
-        if (even(position.index)) {
+        if (paint && even(position.index)) {
           runs.push({ points: [at], closed: false, direction });
         }
         position = this.next(position);
@@ -138,6 +139,9 @@ export class DashPattern {
       let offset = 0;
       while (offset < line.length) {
         zeros(from, line.direction);
+        if (index === 0 && offset === 0) {
+          dotAtSeam = runs.length !== 0;
+        }
         this.step();
         const left = line.length - offset;
         const endsDash = position.remaining <= left;
@@ -163,9 +167,7 @@ export class DashPattern {
       }
       if (last) {
         finish(true);
-        if (!closed) {
-          zeros(line.to, line.direction);
-        }
+        zeros(line.to, line.direction, !closed || !dotAtSeam);
       }
     }
     if (closed && seamStart !== undefined && seamEnd !== undefined) {
