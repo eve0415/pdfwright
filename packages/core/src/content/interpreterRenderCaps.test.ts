@@ -206,6 +206,15 @@ describe('bytes of the clip paths kept on a page', () => {
     expect(() => clipsOf({ content: '' }, [], { maxClipPathBytes: -1 })).toThrow(InvalidArgumentError);
     expect(() => clipsOf({ content: '' }, [], { maxClipPathBytes: 4.5 })).toThrow(InvalidArgumentError);
   });
+
+  // The renderer draws a clipping path of at most MAX_PATH_SEGMENTS lines, curves and closing lines; a curve in a subpath of its own holds the most bytes a segment can, two verbs and four points.
+  it('counts 4,325,393 bytes for MAX_PATH_SEGMENTS curves each in a subpath of its own and a last move', () => {
+    const curves = Array.from({ length: MAX_PATH_SEGMENTS }, (_, index) => `${String(index)} 0 m 1 1 2 2 3 3 c`).join(' ');
+    expect(peakBytes({ content: `${curves} 0 0 m W n` }, [], 4_325_393, { maxDrawnClipSegments: MAX_PATH_SEGMENTS })).toStrictEqual({
+      made: 1,
+      refused: 'clip-paths',
+    });
+  });
 });
 
 // The reason and message of the ResourceLimitError checkRecordedSegments throws for a path clip, or the clip's kind when it throws none.

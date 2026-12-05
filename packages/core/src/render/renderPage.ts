@@ -1,4 +1,5 @@
 import type { InspectWarningCode } from '../content/inspectWarning.ts';
+import type { InterpretOptions } from '../content/interpreter.ts';
 import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
@@ -30,6 +31,7 @@ import { pageTarget } from './page/pageRender.ts';
 import { PaintColours } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
 import { PendingWarnings, RenderWarnings } from './page/renderWarnings.ts';
+import { MAX_PATH_SEGMENTS } from './path.ts';
 import { RenderMemory } from './renderMemory.ts';
 
 export type { MissingFontReason } from './page/drawText.ts';
@@ -72,6 +74,28 @@ export interface RenderedPage {
   readonly rgba: Uint8ClampedArray<ArrayBuffer>;
   readonly warnings: ReadonlyArray<RenderWarning>;
 }
+
+/**
+ * The bytes the paths and text clip glyphs of the clipping paths a page keeps may hold at once, `maxClipPathBytes` of the interpretation: 4.5 MiB, past which ResourceLimitError `clip-paths` ends the page.
+ * It exceeds the largest clipping path the renderer draws, 4,325,393 bytes: MAX_PATH_SEGMENTS curves, each in a subpath of its own, two verb bytes and four points of 16 bytes each, and a last move of 17 bytes, so that no clip that can be drawn ends a page alone.
+ */
+const RENDER_CLIP_PATH_BYTES = 4_718_592;
+
+/** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation: 8,192, which hold about 560 to 610 bytes a node in the interpreter and 218 to 273 in the renderer's clip chain beside their paths and masks, at most about 7 MiB; past it ResourceLimitError `clip-paths` ends the page. */
+const RENDER_CLIP_PATHS = 8192;
+
+/** The decoded form, pattern cell and annotation content a page keeps for later draws, `maxKeptContentBytes` of the interpretation: 4 MiB; content past it is decoded again at each draw, charged as a draw of kept content is, beside parsing again the objects its Filter and DecodeParms name when the document's cache has dropped them. */
+const RENDER_KEPT_CONTENT_BYTES = 4_194_304;
+
+/** The limits a render gives the content interpretation beside the document's own. */
+export type RenderInterpretation = Pick<InterpretOptions, 'maxClipPaths' | 'maxClipPathBytes' | 'maxDrawnClipSegments' | 'maxKeptContentBytes'>;
+
+const RENDER_INTERPRETATION = {
+  maxClipPaths: RENDER_CLIP_PATHS,
+  maxClipPathBytes: RENDER_CLIP_PATH_BYTES,
+  maxDrawnClipSegments: MAX_PATH_SEGMENTS,
+  maxKeptContentBytes: RENDER_KEPT_CONTENT_BYTES,
+} as const satisfies RenderInterpretation;
 
 const BOXES: ReadonlySet<unknown> = new Set<RenderBox>(['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox']);
 const OPTIONAL_CONTENT: ReadonlySet<unknown> = new Set(['default', 'ignore']);
@@ -272,6 +296,7 @@ const render = (
   pageIndex: number,
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
+  interpretation: RenderInterpretation,
 ): RenderedPage => {
   const settings = checked(options);
   if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= parts.pages.length) {
@@ -314,6 +339,7 @@ const render = (
       optionalContent: settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
       annotations: settings.annotations,
       forms: 'every-draw',
+      ...interpretation,
       missingAppearance: event => {
         missing.add(event);
         return undefined;
@@ -354,6 +380,15 @@ export const renderPageObserved = (
   pageIndex: number,
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
+): RenderedPage => renderPageInterpreted(document, pageIndex, options, observe, RENDER_INTERPRETATION);
+
+/** renderPageObserved with `interpretation` in place of the limits renderPage gives the content interpretation, so that a test can compare a render with and without one of them. */
+export const renderPageInterpreted = (
+  document: LoadedDocument,
+  pageIndex: number,
+  options: RenderPageOptions,
+  observe: (memory: RenderMemory) => void,
+  interpretation: RenderInterpretation,
 ): RenderedPage => {
   const given: unknown = options;
   if (typeof given !== 'object' || given === null || Array.isArray(given)) {
@@ -370,7 +405,7 @@ export const renderPageObserved = (
       if (parts === undefined) {
         throw new InvalidArgumentError('renderPage: the document was not loaded by loadDocument', 'render-document');
       }
-      return render(parts, document, pageIndex, options, observe);
+      return render(parts, document, pageIndex, options, observe, interpretation);
     });
   } catch (error: unknown) {
     if (error instanceof FontProviderError) {
