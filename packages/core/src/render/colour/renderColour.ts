@@ -324,7 +324,9 @@ export class RenderColours {
   private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
   /** What the resolver could not use, in the order it met it. */
   readonly warnings: Array<RenderColourWarning> = [];
-  private kept = new Map<PdfDictionaryEntries | undefined, Map<PdfObject | string, Resolved>>();
+  // The kept spaces by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none.
+  private kept = new WeakMap<PdfDictionaryEntries, Map<PdfObject | string, Resolved>>();
+  private keptWithoutResources = new Map<PdfObject | string, Resolved>();
   private keptSpaces = 0;
   private counted = 0;
   // The ICC conversions the kept spaces hold, by the reference of their profile stream and their Range, so that spaces naming one stream, or one space parsed again, parse it once; dropped with the kept spaces, whose bytes count their profiles.
@@ -354,7 +356,8 @@ export class RenderColours {
     // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
-      this.kept = new Map();
+      this.kept = new WeakMap();
+      this.keptWithoutResources = new Map();
       this.iccKept = new Map();
       this.keptSpaces = 0;
       this.counted = 0;
@@ -575,7 +578,7 @@ export class RenderColours {
         return undefined;
       }
       const key = value.kind === 'name' ? latin1(value.bytes) : value;
-      const known = this.kept.get(resources)?.get(key);
+      const known = this.keptUnder(resources)?.get(key);
       if (known !== undefined) {
         return { key, known };
       }
@@ -596,17 +599,19 @@ export class RenderColours {
     // The one accounting point: a kept space counts what its parts name, and at least what it read, so that a buffer no part names is counted all the same.
     const resolved: Resolved = { ...built, bytes: Math.max(built.bytes, reading.bytes - fresh.bytes) };
     if (this.keptSpaces >= KEPT_SPACES || this.counted + resolved.bytes + fresh.bytes > KEPT_BYTES) {
-      this.kept = new Map();
+      this.kept = new WeakMap();
+      this.keptWithoutResources = new Map();
       this.iccKept = new Map();
       this.keptSpaces = 0;
       this.counted = 0;
       fresh = this.freshProfiles(resolved);
     }
-    let entries = this.kept.get(resources);
-    if (entries === undefined) {
+    let entries = this.keptUnder(resources);
+    if (entries === undefined && resources !== undefined) {
       entries = new Map();
       this.kept.set(resources, entries);
     }
+    entries ??= this.keptWithoutResources;
     entries.set(key, resolved);
     for (const profile of fresh.profiles) {
       this.iccKept.set(profile.key, profile);
@@ -614,6 +619,10 @@ export class RenderColours {
     this.keptSpaces++;
     this.counted += resolved.bytes + fresh.bytes;
     return resolved;
+  }
+
+  private keptUnder(resources: PdfDictionaryEntries | undefined): Map<PdfObject | string, Resolved> | undefined {
+    return resources === undefined ? this.keptWithoutResources : this.kept.get(resources);
   }
 
   // The ICC conversions of a space that no kept space holds yet, each once, and the bytes they hold.

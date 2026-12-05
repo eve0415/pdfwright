@@ -3,13 +3,18 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as nextTurn } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 import { expect, it } from 'vitest';
 
 import { runText } from '../../../../../scripts/readerOracle.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { pdfInteger, pdfName } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -78,4 +83,29 @@ it('converts DeviceCMYK through the FOGRA28L output intent within 2 levels of Li
   const objects = [{ number: 100, body: streamBody('/N 4/Filter/ASCIIHexDecode', `${hex}>`) }];
   const catalog = '/OutputIntents[<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier(FOGRA28L)/DestOutputProfile 100 0 R>>]';
   expect(largestDifference(rendered(catalog, objects), await littleCms(fixturePath('fogra28l.icc')))).toBeLessThanOrEqual(2);
+});
+
+// Resolves DeviceGray under a resources dictionary of 5,000 values that only the resolver could hold, and gives a weak reference to it.
+const resolvedUnder = (colours: RenderColours): WeakRef<PdfDictionaryEntries> => {
+  const resources = new PdfDictionaryEntries([
+    [pdfName('Junk').bytes, { kind: 'array', items: Array.from({ length: 5000 }, (_, index) => pdfInteger(index)) }],
+  ]);
+  inOperation(() => colours.resolve(pdfName('DeviceGray'), resources));
+  return new WeakRef(resources);
+};
+
+it('keeps no resources dictionary alive that it kept a space under', async () => {
+  // Node gives `gc` to a new context once the flag is set; a turn of the event loop before and after collecting lets nothing on the stack hold the dictionary.
+  setFlagsFromString('--expose-gc');
+  const internals = inOperation(() => internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '0.5 g 0 0 1 1 re f' }] }))));
+  if (internals === undefined) {
+    throw new Error('the document has no internals');
+  }
+  const colours = new RenderColours(internals);
+  const reference = resolvedUnder(colours);
+  const kept = inOperation(() => colours.resolve(pdfName('DeviceGray'), undefined));
+  await nextTurn(0);
+  runInNewContext('gc()');
+  await nextTurn(0);
+  expect([reference.deref(), kept.kind, colours.keptBytes]).toStrictEqual([undefined, 'colour', 0]);
 });
