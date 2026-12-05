@@ -233,8 +233,16 @@ export class PaintColours {
     // ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.4: Domain gives the function's input range.
     const input = type === 1 ? [(d0 + d1) / 2, (d2 + d3) / 2] : [(d0 + d1) / 2];
     const entry = dictionary.get(FUNCTION);
-    if (entry === undefined || this.read(entry) === undefined) {
+    const functions = this.read(entry);
+    if (entry === undefined || functions === undefined) {
       throw new ParseError('the shading has no Function', 0);
+    }
+    // ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.4, Tables 79 to 81: an array of functions holds one function for each colour component, so another number is refused before any is built.
+    if (functions.kind === 'array' && functions.items.length !== space.components) {
+      throw new ParseError(
+        `the shading's Function array holds ${String(functions.items.length)} functions for ${String(space.components)} colour components`,
+        0,
+      );
     }
     return this.convert(space, this.evaluate(reference === undefined ? dictionary : referenceSubject(reference), entry, input));
   }
@@ -378,12 +386,11 @@ export class PaintColours {
       if (functions !== undefined && (entry.kind !== 'reference' || array)) {
         held.bytes += this.countOf(functions);
       }
-      const built = (array ? functions.items : [entry]).map(item => {
-        const streams = new WeakMap<PdfObject, Uint8Array>();
-        const { resolve, quiet } = readsFrom(streams);
-        const evaluate = createPdfFunctionReader(resolve)(item);
-        return { evaluate, cost: functionEvaluationCost(item, quiet, streams, held) };
-      });
+      // One reader builds every function of the array, so that the limits on function objects bound them together and an object two of them name is read and built once.
+      const streams = new WeakMap<PdfObject, Uint8Array>();
+      const { resolve, quiet } = readsFrom(streams);
+      const reader = createPdfFunctionReader(resolve);
+      const built = (array ? functions.items : [entry]).map(item => ({ evaluate: reader(item), cost: functionEvaluationCost(item, quiet, streams, held) }));
       return { kind: 'built', functions: built, array, bytes: held.bytes };
     } catch (error: unknown) {
       if (!isFunctionFailure(error)) {

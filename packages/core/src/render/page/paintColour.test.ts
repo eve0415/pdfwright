@@ -602,6 +602,47 @@ describe('a shading whose Function is past a limit that bounds one function', ()
   });
 });
 
+// An axial shading in DeviceRGB whose Function is an array of the functions `items`, and a constant exponential function of `value`.
+const RGB_ARRAY_SHADING = (items: string): TestObject => ({
+  number: 100,
+  body: `<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 4 0]/Function[${items}]>>`,
+});
+const constant = (value: number): string => `<</FunctionType 2/Domain[0 1]/C0[${String(value)}]/C1[${String(value)}]/N 1>>`;
+
+// The first function is a stitching function of 255 stitching functions, the first 254 of 256 constant functions each and the last of `last`, so 1 + 255 + 254 × 256 + last = 65,280 + last function objects; the other two are one each.
+const combined = (last: number): ReadonlyArray<TestObject> => [
+  RGB_ARRAY_SHADING(`101 0 R ${constant(0.4)}${constant(0.6)}`),
+  { number: 101, body: level(255, Array.from({ length: 255 }, (_, index) => `${String(102 + index)} 0 R`).join(' ')) },
+  ...Array.from({ length: 255 }, (_, index): TestObject => {
+    const count = index === 254 ? last : 256;
+    return { number: 102 + index, body: level(count, constant(0.2).repeat(count)) };
+  }),
+];
+
+describe('a shading whose Function is an array', () => {
+  const RED_SQUARE = cover([255, 0, 0], [0], [2]);
+  // 0.2, 0.4 and 0.6 are 51, 102 and 153.
+  const DRAWN = [...cover(MIDDLE, [1, 2], [1]), ...RED_SQUARE];
+
+  // ISO 32000-1:2008, 8.7.4.5.3, Table 80: an array holds one function for each colour component, so DeviceRGB takes three.
+  it('draws an array of one function for each component and skips one of two or four, before building any', () => {
+    expect(ink(around([RGB_ARRAY_SHADING(`${constant(0.2)}${constant(0.4)}${constant(0.6)}`)], 1))).toStrictEqual(DRAWN);
+    for (const items of [`${constant(0.2)}${constant(0.4)}`, `${constant(0.2)}${constant(0.4)}${constant(0.6)}${constant(0.8)}`]) {
+      const page = around([RGB_ARRAY_SHADING(items)], 1);
+      expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: undefined }]]);
+    }
+    // Four functions that name themselves would fail with function-cycle if they were built.
+    const cyclic = around([RGB_ARRAY_SHADING('101 0 R 101 0 R 101 0 R 101 0 R'), stitching(101, '/Functions[101 0 R]')], 1);
+    expect([ink(cyclic), reasons(cyclic)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: undefined }]]);
+  });
+
+  it('draws an array of 65,536 function objects in all and skips one of 65,537, though each function holds fewer, with function-objects', () => {
+    expect(ink(around(combined(254), 1))).toStrictEqual(DRAWN);
+    const page = around(combined(255), 1);
+    expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: 'function-objects' }]]);
+  });
+});
+
 // A stitching function of `count` exponential subfunctions on [0 1], and a shading that names it.
 const wide = (count: number): ReadonlyArray<TestObject> => [
   FUNCTION_SHADING('101 0 R'),
