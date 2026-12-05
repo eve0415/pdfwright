@@ -21,7 +21,10 @@ export interface GlyphPath {
   readonly points: Float64Array<ArrayBuffer>;
 }
 
-/** The work reading glyph outlines cost, added to as each outline is read: the points produced, those a composite glyph copies from its components included, and the component records walked. A caller that charges for drawing charges these, since a small glyph entry can produce many points. */
+/**
+ * The work reading glyph outlines cost, added to as each outline is read, for a caller that charges for drawing, since a small glyph entry can produce many points.
+ * `points` counts, for a TrueType glyph, each point read from a simple glyph's entry, each point copied into a composite and each point of the finished outline, and for a CFF glyph each point of the finished outline, the charstring walk being bounded by its step limit; `components` counts the component records walked.
+ */
 export interface OutlineWork {
   points: number;
   components: number;
