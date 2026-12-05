@@ -1,6 +1,6 @@
 import type { Point } from './path.ts';
 
-import { RenderLimitError } from '../error/resourceLimitError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 export interface StrokeLine {
   readonly from: Point;
@@ -90,8 +90,8 @@ export class DashPattern {
     return this.at(index + 1 === this.size ? 0 : index + 1);
   }
 
-  private limit(): InstanceType<typeof RenderLimitError> {
-    return new RenderLimitError('render-dash-steps', 'A stroke exceeds 65,536 dash steps.');
+  private limit(): ResourceLimitError {
+    return new ResourceLimitError('render-dash-steps', 'A stroke exceeds 65,536 dash steps.');
   }
 
   private step(): void {

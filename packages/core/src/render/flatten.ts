@@ -1,6 +1,6 @@
 import type { DevicePath, FlatPath, FlatSubpath, Point } from './path.ts';
 
-import { RenderLimitError } from '../error/resourceLimitError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 import { MAX_PATH_SEGMENTS, PathSegments, checkPoint } from './path.ts';
 
@@ -42,7 +42,7 @@ const cubic = (emit: (end: Point) => void, a: Point, b: Point, c: Point, d: Poin
     return;
   }
   if (remaining === 0) {
-    throw new RenderLimitError('flatten-depth', 'A cubic exceeds the flattening depth at a tolerance of one tenth of a pixel.');
+    throw new ResourceLimitError('flatten-depth', 'A cubic exceeds the flattening depth at a tolerance of one tenth of a pixel.');
   }
   const ab = midpoint(a, b);
   const bc = midpoint(b, c);

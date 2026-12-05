@@ -1,4 +1,4 @@
-import { RenderLimitError } from '../error/resourceLimitError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 export interface Point {
   readonly x: number;
@@ -53,7 +53,7 @@ export class PathSegments {
   add(count = 1): void {
     this.used += count;
     if (this.used > this.limit) {
-      throw new RenderLimitError('render-path-segments', `A flattened path exceeds ${String(this.limit)} segments.`);
+      throw new ResourceLimitError('render-path-segments', `A flattened path exceeds ${String(this.limit)} segments.`);
     }
   }
 }

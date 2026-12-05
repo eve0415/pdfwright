@@ -1,4 +1,4 @@
-import { RenderLimitError } from '../error/resourceLimitError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
 interface RenderLimits {
   /** Maximum area of a pixel buffer, by default 2,097,152 pixels. */
@@ -23,14 +23,14 @@ export class RenderMemory {
 
   checkPixels(pixels: number): void {
     if (pixels > this.maxPixels) {
-      throw new RenderLimitError('max-render-pixels', 'The pixel buffer exceeds the render pixel limit.');
+      throw new ResourceLimitError('max-render-pixels', 'The pixel buffer exceeds the render pixel limit.');
     }
   }
 
   /** Reserves bytes before allocating and releases them when synchronous use of the buffer ends. */
   withBytes<T>(bytes: number, use: () => T): T {
     if (bytes > this.maxRenderBytes - this.used) {
-      throw new RenderLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
+      throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
     }
     this.used += bytes;
     try {
