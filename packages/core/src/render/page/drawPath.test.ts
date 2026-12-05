@@ -2,6 +2,7 @@ import type { RenderedPage } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -19,6 +20,16 @@ const renderRaw = (prefix: string, content: string, width: number, height: numbe
 // The page's own device matrix is [1 0 0 -1 0 height], so after the prefix `1 0 0 -1 0 height cm` user space is device space: x right and y down from the top left corner, and each later cm matrix is the whole map from user space to device pixels.
 const render = (content: string, width: number, height: number, resources?: string): RenderedPage =>
   renderRaw(`1 0 0 -1 0 ${String(height)} cm`, content, width, height, resources);
+
+// The processed bytes renderPage charges for the page `render` draws.
+const spent = (content: string, width: number, height: number): number => {
+  const document = loadDocument(
+    textPdfBytes({ pages: [{ content: `1 0 0 -1 0 ${String(height)} cm ${content}`, entries: `/CropBox[0 0 ${String(width)} ${String(height)}]` }] }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+  return budget.processedBytes.spent;
+};
 
 // After this prefix the matrix `2 0 0 1 10 20` set with cm maps user space to device pixels as x' = 2x and y' = y: the prefix times the page's device matrix is [1 0 0 1 -10 -20], which cancels the translation (10, 20).
 const renderStretched = (content: string, width: number, height: number): RenderedPage =>
@@ -557,9 +568,13 @@ describe('edges far outside the page', () => {
 
   // A curve from (5, −3) to (1, −3) whose control points lie at y = −1e12, every point above the page, draws as its chord: the rectangle x 1 to 5, y 0 to 4 on the page.
   it('draws a curve whose control points lie at 1e12 outside the page as its chord', () => {
-    const curve = render('5 -3 m 5 -1000000000000 1 -1000000000000 1 -3 c 1 4 l 5 4 l f', 6, 6);
-    const chord = render('5 -3 m 1 -3 l 1 4 l 5 4 l f', 6, 6);
+    const curveContent = '5 -3 m 5 -1000000000000 1 -1000000000000 1 -3 c 1 4 l 5 4 l f';
+    const chordContent = '5 -3 m 1 -3 l 1 4 l 5 4 l f';
+    const curve = render(curveContent, 6, 6);
+    const chord = render(chordContent, 6, 6);
     expect([...curve.rgba]).toStrictEqual([...chord.rgba]);
+    // The curve is flattened as its chord, one segment, so the two pages differ in charge only by what the interpreter charges for reading them: one processed byte per content byte and 16 per recorded point, of which the curve records two more.
+    expect(spent(curveContent, 6, 6) - spent(chordContent, 6, 6)).toBe(curveContent.length - chordContent.length + 2 * 16);
     const expected = ['.####.', '.####.', '.####.', '.####.', '......', '......'];
     expect(drawn(curve, expected)).toStrictEqual(clean(expected));
   });
