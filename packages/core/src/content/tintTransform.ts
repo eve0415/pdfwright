@@ -117,7 +117,7 @@ const KEPT_STRING_BYTES = 256;
 const KEPT_KEY_BYTES = 64;
 
 // What a transform is counted as holding for an object it read: KEPT_DICTIONARY_BYTES for each dictionary in it, a stream's included, KEPT_STRING_BYTES for each string, KEPT_VALUE_BYTES for each other value, the entries of its arrays included, KEPT_KEY_BYTES for each key of a dictionary, and one for each byte of its strings, names and keys; an indirect object it names counts where it is read, and a stream's data where it is decoded.
-const countedObject = (object: PdfObject): Counted => {
+export const countedObject = (object: PdfObject): Counted => {
   let bytes = 0;
   let values = 0;
   const pending: Array<PdfObject> = [object];

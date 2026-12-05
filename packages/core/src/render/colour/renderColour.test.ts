@@ -484,6 +484,18 @@ const labTurns = (count: number): Array<RenderSpace> => {
   }).paints.map(paint => paint.space);
 };
 
+// What a sampled function's dictionary of FunctionType, Domain, Range, Size, BitsPerSample and Length is counted as holding: 352 bytes, 64 and a byte of name for each key and 160 for each of the 11 values and array entries.
+const FUNCTION_DICTIONARY = 352 + 6 * 64 + (12 + 6 + 5 + 4 + 13 + 6) + 11 * 160;
+
+// `count` copies of `value`, spaced.
+const numbers = (count: number, value: number): string => Array.from({ length: count }, () => String(value)).join(' ');
+// What the resolver keeps counted for the Separation space over DeviceGray whose tint transform is object 100, written as `body`.
+const separationKept = (body: string): number =>
+  paintsOf({
+    pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+    objects: [{ number: 100, body }],
+  }).colours.keptBytes;
+
 // A sampled function of `size` zero samples from 0 to 1.
 const sampled = (number: number, size: number): TestObject =>
   zeroStream(number, `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8`, size);
@@ -636,12 +648,12 @@ describe('kept spaces', () => {
   });
 
   it('counts what the base of an Indexed space and the alternate of a Separation space hold in the space that uses them', () => {
-    // The base, a Separation space with a sampled function of 1,000 unfiltered samples, holds 3,072 + 1,000 bytes and is kept as well; the Indexed space adds its 2 lookup bytes and 2 four-byte colours.
+    // The base, a Separation space with a sampled function of 1,000 unfiltered samples, holds its function object, 3,072 bytes, the 2,542 its dictionary is counted as (FUNCTION_DICTIONARY below) and its 1,000 bytes, and is kept as well; the Indexed space adds its 2 lookup bytes and 2 four-byte colours.
     const indexed = paintsOf({
       pages: [{ content: '/I cs 1 sc 0 0 1 1 re f', resources: '/ColorSpace<</I[/Indexed[/Separation/S/DeviceGray 100 0 R]1<00ff>]>>' }],
       objects: [{ number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[1000]/BitsPerSample 8', '\u0000'.repeat(1000)) }],
     });
-    // The alternate, an Indexed space of 2 entries over DeviceRGB, holds 6 lookup bytes and 8 of colours and is kept as well; the Separation space adds its exponential function object, 3,072 bytes.
+    // The alternate, an Indexed space of 2 entries over DeviceRGB, holds 6 lookup bytes and 8 of colours and is kept as well; the Separation space adds its direct exponential function object, 3,072 bytes, and the 2,135 bytes its values are counted as: 352 for the dictionary, 64 and a byte of name for each of its 5 keys, and 160 for each of its 9 values and array entries.
     const separation = paintsOf({
       pages: [
         {
@@ -652,9 +664,9 @@ describe('kept spaces', () => {
     });
     expect([indexed.paints.map(shown), indexed.colours.keptBytes, separation.paints.map(shown), separation.colours.keptBytes]).toStrictEqual([
       [[0, 0, 0]],
-      4072 + (4072 + 2 + 8),
+      6614 + (6614 + 2 + 8),
       [[0, 255, 0]],
-      14 + (14 + 3072),
+      14 + (14 + 3072 + 2135),
     ]);
   });
 
@@ -674,12 +686,12 @@ describe('kept spaces', () => {
   });
 
   it('counts an unfiltered function stream as its own length, not the file it lies in', () => {
-    // A sampled function of 1,000 unfiltered samples: its function object, 3,072 bytes, and its 1,000 bytes.
+    // A sampled function of 1,000 unfiltered samples: its function object, 3,072 bytes, its dictionary, 2,542 bytes, and its 1,000 bytes.
     const { colours } = paintsOf({
       pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
       objects: [{ number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[1000]/BitsPerSample 8', '\u0000'.repeat(1000)) }],
     });
-    expect(colours.keptBytes).toBe(3072 + 1000);
+    expect(colours.keptBytes).toBe(3072 + FUNCTION_DICTIONARY + 1000);
   });
 
   it('drops what it kept when an edit stores another object under a reference it read, or a new catalog', () => {
@@ -736,7 +748,7 @@ describe('kept spaces', () => {
   });
 
   it('counts the function objects a tint transform builds, as the content interpreter counts them', () => {
-    // A stitching function of 2,000 direct exponential subfunctions builds 2,001 function objects, each counted as 3,072 bytes; it reads no stream, and DeviceGray holds nothing.
+    // A stitching function of 2,000 direct exponential subfunctions builds 2,001 function objects, each counted as 3,072 bytes, and its values are counted as 5,231,671 bytes: 352 for each of its 2,001 dictionaries, 64 and a byte of name for each of their 10,005 keys, and 160 for each of their 24,006 other values and array entries. It reads no stream, and DeviceGray holds nothing.
     const subfunctions = Array.from({ length: 2000 }, () => '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>').join('');
     const bounds = Array.from({ length: 1999 }, (_, index) => String((index + 1) / 2000)).join(' ');
     const encode = Array.from({ length: 2000 }, () => '0 1').join(' ');
@@ -744,11 +756,24 @@ describe('kept spaces', () => {
       pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
       objects: [{ number: 100, body: `<</FunctionType 3/Domain[0 1]/Functions[${subfunctions}]/Bounds[${bounds}]/Encode[${encode}]>>` }],
     });
-    expect(colours.keptBytes).toBe(2001 * 3072);
+    expect([2001 * 352 + 10_005 * 64 + (12 + 6 + 9 + 6 + 6) + 2000 * (12 + 6 + 2 + 2 + 1) + 24_006 * 160, colours.keptBytes]).toStrictEqual([
+      5_231_671,
+      2001 * 3072 + 5_231_671,
+    ]);
+  });
+
+  it('counts the values of the objects a tint transform reads, however long their arrays', () => {
+    // An exponential function whose C0 and C1 hold 1,000 numbers each: 3,072 bytes and its dictionary, 1,815 bytes besides 320 for each pair of numbers. A sampled function of Size [2] and 1 bit whose Range and Decode hold 1,000 numbers each, for 500 outputs: 3,072 bytes, its dictionary, 2,452 bytes besides 320 for each pair of numbers, and its 125 bytes of samples.
+    expect([
+      separationKept(`<</FunctionType 2/Domain[0 1]/C0[${numbers(1000, 0)}]/C1[${numbers(1000, 1)}]/N 1>>`),
+      separationKept(
+        streamBody(`/FunctionType 0/Domain[0 1]/Range[${numbers(1000, 1)}]/Size[2]/BitsPerSample 1/Decode[${numbers(1000, 1)}]`, '\u0000'.repeat(125)),
+      ),
+    ]).toStrictEqual([3072 + 1815 + 320 * 1000, 3072 + 2452 + 320 * 1000 + 125]);
   });
 
   it('counts a calculator program as its function object, 23 bytes for each byte of the program and its decoded data', () => {
-    // A program of 12,002 bytes, compressed: 3,072 + 23 × 12,002 + 12,002 bytes.
+    // A program of 12,002 bytes, compressed: 3,072 + 23 × 12,002 + 12,002 bytes, and its dictionary, 2,158 bytes.
     const program = `{${'0 add '.repeat(2000)}}`;
     const { colours } = paintsOf({
       pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
@@ -760,13 +785,13 @@ describe('kept spaces', () => {
       ],
     });
     expect(program.length).toBe(12_002);
-    expect(colours.keptBytes).toBe(3072 + 24 * 12_002);
+    expect(colours.keptBytes).toBe(3072 + 24 * 12_002 + 2158);
   });
 
   it('keeps spaces that hold 16 MiB in all and drops them all for one byte more', () => {
-    // Separation spaces A and B over DeviceGray, which is kept by name and holds nothing, painted A, B, A; each sampled tint transform holds its function object, counted as 3,072 bytes, and its decoded samples, so that A holds 8 MiB and B 8 MiB, or 8 MiB and one byte.
+    // Separation spaces A and B over DeviceGray, which is kept by name and holds nothing, painted A, B, A; each sampled tint transform holds its function object, counted as 3,072 bytes, its dictionary, FUNCTION_DICTIONARY and 241 bytes for its Filter, and its decoded samples, so that A holds 8 MiB and B 8 MiB, or 8 MiB and one byte.
     const half = 8 * 1024 * 1024;
-    const samples = half - 3072;
+    const samples = half - 3072 - FUNCTION_DICTIONARY - 241;
     const turns = (second: number) => {
       const { paints, colours } = paintsOf({
         pages: [

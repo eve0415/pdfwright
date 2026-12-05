@@ -11,7 +11,7 @@ import { createColorTransform } from '../../color/createColorTransform.ts';
 import { D50, labToXyz } from '../../color/pcs.ts';
 import { destinationEvaluator } from '../../color/profilePipeline.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
-import { FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../content/tintTransform.ts';
+import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -819,8 +819,11 @@ export class RenderColours {
       const transform = items[3];
       if (transform !== undefined) {
         tint = createPdfFunctionReader(resolve)(transform);
-        // The function objects and calculator programs built, counted as the content interpreter's tint transforms count them, with the decoded streams already in `functionBytes`. Measured on Node with 50 spaces of a stitching function of 2,000 subfunctions and 250 of a calculator program of 9,600 words, the heap the kept spaces hold is at most 0.62 and 0.29 times what they count.
+        // The function objects and calculator programs built, and the values of a direct transform, counted as the content interpreter's tint transforms count each function object and value they read, with the objects read through references and the decoded streams already in `functionBytes`.
         cost = functionEvaluationCost(transform, resolve, streams, functionBytes);
+        if (transform.kind !== 'reference') {
+          functionBytes.bytes += countedObject(transform).bytes;
+        }
       }
     } catch (error: unknown) {
       if (!unusable(error)) {
@@ -871,7 +874,7 @@ export class RenderColours {
     return { space: colourSpace(converter), converter, bytes: alternate.bytes + functionBytes.bytes, profiles: alternate.profiles };
   }
 
-  // Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding the decoded bytes to `held`, which the space keeps, and recording each stream's data in `streams`.
+  // Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding to `held`, which the space keeps, what each object read through a reference is counted as holding (`countedObject`, the values the built function copies from it) and its decoded bytes, and recording each stream's data in `streams`.
   private functionResolver(held: { bytes: number }, streams: WeakMap<PdfObject, Uint8Array>): FunctionResolver {
     const read = new Map<string, PdfObject>();
     return value => {
@@ -883,6 +886,9 @@ export class RenderColours {
       const object = this.read(value);
       if (object === undefined) {
         throw new ParseError('a function object cannot be read', 0);
+      }
+      if (key !== undefined) {
+        held.bytes += countedObject(object).bytes;
       }
       let result = object;
       if (object.kind === 'stream') {
