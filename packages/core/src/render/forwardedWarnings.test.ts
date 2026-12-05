@@ -1,0 +1,137 @@
+import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { RenderedPage } from './renderPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../document/loadDocument.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
+
+import { renderPage } from './renderPage.ts';
+
+interface Spec {
+  readonly content: string;
+  readonly resources?: string;
+  readonly objects?: ReadonlyArray<TestObject>;
+}
+
+// The page box is 10 by 6 points, so one point is one pixel.
+const render = ({ content, resources, objects = [] }: Spec): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [resources === undefined ? { content, entries: '/CropBox[0 0 10 6]' } : { content, resources, entries: '/CropBox[0 0 10 6]' }],
+        objects,
+      }),
+    ),
+    0,
+    { size: { kind: 'resolution', pixelsPerInch: 72 } },
+  );
+
+// Every pixel that is not opaque white, in reading order.
+const ink = (page: RenderedPage): Array<readonly [column: number, row: number, red: number, green: number, blue: number, alpha: number]> => {
+  const found = [];
+  for (let index = 0; index < page.width * page.height; index++) {
+    const [red = -1, green = -1, blue = -1, alpha = -1] = page.rgba.subarray(index * 4, index * 4 + 4);
+    if (red !== 255 || green !== 255 || blue !== 255 || alpha !== 255) {
+      found.push([index % page.width, Math.floor(index / page.width), red, green, blue, alpha] as const);
+    }
+  }
+  return found;
+};
+
+describe('warnings forwarded from the interpreter', () => {
+  describe('a font that cannot be read', () => {
+    // The Encoding name is not a predefined encoding, so the font is reported unreadable and is still drawn, from boxes, because it embeds no program.
+    const BAD_ENCODING = 'Type/Font/Subtype/TrueType/BaseFont/Helvetica/Encoding/NoSuchEncoding';
+
+    it('joins the font-not-drawn the renderer gives the same indirect font, so that the font has one warning', () => {
+      const page = render({
+        content: 'BT /F1 10 Tf (A) Tj ET',
+        resources: '/Font<</F1 100 0 R>>',
+        objects: [{ number: 100, body: `<</${BAD_ENCODING}>>` }],
+      });
+      expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program' }]);
+    });
+
+    it('joins the font-not-drawn the renderer gives the same direct font', () => {
+      const page = render({ content: 'BT /F1 10 Tf (A) Tj ET', resources: `/Font<</F1<</${BAD_ENCODING}>>>>` });
+      expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program' }]);
+    });
+
+    it('keeps the warnings of two fonts apart, each one warning', () => {
+      const page = render({
+        content: 'BT /F1 10 Tf (A) Tj /F2 10 Tf (A) Tj ET',
+        resources: '/Font<</F1 100 0 R/F2 101 0 R>>',
+        objects: [
+          { number: 100, body: `<</${BAD_ENCODING}>>` },
+          { number: 101, body: `<</${BAD_ENCODING}>>` },
+        ],
+      });
+      expect(page.warnings.map(({ kind }) => kind)).toStrictEqual(['font-not-drawn', 'font-not-drawn']);
+    });
+
+    it('is one warning when the font is also missing its Encoding CMap', () => {
+      // Neither the Encoding CMap nor a descendant font is available, which the interpreter reports as two warnings of the one font.
+      const page = render({
+        content: 'BT /F1 10 Tf <82a0> Tj ET',
+        resources: '/Font<</F1 100 0 R>>',
+        objects: [{ number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/90ms-RKSJ-H>>' }],
+      });
+      expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'font 100.0: the predefined CMap 90ms-RKSJ-H is not available' }]);
+    });
+  });
+
+  describe('a missing resource', () => {
+    it('is one warning for the same XObject named twice, and the first offset is kept', () => {
+      const page = render({ content: '/Missing Do /Missing Do' });
+      expect(page.warnings).toStrictEqual([
+        { kind: 'content-unreadable', detail: 'Do at offset 9 of content stream 0: the XObject resource Missing is not defined' },
+      ]);
+    });
+
+    it('is one warning for each name', () => {
+      const page = render({ content: '/Missing Do /Other Do /Missing Do /Other Do' });
+      expect(page.warnings).toStrictEqual([
+        { kind: 'content-unreadable', detail: 'Do at offset 9 of content stream 0: the XObject resource Missing is not defined' },
+        { kind: 'content-unreadable', detail: 'Do at offset 19 of content stream 0: the XObject resource Other is not defined' },
+      ]);
+    });
+
+    it('is one warning for each category of one name', () => {
+      const page = render({ content: '/Missing Do /Missing sh /Missing gs /Missing Do /Missing sh' });
+      expect(page.warnings.map(({ detail }) => detail)).toStrictEqual([
+        'Do at offset 9 of content stream 0: the XObject resource Missing is not defined',
+        'sh at offset 21 of content stream 0: the Shading resource Missing is not defined',
+        'gs at offset 33 of content stream 0: the ExtGState resource Missing is not defined',
+      ]);
+    });
+
+    it('is one warning for text shown with no font set, however often', () => {
+      const page = render({ content: 'BT (A) Tj (B) Tj ET' });
+      expect(page.warnings).toStrictEqual([{ kind: 'content-unreadable', detail: 'Tj at offset 7 of content stream 0: no font is set' }]);
+    });
+  });
+
+  describe('an operator skipped for its operands', () => {
+    it('leaves what it would draw undrawn, and says so', () => {
+      // One operand short: re takes x y width height.
+      const page = render({ content: '1 0 0 rg 0 0 4 re f' });
+      expect([ink(page), page.warnings]).toStrictEqual([[], [{ kind: 'content-unreadable', detail: 're at offset 15 of content stream 0' }]]);
+    });
+
+    it('draws the same rectangle given its four operands, with no warning', () => {
+      const page = render({ content: '1 0 0 rg 0 0 4 6 re f' });
+      expect([ink(page).length, page.warnings]).toStrictEqual([24, []]);
+    });
+
+    it('is one warning for an operator however often it is skipped', () => {
+      const page = render({ content: '0 0 4 re 0 0 5 re 0 0 6 re' });
+      expect(page.warnings).toStrictEqual([{ kind: 'content-unreadable', detail: 're at offset 6 of content stream 0' }]);
+    });
+
+    it('is one warning for each operator', () => {
+      const page = render({ content: '0 0 4 re 1 0 rg 0 0 5 re 1 rg' });
+      expect(page.warnings.map(({ detail }) => detail)).toStrictEqual(['re at offset 6 of content stream 0', 'rg at offset 13 of content stream 0']);
+    });
+  });
+});
