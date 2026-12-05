@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import publishedCmykBytes from '../../../../../tests/fixtures/icc/CGATS001Compat-v2-micro.icc?icc-bytes';
 import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import fograBytes from '../../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
+import rec2020Bytes from '../../../../../tests/fixtures/icc/Rec2020-v4.icc?icc-bytes';
 import syntheticBytes from '../../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
 import { createColorTransform } from '../../color/createColorTransform.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
@@ -19,6 +20,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
+import { pdfReference } from '../../object/pdfObject.ts';
 import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -38,6 +40,8 @@ const C1_FOGRA = [176, 112, 156];
 const C1_SYNTHETIC = [167, 99, 133];
 // transicc -i tests/fixtures/icc/DisplayP3-v4.icc, RGB 76.5 153 25.5: 36.4280 155.2412 0.0000.
 const P3_COLOUR = [36, 155, 0];
+// transicc -i tests/fixtures/icc/Rec2020-v4.icc, RGB 76.5 153 25.5: 0.0000 169.8755 0.0000.
+const REC2020_COLOUR = [0, 170, 0];
 // CMYK 0 30 0 0 through the built-in profile, transicc: 248.6031 193.4747 217.1712; at 0 70 0 0, a tint read backwards, it is far darker.
 const MAGENTA_30_BUILT_IN = [249, 193, 217];
 
@@ -421,6 +425,52 @@ describe('kept spaces', () => {
     expect(warnings.map(warning => warning.kind)).toStrictEqual(['default-space-unusable']);
     expect(displayP3Bytes.length).toBe(480);
     expect(colours.keptBytes).toBe(480);
+  });
+
+  it('drops what it kept when an edit stores another object under a reference it read', () => {
+    // The edit replaces object 100, the ICCBased space's Display P3 profile, with object 101's Rec. 2020 profile, and object 102, the output intent's FOGRA28L profile, with object 103's synthetic one.
+    const drawn = inOperation(() => {
+      const document = loadDocument(
+        textPdfBytes({
+          pages: [{ content: `/P cs 0.3 0.6 0.1 sc 0 0 1 1 re f ${C1} k 0 0 1 1 re f`, resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
+          objects: [iccStream(100, 3, displayP3Bytes), iccStream(101, 3, rec2020Bytes), iccStream(102, 4, fograBytes), iccStream(103, 4, syntheticBytes)],
+          catalog: outputIntents(['GTS_PDFX', 102]),
+        }),
+      );
+      const internals = internalsOf(document);
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const colours = new RenderColours(internals, document.catalog());
+      const draw = (): Array<Array<number> | string> => {
+        const shownColours: Array<Array<number> | string> = [];
+        interpretPage(internals, 0, {
+          paint: event => {
+            const [use] = event.colorSpaces;
+            if (use !== undefined) {
+              shownColours.push(shown({ space: colours.resolve(use.space, event.resources), components: use.components }));
+            }
+            return undefined;
+          },
+        });
+        return shownColours;
+      };
+      const before = draw();
+      for (const [from, to] of [
+        [101, 100],
+        [103, 102],
+      ] as const) {
+        const replacement = internals.objects.deref(pdfReference(from, 0));
+        if (replacement !== undefined) {
+          internals.objects.set(pdfReference(to, 0), replacement);
+        }
+      }
+      return [before, draw()];
+    });
+    expect(drawn).toStrictEqual([
+      [P3_COLOUR, C1_FOGRA],
+      [REC2020_COLOUR, C1_SYNTHETIC],
+    ]);
   });
 
   it('keeps 256 spaces and drops them all for the 257th', () => {

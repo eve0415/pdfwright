@@ -274,7 +274,7 @@ const retained = (view: Uint8Array): number => view.buffer.byteLength;
  * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`.
  * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent, else as sRGB; DeviceGray through DefaultGray, else a Gray output intent, else as sRGB's grey axis.
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
- * The resolver keeps up to 256 resolved spaces, keyed by the space object or family name and the resources, whose conversions hold up to 16 MiB in all, and drops them all when either bound would be passed, keeping a space that alone holds more. A space counts the whole buffer of each ICC profile and decoded function stream it holds, and its Indexed lookups, copied to the bytes their entries use, and palettes; a part that two kept spaces hold is counted for each. ICC conversions of kept spaces are shared by profile stream, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept. Each space keeps up to 1,024 colours converted for paints, and the output intent's conversion and the device conversions live as long as the resolver. It reads objects under the running operation, which decoding streams charges.
+ * The resolver keeps up to 256 resolved spaces, keyed by the space object or family name and the resources, whose conversions hold up to 16 MiB in all, and drops them all when either bound would be passed, keeping a space that alone holds more. A space counts the whole buffer of each ICC profile and decoded function stream it holds, and its Indexed lookups, copied to the bytes their entries use, and palettes; a part that two kept spaces hold is counted for each. An edit of the document's objects drops the kept spaces and the output intent read. ICC conversions of kept spaces are shared by profile stream, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept. Each space keeps up to 1,024 colours converted for paints, and the output intent's conversion and the device conversions live as long as the resolver. It reads objects under the running operation, which decoding streams charges.
  */
 export class RenderColours {
   private readonly document: FontSource;
@@ -289,11 +289,14 @@ export class RenderColours {
   private srgbProfile: IccProfile | undefined;
   private intent: { readonly family: DeviceFamily; readonly converter: Converter } | undefined | 'unread';
   private readonly devices = new Map<DeviceFamily, Converter>();
+  // The document's object revision when the kept spaces and the output intent were read.
+  private revision: number;
 
   constructor(document: FontSource, catalog: PdfDictionaryEntries | undefined) {
     this.document = document;
     this.catalog = catalog;
     this.intent = 'unread';
+    this.revision = document.objects.objectRevision;
   }
 
   /** The bytes the kept spaces' conversions are counted as holding, at most 16 MiB unless one space alone holds more. */
@@ -303,6 +306,15 @@ export class RenderColours {
 
   /** The conversion of colours in `space`, a colour space as a paint event's `ColorSpaceUse.space` gives it, with `resources` the paint's resource dictionary, whose ColorSpace entries supply the Default spaces. */
   resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): RenderSpace {
+    // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
+    if (this.document.objects.objectRevision !== this.revision) {
+      this.revision = this.document.objects.objectRevision;
+      this.kept = new Map();
+      this.iccKept = new Map();
+      this.keptSpaces = 0;
+      this.counted = 0;
+      this.intent = 'unread';
+    }
     return this.resolved(space, resources, { depth: 0, defaults: true }).space;
   }
 
