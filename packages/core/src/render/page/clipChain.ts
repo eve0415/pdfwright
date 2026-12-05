@@ -23,6 +23,13 @@ interface BuiltNode {
   readonly bytes: number;
 }
 
+// A node of the current chain: what it built, the record of its parent in the chain, undefined under the root clip, and whether it is still in the chain.
+interface ChainRecord {
+  readonly built: BuiltNode;
+  readonly parent: ChainRecord | undefined;
+  live: boolean;
+}
+
 const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
@@ -64,13 +71,13 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
  * Each node found under a failed node is remembered as failed too, so that a later walk up a chain stops at the first such node: every node is walked a bounded number of times however deep the chain under a failed node grows.
- * The failed nodes are held weakly, so that a node the content no longer reaches, once Q has restored the clip above it, can be collected.
+ * The interpreter's nodes, and the paths they keep, are held weakly, built and failed alike, so that a node the content no longer reaches, once Q has restored the clip above it, can be collected even while its record is still in the current chain: the chain keeps only its own records, one per node of the chain of the last paint, at most the interpreter's `maxClipPaths` nodes, each a few hundred bytes beside its mask, until the next paint moves the chain or `release` is called.
  */
 export class ClipChain {
-  private readonly nodes = new Map<DrawClip, BuiltNode>();
+  private nodes = new WeakMap<DrawClip, ChainRecord>();
   private broken = new WeakSet<DrawClip>();
-  // The deepest node of the chain whose nodes are all built, or undefined for the root clip.
-  private current: DrawClip | undefined;
+  // The record of the deepest node of the chain whose nodes are all built, or undefined for the root clip.
+  private current: ChainRecord | undefined;
 
   private readonly surface: FillSurface;
   private readonly root: Clip;
@@ -86,45 +93,52 @@ export class ClipChain {
 
   /** The clip a paint under `node` is drawn with, `failed` when a node of its chain could not be built for an earlier paint; throws what building a node of a new chain throws. */
   clipFor(node: DrawClip | undefined): Clip | 'failed' {
-    if (node === this.current) {
-      return this.clipOf(node);
+    const record = this.recordOf(node);
+    if (record === this.current && (node === undefined || record !== undefined)) {
+      return this.clipOf(record);
     }
     const unbuilt: Array<DrawClip> = [];
     let common = node;
-    while (common !== undefined && !this.nodes.has(common)) {
+    let commonRecord = record;
+    while (common !== undefined && commonRecord === undefined) {
       if (this.broken.has(common)) {
         this.fail(unbuilt);
         return 'failed';
       }
       unbuilt.push(common);
       common = common.parent;
+      commonRecord = this.recordOf(common);
     }
-    // Only the current chain's nodes are kept, so the nodes from the current one up to the common ancestor leave it.
-    for (let old = this.current; old !== undefined && old !== common; old = old.parent) {
-      this.drop(old);
+    // Only the current chain's records are kept, so the records from the current one up to the common ancestor's leave it.
+    for (let old = this.current; old !== undefined && old !== commonRecord; old = old.parent) {
+      old.live = false;
+      this.surface.memory.release(old.built.bytes);
     }
-    this.current = common;
+    this.current = commonRecord;
     for (let index = unbuilt.length - 1; index >= 0; index--) {
       const next = unbuilt[index];
       if (next === undefined) {
         break;
       }
+      let built: BuiltNode;
       try {
-        this.nodes.set(next, this.build(next, this.clipOf(next.parent)));
+        built = this.build(next, this.clipOf(this.current));
       } catch (error: unknown) {
         this.fail(unbuilt.slice(0, index + 1));
         throw error;
       }
-      this.current = next;
+      this.current = { built, parent: this.current, live: true };
+      this.nodes.set(next, this.current);
     }
-    return this.clipOf(node);
+    return this.clipOf(this.current);
   }
 
   /** Releases every mask's reservation; the chain is empty afterwards. */
   release(): void {
-    for (const node of this.nodes.keys()) {
-      this.drop(node);
+    for (let old = this.current; old !== undefined; old = old.parent) {
+      this.surface.memory.release(old.built.bytes);
     }
+    this.nodes = new WeakMap();
     this.broken = new WeakSet();
     this.current = undefined;
   }
@@ -135,16 +149,13 @@ export class ClipChain {
     }
   }
 
-  private drop(node: DrawClip): void {
-    const built = this.nodes.get(node);
-    if (built !== undefined) {
-      this.nodes.delete(node);
-      this.surface.memory.release(built.bytes);
-    }
+  private recordOf(node: DrawClip | undefined): ChainRecord | undefined {
+    const record = node === undefined ? undefined : this.nodes.get(node);
+    return record?.live === true ? record : undefined;
   }
 
-  private clipOf(node: DrawClip | undefined): Clip {
-    return node === undefined ? this.root : (this.nodes.get(node)?.clip ?? NOTHING);
+  private clipOf(record: ChainRecord | undefined): Clip {
+    return record === undefined ? this.root : record.built.clip;
   }
 
   // The box a node's mask covers: its own pixel box within the parent's rectangle, the parent's mask and the buffer.

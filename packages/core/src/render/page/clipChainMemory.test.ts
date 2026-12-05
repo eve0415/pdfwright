@@ -185,6 +185,16 @@ describe('the masks a clip chain reserves', () => {
       expect(memory.usedBytes).toBe(0);
     });
   });
+
+  it('builds and reserves again the nodes of a chain it left, when a paint asks for that chain once more', () => {
+    chainOf(({ chain, memory }) => {
+      const first = chain.clipFor(inner);
+      chain.clipFor(pathNode(triangle(1), undefined));
+      const again = chain.clipFor(inner);
+      expect({ again, held: memory.usedBytes }).toStrictEqual({ again: first, held: 16 + 9 + 4 });
+      expect(again).not.toBe(first);
+    });
+  });
 });
 
 // A node whose parents are read through a count, so that how far a walk goes is seen.
