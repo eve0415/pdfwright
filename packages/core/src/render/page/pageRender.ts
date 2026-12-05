@@ -10,7 +10,7 @@ import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
 import { clipCoverage } from '../clip.ts';
-import { compositeKnockout, compositeSpan } from '../composite.ts';
+import { compositeBand, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
@@ -34,11 +34,7 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
   width,
   height,
   composite: (band, coverage, colour) => {
-    const stride = band.right - band.left;
-    for (let y = band.top; y < band.bottom; y++) {
-      const row = (y - band.top) * stride;
-      compositeSpan(rgba, y * width + band.left, coverage.subarray(row, row + stride), colour);
-    }
+    compositeBand(rgba, width, band, coverage, colour);
   },
   knockout: (fill, stroke) => {
     compositeKnockout(rgba, width, fill, stroke);

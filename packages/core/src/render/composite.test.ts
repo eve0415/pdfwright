@@ -3,7 +3,7 @@ import type { KnockoutPart } from './composite.ts';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { compositeKnockout, compositeSpan } from './composite.ts';
+import { compositeBand, compositeKnockout, compositeSpan } from './composite.ts';
 
 it('composites an sRGB span over straight alpha and leaves pixels outside the span untouched', () => {
   const rgba = Uint8ClampedArray.of(0, 0, 0, 0, 80, 180, 220, 96, 1, 2, 3, 255, 255, 255, 255, 255, 9, 9, 9, 255);
@@ -80,5 +80,49 @@ describe('compositeKnockout', () => {
         }),
       );
     });
+  });
+});
+
+// A 4 by 3 buffer whose pixels are all distinct, so that a row written at the wrong offset or with the wrong coverage shows.
+const backdrop = (): Uint8ClampedArray => Uint8ClampedArray.from({ length: 4 * 3 * 4 }, (_, index) => (index % 4 === 3 ? 96 + index : index * 5));
+
+describe('compositeBand', () => {
+  // A 3 by 2 band from column 1, row 1 of the buffer.
+  const band = { left: 1, top: 1, right: 4, bottom: 3 };
+  const coverage = Uint8Array.of(191, 0, 255, 64, 128, 1);
+  const colour = [200, 100, 20, 128] as const;
+
+  it('composites each row of the band as compositeSpan composites it, and leaves every pixel outside the band untouched', () => {
+    const rgba = backdrop();
+    compositeBand(rgba, 4, band, coverage, colour);
+    const expected = backdrop();
+    compositeSpan(expected, 5, coverage.slice(0, 3), colour);
+    compositeSpan(expected, 9, coverage.slice(3, 6), colour);
+    expect([...rgba]).toStrictEqual([...expected]);
+    expect([...rgba]).not.toStrictEqual([...backdrop()]);
+  });
+
+  it('takes a band that reaches the right and bottom edges of the buffer, and refuses one a pixel past either', () => {
+    const rgba = backdrop();
+    expect(() => {
+      compositeBand(rgba, 4, band, coverage, colour);
+    }).not.toThrow();
+    expect(() => {
+      compositeBand(rgba, 4, { left: 2, top: 1, right: 5, bottom: 3 }, coverage, colour);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeBand(rgba, 4, { left: 1, top: 2, right: 4, bottom: 4 }, coverage, colour);
+    }).toThrow(RangeError);
+  });
+
+  it("refuses a coverage whose length is not the band's area, or a band that starts before the buffer", () => {
+    const rgba = backdrop();
+    expect(() => {
+      compositeBand(rgba, 4, band, coverage.slice(0, 5), colour);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeBand(rgba, 4, { left: -1, top: 1, right: 2, bottom: 3 }, coverage, colour);
+    }).toThrow(RangeError);
+    expect([...rgba]).toStrictEqual([...backdrop()]);
   });
 });

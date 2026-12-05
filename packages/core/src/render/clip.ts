@@ -119,12 +119,18 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rec
   const stride = band.right - band.left;
   const maskStride = mask === undefined ? 0 : mask.bounds.right - mask.bounds.left;
   coverage.fill(0, 0, (box.top - band.top) * stride);
+  coverage.fill(0, (box.bottom - band.top) * stride);
+  const sides = box.left > band.left || box.right < band.right;
+  // Rows whose columns all lie inside the box are left as they are when nothing is multiplied in.
+  if (!sides && rectangle === 'clipped' && mask === undefined) {
+    return;
+  }
   for (let y = box.top; y < box.bottom; y++) {
     const row = (y - band.top) * stride;
-    const start = row + box.left - band.left;
-    const end = row + box.right - band.left;
-    coverage.fill(0, row, start);
-    coverage.fill(0, end, row + stride);
+    if (sides) {
+      coverage.fill(0, row, row + box.left - band.left);
+      coverage.fill(0, row + box.right - band.left, row + stride);
+    }
     if (rectangle === 'clipped' && mask === undefined) {
       continue;
     }
@@ -137,5 +143,4 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rec
       source++;
     }
   }
-  coverage.fill(0, (box.bottom - band.top) * stride);
 };
