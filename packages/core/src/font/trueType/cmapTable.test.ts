@@ -682,6 +682,16 @@ describe('readCmapSubtable', () => {
     expect([lookup(twins, 3, 1)(0x41), lookup(twins, 1, 0)(0x41)]).toStrictEqual([7, 6]);
   });
 
+  it('gives no lookup when the first of two records with the same platform and encoding is in a format that is not read, and does not read the second', () => {
+    const twins = cmapTable([
+      [3, 1, [...u16(2, 6, 0)]],
+      [3, 1, format6(0x41, [8])],
+      [1, 0, format0([[0x41, 6]])],
+    ]);
+    expect(readCmapSubtable(Uint8Array.from(twins), 3, 1)).toBeUndefined();
+    expect(lookup(twins, 1, 0)(0x41)).toBe(6);
+  });
+
   describe('format 0', () => {
     // Codes to distinct glyphs, none in the order of its code; 0x44 is mapped to glyph 0 explicitly. A format 6 subtable follows, whose bytes a lookup past code 255 would read.
     const MAPPED = [
