@@ -600,6 +600,14 @@ describe('edges far outside the page', () => {
   });
 });
 
+// A path of `lines` lines whose points all lie beyond the page's top left corner, so that the guard band would merge them into nothing: a path is refused by the lines and curves it records, 65,536 at most, whatever the guard band would leave of them.
+const cornerLines = (lines: number): string =>
+  `-10 -10 m ${Array.from({ length: lines }, (_, index) => (index % 2 === 0 ? '-20 -20 l' : '-10 -10 l')).join(' ')}`;
+const refused = (sequence: number) => {
+  const detail: unknown = expect.stringContaining(`paint ${String(sequence)} is not drawn`);
+  return { kind: 'paint-not-drawn', detail, reason: 'render-path-segments' };
+};
+
 describe('paths that cannot be drawn', () => {
   // 1e200 × 1e200 overflows, so the second cm makes the matrix's scale infinite and the rectangle's device coordinates not finite; the fill after Q is drawn.
   it('skips a path with a non-finite device coordinate with one warning and draws the rest', () => {
@@ -607,6 +615,19 @@ describe('paths that cannot be drawn', () => {
     const detail: unknown = expect.stringContaining('paint 0 is not drawn');
     expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail }]);
     expect(rowsOf(page, [])).toStrictEqual(['....', '.##.', '.##.', '....']);
+  });
+
+  it.each([
+    { name: 'a fill', paint: 'f', sequence: 0 },
+    { name: 'a stroke', paint: 'S', sequence: 0 },
+    // The clip is built at the next paint, the fill after it.
+    { name: 'a clip', paint: 'W n 0 0 4 4 re f', sequence: 1 },
+  ])('draws $name of 65,536 recorded lines and refuses one of 65,537 before drawing the rest', ({ paint, sequence }) => {
+    const pages = [65_536, 65_537].map(lines => render(`q ${cornerLines(lines)} ${paint} Q 1 1 2 2 re f`, 4, 4));
+    expect(pages.map(page => ({ warnings: page.warnings, rows: rowsOf(page, []) }))).toStrictEqual([
+      { warnings: [], rows: ['....', '.##.', '.##.', '....'] },
+      { warnings: [refused(sequence)], rows: ['....', '.##.', '.##.', '....'] },
+    ]);
   });
 
   // ISO 32000-1:2008, 8.4.3.6 allows each length, 1e308 is finite, but the pattern's period 2e308 is not.

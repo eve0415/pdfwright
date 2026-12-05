@@ -12,7 +12,7 @@ import { flattenPath } from '../flatten.ts';
 import { guardBandPath } from '../guardBand.ts';
 import { bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
 
-import { mapSubpaths, rawSubpaths } from './drawPath.ts';
+import { checkRecordedSegments, mapSubpaths, rawSubpaths } from './drawPath.ts';
 import { shapePath } from './drawText.ts';
 import { chargedScan, flatSegments, geometry } from './pageRender.ts';
 
@@ -183,6 +183,7 @@ export class ClipChain {
   }
 
   private pathNode(node: Extract<DrawClip, { readonly kind: 'path' }>, parent: Clip): BuiltNode {
+    checkRecordedSegments(node.path);
     const subpaths = mapSubpaths(rawSubpaths(node.path), multiply(node.path.matrix, this.device));
     checkSubpaths(subpaths);
     if (subpaths.every(({ segments }) => segments.every(segment => segment.kind === 'line'))) {

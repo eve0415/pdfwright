@@ -8,8 +8,10 @@ import type { FillSurface } from './pageRender.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { DashPattern } from '../dash.ts';
 import { flattenPath } from '../flatten.ts';
+import { MAX_PATH_SEGMENTS } from '../path.ts';
 import { strokePath } from '../stroke.ts';
 
 import { fillDevicePath, geometry } from './pageRender.ts';
@@ -53,6 +55,22 @@ export const rawSubpaths = (path: RawPath): ReadonlyArray<PathSubpath> => {
   return subpaths;
 };
 
+/**
+ * Throws ResourceLimitError `render-path-segments` for a recorded path of more lines and curves than a flattened path holds, 65,536, before any of its points is mapped: each line and curve flattens to at least one segment.
+ * The count is of the recorded segments, so a path past it is refused even where the guard band would merge its lines far outside the page.
+ */
+export const checkRecordedSegments = (path: RawPath): void => {
+  let segments = 0;
+  for (const verb of path.verbs) {
+    if (verb === PATH_LINE || verb === PATH_CURVE) {
+      segments++;
+    }
+  }
+  if (segments > MAX_PATH_SEGMENTS) {
+    throw new ResourceLimitError('render-path-segments', `A path of ${String(segments)} lines and curves exceeds ${String(MAX_PATH_SEGMENTS)} segments.`);
+  }
+};
+
 const mapPoint = ([a, b, c, d, e, f]: Matrix, { x, y }: Point): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
 /** The subpaths with every point and control point mapped by `matrix` (ISO 32000-1:2008, 8.3.4). */
@@ -67,11 +85,12 @@ export const mapSubpaths = (subpaths: ReadonlyArray<PathSubpath>, matrix: Matrix
     closed,
   }));
 
-/** Fills a recorded path by `rule` (ISO 32000-1:2008, 8.5.3.3), its user-space points mapped by the path's matrix and then `device`. */
+/** Fills a recorded path by `rule` (ISO 32000-1:2008, 8.5.3.3), its user-space points mapped by the path's matrix and then `device`; checkRecordedSegments refuses a path of too many segments first. */
 export const fillRawPath = (surface: FillSurface, clip: Clip, path: RawPath, rule: FillRule, device: Matrix, colour: Colour, alpha: number): void => {
   if (alpha === 0) {
     return;
   }
+  checkRecordedSegments(path);
   const fillPath: DevicePath = { subpaths: mapSubpaths(rawSubpaths(path), multiply(path.matrix, device)), fillRule: rule };
   fillDevicePath(surface, fillPath, undefined, clip, colour, alpha);
 };
@@ -248,7 +267,11 @@ export const strokeUserPath = (
   });
 };
 
-/** Strokes a recorded path (ISO 32000-1:2008, 8.5.3.2) with its user-space points and the line parameters of the state, as strokeUserPath does under the path's matrix followed by `device`. */
+/** Strokes a recorded path (ISO 32000-1:2008, 8.5.3.2) with its user-space points and the line parameters of the state, as strokeUserPath does under the path's matrix followed by `device`; checkRecordedSegments refuses a path of too many segments first. */
 export const strokeRawPath = (surface: FillSurface, clip: Clip, path: RawPath, device: Matrix, line: LineStyle, colour: Colour, alpha: number): void => {
+  if (alpha === 0) {
+    return;
+  }
+  checkRecordedSegments(path);
   strokeUserPath(surface, clip, rawSubpaths(path), multiply(path.matrix, device), line, colour, alpha);
 };
