@@ -1,6 +1,9 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { OpenTypeFont } from '../../font/fontFile/parseOpenTypeFont.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
+import type { FontSource } from '../../font/fontValues.ts';
+import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
 import type { GlyphOutlineResult } from './fontOutlines.ts';
 import type { GlyphPath } from './glyphPath.ts';
 
@@ -258,14 +261,14 @@ const compare = (actual: GlyphPath, expected: GlyphPath): Comparison => {
   return Number.isNaN(deviation) ? { kind: 'unpaired', detail: 'a coordinate is not a number' } : { kind: 'paired', deviation };
 };
 
-// Tolerances, in font units, from how FreeType's FT_LOAD_NO_SCALE outlines hold whole units where this library keeps doubles; each bound is the largest error FreeType's integer arithmetic can make, and the largest deviation measured over every face below comes within a tenth of it.
-// A TrueType point is a whole unit, and FT_Outline_Decompose halves the sum of two of them for an implied midpoint, which can be half a unit from the exact one: measured, 0.5.
+// Tolerances, in font units, from how FreeType's FT_LOAD_NO_SCALE outlines hold whole units where this library keeps doubles; each bound is the largest error FreeType's integer arithmetic can make, and the largest deviation measured over every face below comes within a tenth of it. Both sides place a TrueType outline at its first phantom point, so the comparison moves neither; the glyphs of the embedded-font pages deviate by 0.
+// A TrueType point is a whole unit, its placement moves it by a whole unit, and FT_Outline_Decompose halves the sum of two of them for an implied midpoint, which can be half a unit from the exact one: measured, 0.5 in every face but IPAGothic and IPAPGothic, which deviate by 0.
 const TRUETYPE_TOLERANCE = 0.5;
 // FreeType truncates a CFF point to the unit below, and Loma's charstrings place points at fractions of a unit (those of Noto CJK, URW and Unifont lie on whole units): measured, 0.97.
 const CFF_TOLERANCE = 1;
 // A TrueType component placed by a scale or 2 × 2 matrix has each coordinate rounded by FreeType, once for each product it sums, before an implied midpoint halves the sum of two such coordinates: measured, 1.41 in FreeMonoBold and 1.05 in FreeMono, whose composites rotate components by 45 degrees, and 0.90 in WenQuanYi Zen Hei.
 const SCALED_COMPOSITE_TOLERANCE = 1.5;
-// A wrong contour start, implied midpoint, component matrix entry, curve control point or default FontMatrix moves some coordinate of these faces by more than these tolerances.
+// A wrong contour start, implied midpoint, component matrix entry, curve control point or default FontMatrix moves some coordinate of these faces by more than these tolerances, as does an outline left at its glyf coordinates in DejaVu, FreeFont and WenQuanYi Zen Hei, whose lsb differs from xMin, or a composite placed by its own phantom points rather than those of its USE_MY_METRICS component in FreeSans and FreeSansBold.
 
 // The first 2,000 glyphs of a face and every 37th after them.
 const sampled = (glyphCount: number): Array<number> =>
@@ -299,8 +302,6 @@ const tableOf = (tables: Tables, tag: string): Uint8Array => {
   return table;
 };
 
-const signed16 = (value: number): number => (value >= 0x80_00 ? value - 0x1_00_00 : value);
-
 // The byte range of a glyph's glyf entry, from loca (OpenType loca: Offset16 values holding half the offset, or Offset32 values).
 const glyfEntry = (tables: Tables, glyph: number): readonly [number, number] => {
   const long = sfntReader(tableOf(tables, 'head')).u16(50) === 1;
@@ -329,26 +330,6 @@ const componentsOf = (tables: Tables, glyph: number): Array<readonly [flags: num
 // Whether a glyph places a component, at any depth, through a scale or 2 × 2 matrix.
 const scaledComposite = (tables: Tables, glyph: number, depth = 0): boolean =>
   depth <= 16 && componentsOf(tables, glyph).some(([flags, component]) => (flags & 0xc8) !== 0 || scaledComposite(tables, component, depth + 1));
-
-// The x FreeType moves a TrueType glyph's outline by, where this library keeps the glyf coordinates: FreeType puts the origin at the first phantom point, xMin − lsb, from the xMin of the glyph's glyf header and the lsb of its hmtx entry, and for a composite takes the phantom points of the last component that carries USE_MY_METRICS (0x0200). The two agree wherever a font's lsb equals xMin; in the faces installed they differ by a unit at most.
-const originShift = (tables: Tables, glyph: number, depth = 0): number => {
-  const metrics = componentsOf(tables, glyph).findLast(([flags]) => (flags & 0x02_00) !== 0);
-  if (metrics !== undefined && depth < 16) {
-    return originShift(tables, metrics[1], depth + 1);
-  }
-  const [start, end] = glyfEntry(tables, glyph);
-  const hmtx = tables.get('hmtx');
-  const hhea = tables.get('hhea');
-  if (end === start || hmtx === undefined || hhea === undefined) {
-    return 0;
-  }
-  const longMetrics = sfntReader(hhea).u16(34);
-  const lsb = signed16(sfntReader(hmtx).u16(glyph < longMetrics ? 4 * glyph + 2 : 4 * longMetrics + 2 * (glyph - longMetrics)));
-  return signed16(sfntReader(tableOf(tables, 'glyf')).u16(start + 2)) - lsb;
-};
-
-// FreeType's outline of a TrueType glyph moved back to the glyf coordinates.
-const atGlyfOrigin = (tables: Tables, glyph: number, outline: GlyphPath): GlyphPath => transformPath(outline, [1, 0, 0, 1, originShift(tables, glyph), 0]);
 
 // The matrix from a CFF glyph's charstring units to the face's font units, the FontMatrix times unitsPerEm.
 const toFontUnits = ([a, b, c, d, e, f]: Matrix, unitsPerEm: number): Matrix => [
@@ -516,8 +497,7 @@ describe('glyph outlines against FreeType', () => {
       const glyphs = sampled(outlines.glyphCount);
       const expected = await freeTypeOf(file, face, glyphs);
       expect(expected.unitsPerEm).toBe(outlines.unitsPerEm);
-      const placed = expected.glyphs.map((reference, index) => ({ ...reference, path: atGlyfOrigin(tables, glyphs[index] ?? 0, reference.path) }));
-      const { found, compared } = disagreements(glyphs, placed, glyph => ({
+      const { found, compared } = disagreements(glyphs, expected.glyphs, glyph => ({
         path: outlines.outline(glyph).path,
         tolerance: scaledComposite(tables, glyph) ? SCALED_COMPOSITE_TOLERANCE : TRUETYPE_TOLERANCE,
       }));
@@ -541,16 +521,21 @@ const bareCffAdvances = async (file: string, face: number, glyphs: ReadonlyArray
 };
 
 describe('glyph advances against FreeType', () => {
-  // FreeType gives a glyf glyph the advance of its hmtx entry, except that a composite whose component carries USE_MY_METRICS (0x0200) takes that component's, which the library does not read; every difference must be such a composite, and in the installed faces none differs.
+  // FreeType gives a glyf glyph the advance of its hmtx entry, and a composite whose components carry USE_MY_METRICS (0x0200) the advance of the last of them. In the installed faces no such component's hmtx advance differs from its composite's, so the outline comparison above, not this one, is what sees that rule.
   it.each(GLYF_FACES)(
-    'gives the hmtx advances FreeType gives the sampled glyphs of %s face %i, but for composites with USE_MY_METRICS',
+    'gives the advances FreeType gives the sampled glyphs of %s face %i',
     async (file, face) => {
       const tables = await tablesOf(file, face);
       const outlines = readTrueTypeOutlines(tag => tables.get(tag));
       const glyphs = sampled(outlines.glyphCount);
       const expected = await freeTypeOf(file, face, glyphs);
-      const differing = glyphs.filter((glyph, index) => outlines.outline(glyph).advance !== expected.glyphs[index]?.advance);
-      expect(differing.filter(glyph => !componentsOf(tables, glyph).some(([flags]) => (flags & 0x02_00) !== 0))).toStrictEqual([]);
+      expect(expected.glyphs.filter(glyph => glyph.error !== 0)).toStrictEqual([]);
+      const differing = glyphs.flatMap((glyph, index) => {
+        const advance = outlines.outline(glyph).advance;
+        const reference = expected.glyphs[index]?.advance;
+        return advance === reference ? [] : [[glyph, advance, reference] as const];
+      });
+      expect(differing).toStrictEqual([]);
     },
     300_000,
   );
@@ -679,14 +664,53 @@ const textPage = (font: OpenTypeFont, writingMode: 'horizontal' | 'vertical', te
   return document.save().toBytes();
 };
 
-/** What the library reads from a written page: each shown glyph with its font and outline, and the font program the page embeds. */
+/** What the library reads from a written page: each shown glyph with its font and outline, the font program the page embeds, and the width in glyph space the CIDFont's W and DW give each CID. */
 interface ReadPage {
   readonly shown: ReadonlyArray<{ readonly font: FontModel; readonly glyph: FontGlyph; readonly result: GlyphOutlineResult }>;
   readonly program: Uint8Array;
+  readonly recordedWidth: (cid: number) => number;
 }
 
 const FONT_FILE_2 = pdfName('FontFile2').bytes;
 const FONT_FILE_3 = pdfName('FontFile3').bytes;
+const WIDTHS = pdfName('W').bytes;
+const DEFAULT_WIDTH = pdfName('DW').bytes;
+
+const numeric = (value: PdfObject | undefined): number => {
+  if (value?.kind === 'integer') {
+    return value.value;
+  }
+  if (value?.kind === 'real' && typeof value.value === 'number') {
+    return value.value;
+  }
+  throw new TypeError('the CIDFont holds a width that is not a number');
+};
+
+// The widths a CIDFont's W array gives (ISO 32000-1:2008, 9.7.4.3), in its two forms `c [w1 w2 …]` and `cfirst clast w`, as a map from CID to width; DW, 1000 when absent, is the width of every other CID.
+const cidWidthsOf = ({ objects }: FontSource, dictionary: PdfDictionaryEntries): ((cid: number) => number) => {
+  const array = objects.deref(dictionary.get(WIDTHS));
+  const items = array?.kind === 'array' ? array.items.map(item => objects.deref(item)) : [];
+  const defaultWidth = dictionary.get(DEFAULT_WIDTH) === undefined ? 1000 : numeric(objects.deref(dictionary.get(DEFAULT_WIDTH)));
+  const widths = new Map<number, number>();
+  for (let at = 0; at < items.length;) {
+    const first = numeric(items[at]);
+    const next = items[at + 1];
+    if (next?.kind === 'array') {
+      for (const [offset, width] of next.items.entries()) {
+        widths.set(first + offset, numeric(objects.deref(width)));
+      }
+      at += 2;
+    } else {
+      const last = numeric(next);
+      const width = numeric(items[at + 2]);
+      for (let cid = first; cid <= last; cid++) {
+        widths.set(cid, width);
+      }
+      at += 3;
+    }
+  }
+  return cid => widths.get(cid) ?? defaultWidth;
+};
 
 // The page's text through the content interpreter, which loads each font's FontModel as text showing and extraction do, and each glyph's outline from fontOutlines with one cache for the document.
 const readPage = (bytes: Uint8Array): ReadPage => {
@@ -715,7 +739,14 @@ const readPage = (bytes: Uint8Array): ReadPage => {
     if (typeof program === 'string') {
       throw new TypeError(program);
     }
-    return { shown: shown.map(entry => ({ ...entry, result: outlines.outline(entry.glyph) })), program };
+    if (font.descendant === undefined) {
+      throw new Error('the page font has no CIDFont');
+    }
+    return {
+      shown: shown.map(entry => ({ ...entry, result: outlines.outline(entry.glyph) })),
+      program,
+      recordedWidth: cidWidthsOf(internals, font.descendant.dictionary),
+    };
   });
 };
 
@@ -733,7 +764,7 @@ describe('glyph outlines of the fonts this library embeds, against FreeType', ()
         return writingMode === 'vertical' ? source.font.verticalAlternate(glyph, { script: scriptOf(character) }) : glyph;
       });
       expect(new Set(sourceGlyphs).size).toBe(characters.length);
-      const { shown, program: embedded } = readPage(textPage(source.font, writingMode, text));
+      const { shown, program: embedded, recordedWidth } = readPage(textPage(source.font, writingMode, text));
       expect(shown.map(({ font }) => [font.subtype, font.descendant?.subtype, font.writingMode])).toStrictEqual(
         characters.map(() => ['Type0', program === 'cff' ? 'CIDFontType0' : 'CIDFontType2', writingMode === 'vertical' ? 1 : 0]),
       );
@@ -762,10 +793,7 @@ describe('glyph outlines of the fonts this library embeds, against FreeType', ()
       ) =>
         disagreements(
           indexes,
-          reference.glyphs.map((glyph, index) => ({
-            ...glyph,
-            path: scaled(tables === undefined ? glyph.path : atGlyfOrigin(tables, indexes[index] ?? 0, glyph.path), 1000 / reference.unitsPerEm),
-          })),
+          reference.glyphs.map(glyph => ({ ...glyph, path: scaled(glyph.path, 1000 / reference.unitsPerEm) })),
           (_, index) => ({
             path: outlines[index]?.path ?? { verbs: new Uint8Array(), points: new Float64Array() },
             tolerance:
@@ -778,9 +806,14 @@ describe('glyph outlines of the fonts this library embeds, against FreeType', ()
       expect(againstProgram.found).toStrictEqual([]);
       expect(againstFace.found).toStrictEqual([]);
       expect([againstProgram.compared, againstFace.compared]).toStrictEqual([characters.length, characters.length]);
-      expect(outlines.map(({ advance }) => typeof advance)).toStrictEqual(characters.map(() => 'number'));
-      for (const [index, { advance }] of outlines.entries()) {
-        expect(advance).toBeCloseTo(((fromProgram.glyphs[index]?.advance ?? Number.NaN) * 1000) / fromProgram.unitsPerEm, 9);
+      expect(outlines.map(({ programAdvance, pdfWidth }) => [typeof programAdvance, typeof pdfWidth])).toStrictEqual(
+        characters.map(() => ['number', 'number']),
+      );
+      for (const [index, { programAdvance, pdfWidth }] of outlines.entries()) {
+        expect(programAdvance).toBeCloseTo(((fromProgram.glyphs[index]?.advance ?? Number.NaN) * 1000) / fromProgram.unitsPerEm, 9);
+        const cid = shown[index]?.glyph.cid;
+        expect(cid).toBeTypeOf('number');
+        expect(pdfWidth).toBeCloseTo(cid === undefined ? Number.NaN : recordedWidth(cid), 9);
       }
     },
     120_000,
