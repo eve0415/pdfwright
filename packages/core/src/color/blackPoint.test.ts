@@ -179,6 +179,20 @@ describe('an output profile that converts only from device values', () => {
     const compensated = converted(inkOnly, xyzDestination(), options('relativeColorimetric', true), input);
     expect(compensated).toStrictEqual(converted(inkOnly, xyzDestination(), options('relativeColorimetric', false), input));
   });
+
+  // The perceptual round trip needs a perceptual BToA table, BToA0: a colorimetric BToA1 alone does not make one.
+  it('reads the black of one whose only BToA table is colorimetric as zero too', () => {
+    const colorimetricOnly = iccProfile({
+      header: { profileClass: 'output', colorSpace: 'CMYK', pcs: 'Lab' },
+      colorants: undefined,
+      trc: undefined,
+      deviceToPcs: { 0: lut8(4, 3, bits => [255 - 51 * bits.filter(bit => bit === 1).length, 128, 128]) },
+      pcsToDevice: { 1: lut8(3, 4, ([lightness = 0]) => [0, 0, 0, (1 - lightness) * 255]) },
+    });
+    const input = [0.3, 0.6, 0.1, 0.05];
+    const compensated = converted(colorimetricOnly, xyzDestination(), options('relativeColorimetric', true), input);
+    expect(compensated).toStrictEqual(converted(colorimetricOnly, xyzDestination(), options('relativeColorimetric', false), input));
+  });
 });
 
 // Device value v gives lift + (1 - lift) · v on each D50 axis (ICC.1:2022, 10.18, Table 68, function type 2).

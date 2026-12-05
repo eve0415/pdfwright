@@ -21,7 +21,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
-import { pdfReference } from '../../object/pdfObject.ts';
+import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { gammaCurveTag, iccProfileBytes, matrixLutTag } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -461,6 +461,106 @@ const labTurns = (count: number): Array<RenderSpace> => {
 const sampled = (number: number, size: number): TestObject =>
   zeroStream(number, `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8`, size);
 
+describe('edges of the rules', () => {
+  it('clamps device and ICCBased components to their ranges, NaN to the minimum', () => {
+    const gray = converter('0 g 0 0 1 1 re f');
+    expect([1.5, -1, Number.NaN].map(value => rgb(gray.toSrgb([value])))).toStrictEqual([
+      [255, 255, 255],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]);
+    const p3 = converter('/P cs 1 1 1 sc 0 0 1 1 re f', '/ColorSpace<</P[/ICCBased 100 0 R]>>', [iccStream(100, 3, displayP3Bytes)]);
+    expect(p3.toSrgb([1.5, 1.5, 1.5])).toBe(p3.toSrgb([1, 1, 1]));
+  });
+
+  it('clamps Lab components to L* 0 to 100 and the a* and b* Range, and refuses a WhitePoint whose Y is not 1', () => {
+    // transicc -i *Lab: 50 100 -20 gives 249.8872 0.0000 156.8482, and 100 50 0 gives 255.0000 216.1479 255.0000.
+    const resources = '/ColorSpace<</L[/Lab<</WhitePoint[0.9642 1 0.8249]>>]/W[/Lab<</WhitePoint[0.9642 0.9 0.8249]>>]>>';
+    expect(fills('/L cs 50 150 -20 sc 0 0 1 1 re f 150 50 0 sc 0 0 1 1 re f /W cs 50 0 0 sc 0 0 1 1 re f', resources)).toStrictEqual([
+      [250, 0, 157],
+      [255, 216, 255],
+      'unreadable',
+    ]);
+  });
+
+  it('converts CalGray without a Gamma as gamma 1', () => {
+    // Y 0.3 under a D50 white is the sRGB grey 1.055 × 0.3^(1/2.4) − 0.055, 0.58386, which is 148.88 of 255.
+    expect(fills('/C cs 0.3 sc 0 0 1 1 re f', '/ColorSpace<</C[/CalGray<</WhitePoint[0.9642 1 0.8249]>>]>>')).toStrictEqual([[149, 149, 149]]);
+  });
+
+  it('takes a Default space that names its own family as that family', () => {
+    expect(fills(`${C1} k 0 0 1 1 re f`, '/ColorSpace<</DefaultCMYK/DeviceCMYK>>')).toStrictEqual([C1_BUILT_IN]);
+  });
+
+  it('applies the Default space to the underlying space of a Pattern space', () => {
+    const { paints } = paintsOf({ pages: [{ content: '/P cs /T scn 0 0 1 1 re f', resources: `/ColorSpace<</DefaultRGB${CAL_RGB}/P[/Pattern/DeviceRGB]>>` }] });
+    const space = paints[0]?.space;
+    const underlying = space?.kind === 'pattern' ? space.underlying : undefined;
+    expect(underlying === undefined ? undefined : rgb(underlying.toSrgb([0.3, 0.6, 0.1]))).toStrictEqual([95, 154, 13]);
+  });
+
+  it('takes the first output intent with a profile, and warns once of a damaged one for every device family', () => {
+    // The GTS_PDFX intent has no DestOutputProfile, so the GTS_PDFA1 intent's FOGRA28L profile applies.
+    const first = `/OutputIntents[<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier(Test)>> <</Type/OutputIntent/S/GTS_PDFA1/OutputConditionIdentifier(Test)/DestOutputProfile 100 0 R>>]`;
+    expect(fills(`${C1} k 0 0 1 1 re f`, '', [iccStream(100, 4, fograBytes)], first)).toStrictEqual([C1_FOGRA]);
+    const damaged = paintsOf({
+      pages: [{ content: `${C1} k 0 0 1 1 re f 0.2 0.4 0.6 rg 0 0 1 1 re f 0.2 g 0 0 1 1 re f` }],
+      objects: [{ number: 100, body: streamBody('/N 4', 'not a profile') }],
+      catalog: outputIntents(['GTS_PDFX', 100]),
+    });
+    expect(damaged.warnings.map(warning => warning.kind)).toStrictEqual(['output-intent-unusable']);
+  });
+
+  it('reads an Indexed space of hival 255 and refuses hival 256', () => {
+    // 256 entries of 3 bytes, the last one ff 80 00.
+    const lookup = `${'000000'.repeat(255)}ff8000`;
+    expect(
+      fills(
+        '/I cs 255 sc 0 0 1 1 re f /J cs 0 sc 0 0 1 1 re f',
+        `/ColorSpace<</I[/Indexed/DeviceRGB 255<${lookup}>]/J[/Indexed/DeviceRGB 256<${lookup}000000>]>>`,
+      ),
+    ).toStrictEqual([[255, 128, 0], 'unreadable']);
+  });
+
+  it('refuses Separation and DeviceN spaces without colorants, an alternate space or a tint transform', () => {
+    const resources =
+      '/ColorSpace<</A[/DeviceN[]/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]/B[/DeviceN[/A]5<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]/C[/Separation/S/DeviceGray]>>';
+    expect(fills('/A cs 0.5 sc 0 0 1 1 re f /B cs 0.5 sc 0 0 1 1 re f /C cs 0.5 sc 0 0 1 1 re f', resources)).toStrictEqual([
+      'unreadable',
+      'unreadable',
+      'unreadable',
+    ]);
+  });
+
+  it('refuses an ICCBased space of N 2 and falls back past an Alternate of another component count', () => {
+    // Object 101 is not a profile; its Alternate has four components where N is 3, so DeviceRGB applies.
+    const resources = '/ColorSpace<</A[/ICCBased 100 0 R]/B[/ICCBased 101 0 R]>>';
+    expect(
+      fills('/A cs 0.5 0.5 sc 0 0 1 1 re f /B cs 0.2 0.4 0.6 sc 0 0 1 1 re f', resources, [
+        iccStream(100, 2, displayP3Bytes),
+        { number: 101, body: streamBody('/N 3/Alternate/DeviceCMYK', 'not a profile') },
+      ]),
+    ).toStrictEqual(['unreadable', [51, 102, 153]]);
+  });
+
+  it('expands the abbreviations an inline image may use for a family', () => {
+    const colours = inOperation(() => {
+      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })));
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const resolver = new RenderColours(internals, undefined);
+      const gray = resolver.resolve(pdfName('G'), undefined);
+      const indexed = resolver.resolve(pdfArray([pdfName('I'), pdfName('RGB'), pdfInteger(1), pdfString(Uint8Array.of(0xff, 0, 0, 0, 0xff, 0))]), undefined);
+      return [gray, indexed].map((space, index) => (space.kind === 'colour' ? rgb(space.toSrgb([index === 0 ? 0.2 : 1])) : space.kind));
+    });
+    expect(colours).toStrictEqual([
+      [51, 51, 51],
+      [0, 255, 0],
+    ]);
+  });
+});
+
 describe('kept spaces', () => {
   it('counts an Indexed space as the lookup bytes its entries use and their palette, however long its lookup stream', () => {
     // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: 3 bytes of lookup and a 4-byte colour each, and DeviceRGB, kept by name, holds nothing.
@@ -669,6 +769,37 @@ describe('sample rows', () => {
       { number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1]/Range[0 1 0 1 0 1]', '{5 -2 roll pop pop}') },
     ]);
     expect(row(space, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1], 8, [9, 9, 51, 102, 153])).toStrictEqual([[51, 102, 153, 7]]);
+  });
+
+  it('converts a first all-zero CMYK pixel and keys that a base of 255 would join, each as itself', () => {
+    // 0 0 1 0 and 0 0 0 255 are one key in base 255 but not in base 256; a cache started at colour 0 would take the zero pixel's slot as black.
+    const cmyk = converter(`${C1} k 0 0 1 1 re f`);
+    const samples = [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 255];
+    const exact = [0, 4, 8].map(offset => [...rgb(cmyk.toSrgb(samples.slice(offset, offset + 4).map(sample => sample / 255))), 7]);
+    expect(row(cmyk, [0, 1, 0, 1, 0, 1, 0, 1], 8, samples)).toStrictEqual(exact);
+  });
+
+  it('reads a sample above 2^n − 1 as 2^n − 1', () => {
+    expect(row(converter('0 g 0 0 1 1 re f'), [0, 1], 1, [2, 3])).toStrictEqual([
+      [255, 255, 255, 7],
+      [255, 255, 255, 7],
+    ]);
+  });
+
+  it('refuses a pixel count, bit depth or Decode it cannot use', () => {
+    const gray = converter('0 g 0 0 1 1 re f');
+    for (const pixels of [-1, Number.NaN, 1.5]) {
+      expect(() => {
+        gray.rows([0, 1], 8)(new Uint8Array(4), new Uint8Array(16), pixels);
+      }).toThrow(InvalidArgumentError);
+    }
+    for (const [decode, bits] of [
+      [[0, 1], 3],
+      [[0, 1, 0, 1], 8],
+      [[0, Number.NaN], 8],
+    ] as const) {
+      expect(() => gray.rows(decode, bits)).toThrow(InvalidArgumentError);
+    }
   });
 
   it('refuses buffers too short for the pixels', () => {
