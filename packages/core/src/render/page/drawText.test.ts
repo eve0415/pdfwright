@@ -659,6 +659,31 @@ describe('coverage mode of glyphs', () => {
   );
 });
 
+// Glyph A is the rectangle 0 to 400 by 0 to 200 units, 4 by 2 pixels at 10 points; `copies` As are shown in render mode 7 at (1, 2) and `step` points apart, by a character spacing of step − 4, and the blue fill after ET, which builds the text clip, lies outside it at the top left corner, or the text object is ended with no paint after it and the clip is never built.
+const clipPage = (copies: number, step: number, paint: boolean): LoadedDocument =>
+  pageDocument({
+    content: `BT /F1 10 Tf 7 Tr ${String(step - 4)} Tc 1 2 Td (${'A'.repeat(copies)}) Tj ET${paint ? ' 0 0 1 rg 0 7 1 1 re f' : ''}`,
+    fonts: '/F1 100 0 R',
+    box: '0 0 120 8',
+    objects: trueTypeFont(100, trueTypeProgram([{ advance: 500 }, trueTypeBox(400, [0, 0, 400, 200])], [[0x41, 1]]), '/FirstChar 65/LastChar 65/Widths[400]'),
+  });
+
+// What building the text clip of a page charges: the page with the paint that builds it, less the same page without one.
+const clipCharge = (copies: number, step: number): number => charged(clipPage(copies, step, true)) - charged(clipPage(copies, step, false));
+
+describe('text clip charges', () => {
+  // A second A on the first adds, while the clip is built: its outline's 4 points × 16 bytes, charged as the union of the boxes is measured and again as it is scanned, 128; its 4 flattened segments × 16 = 64; its 4 by 2 band charged twice as cells, 16 / 4 = 4; and in the overlapping mode its 2 vertical edges × 2 rows × 64 samples = 256 sample-edge visits, 256 / 2 = 128. The union of the boxes, and so the mask, is the same: 324.
+  it('charges each glyph of a text clip its outline points as the boxes are measured and as it is scanned, whether its outline was read or cached', () => {
+    expect(clipCharge(2, 0) - clipCharge(1, 0)).toBe(324);
+    expect(clipCharge(3, 0) - clipCharge(2, 0)).toBe(324);
+  });
+
+  // Two As 100 points apart instead of 4 span a union box 100 + 4 pixels wide instead of 8, 2 rows high: 96 × 2 = 192 more mask pixels, charged as cells, 192 / 4 = 48; the glyphs themselves cost the same.
+  it('charges the pixels of the mask over the union of the glyph boxes', () => {
+    expect(clipCharge(2, 100) - clipCharge(2, 4)).toBe(48);
+  });
+});
+
 describe('glyph outline limits', () => {
   // Glyph 1 is a 200 by 300 box and glyph k + 1 places glyph k, so glyph 18 has 16 levels of composites below it and glyph 19 has 17.
   const chain = Array.from({ length: 18 }, (_, index): SyntheticGlyph => ({ advance: 300, components: [{ glyph: index + 1 }] }));

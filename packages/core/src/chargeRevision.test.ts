@@ -77,6 +77,9 @@ const expectedInputs = {
   dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
   segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
   imagePlaceholderSource: '01ef11f8902c166a0e096ac4a9d864c794d610d1ffdae5ffa53da48cfb26ef26',
+  repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
+  textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
+  textClipMaskSource: 'a1830c3e3dc38a537197ea6eda1cffca15962da673ac844ca21bdee3a3678ba2',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -517,7 +520,7 @@ const trueTypeProgram = (): Uint8Array =>
     ],
   });
 
-// A, B and A again at 20 points: the second A is taken from the outline cache, which charges nothing, so A's 4 points are read and held in its outline and B's 3 likewise, 14 points.
+// A, B and A again at 20 points: A's 4 points are read and held in its outline and B's 3 likewise, 14 points, and the second A is taken from the outline cache; each of the three draws charges its outline's points.
 const trueTypeTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (ABA) Tj ET', trueTypeFontObjects(program));
 
@@ -525,9 +528,21 @@ const trueTypeTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 const compositeGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 8 6 Td (C) Tj ET', trueTypeFontObjects(program));
 
-// A and B in render mode 7, which adds them to the clip: 2 clip glyphs in 1 clip node, each scanned into the mask in the overlapping mode, then a fill of the page within them.
+// A and B in render mode 7, which adds them to the clip: 2 clip glyphs in 1 clip node, each outline's points charged as the union of their boxes is measured and again as each is scanned into the mask in the overlapping mode, the mask's pixels charged as cells, then a fill of the page within them.
 const textClipSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 24 Tf 7 Tr 3 5 Td (AB) Tj ET 0 0 1 rg 0 0 40 30 re f', trueTypeFontObjects(program));
+
+// A shown eight times at 20 points: its outline is read once and taken from the cache seven times, and each of the eight draws charges its 4 points.
+const repeatedGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf -10 Tc 2 6 Td (AAAAAAAA) Tj ET', trueTypeFontObjects(program));
+
+// C, the composite of 7 points, shown six times on itself in render mode 7: each copy's points are charged as the union of the boxes is measured and again as it is scanned into the mask, which is small; then a fill of a corner within the clip.
+const textClipGlyphsSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', 'BT /F1 8 Tf 7 Tr -4.8 Tc 3 5 Td (CCCCCC) Tj ET 0 0 1 rg 0 0 5 5 re f', trueTypeFontObjects(program));
+
+// Two As 30 points apart in render mode 7: the mask over the union of their boxes spans the page between them, its pixels charged as cells, while the glyphs cover little of it; then a fill of a corner within the clip.
+const textClipMaskSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 7 Tr 25 Tc 3 2 Td (AA) Tj ET 0 0 1 rg 0 0 5 5 re f', trueTypeFontObjects(program));
 
 // A CFF font whose glyphs A (SID 34) and B (SID 35) are rectangles, embedded as FontFile3 with Subtype Type1C; showing A, B and A again builds two outlines of 5 points each.
 const cffProgram = (): Uint8Array =>
@@ -742,6 +757,9 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     dashedStrokeSource: dashedStrokeSource(),
     segmentLimitSource: segmentLimitSource(),
     imagePlaceholderSource: imagePlaceholderSource(),
+    repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
+    textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
+    textClipMaskSource: textClipMaskSource(trueTypeProgram()),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -908,6 +926,9 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.dashedStroke': rendered(inputs.dashedStrokeSource),
     'renderPage.segmentLimit': rendered(inputs.segmentLimitSource),
     'renderPage.imagePlaceholder': rendered(inputs.imagePlaceholderSource),
+    'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
+    'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
+    'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
