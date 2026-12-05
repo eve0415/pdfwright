@@ -22,6 +22,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
+import { writeGtsPdfxOutputIntent } from '../../pdfx/writeOutputIntent.ts';
 import { gammaCurveTag, iccProfileBytes, matrixLutTag } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -78,7 +79,7 @@ const paintsOf = (
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
-    const colours = new RenderColours(internals, document.catalog());
+    const colours = new RenderColours(internals);
     const paints: Array<Painted> = [];
     interpretPage(internals, 0, {
       paint: event => {
@@ -549,7 +550,7 @@ describe('edges of the rules', () => {
       if (internals === undefined) {
         throw new Error('the document has no internals');
       }
-      const resolver = new RenderColours(internals, undefined);
+      const resolver = new RenderColours(internals);
       const gray = resolver.resolve(pdfName('G'), undefined);
       const indexed = resolver.resolve(pdfArray([pdfName('I'), pdfName('RGB'), pdfInteger(1), pdfString(Uint8Array.of(0xff, 0, 0, 0, 0xff, 0))]), undefined);
       return [gray, indexed].map((space, index) => (space.kind === 'colour' ? rgb(space.toSrgb([index === 0 ? 0.2 : 1])) : space.kind));
@@ -593,22 +594,21 @@ describe('kept spaces', () => {
     expect(colours.keptBytes).toBe(480);
   });
 
-  it('drops what it kept when an edit stores another object under a reference it read', () => {
-    // The edit replaces object 100, the ICCBased space's Display P3 profile, with object 101's Rec. 2020 profile, and object 102, the output intent's FOGRA28L profile, with object 103's synthetic one.
-    const drawn = inOperation(() => {
-      const document = loadDocument(
-        textPdfBytes({
-          pages: [{ content: `/P cs 0.3 0.6 0.1 sc 0 0 1 1 re f ${C1} k 0 0 1 1 re f`, resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
-          objects: [iccStream(100, 3, displayP3Bytes), iccStream(101, 3, rec2020Bytes), iccStream(102, 4, fograBytes), iccStream(103, 4, syntheticBytes)],
-          catalog: outputIntents(['GTS_PDFX', 102]),
-        }),
-      );
-      const internals = internalsOf(document);
-      if (internals === undefined) {
-        throw new Error('the document has no internals');
-      }
-      const colours = new RenderColours(internals, document.catalog());
-      const draw = (): Array<Array<number> | string> => {
+  it('drops what it kept when an edit stores another object under a reference it read, or a new catalog', () => {
+    // The first edit replaces object 100, the ICCBased space's Display P3 profile, with object 101's Rec. 2020 profile, and object 102, the output intent's FOGRA28L profile, with object 103's synthetic one; the second writes a new catalog whose output intent embeds FOGRA28L again.
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `/P cs 0.3 0.6 0.1 sc 0 0 1 1 re f ${C1} k 0 0 1 1 re f`, resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
+        objects: [iccStream(100, 3, displayP3Bytes), iccStream(101, 3, rec2020Bytes), iccStream(102, 4, fograBytes), iccStream(103, 4, syntheticBytes)],
+        catalog: outputIntents(['GTS_PDFX', 102]),
+      }),
+    );
+    const internals = internalsOf(document);
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const draw = (colours: RenderColours): Array<Array<number> | string> =>
+      inOperation(() => {
         const shownColours: Array<Array<number> | string> = [];
         interpretPage(internals, 0, {
           paint: event => {
@@ -620,8 +620,10 @@ describe('kept spaces', () => {
           },
         });
         return shownColours;
-      };
-      const before = draw();
+      });
+    const colours = new RenderColours(internals);
+    const before = draw(colours);
+    inOperation(() => {
       for (const [from, to] of [
         [101, 100],
         [103, 102],
@@ -631,12 +633,11 @@ describe('kept spaces', () => {
           internals.objects.set(pdfReference(to, 0), replacement);
         }
       }
-      return [before, draw()];
     });
-    expect(drawn).toStrictEqual([
-      [P3_COLOUR, C1_FOGRA],
-      [REC2020_COLOUR, C1_SYNTHETIC],
-    ]);
+    const edited = draw(colours);
+    writeGtsPdfxOutputIntent(document, { outputProfile: fograBytes, outputConditionIdentifier: 'Test', info: 'Test condition', existing: 'replace' });
+    expect([before, edited, draw(colours)]).toStrictEqual([[P3_COLOUR, C1_FOGRA], [REC2020_COLOUR, C1_SYNTHETIC], draw(new RenderColours(internals))]);
+    expect(draw(colours)).toStrictEqual([REC2020_COLOUR, C1_FOGRA]);
   });
 
   it('keeps 256 spaces and drops them all for the 257th', () => {

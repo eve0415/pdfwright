@@ -1,4 +1,5 @@
 import type { ColorSource, ColorTransformOptions } from '../../color/createColorTransform.ts';
+import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { IccProfile } from '../../icc/iccProfile.ts';
@@ -102,6 +103,7 @@ const ROW_CACHE_SLOTS = 65_536;
 const MAX_SPACE_DEPTH = 32;
 
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
+const ROOT = pdfName('Root').bytes;
 const OUTPUT_INTENTS = pdfName('OutputIntents').bytes;
 const DEST_OUTPUT_PROFILE = pdfName('DestOutputProfile').bytes;
 const SUBTYPE = pdfName('S').bytes;
@@ -289,8 +291,7 @@ const retained = (view: Uint8Array): number => view.buffer.byteLength;
  * The resolver keeps up to 256 resolved spaces, keyed by the space object or family name and the resources, whose conversions hold up to 16 MiB in all, and drops them all when either bound would be passed, keeping a space that alone holds more. A space counts the whole buffer of each ICC profile and decoded function stream it holds, and its Indexed lookups, copied to the bytes their entries use, and palettes; a part that two kept spaces hold is counted for each. An edit of the document's objects drops the kept spaces and the output intent read. ICC conversions of kept spaces are shared by profile stream, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept. Each space keeps up to 1,024 colours converted for paints, and the output intent's conversion and the device conversions live as long as the resolver. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation.
  */
 export class RenderColours {
-  private readonly document: FontSource;
-  private readonly catalog: PdfDictionaryEntries | undefined;
+  private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
   /** What the resolver could not use, in the order it met it. */
   readonly warnings: Array<RenderColourWarning> = [];
   private kept = new Map<PdfDictionaryEntries | undefined, Map<PdfObject | string, Resolved>>();
@@ -304,9 +305,9 @@ export class RenderColours {
   // The document's object revision when the kept spaces and the output intent were read.
   private revision: number;
 
-  constructor(document: FontSource, catalog: PdfDictionaryEntries | undefined) {
+  /** `document` gives the objects, the limits on decoding and the trailer, whose Root names the catalog the output intent is read from. */
+  constructor(document: FontSource & Pick<DocumentInternals, 'structure'>) {
     this.document = document;
-    this.catalog = catalog;
     this.intent = 'unread';
     this.revision = document.objects.objectRevision;
   }
@@ -405,7 +406,9 @@ export class RenderColours {
       return this.intent;
     }
     this.intent = undefined;
-    const intents = this.read(this.catalog?.get(OUTPUT_INTENTS));
+    // The catalog through the trailer's Root, as the document's objects give it now: an edit can store a new catalog under that reference.
+    const catalog = dictionaryOf(this.read(this.document.structure.trailer.get(ROOT)));
+    const intents = this.read(catalog?.get(OUTPUT_INTENTS));
     if (intents?.kind !== 'array') {
       return undefined;
     }

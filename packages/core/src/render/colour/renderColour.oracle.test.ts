@@ -33,7 +33,7 @@ const rendered = (catalog: string, objects: ReadonlyArray<TestObject>): Array<Ar
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
-    const space = new RenderColours(internals, document.catalog()).resolve({ kind: 'name', bytes: new TextEncoder().encode('DeviceCMYK') }, undefined);
+    const space = new RenderColours(internals).resolve({ kind: 'name', bytes: new TextEncoder().encode('DeviceCMYK') }, undefined);
     if (space.kind !== 'colour') {
       throw new Error('DeviceCMYK converts no colours');
     }
