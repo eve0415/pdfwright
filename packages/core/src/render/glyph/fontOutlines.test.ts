@@ -1100,6 +1100,26 @@ describe('an outline past a glyph-outline limit', () => {
       { shown: 'outline', charged: 1488, points: 76, components: 17 },
     ]);
   });
+
+  it('gives a glyph refused again the error of the first glyph the program refused for that limit', () => {
+    // Glyph 20 places glyph 19, so both pass the depth limit; CID 1 selects glyph 19 and CID 2 glyph 20.
+    const deeper = syntheticTrueType({
+      name: 'Test',
+      glyphs: [TRUE_TYPE_GLYPHS[0], { advance: 300, box: [0, 0, 200, 300] }, ...chain, { advance: 300, components: [{ glyph: 19 }] }],
+      characters: [],
+    });
+    const twoDeep: TestObject = { number: 13, body: streamBody('/Filter/ASCIIHexDecode', '000000130014>') };
+    const loaded = load(type0Font('/Identity-H', cidFont('/CIDToGIDMap 13 0 R')), [...fontFile2(4, deeper), twoDeep]);
+    const errors = inOperation(() => {
+      const outlines = fontOutlines(loaded.source, loaded.font, new GlyphOutlineCache());
+      return glyphsOf(loaded.font, codes(1, 2, 2)).map(glyph => {
+        const result = outlines.outline(glyph);
+        return result.kind === 'refused' ? result.error : undefined;
+      });
+    });
+    const [first, second, again] = errors;
+    expect([first?.reason, second?.reason, second === first, again === first]).toStrictEqual(['glyph-outline-depth', 'glyph-outline-depth', false, true]);
+  });
 });
 
 describe('the origin of a TrueType outline', () => {
