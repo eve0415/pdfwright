@@ -8,6 +8,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `calculator-stack-values` — More than 100 values on the calculator operand stack, including the initial inputs.
  * - `calculator-tokens` — Tokens in calculator function source.
  * - `carrier-walk-steps` — Steps spent walking resource carriers.
+ * - `clip-glyphs` — Glyphs one page adds to clips for drawing, at most 262,144.
  * - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
  * - `cmap-entries` — Definitions and array destinations read from one CMap.
  * - `cmap-variation-entries` — Selector records, ranges and mappings in a TrueType format 14 cmap.
@@ -18,6 +19,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `content-operands` — Pending operands for a content operation.
  * - `content-stream-depth` — The fixed ceiling on nested content streams during interpretation.
  * - `cover-comparisons` — Opaque-rectangle comparisons used to check for covered text.
+ * - `flatten-depth` — Bisections along a branch of a cubic while flattening a path.
  * - `font-character-codes` — Distinct glyph and source-text pairs an embedded font shows, at most 65,535 for TrueType outlines, the two-byte codes after CID 0, and 65,534 for CFF outlines, whose program holds a glyph for each code and .notdef in an INDEX of at most 65,535.
  * - `font-charstring-steps` — Steps walking a name-keyed CFF glyph's charstring and the subroutines it calls, at most 4,096 plus 64 for each byte of the glyph's charstring.
  * - `font-program-bytes` — The charstrings an embedded CFF font's program holds, one for each code that shows a glyph and one for .notdef, would take more than the font's `CFF ` table.
@@ -65,6 +67,8 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `max-page-tree-depth` — Page tree levels, bounded by maxPageTreeDepth.
  * - `max-processed-bytes` — Stream bytes decoded, file syntax parsed and clip tests made by one operation, bounded by maxProcessedBytes.
  * - `max-recovered-objects` — Readable copies of objects that a reconstruction of a damaged file finds, bounded by maxRecoveredObjects.
+ * - `max-render-bytes` — Live bytes in render scratch buffers and clip masks.
+ * - `max-render-pixels` — Pixels in a render buffer.
  * - `max-row-bytes` — Working bytes for one JPEG MCU row, bounded by maxRowBytes.
  * - `max-scans` — Scans read from a JPEG, bounded by maxScans.
  * - `max-structure-bytes` — Bytes one placement processes reading source objects it does not copy, bounded by maxStructureBytes.
@@ -79,10 +83,13 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
  * - `object-values` — Values in one content operand, including its root value.
  * - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
+ * - `path-points` — Points one path keeps for drawing, at most 1,048,576.
  * - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
  * - `recursive-form` — A form XObject paints itself through Do operators.
  * - `reference-cycle-steps` — Work spent describing reference cycles during comparison.
  * - `reference-depth` — References followed when describing a compared value.
+ * - `render-dash-steps` — Entries in a dash array or dash steps across a stroke.
+ * - `render-path-segments` — Line and close segments in a flattened path or stroke outline.
  * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
  * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
@@ -97,6 +104,7 @@ export type ResourceLimitReason =
   | 'calculator-stack-values'
   | 'calculator-tokens'
   | 'carrier-walk-steps'
+  | 'clip-glyphs'
   | 'cmap-chain-entries'
   | 'cmap-entries'
   | 'cmap-variation-entries'
@@ -107,6 +115,7 @@ export type ResourceLimitReason =
   | 'content-operands'
   | 'content-stream-depth'
   | 'cover-comparisons'
+  | 'flatten-depth'
   | 'font-character-codes'
   | 'font-charstring-steps'
   | 'font-program-bytes'
@@ -154,6 +163,8 @@ export type ResourceLimitReason =
   | 'max-page-tree-depth'
   | 'max-processed-bytes'
   | 'max-recovered-objects'
+  | 'max-render-bytes'
+  | 'max-render-pixels'
   | 'max-row-bytes'
   | 'max-scans'
   | 'max-structure-bytes'
@@ -168,10 +179,13 @@ export type ResourceLimitReason =
   | 'native-group-depth'
   | 'object-values'
   | 'optional-content-entries'
+  | 'path-points'
   | 'read-refused'
   | 'recursive-form'
   | 'reference-cycle-steps'
   | 'reference-depth'
+  | 'render-dash-steps'
+  | 'render-path-segments'
   | 'repeated-values'
   | 'sampled-function-entries'
   | 'stream-resolution-depth'

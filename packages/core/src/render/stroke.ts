@@ -1,0 +1,431 @@
+import type { StrokeLine, StrokeRun } from './dash.ts';
+import type { FlatPath, FlatSubpath, Point } from './path.ts';
+import type { CoverageMode } from './scan.ts';
+
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+
+import { DashPattern } from './dash.ts';
+import { PATH_TOLERANCE, PathSegments, checkPoint, samePoint } from './path.ts';
+
+type Cap = 'butt' | 'round' | 'square';
+type Join = 'miter' | 'round' | 'bevel';
+
+export interface StrokeStyle {
+  readonly width: number;
+  readonly cap?: Cap;
+  readonly join?: Join;
+  readonly miterLimit?: number;
+  readonly dash?: ReadonlyArray<number>;
+  readonly phase?: number;
+}
+
+const dot = (a: Point, b: Point): number => a.x * b.x + a.y * b.y;
+const cross = (a: Point, b: Point): number => a.x * b.y - a.y * b.x;
+const opposite = ({ x, y }: Point): Point => ({ x: -x, y: -y });
+const normal = ({ x, y }: Point, side: number): Point => ({ x: -y * side, y: x * side });
+const offset = (p: Point, d: Point, distance: number): Point => ({ x: p.x + d.x * distance, y: p.y + d.y * distance });
+
+const lineBetween = (from: Point, to: Point): StrokeLine | undefined => {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const scale = Math.max(Math.abs(dx), Math.abs(dy));
+  if (scale === 0) {
+    return undefined;
+  }
+  const x = dx / scale;
+  const y = dy / scale;
+  const length = Math.sqrt(x * x + y * y);
+  const distance = scale * length;
+  if (!Number.isFinite(distance)) {
+    throw new RangeError('The stroke segment length must be finite.');
+  }
+  return { from, to, direction: { x: x / length, y: y / length }, length: distance };
+};
+
+const linesOf = (start: Point, points: ReadonlyArray<Point>, closed: boolean): ReadonlyArray<StrokeLine> => {
+  const lines: Array<StrokeLine> = [];
+  let from = start;
+  for (const to of points) {
+    checkPoint(to);
+    const line = lineBetween(from, to);
+    if (line !== undefined) {
+      lines.push(line);
+    }
+    from = to;
+  }
+  if (closed) {
+    const closing = lineBetween(from, start);
+    if (closing !== undefined) {
+      lines.push(closing);
+    }
+  }
+  return lines;
+};
+
+type Emit = (p: Point) => void;
+
+// A round edge can cross a pixel diagonally, so use a tighter chord tolerance to bound the coverage error.
+const ROUND_TOLERANCE = PATH_TOLERANCE * 0.18;
+const COS_THIRTY = Math.sqrt(3) / 2;
+const OCTAGON_SAGITTA = 1 - Math.sqrt((1 + Math.sqrt(0.5)) / 2);
+const DODECAGON_SAGITTA = 1 - Math.sqrt((1 + COS_THIRTY) / 2);
+
+// A branch stops after 16 bisections, when a single arc can already exhaust the 65,536-segment outline budget.
+const MAX_ARC_DEPTH = 16;
+
+const arc = (emit: Emit, centre: Point, radius: number, a: Point, b: Point, depth = MAX_ARC_DEPTH): void => {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const cosineHalf = Math.sqrt(Math.max(0, (1 + dot(a, b)) / 2));
+  // The unit chord squared is four times sin² of the half-angle.
+  const sagitta = radius * ((dx * dx + dy * dy) / (4 * (1 + cosineHalf)));
+  if (sagitta <= ROUND_TOLERANCE) {
+    emit(offset(centre, b, radius));
+    return;
+  }
+  if (depth === 0) {
+    throw new ResourceLimitError('render-path-segments', 'A round stroke exceeds the outline segment limit at the round stroke tolerance.');
+  }
+  const x = a.x + b.x;
+  const y = a.y + b.y;
+  const scale = Math.max(Math.abs(x), Math.abs(y));
+  const scaledX = x / scale;
+  const scaledY = y / scale;
+  const length = Math.sqrt(scaledX * scaledX + scaledY * scaledY);
+  const middle = { x: scaledX / length, y: scaledY / length };
+  arc(emit, centre, radius, a, middle, depth - 1);
+  arc(emit, centre, radius, middle, b, depth - 1);
+};
+
+const halfCircle = (emit: Emit, centre: Point, radius: number, from: Point, through: Point): void => {
+  arc(emit, centre, radius, from, through);
+  arc(emit, centre, radius, through, opposite(from));
+};
+
+interface Pen {
+  readonly radius: number;
+  readonly cap: Cap;
+  readonly join: Join;
+  readonly miterLimit: number;
+}
+
+// The tangent of half the turn gives the trim along each segment in pen radii.
+const joinExtension = (before: StrokeLine, after: StrokeLine, turn: number): number => {
+  const alignment = dot(before.direction, after.direction);
+  const sine = Math.abs(turn);
+  return alignment >= 0 ? sine / (1 + alignment) : (1 - alignment) / sine;
+};
+
+const withinMiter = (tip: Point, limit: number): boolean => {
+  const x = tip.x / limit;
+  const y = tip.y / limit;
+  return x * x + y * y <= 1;
+};
+
+const joinAt = (emit: Emit, before: StrokeLine, after: StrokeLine, side: number, pen: Pen): void => {
+  const { radius, join, miterLimit } = pen;
+  const centre = before.to;
+  const a = normal(before.direction, side);
+  const turn = cross(before.direction, after.direction);
+  if (turn === 0) {
+    emit(offset(centre, a, radius));
+    return;
+  }
+  const extension = joinExtension(before, after, turn);
+  if (turn * side > 0) {
+    emit(offset(centre, offset(a, before.direction, -extension), radius));
+    return;
+  }
+  if (join === 'miter') {
+    const tip = offset(a, before.direction, extension);
+    if (withinMiter(tip, miterLimit)) {
+      emit(offset(centre, tip, radius));
+      return;
+    }
+  }
+  const b = normal(after.direction, side);
+  emit(offset(centre, a, radius));
+  if (join === 'round') {
+    arc(emit, centre, radius, a, b);
+  } else {
+    emit(offset(centre, b, radius));
+  }
+};
+
+const endPoint = (line: StrokeLine, side: number, atStart: boolean, pen: Pen): Point => {
+  const capShift = pen.cap === 'square' ? (atStart ? -pen.radius : pen.radius) : 0;
+  const centre = offset(atStart ? line.from : line.to, line.direction, capShift);
+  return offset(centre, normal(line.direction, side), pen.radius);
+};
+
+const sideOf = (emit: Emit, lines: ReadonlyArray<StrokeLine>, first: StrokeLine, last: StrokeLine, closed: boolean, side: number, pen: Pen): void => {
+  if (closed) {
+    joinAt(emit, last, first, side, pen);
+  } else {
+    emit(endPoint(first, side, true, pen));
+  }
+  let previous = first;
+  for (const [index, line] of lines.entries()) {
+    if (index > 0) {
+      joinAt(emit, previous, line, side, pen);
+    }
+    previous = line;
+  }
+  if (!closed) {
+    emit(endPoint(last, side, false, pen));
+  }
+};
+
+const reverseLines = (lines: ReadonlyArray<StrokeLine>): ReadonlyArray<StrokeLine> =>
+  lines.map(({ from, to, direction, length }) => ({ from: to, to: from, direction: opposite(direction), length })).reverse();
+
+type Polygon = (draw: (emit: Emit) => void) => void;
+
+const insideTrim = (before: StrokeLine, after: StrokeLine, radius: number) => {
+  const turn = cross(before.direction, after.direction);
+  if (turn === 0) {
+    return { side: 0, distance: dot(before.direction, after.direction) < 0 ? Infinity : 0 };
+  }
+  return { side: turn > 0 ? 1 : -1, distance: joinExtension(before, after, turn) * radius };
+};
+
+// A segment whose inner offsets meet in reverse order needs a union of stroke pieces to avoid a spurious hole.
+const needsPieces = (lines: ReadonlyArray<StrokeLine>, first: StrokeLine, last: StrokeLine, closed: boolean, { radius, cap }: Pen): boolean => {
+  if (!closed && cap === 'butt') {
+    const second = lines[1];
+    const penultimate = lines.at(-2);
+    // A neighbouring segment can extend past a butt cap even when the inner trim fits.
+    if (
+      second !== undefined &&
+      penultimate !== undefined &&
+      (radius * Math.abs(cross(first.direction, second.direction)) > first.length ||
+        radius * Math.abs(cross(penultimate.direction, last.direction)) > last.length)
+    ) {
+      return true;
+    }
+  }
+
+  const noTrim = { side: 0, distance: 0 };
+  let start = closed ? insideTrim(last, first, radius) : noTrim;
+  for (const [i, line] of lines.entries()) {
+    const next = lines[i + 1] ?? (closed ? first : undefined);
+    const end = next === undefined ? noTrim : insideTrim(line, next, radius);
+    const trim = start.side === end.side ? start.distance + end.distance : Math.max(start.distance, end.distance);
+    if (trim > line.length) {
+      return true;
+    }
+    start = end;
+  }
+  return false;
+};
+
+const joinPiece = (polygon: Polygon, before: StrokeLine, after: StrokeLine, pen: Pen): void => {
+  const { radius, join, miterLimit } = pen;
+  const turn = cross(before.direction, after.direction);
+  const centre = before.to;
+  if (turn === 0) {
+    if (join === 'round' && dot(before.direction, after.direction) < 0) {
+      capPiece(polygon, centre, before.direction, radius);
+    }
+    return;
+  }
+  const side = turn > 0 ? -1 : 1;
+  const a = normal(before.direction, side);
+  const b = normal(after.direction, side);
+  const [first, last] = turn > 0 ? [a, b] : [b, a];
+  polygon(emit => {
+    emit(centre);
+    emit(offset(centre, first, radius));
+    if (join === 'round') {
+      arc(emit, centre, radius, first, last);
+      return;
+    }
+    if (join === 'miter') {
+      const tip = offset(a, before.direction, joinExtension(before, after, turn));
+      if (withinMiter(tip, miterLimit)) {
+        emit(offset(centre, tip, radius));
+      }
+    }
+    emit(offset(centre, last, radius));
+  });
+};
+
+const capPiece = (polygon: Polygon, point: Point, direction: Point, radius: number): void => {
+  polygon(emit => {
+    const side = normal(direction, -1);
+    emit(offset(point, side, radius));
+    halfCircle(emit, point, radius, side, direction);
+  });
+};
+
+const strokePieces = (lines: ReadonlyArray<StrokeLine>, first: StrokeLine, last: StrokeLine, closed: boolean, pen: Pen, polygon: Polygon): void => {
+  const { radius, cap } = pen;
+  for (const [i, line] of lines.entries()) {
+    const next = lines[i + 1] ?? (closed ? first : undefined);
+    const start = !closed && cap === 'square' && i === 0 ? offset(line.from, line.direction, -radius) : line.from;
+    const end = next === undefined && cap === 'square' ? offset(line.to, line.direction, radius) : line.to;
+    const side = normal(line.direction, -1);
+    polygon(emit => {
+      emit(offset(start, side, radius));
+      emit(offset(end, side, radius));
+      emit(offset(end, side, -radius));
+      emit(offset(start, side, -radius));
+    });
+    if (next !== undefined) {
+      joinPiece(polygon, line, next, pen);
+    }
+  }
+  if (!closed && cap === 'round') {
+    capPiece(polygon, first.from, opposite(first.direction), radius);
+    capPiece(polygon, last.to, last.direction, radius);
+  }
+};
+
+const outline = (lines: ReadonlyArray<StrokeLine>, closed: boolean, pen: Pen, polygon: Polygon): boolean => {
+  const first = lines[0];
+  const last = lines.at(-1);
+  if (first === undefined || last === undefined) {
+    return false;
+  }
+  if (needsPieces(lines, first, last, closed, pen)) {
+    strokePieces(lines, first, last, closed, pen, polygon);
+    return true;
+  }
+  const reverse = reverseLines(lines);
+  const reverseFirst = reverse[0];
+  const reverseLast = reverse.at(-1);
+  if (reverseFirst === undefined || reverseLast === undefined) {
+    return false;
+  }
+
+  if (closed) {
+    polygon(emit => {
+      sideOf(emit, lines, first, last, true, -1, pen);
+    });
+    polygon(emit => {
+      sideOf(emit, reverse, reverseFirst, reverseLast, true, -1, pen);
+    });
+    return true;
+  }
+  polygon(emit => {
+    sideOf(emit, lines, first, last, false, -1, pen);
+    if (pen.cap === 'round') {
+      const outward = normal(last.direction, -1);
+      halfCircle(emit, last.to, pen.radius, outward, last.direction);
+    }
+    sideOf(emit, reverse, reverseFirst, reverseLast, false, -1, pen);
+    if (pen.cap === 'round') {
+      const outward = normal(first.direction, 1);
+      halfCircle(emit, first.from, pen.radius, outward, opposite(first.direction));
+    }
+  });
+  // With three or more segments, nonadjacent parts of the outline can overlap.
+  return lines.length > 2;
+};
+
+const dotOutline = (emit: Emit, centre: Point, pen: Pen, direction: Point | undefined): void => {
+  const { radius, cap } = pen;
+  // ISO 32000-1:2008, 8.5.3.2 distinguishes degenerate subpaths from oriented zero-length dashes.
+  if (cap === 'round') {
+    const right = { x: 1, y: 0 };
+    const down = { x: 0, y: 1 };
+    emit(offset(centre, right, radius));
+    if (radius * OCTAGON_SAGITTA > ROUND_TOLERANCE && radius * DODECAGON_SAGITTA <= ROUND_TOLERANCE) {
+      // Three chords per quadrant keep small dots within tolerance without doubling the outline to 16 chords.
+      for (const axis of [right, down, opposite(right), opposite(down)]) {
+        const next = normal(axis, 1);
+        emit(offset(centre, offset({ x: axis.x * COS_THIRTY, y: axis.y * COS_THIRTY }, next, 0.5), radius));
+        emit(offset(centre, offset({ x: axis.x * 0.5, y: axis.y * 0.5 }, next, COS_THIRTY), radius));
+        emit(offset(centre, next, radius));
+      }
+      return;
+    }
+    halfCircle(emit, centre, radius, right, down);
+    halfCircle(emit, centre, radius, opposite(right), opposite(down));
+  } else if (cap === 'square' && direction !== undefined) {
+    const right = offset(centre, direction, radius);
+    const left = offset(centre, direction, -radius);
+    const side = normal(direction, 1);
+    emit(offset(left, side, -radius));
+    emit(offset(right, side, -radius));
+    emit(offset(right, side, radius));
+    emit(offset(left, side, radius));
+  }
+};
+
+const strokeRun = (run: StrokeRun, pen: Pen, polygon: Polygon): void => {
+  const [start, ...points] = run.points;
+  if (start === undefined) {
+    return;
+  }
+  const lines = linesOf(start, points, run.closed);
+  if (lines.length === 0) {
+    polygon(emit => {
+      dotOutline(emit, start, pen, run.direction);
+    });
+  } else {
+    outline(lines, run.closed, pen, polygon);
+  }
+};
+
+interface StrokeOutline extends FlatPath {
+  readonly coverageMode: CoverageMode;
+}
+
+/**
+ * Builds a nonzero fill outline for device-space stroke parameters (ISO 32000-1:2008, 8.4.3).
+ * The coverage mode accounts for overlaps between pieces, runs and subpaths.
+ * The forward and reverse line lists hold one record per noncoincident segment.
+ * Dash runs hold up to two points per dash step, and all output contours together hold at most 65,536 points.
+ */
+export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter', miterLimit = 10, dash = [], phase = 0 }: StrokeStyle): StrokeOutline => {
+  if (!Number.isFinite(width) || width < 0 || !Number.isFinite(miterLimit) || miterLimit < 1) {
+    throw new RangeError('Invalid stroke width or miter limit.');
+  }
+  // ISO 32000-1:2008, 8.4.3.2 defines a device hairline for zero width.
+  const pen = { radius: width === 0 ? 0.5 : width / 2, cap, join, miterLimit };
+  const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase);
+  const subpaths: Array<FlatSubpath> = [];
+  let overlapping = path.subpaths.length > 1 || pattern !== undefined;
+  const input = new PathSegments();
+  const output = new PathSegments();
+  const polygon = (draw: (emit: Emit) => void): void => {
+    let start: Point | undefined;
+    let previous: Point | undefined;
+    const points: Array<Point> = [];
+    draw(point => {
+      checkPoint(point);
+      if (start === undefined) {
+        output.add();
+        start = point;
+      } else if (previous === undefined || !samePoint(previous, point)) {
+        output.add();
+        points.push(point);
+      }
+      previous = point;
+    });
+    if (start !== undefined) {
+      subpaths.push({ start, points, closed: true });
+    }
+  };
+
+  for (const { start, points, closed } of path.subpaths) {
+    input.add(points.length + (closed ? 1 : 0));
+    checkPoint(start);
+    const lines = linesOf(start, points, closed);
+    if (lines.length === 0) {
+      if (closed || points.length !== 0) {
+        polygon(emit => {
+          dotOutline(emit, start, pen, undefined);
+        });
+      }
+    } else if (pattern === undefined) {
+      overlapping = outline(lines, closed, pen, polygon) || overlapping;
+    } else {
+      for (const run of pattern.runs(lines, closed)) {
+        strokeRun(run, pen, polygon);
+      }
+    }
+  }
+  return { fillRule: 'nonzero', subpaths, coverageMode: overlapping ? 'overlapping' : 'accumulate' };
+};

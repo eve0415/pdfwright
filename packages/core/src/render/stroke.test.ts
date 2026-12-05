@@ -1,0 +1,193 @@
+import type { Bounds, FlatPath, FlatSubpath, Point } from './path.ts';
+import type { CoverageMode } from './scan.ts';
+import type { StrokeStyle } from './stroke.ts';
+
+import { expect, it } from 'vitest';
+
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+
+import { RenderMemory } from './renderMemory.ts';
+import { scanCoverage } from './scan.ts';
+import { strokePath } from './stroke.ts';
+
+const p = (x: number, y: number): Point => ({ x, y });
+const subpath = (start: Point, ...points: ReadonlyArray<Point>): FlatSubpath => ({ start, points, closed: false });
+const path = (...subpaths: ReadonlyArray<FlatSubpath>): FlatPath => ({ fillRule: 'even-odd', subpaths });
+const band: Bounds = { left: 0, top: 0, right: 8, bottom: 7 };
+const draw = (shape: FlatPath, bounds = band, mode: CoverageMode = 'accumulate'): Array<number> => {
+  const bytes = new Uint8Array((bounds.right - bounds.left) * (bounds.bottom - bounds.top));
+  scanCoverage(shape, bounds, bytes, new RenderMemory(), mode);
+  return [...bytes];
+};
+const stroke = (shape: FlatSubpath, style: StrokeStyle): Array<number> => {
+  const outline = strokePath(path(shape), style);
+  return draw(outline, band, outline.coverageMode);
+};
+const polygon = (...points: Parameters<typeof subpath>): FlatPath => ({ fillRule: 'nonzero', subpaths: [subpath(...points)] });
+const box = (l: number, t: number, r: number, b: number): FlatSubpath => subpath(p(l, t), p(r, t), p(r, b), p(l, b));
+
+const quarter: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [0.9807852804032304, 0.1950903220161283],
+  [0.9238795325112867, 0.3826834323650898],
+  [0.8314696123025452, 0.5555702330196022],
+  [Math.sqrt(0.5), Math.sqrt(0.5)],
+  [0.5555702330196022, 0.8314696123025452],
+  [0.3826834323650898, 0.9238795325112867],
+  [0.1950903220161283, 0.9807852804032304],
+  [0, 1],
+];
+
+it('uses a butt, projecting square or round cap at the ends of an open stroke', () => {
+  const line = subpath(p(2, 3), p(6, 3));
+  expect(stroke(line, { width: 2, cap: 'butt' })).toStrictEqual(draw(path(box(2, 2, 6, 4))));
+  expect(stroke(line, { width: 2, cap: 'square' })).toStrictEqual(draw(path(box(1, 2, 7, 4))));
+  const right = [...quarter.toReversed().map(([x, y]) => p(6 + x, 3 - y)), ...quarter.map(([x, y]) => p(6 + x, 3 + y))];
+  const left = [...quarter.toReversed().map(([x, y]) => p(2 - x, 3 + y)), ...quarter.map(([x, y]) => p(2 - x, 3 - y))];
+  expect(stroke(line, { width: 2, cap: 'round' })).toStrictEqual(draw(polygon(p(2, 2), ...right, ...left)));
+});
+
+const corner = subpath(p(2, 2), p(5, 2), p(5, 5));
+const bevel = polygon(p(2, 1), p(5, 1), p(6, 2), p(6, 5), p(4, 5), p(4, 3), p(2, 3));
+const miter = polygon(p(2, 1), p(6, 1), p(6, 5), p(4, 5), p(4, 3), p(2, 3));
+
+it('uses bevel, miter and round joins at the outside of a turn', () => {
+  expect(stroke(corner, { width: 2, join: 'bevel' })).toStrictEqual(draw(bevel));
+  expect(stroke(corner, { width: 2, join: 'miter' })).toStrictEqual(draw(miter));
+  const outside = quarter.map(([x, y]) => p(5 + y, 2 - x));
+  const round = polygon(p(2, 1), ...outside, p(6, 5), p(4, 5), p(4, 3), p(2, 3));
+  expect(stroke(corner, { width: 2, join: 'round' })).toStrictEqual(draw(round));
+});
+
+it('uses the miter at the limit and bevels when the ratio is one representable step past it', () => {
+  expect(stroke(corner, { width: 2, miterLimit: Math.sqrt(2) })).toStrictEqual(draw(miter));
+  expect(stroke(corner, { width: 2, miterLimit: Math.sqrt(2) - Number.EPSILON })).toStrictEqual(draw(bevel));
+});
+
+it('joins the closing edge and keeps the interior of a closed stroke hollow', () => {
+  const closed = { ...box(2, 2, 6, 5), closed: true };
+  const expected = { fillRule: 'nonzero', subpaths: [box(1, 1, 7, 6), box(5, 3, 3, 4)] } as const;
+  expect(stroke(closed, { width: 2, cap: 'round' })).toStrictEqual(draw(expected));
+});
+
+it('fills the centre of a closed stroke wider than its enclosed space', () => {
+  const closed = { ...box(3, 3, 5, 5), closed: true };
+  expect(stroke(closed, { width: 3 })).toStrictEqual(draw(path(box(1.5, 1.5, 6.5, 6.5))));
+});
+
+it('restarts a phased dash pattern at each subpath and repeats an odd dash array with alternating parity', () => {
+  const input = path(subpath(p(0, 1), p(8, 1)), subpath(p(0, 4), p(8, 4)));
+  const expected = path(
+    box(0, 0.5, 1, 1.5),
+    box(2, 0.5, 3, 1.5),
+    box(5, 0.5, 6, 1.5),
+    box(7, 0.5, 8, 1.5),
+    box(0, 3.5, 1, 4.5),
+    box(2, 3.5, 3, 4.5),
+    box(5, 3.5, 6, 4.5),
+    box(7, 3.5, 8, 4.5),
+  );
+  const outline = strokePath(input, { width: 1, dash: [2, 1, 1], phase: 1 });
+  expect(draw(outline, band, outline.coverageMode)).toStrictEqual(draw(expected));
+});
+
+it('ends a dash exactly at a corner and preserves a join inside a dash', () => {
+  const input = subpath(p(2, 2), p(4, 2), p(4, 6));
+  expect(stroke(input, { width: 2, dash: [2, 1] })).toStrictEqual(draw(path(box(2, 1, 4, 3), box(3, 3, 5, 5))));
+  const joined = polygon(p(2, 1), p(5, 1), p(5, 3), p(2, 3));
+  expect(stroke(input, { width: 2, dash: [3, 10] })).toStrictEqual(draw(joined));
+});
+
+it('joins a painted dash across the seam of a closed contour', () => {
+  const input = { ...box(2, 2, 5, 5), closed: true };
+  const expected = polygon(p(1, 1), p(5, 1), p(5, 3), p(3, 3), p(3, 5), p(1, 5));
+  expect(stroke(input, { width: 2, dash: [3, 6] })).toStrictEqual(draw(expected));
+});
+
+it('draws zero-length dashes using the direction of the underlying segment', () => {
+  const line = subpath(p(2, 3), p(6, 3));
+  expect(stroke(line, { width: 2, cap: 'square', dash: [0, 2] })).toStrictEqual(draw(path(box(1, 2, 3, 4), box(3, 2, 5, 4), box(5, 2, 7, 4))));
+  expect(stroke(line, { width: 2, cap: 'butt', dash: [0, 2] })).toStrictEqual(draw(path()));
+});
+
+it('renders a one-pixel hairline and ignores coincident points along a stroke', () => {
+  const line = subpath(p(2, 3), p(2, 3), p(6, 3), p(6, 3));
+  expect(stroke(line, { width: 0 })).toStrictEqual(draw(path(box(2, 2.5, 6, 3.5))));
+});
+
+it('paints a degenerate subpath as a circle for round caps and skips a lone move', () => {
+  const centre = p(2, 3);
+  const zero = subpath(centre, centre);
+  expect(stroke(zero, { width: 2, cap: 'square' })).toStrictEqual(draw(path()));
+  expect(stroke(zero, { width: 2, cap: 'butt' })).toStrictEqual(draw(path()));
+  expect(stroke(subpath(centre), { width: 2, cap: 'round' })).toStrictEqual(draw(path()));
+  const dot = polygon(
+    p(3, 3),
+    ...quarter.map(([x, y]) => p(2 + x, 3 + y)),
+    ...quarter.map(([x, y]) => p(2 - y, 3 + x)),
+    ...quarter.map(([x, y]) => p(2 - x, 3 - y)),
+    ...quarter.map(([x, y]) => p(2 + y, 3 - x)),
+  );
+  expect(stroke(zero, { width: 2, cap: 'round' })).toStrictEqual(draw(dot));
+});
+
+it('limits dash work even for gaps and zero-length dashes', () => {
+  const style = { width: 1, dash: [0, 1 / 65_536] };
+  const at = path(subpath(p(0, 0), p(0.5 - 1 / 131_072, 0)));
+  const beyond = path(subpath(p(0, 0), p(0.5, 0)));
+  expect(strokePath(at, style)).toStrictEqual({ fillRule: 'nonzero', subpaths: [], coverageMode: 'overlapping' });
+  const over = (): FlatPath => strokePath(beyond, style);
+  expect(over).toThrow(ResourceLimitError);
+  expect(over).toThrow(expect.objectContaining({ reason: 'render-dash-steps' }));
+});
+
+it('keeps chords of a 100-pixel-radius cap and join within a tenth of the circle', () => {
+  const input = path(subpath(p(-300, 0), p(0, 0), p(-180, 240)));
+  const { subpaths } = strokePath(input, { width: 200, cap: 'round', join: 'round' });
+  const [outline] = subpaths;
+  if (outline === undefined) {
+    throw new Error('Expected a stroke outline.');
+  }
+  const points = [outline.start, ...outline.points];
+  const chordErrors = [p(-300, 0), p(0, 0), p(-180, 240)].map(centre => {
+    let greatest = 0;
+    for (const [index, a] of points.entries()) {
+      const b = points[index + 1] ?? outline.start;
+      const ar = Math.sqrt((a.x - centre.x) * (a.x - centre.x) + (a.y - centre.y) * (a.y - centre.y));
+      const br = Math.sqrt((b.x - centre.x) * (b.x - centre.x) + (b.y - centre.y) * (b.y - centre.y));
+      if (Math.abs(ar - 100) < 1e-9 && Math.abs(br - 100) < 1e-9) {
+        const mx = (a.x + b.x) / 2 - centre.x;
+        const my = (a.y + b.y) / 2 - centre.y;
+        greatest = Math.max(greatest, 100 - Math.sqrt(mx * mx + my * my));
+      }
+    }
+    return greatest;
+  });
+  expect(chordErrors.map(error => error > 0 && error <= 0.1)).toStrictEqual([true, true, true]);
+});
+
+it('outlines 5,000 round dots within the path segment limit', () => {
+  const input = path(subpath(p(0, 0), p(4999, 0)));
+  const { subpaths } = strokePath(input, { width: 1, cap: 'round', dash: [0, 1] });
+  expect(subpaths.map(({ start }) => start)).toStrictEqual(Array.from({ length: 5000 }, (_, i) => p(i + 0.5, 0)));
+});
+
+const squareDots = (end: number) => strokePath(path(subpath(p(0, 0), p(end, 0))), { width: 1, cap: 'square', dash: [0, 1] });
+
+it('bounds the points in a stroke outline independently of dash steps', () => {
+  expect(squareDots(16_383).subpaths.map(({ start, points }) => [start, ...points])).toStrictEqual(
+    Array.from({ length: 16_384 }, (_, i) => [p(i - 0.5, -0.5), p(i + 0.5, -0.5), p(i + 0.5, 0.5), p(i - 0.5, 0.5)]),
+  );
+  const beyond = () => squareDots(16_384);
+  expect(beyond).toThrow(ResourceLimitError);
+  expect(beyond).toThrow(expect.objectContaining({ reason: 'render-path-segments' }));
+});
+
+it('discards successive identical vertices when both sides of a round cap emit an endpoint', () => {
+  const outline = strokePath(path(subpath(p(2, 3), p(6, 3))), { width: 2, cap: 'round' });
+  const duplicates = outline.subpaths.flatMap(({ start, points }) => {
+    const previous = [start, ...points];
+    return points.filter(({ x, y }, i) => x === previous[i]?.x && y === previous[i].y);
+  });
+  expect(duplicates).toStrictEqual([]);
+});
