@@ -75,7 +75,7 @@ const exportTargets = async (file: string): Promise<Array<string>> => {
   return targets;
 };
 
-// Runs in the consumer project with no type stripping, so it is plain JavaScript; it prints the runtime it ran in, each entry's export names, the page count of an Illustrator PDF and of a fixture PDF read back with the core package, and whether a fixture builder refusal is the main entry's error class.
+// Runs in the consumer project with no type stripping, so it is plain JavaScript; it prints the runtime it ran in, each entry's export names, the page count of an Illustrator PDF and of a fixture PDF read back with the core package, whether a fixture builder refusal is the main entry's error class, the size of a rendered page and whether its PNG decodes to the samples the page paints, and whether a render limit error is the main entry's error class.
 const consumerScript = (specifiers: ReadonlyArray<string>): string => `
 const runtime = 'Bun' in globalThis ? 'bun' : 'Deno' in globalThis ? 'deno' : 'node';
 const exports = {};
@@ -87,7 +87,7 @@ const { writeIllustratorPdf } = await import('@pdfwright/illustrator');
 const lastModified = pdfDate({ year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 5, offset: 'Z' });
 const pageCount = loadDocument(writeIllustratorPdf({ artboards: [{ width: 100, height: 70 }], layers: [{ name: 'Layer', items: [] }], lastModified })).pageCount;
 const { InvalidArgumentError } = await import('@pdfwright/core');
-const { buildPdf } = await import('@pdfwright/core/testing');
+const { buildPdf, streamBody } = await import('@pdfwright/core/testing');
 const fixture = buildPdf([{
   xref: 'stream',
   objects: [
@@ -105,7 +105,30 @@ try {
 } catch (error) {
   sharedErrorClass = error instanceof InvalidArgumentError && error.buildReason === 'classic-object-streams';
 }
-console.log(JSON.stringify({ runtime, exports, pageCount, fixturePageCount, sharedErrorClass }));
+const { decodePng, ResourceLimitError } = await import('@pdfwright/core');
+const { encodePng, renderPage } = await import('@pdfwright/core/render');
+// A 10 by 10 point page with a blue rectangle over its top left 4 by 5 points, drawn at one pixel a point.
+const painted = loadDocument(buildPdf([{
+  xref: 'classic',
+  objects: [
+    { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+    { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+    { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Contents 4 0 R>>' },
+    { number: 4, body: streamBody('', '0 0 1 rg 0 5 4 5 re f') },
+  ],
+  trailer: '/Root 1 0 R',
+}]).bytes);
+const page = renderPage(painted, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+const png = decodePng(encodePng(page));
+const expectedSamples = Array.from({ length: 100 }, (_, pixel) => (pixel % 10 < 4 && pixel < 50 ? [0, 0, 255] : [255, 255, 255])).flat();
+const rendered = [page.width, page.height, png.colorType, png.samples.length === expectedSamples.length && expectedSamples.every((value, index) => png.samples[index] === value)];
+let renderErrorClass = false;
+try {
+  renderPage(painted, 0, { maxPixels: 0 });
+} catch (error) {
+  renderErrorClass = error instanceof ResourceLimitError && error.reason === 'max-render-pixels';
+}
+console.log(JSON.stringify({ runtime, exports, pageCount, fixturePageCount, sharedErrorClass, rendered, renderErrorClass }));
 `;
 
 const main = async (): Promise<void> => {
@@ -179,7 +202,15 @@ const main = async (): Promise<void> => {
     ['deno', path.join(BIN, 'deno'), ['run', '--allow-read']],
   ] as const;
   for (const [runtime, command, args] of runtimes) {
-    const want = JSON.stringify({ runtime, exports: expected, pageCount: 1, fixturePageCount: 1, sharedErrorClass: true });
+    const want = JSON.stringify({
+      runtime,
+      exports: expected,
+      pageCount: 1,
+      fixturePageCount: 1,
+      sharedErrorClass: true,
+      rendered: [10, 10, 'rgb', true],
+      renderErrorClass: true,
+    });
     try {
       const { stdout } = await run(command, [...args, 'consumer.mjs'], { cwd: consumer });
       if (stdout.trim() !== want) {
