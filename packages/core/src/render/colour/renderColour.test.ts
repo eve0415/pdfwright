@@ -198,6 +198,18 @@ describe('colour spaces', () => {
     ]);
   });
 
+  it('clips each component of an ICCBased space to its Range at both ends', () => {
+    // Display P3 under Range 0.2 to 0.8: 0.5 0.1 0.5 is 0.5 0.2 0.5 and 0.5 0.9 0.5 is 0.5 0.8 0.5, which transicc -i gives as 138.1401 44.2957 131.3307 and 99.5564 206.4552 118.6576; unclipped they would be 139 5 132 and 82 233 114.
+    expect(
+      fills('/P cs 0.5 0.1 0.5 sc 0 0 1 1 re f 0.5 0.9 0.5 sc 0 0 1 1 re f', '/ColorSpace<</P[/ICCBased 100 0 R]>>', [
+        iccStream(100, 3, displayP3Bytes, '/Range[0.2 0.8 0.2 0.8 0.2 0.8]'),
+      ]),
+    ).toStrictEqual([
+      [138, 44, 131],
+      [100, 206, 119],
+    ]);
+  });
+
   it('takes the range of Lab values for an ICCBased space of Lab data with no Range', () => {
     // The same Lab-to-Lab profile with no Range draws as with Range 0 to 100 and -128 to 127, both for a colour and for Indexed entries 80 9e 6c over it; read on 0 to 1, 50 30 -20 would clip to 1 1 0, L* 1, and draw 6 3 4.
     const resources = '/ColorSpace<</L[/ICCBased 100 0 R]/I[/Indexed[/ICCBased 100 0 R]0<809e6c>]>>';
@@ -410,13 +422,14 @@ describe('fallbacks', () => {
     ]);
   });
 
-  it('pads a short Indexed lookup with zeros, with a warning', () => {
-    // hival 2 over DeviceRGB needs 9 bytes: J holds 6, entries 0 and 1, and K 7, the first byte of entry 2.
+  it('pads a short Indexed lookup with zeros, with a warning, and warns of no lookup of the length its entries use', () => {
+    // hival 2 over DeviceRGB needs 9 bytes: J holds 6, entries 0 and 1, K 7, the first byte of entry 2, and L all 9.
     const { paints, warnings } = paintsOf({
       pages: [
         {
-          content: '/J cs 1 sc 0 0 1 1 re f 2 sc 0 0 1 1 re f /K cs 2 sc 0 0 1 1 re f',
-          resources: '/ColorSpace<</J[/Indexed/DeviceRGB 2<ff000000ff00>]/K[/Indexed/DeviceRGB 2<ff000000ff0033>]>>',
+          content: '/J cs 1 sc 0 0 1 1 re f 2 sc 0 0 1 1 re f /K cs 2 sc 0 0 1 1 re f /L cs 2 sc 0 0 1 1 re f',
+          resources:
+            '/ColorSpace<</J[/Indexed/DeviceRGB 2<ff000000ff00>]/K[/Indexed/DeviceRGB 2<ff000000ff0033>]/L[/Indexed/DeviceRGB 2<ff000000ff003366cc>]>>',
         },
       ],
     });
@@ -425,6 +438,7 @@ describe('fallbacks', () => {
         [0, 255, 0],
         [0, 0, 0],
         [51, 0, 0],
+        [51, 102, 204],
       ],
       ['indexed-lookup-short', 'indexed-lookup-short'],
     ]);
@@ -621,6 +635,29 @@ describe('kept spaces', () => {
     expect(colours.keptBytes).toBe(2 * 480);
   });
 
+  it('counts what the base of an Indexed space and the alternate of a Separation space hold in the space that uses them', () => {
+    // The base, a Separation space with a sampled function of 1,000 unfiltered samples, holds 3,072 + 1,000 bytes and is kept as well; the Indexed space adds its 2 lookup bytes and 2 four-byte colours.
+    const indexed = paintsOf({
+      pages: [{ content: '/I cs 1 sc 0 0 1 1 re f', resources: '/ColorSpace<</I[/Indexed[/Separation/S/DeviceGray 100 0 R]1<00ff>]>>' }],
+      objects: [{ number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[1000]/BitsPerSample 8', '\u0000'.repeat(1000)) }],
+    });
+    // The alternate, an Indexed space of 2 entries over DeviceRGB, holds 6 lookup bytes and 8 of colours and is kept as well; the Separation space adds its exponential function object, 3,072 bytes.
+    const separation = paintsOf({
+      pages: [
+        {
+          content: '/S cs 1 sc 0 0 1 1 re f',
+          resources: '/ColorSpace<</S[/Separation/S[/Indexed/DeviceRGB 1<ff000000ff00>]<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]>>',
+        },
+      ],
+    });
+    expect([indexed.paints.map(shown), indexed.colours.keptBytes, separation.paints.map(shown), separation.colours.keptBytes]).toStrictEqual([
+      [[0, 0, 0]],
+      4072 + (4072 + 2 + 8),
+      [[0, 255, 0]],
+      14 + (14 + 3072),
+    ]);
+  });
+
   it('counts an unfiltered function stream as its own length, not the file it lies in', () => {
     // A sampled function of 1,000 unfiltered samples: its function object, 3,072 bytes, and its 1,000 bytes.
     const { colours } = paintsOf({
@@ -774,6 +811,9 @@ describe('black point compensation', () => {
   });
 });
 
+// The pixel of entry `index` of a 16-entry lookup whose entry i is i × 17, 255 − i × 17 and 0.
+const entry = (index: number): Array<number> => [index * 17, 255 - index * 17, 0, 7];
+
 describe('sample rows', () => {
   it('maps samples through Decode before converting them', () => {
     const gray = converter('0 g 0 0 1 1 re f');
@@ -796,6 +836,30 @@ describe('sample rows', () => {
       [51, 102, 204, 7],
     ]);
     expect(row(converter('0 g 0 0 1 1 re f'), undefined, 8, [51])).toStrictEqual([[51, 51, 51, 7]]);
+  });
+
+  it('maps 1, 2 and 4-bit Indexed samples through the default Decode, 0 to 2^n − 1', () => {
+    // 16 entries, entry i being i × 17, 255 − i × 17 and 0; Decode [0 2^n] would map 1-bit sample 1 to index 2, 2-bit sample 2 to 3 and 4-bit sample 8 to 9.
+    const lookup = Array.from(
+      { length: 16 },
+      (_, entry) => `${(entry * 17).toString(16).padStart(2, '0')}${(255 - entry * 17).toString(16).padStart(2, '0')}00`,
+    ).join('');
+    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', `/ColorSpace<</I[/Indexed/DeviceRGB 15<${lookup}>]>>`);
+    expect([row(indexed, undefined, 1, [0, 1]), row(indexed, undefined, 2, [1, 2, 3]), row(indexed, undefined, 4, [7, 8, 15])]).toStrictEqual([
+      [entry(0), entry(1)],
+      [entry(1), entry(2), entry(3)],
+      [entry(7), entry(8), entry(15)],
+    ]);
+  });
+
+  it('maps Indexed samples through a Decode given for them rather than the default', () => {
+    // Decode [3 0] at 2 bits maps samples 0, 1 and 3 to indices 3, 2 and 0, where the default would keep them.
+    const indexed = converter('/I cs 0 sc 0 0 1 1 re f', '/ColorSpace<</I[/Indexed/DeviceRGB 3<ff000000ff000000ff3366cc>]>>');
+    expect(row(indexed, [3, 0], 2, [0, 1, 3])).toStrictEqual([
+      [51, 102, 204, 7],
+      [0, 0, 255, 7],
+      [255, 0, 0, 7],
+    ]);
   });
 
   it('reads Indexed samples as indices', () => {
