@@ -85,6 +85,7 @@ const expectedInputs = {
   clippedFillLimitSource: '00bcd93652b641f639b4edbe562bd975fb196ecb325359d163693f493cece139',
   clippedKnockoutSource: 'cd81dbaf7987c46a1c31994170a93a1251692f8b7e8c2af1ff3fced453bbf82f',
   shadingFunctionArraySource: '7cb2a5a5f7337908dbb864bfdb8e5ebcd0a95dfd6374fbd2ccdb758902dc67ee',
+  sharedFontProgramSource: '0ae5063ab41ab0dd4bef025a638f0d78fcf363fb3f54aa051a6fa5605c3dc058',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -549,6 +550,17 @@ const textClipGlyphsSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 const textClipMaskSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 7 Tr 25 Tc 3 2 Td (AA) Tj ET 0 0 1 rg 0 0 5 5 re f', trueTypeFontObjects(program));
 
+// A and B in font 10 and A in font 20, whose descriptor 21 names the same FontFile2 stream 12 as font 10's: the stream is decoded and its program read once for both fonts, while each font reads its glyphs' outlines.
+const sharedFontProgramSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R/F2 20 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (AB) Tj /F2 20 Tf (A) Tj ET', [
+    ...trueTypeFontObjects(program),
+    {
+      number: 20,
+      body: '<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 67/Widths[500 500 600]/FontDescriptor 21 0 R>>',
+    },
+    { number: 21, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 32/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+  ]);
+
 // A CFF font whose glyphs A (SID 34) and B (SID 35) are rectangles, embedded as FontFile3 with Subtype Type1C; showing A, B and A again builds two outlines of 5 points each.
 const cffProgram = (): Uint8Array =>
   syntheticCffTable({
@@ -799,6 +811,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
+    sharedFontProgramSource: sharedFontProgramSource(trueTypeProgram()),
     failedShadingFunctionSource: failedShadingFunctionSource(),
     refusedShadingBuildSource: refusedShadingBuildSource(),
     clippedFillLimitSource: clippedFillLimitSource(),
@@ -976,6 +989,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.clippedFillLimit': rendered(inputs.clippedFillLimitSource),
     'renderPage.clippedKnockout': rendered(inputs.clippedKnockoutSource),
     'renderPage.shadingFunctionArray': rendered(inputs.shadingFunctionArraySource),
+    'renderPage.sharedFontProgram': rendered(inputs.sharedFontProgramSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
