@@ -23,7 +23,7 @@ import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { pdfArray, pdfInteger, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { writeGtsPdfxOutputIntent } from '../../pdfx/writeOutputIntent.ts';
-import { gammaCurveTag, iccProfileBytes, matrixLutTag } from '../../testing/iccProfileBytes.ts';
+import { gammaCurveTag, iccProfileBytes, matrixLutTag, rawIccProfileBytes, sampledCurveTag, xyzTag } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -989,7 +989,25 @@ const written = (model: Model): string => {
     }
   }
 };
-// An estimate of what holding `model` takes, apart from how the code under test holds it: 8 bytes for each number and each array entry and dictionary value, a byte for each byte of a name, string or key, and the decoded bytes of each stream, each indirect object walked once except an array a dictionary names, walked once for each dictionary naming it, as each function built from one copies its arrays.
+// The samples of each curv tag an ICC profile holds, at 2 bytes each, once for each offset and size its tag records name (ICC.1:2022, 7.3.1 and 10.6).
+const curveSamples = (data: Uint8Array): number => {
+  if (data.length < 132 || latin1Text(data.subarray(36, 40)) !== 'acsp') {
+    return 0;
+  }
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const elements = new Set<string>();
+  let bytes = 0;
+  for (let index = 0; index < view.getUint32(128); index++) {
+    const offset = view.getUint32(136 + index * 12);
+    const element = `${String(offset)}:${String(view.getUint32(140 + index * 12))}`;
+    if (!elements.has(element) && latin1Text(data.subarray(offset, offset + 4)) === 'curv') {
+      elements.add(element);
+      bytes += 2 * view.getUint32(offset + 8);
+    }
+  }
+  return bytes;
+};
+// An estimate of what holding `model` takes, apart from how the code under test holds it: 8 bytes for each number and each array entry and dictionary value, a byte for each byte of a name, string or key, the decoded bytes of each stream and the samples of each curve an ICC profile in it holds, each indirect object walked once except an array a dictionary names, walked once for each dictionary naming it, as each function built from one copies its arrays.
 const estimate = (model: Model, objects: ReadonlyMap<number, Model>, walked: Set<number>): number => {
   switch (model.kind) {
     case 'number':
@@ -1009,10 +1027,13 @@ const estimate = (model: Model, objects: ReadonlyMap<number, Model>, walked: Set
       return estimate(target, objects, walked);
     }
     case 'dictionary':
-      return model.entries.reduce((sum, [key, value]) => {
-        const target = value.kind === 'reference' ? objects.get(value.number) : undefined;
-        return sum + key.length + 8 + estimate(target?.kind === 'array' ? target : value, objects, walked);
-      }, model.data?.length ?? 0);
+      return model.entries.reduce(
+        (sum, [key, value]) => {
+          const target = value.kind === 'reference' ? objects.get(value.number) : undefined;
+          return sum + key.length + 8 + estimate(target?.kind === 'array' ? target : value, objects, walked);
+        },
+        (model.data?.length ?? 0) + (model.data === undefined ? 0 : curveSamples(model.data)),
+      );
   }
 };
 interface Shape {
@@ -1059,6 +1080,29 @@ const iccObject = (bytes: Uint8Array, components: number, alternate?: Model): Mo
     bytes,
   );
 const brokenProfile = new Uint8Array(480).fill(0x55);
+// An RGB matrix and TRC profile whose rTRC, gTRC, bTRC and kTRC name one curv of `samples` samples.
+const sharedCurveProfile = (samples: number): Uint8Array => {
+  const curve = sampledCurveTag(Array.from({ length: samples }, (_, index) => Math.round((index * 0xff_ff) / (samples - 1))));
+  const colorants: ReadonlyArray<readonly [string, Uint8Array]> = [
+    ['rXYZ', xyzTag([0.4361, 0.2225, 0.0139])],
+    ['gXYZ', xyzTag([0.3851, 0.7169, 0.0971])],
+    ['bXYZ', xyzTag([0.1431, 0.0606, 0.7141])],
+    ['wtpt', xyzTag([0.9642, 1, 0.8249])],
+  ];
+  const start = 132 + 8 * 12;
+  const curveOffset = start + 4 * 20;
+  return rawIccProfileBytes({
+    profileClass: 'mntr',
+    colorSpace: 'RGB ',
+    pcs: 'XYZ ',
+    length: curveOffset + curve.length,
+    tags: [
+      ...colorants.map(([signature], index) => ({ signature, offset: start + index * 20, size: 20 })),
+      ...['rTRC', 'gTRC', 'bTRC', 'kTRC'].map(signature => ({ signature, offset: curveOffset, size: curve.length })),
+    ],
+    data: [...colorants.map(([, data], index): readonly [number, Uint8Array] => [start + index * 20, data]), [curveOffset, curve]],
+  });
+};
 // Each space painted once in the order given, a Default space instead by a paint of its family.
 const painted = (spaces: ReadonlyArray<readonly [string, Model]>): string =>
   spaces.map(([name]) => (name === 'DefaultCMYK' ? '0 0 0 1 k 0 0 1 1 re f' : `/${name} cs 0 0 1 1 re f`)).join(' ');
@@ -1137,6 +1181,11 @@ const SHAPES: ReadonlyArray<Shape> = [
       [100, calculator(2, '{pop}')],
       [101, calculator(32, `{${'pop '.repeat(31)}}`)],
     ],
+  ),
+  shape(
+    'ICCBased spaces whose profiles name one curve for every TRC tag',
+    [0, 1].map(index => [`P${String(index)}`, arr(nm('ICCBased'), ref(100 + index))]),
+    [0, 1].map(index => [100 + index, iccObject(sharedCurveProfile(20_000 + index), 3)]),
   ),
   shape(
     'ICCBased spaces sharing one profile',
