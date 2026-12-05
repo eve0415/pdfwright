@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Clip } from '../clip.ts';
 import type { RenderColours } from '../colour/renderColour.ts';
+import type { KnockoutPart } from '../composite.ts';
 import type { Bounds, DevicePath, FlatPath, GeometryWork } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode } from '../scan.ts';
@@ -8,7 +9,7 @@ import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { clipCoverage } from '../clip.ts';
-import { compositeSpan } from '../composite.ts';
+import { compositeKnockout, compositeSpan } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
@@ -23,9 +24,11 @@ export interface CompositeTarget {
   readonly height: number;
   /** Composites `colour`, sRGB bytes and an alpha from 0 to 255, through `coverage`, one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
   composite(band: Bounds, coverage: Uint8Array, colour: readonly [red: number, green: number, blue: number, alpha: number]): void;
+  /** Composites the fill and the stroke of one painting operator as one object, a knockout of the two over the backdrop (compositeKnockout), each band lying inside the target. */
+  knockout(fill: KnockoutPart, stroke: KnockoutPart): void;
 }
 
-/** The page's RGBA buffer as a compositing target, Normal source-over (ISO 32000-1:2008, 11.3.6) row by row. */
+/** The page's RGBA buffer as a compositing target, Normal source-over (ISO 32000-1:2008, 11.3.6) row by row, and a fill and stroke as one knockout object (11.7.4.4). */
 export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: number): CompositeTarget => ({
   width,
   height,
@@ -35,6 +38,9 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
       const row = (y - band.top) * stride;
       compositeSpan(rgba, y * width + band.left, coverage.subarray(row, row + stride), colour);
     }
+  },
+  knockout: (fill, stroke) => {
+    compositeKnockout(rgba, width, fill, stroke);
   },
 });
 
@@ -135,11 +141,53 @@ export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, 
   scanCoverage(path, band, coverage, surface.memory, mode);
 };
 
+/** The coverage of one part of a paint: one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
+export interface PartCoverage {
+  readonly band: Bounds;
+  readonly coverage: Uint8Array;
+}
+
 /**
- * Fills a device-space path at an sRGB colour and an alpha from 0 to 255 under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3).
+ * Computes the coverage of a device-space path under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the path covers no pixel of the clip and the buffer.
  * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel, clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged when clipping changes it, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
  * It charges the coverage mode test's steps, 16 bytes per segment flattening emits, a throw of a flattening limit included, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited.
- * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when the fill returns, a throw included; the scan's own scratch is reserved on top of it.
+ * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when `use` returns, a throw included; the scan's own scratch is reserved on top of it and released before `use` is called.
+ */
+export const withCoverage = <T>(
+  surface: FillSurface,
+  path: DevicePath,
+  mode: CoverageMode | undefined,
+  clip: Clip,
+  use: (part: PartCoverage | undefined) => T,
+): T => {
+  const chosen = mode ?? coverageModeOf(path.subpaths, chargeModeSteps);
+  const flattened = chargedFlatten(surface.charges, guardBandPath(path, surface.guard));
+  const clipped = clipToBox(flattened, clip.rect);
+  if (clipped !== undefined && clipped !== flattened) {
+    surface.charges.segments(segmentsOf(clipped));
+  }
+  const flat = clipped ?? flattened;
+  const { target } = surface;
+  let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
+  if (clip.mask !== undefined) {
+    band = intersectBounds(band, clip.mask.bounds);
+  }
+  band = intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
+  const pixels = bandPixels(band);
+  if (pixels === 0) {
+    return use(undefined);
+  }
+  surface.charges.cells(pixels);
+  return surface.memory.withBytes(pixels, () => {
+    const coverage = new Uint8Array(pixels);
+    chargedScan(surface, flat, band, coverage, chosen);
+    clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped');
+    return use({ band, coverage });
+  });
+};
+
+/**
+ * Fills a device-space path at an sRGB colour and an alpha from 0 to 255 under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3): its coverage as withCoverage computes and charges it, composited Normal source-over.
  * An alpha of 0 draws and charges nothing. A RangeError from the geometry modules, for a coordinate that is not finite, becomes a GeometryError.
  */
 export const fillDevicePath = (
@@ -154,29 +202,10 @@ export const fillDevicePath = (
     return;
   }
   geometry(() => {
-    const chosen = mode ?? coverageModeOf(path.subpaths, chargeModeSteps);
-    const flattened = chargedFlatten(surface.charges, guardBandPath(path, surface.guard));
-    const clipped = clipToBox(flattened, clip.rect);
-    if (clipped !== undefined && clipped !== flattened) {
-      surface.charges.segments(segmentsOf(clipped));
-    }
-    const flat = clipped ?? flattened;
-    const { target } = surface;
-    let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
-    if (clip.mask !== undefined) {
-      band = intersectBounds(band, clip.mask.bounds);
-    }
-    band = intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
-    const pixels = bandPixels(band);
-    if (pixels === 0) {
-      return;
-    }
-    surface.charges.cells(pixels);
-    surface.memory.withBytes(pixels, () => {
-      const coverage = new Uint8Array(pixels);
-      chargedScan(surface, flat, band, coverage, chosen);
-      clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped');
-      target.composite(band, coverage, [colour[0], colour[1], colour[2], alpha]);
+    withCoverage(surface, path, mode, clip, part => {
+      if (part !== undefined) {
+        surface.target.composite(part.band, part.coverage, [colour[0], colour[1], colour[2], alpha]);
+      }
     });
   });
 };

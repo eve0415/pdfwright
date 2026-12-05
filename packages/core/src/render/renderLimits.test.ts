@@ -216,6 +216,24 @@ describe('renderPage limits', () => {
       expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0]);
     });
 
+    it('skips a fill and stroke whose stroke passes maxRenderBytes whole, leaving no fill behind, and draws both at exactly the bytes they hold together', () => {
+      // Draw events: the B paint 0 and the green fill 1.
+      // The blue fill of B covers device x 2 to 6 and y 1 to 5: a 16-byte coverage buffer, held while the stroke is built and scanned, since fill and stroke are composited once as one object.
+      // The red stroke, 2 wide with mitred corners, covers x 1 to 7 and y 0 to 6: a 36-byte coverage buffer, and its outline of two contours is scanned in the overlapping mode, 8 bytes per column of its 6 columns and 1,036 bytes to order crossings, 1,084.
+      // Together 16 + 36 + 1,084 = 1,136 bytes; the green fill needs 1 + 8 = 9.
+      const source = { content: '0 0 1 rg 1 0 0 RG 2 w 2 1 4 4 re B 0 1 0 rg 7 5 1 1 re f', cropBox: '0 0 8 6' };
+      const memories: Array<RenderMemory> = [];
+      const whole = observed(source, { maxRenderBytes: 1136 }, memories);
+      const stroke = [0, 1, 2, 3, 4, 5].flatMap(row =>
+        [1, 2, 3, 4, 5, 6].map(column => at(column, row, row >= 2 && row <= 3 && column >= 3 && column <= 4 ? BLUE : RED)),
+      );
+      expect([ink(whole), whole.warnings]).toStrictEqual([[...stroke.slice(0, 6), at(7, 0, GREEN), ...stroke.slice(6)], []]);
+      // One byte under, the stroke's buffers are refused while the fill's coverage is held: neither part is written, and the paint is warned of as not drawn.
+      const skipped = observed(source, { maxRenderBytes: 1135 }, memories);
+      expect([ink(skipped), skipped.warnings]).toStrictEqual([[at(7, 0, GREEN)], [paintNotDrawn(0, 'max-render-bytes')]]);
+      expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0]);
+    });
+
     it('skips a fill whose device coordinates are not finite, with a warning without a reason, and draws the fills around it', () => {
       const page = observed({ content: `1 0 0 rg 0 0 1 1 re f ${NOT_FINITE} 0 0 1 rg 1 0 1 1 re f`, cropBox: '0 0 2 1' }, {});
       expect([ink(page), page.warnings]).toStrictEqual([[at(0, 0, RED), at(1, 0, BLUE)], [paintNotDrawn(1)]]);

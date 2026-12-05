@@ -559,6 +559,32 @@ const overprintPage = (state: string): Uint8Array =>
     resources: '/ExtGState<</OP<</OP true/op true/OPM 1>>>>',
   });
 
+// The pixels of the points x `left` to `right`, y 25 to 35, on a page 60 points high, 2 pixels inside each edge.
+const knockoutRegion = (left: number, right: number): PixelRect => ({
+  left: left * 2 + INSET,
+  top: 25 * 2 + INSET,
+  right: right * 2 - INSET,
+  bottom: 35 * 2 - INSET,
+});
+
+// ISO 32000-1:2008, 11.7.4.4: the fill and stroke of B are one object, a knockout of the two, so where the stroke covers the fill it is the stroke over the page, not over the fill. Ghostscript and MuPDF draw it so; Poppler 25.03 composites the stroke over the fill and is left out.
+it('draws the stroke of B over the page where it covers the fill, as Ghostscript and MuPDF do, within 1 level', async () => {
+  // A red square x 15 to 45 points filled at ca 0.6 and stroked 10 wide in blue at CA 0.3: the stroke covers 10 to 20 and 40 to 50, so x 10 to 15 is the stroke alone, 15 to 20 the stroke over the fill and 22 to 38 the fill alone, each read 2 pixels inside its edges between y 25 and 35.
+  const pdf = pagePdf({ width: 60, height: 60, content: '/A gs 1 0 0 rg 0 0 1 RG 10 w 15 15 30 30 re B', resources: '/ExtGState<</A<</ca 0.6/CA 0.3>>>>' });
+  const regions = [knockoutRegion(10, 15), knockoutRegion(15, 20), knockoutRegion(22, 38)];
+  const ours = rendered(pdf);
+  const [gs, mutool] = await Promise.all([renderWith('gs', pdf), renderWith('mutool', pdf)]);
+  // MuPDF truncates and Ghostscript rounds the exact levels, which differ by at most 1 between them.
+  expect(beyond({ gs: largestDifference(ours, gs, regions), mutool: largestDifference(ours, mutool, regions) }, 1)).toStrictEqual([]);
+  // Where the stroke covers the fill it equals the stroke alone, which a stroke composited over the fill, (178, 71, 148), does not.
+  expect(
+    largestFrom(ours, regions.slice(0, 2), [
+      [178, 178, 255],
+      [178, 178, 255],
+    ]),
+  ).toBe(0);
+});
+
 it('draws a CMYK patch with overprint set as the same patch without it, within 2 levels', async () => {
   // Magenta painted with overprint over a cyan backdrop: simulated overprint would keep the cyan under the magenta (ISO 32000-1:2008, 8.6.7), which this renderer and every renderer here with overprint simulation off do not.
   const rects = [insetRect(60, 40, 20, 80, 40), insetRect(60, 10, 10, 40, 50)];

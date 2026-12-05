@@ -5,7 +5,7 @@ import type { Clip } from '../clip.ts';
 import type { StrokeRun } from '../dash.ts';
 import type { Bounds, DevicePath, FillRule, FlatPath, GeometryWork, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
-import type { FillSurface } from './pageRender.ts';
+import type { FillSurface, PartCoverage } from './pageRender.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
@@ -14,7 +14,7 @@ import { flattenPath } from '../flatten.ts';
 import { MAX_PATH_SEGMENTS } from '../path.ts';
 import { strokePath } from '../stroke.ts';
 
-import { fillDevicePath, geometry, withWork } from './pageRender.ts';
+import { geometry, withCoverage, withWork } from './pageRender.ts';
 
 type Colour = readonly [red: number, green: number, blue: number];
 
@@ -84,16 +84,6 @@ export const mapSubpaths = (subpaths: ReadonlyArray<PathSubpath>, matrix: Matrix
     ),
     closed,
   }));
-
-/** Fills a recorded path by `rule` (ISO 32000-1:2008, 8.5.3.3), its user-space points mapped by the path's matrix and then `device`; checkRecordedSegments refuses a path of too many segments first. */
-export const fillRawPath = (surface: FillSurface, clip: Clip, path: RawPath, rule: FillRule, device: Matrix, colour: Colour, alpha: number): void => {
-  if (alpha === 0) {
-    return;
-  }
-  checkRecordedSegments(path);
-  const fillPath: DevicePath = { subpaths: mapSubpaths(rawSubpaths(path), multiply(path.matrix, device)), fillRule: rule };
-  fillDevicePath(surface, fillPath, undefined, clip, colour, alpha);
-};
 
 // ISO 32000-1:2008, 8.4.3.3, Table 54 and 8.4.3.4, Table 55.
 const CAPS = ['butt', 'round', 'square'] as const;
@@ -223,13 +213,74 @@ const strokeOutline = (
   return { path: flatToDevice(mapped), mode: outline.coverageMode };
 };
 
+/** The fill of one paint: a device-space path, the coverage mode its winding allows or undefined to decide it, and an sRGB colour with an alpha from 0 to 255. */
+export interface FillPart {
+  readonly path: DevicePath;
+  readonly mode: CoverageMode | undefined;
+  readonly colour: Colour;
+  readonly alpha: number;
+}
+
+/** The stroke of one paint: subpaths in user space, the matrix that maps them to device space, the line parameters of the graphics state, and an sRGB colour with an alpha from 0 to 255. */
+export interface StrokePart {
+  readonly subpaths: ReadonlyArray<PathSubpath>;
+  readonly toDevice: Matrix;
+  readonly line: LineStyle;
+  readonly colour: Colour;
+  readonly alpha: number;
+}
+
+// The coverage of a path under the clip as withCoverage computes it, or undefined when there is no path.
+const coverageOrNone = (
+  surface: FillSurface,
+  part: { readonly path: DevicePath; readonly mode: CoverageMode | undefined } | undefined,
+  clip: Clip,
+  use: (coverage: PartCoverage | undefined) => void,
+): void => {
+  if (part === undefined) {
+    use(undefined);
+  } else {
+    withCoverage(surface, part.path, part.mode, clip, use);
+  }
+};
+
+/**
+ * Fills and strokes one paint under `clip` as one object (ISO 32000-1:2008, 11.7.4.4): B, B*, b and b*, and a glyph in text render mode 2 or 6, are a knockout of the fill and the stroke over the backdrop, so the stroke replaces the fill where it covers it, a partial stroke coverage weighting the replacement; with only one part, it is composited Normal source-over.
+ * The fill's coverage is computed first, then the stroke's outline and coverage, both held until they are composited once, so that when either part meets a limit or a coordinate that is not finite nothing of the paint is written; a part that draws nothing, such as a stroke under a singular matrix or culled beyond the guard box, leaves the other part drawn alone.
+ * A fill at alpha 0 draws nothing; a stroke at alpha 0 draws nothing alone and, beside a fill, still knocks the fill out where it covers it.
+ * The stroke is drawn as strokeUserPath describes, and each coverage computed and charged as withCoverage describes; both coverage buffers are reserved together while the paint is composited.
+ */
+export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | undefined, stroke: StrokePart | undefined): void => {
+  const filled = fill !== undefined && fill.alpha > 0 ? fill : undefined;
+  const stroked = stroke !== undefined && (stroke.alpha > 0 || filled !== undefined) ? stroke : undefined;
+  if (filled === undefined && stroked === undefined) {
+    return;
+  }
+  geometry(() => {
+    coverageOrNone(surface, filled, clip, fillCoverage => {
+      const outline =
+        stroked === undefined ? undefined : withWork(surface.charges, work => strokeOutline(surface, stroked.subpaths, stroked.toDevice, stroked.line, work));
+      coverageOrNone(surface, outline, clip, strokeCoverage => {
+        const { target } = surface;
+        if (filled !== undefined && fillCoverage !== undefined && stroked !== undefined && strokeCoverage !== undefined) {
+          target.knockout({ ...fillCoverage, colour: [...filled.colour, filled.alpha] }, { ...strokeCoverage, colour: [...stroked.colour, stroked.alpha] });
+        } else if (filled !== undefined && fillCoverage !== undefined) {
+          target.composite(fillCoverage.band, fillCoverage.coverage, [...filled.colour, filled.alpha]);
+        } else if (stroked !== undefined && strokeCoverage !== undefined && stroked.alpha > 0) {
+          target.composite(strokeCoverage.band, strokeCoverage.coverage, [...stroked.colour, stroked.alpha]);
+        }
+      });
+    });
+  });
+};
+
 /**
  * Strokes subpaths given in user space, mapped to device space by `toDevice`, with the line parameters of the graphics state (ISO 32000-1:2008, 8.4.3), at an sRGB colour and an alpha from 0 to 255.
  * The pen is round in user space (8.4.3.2), so under a matrix that is not a similarity the path is stroked in user space scaled by s, the largest singular value of the matrix's 2 × 2 part A, and the outline mapped by A / s and the translation; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
  * A width of 0 is the thinnest line the device can render, one pixel wide (8.4.3.2): the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at the stroker's hairline width.
  * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (w × s / 2) × max(miter limit, √2) for miter joins and (w × s / 2) × √2 otherwise, or half a pixel for a hairline, misses the guard box draws and charges nothing.
  * A miter limit below 1 reads as 1, which changes no join, since the miter ratio is never below 1.
- * Building the outline charges 16 bytes per segment flattening the path and stroking it emit and per dash step, a throw of a limit included; the outline is then filled as fillDevicePath fills and charges.
+ * Building the outline charges 16 bytes per segment flattening the path and stroking it emit and per dash step, a throw of a limit included; the outline is then filled as withCoverage computes and charges a coverage. An alpha of 0 draws and charges nothing.
  */
 export const strokeUserPath = (
   surface: FillSurface,
@@ -240,22 +291,48 @@ export const strokeUserPath = (
   colour: Colour,
   alpha: number,
 ): void => {
-  if (alpha === 0) {
-    return;
-  }
-  geometry(() => {
-    const outline = withWork(surface.charges, work => strokeOutline(surface, subpaths, toDevice, line, work));
-    if (outline !== undefined) {
-      fillDevicePath(surface, outline.path, outline.mode, clip, colour, alpha);
-    }
-  });
+  paintParts(surface, clip, undefined, { subpaths, toDevice, line, colour, alpha });
 };
 
-/** Strokes a recorded path (ISO 32000-1:2008, 8.5.3.2) with its user-space points and the line parameters of the state, as strokeUserPath does under the path's matrix followed by `device`; checkRecordedSegments refuses a path of too many segments first. */
-export const strokeRawPath = (surface: FillSurface, clip: Clip, path: RawPath, device: Matrix, line: LineStyle, colour: Colour, alpha: number): void => {
-  if (alpha === 0) {
+/** What a recorded path is filled with: its fill rule, an sRGB colour and an alpha from 0 to 255. */
+export interface RawFill {
+  readonly rule: FillRule;
+  readonly colour: Colour;
+  readonly alpha: number;
+}
+
+/** What a recorded path is stroked with: the line parameters of the state, an sRGB colour and an alpha from 0 to 255. */
+export interface RawStroke {
+  readonly line: LineStyle;
+  readonly colour: Colour;
+  readonly alpha: number;
+}
+
+/**
+ * Paints a recorded path (ISO 32000-1:2008, 8.5.3) with its user-space points mapped by the path's matrix and then `device`: filled by its rule (8.5.3.3), stroked with the line parameters (8.5.3.2), or both as one object, as paintParts paints them.
+ * checkRecordedSegments refuses a path of too many segments before any point is mapped, unless nothing would be drawn.
+ */
+export const paintRawPath = (
+  surface: FillSurface,
+  clip: Clip,
+  path: RawPath,
+  device: Matrix,
+  fill: RawFill | undefined,
+  stroke: RawStroke | undefined,
+): void => {
+  const filled = fill !== undefined && fill.alpha > 0;
+  if (!filled && (stroke === undefined || stroke.alpha === 0)) {
     return;
   }
   checkRecordedSegments(path);
-  strokeUserPath(surface, clip, rawSubpaths(path), multiply(path.matrix, device), line, colour, alpha);
+  const subpaths = rawSubpaths(path);
+  const toDevice = multiply(path.matrix, device);
+  paintParts(
+    surface,
+    clip,
+    fill === undefined
+      ? undefined
+      : { path: { subpaths: mapSubpaths(subpaths, toDevice), fillRule: fill.rule }, mode: undefined, colour: fill.colour, alpha: fill.alpha },
+    stroke === undefined ? undefined : { subpaths, toDevice, line: stroke.line, colour: stroke.colour, alpha: stroke.alpha },
+  );
 };

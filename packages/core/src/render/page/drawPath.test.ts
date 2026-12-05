@@ -191,6 +191,29 @@ describe('fills', () => {
   });
 });
 
+describe('fill and stroke as one object', () => {
+  // ISO 32000-1:2008, 11.7.4.4: the fill and stroke of B are one object, a knockout group of the two, so the stroke replaces the fill where it covers it rather than compositing over it.
+  // A red fill at ca 0.6, byte 153, and a blue stroke at CA 0.3, byte 77, 2 wide on the square x 2 to 6, y 2 to 6, with mitred corners: the stroke covers x 1 to 7 and y 1 to 7, and the fill alone shows at x 3 to 5, y 3 to 5.
+  // Over paper the fill alone is (255, 102, 102): 255 × (65,025 − 153 × 255) / 65,025 = 102; the stroke alone is (178, 178, 255): 255 × (65,025 − 77 × 255) / 65,025 = 178.
+  // The stroke composited over the fill as a second object, the nearest wrong reading, gives red 255 × 45,390 / 65,025 = 178, green 102 × 45,390 / 65,025 = 71.2 and blue (255 × 19,635 + 102 × 45,390) / 65,025 = 148.2: (178, 71, 148).
+  const legend = new Map<string, Rgba>([
+    ['f', [255, 102, 102, 255]],
+    ['s', [178, 178, 255, 255]],
+    ['o', [178, 71, 148, 255]],
+  ]);
+  const resources = '/ExtGState<</A<</ca 0.6/CA 0.3>>>>';
+  const KNOCKOUT = ['........', '.ssssss.', '.ssssss.', '.ssffss.', '.ssffss.', '.ssssss.', '.ssssss.', '........'];
+
+  it('draws the stroke of B over the backdrop where it covers the fill', () => {
+    expect(drawn(render('/A gs 1 0 0 rg 0 0 1 RG 2 w 2 2 4 4 re B', 8, 8, resources), KNOCKOUT, legend)).toStrictEqual(clean(KNOCKOUT));
+  });
+
+  it('draws f then S as two objects, the stroke composited over the fill', () => {
+    const expected = ['........', '.ssssss.', '.soooos.', '.soffos.', '.soffos.', '.soooos.', '.ssssss.', '........'];
+    expect(drawn(render('/A gs 1 0 0 rg 0 0 1 RG 2 w 2 2 4 4 re f 2 2 4 4 re S', 8, 8, resources), expected, legend)).toStrictEqual(clean(expected));
+  });
+});
+
 describe('caps under a matrix that stretches x by 2', () => {
   // Under the device prefix alone, 2 0 0 1 10 20 maps (x, y) to (2x + 10, y + 20) with its translation unscaled: the segment (−4, −16) to (−2, −16), 2 wide, covers x 2 to 6 and y 3 to 5.
   it('translates a stroke by the matrix translation, which the pen scale does not scale', () => {

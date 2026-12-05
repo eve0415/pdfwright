@@ -18,7 +18,7 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { drawImage } from '../image/drawImage.ts';
 
-import { fillRawPath, strokeRawPath, strokeUserPath } from './drawPath.ts';
+import { paintRawPath, strokeUserPath } from './drawPath.ts';
 import { glyphSubpaths, shapePath } from './drawText.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, referenceSubject } from './paintColour.ts';
@@ -208,20 +208,20 @@ export class PageDrawer {
     const { state } = event;
     switch (shape.kind) {
       case 'path': {
-        // ISO 32000-1:2008, 8.5.3.1: B and its variants fill, then stroke.
-        if (event.kind === 'fill' || event.kind === 'fill-stroke') {
-          const colour = paints.colourOf(event, 0, sequence);
-          if (colour !== undefined) {
-            fillRawPath(surface, clip, shape.path, shape.rule, device, colour, byte(paintAlpha(event, 0)));
-          }
-        }
+        // ISO 32000-1:2008, 8.5.3.1 and 11.7.4.4: B and its variants fill and stroke the path as one object.
+        const fillColour = event.kind === 'fill' || event.kind === 'fill-stroke' ? paints.colourOf(event, 0, sequence) : undefined;
         const strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
-        if (strokeIndex !== undefined) {
-          const colour = paints.colourOf(event, strokeIndex, sequence);
-          if (colour !== undefined) {
-            strokeRawPath(surface, clip, shape.path, device, state.line, colour, byte(paintAlpha(event, strokeIndex)));
-          }
-        }
+        const strokeColour = strokeIndex === undefined ? undefined : paints.colourOf(event, strokeIndex, sequence);
+        paintRawPath(
+          surface,
+          clip,
+          shape.path,
+          device,
+          fillColour === undefined ? undefined : { rule: shape.rule, colour: fillColour, alpha: byte(paintAlpha(event, 0)) },
+          strokeColour === undefined || strokeIndex === undefined
+            ? undefined
+            : { line: state.line, colour: strokeColour, alpha: byte(paintAlpha(event, strokeIndex)) },
+        );
         return;
       }
       case 'glyphs':
