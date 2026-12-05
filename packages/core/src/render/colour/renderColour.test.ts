@@ -353,10 +353,32 @@ describe('fallbacks', () => {
     ]);
   });
 
-  it('reports a space it cannot read as unreadable, with a warning', () => {
-    // An unknown family, and an Indexed lookup one byte short of 3 × (hival + 1).
+  it('pads a short Indexed lookup with zeros, with a warning', () => {
+    // hival 2 over DeviceRGB needs 9 bytes: J holds 6, entries 0 and 1, and K 7, the first byte of entry 2.
     const { paints, warnings } = paintsOf({
-      pages: [{ content: '/X cs 0.5 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</X[/Unknown]/I[/Indexed/DeviceRGB 1<ff000000ff>]>>' }],
+      pages: [
+        {
+          content: '/J cs 1 sc 0 0 1 1 re f 2 sc 0 0 1 1 re f /K cs 2 sc 0 0 1 1 re f',
+          resources: '/ColorSpace<</J[/Indexed/DeviceRGB 2<ff000000ff00>]/K[/Indexed/DeviceRGB 2<ff000000ff0033>]>>',
+        },
+      ],
+    });
+    expect([paints.map(shown), warnings.map(warning => warning.kind)]).toStrictEqual([
+      [
+        [0, 255, 0],
+        [0, 0, 0],
+        [51, 0, 0],
+      ],
+      ['indexed-lookup-short', 'indexed-lookup-short'],
+    ]);
+  });
+
+  it('reports a space it cannot read as unreadable, with a warning', () => {
+    // An unknown family, and an Indexed space whose hival is not an integer.
+    const { paints, warnings } = paintsOf({
+      pages: [
+        { content: '/X cs 0.5 sc 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</X[/Unknown]/I[/Indexed/DeviceRGB 1.5<ff000000ff00>]>>' },
+      ],
     });
     expect([paints.map(shown), warnings.map(warning => warning.kind)]).toStrictEqual([
       ['unreadable', 'unreadable'],

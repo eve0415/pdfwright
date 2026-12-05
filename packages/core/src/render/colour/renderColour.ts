@@ -30,6 +30,7 @@ export interface RenderColourWarning {
    * `calibrated-space-unusable`: a CalGray or CalRGB space whose dictionary cannot be used, converted as the device space of its component count.
    * `default-space-unusable`: a DefaultGray, DefaultRGB or DefaultCMYK space that cannot be read or has another number of components, ignored.
    * `output-intent-unusable`: an output intent profile that cannot be read or used, ignored.
+   * `indexed-lookup-short`: an Indexed lookup shorter than m × (hival + 1) bytes, whose missing bytes are taken as 0.
    * `tint-transform-failed`: a tint transform that failed for a colour, which then takes the alternate space's minimum of each component.
    * `colour-space-unreadable`: a colour space that cannot be read at all, which paints nothing.
    */
@@ -38,6 +39,7 @@ export interface RenderColourWarning {
     | 'calibrated-space-unusable'
     | 'default-space-unusable'
     | 'output-intent-unusable'
+    | 'indexed-lookup-short'
     | 'tint-transform-failed'
     | 'colour-space-unreadable';
   readonly detail: string;
@@ -679,21 +681,18 @@ export class RenderColours {
     }
     const baseConverter = base.converter;
     // 8.6.6.3: hival is an integer from 0 to 255 and the lookup holds m × (hival + 1) bytes.
-    if (
-      baseConverter === undefined ||
-      hival?.kind !== 'integer' ||
-      hival.value < 0 ||
-      hival.value > 255 ||
-      table === undefined ||
-      table.length < baseConverter.components * (hival.value + 1)
-    ) {
+    if (baseConverter === undefined || hival?.kind !== 'integer' || hival.value < 0 || hival.value > 255 || table === undefined) {
       this.warn('colour-space-unreadable', 'an Indexed space has no usable base, hival or lookup');
       return UNREADABLE;
     }
     const entries = hival.value + 1;
     const width = baseConverter.components;
-    // Only the bytes the entries use, copied, so that the space does not hold the rest of the stream or file they lie in.
-    const lookupBytes = table.slice(0, width * entries);
+    // Only the bytes the entries use, copied, so that the space does not hold the rest of the stream or file they lie in; a short lookup is padded with zeros, as Ghostscript 10.05.1 and MuPDF 1.25.1 read it, keeping the entries it has.
+    const lookupBytes = new Uint8Array(width * entries);
+    lookupBytes.set(table.subarray(0, lookupBytes.length));
+    if (table.length < lookupBytes.length) {
+      this.warn('indexed-lookup-short', `the Indexed lookup holds ${String(table.length)} of the ${String(lookupBytes.length)} bytes its entries use`);
+    }
     let palette: Int32Array | undefined;
     const converter: Converter = {
       components: 1,
