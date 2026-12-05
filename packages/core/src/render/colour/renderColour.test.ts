@@ -1143,6 +1143,36 @@ describe('spaces past the bound', () => {
     expect([keptAfter(cap - tint + 1), keptAfter(cap / 2 - tint - 4096)]).toStrictEqual([0, cap / 2 + (cap / 2 - 4096)]);
   });
 
+  it('keeps a space that its own reading counts past the bound under its key, so that resolving it again reads none of it', () => {
+    // Object 12 is an array of one string of 16 MiB, counted at 160 bytes for the array, 256 for the string and a byte for each of its bytes: 16,777,632 bytes. The document's parsed array, which its cache serves to every read, counts each read of its items, which counting it reads once.
+    const outcome = inOperation(() => {
+      const internals = internalsOf(
+        loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: [{ number: 12, body: `[(${'x'.repeat(16 * 1024 * 1024)})]` }] })),
+      );
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const space = internals.objects.deref(pdfReference(12, 0));
+      if (space?.kind !== 'array') {
+        throw new Error('object 12 is not an array');
+      }
+      const { items } = space;
+      let reads = 0;
+      Object.defineProperty(space, 'items', {
+        get: () => {
+          reads++;
+          return items;
+        },
+      });
+      const colours = new RenderColours(internals);
+      const first = colours.resolve(pdfReference(12, 0), undefined).kind;
+      const readsAfterFirst = reads;
+      const second = colours.resolve(pdfReference(12, 0), undefined).kind;
+      return { kinds: [first, second], reads: [readsAfterFirst, reads], warnings: colours.warnings };
+    });
+    expect(outcome).toStrictEqual({ kinds: ['unreadable', 'unreadable'], reads: [1, 1], warnings: [REFUSED] });
+  });
+
   it('refuses a Default space past the bound alone, so that the device space ignores it', () => {
     // DefaultGray is a Separation space whose sampled tint transform, all zeros, paints black: counted at 16 MiB it is used, and a byte more it is refused and 0.5 g paints sRGB grey.
     expect([defaultGrayOf(cap - tint), defaultGrayOf(cap - tint + 1)]).toStrictEqual([
