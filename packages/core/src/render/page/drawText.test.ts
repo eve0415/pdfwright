@@ -353,6 +353,97 @@ describe('fonts without a program', () => {
   });
 });
 
+describe('boxes in colours that draw nothing', () => {
+  // A /None Separation paints nothing (ISO 32000-1:2008, 8.6.6.4), and neither does a colour whose space cannot be read, so the box of a part painted in one is not drawn; a box is drawn where another part the mode paints has a colour.
+  const NONE = '/ColorSpace<</None[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/Broken[/ICCBased 999 0 R]>>';
+  const boxPage = (paints: string, mode: number): LoadedDocument =>
+    loadDocument(
+      textPdfBytes({
+        pages: [
+          { content: `${paints} BT /F1 10 Tf ${String(mode)} Tr 2 4 Td (AB) Tj ET`, resources: `/Font<</F1 100 0 R>>${NONE}`, entries: '/CropBox[0 0 16 14]' },
+        ],
+        objects: [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }],
+      }),
+    );
+
+  it.each([
+    ['a /None fill in mode 0', '/None cs 1 scn 0 G', 0],
+    ['a /None stroke in mode 1', '0 g /None CS 1 SCN', 1],
+    ['a /None fill and stroke in mode 2', '/None cs 1 scn /None CS 1 SCN', 2],
+    ['a fill in a space that cannot be read in mode 0', '/Broken cs 1 scn', 0],
+  ])('draws no box for %s', (_, paints, mode) => {
+    const page = renderPage(boxPage(paints, mode), 0, { size: PPI_72 });
+    expect(page.warnings.map(warning => warning.kind).filter(kind => kind !== 'icc-profile-unusable' && kind !== 'colour-space-unreadable')).toStrictEqual([
+      'font-not-drawn',
+    ]);
+    expect([...page.rgba]).toStrictEqual(paper(16, 14));
+  });
+
+  it.each([
+    ['a /None fill and a black stroke in mode 2', '/None cs 1 scn 0 G', 2],
+    ['a black fill and a /None stroke in mode 2', '0 g /None CS 1 SCN', 2],
+  ])('draws the boxes for %s', (_, paints, mode) => {
+    const page = renderPage(boxPage(paints, mode), 0, { size: PPI_72 });
+    expect([...page.rgba]).toStrictEqual([...renderPage(unembedded(0), 0, { size: PPI_72 }).rgba]);
+  });
+});
+
+// Glyph A is a 100 unit square and B a 500 unit square, at 10 points 1 and 5 pixels wide; ABA shown at (1, 1) on a page 7 high puts A at column 1, B at columns 3 to 7 and A at column 9, the bottom row 6 and up.
+const objectsPage = (text: string, spacing = 0): LoadedDocument =>
+  pageDocument({
+    content: `1 0 0 rg BT /F1 10 Tf ${String(spacing)} Tc 1 1 Td (${text}) Tj ET`,
+    fonts: '/F1 100 0 R',
+    box: '0 0 12 7',
+    objects: trueTypeFont(
+      100,
+      trueTypeProgram(
+        [{ advance: 500 }, trueTypeBox(200, [0, 0, 100, 100]), trueTypeBox(600, [0, 0, 500, 500])],
+        [
+          [0x41, 1],
+          [0x42, 2],
+        ],
+      ),
+      '/FirstChar 65/LastChar 66/Widths[200 600]',
+    ),
+  });
+
+describe('glyphs as objects', () => {
+  // A's band is 1 pixel, a 1-byte coverage buffer and 8 bytes of accumulate scratch: 9 bytes; B's is 25 pixels, 25 + 200 = 225.
+  it('skips only the glyph whose buffers pass maxRenderBytes, draws the glyphs before and after it, and names it in the warning', () => {
+    const skipped = renderPage(objectsPage('ABA'), 0, { size: PPI_72, maxRenderBytes: 224 });
+    expect(skipped.warnings).toStrictEqual([warningMatching('paint-not-drawn', /^glyph 1 of paint 0 is not drawn: /u, 'max-render-bytes')]);
+    expect([...skipped.rgba]).toStrictEqual(
+      grid('............', '............', '............', '............', '............', '.R.......R..', '............'),
+    );
+    const whole = renderPage(objectsPage('ABA'), 0, { size: PPI_72, maxRenderBytes: 225 });
+    expect(whole.warnings).toStrictEqual([]);
+    expect([...whole.rgba]).toStrictEqual(grid('............', '...RRRRR....', '...RRRRR....', '...RRRRR....', '...RRRRR....', '.R.RRRRR.R..', '............'));
+  });
+
+  // Each glyph skipped is warned of under its own subject, so a string of 257 glyphs none of which fits keeps the first 256 warnings and counts the one dropped; a character spacing of −2 cancels A's width, so every A lies on the page at column 1.
+  it.each([{ count: 256 }, { count: 257 }])('warns once for each of $count glyphs skipped, within the 256 kept warnings', ({ count }) => {
+    const page = renderPage(objectsPage('A'.repeat(count), -2), 0, { size: PPI_72, maxRenderBytes: 0 });
+    const kept = Array.from({ length: Math.min(count, 256) }, (_, index) =>
+      warningMatching('paint-not-drawn', new RegExp(`^glyph ${String(index)} of paint 0 is not drawn: `, 'u'), 'max-render-bytes'),
+    );
+    expect(page.warnings).toStrictEqual(count > 256 ? [...kept, warningMatching('warnings-truncated', /^1 /u)] : kept);
+  });
+
+  // ISO 32000-1:2008, 11.7.4.4: in render mode 2 each glyph's fill and stroke are one object, so the blue stroke at CA 0.3 replaces the red fill at ca 0.6 where it covers it: `b`, blue at 77 over paper, not blue over the fill.
+  it('draws the stroke of a glyph in render mode 2 over the backdrop where it covers the fill', () => {
+    const document = pageDocument({
+      content: `/A gs 1 0 0 rg 0 0 1 RG 2 w BT /F1 10 Tf 2 Tr 2 2 Td (A) Tj ET`,
+      fonts: '/F1 100 0 R',
+      box: '0 0 10 8',
+      resources: '/ExtGState<</A<</ca 0.6/CA 0.3>>>>',
+      objects: trueTypeFont(100, trueTypeProgram([{ advance: 500 }, trueTypeBox(500, [0, 0, 500, 300])], [[0x41, 1]]), '/FirstChar 65/LastChar 65/Widths[500]'),
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('..........', '..........', '.bbbbbbb..', '.bbbbbbb..', '.bbpppbb..', '.bbbbbbb..', '.bbbbbbb..', '..........'));
+  });
+});
+
 describe('fontProvider', () => {
   const MYSTERY: MissingFont = { name: 'Mystery', subtype: 'TrueType', reason: 'not-embedded', flags: 32, ordering: undefined };
   const OTHER: MissingFont = { name: 'Other', subtype: 'Type1', reason: 'type1', flags: 34, ordering: undefined };
@@ -553,16 +644,19 @@ describe('coverage mode of glyphs', () => {
   });
 
   it.each([
-    // A: 4 flattened segments × 16 = 64, and its 4 by 2 band of 8 pixels charged twice as cells, before the scan and in it, 16 / 4 = 4: 68.
-    ['A, one rectangle, in the accumulate mode', 'A', 68],
-    // B: 8 segments × 16 = 128, its 3 by 2 band charged twice as cells, 12 / 4 = 3, and 4 vertical edges × 2 rows × 64 samples = 512 sample-edge visits, 512 / 2 = 256: 387.
-    ['B, two overlapping rectangles, in the overlapping mode', 'B', 387],
-  ] as const)('charges a second fill of glyph %s its segments, cells and, in the overlapping mode only, sample-edge visits', (_, code, expected) => {
-    // The two pages differ only in the render mode of the second string, which repeats the first at the same place: 0 fills it, 3 paints nothing.
-    // The outline is read once for the first string, so the difference is what the second fill charges.
-    const fill = (mode: number): LoadedDocument => glyphPage(`BT 1 0 0 rg /F1 10 Tf 2 2 Td (${code}) Tj ${String(mode)} Tr (${code}) Tj ET`);
-    expect(charged(fill(0)) - charged(fill(3))).toBe(expected);
-  });
+    // A: its outline's 4 points × 16 = 64, 4 flattened segments × 16 = 64, and its 4 by 2 band of 8 pixels charged twice as cells, before the scan and in it, 16 / 4 = 4: 132.
+    ['A, one rectangle, in the accumulate mode', 'A', 132],
+    // B: its outline's 8 points × 16 = 128, 8 segments × 16 = 128, its 3 by 2 band charged twice as cells, 12 / 4 = 3, and 4 vertical edges × 2 rows × 64 samples = 512 sample-edge visits, 512 / 2 = 256: 515.
+    ['B, two overlapping rectangles, in the overlapping mode', 'B', 515],
+  ] as const)(
+    'charges a second fill of glyph %s its outline points, segments, cells and, in the overlapping mode only, sample-edge visits',
+    (_, code, expected) => {
+      // The two pages differ only in the render mode of the second string, which repeats the first at the same place: 0 fills it, 3 paints nothing.
+      // The outline is read once for the first string, so the difference is what the second fill charges.
+      const fill = (mode: number): LoadedDocument => glyphPage(`BT 1 0 0 rg /F1 10 Tf 2 2 Td (${code}) Tj ${String(mode)} Tr (${code}) Tj ET`);
+      expect(charged(fill(0)) - charged(fill(3))).toBe(expected);
+    },
+  );
 });
 
 describe('glyph outline limits', () => {

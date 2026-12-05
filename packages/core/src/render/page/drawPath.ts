@@ -141,7 +141,14 @@ interface DeviceOutline {
   readonly mode: CoverageMode;
 }
 
-// The device-space outline of a stroke, as strokeUserPath describes it, or undefined when it draws nothing; the segments flattening and stroking emit and the dash steps taken are added to `work`.
+/**
+ * The device-space outline of a stroke of subpaths given in user space, mapped to device space by `toDevice`, with the line parameters of the graphics state (ISO 32000-1:2008, 8.4.3), and the coverage mode its overlaps need, or undefined when it draws nothing.
+ * The pen is round in user space (8.4.3.2), so under a matrix that is not a similarity the path is stroked in user space scaled by s, the largest singular value of the matrix's 2 × 2 part A, and the outline mapped by A / s and the translation; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
+ * A width of 0 is the thinnest line the device can render, one pixel wide (8.4.3.2): the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at the stroker's hairline width.
+ * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (w × s / 2) × max(miter limit, √2) for miter joins and (w × s / 2) × √2 otherwise, or half a pixel for a hairline, misses the guard box draws and charges nothing.
+ * A miter limit below 1 reads as 1, which changes no join, since the miter ratio is never below 1.
+ * The segments flattening and stroking emit and the dash steps taken are added to `work`, which the caller charges at 16 bytes each, a throw of a limit included.
+ */
 const strokeOutline = (
   surface: FillSurface,
   subpaths: ReadonlyArray<PathSubpath>,
@@ -248,7 +255,7 @@ const coverageOrNone = (
  * Fills and strokes one paint under `clip` as one object (ISO 32000-1:2008, 11.7.4.4): B, B*, b and b*, and a glyph in text render mode 2 or 6, are a knockout of the fill and the stroke over the backdrop, so the stroke replaces the fill where it covers it, a partial stroke coverage weighting the replacement; with only one part, it is composited Normal source-over.
  * The fill's coverage is computed first, then the stroke's outline and coverage, both held until they are composited once, so that when either part meets a limit or a coordinate that is not finite nothing of the paint is written; a part that draws nothing, such as a stroke under a singular matrix or culled beyond the guard box, leaves the other part drawn alone.
  * A fill at alpha 0 draws nothing; a stroke at alpha 0 draws nothing alone and, beside a fill, still knocks the fill out where it covers it.
- * The stroke is drawn as strokeUserPath describes, and each coverage computed and charged as withCoverage describes; both coverage buffers are reserved together while the paint is composited.
+ * The stroke's outline is built as strokeOutline describes, charging 16 bytes per segment and dash step, and each coverage computed and charged as withCoverage describes; both coverage buffers are reserved together while the paint is composited.
  */
 export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | undefined, stroke: StrokePart | undefined): void => {
   const filled = fill !== undefined && fill.alpha > 0 ? fill : undefined;
@@ -272,26 +279,6 @@ export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | un
       });
     });
   });
-};
-
-/**
- * Strokes subpaths given in user space, mapped to device space by `toDevice`, with the line parameters of the graphics state (ISO 32000-1:2008, 8.4.3), at an sRGB colour and an alpha from 0 to 255.
- * The pen is round in user space (8.4.3.2), so under a matrix that is not a similarity the path is stroked in user space scaled by s, the largest singular value of the matrix's 2 × 2 part A, and the outline mapped by A / s and the translation; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
- * A width of 0 is the thinnest line the device can render, one pixel wide (8.4.3.2): the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at the stroker's hairline width.
- * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (w × s / 2) × max(miter limit, √2) for miter joins and (w × s / 2) × √2 otherwise, or half a pixel for a hairline, misses the guard box draws and charges nothing.
- * A miter limit below 1 reads as 1, which changes no join, since the miter ratio is never below 1.
- * Building the outline charges 16 bytes per segment flattening the path and stroking it emit and per dash step, a throw of a limit included; the outline is then filled as withCoverage computes and charges a coverage. An alpha of 0 draws and charges nothing.
- */
-export const strokeUserPath = (
-  surface: FillSurface,
-  clip: Clip,
-  subpaths: ReadonlyArray<PathSubpath>,
-  toDevice: Matrix,
-  line: LineStyle,
-  colour: Colour,
-  alpha: number,
-): void => {
-  paintParts(surface, clip, undefined, { subpaths, toDevice, line, colour, alpha });
 };
 
 /** What a recorded path is filled with: its fill rule, an sRGB colour and an alpha from 0 to 255. */

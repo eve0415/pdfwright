@@ -15,7 +15,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { coverageModeOf } from '../coverageMode.ts';
-import { fontOutlines } from '../glyph/fontOutlines.ts';
+import { OUTLINE_POINT_BYTES, fontOutlines } from '../glyph/fontOutlines.ts';
 import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
 
@@ -115,6 +115,11 @@ export const glyphSubpaths = (path: GlyphPath, matrix: Matrix): ReadonlyArray<Pa
     }
   }
   return subpaths;
+};
+
+/** Charges the points of a glyph outline at OUTLINE_POINT_BYTES each, before the outline is mapped for one use: a paint draws it, or a text clip measures or scans it, whether the outline was read for the use or taken from the cache. */
+export const chargeOutlinePoints = (path: GlyphPath): void => {
+  currentMeter().charge((path.points.length / 2) * OUTLINE_POINT_BYTES);
 };
 
 /** The device path of a glyph shape under `matrix`, which maps glyph space to device space; nonzero, as glyph outlines are filled (ISO 32000-1:2008, 9.2.3). */

@@ -1,4 +1,4 @@
-import type { DrawEvent, DrawShape, PaintEvent } from '../../content/interpreter.ts';
+import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Clip } from '../clip.ts';
@@ -18,8 +18,8 @@ import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { drawImage } from '../image/drawImage.ts';
 
-import { paintRawPath, strokeUserPath } from './drawPath.ts';
-import { glyphSubpaths, shapePath } from './drawText.ts';
+import { paintParts, paintRawPath } from './drawPath.ts';
+import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, referenceSubject } from './paintColour.ts';
 
@@ -79,6 +79,15 @@ const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [
 
 const byte = (alpha: number): number => Math.round(alpha * 255);
 
+// What every glyph of one text paint is drawn with: the fill and stroke colours the render mode paints and that resolve, each with its alpha from 0 to 255, the alpha of a box, the inverse of the CTM, and the matrix from user space to device space.
+interface GlyphPaint {
+  readonly fill: { readonly colour: Srgb; readonly alpha: number } | undefined;
+  readonly stroke: { readonly colour: Srgb; readonly alpha: number } | undefined;
+  readonly boxAlpha: number;
+  readonly userFromPage: Matrix | undefined;
+  readonly strokeMatrix: Matrix;
+}
+
 /** What the draw handler of one renderPage call draws with. */
 export interface PageDrawerParts {
   readonly surface: FillSurface;
@@ -95,7 +104,8 @@ export interface PageDrawerParts {
 /**
  * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip, folding the enclosing groups' alpha into the paint's, so that a transparency group's content is drawn directly, and discards every event between `begin-soft-mask` and `begin-tiling` and their ends, nesting included.
  * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides or a soft mask or tiling cell holds: a group as it begins, a soft mask or blend mode at each paint it applies to.
- * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason; a glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font and glyph code; everything else ends the call.
+ * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason; everything else ends the call.
+ * Each glyph of a text paint is its own object: one that fails so is skipped alone, with a `paint-not-drawn` whose subject is the paint's sequence and the glyph's position in it, `<sequence>:<position>`, and the other glyphs are drawn. A glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font key and glyph index in the program.
  */
 export class PageDrawer {
   readonly page: PageRender;
@@ -257,10 +267,10 @@ export class PageDrawer {
     }
   }
 
-  // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, filling first.
+  // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, and 2 and 6 fill and stroke each glyph as one object (11.7.4.4).
+  // Each glyph is its own object: one that meets a limit bounding one object, or a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with a `paint-not-drawn` warning whose subject is the paint's sequence and the glyph's position in it, and the others are drawn.
   private text(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number): void {
-    const { surface, device, paints, text } = this.parts;
-    const { clip } = this;
+    const { paints, text, warn } = this.parts;
     const { state } = event;
     text.refresh();
     const filling = FILLING_MODES.has(state.renderMode);
@@ -268,25 +278,59 @@ export class PageDrawer {
     const strokeIndex = filling ? 1 : 0;
     const fillColour = filling ? paints.colourOf(event, 0, sequence) : undefined;
     const strokeColour = stroking ? paints.colourOf(event, strokeIndex, sequence) : undefined;
-    const fillAlpha = byte(paintAlpha(event, 0));
-    const strokeAlpha = byte(paintAlpha(event, strokeIndex));
-    const boxAlpha = byte(state.fillAlpha * state.group.alpha);
-    const userFromPage = inverse(state.ctm);
-    const strokeMatrix = multiply(state.ctm, device);
-    for (const glyph of glyphs) {
-      const shape = text.shape(glyph);
-      const toGlyph = multiply(GLYPH_SPACE, glyph.matrix);
-      if (shape.kind === 'box') {
-        fillDevicePath(surface, shapePath(shape, multiply(toGlyph, device)), undefined, clip, BOX_GREY, boxAlpha);
-        continue;
-      }
-      if (fillColour !== undefined) {
-        fillDevicePath(surface, shapePath(shape, multiply(toGlyph, device)), shape.mode, clip, fillColour, fillAlpha);
-      }
-      // The pen is round in user space, so a glyph is stroked from user space: glyph space × 1/1000 × Trm × CTM⁻¹; a singular CTM strokes nothing.
-      if (strokeColour !== undefined && userFromPage !== undefined) {
-        strokeUserPath(surface, clip, glyphSubpaths(shape.path, multiply(toGlyph, userFromPage)), strokeMatrix, state.line, strokeColour, strokeAlpha);
+    const paint: GlyphPaint = {
+      fill: fillColour === undefined ? undefined : { colour: fillColour, alpha: byte(paintAlpha(event, 0)) },
+      stroke: strokeColour === undefined ? undefined : { colour: strokeColour, alpha: byte(paintAlpha(event, strokeIndex)) },
+      boxAlpha: byte(state.fillAlpha * state.group.alpha),
+      userFromPage: inverse(state.ctm),
+      strokeMatrix: multiply(state.ctm, this.parts.device),
+    };
+    for (const [index, glyph] of glyphs.entries()) {
+      try {
+        this.glyph(event, glyph, paint);
+      } catch (error: unknown) {
+        const skip = skipped(error);
+        if (skip === undefined) {
+          throw error;
+        }
+        const detail = `glyph ${String(index)} of paint ${String(sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
+        warn('paint-not-drawn', `${String(sequence)}:${String(index)}`, detail, skip.reason);
       }
     }
+  }
+
+  // One glyph as its own object. A glyph drawn as a box is filled grey at the fill alpha where a part the render mode paints has a colour that draws: a /None Separation or a colour that cannot be resolved draws no box for its part (ISO 32000-1:2008, 8.6.6.4).
+  private glyph(event: PaintEvent, glyph: DrawGlyph, paint: GlyphPaint): void {
+    const { surface, device, text } = this.parts;
+    const { clip } = this;
+    const shape = text.shape(glyph);
+    const toGlyph = multiply(GLYPH_SPACE, glyph.matrix);
+    if (shape.kind === 'box') {
+      if (paint.fill !== undefined || paint.stroke !== undefined) {
+        fillDevicePath(surface, shapePath(shape, multiply(toGlyph, device)), undefined, clip, BOX_GREY, paint.boxAlpha);
+      }
+      return;
+    }
+    const { fill, stroke, userFromPage } = paint;
+    // The pen is round in user space, so a glyph is stroked from user space: glyph space × 1/1000 × Trm × CTM⁻¹; a singular CTM strokes nothing.
+    const strokes = stroke !== undefined && userFromPage !== undefined;
+    if (fill === undefined && !strokes) {
+      return;
+    }
+    chargeOutlinePoints(shape.path);
+    paintParts(
+      surface,
+      clip,
+      fill === undefined ? undefined : { path: shapePath(shape, multiply(toGlyph, device)), mode: shape.mode, colour: fill.colour, alpha: fill.alpha },
+      stroke === undefined || userFromPage === undefined
+        ? undefined
+        : {
+            subpaths: glyphSubpaths(shape.path, multiply(toGlyph, userFromPage)),
+            toDevice: paint.strokeMatrix,
+            line: event.state.line,
+            colour: stroke.colour,
+            alpha: stroke.alpha,
+          },
+    );
   }
 }
