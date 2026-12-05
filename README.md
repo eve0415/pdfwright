@@ -408,7 +408,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 
 ## Bundled data
 
-`@pdfwright/core` bundles the Adobe Glyph List, so that glyph names of simple fonts, Symbol and ZapfDingbats included, map to Unicode; the widths and FontBBox of Adobe's Core 14 font metrics, so that standard 14 fonts without a Widths array are positioned; Unicode 18.0.0's Equivalent_Unified_Ideograph, Vertical_Orientation, East_Asian_Width and Script data, for the `radicals` fold, the cmap and width checks, and the vertical alternates `show` chooses by script; and the International Color Consortium's `sRGB2014.icc`, for `srgbColorSource()` and `srgbProfileBytes()`.
+`@pdfwright/core` bundles the Adobe Glyph List, so that glyph names of simple fonts, Symbol and ZapfDingbats included, map to Unicode; the widths and FontBBox of Adobe's Core 14 font metrics, so that standard 14 fonts without a Widths array are positioned; Unicode 18.0.0's Equivalent_Unified_Ideograph, Vertical_Orientation, East_Asian_Width and Script data, for the `radicals` fold, the cmap and width checks, and the vertical alternates `show` chooses by script; the International Color Consortium's `sRGB2014.icc`, for `srgbColorSource()` and `srgbProfileBytes()`; and `CGATS001Compat-v2-micro.icc` from Compact ICC Profiles, which `@pdfwright/core/render` assumes for DeviceCMYK when a page has no DefaultCMYK and its file has no usable output intent.
 Their sources and licence notices are in [`packages/core/THIRD-PARTY-NOTICES.md`](packages/core/THIRD-PARTY-NOTICES.md), which the package ships.
 Adobe's predefined CJK CMaps are not bundled; a `CMapProvider` supplies them.
 

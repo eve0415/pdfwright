@@ -118,6 +118,13 @@ This file and the 14 PostScript(R) AFM files it accompanies may be used, copied,
 This profile is made available by the International Color Consortium, and may be copied, distributed, embedded, made, used, and sold without restriction. Altered versions of this profile shall have the original identification and copyright information removed and shall not be misrepresented as the original profile.
 ```
 
+## ICC CMYK profile for rendering
+
+- Source: `CGATS001Compat-v2-micro.icc` from Compact ICC Profiles, <https://github.com/saucecontrol/Compact-ICC-Profiles/blob/bdd84663061bc4ae95ca70decff54f581e27f702/profiles/CGATS001Compat-v2-micro.icc> (sha256 `73e1ba37d2bad5bab2a964f40a9eed96209666efc067c3322626214bbef234a0`), at commit `bdd84663061bc4ae95ca70decff54f581e27f702`.
+- Use: the CMYK profile `@pdfwright/core/render` assumes for DeviceCMYK when a page has no DefaultCMYK and its file has no usable output intent, to convert DeviceCMYK to sRGB when rendering a page; it is an assumption made for rendering only, and no other operation reads it. It is embedded as hexadecimal in `src/render/colour/defaultCmykProfileData.ts` by `scripts/generateDefaultCmykProfile.ts`, which changes two fields of the original: the size of the `desc` tag, cut to the 28 bytes up to the next tag because the declared 95 bytes run into the `cprt` tag, and the profile ID, computed again over the corrected bytes. The 8,464 bytes the library ships have sha256 `8fe9028292d59228f54c0ee79aa68f8faa181bc324c0a205943737f53d55a5c7`.
+- Copyright: the profile's `cprt` tag reads "CC0".
+- Licence: CC0 1.0 Universal, a public domain dedication, at <https://github.com/saucecontrol/Compact-ICC-Profiles/blob/bdd84663061bc4ae95ca70decff54f581e27f702/license>.
+
 ## Unicode character property data
 
 - Source: <https://www.unicode.org/Public/18.0.0/ucd/EquivalentUnifiedIdeograph.txt>, Unicode 18.0.0 (sha256 `c86c80f6a0d1d47c9a5aadfbf1c26f1a732d662d9ccb0ed2d397919ecc47bf72`).
