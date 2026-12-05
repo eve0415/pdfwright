@@ -1071,6 +1071,8 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 
 Why an argument was refused, for the refusals reported by `InvalidArgumentError.reason`.
 
+`InvalidArgumentError.argument` names the argument refused where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. The `render-options`, `render-page-index`, `png-page` and `png-options` refusals carry it.
+
 - `metadata-history` — An incremental save would keep superseded metadata in an earlier revision.
 - `signed-document` — The requested edit or save mode would invalidate signatures without permission.
 - `color-conversion` — An incremental save cannot carry the colour conversion.
@@ -1121,6 +1123,11 @@ Why an argument was refused, for the refusals reported by `InvalidArgumentError.
 - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
 - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
 - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
+- `render-document` — `renderPage` was given a value `loadDocument` did not return.
+- `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.
+- `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
+- `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
+- `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
 
 ### `InvalidProfileReason`
 

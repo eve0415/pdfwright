@@ -114,26 +114,22 @@ const encodes =
     attempt(page, options);
   };
 
-const shown = (value: unknown): string => {
-  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
-    return `${typeof value} ${String(value)}`;
-  }
-  if (typeof value === 'object' && value !== null) {
-    return Array.isArray(value) ? `array ${JSON.stringify(value)}` : `object ${Object.keys(value).join(',')}`;
-  }
-  return value === null ? 'null' : typeof value;
-};
-
-// The values the call does not refuse with an InvalidArgumentError that matches `name`; a test expects none.
-const notRefused = (name: RegExp, values: ReadonlyArray<unknown>, call: (value: unknown) => Uint8Array): Array<string> =>
-  values.flatMap(value => {
+// What the call throws for each value: the error when it is an InvalidArgumentError, else what happened instead.
+const refusals = (values: ReadonlyArray<unknown>, call: (value: unknown) => Uint8Array): Array<InvalidArgumentError | string> =>
+  values.map((value): InvalidArgumentError | string => {
     try {
       call(value);
+      return 'returned';
     } catch (error: unknown) {
-      return error instanceof InvalidArgumentError && name.test(error.message) ? [] : [shown(value)];
+      return error instanceof InvalidArgumentError ? error : `threw ${String(error)}`;
     }
-    return [shown(value)];
   });
+
+// `count` InvalidArgumentErrors of `reason` that name `argument`, as refusals gives them.
+const refusedWith = (count: number, reason: 'png-page' | 'png-options', argument: string): Array<unknown> => {
+  const expected: unknown = expect.objectContaining({ reason, argument });
+  return Array.from({ length: count }, () => expected);
+};
 
 // Seven by five pixels of noise, with alpha samples 0, 1, 254 and 255 among them.
 const noisy = noise(7 * 5 * 4, 0x2a_d1_77_05);
@@ -144,29 +140,29 @@ const small = { width: 2, height: 1, rgba: Uint8ClampedArray.of(9, 8, 7, 255, 6,
 describe('encodePng page', () => {
   it('refuses a page that is not an object, naming it', () => {
     const pages = [null, undefined, 5, 'page', true, () => undefined, Symbol('page')];
-    expect(notRefused(/encodePng: page /u, pages, page => attempt(page))).toStrictEqual([]);
+    expect(refusals(pages, page => attempt(page))).toStrictEqual(refusedWith(pages.length, 'png-page', 'page'));
   });
 
   it('refuses a width that is not a positive safe integer, naming it, whatever the length of rgba', () => {
     const widths = [0, -1, 1.5, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '2', null, undefined, [2]];
-    expect(notRefused(/encodePng: width /u, widths, width => attempt({ ...small, width }))).toStrictEqual([]);
+    expect(refusals(widths, width => attempt({ ...small, width }))).toStrictEqual(refusedWith(widths.length, 'png-page', 'page.width'));
     // These pages' rgba has exactly width × height × 4 bytes, so only the width itself can refuse them.
     const exact = [
       { width: 0, height: 1, rgba: new Uint8ClampedArray(0) },
       { width: -1, height: -1, rgba: new Uint8ClampedArray(4) },
       { width: 1.5, height: 2, rgba: new Uint8ClampedArray(12) },
     ];
-    expect(notRefused(/encodePng: width /u, exact, page => attempt(page))).toStrictEqual([]);
+    expect(refusals(exact, page => attempt(page))).toStrictEqual(refusedWith(exact.length, 'png-page', 'page.width'));
   });
 
   it('refuses a height that is not a positive safe integer, naming it, whatever the length of rgba', () => {
     const heights = [0, -1, 1.5, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '1', null, undefined, [1]];
-    expect(notRefused(/encodePng: height /u, heights, height => attempt({ ...small, height }))).toStrictEqual([]);
+    expect(refusals(heights, height => attempt({ ...small, height }))).toStrictEqual(refusedWith(heights.length, 'png-page', 'page.height'));
     const exact = [
       { width: 1, height: 0, rgba: new Uint8ClampedArray(0) },
       { width: 2, height: 1.5, rgba: new Uint8ClampedArray(12) },
     ];
-    expect(notRefused(/encodePng: height /u, exact, page => attempt(page))).toStrictEqual([]);
+    expect(refusals(exact, page => attempt(page))).toStrictEqual(refusedWith(exact.length, 'png-page', 'page.height'));
   });
 
   it('refuses an rgba that is not a Uint8ClampedArray, naming it', () => {
@@ -181,12 +177,14 @@ describe('encodePng page', () => {
       undefined,
       'rgba',
     ];
-    expect(notRefused(/encodePng: rgba /u, samples, rgba => attempt({ ...small, rgba }))).toStrictEqual([]);
+    expect(refusals(samples, rgba => attempt({ ...small, rgba }))).toStrictEqual(refusedWith(samples.length, 'png-page', 'page.rgba'));
   });
 
   it('refuses an rgba one byte short or one byte long, naming it, and accepts the exact length', () => {
     const lengths = [0, 4, 7, 9, 12];
-    expect(notRefused(/encodePng: rgba /u, lengths, length => attempt({ ...small, rgba: new Uint8ClampedArray(Number(length)) }))).toStrictEqual([]);
+    expect(refusals(lengths, length => attempt({ ...small, rgba: new Uint8ClampedArray(Number(length)) }))).toStrictEqual(
+      refusedWith(lengths.length, 'png-page', 'page.rgba'),
+    );
     const png = encodePng({ ...small, rgba: Uint8ClampedArray.from(small.rgba) });
     expect(headerOf(png)).toStrictEqual({ width: 2, height: 1, bitDepth: 8, colourType: 2 });
   });
@@ -197,14 +195,14 @@ describe('encodePng page', () => {
     const view = wide.subarray(4, 12);
     expect(samplesOf(encodePng({ ...small, rgba: view })).samples).toStrictEqual(Uint8Array.of(9, 8, 7, 6, 5, 4));
     const views = [wide.subarray(4, 11), wide.subarray(4, 13)];
-    expect(notRefused(/encodePng: rgba /u, views, rgba => attempt({ ...small, rgba }))).toStrictEqual([]);
+    expect(refusals(views, rgba => attempt({ ...small, rgba }))).toStrictEqual(refusedWith(views.length, 'png-page', 'page.rgba'));
   });
 });
 
 describe('encodePng options', () => {
-  it('refuses options that are not an object, naming them', () => {
-    const given = [null, 5, 'level', true, () => undefined, Symbol('options')];
-    expect(notRefused(/encodePng: options /u, given, options => attempt(small, options))).toStrictEqual([]);
+  it('refuses options that are not an object, an array among them, naming them', () => {
+    const given = [null, 5, 'level', true, () => undefined, Symbol('options'), [], [1]];
+    expect(refusals(given, options => attempt(small, options))).toStrictEqual(refusedWith(given.length, 'png-options', 'options'));
   });
 
   it('encodes with no options and with empty options as with level 1', () => {
@@ -217,7 +215,7 @@ describe('encodePng options', () => {
 
   it('refuses a level that is not an integer from 0 to 9, naming it', () => {
     const levels = [-1, 10, 1.5, 0.5, 9.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 32 + 1, '1', true, [1], {}, null];
-    expect(notRefused(/encodePng: level /u, levels, level => attempt(small, { level }))).toStrictEqual([]);
+    expect(refusals(levels, level => attempt(small, { level }))).toStrictEqual(refusedWith(levels.length, 'png-options', 'options.level'));
   });
 
   it.each([0, 9])('accepts level %i, with the same samples', level => {
@@ -234,7 +232,7 @@ describe('encodePng options', () => {
 
   it.each(['maxPixels', 'maxRenderBytes'])('refuses a %s that is not a non-negative safe integer, naming it', option => {
     const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', null, [10], true];
-    expect(notRefused(new RegExp(`encodePng: ${option} `, 'u'), values, value => attempt(small, { [option]: value }))).toStrictEqual([]);
+    expect(refusals(values, value => attempt(small, { [option]: value }))).toStrictEqual(refusedWith(values.length, 'png-options', `options.${option}`));
   });
 
   it('accepts a maxPixels at the image area and refuses one pixel under it, and so refuses 0', () => {

@@ -79,8 +79,9 @@ const OUTPUT_INTENT: ReadonlySet<unknown> = new Set(['honour', 'ignore']);
 const BACKGROUND: ReadonlySet<unknown> = new Set(['paper', 'transparent']);
 const DEFAULT_SIZE: RenderSize = { kind: 'fit', width: 1024, height: 1024 };
 
+// An option refused, named by its path below the options, or the options themselves.
 const refused = (name: string, value: unknown, expected: string): InvalidArgumentError =>
-  new InvalidArgumentError(`renderPage: ${name} ${shownValue(value)} is not ${expected}`);
+  new InvalidArgumentError(`renderPage: ${name} ${shownValue(value)} is not ${expected}`, 'render-options', name === 'options' ? name : `options.${name}`);
 
 const oneOf = <T extends string>(name: string, value: unknown, allowed: ReadonlySet<unknown>, fallback: T, isT: (value: unknown) => value is T): T => {
   if (value === undefined) {
@@ -133,7 +134,10 @@ const sizeOf = (value: unknown): RenderSize => {
   throw refused('size.kind', value.kind, 'one of resolution, fit');
 };
 
-// The resolver's conversion of DeviceCMYK, built here so that a profile that cannot convert DeviceCMYK to sRGB is refused before anything is drawn.
+const refusedProfile = (message: string): InvalidArgumentError =>
+  new InvalidArgumentError(`renderPage: defaultCmykProfile ${message}`, 'render-options', 'options.defaultCmykProfile');
+
+// The resolver's conversion of DeviceCMYK, built here so that a profile that cannot convert DeviceCMYK to sRGB is refused before anything is drawn; a ResourceLimitError met reading it propagates, and every other error refuses the option.
 const cmykProfileOf = (value: unknown): IccProfile | undefined => {
   if (value === undefined) {
     return undefined;
@@ -141,31 +145,32 @@ const cmykProfileOf = (value: unknown): IccProfile | undefined => {
   if (!isUint8Array(value)) {
     throw refused('defaultCmykProfile', value, 'a Uint8Array');
   }
+  let profile: IccProfile;
+  let inputChannels: number;
   try {
-    const profile = parseIccProfile(value);
+    profile = parseIccProfile(value);
     if (profile.header.colorSpace !== 'CMYK') {
       const space = profile.header.colorSpace;
-      throw new InvalidArgumentError(
-        `renderPage: defaultCmykProfile is a ${typeof space === 'string' ? space : `${String(space.colorants)}-colour`} profile, not a CMYK profile`,
-      );
+      throw refusedProfile(`is a ${typeof space === 'string' ? space : `${String(space.colorants)}-colour`} profile, not a CMYK profile`);
     }
     const transform = createColorTransform({ kind: 'icc', profile }, srgbColorSource().profile, {
       intent: 'relativeColorimetric',
       blackPointCompensation: true,
     });
-    if (transform.inputChannels !== 4) {
-      throw new InvalidArgumentError('renderPage: defaultCmykProfile does not convert four components');
+    ({ inputChannels } = transform);
+    if (inputChannels === 4) {
+      transform.convert(new Float64Array(4), new Float64Array(3));
     }
-    transform.convert(new Float64Array(4), new Float64Array(3));
-    return profile;
   } catch (error: unknown) {
-    if (error instanceof ResourceLimitError || error instanceof InvalidArgumentError) {
+    if (error instanceof ResourceLimitError || (error instanceof InvalidArgumentError && error.reason === 'render-options')) {
       throw error;
     }
-    throw new InvalidArgumentError(
-      `renderPage: defaultCmykProfile cannot convert DeviceCMYK to sRGB: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw refusedProfile(`cannot convert DeviceCMYK to sRGB: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (inputChannels !== 4) {
+    throw refusedProfile('does not convert four components');
+  }
+  return profile;
 };
 
 interface Checked {
@@ -269,7 +274,11 @@ const render = (
 ): RenderedPage => {
   const settings = checked(options);
   if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= parts.pages.length) {
-    throw refused('pageIndex', pageIndex, `a page index from 0 to ${String(parts.pages.length - 1)}`);
+    throw new InvalidArgumentError(
+      `renderPage: pageIndex ${shownValue(pageIndex)} is not a page index from 0 to ${String(parts.pages.length - 1)}`,
+      'render-page-index',
+      'pageIndex',
+    );
   }
   const { maxPixels, maxRenderBytes } = settings;
   const memory = new RenderMemory({ maxPixels, maxRenderBytes });
@@ -332,7 +341,7 @@ const render = (
 /**
  * Renders page `pageIndex` of `document` to 8-bit sRGB pixels with straight alpha, rows top to bottom, inside one document operation: the page box chosen by `box`, rotated by the page's Rotate and scaled by its UserUnit (ISO 32000-1:2008, 14.11.2, Table 30), at the size `size` gives, with the content interpreted as the page's content streams and the chosen annotations' appearances describe it.
  * Paths, text and clips are drawn with anti-aliasing; transparency groups, soft masks, blend modes, shadings and patterns are approximated, images are drawn as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
- * Throws InvalidArgumentError for a document this library did not load, a page index that is not a page and an option outside its domain, naming it; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning.
+ * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, its `argument` naming the page index or the option, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning.
  */
 export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage =>
   renderPageObserved(document, pageIndex, options, () => undefined);
@@ -344,15 +353,20 @@ export const renderPageObserved = (
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
 ): RenderedPage => {
+  const given: unknown = options;
+  if (typeof given !== 'object' || given === null || Array.isArray(given)) {
+    throw refused('options', given, 'an object');
+  }
+  // An absent or null maxProcessedBytes takes the document's limit, as processedBytesCap reads it.
+  const maxProcessedBytes: unknown = options.maxProcessedBytes;
+  if (maxProcessedBytes !== null) {
+    count('maxProcessedBytes', maxProcessedBytes);
+  }
   try {
     return withCappedDocumentOperation(document, processedBytesCap('renderPage', options), () => {
       const parts = internalsOf(document);
       if (parts === undefined) {
-        throw new InvalidArgumentError('renderPage: the document was not loaded by loadDocument');
-      }
-      const given: unknown = options;
-      if (typeof given !== 'object' || given === null) {
-        throw refused('options', given, 'an object');
+        throw new InvalidArgumentError('renderPage: the document was not loaded by loadDocument', 'render-document');
       }
       return render(parts, document, pageIndex, options, observe);
     });

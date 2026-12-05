@@ -53,6 +53,11 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `budget-callback` — A budget entry's callback is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
  * - `read-observer-callback` — A loaded document's `beforeRead` is not a function, or returned a value whose work runs when it is consumed: a thenable, an iterator or an async iterable.
  * - `read-observer-reentry` — A loaded document's `beforeRead` callback read an object of the document it observes.
+ * - `render-document` — `renderPage` was given a value `loadDocument` did not return.
+ * - `render-page-index` — `renderPage` was given a page index that is not the index of a page of the document.
+ * - `render-options` — `renderPage` was given options that are not an object, or an option outside its domain, which `argument` names.
+ * - `png-page` — `encodePng` was given a page that is not an object, or whose `width`, `height` or `rgba` no PNG can be encoded from, which `argument` names.
+ * - `png-options` — `encodePng` was given options that are not an object, or an option outside its domain, which `argument` names.
  */
 export type InvalidArgumentReason =
   | 'metadata-history'
@@ -104,16 +109,24 @@ export type InvalidArgumentReason =
   | 'budget-options'
   | 'budget-callback'
   | 'read-observer-callback'
-  | 'read-observer-reentry';
+  | 'read-observer-reentry'
+  | 'render-document'
+  | 'render-page-index'
+  | 'render-options'
+  | 'png-page'
+  | 'png-options';
 
 /** A caller supplied an argument or save mode this operation does not accept. */
 export class InvalidArgumentError extends PdfwrightError {
   override readonly code = 'invalid-argument' as const;
   readonly reason: InvalidArgumentReason | undefined;
+  /** The argument refused, where the refusal names one: a parameter's name, followed by the path to the option or field within it, such as `options.size.width`. */
+  readonly argument: string | undefined;
 
-  constructor(message: string, reason?: InvalidArgumentReason) {
+  constructor(message: string, reason?: InvalidArgumentReason, argument?: string) {
     super(message, 'invalid-argument');
     this.name = 'InvalidArgumentError';
     this.reason = reason;
+    this.argument = argument;
   }
 }

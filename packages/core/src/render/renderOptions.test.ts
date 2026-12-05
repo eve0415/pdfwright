@@ -49,26 +49,22 @@ const renders =
     draw(options, target);
   };
 
-const shown = (value: unknown): string => {
-  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string') {
-    return `${typeof value} ${String(value)}`;
-  }
-  if (typeof value === 'object' && value !== null) {
-    return Array.isArray(value) ? `array ${JSON.stringify(value)}` : `object ${Object.keys(value).join(',')}`;
-  }
-  return value === null ? 'null' : typeof value;
-};
-
-// The values the call does not refuse with an InvalidArgumentError that matches `name`; a test expects none.
-const notRefused = (name: RegExp, values: ReadonlyArray<unknown>, call: (value: unknown) => RenderedPage): Array<string> =>
-  values.flatMap(value => {
+// What the call throws for each value: the error when it is an InvalidArgumentError, else what happened instead.
+const refusals = (values: ReadonlyArray<unknown>, call: (value: unknown) => RenderedPage): Array<InvalidArgumentError | string> =>
+  values.map((value): InvalidArgumentError | string => {
     try {
       call(value);
+      return 'returned';
     } catch (error: unknown) {
-      return error instanceof InvalidArgumentError && name.test(error.message) ? [] : [shown(value)];
+      return error instanceof InvalidArgumentError ? error : `threw ${String(error)}`;
     }
-    return [shown(value)];
   });
+
+// `count` InvalidArgumentErrors of `reason` that name `argument`, as refusals gives them.
+const refusedWith = (count: number, reason: string, argument: string | undefined): Array<unknown> => {
+  const expected: unknown = expect.objectContaining({ reason, argument });
+  return Array.from({ length: count }, () => expected);
+};
 
 const option = (key: string) => (value: unknown) => draw({ size: PPI_72, [key]: value });
 
@@ -98,7 +94,7 @@ describe('renderPage options', () => {
       renderPage(document, 0, { size: PPI_72, cmapProvider: value });
     };
     expect(render).toThrow(InvalidArgumentError);
-    expect(render).toThrow(/cmapProvider/u);
+    expect(render).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.cmapProvider' }));
   });
 
   it('accepts a cmapProvider with a cmap function', () => {
@@ -110,7 +106,7 @@ describe('renderPage options', () => {
 describe('renderPage option domains', () => {
   it('refuses a size that is not an object, with a name for the size itself', () => {
     const sizes = ['fit', null, 72, true, {}, { pixelsPerInch: 72 }, { width: 4, height: 3 }];
-    expect(notRefused(/renderPage: size /u, sizes, value => draw({ size: value }))).toStrictEqual([]);
+    expect(refusals(sizes, value => draw({ size: value }))).toStrictEqual(refusedWith(sizes.length, 'render-options', 'options.size'));
   });
 
   it('refuses a size of an unknown kind, naming its kind', () => {
@@ -121,7 +117,7 @@ describe('renderPage option domains', () => {
       { kind: null },
       { kind: 1 },
     ];
-    expect(notRefused(/size\.kind/u, sizes, option('size'))).toStrictEqual([]);
+    expect(refusals(sizes, option('size'))).toStrictEqual(refusedWith(sizes.length, 'render-options', 'options.size.kind'));
   });
 
   it('refuses a resolution whose pixelsPerInch is not a positive finite number', () => {
@@ -129,7 +125,7 @@ describe('renderPage option domains', () => {
       kind: 'resolution',
       pixelsPerInch,
     }));
-    expect(notRefused(/size\.pixelsPerInch/u, sizes, option('size'))).toStrictEqual([]);
+    expect(refusals(sizes, option('size'))).toStrictEqual(refusedWith(sizes.length, 'render-options', 'options.size.pixelsPerInch'));
   });
 
   it('accepts a fractional pixelsPerInch and the smallest positive one, which gives a one pixel page', () => {
@@ -147,7 +143,7 @@ describe('renderPage option domains', () => {
       ...other,
       [dimension]: value,
     }));
-    expect(notRefused(new RegExp(`size\\.${dimension}`, 'u'), sizes, option('size'))).toStrictEqual([]);
+    expect(refusals(sizes, option('size'))).toStrictEqual(refusedWith(sizes.length, 'render-options', `options.size.${dimension}`));
   });
 
   it('accepts a fit of one pixel and of the largest safe integer', () => {
@@ -166,30 +162,39 @@ describe('renderPage option domains', () => {
     { name: 'outputIntent', cases: ['Honour', 'honor', 'default', '', 1, null, true] },
     { name: 'background', cases: ['white', 'Paper', 'opaque', '', 1, null, false] },
   ])('refuses a $name outside its set, naming it', ({ name, cases }) => {
-    expect(notRefused(new RegExp(`renderPage: ${name} `, 'u'), cases, option(name))).toStrictEqual([]);
+    expect(refusals(cases, option(name))).toStrictEqual(refusedWith(cases.length, 'render-options', `options.${name}`));
   });
 
   it('refuses a fontProvider that is not a function, naming it', () => {
-    expect(notRefused(/fontProvider/u, [null, 'Helvetica', {}, Uint8Array.of(1), 1, true], option('fontProvider'))).toStrictEqual([]);
+    const providers = [null, 'Helvetica', {}, Uint8Array.of(1), 1, true];
+    expect(refusals(providers, option('fontProvider'))).toStrictEqual(refusedWith(providers.length, 'render-options', 'options.fontProvider'));
   });
 
   it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes'])('refuses a %s that is not a non-negative safe integer, naming it', name => {
     const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true];
-    expect(notRefused(new RegExp(name, 'u'), values, option(name))).toStrictEqual([]);
+    expect(refusals(values, option(name))).toStrictEqual(refusedWith(values.length, 'render-options', `options.${name}`));
   });
 
   it.each(['maxPixels', 'maxRenderBytes'])('refuses a %s of null, which is not an absent limit', name => {
-    expect(notRefused(new RegExp(name, 'u'), [null], option(name))).toStrictEqual([]);
+    expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));
   });
 
-  it('refuses options that are not an object, naming them', () => {
-    const given = [null, 5, 'size', true, () => undefined, Symbol('options')];
-    expect(notRefused(/renderPage: options /u, given, value => draw(value))).toStrictEqual([]);
+  it('refuses options that are not an object, an array among them, naming them', () => {
+    const given = [null, 5, 'size', true, () => undefined, Symbol('options'), [], [PPI_72]];
+    expect(refusals(given, value => draw(value))).toStrictEqual(refusedWith(given.length, 'render-options', 'options'));
+  });
+
+  it('refuses options that are not an object before the document is read', () => {
+    expect(refusals([[], null], value => draw(value, {}))).toStrictEqual(refusedWith(2, 'render-options', 'options'));
+  });
+
+  it('accepts a null maxProcessedBytes as an absent limit', () => {
+    expect(pixelsOf({ size: PPI_72, maxProcessedBytes: null })).toStrictEqual(RED_SQUARE);
   });
 
   it('refuses a document this library did not load, naming it', () => {
     const lookalikes = [{}, null, undefined, 'document', Object.create(document), { ...document }];
-    expect(notRefused(/document/u, lookalikes, value => drawAt(value, 0, { size: PPI_72 }))).toStrictEqual([]);
+    expect(refusals(lookalikes, value => drawAt(value, 0, { size: PPI_72 }))).toStrictEqual(refusedWith(lookalikes.length, 'render-document', undefined));
   });
 
   it('renders the last page and refuses an index past it, naming pageIndex', () => {
@@ -201,7 +206,7 @@ describe('renderPage option domains', () => {
     expect(rows(1)).toStrictEqual(withSquare(1, 1, [0, 0, 255, 255]));
     expect(rows(2)).toStrictEqual(withSquare(2, 0, [255, 0, 255, 255]));
     const indices = [-1, 3, 4, 0.5, 2.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_VALUE, '0', '2', null, undefined, [0], true];
-    expect(notRefused(/pageIndex/u, indices, value => drawAt(three, value, { size: PPI_72 }))).toStrictEqual([]);
+    expect(refusals(indices, value => drawAt(three, value, { size: PPI_72 }))).toStrictEqual(refusedWith(indices.length, 'render-page-index', 'pageIndex'));
   });
 });
 
@@ -316,7 +321,7 @@ describe('renderPage defaultCmykProfile', () => {
     calls.length = 0;
     const render = renders({ size: PPI_72, fontProvider, defaultCmykProfile: value }, text);
     expect(render).toThrow(InvalidArgumentError);
-    expect(render).toThrow(/defaultCmykProfile/u);
+    expect(render).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.defaultCmykProfile' }));
     expect(calls).toStrictEqual([]);
   });
 
@@ -331,7 +336,7 @@ describe('renderPage defaultCmykProfile', () => {
     calls.length = 0;
     const render = renders({ size: PPI_72, fontProvider, defaultCmykProfile: bytes }, text);
     expect(render).toThrow(InvalidArgumentError);
-    expect(render).toThrow(/defaultCmykProfile/u);
+    expect(render).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.defaultCmykProfile' }));
     expect(calls).toStrictEqual([]);
   });
 
@@ -342,7 +347,7 @@ describe('renderPage defaultCmykProfile', () => {
     calls.length = 0;
     const render = renders({ size: PPI_72, fontProvider, defaultCmykProfile: bytes }, text);
     expect(render).toThrow(InvalidArgumentError);
-    expect(render).toThrow(/defaultCmykProfile .*not a CMYK profile/u);
+    expect(render).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.defaultCmykProfile' }));
     expect(calls).toStrictEqual([]);
   });
 
@@ -355,7 +360,7 @@ describe('renderPage defaultCmykProfile', () => {
     expect(past).toThrow(expect.objectContaining({ reason: 'max-render-pixels' }));
     const both = renders({ ...limited, defaultCmykProfile: rgb }, text);
     expect(both).toThrow(InvalidArgumentError);
-    expect(both).not.toThrow(ResourceLimitError);
+    expect(both).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.defaultCmykProfile' }));
     expect(calls).toStrictEqual([]);
   });
 
@@ -363,6 +368,7 @@ describe('renderPage defaultCmykProfile', () => {
     const limit = 24 * 1024 * 1024;
     const atLimit = renders({ size: PPI_72, defaultCmykProfile: new Uint8Array(limit) });
     expect(atLimit).toThrow(InvalidArgumentError);
+    expect(atLimit).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.defaultCmykProfile' }));
     const past = renders({ size: PPI_72, defaultCmykProfile: new Uint8Array(limit + 1) });
     expect(past).toThrow(ResourceLimitError);
     expect(past).toThrow(expect.objectContaining({ reason: 'max-icc-profile-bytes' }));
