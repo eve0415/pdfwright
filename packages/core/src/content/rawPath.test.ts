@@ -128,14 +128,16 @@ describe('PathRecorder', () => {
     expect(record(lines(5), 5).path).toHaveLength(5);
     expect(() => record(lines(6), 5)).toThrow(ResourceLimitError);
     expect(() => record(lines(6), 5)).toThrow(expect.objectContaining({ reason: 'path-points' }));
-    // A curve's three points count against the limit together.
-    expect(() =>
-      record(recorder => {
+    // A curve's three points count against the limit together, so a refused curve leaves none of them behind.
+    const recorder = new PathRecorder([1, 0, 0, 1, 0, 0], 4);
+    expect(() => {
+      withOperation([], { maxProcessedBytes: 1000, maxImageBytes: 0 }, () => {
         recorder.moveTo(0, 0);
         recorder.lineTo(1, 0);
         recorder.curveTo([2, 0, 3, 0, 4, 0]);
-      }, 4),
-    ).toThrow(expect.objectContaining({ reason: 'path-points' }));
+      });
+    }).toThrow(expect.objectContaining({ reason: 'path-points' }));
+    expect(written(recorder.path())).toStrictEqual(['0 0 m', '1 0 l']);
     expect(MAX_PATH_POINTS).toBe(1_048_576);
   });
 
