@@ -103,12 +103,27 @@ describe('PathRecorder', () => {
     ).toStrictEqual(['1 2 m', 'h']);
   });
 
-  it('writes re as a move, three lines and a close, and leaves its first corner current', () => {
+  it('writes re as a move, three lines and a closed subpath, and leaves its first corner current', () => {
     const { path } = record(recorder => {
+      recorder.moveTo(7, 7);
+      recorder.lineTo(8, 7);
       recorder.rectangle([1, 2, 3, -4]);
+      recorder.close();
       recorder.lineTo(9, 9);
     });
-    expect(path).toStrictEqual(['1 2 m', '4 2 l', '4 -2 l', '1 -2 l', 'h', '1 2 m', '9 9 l']);
+    expect(path).toStrictEqual(['7 7 m', '8 7 l', '1 2 m', '4 2 l', '4 -2 l', '1 -2 l', 'h', '1 2 m', '9 9 l']);
+  });
+
+  it('gives a path that later segments, an overriding move among them, leave as it was', () => {
+    const recorder = withOperation([], { maxProcessedBytes: 1000, maxImageBytes: 0 }, () => {
+      const built = new PathRecorder([1, 0, 0, 1, 0, 0]);
+      built.moveTo(1, 2);
+      const before = built.path();
+      built.moveTo(3, 4);
+      built.lineTo(5, 6);
+      return { before, after: built.path() };
+    });
+    expect([written(recorder.before), written(recorder.after)]).toStrictEqual([['1 2 m'], ['3 4 m', '5 6 l']]);
   });
 
   it('charges 16 processed bytes for each point it keeps and none for a close or an overriding move', () => {

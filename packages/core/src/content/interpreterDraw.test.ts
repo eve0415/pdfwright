@@ -220,11 +220,13 @@ const eventText = (event: DrawEvent): string => {
   }
 };
 
+// Draws the page, with the document's optional content read when the catalog has some.
 const drawRun = (page: TestPage, objects: ReadonlyArray<TestObject> = [], options: InterpretOptions = {}, catalog = '') => {
   const document = textPdf({ pages: [page], objects: [SIMPLE_FONT, ...objects], catalog });
   const events: Array<DrawEvent> = [];
   const result = inOperation(() =>
     interpretPage(document, 0, {
+      ...(catalog.includes('/OCProperties') ? { optionalContent: new OptionalContent(document) } : {}),
       ...options,
       draw: event => {
         events.push(event);
@@ -241,7 +243,8 @@ describe('paths', () => {
   // ISO 32000-1:2008, 8.5.2.1, Table 59 and 8.5.3.1, Table 60.
   it('draws each painted path with its curves, closes, fill rule and the CTM it was built under', () => {
     const { events } = drawRun({
-      content: '2 0.5 0 3 10 20 cm 1 2 m 4 2 l 4 6 5 7 8 9 c 3 3 6 6 v 7 7 9 9 y h f* 0 0 m 5 0 l 5 5 l s 0 0 m 5 0 l 5 5 l S 1 1 2 3 re B* 9 9 m 8 8 l b* f',
+      content:
+        '2 0.5 0 3 10 20 cm 1 2 m 4 2 l 4 6 5 7 8 9 c 3 3 6 6 v 7 7 9 9 y h f* 0 0 m 5 0 l 5 5 l s 0 0 m 5 0 l 5 5 l S 1 1 2 3 re B* 9 9 m 8 8 l b* 6 6 m 7 6 l b f',
     });
     const matrix = '2 0.5 0 3 10 20';
     expect(events.map(event => eventText(event))).toStrictEqual([
@@ -250,6 +253,7 @@ describe('paths', () => {
       `2 paint stroke nonzero 0 0 m 5 0 l 5 5 l @ ${matrix}`,
       `3 paint fill-stroke even-odd 1 1 m 3 1 l 3 4 l 1 4 l h @ ${matrix}`,
       `4 paint fill-stroke even-odd 9 9 m 8 8 l h @ ${matrix}`,
+      `5 paint fill-stroke nonzero 6 6 m 7 6 l h @ ${matrix}`,
     ]);
   });
 
@@ -264,23 +268,33 @@ describe('paths', () => {
 
 describe('stroke state', () => {
   // 8.4.3 and Table 52; Table 58 for LW, LC, LJ, ML and D.
-  it('carries w, J, j, M and d and the line entries of gs into each paint, ignores values outside their range, and restores them with Q', () => {
-    const { events } = drawRun({
-      content: '0 0 m 1 0 l S 3 w 1 J 2 j 4.5 M [3 1] 0.5 d 0 0 m 1 0 l S q -1 w 5 J /L gs 0 0 m 1 0 l S /Bad gs 0 0 m 1 0 l S Q 0 0 m 1 0 l S',
-      resources: '/ExtGState<</L<</LW 0.25/LC 2/LJ 1/ML 2/D[[2 4 6]1]>>/Bad<</LW -2/LC 3/LJ 3/ML 0/D[[0 0]0]>>>>',
-    });
+  it('carries w, J, j, M and d into each paint, ignores values outside their range, and restores them with Q', () => {
+    const { events } = drawRun({ content: '0 0 m 1 0 l S 3 w 1 J 2 j 4.5 M [3 1] 0.5 d 0 0 m 1 0 l S q -1 w 5 J 3 j 0 M 0 0 m 1 0 l S Q 0 0 m 1 0 l S' });
     expect(paints(events).map(({ event }) => event.state.line)).toStrictEqual([
       { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
       { width: 3, cap: 1, join: 2, miterLimit: 4.5, dash: [3, 1], dashPhase: 0.5 },
-      { width: 0.25, cap: 2, join: 1, miterLimit: 2, dash: [2, 4, 6], dashPhase: 1 },
-      { width: 0.25, cap: 2, join: 1, miterLimit: 2, dash: [2, 4, 6], dashPhase: 1 },
+      { width: 3, cap: 1, join: 2, miterLimit: 4.5, dash: [3, 1], dashPhase: 0.5 },
       { width: 3, cap: 1, join: 2, miterLimit: 4.5, dash: [3, 1], dashPhase: 0.5 },
     ]);
-    expect(events).toHaveLength(5);
+    expect(events).toHaveLength(4);
+  });
+
+  it('carries the LW, LC, LJ, ML and D entries of gs into each paint, ignores values outside their range, and restores them with Q', () => {
+    const { events } = drawRun({
+      content: 'q /L gs 0 0 m 1 0 l S /Bad gs 0 0 m 1 0 l S Q 0 0 m 1 0 l S',
+      resources: '/ExtGState<</L<</LW 0.25/LC 2/LJ 1/ML 2.5/D[[2 4 6]1.5]>>/Bad<</LW -2/LC 3/LJ 3/ML 0/D[[0 0]0]>>>>',
+    });
+    expect(paints(events).map(({ event }) => event.state.line)).toStrictEqual([
+      { width: 0.25, cap: 2, join: 1, miterLimit: 2.5, dash: [2, 4, 6], dashPhase: 1.5 },
+      { width: 0.25, cap: 2, join: 1, miterLimit: 2.5, dash: [2, 4, 6], dashPhase: 1.5 },
+      { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
+    ]);
   });
 
   it('keeps the initial line parameters for inspection, which reads none of them', () => {
-    const document = textPdf({ pages: [{ content: '3 w [3 1] 0.5 d 0 0 m 1 0 l S' }] });
+    const document = textPdf({
+      pages: [{ content: '3 w [3 1] 0.5 d /L gs 0 0 m 1 0 l S', resources: '/ExtGState<</L<</LW 0.25/LC 2/LJ 1/ML 2.5/D[[2 4 6]1.5]>>>>' }],
+    });
     const lines: Array<unknown> = [];
     inOperation(() =>
       interpretPage(document, 0, {
@@ -310,14 +324,37 @@ describe('clips', () => {
   });
 
   // 9.3.6: glyphs shown in render modes 4 to 7 are combined into one clipping path at ET.
-  it('adds the glyphs of clipping render modes to the clip at ET, after the text they fill', () => {
-    const { events } = drawRun({ content: 'BT /F1 10 Tf 7 Tr 100 200 Td (A) Tj 4 Tr (AA) Tj ET 0 0 1 1 re f', resources: '/Font<</F1 101 0 R>>' });
+  it('adds the glyphs of clipping render modes to the clip at ET, after the text they fill, inside the clip before them', () => {
+    const { events } = drawRun({
+      content: '0 0 500 500 re W n BT /F1 10 Tf 7 Tr 100 200 Td (A) Tj 4 Tr (AA) Tj ET 0 0 1 1 re f',
+      resources: '/Font<</F1 101 0 R>>',
+    });
     expect(events.map(event => eventText(event))).toStrictEqual([
-      '0 paint text glyphs 65@10 0 0 10 106.67 200 65@10 0 0 10 113.34 200',
-      '1 clip glyphs 65@10 0 0 10 100 200 65@10 0 0 10 106.67 200 65@10 0 0 10 113.34 200',
-      '2 paint fill nonzero 0 0 m 1 0 l 1 1 l 0 1 l h @ 1 0 0 1 0 0',
+      '0 clip nonzero 0 0 m 500 0 l 500 500 l 0 500 l h @ 1 0 0 1 0 0',
+      '1 paint text glyphs 65@10 0 0 10 106.67 200 65@10 0 0 10 113.34 200',
+      '2 clip glyphs 65@10 0 0 10 100 200 65@10 0 0 10 106.67 200 65@10 0 0 10 113.34 200',
+      '3 paint fill nonzero 0 0 m 1 0 l 1 1 l 0 1 l h @ 1 0 0 1 0 0',
     ]);
-    expect(paints(events).map(({ event }) => clipChain(event.state.drawClip).length)).toStrictEqual([0, 1]);
+    const [box, , glyphs] = events;
+    expect(box?.kind === 'clip' && glyphs?.kind === 'clip' && glyphs.clip.parent === box.clip).toBe(true);
+    expect(paints(events).map(({ event }) => clipChain(event.state.drawClip).length)).toStrictEqual([1, 2]);
+  });
+
+  // 9.4.1: text objects cannot nest, and BT begins a new one as it does for inspection, whose clip mode it resets.
+  it('adds to the clip only the glyphs shown after a BT that an open text object meets', () => {
+    const { events } = drawRun({ content: 'BT /F1 10 Tf 7 Tr (A) Tj BT /F1 10 Tf 7 Tr (AA) Tj ET', resources: '/Font<</F1 101 0 R>>' });
+    expect(events.map(event => eventText(event))).toStrictEqual(['0 clip glyphs 65@10 0 0 10 0 0 65@10 0 0 10 6.67 0']);
+  });
+
+  it('adds no glyph of a text object a glyph procedure leaves open to the clip of the text object that showed the glyph', () => {
+    const { events } = drawRun({ content: 'BT /T3 10 Tf 7 Tr (a) Tj ET 0 0 1 1 re f', resources: '/Font<</T3 114 0 R>>' }, [
+      {
+        number: 114,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 115 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</F1 101 0 R>>>>>>',
+      },
+      { number: 115, body: streamBody('', '1000 0 d0 BT /F1 500 Tf 7 Tr (A) Tj') },
+    ]);
+    expect(events.map(event => eventText(event))).toStrictEqual(['0 paint fill nonzero 0 0 m 1 0 l 1 1 l 0 1 l h @ 1 0 0 1 0 0']);
   });
 
   it('adds no clip for a text object whose clipping text added no glyph', () => {
@@ -394,7 +431,7 @@ describe('groups', () => {
 
   // 11.6.7: the cell is composited with the alpha of the paint that draws it.
   it('draws a tiling cell after its paint with the paint own alpha, inside a group whose alpha inspection folds into it', () => {
-    const { events } = drawRun({ content: '/G Do', resources: '/XObject<</G 110 0 R>>/ExtGState<</Q<</ca 0.25>>>>' }, [
+    const { events } = drawRun({ content: '/Q gs /G Do', resources: '/XObject<</G 110 0 R>>/ExtGState<</Q<</ca 0.25>>>>' }, [
       form(
         110,
         '/BBox[0 0 100 100]/Group<</S/Transparency>>/Resources<</ExtGState<</H<</ca 0.5>>>>/Pattern<</P 111 0 R>>>>',
@@ -406,7 +443,7 @@ describe('groups', () => {
       },
     ]);
     expect(events.map(event => eventText(event))).toStrictEqual([
-      '0 begin-group 110 alpha 1 Normal isolated false knockout false @ 1 0 0 1 0 0',
+      '0 begin-group 110 alpha 0.25 Normal isolated false knockout false @ 1 0 0 1 0 0',
       '1 clip nonzero 0 0 m 100 0 l 100 100 l 0 100 l h @ 1 0 0 1 0 0',
       '2 paint fill nonzero 0 0 m 10 0 l 10 10 l 0 10 l h @ 1 0 0 1 0 0',
       '3 begin-tiling 111 for 2 alpha 0.5 @ 1 0 0 1 3 4',
@@ -415,7 +452,33 @@ describe('groups', () => {
       '6 end-group 0',
     ]);
     // The cell's paint is clipped by nothing of the group's stream: its BBox clip lies in the page space the cell is repeated across.
-    expect(paints(events).map(({ event }) => clipChain(event.state.drawClip).length)).toStrictEqual([1, 0]);
+    expect(paints(events).map(({ event }) => [clipChain(event.state.drawClip).length, paintAlpha(event, 0)])).toStrictEqual([
+      [1, 0.125],
+      [0, 0.125],
+    ]);
+  });
+
+  it('reports whether a group or a cell is hidden, the soft mask a group is drawn with, and whether a cell is coloured', () => {
+    const { events } = drawRun(
+      {
+        content: '/M gs /OC /Off BDC /G Do /Pattern cs 0.5 /P scn 0 0 1 1 re f EMC',
+        resources:
+          '/XObject<</G 110 0 R>>/ExtGState<</M<</SMask<</S/Alpha/G 112 0 R>>>>>>/Properties<</Off 11 0 R>>/Pattern<</P 111 0 R>>/ColorSpace<</CS0[/Pattern/DeviceGray]>>',
+      },
+      [
+        { number: 11, body: '<</Type/OCG/Name(Off)>>' },
+        form(110, '/BBox[0 0 10 10]/Group<</S/Transparency>>', '0 0 1 1 re f'),
+        { number: 111, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', '0 0 5 5 re f') },
+        form(112, '/BBox[0 0 10 10]/Group<</S/Transparency>>', '0 0 10 10 re f'),
+      ],
+      {},
+      '/OCProperties<</OCGs[11 0 R]/D<</OFF[11 0 R]>>>>',
+    );
+    const mask = events.find(event => event.kind === 'begin-soft-mask');
+    const group = events.find(event => event.kind === 'begin-group');
+    const cell = events.find(event => event.kind === 'begin-tiling');
+    expect([group?.kind === 'begin-group' && group.hidden, cell?.kind === 'begin-tiling' && [cell.hidden, cell.coloured]]).toStrictEqual([true, [true, false]]);
+    expect(mask?.kind === 'begin-soft-mask' && group?.kind === 'begin-group' && group.softMask === mask.mask).toBe(true);
   });
 
   it('gives the group events of a group drawn at alpha 0.25 inside one at 0.5 apart from the inspection alpha', () => {
@@ -460,6 +523,17 @@ describe('text', () => {
     ]);
     // The default position vector is (w0 / 2, 0.88): (0.25, 0.88) in text space, (2.5, 8.8) at size 10.
     expect(events.map(event => eventText(event))).toStrictEqual(['0 paint text glyphs 32@10 0 0 10 97.5 191.2']);
+  });
+
+  it('keeps origin 0 at the text position in horizontal writing, with a font that gives vertical metrics', () => {
+    const { events } = drawRun({ content: 'BT /H 10 Tf 100 200 Td <0020> Tj ET', resources: '/Font<</H 102 0 R>>' }, [
+      { number: 102, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[103 0 R]>>' },
+      {
+        number: 103,
+        body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000/W[32[500]]/DW2[880 -1000]>>',
+      },
+    ]);
+    expect(events.map(event => eventText(event))).toStrictEqual(['0 paint text glyphs 32@10 0 0 10 100 200']);
   });
 });
 
@@ -540,6 +614,21 @@ describe('annotations', () => {
     expect([drawnAnnotations('view'), drawnAnnotations('printable'), drawnAnnotations('all')]).toStrictEqual([[0], [1], [0, 1, 2]]);
   });
 
+  it('reports in view mode flags that are not an integer, which a renderer reads as flags', () => {
+    const details: Array<string> = [];
+    drawRun(
+      { content: '', entries: '/Annots[120 0 R]' },
+      [{ number: 120, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 10]/F 4.0/AP<</N 130 0 R>>>>' }, form(130, '/BBox[0 0 10 10]', '0 0 1 1 re f')],
+      {
+        annotations: 'view',
+        ambiguous: detail => {
+          details.push(detail);
+        },
+      },
+    );
+    expect(details).toStrictEqual(['annotation 0: its flags are not an integer']);
+  });
+
   it('refuses view mode without a draw handler', () => {
     const document = textPdf({ pages: [ANNOTATED], objects: ANNOTATIONS });
     expect(() => inOperation(() => interpretPage(document, 0, { annotations: 'view' }))).toThrow(InvalidArgumentError);
@@ -580,6 +669,7 @@ describe('limits and charges', () => {
     const document = textPdf({ pages: [page] });
     expect(inOperation(() => interpretPage(document, 0, { maxPathPoints: 4 })).complete).toBe(true);
     expect(() => drawRun(page, [], { maxPathPoints: -1 })).toThrow(InvalidArgumentError);
+    expect(() => drawRun(page, [], { maxPathPoints: 4.5 })).toThrow(InvalidArgumentError);
   });
 
   it('charges 16 processed bytes for each point a draw handler is given, and inspection sees what it saw', () => {
