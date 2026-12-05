@@ -5,7 +5,6 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
 import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
 import type { PdfStream } from '../font/fontValues.ts';
-import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
@@ -16,6 +15,7 @@ import type { InspectWarning, InspectWarningCode } from './inspectWarning.ts';
 import type { Matrix } from './matrix.ts';
 import type { OperandStorage } from './operands.ts';
 import type { OptionalContent } from './optionalContent.ts';
+import type { RawPath } from './rawPath.ts';
 
 import { createInheritedCache, inherited } from '../document/loadedPage.ts';
 import { currentMeter } from '../document/operation.ts';
@@ -25,7 +25,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
-import { nullEntriesOf, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
+import { nullEntriesOf, PdfDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
@@ -39,6 +39,7 @@ import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
+import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
 import { unreadable } from './unreadable.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
@@ -81,6 +82,13 @@ const TRANSFER_2 = pdfName('TR2').bytes;
 const ROOT = pdfName('Root').bytes;
 const ACRO_FORM = pdfName('AcroForm').bytes;
 const NEED_APPEARANCES = pdfName('NeedAppearances').bytes;
+const ISOLATED = pdfName('I').bytes;
+const KNOCKOUT = pdfName('K').bytes;
+const LINE_WIDTH = pdfName('LW').bytes;
+const LINE_CAP = pdfName('LC').bytes;
+const LINE_JOIN = pdfName('LJ').bytes;
+const MITER_LIMIT = pdfName('ML').bytes;
+const DASH = pdfName('D').bytes;
 
 /** The default for `InterpretOptions.maxContentBytes`: 256 MiB. */
 export const MAX_CONTENT_BYTES = 268_435_456;
@@ -191,9 +199,46 @@ export interface GraphicsState {
    * In a tiling cell it starts as that of the cell's parent stream (8.7.3.1), and `group.transfer` holds the paint's; for a paint in a shading pattern whose ExtGState sets one, it is that one (8.7.4.1, Table 76).
    */
   readonly transfer: PdfDirectObject | undefined;
+  /** The line parameters a stroke uses (ISO 32000-1:2008, 8.4.3); kept only for a draw handler, and their initial values otherwise. */
+  readonly line: LineStyle;
+  /** The clipping paths in force, as a draw handler needs them, innermost first; kept only for a draw handler, and undefined otherwise. */
+  readonly drawClip: DrawClip | undefined;
   /** How the transparency groups enclosing the content are composited, a tiling pattern's cell counting as one composited with the transparency of the paint that draws it (ISO 32000-1:2008, 11.6.7): the product of their alpha constants, the first blend mode other than Normal, and whether any of them is soft-masked. Content is seen at `fillAlpha` × `group.alpha`. */
   readonly group: GroupCompositing;
 }
+
+/** The line parameters of the graphics state (ISO 32000-1:2008, 8.4.1, Table 52; 8.4.3), as w, J, j, M and d or a graphics state parameter dictionary's LW, LC, LJ, ML and D last set them; a value outside what Table 52 and 8.4.3.6 allow is ignored. */
+export interface LineStyle {
+  readonly width: number;
+  /** 0 butt, 1 round, 2 projecting square (Table 54). */
+  readonly cap: number;
+  /** 0 miter, 1 round, 2 bevel (Table 55). */
+  readonly join: number;
+  readonly miterLimit: number;
+  /** The dash array, empty for a solid line, and the dash phase (8.4.3.6). */
+  readonly dash: ReadonlyArray<number>;
+  readonly dashPhase: number;
+}
+
+/**
+ * A glyph a text paint draws or a text clip adds: its font, the glyph as the font model reads the code, and the matrix that maps its glyph space, scaled by the font matrix to text space units, to page space: the text rendering matrix Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM (ISO 32000-1:2008, 9.4.4).
+ * In vertical writing the text position is the glyph's origin 1, and the matrix first moves origin 0 there by the position vector's negative (9.2.4), when the font gives one.
+ */
+export interface DrawGlyph {
+  readonly font: FontModel;
+  readonly glyph: FontGlyph;
+  readonly matrix: Matrix;
+  /** False after a glyph whose displacement is unknown or a string that could not be split, until a text-positioning operator sets the position again; the matrix then places the glyph where the position was last known. */
+  readonly positionKnown: boolean;
+}
+
+/**
+ * One clipping path the current clip is the intersection of, linked to the clip it intersects (ISO 32000-1:2008, 8.5.4): a path W or W* made, a form's BBox under the form's matrix (8.10.1), or the glyphs a text object showed in render modes 4 to 7, whose outlines are combined into one path at ET (9.3.6).
+ * Nodes are shared, so a consumer can key what it computes for a clip by the node.
+ */
+export type DrawClip =
+  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule; readonly parent: DrawClip | undefined }
+  | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph>; readonly parent: DrawClip | undefined };
 
 /** The compositing of enclosing transparency group XObjects (ISO 32000-1:2008, 11.6.6), which Table 52 says reset the blend mode, soft mask and alpha constants inside them. */
 export interface GroupCompositing {
@@ -344,6 +389,56 @@ export interface MissingAppearanceEvent {
   readonly sequence: number;
 }
 
+/** What a paint draws: a path filled or stroked by the fill rule, the glyphs of text in a font other than Type 3, whose glyph procedures report their own paints, an image XObject or image mask with its dictionary, an inline image with its parameters under their full key names (Table 92), or a shading. */
+export type DrawShape =
+  | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule }
+  | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph> }
+  | { readonly kind: 'image'; readonly image: PdfStream; readonly reference: PdfReference | undefined }
+  | { readonly kind: 'inline-image'; readonly image: InlineImage<StreamBytes>; readonly parameters: PdfDictionaryEntries }
+  | { readonly kind: 'shading'; readonly shading: PdfObject; readonly reference: PdfReference | undefined };
+
+/**
+ * What a renderer needs of content, in content order, each event numbered by `sequence` among draw events only.
+ * A `paint` is a paint event with what it draws: the state gives the CTM that places an image or a shading, the colours, line parameters, own alpha constants, blend mode, soft mask and clip, and `event.hidden` whether optional content hides it. A tiling pattern's cell is drawn after the paint whose colour it is, between `begin-tiling` and `end-tiling`.
+ * A `clip` reports each clipping path added to the state's `drawClip`; the state restores it with Q and at the end of a form, glyph procedure or cell, as it does the rest.
+ * `begin-group` and `end-group` enclose a transparency group XObject drawn by Do or as an annotation's appearance, composited with its own alpha, blend mode and soft mask (ISO 32000-1:2008, 11.6.6); inside it the paints' own alpha constants start at 1, and `paintAlpha` folds the group's alpha into them, which a renderer that composites the group as a unit must not apply again. `begin-soft-mask` and `end-soft-mask` enclose the drawing of a soft mask's group where gs sets it (11.6.5.2).
+ */
+export type DrawEvent =
+  | { readonly kind: 'paint'; readonly event: PaintEvent; readonly shape: DrawShape; readonly sequence: number }
+  | { readonly kind: 'clip'; readonly clip: DrawClip; readonly context: PaintContext; readonly sequence: number }
+  | {
+      readonly kind: 'begin-group';
+      readonly form: PdfStream;
+      readonly reference: PdfReference | undefined;
+      /** The group's I and K (Table 147). */
+      readonly isolated: boolean;
+      readonly knockout: boolean;
+      /** The nonstroking alpha constant, blend mode and soft mask the group is composited with (11.6.4.4), not folded into any enclosing group's. */
+      readonly alpha: number;
+      readonly blendMode: string;
+      readonly softMask: SoftMask | undefined;
+      /** The state the group's content starts in, with the form's matrix and BBox clip. */
+      readonly state: GraphicsState;
+      readonly hidden: boolean;
+      readonly sequence: number;
+    }
+  | { readonly kind: 'begin-soft-mask'; readonly mask: SoftMask; readonly form: PdfStream; readonly sequence: number }
+  | {
+      readonly kind: 'begin-tiling';
+      readonly pattern: PdfStream;
+      readonly reference: PdfReference | undefined;
+      /** The `sequence` of the draw event of the paint the cell is drawn for; undefined for a Type 3 glyph's paint, which has none. */
+      readonly paint: number | undefined;
+      /** The alpha constant of the paint's fill or stroke, not folded into any enclosing group's, which the cell's result is composited with (11.6.7). */
+      readonly alpha: number;
+      readonly coloured: boolean;
+      /** The state the cell's content starts in, with the pattern matrix. */
+      readonly state: GraphicsState;
+      readonly hidden: boolean;
+      readonly sequence: number;
+    }
+  | { readonly kind: 'end-group' | 'end-soft-mask' | 'end-tiling'; readonly begin: number; readonly sequence: number };
+
 /** What an event handler returns: `stop` ends the interpretation at the event, which `InterpretResult.stopped` then says; anything else goes on. */
 export type InterpretControl = 'stop' | undefined;
 
@@ -368,6 +463,8 @@ export interface InterpretHandlers {
   readonly irregularToken?: (offset: number, kind: IrregularToken) => void;
   /** Called with the font cache key of each font that a Tf operator or a graphics state parameter dictionary's Font entry selects, before the font is read. */
   readonly fontKey?: (key: string) => InterpretControl;
+  /** Called with what a renderer draws; without it nothing it alone needs is read, kept or charged. */
+  readonly draw?: (event: DrawEvent) => InterpretControl;
 }
 
 export interface InterpretOptions extends InterpretHandlers {
@@ -375,8 +472,10 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly fonts?: FontCache;
   /** Inherited page attributes shared between pages. */
   readonly inheritance?: InheritedCache;
-  /** Which annotations' normal appearances are drawn after the page content: those that print (Table 165), none (the default), or all. */
-  readonly annotations?: 'printable' | 'none' | 'all';
+  /** Which annotations' normal appearances are drawn after the page content: those that print (Table 165), none (the default), all, or, only with a draw handler, those displayed on a screen: neither Hidden nor NoView (ISO 32000-1:2008, 12.5.3). */
+  readonly annotations?: 'printable' | 'none' | 'all' | 'view';
+  /** The points one path keeps for a draw handler, MAX_PATH_POINTS by default; past it ResourceLimitError `path-points` is thrown. */
+  readonly maxPathPoints?: number;
   /** The operations a page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. */
   readonly maxOperations?: number;
   /**
@@ -395,6 +494,7 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly forms?: 'every-draw' | 'once-per-state';
 }
 
+// 'view' is left out: inspection entries pass their own mode through, and it is accepted only with a draw handler.
 const ANNOTATION_MODES: ReadonlyArray<NonNullable<InterpretOptions['annotations']>> = ['printable', 'none', 'all'];
 
 const FORM_MODES: ReadonlyArray<NonNullable<InterpretOptions['forms']>> = ['every-draw', 'once-per-state'];
@@ -490,6 +590,9 @@ const INITIAL_STATE: GraphicsState = {
   blendMode: 'Normal',
   softMask: undefined,
   transfer: undefined,
+  // Table 52: line width 1.0, cap and join 0, miter limit 10.0, a solid line.
+  line: { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
+  drawClip: undefined,
   group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
 };
 
@@ -560,17 +663,34 @@ export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
  */
 export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => alphaOf(kind, state, index);
 
-const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number => {
+// The alpha constant of the space at an index, before the enclosing groups' alpha is applied.
+const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => {
   let strokes = kind === 'stroke';
   if (kind === 'fill-stroke') {
     strokes = index === 1;
   } else if (kind === 'text') {
     strokes = state.font?.type3 === undefined && (index > 0 || !FILLING_MODES.has(state.renderMode));
   }
-  return (strokes ? state.strokeAlpha : state.fillAlpha) * state.group.alpha;
+  return strokes ? state.strokeAlpha : state.fillAlpha;
 };
 
+const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number => ownAlpha(kind, state, index) * state.group.alpha;
+
 const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
+
+// Table 60: s, b and b* close the path before painting it, and f*, B* and b* fill by the even-odd rule.
+const CLOSING_PAINTS: ReadonlySet<string> = new Set(['s', 'b', 'b*']);
+const EVEN_ODD_PAINTS: ReadonlySet<string> = new Set(['f*', 'B*', 'b*']);
+
+// Table 54 and Table 55: a line cap or join style, 0 to 2.
+const style = (value: PdfObject | undefined): number | undefined =>
+  value?.kind === 'integer' && value.value >= 0 && value.value <= 2 ? value.value : undefined;
+
+// 8.4.3: the operators that set the line parameters.
+const LINE_OPERATORS: ReadonlySet<string> = new Set(['w', 'J', 'j', 'M', 'd']);
+
+type Unsequenced<T> = T extends unknown ? Omit<T, 'sequence'> : never;
+type BeginEvent = Unsequenced<Extract<DrawEvent, { readonly kind: 'begin-group' | 'begin-soft-mask' | 'begin-tiling' }>>;
 
 const PATH_PAINTS = new Map<string, 'fill' | 'stroke' | 'fill-stroke'>([
   ['S', 'stroke'],
@@ -888,6 +1008,13 @@ class Interpreter {
   private textClip = false;
   private path: PathBuilder | undefined = undefined;
   private pendingClip: FillRule | undefined = undefined;
+  // For a draw handler: the path as content builds it, what it recorded up to the paint, and the glyphs a text object adds to the clip.
+  private readonly draw: ((event: DrawEvent) => InterpretControl) | undefined;
+  private readonly maxPathPoints: number;
+  private drawSequence = 0;
+  private rawPath: PathRecorder | undefined = undefined;
+  private recorded: RawPath | undefined = undefined;
+  private clipGlyphs: Array<DrawGlyph> | undefined = undefined;
   private compatibility = 0;
   // Kept apart from the graphics state: 14.6 requires marked-content pairs to nest properly with BT and ET, not with q and Q.
   private markedContent: ReadonlyArray<MarkedContent> = [];
@@ -943,6 +1070,31 @@ class Interpreter {
     this.maxOperations = limits.maxOperations;
     this.maxContentBytes = limits.maxContentBytes;
     this.maxGlyphs = options.maxGlyphs ?? 1_000_000;
+    this.draw = options.draw;
+    const maxPathPoints: unknown = options.maxPathPoints ?? MAX_PATH_POINTS;
+    if (typeof maxPathPoints !== 'number' || !Number.isSafeInteger(maxPathPoints) || maxPathPoints < 0) {
+      throw refusedLimit('interpretPage', 'maxPathPoints', maxPathPoints);
+    }
+    this.maxPathPoints = maxPathPoints;
+  }
+
+  // Runs `run` between a begin event a draw handler is given and its end event; without a handler, `begin` is not called.
+  private drawnBetween(begin: () => BeginEvent, end: 'end-group' | 'end-soft-mask' | 'end-tiling', run: () => void): void {
+    const { draw } = this;
+    if (draw === undefined) {
+      run();
+      return;
+    }
+    const sequence = this.drawSequence++;
+    stopAt(draw({ ...begin(), sequence }));
+    run();
+    stopAt(draw({ kind: end, begin: sequence, sequence: this.drawSequence++ }));
+  }
+
+  // Adds a clipping path to the state's drawClip and reports it.
+  private addDrawClip(clip: DrawClip, context: PaintContext): void {
+    this.state = { ...this.state, drawClip: clip };
+    stopAt(this.draw?.({ kind: 'clip', clip, context, sequence: this.drawSequence++ }));
   }
 
   setPage(page: Pick<Scope, 'resources' | 'owner'>): void {
@@ -1333,13 +1485,16 @@ class Interpreter {
     }
   }
 
-  private emitPaint(kind: PaintKind, colorSpaces: ReadonlyArray<ColorSpaceUse>, scope: Scope, hidden: Hiding = this.hiddenIn(scope)): void {
+  private emitPaint(kind: PaintKind, colorSpaces: ReadonlyArray<ColorSpaceUse>, scope: Scope, hidden: Hiding = this.hiddenIn(scope), shape?: DrawShape): void {
     this.emitSpaces(
       kind,
       colorSpaces,
       colorSpaces.map((_, index) => index),
       scope,
       hidden,
+      this.state,
+      undefined,
+      shape,
     );
   }
 
@@ -1352,6 +1507,7 @@ class Interpreter {
     hidden: Hiding,
     state: GraphicsState = this.state,
     marking: ReadonlyArray<number> = spaceOf,
+    shape?: DrawShape,
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
       const seen = hidden === false && marking.some(owner => alphaOf(kind, state, owner) > 0);
@@ -1393,6 +1549,9 @@ class Interpreter {
       throw error;
     }
     stopAt(control);
+    if (shape !== undefined) {
+      stopAt(this.draw?.({ kind: 'paint', event, shape, sequence: this.drawSequence++ }));
+    }
   }
 
   private paintWith(
@@ -1401,34 +1560,37 @@ class Interpreter {
     second: ColorSpaceUse | undefined,
     step: Step,
     hidden: Hiding = this.hiddenIn(step.scope),
+    shape?: DrawShape,
   ): void {
     if (first !== undefined && (isPatternSpace(first) || (second !== undefined && isPatternSpace(second)))) {
-      this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden);
+      this.paintWithPatterns(kind, second === undefined ? [first] : [first, second], step, hidden, shape);
       return;
     }
     const transfer = this.takeShadingTransfer();
-    if (this.handlers.paint === undefined && this.counters.length === 0) {
+    if (this.handlers.paint === undefined && this.counters.length === 0 && this.draw === undefined) {
       return;
     }
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
     if (first === undefined) {
-      this.emitSpaces(kind, [], [], step.scope, hidden, state);
+      this.emitSpaces(kind, [], [], step.scope, hidden, state, undefined, shape);
     } else if (second === undefined) {
-      this.emitSpaces(kind, [first], [0], step.scope, hidden, state);
+      this.emitSpaces(kind, [first], [0], step.scope, hidden, state, undefined, shape);
     } else {
-      this.emitSpaces(kind, [first, second], [0, 1], step.scope, hidden, state);
+      this.emitSpaces(kind, [first, second], [0, 1], step.scope, hidden, state, undefined, shape);
     }
   }
 
   // A paint in colours that may be patterns: the event lists the spaces patterns paint in, and each tiling pattern's cell is drawn after it, hidden with the paint.
-  private paintWithPatterns(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden: Hiding): void {
+  private paintWithPatterns(kind: PaintKind, uses: ReadonlyArray<ColorSpaceUse>, step: Step, hidden: Hiding, shape: DrawShape | undefined): void {
     const spaces: Array<ColorSpaceUse> = [...uses];
     const spaceOf = uses.map((_, index) => index);
-    const cells: Array<(paint: number) => void> = [];
+    const cells: Array<(paint: number, drawn: number | undefined) => void> = [];
     const marking: Array<number> = [];
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
-      const painted = isPatternSpace(use) ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden, space: index }) : undefined;
+      const painted = isPatternSpace(use)
+        ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden, space: index, alpha: ownAlpha(kind, this.state, index) })
+        : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
         spaceOf.push(index);
@@ -1439,11 +1601,12 @@ class Interpreter {
       }
     }
     const paint = this.sequence;
+    const drawn = shape === undefined || this.draw === undefined ? undefined : this.drawSequence;
     const transfer = this.takeShadingTransfer();
     const state = transfer === undefined ? this.state : { ...this.state, transfer };
-    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking);
+    this.emitSpaces(kind, spaces, spaceOf, step.scope, hidden, state, marking, shape);
     for (const cell of cells) {
-      cell(paint);
+      cell(paint, drawn);
     }
   }
 
@@ -1473,12 +1636,15 @@ class Interpreter {
       group,
       hidden,
       space,
+      alpha,
     }: {
       use: ColorSpaceUse;
-      cells: Array<(paint: number) => void>;
+      cells: Array<(paint: number, drawn: number | undefined) => void>;
       group: GroupCompositing;
       hidden: Hiding;
       space: number;
+      /** The alpha constant of the paint's fill or stroke, before the enclosing groups' is applied. */
+      alpha: number;
     },
   ): ColorSpaceUse | undefined {
     const value = use.pattern?.value;
@@ -1513,9 +1679,9 @@ class Interpreter {
         : { ...this.imageUse(underlying), components: use.components };
     const parent = use.pattern;
     if (parent !== undefined) {
-      cells.push(paint => {
+      cells.push((paint, drawn) => {
         this.counted({ paint, space }, () => {
-          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, hidden });
+          this.tilingCell(step, { value: parent.reference ?? value, stream: value, base, parent, group, hidden, drawn, alpha });
         });
       });
     }
@@ -1533,7 +1699,18 @@ class Interpreter {
       parent,
       group,
       hidden,
-    }: { value: PdfObject; stream: PdfStream; base: ColorSpaceUse | undefined; parent: PatternUse; group: GroupCompositing; hidden: Hiding },
+      drawn,
+      alpha,
+    }: {
+      value: PdfObject;
+      stream: PdfStream;
+      base: ColorSpaceUse | undefined;
+      parent: PatternUse;
+      group: GroupCompositing;
+      hidden: Hiding;
+      drawn: number | undefined;
+      alpha: number;
+    },
   ): void {
     const initial: GraphicsState = { ...parent.parentState, fillAlpha: 1, strokeAlpha: 1, blendMode: 'Normal', softMask: undefined, group };
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, initial.ctm);
@@ -1545,7 +1722,13 @@ class Interpreter {
     const scope = this.childScope(step.scope, { stream, reference, source, colour, state, hidden, skippable: step.scope.skippable || hidden !== false });
     const data = this.decoded(stream, step.where, undefined, reference);
     if (data !== undefined) {
-      this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
+      this.drawnBetween(
+        () => ({ kind: 'begin-tiling', pattern: stream, reference, paint: drawn, alpha, coloured: base === undefined, state, hidden: hidden !== false }),
+        'end-tiling',
+        () => {
+          this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
+        },
+      );
     }
   }
 
@@ -1712,7 +1895,13 @@ class Interpreter {
       markedFloor: this.markedFloor,
       ignored: this.ignored,
       textObject: this.textObject,
+      rawPath: this.rawPath,
+      recorded: this.recorded,
+      clipGlyphs: this.clipGlyphs,
     };
+    this.rawPath = undefined;
+    this.recorded = undefined;
+    this.clipGlyphs = undefined;
     this.ignored = {};
     this.textObject = undefined;
     this.state = scope.initial;
@@ -1759,6 +1948,7 @@ class Interpreter {
         ignored: this.ignored,
         textObject: this.textObject,
       } = saved);
+      ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs } = saved);
       if (key !== undefined) {
         this.active.delete(key);
       }
@@ -1789,14 +1979,57 @@ class Interpreter {
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, base.ctm);
     const box = this.rectangleOf(stream.dictionary.get(BBOX));
     const clip = box === undefined ? base.clip : base.clip.intersect(rectanglePath(box, ctm), 'nonzero');
-    const state: GraphicsState = this.isTransparencyGroup(stream, where) ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
+    const group = this.isTransparencyGroup(stream, where);
+    let state: GraphicsState = group ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
+    let boxClip: DrawClip | undefined;
+    if (this.draw !== undefined && box !== undefined) {
+      const [left, bottom, right, top] = box;
+      const recorder = new PathRecorder(ctm, this.maxPathPoints);
+      recorder.rectangle([left, bottom, right - left, top - bottom]);
+      boxClip = { kind: 'path', path: recorder.path(), rule: 'nonzero', parent: base.drawClip };
+      state = { ...state, drawClip: boxClip };
+    }
     const reference = value?.kind === 'reference' ? value : undefined;
     const parent: Scope = { ...parentScope, context: { sources: drawing.parent, colour: drawing.colour } };
     const scope = this.childScope(parent, { stream, reference, source, colour: drawing.colour, state, hidden: drawing.hidden, skippable: drawing.skippable });
     const data = decoded ?? this.decoded(stream, where, reference);
-    if (data !== undefined) {
-      this.nested(where, { value, data, scope, markedContent: drawing.markedContent });
+    if (data === undefined) {
+      return;
     }
+    const run = (): void => {
+      if (boxClip !== undefined) {
+        stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
+      }
+      this.nested(where, { value, data, scope, markedContent: drawing.markedContent });
+    };
+    // A soft mask's group is reported by the soft mask's events.
+    if (!group || source.kind === 'soft-mask') {
+      run();
+      return;
+    }
+    this.drawnBetween(
+      () => {
+        const attributes = dictionaryOf(this.deref(stream.dictionary.get(GROUP)));
+        const flag = (key: Uint8Array): boolean => {
+          const entry = this.deref(attributes?.get(key));
+          return entry?.kind === 'boolean' && entry.value;
+        };
+        return {
+          kind: 'begin-group',
+          form: stream,
+          reference,
+          isolated: flag(ISOLATED),
+          knockout: flag(KNOCKOUT),
+          alpha: base.fillAlpha,
+          blendMode: base.blendMode,
+          softMask: base.softMask,
+          state,
+          hidden: drawing.hidden !== false,
+        };
+      },
+      'end-group',
+      run,
+    );
   }
 
   private graphics(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
@@ -1820,6 +2053,8 @@ class Interpreter {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
       const matrix: Matrix = [number(values, 0), number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)];
       this.state = { ...this.state, ctm: multiply(matrix, this.state.ctm) };
+    } else if (this.draw !== undefined && LINE_OPERATORS.has(operator)) {
+      this.lineOperator(operator, values);
     } else if (operator === 'BX') {
       this.compatibility++;
     } else if (operator === 'EX') {
@@ -1828,6 +2063,54 @@ class Interpreter {
       return false;
     }
     return true;
+  }
+
+  // 8.4.3, Table 57: w, J, j, M and d set the line parameters; a value VALUE_RULES refuses is ignored.
+  private lineOperator(operator: string, values: ReadonlyArray<PdfDirectObject>): void {
+    if (VALUE_RULES.get(operator)?.(values) !== true) {
+      return;
+    }
+    const value = number(values, 0);
+    const { line } = this.state;
+    if (operator === 'w') {
+      this.state = { ...this.state, line: { ...line, width: value } };
+    } else if (operator === 'J') {
+      this.state = { ...this.state, line: { ...line, cap: value } };
+    } else if (operator === 'j') {
+      this.state = { ...this.state, line: { ...line, join: value } };
+    } else if (operator === 'M') {
+      this.state = { ...this.state, line: { ...line, miterLimit: value } };
+    } else {
+      const [array] = values;
+      const dash = array?.kind === 'array' ? array.items.map(item => numberOf(item) ?? 0) : [];
+      this.state = { ...this.state, line: { ...line, dash, dashPhase: number(values, 1) } };
+    }
+  }
+
+  // Table 58: LW, LC, LJ, ML and D set the line parameters as w, J, j, M and d do; a value Table 58 or Table 52 does not allow is ignored.
+  private lineParameters(parameters: PdfDictionaryEntries): void {
+    const read = (value: PdfDirectObject | undefined): PdfObject | undefined => this.deref(value);
+    const accepted = (key: Uint8Array, check: (value: PdfObject | undefined) => boolean): PdfObject | undefined => {
+      const value = read(parameters.get(key));
+      return value !== undefined && check(value) ? value : undefined;
+    };
+    const width = numberOf(accepted(LINE_WIDTH, value => isNumber(value) && (numberOf(value) ?? -1) >= 0));
+    const cap = style(accepted(LINE_CAP, value => style(value) !== undefined));
+    const join = style(accepted(LINE_JOIN, value => style(value) !== undefined));
+    const miterLimit = numberOf(accepted(MITER_LIMIT, value => PARAMETER_CHECKS.get('ML')?.(value, read) === true));
+    const dashEntry = accepted(DASH, value => PARAMETER_CHECKS.get('D')?.(value, read) === true);
+    let { line } = this.state;
+    if (width !== undefined || cap !== undefined || join !== undefined || miterLimit !== undefined) {
+      line = { ...line, width: width ?? line.width, cap: cap ?? line.cap, join: join ?? line.join, miterLimit: miterLimit ?? line.miterLimit };
+    }
+    if (dashEntry?.kind === 'array') {
+      const [lengths, phase] = dashEntry.items.map(item => read(item));
+      const dash = lengths?.kind === 'array' ? lengths.items.map(item => numberOf(read(item)) ?? 0) : [];
+      line = { ...line, dash, dashPhase: numberOf(phase) ?? 0 };
+    }
+    if (line !== this.state.line) {
+      this.state = { ...this.state, line };
+    }
   }
 
   private textState(operator: string, values: ReadonlyArray<PdfDirectObject>, step: Step): boolean {
@@ -1853,9 +2136,10 @@ class Interpreter {
     else if (operator === 'BT') {
       this.setLine(IDENTITY);
       this.textClip = false;
+      this.clipGlyphs = undefined;
       this.textObject = this.textObjects++;
     } else if (operator === 'ET') {
-      this.endText();
+      this.endText(step.scope);
       this.textObject = undefined;
     } else if (operator === 'Td') {
       this.nextLine(value, number(values, 1));
@@ -1876,12 +2160,17 @@ class Interpreter {
   }
 
   // 9.3.6: "At the end of the text object, the accumulated glyph outlines, if any, shall be combined into a single path", and the clip becomes its intersection with the previous one; glyph outlines are not read, so the clip's shape becomes unknown.
-  private endText(): void {
+  // For a draw handler the glyphs are kept, and become one clipping path; Type 3 glyphs are not among them, since "Only a value of 3 for text rendering mode shall have any effect on text displayed in a Type 3 font".
+  private endText(scope: Scope): void {
     this.positionKnown = true;
     if (this.textClip) {
       this.state = { ...this.state, clip: this.state.clip.intersectUnknown() };
     }
     this.textClip = false;
+    if (this.clipGlyphs !== undefined) {
+      this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope.context);
+      this.clipGlyphs = undefined;
+    }
   }
 
   private setLine(matrix: Matrix): void {
@@ -1926,6 +2215,9 @@ class Interpreter {
     }
     if (parameters !== undefined) {
       this.transferFunction(parameters);
+      if (this.draw !== undefined) {
+        this.lineParameters(parameters);
+      }
       this.transparency(parameters, step);
     }
     const font = this.deref(parameters?.get(FONT));
@@ -2032,7 +2324,13 @@ class Interpreter {
     const { counters } = this;
     this.counters = [];
     try {
-      this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
+      this.drawnBetween(
+        () => ({ kind: 'begin-soft-mask', mask, form: stream }),
+        'end-soft-mask',
+        () => {
+          this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
+        },
+      );
     } finally {
       this.counters = counters;
     }
@@ -2108,7 +2406,8 @@ class Interpreter {
     const { textMatrix, positionKnown } = this;
     const { renderMode } = this.state;
     const drawGlyphs = font.type3 !== undefined && renderMode !== 3;
-    const glyphs: Array<ShownGlyph> | undefined = drawGlyphs || (scope.pageText && this.handlers.text !== undefined) ? [] : undefined;
+    const drawn = this.draw !== undefined && font.type3 === undefined;
+    const glyphs: Array<ShownGlyph> | undefined = drawGlyphs || drawn || (scope.pageText && this.handlers.text !== undefined) ? [] : undefined;
     const remaining = this.glyphBudget(scope.pageText);
     const split: FontString = this.font(font.key, () => font.glyphs(string, remaining, this.codespace)) ?? {
       kind: 'undecodable',
@@ -2129,12 +2428,13 @@ class Interpreter {
       this.positionKnown = false;
     }
     this.textClip ||= CLIPPING_MODES.has(renderMode) && string.length > 0;
+    const shape = drawn && glyphs !== undefined ? this.glyphShape(font, glyphs, CLIPPING_MODES.has(renderMode) && string.length > 0) : undefined;
     const hidden = this.hiddenIn(scope);
     if (font.type3 === undefined && string.length > 0) {
       const fill = FILLING_MODES.has(renderMode) ? this.state.fill : undefined;
       const stroke = STROKING_MODES.has(renderMode) ? this.state.stroke : undefined;
       if (fill !== undefined || stroke !== undefined) {
-        this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden);
+        this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden, shape);
       }
     }
     const text = this.sequence;
@@ -2162,6 +2462,28 @@ class Interpreter {
         this.glyphProcedure(step, { font, shown, hidden }, scope.pageText && this.handlers.glyph !== undefined ? { text, glyph: index } : undefined);
       }
     }
+  }
+
+  // The glyphs a text paint draws, each with its text rendering matrix (9.4.4), which a clipping render mode also adds to the text object's clip.
+  private glyphShape(font: FontModel, glyphs: ReadonlyArray<ShownGlyph>, clips: boolean): DrawShape {
+    const { fontSize, horizontalScaling, rise, ctm } = this.state;
+    const scale: Matrix = [fontSize * horizontalScaling, 0, 0, fontSize, 0, rise];
+    const drawn = glyphs.map(({ glyph, textMatrix, positionKnown }) => {
+      const matrix = multiply(scale, multiply(textMatrix, ctm));
+      const vertical = font.writingMode === 1 ? glyph.vertical : undefined;
+      return { font, glyph, matrix: vertical === undefined ? matrix : multiply([1, 0, 0, 1, -vertical.vx, -vertical.vy], matrix), positionKnown };
+    });
+    // 9.3.6 combines the accumulated outlines "if any", so a string that added none leaves the clip as it is. Glyphs a text object adds are bounded as a page's shown glyphs are.
+    if (clips && drawn.length > 0) {
+      this.clipGlyphs ??= [];
+      if (this.clipGlyphs.length + drawn.length > this.maxGlyphs) {
+        throw new ResourceLimitError('max-glyphs', `a text object adds more than maxGlyphs (${String(this.maxGlyphs)}) glyphs to the clip`);
+      }
+      for (const glyph of drawn) {
+        this.clipGlyphs.push(glyph);
+      }
+    }
+    return { kind: 'glyphs', glyphs: drawn };
   }
 
   // 9.6.5: "the current transformation matrix (CTM) shall be the concatenation of the font matrix (FontMatrix in the current font dictionary) and the text space that was in effect at the time the text-showing operator was invoked".
@@ -2433,6 +2755,9 @@ class Interpreter {
     this.path ??= new PathBuilder(this.state.ctm);
     const { path } = this;
     const at = (index: number): number => number(values, index);
+    if (this.draw !== undefined) {
+      this.record(operator, at);
+    }
     if (operator === 'm') {
       path.moveTo(at(0), at(1));
     } else if (operator === 'l') {
@@ -2454,13 +2779,59 @@ class Interpreter {
     return true;
   }
 
+  // Table 59, as the recorder keeps it for a draw handler, with every segment and curve.
+  private record(operator: string, at: (index: number) => number): void {
+    this.rawPath ??= new PathRecorder(this.state.ctm, this.maxPathPoints);
+    const raw = this.rawPath;
+    this.recorded = undefined;
+    if (operator === 'm') {
+      raw.moveTo(at(0), at(1));
+    } else if (operator === 'l') {
+      raw.lineTo(at(0), at(1));
+    } else if (operator === 'c') {
+      raw.curveTo([at(0), at(1), at(2), at(3), at(4), at(5)]);
+    } else if (operator === 'v') {
+      const [x, y] = raw.currentPoint() ?? [at(0), at(1)];
+      raw.curveTo([x, y, at(0), at(1), at(2), at(3)]);
+    } else if (operator === 'y') {
+      raw.curveTo([at(0), at(1), at(2), at(3), at(2), at(3)]);
+    } else if (operator === 'h') {
+      raw.close();
+    } else {
+      raw.rectangle([at(0), at(1), at(2), at(3)]);
+    }
+  }
+
+  private recordedPath(raw: PathRecorder): RawPath {
+    this.recorded ??= raw.path();
+    return this.recorded;
+  }
+
+  // What a path-painting operator draws, closing the path first for s, b and b* (Table 60); nothing when no path was built.
+  private pathShape(operator: string): DrawShape | undefined {
+    const raw = this.rawPath;
+    if (raw === undefined) {
+      return undefined;
+    }
+    if (CLOSING_PAINTS.has(operator)) {
+      raw.close();
+      this.recorded = undefined;
+    }
+    return { kind: 'path', path: this.recordedPath(raw), rule: EVEN_ODD_PAINTS.has(operator) ? 'even-odd' : 'nonzero' };
+  }
+
   // 8.5.4: "After the path has been painted, the clipping path in the graphics state shall be set to the intersection of the current clipping path and the newly constructed path."
-  private endPath(): void {
+  private endPath(scope: Scope): void {
     if (this.pendingClip !== undefined && this.path !== undefined) {
       this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
+      if (this.rawPath !== undefined) {
+        this.addDrawClip({ kind: 'path', path: this.recordedPath(this.rawPath), rule: this.pendingClip, parent: this.state.drawClip }, scope.context);
+      }
     }
     this.pendingClip = undefined;
     this.path = undefined;
+    this.rawPath = undefined;
+    this.recorded = undefined;
   }
 
   // 12.7.2, Table 218: the interactive form dictionary's NeedAppearances.
@@ -2471,18 +2842,19 @@ class Interpreter {
   }
 
   // 12.5.5: the normal appearance of each chosen annotation, a single stream or the state of a subdictionary that AS names, drawn under the matrix AA; an appearance that is missing or that a reader constructs is reported.
-  drawAnnotations(page: PageEntry, pageScope: Scope, mode: 'printable' | 'all'): void {
+  drawAnnotations(page: PageEntry, pageScope: Scope, mode: 'printable' | 'all' | 'view'): void {
     const annotations = this.deref(dictionaryOf(this.deref(page.reference))?.get(ANNOTS));
     let needAppearances: boolean | undefined;
     for (const [index, item] of annotations?.kind === 'array' ? annotations.items.entries() : []) {
       const annotation = dictionaryOf(this.deref(item));
       const flags = this.deref(annotation?.get(FLAGS));
-      const { printable } = annotationFlags(flags);
+      const { printable, hidden: hiddenFlag, noView } = annotationFlags(flags);
       // 12.5.3: F "is an integer"; a renderer reads another number as flags.
-      if (mode === 'printable' && flags !== undefined && flags.kind !== 'integer') {
+      if (mode !== 'all' && flags !== undefined && flags.kind !== 'integer') {
         this.ambiguity(`annotation ${String(index)}: its flags are not an integer`);
       }
-      if (annotation === undefined || (mode === 'printable' && !printable)) {
+      // Table 165: Hidden, "do not display or print the annotation", and NoView, "Do not display the annotation on the screen".
+      if (annotation === undefined || (mode === 'printable' && !printable) || (mode === 'view' && (hiddenFlag || noView))) {
         continue;
       }
       const normal = dictionaryOf(this.deref(annotation.get(APPEARANCE)))?.get(NORMAL_APPEARANCE);
@@ -2613,19 +2985,27 @@ class Interpreter {
     const paint = PATH_PAINTS.get(operator);
     if (paint !== undefined) {
       const hidden = this.hiddenIn(scope);
-      this.paintWith(paint, paint === 'stroke' ? this.state.stroke : this.state.fill, paint === 'fill-stroke' ? this.state.stroke : undefined, step, hidden);
+      const shape = this.draw === undefined ? undefined : this.pathShape(operator);
+      this.paintWith(
+        paint,
+        paint === 'stroke' ? this.state.stroke : this.state.fill,
+        paint === 'fill-stroke' ? this.state.stroke : undefined,
+        step,
+        hidden,
+        shape,
+      );
       // A hidden fill is not drawn, so it covers nothing.
       if (paint !== 'stroke' && hidden === false) {
         this.cover(scope);
       }
-      this.endPath();
+      this.endPath(scope);
     } else if (operator === 'W' || operator === 'W*') {
       this.pendingClip = operator === 'W' ? 'nonzero' : 'even-odd';
     } else if (operator === 'n') {
       if (this.pendingClip !== undefined) {
         this.emitPaint('clip', [this.state.fill, this.state.stroke], scope);
       }
-      this.endPath();
+      this.endPath(scope);
     } else if (operator === 'Do') {
       this.xObject(step, nameBytes(values[0]));
     } else if (operator === 'sh') {
@@ -2690,10 +3070,14 @@ class Interpreter {
       if (object.dictionary.get(IMAGE_MASK)?.kind === 'reference' || object.dictionary.get(COLOR_SPACE) !== undefined) {
         this.ambiguity(`${where}: an image mask with a ColorSpace or an indirect ImageMask`);
       }
-      this.paintWith('image-mask', this.state.fill, undefined, step, hidden);
+      this.paintWith('image-mask', this.state.fill, undefined, step, hidden, this.imageShape(object, value));
     } else {
-      this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden);
+      this.emitPaint('image', [this.imageUse(object.dictionary.get(COLOR_SPACE))], scope, hidden, this.imageShape(object, value));
     }
+  }
+
+  private imageShape(image: PdfStream, value: PdfDirectObject | undefined): DrawShape | undefined {
+    return this.draw === undefined ? undefined : { kind: 'image', image, reference: value?.kind === 'reference' ? value : undefined };
   }
 
   // The key of a draw of a form that can be skipped, or undefined for a form an edit set or added, whose data its caller may change without an edit. Its parts other than colours and sources are a few numbers each, and colours and sources are described once for each object, so a key costs a bounded amount whatever the content.
@@ -2781,9 +3165,13 @@ class Interpreter {
 
   // 8.7.4.2: sh paints the shading named in the Shading resources, in the shading dictionary's ColorSpace (8.7.4.3, Table 78).
   private shading(step: Step, name: Uint8Array): void {
-    const shading = dictionaryOf(this.deref(this.resource(step, SHADING, name)));
-    if (shading !== undefined) {
-      this.emitPaint('shading', [this.imageUse(shading.get(COLOR_SPACE))], step.scope);
+    const value = this.resource(step, SHADING, name);
+    const object = this.deref(value);
+    const shading = dictionaryOf(object);
+    if (shading !== undefined && object !== undefined) {
+      const shape: DrawShape | undefined =
+        this.draw === undefined ? undefined : { kind: 'shading', shading: object, reference: value?.kind === 'reference' ? value : undefined };
+      this.emitPaint('shading', [this.imageUse(shading.get(COLOR_SPACE))], step.scope, undefined, shape);
     }
   }
 
@@ -2881,14 +3269,28 @@ class Interpreter {
         break;
       }
     }
+    const shape = this.draw === undefined ? undefined : inlineShape(image);
     if (isMask) {
       this.maskBits(step.where, maskBits);
-      this.paintWith('inline-image-mask', this.state.fill, undefined, step);
+      this.paintWith('inline-image-mask', this.state.fill, undefined, step, undefined, shape);
       return;
     }
-    this.emitPaint('inline-image', use === undefined ? [] : [use], scope);
+    this.emitPaint('inline-image', use === undefined ? [] : [use], scope, undefined, shape);
   }
 }
+
+// An inline image with its parameters under their full key names (Table 92), copied, since the reader reuses its operand arrays.
+const inlineShape = (image: InlineImage<StreamBytes>): DrawShape => {
+  const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
+  for (let index = 0; index + 1 < image.parameters.length; index += 2) {
+    const key = image.parameters[index];
+    const value = image.parameters[index + 1];
+    if (key?.kind === 'name' && value !== undefined && value.kind !== 'stray-delimiter') {
+      entries.push([pdfName(INLINE_KEYS.get(latin1(key.bytes)) ?? latin1(key.bytes)).bytes, value]);
+    }
+  }
+  return { kind: 'inline-image', image: { ...image, parameters: [...image.parameters] }, parameters: new PdfDictionaryEntries(entries) };
+};
 
 interface PageResources {
   readonly resources: PdfDictionaryEntries | undefined;
@@ -2932,7 +3334,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
   }
   const annotations = options.annotations ?? 'none';
   // A mode outside the type, as a caller without type checking can pass, is refused rather than drawn as 'all'.
-  if (!ANNOTATION_MODES.includes(annotations)) {
+  if (!ANNOTATION_MODES.includes(annotations) && !(annotations === 'view' && options.draw !== undefined)) {
     throw new InvalidArgumentError(`annotations ${shownValue(annotations)} is not one of ${ANNOTATION_MODES.join(', ')}`);
   }
   if (options.maxGlyphs !== undefined && (!Number.isSafeInteger(options.maxGlyphs) || options.maxGlyphs < 0)) {
@@ -2943,8 +3345,11 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     throw new InvalidArgumentError(`forms ${shownValue(forms)} is not one of ${FORM_MODES.join(', ')}`);
   }
   // A skipped draw makes none of these events, and the key leaves out what they report beyond paints, such as whether a selection is skippable.
-  if (forms === 'once-per-state' && [options.select, options.text, options.cover, options.fontKey, options.glyph].some(handler => handler !== undefined)) {
-    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey or glyph handler');
+  if (
+    forms === 'once-per-state' &&
+    [options.select, options.text, options.cover, options.fontKey, options.glyph, options.draw].some(handler => handler !== undefined)
+  ) {
+    throw new InvalidArgumentError('forms once-per-state is refused with a select, text, cover, fontKey, glyph or draw handler');
   }
   const interpreter = new Interpreter(document, options, options.fonts ?? new FontCache(document, undefined));
   const { resources, owner } = pageResources(interpreter, page, { document, cache: options.inheritance ?? createInheritedCache() });
