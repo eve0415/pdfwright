@@ -1128,6 +1128,21 @@ describe('spaces past the bound', () => {
     expect(() => resolvedWith(1000)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
   });
 
+  it('drops the kept spaces as soon as they and the space being built count more than 16 MiB, though that space is then refused', () => {
+    // A counts 8 MiB and is kept; B, which counts a byte more than 16 MiB, drops A while it is built, so that nothing is kept once B is refused, where A or B counting 8 MiB less keeps A.
+    const keptAfter = (second: number): number =>
+      paintsOf({
+        pages: [
+          {
+            content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f',
+            resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]>>',
+          },
+        ],
+        objects: [sharedSampled(100, cap / 2 - tint), sharedSampled(101, second)],
+      }).colours.keptBytes;
+    expect([keptAfter(cap - tint + 1), keptAfter(cap / 2 - tint - 4096)]).toStrictEqual([0, cap / 2 + (cap / 2 - 4096)]);
+  });
+
   it('refuses a Default space past the bound alone, so that the device space ignores it', () => {
     // DefaultGray is a Separation space whose sampled tint transform, all zeros, paints black: counted at 16 MiB it is used, and a byte more it is refused and 0.5 g paints sRGB grey.
     expect([defaultGrayOf(cap - tint), defaultGrayOf(cap - tint + 1)]).toStrictEqual([
