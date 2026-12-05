@@ -658,6 +658,21 @@ describe('kept spaces', () => {
     ]);
   });
 
+  it('counts a profile it already held again when the space that names it starts the cache anew', () => {
+    // A names the 480-byte profile, 255 Lab spaces fill the 256 kept spaces, and B, naming the profile again, is the 257th: the cache is cleared and B's profile is kept and counted afresh, as twice its bytes.
+    const labs = Array.from({ length: 255 }, (_, index) => `L${String(index)}`);
+    const { paints, colours } = paintsOf({
+      pages: [
+        {
+          content: ['A', ...labs, 'B'].map(name => `/${name} cs ${name.startsWith('L') ? '50 0 0' : '0.3 0.6 0.1'} sc 0 0 1 1 re f`).join(' '),
+          resources: `/ColorSpace<</A[/ICCBased 100 0 R]${labs.map(name => `/${name}[/Lab<</WhitePoint[0.9642 1 0.8249]>>]`).join('')}/B[/ICCBased 100 0 R]>>`,
+        },
+      ],
+      objects: [iccStream(100, 3, displayP3Bytes)],
+    });
+    expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, 2 * 480]);
+  });
+
   it('counts an unfiltered function stream as its own length, not the file it lies in', () => {
     // A sampled function of 1,000 unfiltered samples: its function object, 3,072 bytes, and its 1,000 bytes.
     const { colours } = paintsOf({
