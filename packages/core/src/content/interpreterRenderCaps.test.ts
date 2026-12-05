@@ -5,13 +5,16 @@ import type { DrawClip, InterpretOptions } from './interpreter.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { internalsOf } from '../document/documentInternals.ts';
+import { loadDocument } from '../document/loadDocument.ts';
+import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { checkRecordedSegments } from '../render/page/drawPath.ts';
 import { MAX_PATH_SEGMENTS } from '../render/path.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
-import { textPdf } from '../testing/textPdf.ts';
+import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
 import { interpretPage } from './interpreter.ts';
 import { OptionalContent } from './optionalContent.ts';
@@ -260,5 +263,76 @@ describe('warnings given to a warning handler', () => {
       }),
     );
     expect([given, result.warnings.length]).toStrictEqual([10_000, 0]);
+  });
+});
+
+const hex = (text: string): string => Array.from(new TextEncoder().encode(text), byte => byte.toString(16).padStart(2, '0')).join('');
+
+// The decoded content of each form below, 16 bytes.
+const FORM_CONTENT = '0 g 0 0 1 1 re f';
+
+// The bytes charged to interpret a page that draws a form of FORM_CONTENT 50 times, in a new document each time, since a document charges the objects it parses only the first time.
+const chargedForDraws = (options: InterpretOptions): number => {
+  const document = textPdf({
+    pages: [{ content: '/Fm1 Do\n'.repeat(50), resources: '/XObject<</Fm1 110 0 R>>' }],
+    objects: [{ number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter/ASCIIHexDecode', `${hex(FORM_CONTENT)}>`) }],
+  });
+  return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    interpretPage(document, 0, options);
+    return currentMeter().used;
+  });
+};
+
+// The bytes charged to interpret a page that draws form 110 `draws` times, or forms 110 and 112 in turn, where the document keeps no parsed object but the one read last, so that a draw that decodes a form again parses its filter object, 111 or 113, and then the form again.
+const used = (draws: number, options: InterpretOptions, draw = '/Fm1 Do\n'): number => {
+  const bytes = textPdfBytes({
+    pages: [{ content: draw.repeat(draws).padEnd(16_000, ' '), resources: '/XObject<</Fm1 110 0 R/Fm2 112 0 R>>' }],
+    objects: [
+      { number: 110, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 111 0 R', `${hex(FORM_CONTENT)}>`) },
+      { number: 111, body: '/ASCIIHexDecode' },
+      { number: 112, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 50 50]/Filter 113 0 R', `${hex(FORM_CONTENT)}>`) },
+      { number: 113, body: '/ASCIIHexDecode' },
+    ],
+  });
+  const document = internalsOf(loadDocument(bytes, { parsedObjectCacheBytes: 0 }));
+  if (document === undefined) {
+    throw new Error('the document has no internals');
+  }
+  return withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+    interpretPage(document, 0, options);
+    return currentMeter().used;
+  });
+};
+
+describe('form content kept for later draws', () => {
+  it('keeps content up to maxKeptContentBytes, and decodes it at each draw past it, which charges the objects its filter names again', () => {
+    const unbounded = used(100, {}) - used(3, {});
+    const atBound = used(100, { maxKeptContentBytes: 16 }) - used(3, { maxKeptContentBytes: 16 });
+    const pastBound = used(100, { maxKeptContentBytes: 15 }) - used(3, { maxKeptContentBytes: 15 });
+    const decodedEachTime = used(4, { maxKeptContentBytes: 15 }) - used(3, { maxKeptContentBytes: 15 });
+    expect(atBound).toBe(unbounded);
+    expect(pastBound).toBe(97 * decodedEachTime);
+    expect(pastBound).toBeGreaterThan(unbounded);
+  });
+
+  it('counts the content of every stream it keeps against maxKeptContentBytes', () => {
+    const both = '/Fm1 Do /Fm2 Do\n';
+    const drawn = (bound: number | undefined): number => {
+      const options = bound === undefined ? {} : { maxKeptContentBytes: bound };
+      return used(100, options, both) - used(3, options, both);
+    };
+    const unbounded = drawn(undefined);
+    expect(drawn(32)).toBe(unbounded);
+    expect(drawn(31)).toBeGreaterThan(unbounded);
+    expect(drawn(31)).toBeLessThan(drawn(15));
+  });
+
+  it('charges the draws of content it does not keep what kept content charges, when the document keeps the objects its filter names', () => {
+    expect(chargedForDraws({ maxKeptContentBytes: 0 })).toBe(chargedForDraws({}));
+  });
+
+  it('refuses a maxKeptContentBytes that is not a non-negative safe integer', () => {
+    const document = textPdf({ pages: [{ content: '' }] });
+    expect(() => inOperation(() => interpretPage(document, 0, { maxKeptContentBytes: Number.NaN }))).toThrow(InvalidArgumentError);
   });
 });

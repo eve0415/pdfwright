@@ -510,6 +510,10 @@ export interface InterpretOptions extends InterpretHandlers {
    * The operation count does not see bytes that produce no operations, such as comments, so a large form drawn many times would otherwise cost unbounded time.
    */
   readonly maxContentBytes?: number;
+  /**
+   * The decoded bytes of form, pattern cell and annotation content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. Absent, kept content is bounded by `maxContentBytes` alone.
+   */
+  readonly maxKeptContentBytes?: number;
   /** Maximum glyphs text-show events may deliver for a page; default 1,000,000. */
   readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
@@ -1099,6 +1103,8 @@ class Interpreter {
   // The forms decoded once, by reference, and the decoded content of those decoded again with what decoding its data charged, which later draws read and charge instead of decoding it again. Both hold what references resolve to at `keptRevision`, and an edit of the document's objects drops them.
   private decodedOnce = new Set<string>();
   private keptContent = new Map<string, KeptContent>();
+  private keptBytes = 0;
+  private readonly maxKeptContentBytes: number | undefined;
   private keptRevision: number;
   // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
   private readonly memo: FormMemo | undefined;
@@ -1140,6 +1146,7 @@ class Interpreter {
     this.maxClipPaths = maxClipPaths;
     this.maxClipPathBytes = optionalLimit('maxClipPathBytes', options.maxClipPathBytes);
     this.maxDrawnClipSegments = optionalLimit('maxDrawnClipSegments', options.maxDrawnClipSegments);
+    this.maxKeptContentBytes = optionalLimit('maxKeptContentBytes', options.maxKeptContentBytes);
   }
 
   // Counts a clip node against maxClipPaths and the bytes its path keeps against maxClipPathBytes, and charges it, before it is kept.
@@ -1905,6 +1912,7 @@ class Interpreter {
       this.keptRevision = this.document.objects.objectRevision;
       this.decodedOnce = new Set();
       this.keptContent = new Map();
+      this.keptBytes = 0;
     }
     // An edited or added object's stream data can be an array its caller keeps and changes, which changes what the document reads (see `LoadedDocument.set`), so it is decoded on every draw. A stream read from the input is kept, since docs/editing.md says that a change to the input made during a call may not be seen until the next call.
     const key = reference === undefined || this.document.objects.changes.has(reference.objectNumber) ? undefined : referenceKey(reference);
@@ -1930,7 +1938,10 @@ class Interpreter {
     const data = decodedBytes(this.document, stream, keeping ? counted : meter);
     if (typeof data !== 'string') {
       if (keeping) {
-        this.keptContent.set(key, { data, charged });
+        if (this.maxKeptContentBytes === undefined || this.keptBytes + data.byteLength <= this.maxKeptContentBytes) {
+          this.keptContent.set(key, { data, charged });
+          this.keptBytes += data.byteLength;
+        }
       } else if (key !== undefined && !this.active.has(key)) {
         this.decodedOnce.add(key);
       }
