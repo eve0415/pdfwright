@@ -195,6 +195,29 @@ describe('render modes', () => {
   });
 });
 
+const big = (value: number, zeros: number): string => `${String(value)}${'0'.repeat(zeros)}.`;
+const tiny = (value: number, zeros: number): string => `0.${'0'.repeat(zeros - 1)}${String(value)}`;
+// The glyph and stroke of render mode 1 above, drawn under a CTM scaling by k and with a text matrix and line width in units of 1 / k, so that the glyph space to device matrix and the device line width are those at scale 1; the CTM's inverse, through which a glyph is stroked in user space, has a determinant that, computed directly, underflows to 0 at 1e-170.
+const scaled = (k: string, inverse: (value: number) => string): LoadedDocument =>
+  pageDocument({
+    content: `q ${k} 0 0 ${k} 0 0 cm 1 0 0 rg 0 0 1 RG ${inverse(2)} w BT /F1 10 Tf 1 Tr ${inverse(1)} 0 0 ${inverse(1)} ${inverse(2)} ${inverse(2)} Tm (A) Tj ET Q 0 1 0 rg 0 0 4 8 re f`,
+    fonts: '/F1 100 0 R',
+    box: '0 0 10 8',
+    objects: trueTypeFont(100, trueTypeProgram([{ advance: 500 }, trueTypeBox(500, [0, 0, 500, 300])], [[0x41, 1]]), '/FirstChar 65/LastChar 65/Widths[500]'),
+  });
+
+describe('glyph strokes under scales near the ends of the double range', () => {
+  it.each([
+    { name: '1e80', document: () => scaled(big(1, 80), value => tiny(value, 80)) },
+    { name: '1e-170', document: () => scaled(tiny(1, 170), value => big(value, 170)) },
+    { name: '1', document: () => scaled('1', String) },
+  ])('strokes a glyph in render mode 1 under a CTM scaling by $name as at scale 1', ({ document }) => {
+    const page = renderPage(document(), 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('GGGG......', 'GGGG......', 'GGGGBBBB..', 'GGGGBBBB..', 'GGGG..BB..', 'GGGGBBBB..', 'GGGGBBBB..', 'GGGG......'));
+  });
+});
+
 describe('glyph placement', () => {
   it('places a CFF glyph by its FontMatrix, then the font size, horizontal scaling and rise, then the text matrix, and moves the next by its width and the character spacing', () => {
     // ISO 32000-1:2008, 9.4.4: Trm = [Tfs × Th, 0, 0, Tfs, 0, Trise] × Tm × CTM, applied to glyph space, a thousandth of text space.
