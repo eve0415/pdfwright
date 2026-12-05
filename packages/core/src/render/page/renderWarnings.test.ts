@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+
+import { RenderWarnings } from './renderWarnings.ts';
+
+const distinct = (count: number): RenderWarnings => {
+  const warnings = new RenderWarnings();
+  for (let index = 0; index < count; index++) {
+    warnings.add('image-not-drawn', `image ${String(index)}`, `detail ${String(index)}`);
+  }
+  return warnings;
+};
+
+const firstKept = (count: number): ReadonlyArray<{ kind: 'image-not-drawn'; detail: string }> =>
+  Array.from({ length: count }, (_, index) => ({ kind: 'image-not-drawn' as const, detail: `detail ${String(index)}` }));
+
+describe('RenderWarnings', () => {
+  it('lists nothing before a warning is added', () => {
+    expect(new RenderWarnings().list()).toStrictEqual([]);
+  });
+
+  it('keeps the first warning of a kind and subject and drops its repeats', () => {
+    const warnings = new RenderWarnings();
+    warnings.add('image-not-drawn', 'image 7 0 R', 'first');
+    warnings.add('image-not-drawn', 'image 7 0 R', 'second');
+    warnings.add('image-not-drawn', 'image 7 0 R', 'third', 'some-reason');
+    expect(warnings.list()).toStrictEqual([{ kind: 'image-not-drawn', detail: 'first' }]);
+  });
+
+  it('keeps one warning for each kind of a subject and one for each subject of a kind, in the order they were first added', () => {
+    const warnings = new RenderWarnings();
+    warnings.add('font-not-drawn', 'F1', 'font F1');
+    warnings.add('image-not-drawn', 'F1', 'image F1');
+    warnings.add('font-not-drawn', 'F2', 'font F2');
+    warnings.add('font-not-drawn', 'F1', 'again');
+    warnings.add('image-not-drawn', 'F1', 'again');
+    expect(warnings.list()).toStrictEqual([
+      { kind: 'font-not-drawn', detail: 'font F1' },
+      { kind: 'image-not-drawn', detail: 'image F1' },
+      { kind: 'font-not-drawn', detail: 'font F2' },
+    ]);
+  });
+
+  it('carries a reason when one is given and has no reason property when it is not', () => {
+    const warnings = new RenderWarnings();
+    warnings.add('paint-not-drawn', 'paint 1', 'with a reason', 'max-render-bytes');
+    warnings.add('paint-not-drawn', 'paint 2', 'without a reason');
+    warnings.add('paint-not-drawn', 'paint 3', 'with an empty reason', '');
+    expect(warnings.list()).toStrictEqual([
+      { kind: 'paint-not-drawn', detail: 'with a reason', reason: 'max-render-bytes' },
+      { kind: 'paint-not-drawn', detail: 'without a reason' },
+      { kind: 'paint-not-drawn', detail: 'with an empty reason', reason: '' },
+    ]);
+  });
+
+  it('keeps exactly 256 distinct warnings with no truncation warning', () => {
+    expect(distinct(256).list()).toStrictEqual(firstKept(256));
+  });
+
+  it('keeps 256 warnings and counts the 257th in one truncation warning', () => {
+    expect(distinct(257).list()).toStrictEqual([
+      ...firstKept(256),
+      { kind: 'warnings-truncated', detail: expect.stringMatching(/^1 /u) },
+    ]);
+    expect(distinct(258).list().at(-1)).toStrictEqual({ kind: 'warnings-truncated', detail: expect.stringMatching(/^2 /u) });
+  });
+
+  it('counts each repeat of a dropped key and none of a kept key after the cap', () => {
+    const warnings = distinct(256);
+    // Three adds of the dropped key "image 256" and one of "image 257" are four dropped warnings.
+    warnings.add('image-not-drawn', 'image 256', 'dropped');
+    warnings.add('image-not-drawn', 'image 256', 'dropped');
+    warnings.add('image-not-drawn', 'image 256', 'dropped');
+    warnings.add('image-not-drawn', 'image 257', 'dropped');
+    // A kept key repeated after the cap is a repeat and not counted; the same subject under another kind is another key, which was not kept, so it is the fifth dropped warning.
+    warnings.add('image-not-drawn', 'image 0', 'repeat');
+    warnings.add('image-not-drawn', 'image 255', 'repeat');
+    warnings.add('font-not-drawn', 'image 0', 'another kind');
+    const list = warnings.list();
+    expect(list).toHaveLength(257);
+    expect(list.slice(0, 256)).toStrictEqual(firstKept(256));
+    expect(list[256]).toStrictEqual({ kind: 'warnings-truncated', detail: expect.stringMatching(/^5 /u) });
+  });
+
+  it('lists the truncation warning once however often it is listed, and counts what is added between lists', () => {
+    const warnings = distinct(257);
+    expect(warnings.list()).toHaveLength(257);
+    warnings.add('image-not-drawn', 'image 300', 'dropped');
+    expect(warnings.list().at(-1)).toStrictEqual({ kind: 'warnings-truncated', detail: expect.stringMatching(/^2 /u) });
+    expect(warnings.list()).toHaveLength(257);
+  });
+});
