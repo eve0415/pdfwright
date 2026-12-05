@@ -45,6 +45,14 @@ export class CharstringRefusalError extends Error {
   }
 }
 
+/**
+ * How walkGlyph treats irregularities that Adobe Technical Note #5177 forbids but that fonts in use carry and FreeType draws: `strict` refuses them, and `lenient` reads them as FreeType does.
+ * - A glyph charstring that ends without endchar ends there, and a subroutine that ends without return or endchar returns there: some subsetting tools cut the final operator of a charstring.
+ * - A stem hint declared after the first hint mask, or after the first line or curve, is ignored, so later hint masks keep the length the stems before it give: charstrings converted from Type 1 fonts, whose hint replacement redeclares stems in the middle of a path, carry them. A stem hint declared after a moveto but before any mask, line or curve still counts.
+ * - A line or curve drawn before the first moveto starts its contour at the current point, the origin: charstrings written by some converters begin with a line.
+ */
+export type CharstringMode = 'strict' | 'lenient';
+
 /** The bias added to a subroutine number to give its index in an INDEX of `count` subroutines (Adobe Technical Note #5177, 4.7). */
 export const subroutineBias = (count: number): number => (count < 1240 ? 107 : count < 33_900 ? 1131 : 32_768);
 
@@ -74,6 +82,8 @@ export interface CharstringVisitor {
   readonly stem?: (direction: 'horizontal' | 'vertical', from: number, to: number) => void;
   readonly mask?: (operator: 'hintmask' | 'cntrmask', owner: CharstringOwner, at: number, bytes: Uint8Array) => void;
   readonly call?: (call: SubroutineCall) => void;
+  /** Given, the deprecated seac form of endchar (Adobe Technical Note #5177, Appendix C) ends the glyph and reports its four arguments, the accent's offset and the StandardEncoding codes of the base and accent characters, in place of a refusal. */
+  readonly seac?: (adx: number, ady: number, bchar: number, achar: number) => void;
 }
 
 /** A glyph's advance width in glyph-space units, the bounding box of the curves and lines it draws, [xMin yMin xMax yMax], or `empty` when it draws none, or `undetermined` when it uses the random operator, the steps its walk took, and the subroutine walks it kept for reuse. */
@@ -167,7 +177,7 @@ const bezier = (t: number, p0: number, p1: number, p2: number, p3: number): numb
  * Walks the charstring of `glyph` (Adobe Technical Note #5177), with the subroutines it calls, and reports to `visitor` what it draws and calls; returns the glyph's width and bounds.
  * The width is the Private DICT's nominalWidthX plus the extra first argument of the first stack-clearing operator (hstem, hstemhm, vstem, vstemhm, cntrmask, hintmask, rmoveto, hmoveto, vmoveto or endchar) when it has one, else defaultWidthX (3.1, 4.1 Note 4). Bounds include the turning points of curves.
  * Without a visitor for the path or stems, a subroutine called again in the same state, its operands, the stems declared before it and whether the width, a moveto and a hint mask have been read, is not walked again: its effect is reused, unless it used the transient array or random; at most MAX_REUSED_WALKS such effects are kept.
- * `budget` caps the steps below charstringStepLimit, for a caller that bounds the walks of many glyphs together.
+ * `budget` caps the steps below charstringStepLimit, for a caller that bounds the walks of many glyphs together. `mode` is `strict` by default; `lenient` reads the irregularities CharstringMode names instead of refusing them, and never reuses a subroutine walk.
  * Throws CharstringRefusalError of kind `invalid` for a reserved operator, a number or hint mask past the end of its charstring, more than MAX_CHARSTRING_ARGUMENTS arguments or MAX_STEM_HINTS stems, a stem hint declared after the first hint mask or moveto, an operator with too few arguments or a count its argument pattern does not allow, a line or curve before the first moveto, a subroutine number that is not an integer naming a subroutine, callsubr in a font whose Font DICT has no local subroutines, a charstring that ends without endchar or a subroutine without return or endchar, a charstring longer than MAX_CHARSTRING_LENGTH, a division by zero, the square root of a negative number, an index, roll or transient array element out of range, and a result no double holds; of kind `seac` for endchar with the four arguments of the deprecated seac form (Appendix C); and of kind `depth` for calls nested deeper than MAX_SUBROUTINE_DEPTH and `steps` past charstringStepLimit or `budget`, whichever is smaller.
  */
 export const walkGlyph = (
@@ -176,6 +186,7 @@ export const walkGlyph = (
   glyph: number,
   visitor: CharstringVisitor = {},
   budget: number = Number.POSITIVE_INFINITY,
+  mode: CharstringMode = 'strict',
 ): GlyphWalk => {
   const dict = layout.fontDicts[fdIndexOf(table, layout, glyph)];
   const privateOperators = dict?.privateDict.operators;
@@ -184,7 +195,8 @@ export const walkGlyph = (
   const locals = dict?.privateDict.subrs;
   const [glyphStart, glyphEnd] = objectAt(table, layout.charStrings, glyph);
   const limit = Math.min(charstringStepLimit(glyphEnd - glyphStart), budget);
-  const reuse = visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
+  const lenient = mode === 'lenient';
+  const reuse = !lenient && visitor.moveTo === undefined && visitor.lineTo === undefined && visitor.curveTo === undefined && visitor.stem === undefined;
   const summaries = new Map<string, Summary>();
 
   // The argument stack, and for each argument the offsets of the number that pushed it and of the frame it was pushed in, or −1 for a result.
@@ -196,6 +208,7 @@ export const walkGlyph = (
   let stems = 0;
   let width: number | undefined;
   let moved = false;
+  let drawn = false;
   let masked = false;
   let ended = false;
   let undetermined = false;
@@ -260,10 +273,20 @@ export const walkGlyph = (
     frame.box = growBox(frame.box, px, py);
   };
 
-  const lineTo = (dx: number, dy: number, at: number): void => {
+  // A lenient walk starts a contour at the current point for a line or curve drawn before any moveto.
+  const begin = (at: number, what: string): void => {
     if (!moved) {
-      throw invalid('a charstring draws a line before its first moveto', at);
+      if (!lenient) {
+        throw invalid(`a charstring draws a ${what} before its first moveto`, at);
+      }
+      moved = true;
+      visitor.moveTo?.(x, y);
     }
+    drawn = true;
+  };
+
+  const lineTo = (dx: number, dy: number, at: number): void => {
+    begin(at, 'line');
     // A line of zero length draws no ink: FreeType drops it, and with it a contour that has no other segment, so it widens no bounds. A zero-length curve, which FreeType keeps, still does.
     if (dx !== 0 || dy !== 0) {
       point(x, y);
@@ -275,9 +298,7 @@ export const walkGlyph = (
   };
 
   const curveTo = (dxa: number, dya: number, dxb: number, dyb: number, dxc: number, dyc: number, at: number): void => {
-    if (!moved) {
-      throw invalid('a charstring draws a curve before its first moveto', at);
-    }
+    begin(at, 'curve');
     const [x0, y0] = [x, y];
     const [x1, y1] = [x0 + dxa, y0 + dya];
     const [x2, y2] = [x1 + dxb, y1 + dyb];
@@ -318,7 +339,10 @@ export const walkGlyph = (
 
   const addStems = (direction: 'horizontal' | 'vertical', at: number): void => {
     // Adobe Technical Note #5177, 3.1 and 4.3: "All hints must be declared at the beginning of the charstring program", and a mask holds a bit for each stem declared there; FreeType ignores stems declared after a mask or once a path has begun, so a later one would give a mask another length than it reads.
-    if (stack.length > 0 && (masked || moved)) {
+    if (lenient && (masked || drawn)) {
+      return;
+    }
+    if (stack.length > 0 && (masked || moved) && !lenient) {
       throw invalid('a charstring declares stem hints after its first hint mask or moveto', at);
     }
     if (stack.length % 2 !== 0) {
@@ -600,6 +624,11 @@ export const walkGlyph = (
         return -1;
       case 14: {
         readWidth(stack.length === 1 || stack.length === 5);
+        if (stack.length === 4 && visitor.seac !== undefined) {
+          visitor.seac(arg(0), arg(1), arg(2), arg(3));
+          ended = true;
+          return -1;
+        }
         if (stack.length === 4) {
           throw refused('seac', 'a charstring ends with the deprecated seac form of endchar, which composes standard-encoded glyphs', at);
         }
@@ -773,6 +802,14 @@ export const walkGlyph = (
   enter({ kind: 'glyph', index: glyph }, glyphStart, glyphEnd, undefined);
   while (!finished()) {
     const frame = top();
+    if (frame.at >= frame.end && lenient) {
+      if (frames.length === 1) {
+        ended = true;
+      } else {
+        leave();
+      }
+      continue;
+    }
     if (frame.at >= frame.end) {
       throw invalid(frames.length === 1 ? 'a glyph charstring ends without endchar' : 'a subroutine ends without return or endchar', frame.end);
     }

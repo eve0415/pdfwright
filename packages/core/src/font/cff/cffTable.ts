@@ -478,12 +478,14 @@ export interface CffFontDict {
 }
 
 /**
- * What `checkCffTable` found where, every offset in the table: the keying, the Top DICT's operators, the CharStrings and Global Subr INDEXes, the FDSelect of a CID-keyed font, and its Font DICTs in FDArray order; a name-keyed font has no FDSelect and its Top DICT as its one Font DICT, which every glyph selects.
+ * What `checkCffTable` found where, every offset in the table: the keying, the Top DICT's operators, the String INDEX, the CharStrings and Global Subr INDEXes, the FDSelect of a CID-keyed font, and its Font DICTs in FDArray order; a name-keyed font has no FDSelect and its Top DICT as its one Font DICT, which every glyph selects.
  * Font DICTs that name one Private DICT share one CffPrivateDict.
  */
 export interface CffLayout {
   readonly keying: 'name' | 'cid';
   readonly topDict: ReadonlyMap<number, CffOperator>;
+  /** The String INDEX, whose object `sid - 391` is the string a SID of 391 or more names (Adobe Technical Note #5176, 10). */
+  readonly strings: CffIndex;
   readonly charStrings: CffIndex;
   readonly globalSubrs: CffIndex;
   readonly fdSelect: number | undefined;
@@ -513,11 +515,11 @@ export const fdIndexOf = (table: Uint8Array, layout: CffLayout, glyph: number): 
 };
 
 /**
- * Checks the CFF table of an OpenType font with CFF outlines and `glyphCount` glyphs, reading no charstring, and returns where its structures are: the header (major version 1, hdrSize of at least 4, an offSize from 1 to 4), a Name INDEX and a Top DICT INDEX of one entry each as the OpenType CFF chapter requires, the String and Global Subr INDEXes, the Top DICT, a CharStrings INDEX of one charstring per glyph, the charset, and either the Private DICT of a name-keyed font or the FDArray, FDSelect and each Font DICT's Private DICT of a CID-keyed one, with every local Subr INDEX.
+ * Checks the CFF table of an OpenType font with CFF outlines and `glyphCount` glyphs, or of a bare CFF font program whose glyphs the CharStrings INDEX counts when `glyphCount` is undefined, reading no charstring, and returns where its structures are: the header (major version 1, hdrSize of at least 4, an offSize from 1 to 4), a Name INDEX and a Top DICT INDEX of one entry each as the OpenType CFF chapter requires, the String and Global Subr INDEXes, the Top DICT, a CharStrings INDEX of one charstring per glyph, the charset, and either the Private DICT of a name-keyed font or the FDArray, FDSelect and each Font DICT's Private DICT of a CID-keyed one, with every local Subr INDEX.
  * The work is linear in the table, since Private DICTs and local Subr INDEXes named more than once are read once and ones that overlap without coinciding are refused.
  * A malformed table throws ParseError with reason `font-invalid` or `font-truncated` and the offset in the table; a CFF2 header throws UnsupportedFeatureError with reason `font-cff2`, and a synthetic font (SyntheticBase) with reason `font-cff-synthetic`.
  */
-export const checkCffTable = (table: Uint8Array, glyphCount: number): CffLayout => {
+export const checkCffTable = (table: Uint8Array, maxpGlyphs: number | undefined): CffLayout => {
   if (table.length < 4) {
     throw truncated('the CFF header', table.length);
   }
@@ -567,8 +569,13 @@ export const checkCffTable = (table: Uint8Array, glyphCount: number): CffLayout 
     throw invalid('the Top DICT has no CharStrings offset', topStart);
   }
   const charStrings = readIndex(table, charStringsAt, 'CharStrings');
-  if (charStrings.count !== glyphCount) {
-    throw invalid(`the CharStrings INDEX holds ${String(charStrings.count)} charstrings, not maxp numGlyphs (${String(glyphCount)})`, charStringsAt);
+  if (maxpGlyphs !== undefined && charStrings.count !== maxpGlyphs) {
+    throw invalid(`the CharStrings INDEX holds ${String(charStrings.count)} charstrings, not maxp numGlyphs (${String(maxpGlyphs)})`, charStringsAt);
+  }
+  // Adobe Technical Note #5176, 14: a font has at least the .notdef glyph, whose charstring is the first; a bare program is held to that, while an OpenType font's count is checked against maxp alone, as before.
+  const glyphCount = charStrings.count;
+  if (maxpGlyphs === undefined && glyphCount === 0) {
+    throw invalid('the CharStrings INDEX holds no charstrings', charStringsAt);
   }
   // Adobe Technical Note #5176, 18: ROS, the first operator of a CIDFont's Top DICT, makes the font CID-keyed, with an FDArray and an FDSelect in place of the Top DICT's Private DICT.
   const cidKeyed = top.has(ROS);
@@ -584,7 +591,7 @@ export const checkCffTable = (table: Uint8Array, glyphCount: number): CffLayout 
     // Adobe Technical Note #5176, 12: Encoding offsets 0 and 1 name the predefined Standard and Expert encodings, and any other lies inside the table.
     offsetOperand(top, ENCODING, 'Encoding', table.length);
     const fontDicts = checkPrivates(table, [{ start: topStart, end: topEnd, operators: top, range: privateRange(top, 'Top DICT', table.length, topStart) }]);
-    return { keying: 'name', topDict: top, charStrings, globalSubrs, fdSelect: undefined, fontDicts };
+    return { keying: 'name', topDict: top, strings, charStrings, globalSubrs, fdSelect: undefined, fontDicts };
   }
   const fdArrayAt = offsetOperand(top, FD_ARRAY, 'FDArray', table.length);
   const fdSelectAt = offsetOperand(top, FD_SELECT, 'FDSelect', table.length);
@@ -602,5 +609,5 @@ export const checkCffTable = (table: Uint8Array, glyphCount: number): CffLayout 
   });
   checkFdSelect(table, fdSelectAt, glyphCount, fonts.count);
   const fontDicts = checkPrivates(table, dicts);
-  return { keying: 'cid', topDict: top, charStrings, globalSubrs, fdSelect: fdSelectAt, fontDicts };
+  return { keying: 'cid', topDict: top, strings, charStrings, globalSubrs, fdSelect: fdSelectAt, fontDicts };
 };

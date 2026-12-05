@@ -35,8 +35,12 @@ interface SyntheticCffFontDict extends SyntheticCffWidths {
 type SyntheticCffKeying =
   | (SyntheticCffWidths & {
       readonly kind: 'name';
-      /** The format 0 Encoding codes for glyphs 1 onward, empty by default. */
-      readonly encoding?: ReadonlyArray<number>;
+      /** The Encoding codes for glyphs 1 onward, empty by default, or the predefined Standard (offset 0) or Expert (offset 1) encoding. */
+      readonly encoding?: ReadonlyArray<number> | 'standard' | 'expert';
+      /** The format of a custom Encoding, 0 by default: format 1 writes the codes as ranges of consecutive codes. */
+      readonly encodingFormat?: 0 | 1;
+      /** Supplements of a custom Encoding: a code and the SID of the glyph it also selects. */
+      readonly supplements?: ReadonlyArray<readonly [number, number]>;
     })
   | {
       readonly kind: 'cid';
@@ -75,6 +79,8 @@ export interface SyntheticCffOptions extends Pick<
   readonly keying?: SyntheticCffKeying;
   /** Charset format, 0 by default. */
   readonly charsetFormat?: 0 | 1 | 2;
+  /** A predefined charset named by its offset in place of the written one: 0 ISOAdobe, 1 Expert, 2 ExpertSubset. */
+  readonly predefinedCharset?: 0 | 1 | 2;
   /** Subroutine calls nested beneath a generated outline, 0 by default (Type 2 permits at most 10), with a local subroutine at the end of chains of at least two calls. */
   readonly subroutineDepth?: number;
   /** The global subroutines in place of the generated ones: an INDEX of these, which may be empty. */
@@ -210,6 +216,20 @@ const charset = (ids: ReadonlyArray<number>, format: 0 | 1 | 2): Array<number> =
     bytes.push(...card16(first), ...bytesOf(nLeft, format));
   }
   return bytes;
+};
+
+// Adobe Technical Note #5176, §12: Encoding format 1, a count of ranges, each a first code and the count of consecutive codes after it.
+const encodingRanges = (codes: ReadonlyArray<number>): Array<number> => {
+  const ranges: Array<[number, number]> = [];
+  for (const code of codes) {
+    const last = ranges.at(-1);
+    if (last !== undefined && code === last[0] + last[1] + 1 && last[1] < 255) {
+      last[1]++;
+    } else {
+      ranges.push([code, 0]);
+    }
+  }
+  return [card8(ranges.length), ...ranges.flatMap(([first, left]) => [card8(first), card8(left)])];
 };
 
 // Adobe Technical Note #5176, §19: format 0 lists one FD per glyph, while format 3 uses GID ranges and a sentinel.
@@ -434,12 +454,15 @@ export const syntheticCffTable = (options: SyntheticCffOptions): SyntheticCffTab
     }
     auxiliary = select(fds, keying.fdSelect ?? 3);
   } else {
-    // Adobe Technical Note #5176, §12: format 0 assigns each code to the next glyph after .notdef.
-    const codes = keying.encoding ?? [];
+    // Adobe Technical Note #5176, §12: format 0 assigns each code to the next glyph after .notdef, format 1 does so with ranges of consecutive codes, and supplements follow when the format byte's high bit is set.
+    const codes = typeof keying.encoding === 'string' ? [] : (keying.encoding ?? []);
     if (codes.length >= glyphs.length || new Set(codes).size !== codes.length) {
       throw new RangeError('Invalid CFF Encoding codes');
     }
-    auxiliary = [0, card8(codes.length), ...codes.map(card8)];
+    const supplements = keying.supplements ?? [];
+    const high = supplements.length === 0 ? 0 : 0x80;
+    const body = keying.encodingFormat === 1 ? [card8(1 | high), ...encodingRanges(codes)] : [card8(high), card8(codes.length), ...codes.map(card8)];
+    auxiliary = [...body, ...(high === 0 ? [] : [card8(supplements.length), ...supplements.flatMap(([code, sid]) => [card8(code), ...card16(sid)])])];
   }
   // Adobe Technical Note #5176, §9 and §18: CID-keyed fonts start with ROS and reference FDArray and FDSelect in place of Encoding and Private.
   // Keep DICT offsets at a fixed width so calculating their values cannot change the size of either INDEX.
@@ -450,7 +473,7 @@ export const syntheticCffTable = (options: SyntheticCffOptions): SyntheticCffTab
         part(escape(6), [141], [12, 6]),
         ...(unitsPerEm === 1000 || options.topFontMatrix === false ? [] : [part(escape(7), fontMatrix([1 / unitsPerEm, 0, 0, 1 / unitsPerEm, 0, 0]), [])]),
         part(5, malformed === 'dict-operand-underflow' ? [] : syntheticFontBox(glyphs).flatMap(dictNumber), [5]),
-        offsetPart(15, [], charsetAt, [15]),
+        options.predefinedCharset === undefined ? offsetPart(15, [], charsetAt, [15]) : part(15, dictNumber(options.predefinedCharset), [15]),
         offsetPart(17, [], charstringsAt, [17]),
         ...(cid
           ? [
@@ -458,7 +481,12 @@ export const syntheticCffTable = (options: SyntheticCffOptions): SyntheticCffTab
               offsetPart(escape(36), [], auxiliaryAt + auxiliary.length, [12, 36]),
               offsetPart(escape(37), [], auxiliaryAt, [12, 37]),
             ]
-          : [offsetPart(16, [], auxiliaryAt, [16]), offsetPart(18, dictNumber(privates[0]?.length ?? 0), auxiliaryAt + auxiliary.length, [18])]),
+          : [
+              keying.encoding === 'standard' || keying.encoding === 'expert'
+                ? part(16, dictNumber(keying.encoding === 'standard' ? 0 : 1), [16])
+                : offsetPart(16, [], auxiliaryAt, [16]),
+              offsetPart(18, dictNumber(privates[0]?.length ?? 0), auxiliaryAt + auxiliary.length, [18]),
+            ]),
       ],
       omit,
       extraDict.top ?? [],

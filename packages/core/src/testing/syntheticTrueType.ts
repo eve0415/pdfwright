@@ -9,6 +9,8 @@ export interface SyntheticGlyph {
   readonly box?: readonly [number, number, number, number];
   readonly vertical?: { readonly advance: number; readonly topSideBearing: number };
   readonly components?: ReadonlyArray<SyntheticComponent>;
+  /** Contours of on-curve (true) and off-curve (false) points in font units, written in place of the rectangle with short vectors, same-value flags and repeated flags wherever they apply; `box` then only sets the header and the metrics. */
+  readonly contours?: ReadonlyArray<ReadonlyArray<readonly [number, number, boolean]>>;
   /** Instructions after the last component record, written with the WE_HAVE_INSTRUCTIONS flag. */
   readonly instructions?: ReadonlyArray<number>;
   readonly data?: ReadonlyArray<number>;
@@ -20,6 +22,20 @@ export interface SyntheticComponent {
   readonly offset?: readonly [number, number];
   readonly words?: boolean;
   readonly transform?: 'none' | 'scale' | 'xy-scale' | 'two-by-two';
+  /** The transform's values as F2DOT14 numbers in place of 1 and 0: one for `scale`, x and y for `xy-scale`, and xscale, scale01, scale10 and yscale for `two-by-two`. */
+  readonly values?: ReadonlyArray<number>;
+  /** Point numbers in place of an offset: the point of the glyph assembled so far, then the point of the component, that the component is moved to make coincide (ARGS_ARE_XY_VALUES clear). */
+  readonly points?: readonly [number, number];
+  /** Further flags set on the record, such as SCALED_COMPONENT_OFFSET (0x0800). */
+  readonly flags?: number;
+}
+
+/** A `cmap` subtable: its platform and encoding identifiers, its format, and the codes it maps with the glyph each selects. */
+export interface SyntheticCmapSubtable {
+  readonly platform: number;
+  readonly encoding: number;
+  readonly format: 0 | 4 | 6 | 12;
+  readonly mappings: ReadonlyArray<readonly [number, number]>;
 }
 
 /** A variation selector and the sequences it forms: base characters that keep their default glyph, and base characters with a glyph of their own. */
@@ -47,7 +63,10 @@ export interface SyntheticFontOptions {
   /** The family name (name ID 1); the PostScript name by default. */
   readonly familyName?: string;
   readonly os2?: SyntheticOs2;
-  readonly post?: { readonly italicAngle?: number; readonly fixedPitch?: boolean };
+  /** The post table's italic angle and pitch; with `names`, a version 2.0 table naming each glyph by its index in the Macintosh standard order or by a string of its own. */
+  readonly post?: { readonly italicAngle?: number; readonly fixedPitch?: boolean; readonly names?: ReadonlyArray<string | number> };
+  /** The cmap subtables in place of the (3, 1) format 4 subtable, and the (3, 10) format 12 subtable, written from `characters`. */
+  readonly cmapSubtables?: ReadonlyArray<SyntheticCmapSubtable>;
   /** The bytes of a GSUB table, such as `syntheticGsub` writes; none by default. */
   readonly gsub?: ReadonlyArray<number>;
   /** Tables left out of the program. */
@@ -128,6 +147,51 @@ const glyphData = (box: SyntheticGlyph['box']): Array<number> => {
   return padded([...u16(1), ...i16(xMin, yMin, xMax, yMax), ...u16(3, 0), 1, 1, 1, 1, ...i16(...xs), ...i16(...ys)]);
 };
 
+// OpenType glyf, simple glyph description: endPtsOfContours, no instructions, then flags ON_CURVE_POINT (0x01), X_SHORT_VECTOR (0x02), Y_SHORT_VECTOR (0x04), REPEAT_FLAG (0x08) and X_IS_SAME_OR_POSITIVE_X_SHORT_VECTOR (0x10) and Y_IS_SAME_OR_POSITIVE_Y_SHORT_VECTOR (0x20), with deltas written as bytes where they fit, left out where zero, and repeated flags folded.
+const contourData = (glyph: SyntheticGlyph, contours: ReadonlyArray<ReadonlyArray<readonly [number, number, boolean]>>): Array<number> => {
+  const [xMin, yMin, xMax, yMax] = glyph.box ?? [0, 0, 0, 0];
+  const points = contours.flat();
+  const ends: Array<number> = [];
+  let count = 0;
+  for (const contour of contours) {
+    count += contour.length;
+    ends.push(count - 1);
+  }
+  const flags: Array<number> = [];
+  const xs: Array<number> = [];
+  const ys: Array<number> = [];
+  let [x, y] = [0, 0];
+  for (const [px, py, on] of points) {
+    const [dx, dy] = [px - x, py - y];
+    [x, y] = [px, py];
+    let flag = on ? 0x01 : 0;
+    const axis = (delta: number, short: number, same: number, out: Array<number>): void => {
+      if (delta === 0) {
+        flag |= same;
+      } else if (Math.abs(delta) <= 255) {
+        flag |= short | (delta > 0 ? same : 0);
+        out.push(Math.abs(delta));
+      } else {
+        out.push(...i16(delta));
+      }
+    };
+    axis(dx, 0x02, 0x10, xs);
+    axis(dy, 0x04, 0x20, ys);
+    flags.push(flag);
+  }
+  const packed: Array<number> = [];
+  for (let index = 0; index < flags.length;) {
+    const flag = flags[index] ?? 0;
+    let run = 1;
+    while (index + run < flags.length && flags[index + run] === flag && run < 256) {
+      run++;
+    }
+    packed.push(...(run > 1 ? [flag | 0x08, run - 1] : [flag]));
+    index += run;
+  }
+  return padded([...i16(contours.length, xMin, yMin, xMax, yMax), ...u16(...ends), ...u16(0), ...packed, ...xs, ...ys]);
+};
+
 // OpenType glyf, composite glyph description: flags ARG_1_AND_2_ARE_WORDS (0x0001), ARGS_ARE_XY_VALUES (0x0002), WE_HAVE_A_SCALE (0x0008), MORE_COMPONENTS (0x0020), WE_HAVE_AN_X_AND_Y_SCALE (0x0040), WE_HAVE_A_TWO_BY_TWO (0x0080) and WE_HAVE_INSTRUCTIONS (0x0100), then glyphIndex, the arguments and the transform in F2DOT14 values of 1.
 const compositeData = (glyph: SyntheticGlyph, components: ReadonlyArray<SyntheticComponent>): Array<number> => {
   const [xMin, yMin, xMax, yMax] = glyph.box ?? [0, 0, 0, 0];
@@ -137,14 +201,21 @@ const compositeData = (glyph: SyntheticGlyph, components: ReadonlyArray<Syntheti
     const transform = component.transform ?? 'none';
     const last = index === components.length - 1;
     const flags =
-      0x2 |
+      (component.points === undefined ? 0x2 : 0) |
+      (component.flags ?? 0) |
       (words ? 0x1 : 0) |
       { none: 0, scale: 0x8, 'xy-scale': 0x40, 'two-by-two': 0x80 }[transform] |
       (last ? 0 : 0x20) |
       (last && glyph.instructions !== undefined ? 0x1_00 : 0);
     const one = 0x40_00;
-    const scale = { none: [], scale: [one], 'xy-scale': [one, one], 'two-by-two': [one, 0, 0, one] }[transform];
-    return [...u16(flags, component.glyph), ...(words ? i16(dx, dy) : [dx < 0 ? dx + 256 : dx, dy < 0 ? dy + 256 : dy]), ...u16(...scale)];
+    const scale =
+      component.values?.map(value => Math.round(value * one)) ?? { none: [], scale: [one], 'xy-scale': [one, one], 'two-by-two': [one, 0, 0, one] }[transform];
+    const [first, second] = component.points ?? [dx, dy];
+    return [
+      ...u16(flags, component.glyph),
+      ...(words ? i16(first, second) : [first < 0 ? first + 256 : first, second < 0 ? second + 256 : second]),
+      ...i16(...scale),
+    ];
   });
   const instructions = glyph.instructions === undefined ? [] : [...u16(glyph.instructions.length), ...glyph.instructions];
   return padded([...i16(-1, xMin, yMin, xMax, yMax), ...records, ...instructions]);
@@ -177,6 +248,9 @@ const compositeLimits = (glyphs: ReadonlyArray<SyntheticGlyph>): CompositeLimits
       return { points: 0, contours: 0, depth: 0 };
     }
     if (glyph.components === undefined) {
+      if (glyph.contours !== undefined && glyph.data === undefined) {
+        return { points: glyph.contours.flat().length, contours: glyph.contours.length, depth: 0 };
+      }
       return glyph.box === undefined || glyph.data !== undefined ? { points: 0, contours: 0, depth: 0 } : { points: 4, contours: 1, depth: 0 };
     }
     // A placeholder while the glyph's components are measured makes a cycle count as nothing.
@@ -203,6 +277,9 @@ const compositeLimits = (glyphs: ReadonlyArray<SyntheticGlyph>): CompositeLimits
 const outlineOf = (glyph: SyntheticGlyph, shortLoca: boolean): Array<number> => {
   if (glyph.data !== undefined) {
     return shortLoca && glyph.data.length % 2 !== 0 ? [...glyph.data, 0] : [...glyph.data];
+  }
+  if (glyph.contours !== undefined) {
+    return contourData(glyph, glyph.contours);
   }
   return glyph.components === undefined ? glyphData(glyph.box) : compositeData(glyph, glyph.components);
 };
@@ -254,9 +331,35 @@ const format14 = (variations: ReadonlyArray<SyntheticVariations>): Array<number>
   return [...u16(14), ...u32(header + tables.length, variations.length), ...records, ...tables];
 };
 
+// OpenType cmap format 0: a glyph index byte for each of the codes 0 to 255.
+const format0 = (mappings: ReadonlyArray<readonly [number, number]>): Array<number> => {
+  const glyphs = Array.from({ length: 256 }, () => 0);
+  for (const [code, glyph] of mappings) {
+    glyphs[code] = glyph;
+  }
+  return [...u16(0, 6 + 256, 0), ...glyphs.flatMap(glyph => bytesOf(glyph, 1))];
+};
+
+// OpenType cmap format 6: a glyph index for each code from the first to the last code mapped.
+const format6 = (mappings: ReadonlyArray<readonly [number, number]>): Array<number> => {
+  const codes = mappings.map(([code]) => code);
+  const first = Math.min(...codes);
+  const glyphs = Array.from({ length: Math.max(...codes) - first + 1 }, () => 0);
+  for (const [code, glyph] of mappings) {
+    glyphs[code - first] = glyph;
+  }
+  return [...u16(6, 10 + 2 * glyphs.length, 0, first, glyphs.length), ...u16(...glyphs)];
+};
+
+const subtableOf = ({ format, mappings }: SyntheticCmapSubtable): Array<number> =>
+  format === 0 ? format0(mappings) : format === 6 ? format6(mappings) : format === 12 ? format12(mappings) : format4(mappings);
+
 const cmapTable = (options: SyntheticFontOptions): Array<number> => {
-  const subtables: Array<readonly [number, number, Array<number>]> = [[3, 1, format4(options.characters)]];
-  if (options.characters.some(([codePoint]) => codePoint > 0xff_ff)) {
+  const subtables: Array<readonly [number, number, Array<number>]> =
+    options.cmapSubtables === undefined
+      ? [[3, 1, format4(options.characters)]]
+      : options.cmapSubtables.map(subtable => [subtable.platform, subtable.encoding, subtableOf(subtable)] as const);
+  if (options.cmapSubtables === undefined && options.characters.some(([codePoint]) => codePoint > 0xff_ff)) {
     subtables.push([3, 10, format12(options.characters)]);
   }
   if (options.variations !== undefined) {
@@ -385,6 +488,19 @@ const os2Table = (
   return table.slice(0, os2.length ?? table.length);
 };
 
+// The post version 2.0 glyph names: for each glyph a number, its index in the Macintosh standard order, or a string, written after the indexes and named by index 258 on.
+const postNames = (names: ReadonlyArray<string | number>): Array<number> => {
+  const strings: Array<string> = [];
+  const indexes = names.map(name => {
+    if (typeof name === 'number') {
+      return name;
+    }
+    strings.push(name);
+    return 258 + strings.length - 1;
+  });
+  return [...u16(names.length, ...indexes), ...strings.flatMap(name => [bytesOf(name.length, 1), ...tag(name)].flat())];
+};
+
 /** The union of the declared glyph boxes, with an all-zero box when every glyph is empty. */
 export const syntheticFontBox = (glyphs: ReadonlyArray<SyntheticGlyph>): readonly [number, number, number, number] => {
   return [extent(glyphs, 0, Math.min), extent(glyphs, 1, Math.min), extent(glyphs, 2, Math.max), extent(glyphs, 3, Math.max)];
@@ -435,13 +551,14 @@ export const syntheticFontTables = (options: SyntheticFontOptions, flavor: 'true
     // OpenType hmtx: a longHorMetric (advance and left side bearing) for each of the first numberOfHMetrics glyphs, then a left side bearing for each glyph after them.
     ['hmtx', glyphs.flatMap((glyph, index) => (index < longMetrics ? u16(glyph.advance, glyph.box?.[0] ?? 0) : u16(glyph.box?.[0] ?? 0)))],
     ['cmap', cmapTable(options)],
-    // OpenType post version 3.0: italicAngle as a 16.16 fixed-point number, underline position and thickness, isFixedPitch, and no glyph names.
+    // OpenType post version 3.0, or 2.0 with names: italicAngle as a 16.16 fixed-point number, underline position and thickness, isFixedPitch, then for version 2.0 numGlyphs, a name index for each glyph and the Pascal strings of the names past the standard order.
     [
       'post',
       [
-        ...u32(0x00_03_00_00, italicAngle < 0 ? italicAngle + 4_294_967_296 : italicAngle),
+        ...u32(options.post?.names === undefined ? 0x00_03_00_00 : 0x00_02_00_00, italicAngle < 0 ? italicAngle + 4_294_967_296 : italicAngle),
         ...u16(-100, 50),
         ...u32(options.post?.fixedPitch === true ? 1 : 0, 0, 0, 0, 0),
+        ...(options.post?.names === undefined ? [] : postNames(options.post.names)),
       ],
     ],
     ['name', nameTable(options.name, options.familyName ?? options.name)],

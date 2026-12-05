@@ -1,5 +1,5 @@
 import type { CffLayout } from './cffTable.ts';
-import type { CffGlyphWalks, CharstringVisitor, SubroutineCall } from './charstring.ts';
+import type { CffGlyphWalks, CharstringMode, CharstringVisitor, SubroutineCall } from './charstring.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -115,26 +115,33 @@ const fontOf = (glyph: ReadonlyArray<number>, { locals = 'none', globals = [], d
 };
 
 // The path, stems and masks a walk of glyph 1 reports, its width and its bounds.
-const record = ({ table, layout }: Font, extra: CharstringVisitor = {}) => {
+const record = ({ table, layout }: Font, extra: CharstringVisitor = {}, mode: CharstringMode = 'strict') => {
   const events: Array<string> = [];
-  const walk = walkGlyph(table, layout, 1, {
-    ...extra,
-    moveTo: (x, y) => events.push(`M ${String(x)} ${String(y)}`),
-    lineTo: (x, y) => events.push(`L ${String(x)} ${String(y)}`),
-    curveTo: (...points) => events.push(`C ${points.join(' ')}`),
-    stem: (direction, from, to) => events.push(`${direction} ${String(from)} ${String(to)}`),
-    mask: (operator, _, __, bytes) => events.push(`${operator} ${[...bytes].join(' ')}`),
-  });
+  const walk = walkGlyph(
+    table,
+    layout,
+    1,
+    {
+      ...extra,
+      moveTo: (x, y) => events.push(`M ${String(x)} ${String(y)}`),
+      lineTo: (x, y) => events.push(`L ${String(x)} ${String(y)}`),
+      curveTo: (...points) => events.push(`C ${points.join(' ')}`),
+      stem: (direction, from, to) => events.push(`${direction} ${String(from)} ${String(to)}`),
+      mask: (operator, _, __, bytes) => events.push(`${operator} ${[...bytes].join(' ')}`),
+    },
+    Number.POSITIVE_INFINITY,
+    mode,
+  );
   return { width: walk.width, bounds: walk.bounds, events };
 };
 
 const walked = (...tokens: ReadonlyArray<Token>) => record(fontOf(program(...tokens)));
 
 // What a walk of glyph 1 throws, a CharstringRefusalError: its kind, and its offset counted from the start of the charstring `from` names.
-const refusal = (font: Font, from: 'glyph' | 'global' = 'glyph', visitor: CharstringVisitor = {}) => {
+const refusal = (font: Font, from: 'glyph' | 'global' = 'glyph', visitor: CharstringVisitor = {}, mode: CharstringMode = 'strict') => {
   const start = from === 'glyph' ? objectAt(font.table, font.layout.charStrings, 1)[0] : objectAt(font.table, font.layout.globalSubrs, 0)[0];
   try {
-    walkGlyph(font.table, font.layout, 1, visitor);
+    walkGlyph(font.table, font.layout, 1, visitor, Number.POSITIVE_INFINITY, mode);
   } catch (error) {
     if (error instanceof CharstringRefusalError) {
       return { kind: error.kind, at: error.offset - start };
@@ -709,6 +716,212 @@ describe('walkGlyph', () => {
     ] as const)('refuses the seac form of endchar, %s, as seac at the endchar', (_, tokens, at) => {
       expect(refusal(fontOf(program(...tokens)))).toStrictEqual({ kind: 'seac', at });
     });
+  });
+});
+
+const lenient = (...tokens: ReadonlyArray<Token>) => record(fontOf(program(...tokens)), {}, 'lenient');
+
+const seacOf = (tokens: ReadonlyArray<Token>, parts: FontParts = {}, mode: CharstringMode = 'strict') => {
+  const seacs: Array<ReadonlyArray<number>> = [];
+  const walk = record(
+    fontOf(program(...tokens), parts),
+    {
+      seac: (...arguments_) => {
+        seacs.push(arguments_);
+      },
+    },
+    mode,
+  );
+  return { ...walk, seacs };
+};
+
+describe('walkGlyph in lenient mode', () => {
+  describe('a charstring that runs off its end', () => {
+    it('ends a glyph charstring without endchar where it ends, with the width and bounds of what it read, and strict mode refuses it at its end', () => {
+      const font = fontOf(program(7, 0, 0, 'rmoveto', 10, 'hlineto'));
+      expect(record(font, {}, 'lenient')).toStrictEqual({ width: 107, bounds: [0, 0, 10, 0], events: ['M 0 0', 'L 10 0'] });
+      expect(refusal(font)).toStrictEqual(invalidAt(6));
+    });
+
+    it('ends an empty glyph charstring at once, and strict mode refuses it', () => {
+      const font = fontOf([]);
+      expect(record(font, {}, 'lenient')).toStrictEqual({ width: 300, bounds: 'empty', events: [] });
+      expect(refusal(font)).toStrictEqual(invalidAt(0));
+    });
+
+    it.each([
+      ['global', 'callgsubr', { globals: [program(5, 'hlineto')] }],
+      ['local', 'callsubr', { locals: [program(5, 'hlineto')] }],
+    ] as const)('returns from a %s subroutine without return or endchar to its caller, which goes on, and strict mode refuses it', (_, operator, parts) => {
+      const font = fontOf(program(0, 0, 'rmoveto', -107, operator, 20, 'vlineto', 'endchar'), parts);
+      expect(record(font, {}, 'lenient')).toStrictEqual({ width: 300, bounds: [0, 0, 5, 20], events: ['M 0 0', 'L 5 0', 'L 5 20'] });
+      expect(() => walkGlyph(font.table, font.layout, 1)).toThrow(CharstringRefusalError);
+      expect(() => walkGlyph(font.table, font.layout, 1)).toThrow(expect.objectContaining({ kind: 'invalid' }));
+    });
+
+    it('refuses a global subroutine without return at its end in strict mode, as the offset past its last operator', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', 'endchar'), { globals: [program(5, 'hlineto')] });
+      expect(refusal(font, 'global')).toStrictEqual(invalidAt(2));
+    });
+
+    it('returns from each of two nested subroutines that end without return, one after the other', () => {
+      // The glyph calls subroutine 0, which calls subroutine 1 and then draws up; subroutine 1 draws right.
+      const font = fontOf(program(0, 0, 'rmoveto', -107, 'callgsubr', 9, 'hlineto', 'endchar'), {
+        globals: [program(-106, 'callgsubr', 3, 'vlineto'), program(5, 'hlineto')],
+      });
+      expect(record(font, {}, 'lenient').events).toStrictEqual(['M 0 0', 'L 5 0', 'L 5 3', 'L 14 3']);
+    });
+
+    it.each([
+      ['a number cut off', [{ raw: [247] }]],
+      ['a hint mask past the end', [1, 2, 'hstemhm', 'hintmask']],
+      ['a reserved operator', [{ raw: [2] }]],
+      ['return in the glyph itself', [1, 2, 'rmoveto', 'return']],
+      ['an odd count of rlineto arguments', [0, 0, 'rmoveto', 1, 2, 3, 'rlineto', 'endchar']],
+    ] as const)('still refuses %s', (_, tokens) => {
+      const font = fontOf(program(...tokens));
+      expect(refusal(font, 'glyph', {}, 'lenient')).toStrictEqual(refusal(font));
+      expect(refusal(font, 'glyph', {}, 'lenient')).toStrictEqual(expect.objectContaining({ kind: 'invalid' }));
+    });
+  });
+
+  describe('stem hints after drawing has begun', () => {
+    it.each([
+      ['a line', [1, 2, 'hstemhm', 0, 0, 'rmoveto', 10, 'hlineto', 5, 6, 'hstem', 'endchar'], ['horizontal 1 3', 'M 0 0', 'L 10 0'], 10],
+      [
+        'a curve',
+        [1, 2, 'hstemhm', 0, 0, 'rmoveto', 1, 2, 3, 4, 5, 6, 'rrcurveto', 5, 6, 'vstem', 'endchar'],
+        ['horizontal 1 3', 'M 0 0', 'C 1 2 4 6 9 12'],
+        15,
+      ],
+      ['a hint mask', [1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 3, 4, 'hstem', 'endchar'], ['horizontal 1 3', 'hintmask 128'], 7],
+      ['a counter mask', [1, 2, 'hstemhm', 'cntrmask', { raw: [0x80] }, 3, 4, 'vstem', 'endchar'], ['horizontal 1 3', 'cntrmask 128'], 7],
+    ] as const)('ignores stems declared after %s, which strict mode refuses at the operator', (_, tokens, events, at) => {
+      const font = fontOf(program(...tokens));
+      expect(record(font, {}, 'lenient').events).toStrictEqual(events);
+      expect(refusal(font)).toStrictEqual(invalidAt(at));
+    });
+
+    it('ignores the stems that the arguments of a second hint mask declare, which strict mode refuses', () => {
+      const font = fontOf(program(1, 2, 'hstemhm', 'hintmask', { raw: [0x80] }, 3, 4, 'hintmask', { raw: [0xc0] }, 'endchar'));
+      expect(record(font, {}, 'lenient').events).toStrictEqual(['horizontal 1 3', 'hintmask 128', 'hintmask 192']);
+      expect(refusal(font)).toStrictEqual(invalidAt(7));
+    });
+
+    it('keeps the hint mask length the stems before the drawing give', () => {
+      // Eight stems take a 1-byte mask: a ninth, declared after the line and so ignored, would make it 2 bytes and the mask would swallow the next operator.
+      const font = fontOf(
+        program(...ones(8), 'hstemhm', 0, 0, 'rmoveto', 10, 'hlineto', ...ones(1), 'hstem', 'hintmask', { raw: [0x80] }, 5, 'hlineto', 'endchar'),
+      );
+      const { events, bounds } = record(font, {}, 'lenient');
+      expect(events.slice(8)).toStrictEqual(['M 0 0', 'L 10 0', 'hintmask 128', 'L 15 0']);
+      expect(bounds).toStrictEqual([0, 0, 15, 0]);
+    });
+
+    it('counts a stem declared after a moveto but before any mask, line or curve, which strict mode refuses', () => {
+      const font = fontOf(program(0, 0, 'rmoveto', 3, 4, 'hstem', 'endchar'));
+      expect(record(font, {}, 'lenient').events).toStrictEqual(['M 0 0', 'horizontal 3 7']);
+      expect(refusal(font)).toStrictEqual(invalidAt(5));
+    });
+
+    it('counts the arguments of a hint mask after a moveto as vertical stems, which strict mode refuses', () => {
+      const font = fontOf(program(1, 2, 'hstemhm', 0, 0, 'rmoveto', 3, 4, 'hintmask', { raw: [0xc0] }, 'endchar'));
+      expect(record(font, {}, 'lenient').events).toStrictEqual(['horizontal 1 3', 'M 0 0', 'vertical 3 7', 'hintmask 192']);
+      expect(refusal(font)).toStrictEqual(invalidAt(8));
+    });
+
+    it('takes the width from the operator of an ignored stem hint', () => {
+      expect(lenient(0, 0, 'rmoveto', 10, 'hlineto', 7, 5, 6, 'hstem', 'endchar').width).toBe(300);
+      expect(lenient(7, 5, 6, 'hstem', 0, 0, 'rmoveto', 'endchar').width).toBe(107);
+    });
+  });
+
+  describe('a line or curve before the first moveto', () => {
+    it.each([
+      ['an hlineto', [10, 'hlineto', 'endchar'], ['M 0 0', 'L 10 0'], [0, 0, 10, 0], 1],
+      ['an rlineto', [3, 4, 'rlineto', 'endchar'], ['M 0 0', 'L 3 4'], [0, 0, 3, 4], 2],
+      ['an hvcurveto', [1, 2, 3, 4, 'hvcurveto', 'endchar'], ['M 0 0', 'C 1 0 3 3 3 7'], [0, 0, 3, 7], 4],
+    ] as const)('opens a path at the origin for %s, which strict mode refuses at the operator', (_, tokens, events, bounds, at) => {
+      const font = fontOf(program(...tokens));
+      expect(record(font, {}, 'lenient')).toStrictEqual({ width: 300, bounds, events });
+      expect(refusal(font)).toStrictEqual(invalidAt(at));
+    });
+
+    it('opens one path, and moves on from the point it reached', () => {
+      expect(lenient(10, 'hlineto', 5, 5, 'rmoveto', 3, 'hlineto', 'endchar').events).toStrictEqual(['M 0 0', 'L 10 0', 'M 15 5', 'L 18 5']);
+    });
+
+    it('opens a path for a line a subroutine draws', () => {
+      const font = fontOf(program(-107, 'callgsubr', 'endchar'), { globals: [program(10, 'hlineto', 'return')] });
+      expect(record(font, {}, 'lenient').events).toStrictEqual(['M 0 0', 'L 10 0']);
+    });
+  });
+
+  describe('where lenient mode reads a charstring as strict mode does', () => {
+    it('gives a regular glyph the same path, stems, masks, width and bounds', () => {
+      const font = fontOf(
+        program(7, 10, 20, 'hstemhm', 30, 40, 'hintmask', { raw: [0xc0] }, 5, 6, 'rmoveto', 1, 2, 3, 4, 5, 6, 'rrcurveto', -107, 'callgsubr', 'endchar'),
+        {
+          globals: [program(10, 'hlineto', 'return')],
+        },
+      );
+      expect(record(font, {}, 'lenient')).toStrictEqual(record(font));
+    });
+
+    it('walks every call of a subroutine, where strict mode with no path visitor reuses the walk of one called again in the same state', () => {
+      const call = [1, -107, 'callgsubr'] as const;
+      const font = fontOf(program(0, 0, 'rmoveto', ...call, ...call, ...call, 'endchar'), { globals: [program('hlineto', 'return')] });
+      const strict = walkGlyph(font.table, font.layout, 1);
+      const walk = walkGlyph(font.table, font.layout, 1, {}, Number.POSITIVE_INFINITY, 'lenient');
+      expect([strict.reusable, walk.reusable]).toStrictEqual([1, 0]);
+      expect(walk.steps).toBeGreaterThan(strict.steps);
+      expect(walk.bounds).toStrictEqual(strict.bounds);
+    });
+  });
+});
+
+describe('walkGlyph with a seac visitor', () => {
+  it('reports the four arguments of an endchar as the accent offset and the base and accent codes, in order, in both modes', () => {
+    expect(seacOf([50, -30, 65, 194, 'endchar'])).toStrictEqual({ width: 300, bounds: 'empty', events: [], seacs: [[50, -30, 65, 194]] });
+    expect(seacOf([50, -30, 65, 194, 'endchar'], {}, 'lenient').seacs).toStrictEqual([[50, -30, 65, 194]]);
+  });
+
+  it('takes the width from a fifth argument that comes first', () => {
+    expect(seacOf([7, 50, -30, 65, 194, 'endchar'])).toStrictEqual({ width: 107, bounds: 'empty', events: [], seacs: [[50, -30, 65, 194]] });
+  });
+
+  it('keeps the path drawn before it, and ends the glyph there', () => {
+    const walk = seacOf([0, 0, 'rmoveto', 10, 'hlineto', 50, -30, 65, 194, 'endchar', 5, 5, 'rmoveto', 3, 'hlineto', 'endchar']);
+    expect(walk).toStrictEqual({ width: 300, bounds: [0, 0, 10, 0], events: ['M 0 0', 'L 10 0'], seacs: [[50, -30, 65, 194]] });
+  });
+
+  it('ends the glyph at an endchar in a subroutine', () => {
+    const walk = seacOf([-107, 'callgsubr', 5, 5, 'rmoveto', 'endchar'], { globals: [program(50, -30, 65, 194, 'endchar')] });
+    expect(walk).toStrictEqual({ width: 300, bounds: 'empty', events: [], seacs: [[50, -30, 65, 194]] });
+  });
+
+  it.each([
+    ['no argument', []],
+    ['one argument, a width', [7]],
+    ['two arguments', [1, 2]],
+    ['three arguments', [1, 2, 3]],
+    ['six arguments', [1, 2, 3, 4, 5, 6]],
+  ] as const)('reports nothing for an endchar with %s', (_, arguments_) => {
+    const font = fontOf(program(...arguments_, 'endchar'));
+    const seacs: Array<ReadonlyArray<number>> = [];
+    const visitor: CharstringVisitor = {
+      seac: (...values) => {
+        seacs.push(values);
+      },
+    };
+    const refused = refusal(font, 'glyph', visitor);
+    expect(seacs).toStrictEqual([]);
+    expect(refused === undefined ? 'accepted' : refused.kind).toBe(arguments_.length < 2 ? 'accepted' : 'invalid');
+  });
+
+  it('is refused as seac by a visitor that has no seac callback, with or without a width', () => {
+    expect(refusal(fontOf(program(1, 2, 3, 4, 'endchar')), 'glyph', { moveTo: () => undefined })).toStrictEqual({ kind: 'seac', at: 4 });
+    expect(refusal(fontOf(program(7, 1, 2, 3, 4, 'endchar')), 'glyph', { stem: () => undefined }, 'lenient')).toStrictEqual({ kind: 'seac', at: 5 });
   });
 });
 
