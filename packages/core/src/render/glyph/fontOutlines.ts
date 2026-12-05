@@ -7,6 +7,7 @@ import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 import type { CmapLookup, SimpleTrueTypeInput } from './trueTypeGlyphs.ts';
 import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
 
+import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { CharstringRefusalError } from '../../font/cff/charstring.ts';
@@ -31,6 +32,15 @@ const BASE_ENCODING = pdfName('BaseEncoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 
 const PREDEFINED_ENCODINGS = new Set(['MacRomanEncoding', 'WinAnsiEncoding', 'MacExpertEncoding']);
+
+/** The processed bytes each point an outline read adds to OutlineWork `points` is charged: the two 8-byte coordinates it reads or copies, as a recorded path point is charged. */
+export const OUTLINE_POINT_BYTES = 16;
+
+/**
+ * The processed bytes each component record an outline read adds to OutlineWork `components` is charged: 16, the most a record occupies in the glyf table (flags and glyph index 4, two word arguments 4, a 2 × 2 transform 8), so that a record is charged at least the bytes reading it parses.
+ * A record a component read before adds again is charged the same, as if it were read again; the points the record places are charged as points.
+ */
+export const OUTLINE_COMPONENT_BYTES = 16;
 
 /**
  * Why a glyph cannot be drawn from the font's program:
@@ -216,7 +226,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * - a simple font with a CFF program maps the code to a glyph name through the font's Encoding and Differences, the name to a glyph through the charset, and the code to a glyph through the program's built-in encoding where the Encoding defers to it (9.6.6.1, Table 114);
  * - a simple font with a TrueType program selects as simpleTrueTypeGlyph describes (9.6.6.4).
  * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
- * The program is decoded and parsed on the first call, through `decodedData`, and kept for the life of the returned value; each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes.
+ * The program is decoded and parsed on the first call, through `decodedData`, and kept for the life of the returned value; each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws; a result taken from the cache charges nothing.
  * A program that cannot be read, including a damaged built-in Encoding, and a glyph whose charstring or glyf entry cannot be read, give `cannot-draw`; only ResourceLimitError is thrown, for a decoded stream past maxDecodedBytes and for an outline past the limits of GlyphPathBuilder and readTrueTypeOutlines.
  */
 export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOutlineCache, work: OutlineWork = { points: 0, components: 0 }): FontOutlines => {
@@ -325,6 +335,8 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
       return cached.kind === 'type3' ? cached : { ...cached, pdfWidth: pdfWidthOf(glyph) };
     }
     let result: GlyphOutlineResult;
+    const points = work.points;
+    const components = work.components;
     try {
       const { path, advance, matrix } = draw();
       result = {
@@ -342,6 +354,9 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
       } else {
         throw error;
       }
+    } finally {
+      // A read that ends in ResourceLimitError can add far more than a returned outline holds, so the work is charged whichever way the read ends.
+      currentMeter().charge((work.points - points) * OUTLINE_POINT_BYTES + (work.components - components) * OUTLINE_COMPONENT_BYTES);
     }
     cache.set(font.key, index, result);
     return result;
