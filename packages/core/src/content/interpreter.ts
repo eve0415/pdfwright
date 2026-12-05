@@ -1078,6 +1078,13 @@ class Interpreter {
     this.maxPathPoints = maxPathPoints;
   }
 
+  // The clip of a form's or a tiling cell's BBox under the matrix that maps it to page space (8.10.1; 8.7.3.1, Table 75).
+  private boxClip([left, bottom, right, top]: readonly [number, number, number, number], ctm: Matrix, parent: DrawClip | undefined): DrawClip {
+    const recorder = new PathRecorder(ctm, this.maxPathPoints);
+    recorder.rectangle([left, bottom, right - left, top - bottom]);
+    return { kind: 'path', path: recorder.path(), rule: 'nonzero', parent };
+  }
+
   // Runs `run` between a begin event a draw handler is given and its end event; without a handler, `begin` is not called.
   private drawnBetween(begin: () => BeginEvent, end: 'end-group' | 'end-soft-mask' | 'end-tiling', run: () => void): void {
     const { draw } = this;
@@ -1718,18 +1725,13 @@ class Interpreter {
       alpha: number;
     },
   ): void {
-    // A renderer draws the cell once and repeats it, so the cell starts with no clip of the parent stream, whose space is not the cell's; the paint's own clip bounds where the cell is repeated.
-    const initial: GraphicsState = {
-      ...parent.parentState,
-      fillAlpha: 1,
-      strokeAlpha: 1,
-      blendMode: 'Normal',
-      softMask: undefined,
-      group,
-      drawClip: undefined,
-    };
+    const initial: GraphicsState = { ...parent.parentState, fillAlpha: 1, strokeAlpha: 1, blendMode: 'Normal', softMask: undefined, group };
     const ctm = multiply(this.matrixOf(stream.dictionary.get(MATRIX)) ?? IDENTITY, initial.ctm);
-    const state: GraphicsState = base === undefined ? { ...initial, ctm } : { ...initial, ctm, fill: base, stroke: base };
+    // A renderer draws the cell once and repeats it, so the cell is clipped by its BBox, which Table 75 says "shall be used to clip the pattern cell", and by no clip of the parent stream, whose space is not the cell's; the paint's own clip bounds where the cell is repeated.
+    const box = this.draw === undefined ? undefined : this.rectangleOf(stream.dictionary.get(BBOX));
+    const boxClip = box === undefined ? undefined : this.boxClip(box, ctm, undefined);
+    const drawClip = this.draw === undefined ? initial.drawClip : boxClip;
+    const state: GraphicsState = base === undefined ? { ...initial, ctm, drawClip } : { ...initial, ctm, drawClip, fill: base, stroke: base };
     const reference = value.kind === 'reference' ? value : undefined;
     const source: ContentSource = { kind: 'tiling-pattern', reference, coloured: base === undefined };
     const colour = base === undefined ? parent.parentColour : 'uncoloured-pattern';
@@ -1741,6 +1743,9 @@ class Interpreter {
         () => ({ kind: 'begin-tiling', pattern: stream, reference, paint: drawn, alpha, coloured: base === undefined, state, hidden: hidden !== false }),
         'end-tiling',
         () => {
+          if (boxClip !== undefined) {
+            stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
+          }
           this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
         },
       );
@@ -1998,10 +2003,7 @@ class Interpreter {
     let state: GraphicsState = group ? enterGroup({ ...base, ctm, clip }) : { ...base, ctm, clip };
     let boxClip: DrawClip | undefined;
     if (this.draw !== undefined && box !== undefined) {
-      const [left, bottom, right, top] = box;
-      const recorder = new PathRecorder(ctm, this.maxPathPoints);
-      recorder.rectangle([left, bottom, right - left, top - bottom]);
-      boxClip = { kind: 'path', path: recorder.path(), rule: 'nonzero', parent: base.drawClip };
+      boxClip = this.boxClip(box, ctm, base.drawClip);
       state = { ...state, drawClip: boxClip };
     }
     const reference = value?.kind === 'reference' ? value : undefined;

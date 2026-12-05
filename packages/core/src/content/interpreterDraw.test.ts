@@ -439,22 +439,27 @@ describe('groups', () => {
       ),
       {
         number: 111,
-        body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Matrix[1 0 0 1 3 4]/Resources<<>>', '0 0 1 rg 0 0 5 5 re f'),
+        body: streamBody(
+          '/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 10/YStep 10/Matrix[1 0 0 1 3 4]/Resources<<>>',
+          '0 0 1 rg 0 0 50 50 re f',
+        ),
       },
     ]);
+    const cellBox = 'nonzero 0 0 m 5 0 l 5 5 l 0 5 l h @ 1 0 0 1 3 4';
     expect(events.map(event => eventText(event))).toStrictEqual([
       '0 begin-group 110 alpha 0.25 Normal isolated false knockout false @ 1 0 0 1 0 0',
       '1 clip nonzero 0 0 m 100 0 l 100 100 l 0 100 l h @ 1 0 0 1 0 0',
       '2 paint fill nonzero 0 0 m 10 0 l 10 10 l 0 10 l h @ 1 0 0 1 0 0',
       '3 begin-tiling 111 for 2 alpha 0.5 @ 1 0 0 1 3 4',
-      '4 paint fill nonzero 0 0 m 5 0 l 5 5 l 0 5 l h @ 1 0 0 1 3 4',
-      '5 end-tiling 3',
-      '6 end-group 0',
+      `4 clip ${cellBox}`,
+      '5 paint fill nonzero 0 0 m 50 0 l 50 50 l 0 50 l h @ 1 0 0 1 3 4',
+      '6 end-tiling 3',
+      '7 end-group 0',
     ]);
-    // The cell's paint is clipped by nothing of the group's stream: its BBox clip lies in the page space the cell is repeated across.
-    expect(paints(events).map(({ event }) => [clipChain(event.state.drawClip).length, paintAlpha(event, 0)])).toStrictEqual([
-      [1, 0.125],
-      [0, 0.125],
+    // Table 75: the BBox clips the cell, whose content reaches past it; the group's BBox lies in the page space the cell is repeated across and clips the paint, not the cell.
+    expect(paints(events).map(({ event }) => [clipChain(event.state.drawClip), paintAlpha(event, 0)])).toStrictEqual([
+      [['nonzero 0 0 m 100 0 l 100 100 l 0 100 l h @ 1 0 0 1 0 0'], 0.125],
+      [[cellBox], 0.125],
     ]);
   });
 
@@ -673,7 +678,7 @@ describe('limits and charges', () => {
   });
 
   it('charges 16 processed bytes for each point a draw handler is given, and inspection sees what it saw', () => {
-    // The page's paths and the BBox rectangles of its four forms keep 67 points: 5 and 2 in the first two paths, 4 in each of 4 rectangles on the page, 4 in each of 7 rectangles in forms, the cell and the glyph procedure, and 4 in each of 4 BBox clips.
-    expect(inspectRich({ draw: () => undefined })).toStrictEqual({ ...RICH_INSPECTION, charged: RICH_INSPECTION.charged + 67 * 16 });
+    // The page's paths and BBox rectangles keep 71 points: 5 and 2 in the first two paths, 4 in each of 4 rectangles on the page, 4 in each of 7 rectangles in forms, the cell and the glyph procedure, and 4 in each of 4 form BBox clips and the cell's.
+    expect(inspectRich({ draw: () => undefined })).toStrictEqual({ ...RICH_INSPECTION, charged: RICH_INSPECTION.charged + 71 * 16 });
   });
 });
