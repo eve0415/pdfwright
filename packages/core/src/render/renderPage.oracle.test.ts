@@ -31,6 +31,8 @@ interface EngineOptions {
   readonly cmykProfile?: Uint8Array;
   /** Ghostscript converts device colours through the first output intent; Poppler and MuPDF read none. */
   readonly outputIntent?: boolean;
+  /** Ghostscript renders as for printing, applying optional content's print usage; otherwise as for viewing. */
+  readonly printed?: boolean;
 }
 
 // A binary PPM with 8-bit samples; Ghostscript writes a comment line after the magic number, and exactly one whitespace byte follows the maxval.
@@ -74,6 +76,7 @@ const renderWith = async (engine: Engine, pdf: Uint8Array, options: EngineOption
       ...(options.cmykProfile === undefined ? [] : [`-sDefaultCMYKProfile=${profile}`]),
       // This Ghostscript has no UseOutputIntent switch; UsePDFX3Profile names the output intent by its index.
       ...(options.outputIntent === true ? ['-dUsePDFX3Profile=0'] : []),
+      options.printed === true ? '-dPrinted' : '-dPrinted=false',
       `-sOutputFile=${output}`,
       input,
     ]);
@@ -436,7 +439,7 @@ describe('flat patches', () => {
     const separation = Math.max(...expected.flatMap((row, index) => row.map((value, channel) => Math.abs(value - (wrong[index]?.[channel] ?? Number.NaN)))));
     expect(separation).toBeGreaterThan(5);
     // 2 levels: LittleCMS converts each colour exactly in floating point and rounds once, where the renderer evaluates the profile's tables in its own arithmetic before rounding; renderColour.oracle.test.ts holds the conversion to the same bound over 625 colours.
-    // 3 levels: Ghostscript converts through LittleCMS too but on its own precomputed grid, so it may round a level the other way from both.
+    // 3 levels: Ghostscript converts through its own LittleCMS transforms rather than one exact conversion per colour, and measured 1 level from renderPage here, 2 for the Separation.
     expect(beyond({ littleCms: largestFrom(ours, layout.rects, expected) }, 2)).toStrictEqual([]);
     expect(beyond({ gs: largestDifference(ours, gs, layout.rects) }, 3)).toStrictEqual([]);
   });
@@ -480,7 +483,7 @@ describe('coverage of filled and stroked shapes', () => {
   const CIRCLE = '25 0 m 25 13.807 13.807 25 0 25 c -13.807 25 -25 13.807 -25 0 c -25 -13.807 -13.807 -25 0 -25 c 13.807 -25 25 -13.807 25 0 c';
   const STAR = '0 28 m -16.46 -22.65 l 26.63 8.65 l -26.63 8.65 l 16.46 -22.65 l h';
   const OVERLAPPING = '-28 -18 36 30 re -8 -12 36 30 re';
-  // Each shape is drawn in black about the centre of its own cell, scaled by 3; the figures below are before that scale.
+  // Each shape is drawn in black about the centre of its own cell, scaled by 3; the figures below are before that scale. The joins turn by about 127 degrees on short arms, so that a miter, a round and a bevel join differ by 4 to 6 percent of the stroke's area.
   const SHAPES = [
     { name: 'a triangle', content: '-24.3 -20.7 m 26.1 -15.2 l -3.7 25.9 l f' },
     { name: 'a circle of Bézier curves', content: `${CIRCLE} f` },
@@ -491,9 +494,9 @@ describe('coverage of filled and stroked shapes', () => {
     { name: 'a butt cap', content: `${TURN} 12 w 0 J -18 0 m 18 0 l S` },
     { name: 'a round cap', content: `${TURN} 12 w 1 J -18 0 m 18 0 l S` },
     { name: 'a projecting square cap', content: `${TURN} 12 w 2 J -18 0 m 18 0 l S` },
-    { name: 'a miter join', content: `${TURN} 10 w 0 j -20 -10 m 0 12 l 20 -10 l S` },
-    { name: 'a round join', content: `${TURN} 10 w 1 j -20 -10 m 0 12 l 20 -10 l S` },
-    { name: 'a bevel join', content: `${TURN} 10 w 2 j -20 -10 m 0 12 l 20 -10 l S` },
+    { name: 'a miter join', content: `${TURN} 14 w 0 j -12 -14 m 0 10 l 12 -14 l S` },
+    { name: 'a round join', content: `${TURN} 14 w 1 j -12 -14 m 0 10 l 12 -14 l S` },
+    { name: 'a bevel join', content: `${TURN} 14 w 2 j -12 -14 m 0 10 l 12 -14 l S` },
     { name: 'a dash with a phase and butt caps', content: `${TURN} 14 w [16 8] 3 d -28 0 m 28 0 l S` },
     { name: 'a dash with round caps', content: `${TURN} 14 w 1 J [10 14] 0 d -28 0 m 28 0 l S` },
     { name: 'a stroked circle', content: `0.7 0 0 0.7 0 0 cm 20 w ${CIRCLE} S` },
@@ -601,7 +604,14 @@ describe('optional content', () => {
         [0, 0, 255],
       ]),
     ).toBe(0);
-    const [mutool, poppler] = await Promise.all([renderWith('mutool', pdf), renderWith('pdftoppm', pdf)]);
+    const [mutool, poppler, printed] = await Promise.all([renderWith('mutool', pdf), renderWith('pdftoppm', pdf), renderWith('gs', pdf, { printed: true })]);
+    // Ghostscript rendering for print applies the print usage and hides both groups, so the second group's drawing above follows from renderPage rendering for viewing, not from a usage dictionary no consumer reads.
+    expect(
+      largestFrom(printed, rects, [
+        [255, 255, 255],
+        [255, 255, 255],
+      ]),
+    ).toBe(0);
     // Within 1 level, as for every device RGB patch; here both colours are exact in every renderer.
     expect(beyond({ mutool: largestDifference(ours, mutool, rects), pdftoppm: largestDifference(ours, poppler, rects) }, 1)).toStrictEqual([]);
   });
