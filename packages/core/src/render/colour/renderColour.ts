@@ -550,14 +550,22 @@ export class RenderColours {
     if (scope.depth > MAX_SPACE_DEPTH) {
       throw new ResourceLimitError('color-space-depth', `colour spaces nest deeper than ${String(MAX_SPACE_DEPTH)} levels`);
     }
-    // Spaces where Default spaces apply are kept, a name by its family and any other space by its object; the others are parts of a kept space, whose reading counts what they read.
+    // Spaces where Default spaces apply are kept, a name by its family and any other space by its object; the others are parts of a kept space, whose reading counts what they read. A part counts each object it reads once for itself, though another part read it too: parts nested in one another each build arrays of their own from what they read, such as the tints of each DeviceN space in a chain naming one array of colorants.
     if (!scope.defaults) {
-      const value = this.read(space);
-      if (value === undefined) {
+      const part: Reading = { objects: new Set(), bytes: 0 };
+      const outer = this.reading;
+      const built = this.within(part, () => {
+        const value = this.read(space);
+        return value === undefined ? undefined : this.build(value, resources, scope);
+      });
+      if (outer !== undefined) {
+        outer.bytes += part.bytes;
+      }
+      if (built === undefined) {
         this.warn('colour-space-unreadable', 'the colour space is missing');
         return UNREADABLE;
       }
-      return this.build(value, resources, scope);
+      return built;
     }
     // Every object a kept space reads, the space itself among them unless it is a name, and every stream it decodes is counted in its reading.
     const reading: Reading = { objects: new Set(), bytes: 0 };

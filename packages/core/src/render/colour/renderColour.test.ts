@@ -665,6 +665,22 @@ describe('kept spaces', () => {
     expect(colours.keptBytes).toBe(2 * (ICC_SPACE + ICC_STREAM + 480));
   });
 
+  it('counts an object that spaces nested in a Default space read for each of them', () => {
+    // DefaultGray is object 110, a DeviceN space of one colorant over 111, a DeviceN space over 112, a DeviceN space over DeviceGray; 111 and 112 name the array of 1,000 colorants in object 100, each building its tints from it, and every level's tint transform is the exponential function 101, which builds 3,072 bytes and is counted as 2,135, and which fails for 1,000 tints, so that the colour is black. DeviceGray counts what reading its Default read: 110, 111 and 112, 968, 807 and 817 bytes, 100 for each of the two spaces that read it, 160 bytes and 161 for each name, and 101 for each of the three.
+    const colorants = 160 + 1000 * 161;
+    const { paints, colours } = paintsOf({
+      pages: [{ content: '0.5 g 0 0 1 1 re f', resources: '/ColorSpace<</DefaultGray 110 0 R>>' }],
+      objects: [
+        { number: 100, body: `[${'/a'.repeat(1000)}]` },
+        { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+        { number: 110, body: '[/DeviceN[/b]111 0 R 101 0 R]' },
+        { number: 111, body: '[/DeviceN 100 0 R 112 0 R 101 0 R]' },
+        { number: 112, body: '[/DeviceN 100 0 R/DeviceGray 101 0 R]' },
+      ],
+    });
+    expect([paints.map(shown), colours.keptBytes]).toStrictEqual([[[0, 0, 0]], 968 + 807 + 817 + 2 * colorants + 3 * 2135]);
+  });
+
   it('counts neither the output intent nor the ColorSpace dictionary of the resources against a space', () => {
     // DeviceCMYK, kept by name, reads an indirect ColorSpace dictionary with no DefaultCMYK and converts through the output intent, which live as long as the resources and the resolver.
     const { paints, colours } = paintsOf({
