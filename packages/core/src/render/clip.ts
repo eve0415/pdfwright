@@ -5,12 +5,14 @@ import type { CoverageMode } from './scan.ts';
 import { bandPixels, intersectBounds, pathBounds, pixelBounds, samePoint } from './path.ts';
 import { scanCoverage } from './scan.ts';
 
-interface Mask {
+/** An 8-bit coverage mask over integer device bounds, one byte per pixel, rows top to bottom. */
+export interface Mask {
   readonly bounds: Bounds;
   readonly coverage: Uint8Array;
 }
 
-interface Clip {
+/** A clip as a device rectangle, with fractional sides, and an optional mask inside it. */
+export interface Clip {
   readonly rect: Bounds;
   readonly mask?: Mask;
 }
@@ -24,7 +26,8 @@ const axis = (a: Point, b: Point): 'x' | 'y' | undefined => {
   return a.y === b.y && a.x !== b.x ? 'x' : undefined;
 };
 
-const rectangle = (path: FlatPath): Bounds | undefined => {
+/** The axis-aligned rectangle a flat path of one subpath with four corners traces, or undefined for any other path. */
+export const rectangle = (path: FlatPath): Bounds | undefined => {
   const [subpath] = path.subpaths;
   if (path.subpaths.length !== 1 || subpath === undefined) {
     return undefined;
@@ -44,7 +47,8 @@ const rectangle = (path: FlatPath): Bounds | undefined => {
 
 const multiply = (a: number, b: number): number => Math.floor((a * b) / 255 + 0.5);
 
-const intersectMask = (child: Mask, parent: Mask): void => {
+/** Multiplies each byte of the child mask by the parent's byte at the same pixel, the child's bounds lying within the parent's. */
+export const intersectMask = (child: Mask, parent: Mask): void => {
   const { left, top, right, bottom } = child.bounds;
   const parentStride = parent.bounds.right - parent.bounds.left;
   let index = 0;
