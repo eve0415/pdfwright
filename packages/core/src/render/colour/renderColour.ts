@@ -32,6 +32,7 @@ export interface RenderColourWarning {
    * `calibrated-space-unusable`: a CalGray or CalRGB space whose dictionary cannot be used, converted as the device space of its component count.
    * `default-space-unusable`: a DefaultGray, DefaultRGB or DefaultCMYK space that cannot be read or has another number of components, ignored.
    * `output-intent-unusable`: an output intent profile that cannot be read or used, ignored.
+   * `default-cmyk-profile-unusable`: the CMYK profile given in the options cannot be used for DeviceCMYK, the built-in default CMYK profile is used instead.
    * `indexed-lookup-short`: an Indexed lookup shorter than m × (hival + 1) bytes, whose missing bytes are taken as 0.
    * `tint-transform-failed`: a tint transform that failed for a colour, which then takes the alternate space's minimum of each component.
    * `colour-space-unreadable`: a colour space that cannot be read at all, which paints nothing.
@@ -41,6 +42,7 @@ export interface RenderColourWarning {
     | 'calibrated-space-unusable'
     | 'default-space-unusable'
     | 'output-intent-unusable'
+    | 'default-cmyk-profile-unusable'
     | 'indexed-lookup-short'
     | 'tint-transform-failed'
     | 'colour-space-unreadable';
@@ -282,15 +284,24 @@ const holdingNothing = (converter: Converter): Resolved => ({ space: colourSpace
 // The bytes a view keeps alive: the whole buffer it lies in.
 const retained = (view: Uint8Array): number => view.buffer.byteLength;
 
+/** How a `RenderColours` treats the document's output intent and which CMYK profile it falls back to. */
+export interface RenderColoursOptions {
+  /** `honour` (the default) reads the document's output intent; `ignore` reads none, for DeviceGray, DeviceRGB and DeviceCMYK alike. */
+  readonly outputIntent?: 'honour' | 'ignore';
+  /** A parsed CMYK profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile. */
+  readonly defaultCmykProfile?: IccProfile;
+}
+
 /**
  * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`.
- * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent, else as sRGB; DeviceGray through DefaultGray, else a Gray output intent, else as sRGB's grey axis.
+ * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile and the `outputIntent` option is not `ignore`, else the `defaultCmykProfile` option, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent (unless ignored), else as sRGB; DeviceGray through DefaultGray, else a Gray output intent (unless ignored), else as sRGB's grey axis.
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
  * The resolver keeps up to 256 resolved spaces, keyed by the space object or family name and the resources, whose conversions hold up to 16 MiB in all, and drops them all when either bound would be passed, keeping a space that alone holds more. A space counts the whole buffer of each ICC profile and decoded function stream it holds, and its Indexed lookups, copied to the bytes their entries use, and palettes; a part that two kept spaces hold is counted for each. An edit of the document's objects drops the kept spaces and the output intent read. ICC conversions of kept spaces are shared by profile stream, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept. Each space keeps up to 1,024 colours converted for paints, and the output intent's conversion and the device conversions live as long as the resolver. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation.
  */
 export class RenderColours {
   private readonly document: FontSource;
   private readonly catalog: PdfDictionaryEntries | undefined;
+  private readonly options: RenderColoursOptions;
   /** What the resolver could not use, in the order it met it. */
   readonly warnings: Array<RenderColourWarning> = [];
   private kept = new Map<PdfDictionaryEntries | undefined, Map<PdfObject | string, Resolved>>();
@@ -304,9 +315,10 @@ export class RenderColours {
   // The document's object revision when the kept spaces and the output intent were read.
   private revision: number;
 
-  constructor(document: FontSource, catalog: PdfDictionaryEntries | undefined) {
+  constructor(document: FontSource, catalog: PdfDictionaryEntries | undefined, options: RenderColoursOptions = {}) {
     this.document = document;
     this.catalog = catalog;
+    this.options = options;
     this.intent = 'unread';
     this.revision = document.objects.objectRevision;
   }
@@ -401,6 +413,9 @@ export class RenderColours {
 
   // ISO 32000-1:2008, 14.11.5: the output intent's DestOutputProfile characterises the intended output device; the first intent whose S is GTS_PDFX, else the first with a DestOutputProfile, read once.
   private outputIntent(): { readonly family: DeviceFamily; readonly converter: Converter } | undefined {
+    if (this.options.outputIntent === 'ignore') {
+      return undefined;
+    }
     if (this.intent !== 'unread') {
       return this.intent;
     }
@@ -452,11 +467,27 @@ export class RenderColours {
       } else if (family === 'DeviceRGB') {
         converter = { components: 3, ranges: unitRanges(3), convert: values => packed(values[0] ?? 0, values[1] ?? 0, values[2] ?? 0) };
       } else {
-        converter = this.transform({ kind: 'icc', profile: defaultCmykProfile() }, 4, unitRanges(4));
+        converter = this.cmykConverter();
       }
       this.devices.set(family, converter);
     }
     return converter;
+  }
+
+  // The caller's CMYK profile, else the built-in one; a caller's profile that cannot convert DeviceCMYK is reported and the built-in one used.
+  private cmykConverter(): Converter {
+    const given = this.options.defaultCmykProfile;
+    if (given !== undefined) {
+      try {
+        return this.transform({ kind: 'icc', profile: given }, 4, unitRanges(4));
+      } catch (error: unknown) {
+        if (!unusable(error)) {
+          throw error;
+        }
+        this.warn('default-cmyk-profile-unusable', detailOf(error), error);
+      }
+    }
+    return this.transform({ kind: 'icc', profile: defaultCmykProfile() }, 4, unitRanges(4));
   }
 
   private deviceSpace(family: DeviceFamily, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
