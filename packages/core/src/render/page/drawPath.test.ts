@@ -268,6 +268,12 @@ describe('fill and stroke as one object under a clip', () => {
     expect(transparentPixels(`${clip} ${PAINT} 0 0 4 4 re B`)).toStrictEqual(EXPECTED);
   });
 
+  // The fill of the open line x = 2 encloses no area and covers no pixel, so B draws the stroke alone, x 1 to 3, under the clip x 0 to 2.5, which keeps half of column 2.
+  it('clips the stroke of B alone where its fill covers no pixel', () => {
+    const row = [NONE, BLUE, HALF_BLUE, NONE];
+    expect(transparentPixels(`0 0 2.5 4 re W n ${PAINT} 2 0 m 2 4 l B`)).toStrictEqual([row, row, row, row]);
+  });
+
   it.each([2, 6])('clips the knockout of a glyph in render mode %i once', mode => {
     expect(transparentPixels(`0 0 1.5 4 re W n ${PAINT} BT /F1 10 Tf ${String(mode)} Tr (A) Tj ET`)).toStrictEqual(EXPECTED);
   });
