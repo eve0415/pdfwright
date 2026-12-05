@@ -81,8 +81,8 @@ export interface PageDrawerParts {
 }
 
 /**
- * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip, folding the enclosing groups' alpha into the paint's (stage 1 draws a transparency group's content directly), and discards every event between `begin-soft-mask` and `begin-tiling` and their ends, nesting included.
- * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides or a soft mask or tiling cell holds.
+ * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip, folding the enclosing groups' alpha into the paint's, so that a transparency group's content is drawn directly, and discards every event between `begin-soft-mask` and `begin-tiling` and their ends, nesting included.
+ * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides or a soft mask or tiling cell holds: a group as it begins, a soft mask or blend mode at each paint it applies to.
  * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason; everything else ends the call.
  */
 export class PageDrawer {
@@ -139,13 +139,8 @@ export class PageDrawer {
           );
         }
         return undefined;
+      // A soft mask's group makes the mask and never paints the page (ISO 32000-1:2008, 11.6.5.2), so discarding it approximates nothing; each visible paint under the mask is warned of as it is drawn unmasked.
       case 'begin-soft-mask':
-        if (this.suppressed === 0) {
-          const subject = event.mask.group === undefined ? `soft-mask:${String(event.sequence)}` : referenceSubject(event.mask.group);
-          warn('transparency-approximated', subject, 'a soft mask is not applied, and its group is not drawn');
-        }
-        this.suppressed++;
-        return undefined;
       case 'begin-tiling':
         this.suppressed++;
         return undefined;

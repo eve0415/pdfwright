@@ -3,7 +3,7 @@
  * - `icc-profile-unusable`, `calibrated-space-unusable`, `default-space-unusable`, `output-intent-unusable`, `indexed-lookup-short`, `tint-transform-failed`, `colour-space-unreadable`: a colour space or profile that could not be used as written, and what was drawn instead;
  * - `font-not-drawn`: a font whose glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines;
  * - `image-not-drawn`: an image drawn as a grey placeholder, since images are not decoded;
- * - `transparency-approximated`: a transparency group drawn directly at its folded alpha, a soft mask's group not drawn and its paints drawn unmasked, or a blend mode drawn as Normal;
+ * - `transparency-approximated`: a transparency group drawn directly at its folded alpha, a paint under a soft mask drawn unmasked, or a blend mode drawn as Normal;
  * - `shading-approximated`: a shading or shading pattern drawn in one flat colour;
  * - `pattern-approximated`: a tiling pattern drawn in one flat colour;
  * - `paint-not-drawn`: one object skipped, with `reason` naming the limit or error that skipped it;
