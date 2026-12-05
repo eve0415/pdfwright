@@ -110,6 +110,21 @@ describe('annotations whose normal appearance is not drawn', () => {
       ]);
     });
 
+    it('draws nothing for a widget with no appearance and gives one warning, for NeedAppearances', () => {
+      const page = render({ annotations: ['/Subtype/Widget/FT/Tx/T(name)/Rect[10 10 20 20]/F 4'], catalog: NEED_APPEARANCES });
+      expect([blank(page), page.warnings]).toStrictEqual([
+        true,
+        [
+          {
+            kind: 'annotation-not-drawn',
+            detail:
+              'the interactive form sets NeedAppearances, so 1 annotation (Widget) is drawn from the appearance it has, if any, rather than one constructed for its field',
+            reason: 'need-appearances',
+          },
+        ],
+      ]);
+    });
+
     it('gives no warning for the same widget when NeedAppearances is false', () => {
       const page = render({ annotations: [WIDGET], catalog: '/AcroForm<</Fields[100 0 R]/NeedAppearances false>>', objects: [APPEARANCE] });
       expect([red(page), page.warnings]).toStrictEqual([100, []]);
