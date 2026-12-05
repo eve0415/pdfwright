@@ -37,8 +37,19 @@ export interface RenderWarning {
 /** The most warnings a page keeps before the rest are counted in one `warnings-truncated` warning. */
 export const MAX_RENDER_WARNINGS = 256;
 
+// The most code points a kept warning's subject and detail hold.
+const MAX_WARNING_CHARACTERS = 256;
+
+// The first MAX_WARNING_CHARACTERS code points of `text`, rebuilt from them, since a slice of a string can keep the whole string alive.
+const cut = (text: string): string =>
+  text.length <= MAX_WARNING_CHARACTERS
+    ? text
+    : Array.from(text.slice(0, 2 * MAX_WARNING_CHARACTERS))
+        .slice(0, MAX_WARNING_CHARACTERS)
+        .join('');
+
 /**
- * The warnings of one page: one per kind and subject (a font's key, an image's reference, a paint's sequence, a colour warning's detail), the first kept.
+ * The warnings of one page: one per kind and subject (a font's key, an image's reference, a paint's sequence, a colour warning's detail), the first kept, each subject and detail cut to its first 256 code points, so that subjects alike in those are one subject.
  * It keeps at most 256 warnings and their keys, and past that counts every warning whose key is not a kept one, repeats included, so its memory does not grow with the warnings a page produces; it is dropped when the call returns.
  */
 export class RenderWarnings {
@@ -47,7 +58,7 @@ export class RenderWarnings {
   private dropped = 0;
 
   add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
-    const key = `${kind}\u0000${subject}`;
+    const key = `${kind}\u0000${cut(subject)}`;
     if (this.keys.has(key)) {
       return;
     }
@@ -56,7 +67,8 @@ export class RenderWarnings {
       return;
     }
     this.keys.add(key);
-    this.kept.push(reason === undefined ? { kind, detail } : { kind, detail, reason });
+    const kept = cut(detail);
+    this.kept.push(reason === undefined ? { kind, detail: kept } : { kind, detail: kept, reason });
   }
 
   /** The kept warnings in the order they were first added, then a `warnings-truncated` warning when any were dropped. */

@@ -60,6 +60,19 @@ describe('RenderWarnings', () => {
     ]);
   });
 
+  it('keeps the first 256 code points of a subject and a detail, so that subjects alike in those are one subject', () => {
+    // 255 letters then an astral character, whose two UTF-16 code units make the 256th code point, then text that differs.
+    const head = `${'a'.repeat(255)}\u{1F600}`;
+    const warnings = new RenderWarnings();
+    warnings.add('image-not-drawn', `${head}x`, `${head}first`);
+    warnings.add('image-not-drawn', `${head}y`, 'second');
+    warnings.add('image-not-drawn', 'a'.repeat(256), 'b'.repeat(256));
+    expect(warnings.list()).toStrictEqual([
+      { kind: 'image-not-drawn', detail: head },
+      { kind: 'image-not-drawn', detail: 'b'.repeat(256) },
+    ]);
+  });
+
   it('keeps exactly 256 distinct warnings with no truncation warning', () => {
     expect(distinct(256).list()).toStrictEqual(firstKept(256));
   });
