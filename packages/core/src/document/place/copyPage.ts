@@ -2,7 +2,7 @@ import type { WorkBudget } from '../../error/workBudget.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { EditedObjects, ObjectChange } from '../editedObjects.ts';
 import type { LoadedDocument } from '../loadDocument.ts';
-import type { BoxName, EffectiveBox, EffectiveBoxes, ObjectResolver, PlacementBoxes } from '../loadedPage.ts';
+import type { EffectiveBoxes, ObjectResolver } from '../loadedPage.ts';
 import type { Aside } from '../objectStore.ts';
 import type { PageEntry } from '../pageTree.ts';
 import type { PdfDocument } from '../pdfDocument.ts';
@@ -24,9 +24,10 @@ import { contiguousStreamBytes } from '../../object/streamBytes.ts';
 import { VALUE_WEIGHT } from '../../parse/parseObject.ts';
 import { internalsOf, withDocumentOperation } from '../documentInternals.ts';
 import { fontHostOf } from '../fontRecord.ts';
-import { effectiveBoxes, effectivePlacementBoxes, inherited } from '../loadedPage.ts';
+import { effectiveBoxes, inherited } from '../loadedPage.ts';
 import { heapEstimate, syntaxLength } from '../objectStore.ts';
 import { currentMeter, withinBudget } from '../operation.ts';
+import { ownBox } from '../pageGeometry.ts';
 
 import { copyLookup, placementHostFor, placementHostOf } from './placementHost.ts';
 
@@ -359,15 +360,6 @@ const subsetTagOf = (name: PdfDirectObject | undefined): string | undefined => {
     }
   }
   return latin1(name.bytes.subarray(0, 6));
-};
-
-// A box that shares nothing with the one read from the source: its rectangle and the reference to the node it is inherited from are new.
-const ownBox = (box: EffectiveBox): EffectiveBox => {
-  const rect: EffectiveBox['rect'] = [box.rect[0], box.rect[1], box.rect[2], box.rect[3]];
-  const from = box.inheritedFrom;
-  return from === undefined
-    ? { rect, explicit: box.explicit }
-    : { rect, explicit: box.explicit, inheritedFrom: { kind: 'reference', objectNumber: from.objectNumber, generation: from.generation } };
 };
 
 // The effective boxes with nothing shared with the source's page tree or between boxes, which the source reads share.
@@ -930,14 +922,6 @@ export const copyPage = (target: PdfDocument | LoadedDocument, source: LoadedDoc
     (resolver, entry) => ownBoxes(effectiveBoxes(resolver, entry)),
     ({ copy, boxes }) => ({ ...copy, boxes }),
   );
-
-/** The boxes, Rotate and UserUnit a placement by `box` reads, with nothing shared with the source's page tree. */
-export const readPlacementBoxes =
-  (box: BoxName) =>
-  (resolver: ObjectResolver, entry: PageEntry): PlacementBoxes => {
-    const read = effectivePlacementBoxes(resolver, entry, box);
-    return { box: ownBox(read.box), mediaBox: ownBox(read.mediaBox), rotate: read.rotate, userUnit: read.userUnit };
-  };
 
 /**
  * Prepares a caller's placement from the staged copies before committing them to the target.
