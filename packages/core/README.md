@@ -375,7 +375,7 @@ Each decoded filter's output and the final result must fit `maxDecodedBytes`, ev
 
 ## Byte outputs
 
-`md5`, `deflateRaw`, `deflateZlib`, `inflateRaw`, `srgbProfileBytes` and `serializeObject` return `Uint8Array<ArrayBuffer>`. The chunks from `createDeflateStream().push()`, `createDeflateStream().finish()` and `inflateChunks()`, and the `data` from `inflateZlib()`, have the same backing type.
+`md5`, `deflateRaw`, `deflateZlib`, `inflateRaw`, `srgbProfileBytes` and `serializeObject` return `Uint8Array<ArrayBuffer>`. The chunks from `createDeflateStream().push()`, `createDeflateStream().finish()` and `inflateChunks()`, and the `data` from `inflateZlib()`, have the same backing type. So does `encodePng` from `@pdfwright/core/render`, and the `rgba` of the page `renderPage` returns is a `Uint8ClampedArray<ArrayBuffer>`.
 
 `pdfName`, `pdfNameFromBytes`, `pdfString` and `pdfLiteralString` return objects with owned `Uint8Array<ArrayBuffer>` bytes. So do the keys from `PdfDictionaryEntries.entries()`, the name from `LoadedPage.addResource()`, and the colorant names from `listColorants()` and `form.placement.colorants`. In `@pdfwright/core/testing`, `latin1Bytes()` and `buildPdf().bytes` also return `Uint8Array<ArrayBuffer>`.
 
@@ -406,6 +406,10 @@ Operators are yielded as written, BX, EX and unknown operators included. An inli
 Fixed caps also apply: 16,384 operands before one operator (`content-operands`), 16,384 values in one operand (`object-values`) and 65,536 bytes in one name, number or operator (`max-token-bytes`). Content that cannot be read, such as an unterminated string, throws `ParseError` with the offset of what cannot be read; malformed numbers and closing delimiters with nothing open are kept as operands. Options are checked when the function is called: undefined or null takes the default, as in `LoadOptions`, and any other value that is not a non-negative integer throws `InvalidArgumentError`.
 
 The reader borrows the input and keeps an index of its spans, and stopping early reads nothing further. A name, number or operator that crosses a span can use up to 65,536 bytes of scratch for its spelling. Inline image end tables, when needed, take up to a quarter of the stream's length. The public result borrows inline image data held in one span and copies an inline image that crosses spans into a single array. Keep input arrays intact until iteration ends and while a borrowed view is in use. Segmented input borrows shared and resizable buffers; a read that reaches a detached or shortened span throws `InvalidArgumentError` with reason `detached-input`. A stream supplied as a single array in shared or resizable memory is copied when the reader is called. The interpreter reads inline images and unfiltered page, form and glyph content directly over their spans.
+
+## Rendering pages
+
+The subpath `@pdfwright/core/render` exports `renderPage(document, pageIndex, options?)`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, `encodePng(page, options?)`, which encodes them as a PNG, and `RENDER_REVISION`, with the types `RenderPageOptions`, `RenderSize`, `RenderBox`, `RenderedPage`, `RenderWarning`, `RenderWarningKind`, `MissingFont` and `EncodePngOptions`. `renderPage` runs inside one document operation and is bounded by `maxPixels`, `maxRenderBytes` and `maxProcessedBytes`; [Rendering pages](https://github.com/eve0415/pdfwright/blob/main/docs/rendering.md) gives what it draws and approximates, its options, limits, charges and warnings.
 
 ## Document parsing limits
 
@@ -547,12 +551,13 @@ A caller converting untrusted files in a runtime with little memory or time sets
 
 ### What stays unbounded
 
-A processed byte counts bytes decoded, parsed and copied, not time. By call, the charges are:
+A processed byte counts bytes decoded, parsed and copied, not time; rendering also counts cells swept and pixels written. By call, the charges are:
 
 - `loadDocument`: the cross-reference data, trailer and objects it parses, and the file a recovery scans.
 - `get`, `read`, `decodeStream` and the other `LoadedDocument` and `LoadedPage` methods: the objects they parse, the raw input and the output of each filter and predictor of the streams they decode, the `endstream` searches of streams whose Length is wrong, and the bytes they copy.
 - `walkPaints`, `extractText`, `listColorants` and `listFonts`: the objects they parse, the content streams, forms, Type 3 glyph procedures and Indexed lookups they decode, each draw of a form whose decoded content the page keeps, each tint transform evaluation and lookup, a font's `Differences`, the inline image data scanned for its end, the `endstream` searches of streams whose Length is wrong, and in `extractText` the tests against the clipping path.
 - `placePage`, `convertToCmyk`, `checkPdfX4`, `compareDocuments` and `save`: the objects they parse and the streams they decode, in `placePage` 128 for each value it walks or copies and the length of a page's content streams joined into one, in `compareDocuments` the content it tokenises, and in colour conversion the encoded data of each image it reads, whose decoded bytes count against `maxImageBytes` instead.
+- `renderPage`: what the page inspection calls charge for the page it reads, its font programs and ICC profiles included; 16 for each point of a path and 544 for each clipping path the interpreter keeps for drawing, and 48 for each glyph it adds to a text clip; 16 for each segment of a flattened fill, stroke outline or clip; 1 for every 4 cells the scan converter sweeps and every 4 pixels it composites or intersects with a clip mask, and 1 for every 2 sample-edge visits in the overlapping scan mode; 16 for each point and each component record a glyph outline read adds; the length of each program `fontProvider` returns; and each evaluation of a tint transform or of a shading's Function. `encodePng` charges nothing. [Rendering pages](https://github.com/eve0415/pdfwright/blob/main/docs/rendering.md#charges) lists them.
 
 Interpreting decoded content is not charged: executing its operators, building paths and clipping paths, resolving colours other than through a tint transform, and placing glyphs are bounded per page by `maxOperations`, `maxContentBytes` and `maxGlyphs` (see [processed bytes](#processed-bytes)). So the time one charged byte stands for varies with the content by more than an order of magnitude: a page of short operators makes far more interpretation per content byte than the data of an inline image does. Nor is `maxProcessedBytes` a bound on memory: the structures the library keeps are bounded by limits of their own, such as `parsedObjectCacheBytes`, `maxDecodedBytes`, `maxContentBytes` and `maxGlyphs`, and peak heap also depends on when the runtime collects garbage.
 
