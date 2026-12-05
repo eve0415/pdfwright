@@ -884,6 +884,20 @@ describe('kept spaces', () => {
     ]).toStrictEqual([3072 + 1815 + 320 * 1000, 3072 + 2452 + 320 * 1000 + 125]);
   });
 
+  it('counts an array that several function objects name once for each of them, since each copies it', () => {
+    // A stitching function, object 100, of three direct exponential functions whose C0 and C1 are objects 101 and 102, arrays of 1,000 numbers counted as 160,160 bytes each. Four function objects, 3,072 bytes each; object 100, 8,556 bytes: its dictionary and keys, 711, its other values and array entries, 2,400, and each subfunction's dictionary, keys and values, 1,815; and objects 101 and 102 for each of the three subfunctions.
+    const subfunctions = Array.from({ length: 3 }, () => '<</FunctionType 2/Domain[0 1]/C0 101 0 R/C1 102 0 R/N 1>>').join('');
+    const { colours } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [
+        { number: 100, body: `<</FunctionType 3/Domain[0 1]/Functions[${subfunctions}]/Bounds[0.25 0.5]/Encode[0 1 0 1 0 1]>>` },
+        { number: 101, body: `[${numbers(1000, 0)}]` },
+        { number: 102, body: `[${numbers(1000, 1)}]` },
+      ],
+    });
+    expect(colours.keptBytes).toBe(4 * 3072 + 8556 + 3 * 2 * 160_160);
+  });
+
   it('counts a calculator program as its function object, 23 bytes for each byte of the program and its decoded data', () => {
     // A program of 12,002 bytes, compressed: 3,072 + 23 × 12,002 + 12,002 bytes, and its dictionary, 2,158 bytes.
     const program = `{${'0 add '.repeat(2000)}}`;
@@ -975,7 +989,7 @@ const written = (model: Model): string => {
     }
   }
 };
-// An estimate of what holding `model` takes, apart from how the code under test holds it: 8 bytes for each number and each array entry and dictionary value, a byte for each byte of a name, string or key, and the decoded bytes of each stream, each indirect object walked once.
+// An estimate of what holding `model` takes, apart from how the code under test holds it: 8 bytes for each number and each array entry and dictionary value, a byte for each byte of a name, string or key, and the decoded bytes of each stream, each indirect object walked once except an array a dictionary names, walked once for each dictionary naming it, as each function built from one copies its arrays.
 const estimate = (model: Model, objects: ReadonlyMap<number, Model>, walked: Set<number>): number => {
   switch (model.kind) {
     case 'number':
@@ -995,7 +1009,10 @@ const estimate = (model: Model, objects: ReadonlyMap<number, Model>, walked: Set
       return estimate(target, objects, walked);
     }
     case 'dictionary':
-      return model.entries.reduce((sum, [key, value]) => sum + key.length + 8 + estimate(value, objects, walked), model.data?.length ?? 0);
+      return model.entries.reduce((sum, [key, value]) => {
+        const target = value.kind === 'reference' ? objects.get(value.number) : undefined;
+        return sum + key.length + 8 + estimate(target?.kind === 'array' ? target : value, objects, walked);
+      }, model.data?.length ?? 0);
   }
 };
 interface Shape {
@@ -1081,6 +1098,28 @@ const SHAPES: ReadonlyArray<Shape> = [
     [0, 1].map(index => [100 + index, exponential(5000)]),
   ),
   shape('a stitching function of 500 subfunctions', [['S', separation('S', ref(100))]], [[100, stitching(Array.from({ length: 500 }, () => exponential(1)))]]),
+  shape(
+    'a stitching function of 50 subfunctions naming one C0 and one C1 of 1,000 numbers',
+    [['S', separation('S', ref(100))]],
+    [
+      [
+        100,
+        stitching(
+          Array.from({ length: 50 }, () =>
+            dict([
+              ['FunctionType', num(2)],
+              ['Domain', arr(num(0), num(1))],
+              ['C0', ref(101)],
+              ['C1', ref(102)],
+              ['N', num(1)],
+            ]),
+          ),
+        ),
+      ],
+      [101, arr(...repeated(1000, 0))],
+      [102, arr(...repeated(1000, 1))],
+    ],
+  ),
   shape(
     'a stitching function of 10 stitching functions of 20',
     [['S', separation('S', ref(100))]],

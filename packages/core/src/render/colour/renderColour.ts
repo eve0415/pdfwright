@@ -320,7 +320,7 @@ const profileBytes = (profile: IccProfile): number => PROFILE_FACTOR * retained(
  * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`.
  * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent, else as sRGB; DeviceGray through DefaultGray, else a Gray output intent, else as sRGB's grey axis.
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
- * The resolver keeps up to 256 resolved spaces (KEPT_SPACES), keyed by the space object or family name and the resources, whose conversions are counted as holding up to 16 MiB (KEPT_BYTES) in all, and drops them all when either bound would be passed, keeping a space that alone counts more. A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read. Its parts name each ICC profile at twice its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds at 3,072 bytes, 23 more for each byte of a calculator program, and each object the transform reads, the values in it counted as the content interpreter's tint transforms count them, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too. What building it read is each object read, the space itself unless it is a name, counted in the same way, once for each nested part that reads it, and the decoded bytes of each stream, so that a buffer no part names is counted all the same; the output intent, which lives as long as the resolver, and the ColorSpace dictionary of the resources are not counted against a space, and the resources a space is kept under are held weakly. Each space keeps up to 1,024 colours converted for paints, keyed by its own components with keys of up to 32,768 characters in all, which no count includes. Measured on Node 26 with every kept space's memo full, the most one live resolver held was 19.25 MiB, and it holds at most 1.19 × KEPT_BYTES + KEPT_SPACES × 86,390 bytes, about 40 MiB: 1.19 is the most heap any shape held per byte counted, 15 distinct FOGRA28L profiles with their memos, and 86,390 bytes the most a kept space held beyond its count, a full memo and the conversion around it. Besides that bound are the output intent's conversion and the device conversions, the warnings, at most 1,024, and a space that alone counts more than KEPT_BYTES, which takes the place of KEPT_BYTES while it is the only space kept. An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation.
+ * The resolver keeps up to 256 resolved spaces (KEPT_SPACES), keyed by the space object or family name and the resources, whose conversions are counted as holding up to 16 MiB (KEPT_BYTES) in all, and drops them all when either bound would be passed, keeping a space that alone counts more. A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read. Its parts name each ICC profile at twice its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds at 3,072 bytes, 23 more for each byte of a calculator program, and each object the transform reads, the values in it counted as the content interpreter's tint transforms count them once for each function object that reads it, since each copies the arrays it names, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too. What building it read is each object read, the space itself unless it is a name, counted in the same way, once for each nested part that reads it, and the decoded bytes of each stream, so that a buffer no part names is counted all the same; the output intent, which lives as long as the resolver, and the ColorSpace dictionary of the resources are not counted against a space, and the resources a space is kept under are held weakly. Each space keeps up to 1,024 colours converted for paints, keyed by its own components with keys of up to 32,768 characters in all, which no count includes. Measured on Node 26 with every kept space's memo full, the most one live resolver held was 19.25 MiB, and it holds at most 1.19 × KEPT_BYTES + KEPT_SPACES × 86,390 bytes, about 40 MiB: 1.19 is the most heap any shape held per byte counted, 15 distinct FOGRA28L profiles with their memos, and 86,390 bytes the most a kept space held beyond its count, a full memo and the conversion around it. Besides that bound are the output intent's conversion and the device conversions, the warnings, at most 1,024, and a space that alone counts more than KEPT_BYTES, which takes the place of KEPT_BYTES while it is the only space kept. An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation.
  */
 export class RenderColours {
   private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
@@ -911,7 +911,7 @@ export class RenderColours {
     const alternateConverter = alternate.converter;
     const functionBytes = { bytes: 0 };
     const streams = new WeakMap<PdfObject, Uint8Array>();
-    const resolve = this.functionResolver(functionBytes, streams);
+    const { resolve, quiet } = this.functionResolver(functionBytes, streams);
     let tint: PdfFunction | undefined;
     let cost = 0;
     try {
@@ -919,7 +919,7 @@ export class RenderColours {
       if (transform !== undefined) {
         tint = createPdfFunctionReader(resolve)(transform);
         // The function objects and calculator programs built, and the values of a direct transform, counted as the content interpreter's tint transforms count each function object and value they read, with the objects read through references and the decoded streams already in `functionBytes`.
-        cost = functionEvaluationCost(transform, resolve, streams, functionBytes);
+        cost = functionEvaluationCost(transform, quiet, streams, functionBytes);
         if (transform.kind !== 'reference') {
           functionBytes.bytes += countedObject(transform).bytes;
         }
@@ -973,22 +973,16 @@ export class RenderColours {
     return { space: colourSpace(converter), converter, bytes: alternate.bytes + functionBytes.bytes, profiles: alternate.profiles };
   }
 
-  // Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding to `held`, which the space keeps, what each object read through a reference is counted as holding (`countedObject`, the values the built function copies from it) and its decoded bytes, and recording each stream's data in `streams`.
-  private functionResolver(held: { bytes: number }, streams: WeakMap<PdfObject, Uint8Array>): FunctionResolver {
-    const read = new Map<string, PdfObject>();
-    return value => {
-      const key = value.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined;
-      const known = key === undefined ? undefined : read.get(key);
-      if (known !== undefined) {
-        return known;
-      }
+  // Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding to `held`, which the space keeps, what each object read through a reference is counted as holding (`countedObject`, the values the built function copies from it) and its decoded bytes, and recording each stream's data in `streams`. `resolve`, which the function reader uses, counts an object again each time it reads it again, since the reader reads each entry of a function object once and builds an indirect function object once, and a function object built from an array that several of them name copies it for itself; `quiet`, which finding the evaluation cost uses, gives what was read without counting it again.
+  private functionResolver(held: { bytes: number }, streams: WeakMap<PdfObject, Uint8Array>): FunctionReads {
+    const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
+    const first = (value: PdfObject, key: string | undefined): PdfObject => {
       const object = this.read(value);
       if (object === undefined) {
         throw new ParseError('a function object cannot be read', 0);
       }
-      if (key !== undefined) {
-        held.bytes += countedObject(object).bytes;
-      }
+      const bytes = key === undefined ? 0 : countedObject(object).bytes;
+      held.bytes += bytes;
       let result = object;
       if (object.kind === 'stream') {
         const data = this.decoded(object);
@@ -998,12 +992,35 @@ export class RenderColours {
         streams.set(result, data);
       }
       if (key !== undefined) {
-        read.set(key, result);
+        read.set(key, { object: result, bytes });
       }
       return result;
     };
+    return {
+      resolve: value => {
+        const key = keyOf(value);
+        const known = key === undefined ? undefined : read.get(key);
+        if (known === undefined) {
+          return first(value, key);
+        }
+        held.bytes += known.bytes;
+        return known.object;
+      },
+      quiet: value => {
+        const key = keyOf(value);
+        return (key === undefined ? undefined : read.get(key)?.object) ?? first(value, key);
+      },
+    };
   }
 }
+
+/** What `functionResolver` returns: `resolve` counts an object each time it is read, `quiet` only the first time. */
+interface FunctionReads {
+  readonly resolve: FunctionResolver;
+  readonly quiet: FunctionResolver;
+}
+
+const keyOf = (value: PdfObject): string | undefined => (value.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined);
 
 interface Scope {
   readonly depth: number;
