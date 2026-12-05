@@ -3,7 +3,7 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { FontModel } from '../../font/fontModel.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
-import type { FontOutlines, ProgramCannotDrawReason } from '../glyph/fontOutlines.ts';
+import type { CannotDrawReason, FontOutlines } from '../glyph/fontOutlines.ts';
 import type { GlyphPath, OutlineWork } from '../glyph/glyphPath.ts';
 import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
@@ -28,6 +28,16 @@ const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
 const ORDERING = pdfName('Ordering').bytes;
 
 /**
+ * Why a font's own program cannot be drawn, as `MissingFont.reason` gives it to `fontProvider`:
+ * - `not-embedded` — The font descriptor holds no font program, as for the standard 14 fonts.
+ * - `type1` — The program is a Type 1 program (FontFile), which is not read.
+ * - `cff2` — The program has CFF2 outlines, which are not read.
+ * - `unsupported-program` — The program is of another kind, or uses a feature that is not read.
+ * - `damaged` — The program, or the object or stream that holds it, cannot be read.
+ */
+export type MissingFontReason = Exclude<CannotDrawReason, 'cid-unknown'>;
+
+/**
  * A font whose program cannot be drawn, as renderPage asks `fontProvider` for a program to draw it from:
  * - `name`: the font's BaseFont, undefined when absent;
  * - `subtype`: the font dictionary's Subtype, such as `Type1`, `TrueType` or `Type0`;
@@ -38,7 +48,7 @@ const ORDERING = pdfName('Ordering').bytes;
 export interface MissingFont {
   readonly name: string | undefined;
   readonly subtype: string | undefined;
-  readonly reason: ProgramCannotDrawReason;
+  readonly reason: MissingFontReason;
   readonly flags: number | undefined;
   readonly ordering: string | undefined;
 }
@@ -183,7 +193,7 @@ export class TextDrawer {
     }
   }
 
-  private missing(font: FontModel, reason: ProgramCannotDrawReason): MissingFont {
+  private missing(font: FontModel, reason: MissingFontReason): MissingFont {
     const own = font.descendant?.dictionary ?? font.dictionary;
     const descriptor = dictionaryOf(this.read(own.get(FONT_DESCRIPTOR)));
     const flags = numberOf(this.read(descriptor?.get(FLAGS)));
