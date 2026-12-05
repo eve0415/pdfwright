@@ -149,6 +149,38 @@ const charges = (space: Extract<RenderSpace, { kind: 'colour' }>, tints: Readonl
     }),
   );
 
+// `count` copies of `value`, spaced.
+const numbers = (count: number, value: number): string => Array.from({ length: count }, () => String(value)).join(' ');
+// What converting each colour in `space` charges the operation, in turn: a colour the space has kept converted charges nothing.
+const chargesOf = (space: Extract<RenderSpace, { kind: 'colour' }>, colours: ReadonlyArray<ReadonlyArray<number>>): Array<number> =>
+  inOperation(() =>
+    colours.map(colour => {
+      const before = currentMeter().used;
+      space.toSrgb(colour);
+      return currentMeter().used - before;
+    }),
+  );
+// A DeviceN space of `count` colorants over DeviceGray, painted once, whose tint transform keeps the first tint, or for more colorants than a calculator's stack holds, is an exponential function of one input that fails for more.
+const deviceN = (count: number): Extract<RenderSpace, { kind: 'colour' }> =>
+  converter(
+    '/D cs 0 0 1 1 re f',
+    `/ColorSpace<</D[/DeviceN[${Array.from({ length: count }, (_, index) => `/C${String(index)}`).join('')}]/DeviceGray 100 0 R]>>`,
+    [
+      {
+        number: 100,
+        body:
+          count < 100
+            ? streamBody(`/FunctionType 4/Domain[${numbers(2 * count, 1)}]/Range[0 1]`, `{${'pop '.repeat(count - 1)}}`)
+            : '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>',
+      },
+    ],
+  );
+
+// Eight tints whose key is 64 characters: 10,000,000 + `index`, then seven of 1,000,000.
+const spelledTints = (index: number): Array<number> => [10_000_000 + index, ...Array.from({ length: 7 }, () => 1_000_000)];
+// `count` tints, 10,000,000 and then 1,000,000s, whose key is 8 + 8 × (`count` − 1) characters.
+const longTints = (count: number): Array<number> => [10_000_000, ...Array.from({ length: count - 1 }, () => 1_000_000)];
+
 describe('colour spaces', () => {
   it('converts device colours with no characterisation as sRGB, its grey axis and the built-in CMYK profile', () => {
     // 0.2 × 255 is 51, 0.4 × 255 is 102 and 0.6 × 255 is 153.
@@ -487,8 +519,6 @@ const labTurns = (count: number): Array<RenderSpace> => {
 // What a sampled function's dictionary of FunctionType, Domain, Range, Size, BitsPerSample and Length is counted as holding: 352 bytes, 64 and a byte of name for each key and 160 for each of the 11 values and array entries.
 const FUNCTION_DICTIONARY = 352 + 6 * 64 + (12 + 6 + 5 + 4 + 13 + 6) + 11 * 160;
 
-// `count` copies of `value`, spaced.
-const numbers = (count: number, value: number): string => Array.from({ length: count }, () => String(value)).join(' ');
 // What the resolver keeps counted for the Separation space over DeviceGray whose tint transform is object 100, written as `body`.
 const separationKept = (body: string): number =>
   paintsOf({
@@ -683,6 +713,38 @@ describe('kept spaces', () => {
       objects: [iccStream(100, 3, displayP3Bytes)],
     });
     expect([paints.map(shown)[256], colours.keptBytes]).toStrictEqual([P3_COLOUR, 2 * 480]);
+  });
+
+  it('keeps a colour converted by the components of its space alone', () => {
+    // A third component, which a DeviceN space of two colorants ignores, finds the colour kept for the first two.
+    const space = deviceN(2);
+    const [miss = 0, ...rest] = chargesOf(space, [
+      [0.3, 0.6, 9],
+      [0.3, 0.6, 7],
+    ]);
+    expect([miss > 0, rest]).toStrictEqual([true, [0]]);
+  });
+
+  it('keeps colours whose keys hold 32,768 characters in all and drops them all for one more', () => {
+    // 512 colours of 8 tints whose keys are 64 characters each, 8 + 7 × 7 digits and 7 spaces, fill the bound exactly, so the first is still kept; a 513th drops them all, so the first is converted again, and the two are then kept together.
+    const space = deviceN(8);
+    expect(spelledTints(0).join(' ')).toHaveLength(64);
+    const [miss = 0, ...rest] = chargesOf(space, [
+      ...Array.from({ length: 512 }, (_, index) => spelledTints(index)),
+      spelledTints(0),
+      spelledTints(512),
+      spelledTints(0),
+      spelledTints(512),
+    ]);
+    expect([miss > 0, rest]).toStrictEqual([true, [...Array.from({ length: 511 }, () => miss), 0, miss, miss, 0]]);
+  });
+
+  it('keeps a colour whose key holds 32,768 characters and converts one whose key holds more each time', () => {
+    // 4,096 tints spelled in 7 digits and one in 8, with 4,095 spaces, are 32,768 characters; 4,097 tints are 32,776.
+    expect([longTints(4096).join(' '), longTints(4097).join(' ')].map(key => key.length)).toStrictEqual([32_768, 32_776]);
+    const kept = chargesOf(deviceN(4096), [longTints(4096), longTints(4096)]);
+    const converted = chargesOf(deviceN(4097), [longTints(4097), longTints(4097)]);
+    expect([kept[0] ?? 0, kept[1] ?? 0, converted[0] ?? 0, converted[1] ?? 0].map(charge => charge > 0)).toStrictEqual([true, false, true, true]);
   });
 
   it('counts an unfiltered function stream as its own length, not the file it lies in', () => {

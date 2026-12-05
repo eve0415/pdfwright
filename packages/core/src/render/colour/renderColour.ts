@@ -96,8 +96,9 @@ type DeviceFamily = 'DeviceGray' | 'DeviceRGB' | 'DeviceCMYK';
 // Every conversion is relative colorimetric with black point compensation into sRGB2014.
 const TRANSFORM_OPTIONS: ColorTransformOptions = { intent: 'relativeColorimetric', blackPointCompensation: true };
 
-// The colours one space keeps converted for paints, cleared when full.
+// The colours one space keeps converted for paints, and the characters their keys hold in all, cleared when either would be passed.
 const MEMO_COLOURS = 1024;
+const MEMO_KEY_CHARACTERS = 32_768;
 // The resolved spaces one resolver keeps, and the bytes their conversions hold in all, before it drops them all.
 const KEPT_SPACES = 256;
 const KEPT_BYTES = 16 * 1024 * 1024;
@@ -162,19 +163,27 @@ const reasonOf = (error: unknown): string | undefined =>
   error instanceof Error && 'reason' in error && typeof error.reason === 'string' ? error.reason : undefined;
 
 const memoised = (converter: Converter): ((components: ReadonlyArray<number>) => number) => {
-  // At most MEMO_COLOURS colours, by their components exactly, dropped all at once when full and with the space.
+  // At most MEMO_COLOURS colours, by the space's own components exactly, those past them being ignored by the conversion, whose keys hold at most MEMO_KEY_CHARACTERS characters in all, however many components the space has; dropped all at once when either bound would be passed, and with the space. A colour whose key alone passes the bound is converted each time.
   const memo = new Map<number | string, number>();
+  const count = converter.components;
+  let characters = 0;
   return components => {
-    const key = components.length === 1 ? (components[0] ?? 0) : components.join(' ');
+    const key = count === 1 ? (components[0] ?? 0) : components.slice(0, count).join(' ');
     const known = memo.get(key);
     if (known !== undefined) {
       return known;
     }
     const value = converter.convert(components);
-    if (memo.size >= MEMO_COLOURS) {
+    const length = typeof key === 'string' ? key.length : 0;
+    if (length > MEMO_KEY_CHARACTERS) {
+      return value;
+    }
+    if (memo.size >= MEMO_COLOURS || characters + length > MEMO_KEY_CHARACTERS) {
       memo.clear();
+      characters = 0;
     }
     memo.set(key, value);
+    characters += length;
     return value;
   };
 };
