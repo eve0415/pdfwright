@@ -45,7 +45,7 @@ export interface RenderColourWarning {
 
 /**
  * Converts the 8-bit samples of `pixels` pixels, each as many bytes as the space has components, to sRGB: the red, green and blue of pixel p go to bytes 4p to 4p + 2 of `output`, and byte 4p + 3 is left as it is.
- * It allocates nothing per pixel.
+ * Its own loop allocates nothing per pixel; a colour it has not converted yet goes through the space's conversion, which may.
  */
 export type SampleRowConverter = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number) => void;
 
@@ -173,7 +173,7 @@ const rowConverter = (converter: Converter, decode: ReadonlyArray<number>, bitsP
     throw new InvalidArgumentError('sample rows need 1, 2, 4 or 8 bits per component and a finite minimum and maximum for each component');
   }
   // ISO 32000-1:2008, 8.9.5.2: a sample s of n bits is Dmin + s × (Dmax − Dmin) / (2^n − 1).
-  const maxCode = 2 ** bitsPerComponent - 1;
+  const maxCode = (1 << bitsPerComponent) - 1;
   const codes = maxCode + 1;
   const values = new Float64Array(components * codes);
   for (let component = 0; component < components; component++) {
@@ -262,7 +262,7 @@ const NONE: Resolved = { space: { kind: 'none' }, converter: undefined, bytes: 0
  * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`.
  * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent, else as sRGB; DeviceGray through DefaultGray, else a Gray output intent, else as sRGB's grey axis.
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
- * The resolver keeps up to 256 resolved spaces holding up to 16 MiB of ICC profiles and Indexed lookups in all, keyed by the space object or family name and the resources, and drops them all when either bound would be passed; each space keeps up to 1,024 colours converted for paints. It reads objects under the running operation, which decoding streams charges.
+ * The resolver keeps up to 256 resolved spaces holding up to 16 MiB of ICC profiles and Indexed lookups in all, keyed by the space object or family name and the resources, and drops them all when either bound would be passed, keeping a space that alone holds more; each space keeps up to 1,024 colours converted for paints, and the output intent's conversion and the device conversions live as long as the resolver. It reads objects under the running operation, which decoding streams charges.
  */
 export class RenderColours {
   private readonly document: FontSource;
@@ -712,7 +712,7 @@ export class RenderColours {
       return UNREADABLE;
     }
     if (family === 'Separation') {
-      // ISO 32000-1:2008, 8.6.6.4: None "shall never produce any visible output", and All applies the tint "to all available colorants at once", the alternate space and tint transform ignored for both; on sRGB, every colorant at the tint is the grey 1 − tint, as Ghostscript 10.05 draws it.
+      // ISO 32000-1:2008, 8.6.6.4: None "shall never produce any visible output", and All applies the tint "to all available colorants at once", the alternate space and tint transform ignored for both; on sRGB, every colorant at the tint is the grey 1 − tint, as Ghostscript 10.05.1 draws it.
       if (colorants[0] === 'None') {
         return NONE;
       }
@@ -732,10 +732,11 @@ export class RenderColours {
     // 8.6.6.4 and 8.6.6.5: a device without the colorants paints the alternate space's colour the tint transform gives, which compositing in sRGB always does; the alternate's Default space then applies, the alternate being "actually selected" (8.6.5.6).
     const alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
     const alternateConverter = alternate.converter;
+    const functionBytes = { bytes: 0 };
     let tint: PdfFunction | undefined;
     try {
       const transform = items[3];
-      tint = transform === undefined ? undefined : createPdfFunctionReader(this.functionResolver())(transform);
+      tint = transform === undefined ? undefined : createPdfFunctionReader(this.functionResolver(functionBytes))(transform);
     } catch (error: unknown) {
       if (!unusable(error)) {
         throw error;
@@ -778,17 +779,22 @@ export class RenderColours {
         return alternateConverter.convert(outputs);
       },
     };
-    return { space: colourSpace(converter), converter, bytes: alternate.bytes };
+    return { space: colourSpace(converter), converter, bytes: alternate.bytes + functionBytes.bytes };
   }
 
-  // Reads a function's objects, each stream decoded, so that the function reader builds it.
-  private functionResolver(): FunctionResolver {
+  // Reads a function's objects, each stream decoded, so that the function reader builds it, adding the decoded bytes to `held`, which the space keeps.
+  private functionResolver(held: { bytes: number }): FunctionResolver {
     return value => {
       const object = this.read(value);
       if (object === undefined) {
         throw new ParseError('a function object cannot be read', 0);
       }
-      return object.kind === 'stream' ? { kind: 'stream', dictionary: object.dictionary, data: this.decoded(object) } : object;
+      if (object.kind !== 'stream') {
+        return object;
+      }
+      const data = this.decoded(object);
+      held.bytes += data.byteLength;
+      return { kind: 'stream', dictionary: object.dictionary, data };
     };
   }
 }
