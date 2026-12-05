@@ -65,6 +65,8 @@ export interface RenderPageOptions {
   readonly maxRenderBytes?: number;
   /** The most bytes the call may process, capped by the document's own limit. */
   readonly maxProcessedBytes?: number;
+  /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data and what reading its glyphs keeps; past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
+  readonly maxFontBytes?: number;
 }
 
 /** A rendered page: `width` by `height` pixels of 8-bit sRGB with straight alpha, four bytes a pixel, rows top to bottom, and what was drawn otherwise than the page describes. */
@@ -209,6 +211,7 @@ interface Checked {
   readonly fontProvider: FontProvider | undefined;
   readonly maxPixels: number | undefined;
   readonly maxRenderBytes: number | undefined;
+  readonly maxFontBytes: number | undefined;
 }
 
 const isBox = (value: unknown): value is RenderBox => BOXES.has(value);
@@ -240,6 +243,7 @@ const checked = (options: RenderPageOptions): Checked => {
     fontProvider: options.fontProvider,
     maxPixels: count('maxPixels', options.maxPixels),
     maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
+    maxFontBytes: count('maxFontBytes', options.maxFontBytes),
     defaultCmykProfile: undefined,
   };
   return { ...result, defaultCmykProfile: cmykProfileOf(options.defaultCmykProfile) };
@@ -327,7 +331,7 @@ const render = (
     guard: { left: -1, top: -1, right: width + 1, bottom: height + 1 },
   };
   const root = { rect: device.page };
-  const text = new TextDrawer(parts, settings.fontProvider, warn);
+  const text = new TextDrawer(parts, settings.fontProvider, warn, settings.maxFontBytes);
   const chain = new ClipChain(surface, root, device.matrix, text);
   const paints = new PaintColours(colours, parts, warn);
   const drawer = new PageDrawer({ surface, device: device.matrix, root, chain, paints, text, colours, document: parts, warn });
