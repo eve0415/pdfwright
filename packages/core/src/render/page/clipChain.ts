@@ -284,11 +284,17 @@ export class ClipChain {
   }
 
   // A glyph's device path, made once as the union of the glyphs' boxes is measured and again as the glyph is flattened, so that the unflattened outlines are not all held at once; an outline's points are charged before each of the two mappings.
+  // A box is traced counterclockwise in glyph space, as the outer contour of a CFF glyph is, whatever the sign of its width, so that boxes add to each other in the nonzero path.
   private glyphPath(glyph: DrawGlyph): DevicePath {
     const shape = this.text.shape(glyph);
     if (shape.kind === 'outline') {
       chargeOutlinePoints(shape.path);
     }
-    return shapePath(shape, multiply(multiply(GLYPH_SPACE, glyph.matrix), this.device));
+    const toDevice = multiply(multiply(GLYPH_SPACE, glyph.matrix), this.device);
+    if (shape.kind === 'box') {
+      const [left, bottom, right, top] = shape.box;
+      return shapePath({ kind: 'box', box: [Math.min(left, right), Math.min(bottom, top), Math.max(left, right), Math.max(bottom, top)] }, toDevice);
+    }
+    return shapePath(shape, toDevice);
   }
 }

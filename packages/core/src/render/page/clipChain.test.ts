@@ -449,6 +449,12 @@ describe('text clips as one path', () => {
     ]).toStrictEqual([expected, expected]);
   });
 
+  // Widths[−300 400]: A's box reaches from its origin at x 5 back to x 2 and its advance takes B back to x 2, so B's box spans x 2 to 6 over A's; traced as its corners fall, A's box would wind clockwise and cancel B's from x 2 to 5.
+  it('winds a box of negative width as one of positive width', () => {
+    const row = [PAPER, PAPER, grey(255), grey(255), grey(255), grey(255), PAPER, PAPER, PAPER, PAPER];
+    expect(pixelRows(boxes('BT /F1 10 Tf 7 Tr 5 1 Td (AB) Tj ET 0 g 0 0 10 6 re f', '-300 400'))).toStrictEqual(Array.from({ length: 6 }, () => row));
+  });
+
   // A glyph drawn as a box is wound counterclockwise in glyph space, as a CFF glyph's outer contour is: the box spans x 1 to 5 over every row, and OPPOSITE's glyph at x 3 to 6, y 1 to 3, rows 3 and 4, cancels it from x 3 to 5 when traced clockwise (A) and adds to it when traced counterclockwise (B).
   it.each([
     ['cancels a box where a clockwise outline overlaps it', 'A', [PAPER, grey(255), grey(255), PAPER, PAPER, grey(255), PAPER, PAPER, PAPER, PAPER]],
