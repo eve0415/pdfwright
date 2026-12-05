@@ -9,8 +9,8 @@ const MAX_SEGMENTS = 1024;
 const MAX_STEPS = 32_768;
 /** A cubic is split into at most 2^6 pieces. */
 const MAX_DEPTH = 6;
-// Cross products of differences of coordinates up to 2^500 stay below 2^1003, so no product overflows.
-const MAX_COORDINATE = 2 ** 500;
+// Cross products of differences of coordinates up to 1e150 stay below 1e301, so no product overflows.
+const MAX_COORDINATE = 1e150;
 
 /** A line has two control points and a cubic four, in path order. */
 interface Piece {
@@ -120,7 +120,7 @@ const separatedOn = (axis: Point, first: Piece, second: Piece): boolean => {
 /**
  * Proves that the convex hulls of two pieces' control points are disjoint, which keeps the pieces apart because each lies in its hull.
  * Disjoint convex polygons are separated along the normal of one of their edges, so the normals between every two control points of either piece suffice.
- * Two segments on one line are separated along that line, which the caller's overlapping boxes have already ruled out.
+ * Two segments on one line are separated along that line only when their boxes are disjoint, and only pieces with intersecting boxes are compared.
  */
 const hullsApart = (first: Piece, second: Piece): boolean => {
   for (const piece of [first, second]) {
@@ -139,9 +139,6 @@ const hullsApart = (first: Piece, second: Piece): boolean => {
   }
   return false;
 };
-
-// 2^-52 is twice the unit roundoff of a double.
-const EPSILON = 2 ** -52;
 
 /**
  * Returns the orientation of a simple closed curve, the sign of its area, or 0 when rounding could have flipped the sign.
@@ -179,7 +176,7 @@ const orientationOf = (pieces: ReadonlyArray<Piece>): number => {
       term(0.6, c, d);
     }
   }
-  const bound = 8 * (pieces.length + 1) * EPSILON * magnitude;
+  const bound = 8 * (pieces.length + 1) * Number.EPSILON * magnitude;
   if (sum > bound) {
     return 1;
   }
@@ -319,7 +316,7 @@ const separate = (contours: ReadonlyArray<Contour>, budget: { steps: number }): 
  * The separation, monotonicity and winding comparisons are made on rounded values and on rounded halves of cubics, so the proof does not resolve features about one unit in the last place of the coordinates.
  * A subpath with at most two distinct points, control points included, is ignored, since it lies on one segment and changes the winding of no point off it.
  * An affine map preserves the condition, a reflection flipping every orientation together, so a glyph outline can be decided once in glyph space.
- * A path of more than 1,024 segments, implicit closing lines included, a coordinate beyond 2^500 or a non-finite one is decided overlapping without the test.
+ * A path of more than 1,024 segments, implicit closing lines included, a coordinate beyond 1e150 in magnitude or a non-finite one is decided overlapping without the test.
  * The test is decided overlapping after 32,768 steps, where a step is a pair of pieces whose horizontal extents overlap in a sweep, and checking whether a subpath lies inside another costs one step per piece of the other.
  */
 export const coverageModeOf = (subpaths: ReadonlyArray<PathSubpath>): CoverageMode => {

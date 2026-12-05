@@ -179,10 +179,12 @@ describe('coverageModeOf', () => {
     expect(coverageModeOf([...diamonds, ...triangles(99), ...squares])).toBe('overlapping');
   });
 
-  it('decides overlapping for a coordinate past 2^500 or a non-finite one', () => {
-    const limit = 2 ** 500;
-    expect(coverageModeOf([polygon([0, 0], [limit, 0], [0, limit])])).toBe('accumulate');
-    expect(coverageModeOf([polygon([0, 0], [limit + 2 ** 448, 0], [0, limit])])).toBe('overlapping');
+  it('decides overlapping for a coordinate past 1e150 or a non-finite one', () => {
+    const past = 1e150 * (1 + Number.EPSILON);
+    expect(past).toBeGreaterThan(1e150);
+    expect(coverageModeOf([polygon([0, 0], [1e150, 0], [0, -1e150])])).toBe('accumulate');
+    expect(coverageModeOf([polygon([0, 0], [past, 0], [0, -1e150])])).toBe('overlapping');
+    expect(coverageModeOf([polygon([0, 0], [1e150, 0], [0, -past])])).toBe('overlapping');
     expect(coverageModeOf([polygon([0, 0], [Number.NaN, 0], [0, 4])])).toBe('overlapping');
     expect(coverageModeOf([polygon([0, 0], [4, 0], [0, Number.POSITIVE_INFINITY])])).toBe('overlapping');
   });
