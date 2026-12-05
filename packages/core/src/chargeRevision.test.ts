@@ -82,6 +82,7 @@ const expectedInputs = {
   textClipMaskSource: 'a1830c3e3dc38a537197ea6eda1cffca15962da673ac844ca21bdee3a3678ba2',
   failedShadingFunctionSource: '6363674dc626bd70b745accac786205873ed681fd464c65ac71ed3a1dd44a167',
   clippedFillLimitSource: '00bcd93652b641f639b4edbe562bd975fb196ecb325359d163693f493cece139',
+  clippedKnockoutSource: 'cd81dbaf7987c46a1c31994170a93a1251692f8b7e8c2af1ff3fced453bbf82f',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -576,6 +577,9 @@ const tintSource = (): Uint8Array<ArrayBuffer> =>
     [{ number: 10, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1 0 1]', '{ pop pop pop }') }],
   );
 
+// A rectangle filled and stroked with B under a clip whose right side cuts pixels in half: both parts are scanned within the clip's pixels, and the clip's coverage over the union of their bands is charged as cells.
+const clippedKnockoutSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 14.5 30 re W n 1 0 0 rg 0 0 1 RG 2 w 4 4 32 22 re B');
+
 // A right angle 2 wide, stroked: the stroker emits the outline's points, and filling the outline flattens and scans it.
 const strokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 1 RG 2 w 4 4 m 36 4 l 36 26 l S');
 
@@ -766,6 +770,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     tintSource: tintSource(),
     shadingSource: shadingSource(),
     strokeSource: strokeSource(),
+    clippedKnockoutSource: clippedKnockoutSource(),
     dashedStrokeSource: dashedStrokeSource(),
     segmentLimitSource: segmentLimitSource(),
     imagePlaceholderSource: imagePlaceholderSource(),
@@ -945,6 +950,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
     'renderPage.failedShadingFunction': rendered(inputs.failedShadingFunctionSource),
     'renderPage.clippedFillLimit': rendered(inputs.clippedFillLimitSource),
+    'renderPage.clippedKnockout': rendered(inputs.clippedKnockoutSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

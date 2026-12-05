@@ -10,8 +10,9 @@ import type { FillSurface, PartCoverage } from './pageRender.ts';
 import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { clipCoverage } from '../clip.ts';
 import { flattenPath } from '../flatten.ts';
-import { MAX_PATH_SEGMENTS } from '../path.ts';
+import { bandPixels, intersectBounds, MAX_PATH_SEGMENTS, pixelBounds } from '../path.ts';
 import { strokePath } from '../stroke.ts';
 
 import { geometry, withCoverage, withWork } from './pageRender.ts';
@@ -254,11 +255,60 @@ const coverageOrNone = (
   }
 };
 
+const roundByte = (value: number): number => Math.floor(value + 0.5);
+
+const coverageIndex = ({ band }: PartCoverage, x: number, y: number): number =>
+  x < band.left || x >= band.right || y < band.top || y >= band.bottom ? -1 : (y - band.top) * (band.right - band.left) + x - band.left;
+
+// The stroke coverage fs at a pixel the clip covers by k, both of 255, cut by the clip: k × fs.
+const clippedStroke = (k: number, fs: number): number => roundByte((k * fs) / 255);
+
+/**
+ * Cuts the unclipped coverages of a fill and a stroke by the clip once, in place, so that the knockout of the two cut coverages is the knockout of the unclipped ones cut by the clip (ISO 32000-1:2008, 8.5.4 and 11.7.4.4).
+ * With the clip's coverage k at a pixel, found over the union of the two bands as clipCoverage multiplies in a rectangle's area and a mask, the stroke becomes fs' = k × fs and the fill ff' = k × ff × (1 − fs) / (1 − fs'), which leaves k × (1 − fs) × ff of the fill beside k × fs of the stroke, each rounded to a byte; where k is 255 both are unchanged.
+ * The clip's coverage, one byte per pixel of the union, is reserved with the memory while it is held, and its pixels are charged as cells.
+ */
+const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stroke: PartCoverage): void => {
+  const union: Bounds = {
+    left: Math.min(fill.band.left, stroke.band.left),
+    top: Math.min(fill.band.top, stroke.band.top),
+    right: Math.max(fill.band.right, stroke.band.right),
+    bottom: Math.max(fill.band.bottom, stroke.band.bottom),
+  };
+  const pixels = bandPixels(union);
+  surface.charges.cells(pixels);
+  surface.memory.withBytes(pixels, () => {
+    const clipped = new Uint8Array(pixels).fill(255);
+    clipCoverage(clip, union, clipped, 'unclipped');
+    const stride = union.right - union.left;
+    const kAt = (x: number, y: number): number => clipped[(y - union.top) * stride + x - union.left] ?? 0;
+    // The fill first, while the stroke coverage is still unclipped.
+    for (let y = fill.band.top; y < fill.band.bottom; y++) {
+      for (let x = fill.band.left; x < fill.band.right; x++) {
+        const index = coverageIndex(fill, x, y);
+        const at = coverageIndex(stroke, x, y);
+        const k = kAt(x, y);
+        const ff = fill.coverage[index] ?? 0;
+        const fs = at < 0 ? 0 : (stroke.coverage[at] ?? 0);
+        const cut = clippedStroke(k, fs);
+        fill.coverage[index] = cut === 255 ? ff : Math.min(255, roundByte((k * ff * (255 - fs)) / (255 * (255 - cut))));
+      }
+    }
+    for (let y = stroke.band.top; y < stroke.band.bottom; y++) {
+      for (let x = stroke.band.left; x < stroke.band.right; x++) {
+        const index = coverageIndex(stroke, x, y);
+        stroke.coverage[index] = clippedStroke(kAt(x, y), stroke.coverage[index] ?? 0);
+      }
+    }
+  });
+};
+
 /**
  * Fills and strokes one paint under `clip` as one object (ISO 32000-1:2008, 11.7.4.4): B, B*, b and b*, and a glyph in text render mode 2 or 6, are a knockout of the fill and the stroke over the backdrop, so the stroke replaces the fill where it covers it, a partial stroke coverage weighting the replacement; with only one part, it is composited Normal source-over.
- * The fill's coverage is computed first, then the stroke's outline and coverage, both held until they are composited once, so that when either part meets a limit or a coordinate that is not finite nothing of the paint is written; a part that draws nothing, such as a stroke under a singular matrix or culled beyond the guard box, leaves the other part drawn alone.
+ * The clip cuts the knockout once (8.5.4): both parts are scanned over the clip's whole-pixel box without the clip, then cut by it together (clipKnockout), so a pixel the clip covers in part shows the knockout at that part, and its rectangle's fractional sides and its mask are multiplied in; a paint that only fills or only strokes is clipped as withCoverage clips it.
+ * The fill's coverage is computed first, then the stroke's outline and coverage, both held until they are composited once, so that when either part meets a limit or a coordinate that is not finite nothing of the paint is written; a part that draws nothing, such as a stroke under a singular matrix or culled beyond the guard box, leaves the other part drawn alone, cut by the clip.
  * A fill at alpha 0 draws nothing; a stroke at alpha 0 draws nothing alone and, beside a fill, still knocks the fill out where it covers it.
- * The stroke's outline is built as strokeOutline describes, charging 16 bytes per segment and dash step, and each coverage computed and charged as withCoverage describes; both coverage buffers are reserved together while the paint is composited.
+ * The stroke's outline is built as strokeOutline describes, charging 16 bytes per segment and dash step, and each coverage computed and charged as withCoverage describes; both coverage buffers are reserved together while the paint is composited, and with them the clip's coverage of a knockout.
  */
 export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | undefined, stroke: StrokePart | undefined): void => {
   const filled = fill !== undefined && fill.alpha > 0 ? fill : undefined;
@@ -266,18 +316,33 @@ export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | un
   if (filled === undefined && stroked === undefined) {
     return;
   }
+  const knockout = filled !== undefined && stroked !== undefined;
+  // A knockout's parts are scanned within the pixels the clip can reach and cut by the clip afterwards.
+  let box = pixelBounds(clip.rect);
+  if (clip.mask !== undefined) {
+    box = intersectBounds(box, clip.mask.bounds);
+  }
+  const scanClip: Clip = knockout ? { rect: box } : clip;
+  const { target } = surface;
+  // One part of a knockout that the other leaves alone is cut by the clip as a single part.
+  const alone = (part: PartCoverage, colour: readonly [number, number, number, number]): void => {
+    if (knockout) {
+      clipCoverage(clip, part.band, part.coverage, 'unclipped');
+    }
+    target.composite(part.band, part.coverage, colour);
+  };
   geometry(() => {
-    coverageOrNone(surface, filled, clip, fillCoverage => {
+    coverageOrNone(surface, filled, scanClip, fillCoverage => {
       const outline =
         stroked === undefined ? undefined : withWork(surface.charges, work => strokeOutline(surface, stroked.subpaths, stroked.toDevice, stroked.line, work));
-      coverageOrNone(surface, outline, clip, strokeCoverage => {
-        const { target } = surface;
+      coverageOrNone(surface, outline, scanClip, strokeCoverage => {
         if (filled !== undefined && fillCoverage !== undefined && stroked !== undefined && strokeCoverage !== undefined) {
+          clipKnockout(surface, clip, fillCoverage, strokeCoverage);
           target.knockout({ ...fillCoverage, colour: [...filled.colour, filled.alpha] }, { ...strokeCoverage, colour: [...stroked.colour, stroked.alpha] });
         } else if (filled !== undefined && fillCoverage !== undefined) {
-          target.composite(fillCoverage.band, fillCoverage.coverage, [...filled.colour, filled.alpha]);
+          alone(fillCoverage, [...filled.colour, filled.alpha]);
         } else if (stroked !== undefined && strokeCoverage !== undefined && stroked.alpha > 0) {
-          target.composite(strokeCoverage.band, strokeCoverage.coverage, [...stroked.colour, stroked.alpha]);
+          alone(strokeCoverage, [...stroked.colour, stroked.alpha]);
         }
       });
     });

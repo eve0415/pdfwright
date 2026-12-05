@@ -1,9 +1,12 @@
+import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderedPage } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
@@ -211,6 +214,62 @@ describe('fill and stroke as one object', () => {
   it('draws f then S as two objects, the stroke composited over the fill', () => {
     const expected = ['........', '.ssssss.', '.soooos.', '.soffos.', '.soffos.', '.soooos.', '.ssssss.', '........'];
     expect(drawn(render('/A gs 1 0 0 rg 0 0 1 RG 2 w 2 2 4 4 re f 2 2 4 4 re S', 8, 8, resources), expected, legend)).toStrictEqual(clean(expected));
+  });
+});
+
+// An embedded TrueType program whose A is a box of 400 by 400 units, so at 10 points from the origin it covers x 0 to 4 and y 0 to 4.
+const BOX_FONT = syntheticTrueType({
+  name: 'Box',
+  unitsPerEm: 1000,
+  glyphs: [{ advance: 500 }, { advance: 400, box: [0, 0, 400, 400] }],
+  characters: [[0x41, 1]],
+});
+const BOX_FONT_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 100, body: '<</Type/Font/Subtype/TrueType/BaseFont/Box/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[400]/FontDescriptor 101 0 R>>' },
+  { number: 101, body: '<</Type/FontDescriptor/FontName/Box/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
+  { number: 102, body: streamBody('/Filter/ASCIIHexDecode', `${[...BOX_FONT].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`) },
+];
+
+// The pixels of a 4 by 4 point page of `content` drawn on transparent black at one pixel a point, each as its four bytes, rows top to bottom.
+const transparentPixels = (content: string): Array<Array<Rgba>> => {
+  const page = renderPage(
+    loadDocument(textPdfBytes({ pages: [{ content, entries: '/CropBox[0 0 4 4]', resources: '/Font<</F1 100 0 R>>' }], objects: BOX_FONT_OBJECTS })),
+    0,
+    { size: PPI_72, background: 'transparent' },
+  );
+  return Array.from({ length: page.height }, (_, row) =>
+    Array.from({ length: page.width }, (_, column): Rgba => {
+      const [red = -1, green = -1, blue = -1, alpha = -1] = page.rgba.subarray((row * page.width + column) * 4);
+      return [red, green, blue, alpha];
+    }),
+  );
+};
+
+describe('fill and stroke as one object under a clip', () => {
+  // A red fill and a blue stroke 2 wide, both opaque, on the square x 0 to 4, y 0 to 4, under a clip of x 0 to 1.5: the stroke covers columns 0 and the top and bottom rows, the fill every pixel, and the clip column 0 and half of column 1.
+  // ISO 32000-1:2008, 11.7.4.4 and 8.5.4: the knockout of fill and stroke is one object, which the clip cuts once, so where both cover the pixel the clip halves, the stroke alone shows at half alpha, (0, 0, 255, 128); clipping each part before the knockout would leave half the fill under half the stroke, (85, 0, 170, 192).
+  const BLUE: Rgba = [0, 0, 255, 255];
+  const HALF_BLUE: Rgba = [0, 0, 255, 128];
+  const HALF_RED: Rgba = [255, 0, 0, 128];
+  const NONE: Rgba = [0, 0, 0, 0];
+  const EXPECTED = [
+    [BLUE, HALF_BLUE, NONE, NONE],
+    [BLUE, HALF_RED, NONE, NONE],
+    [BLUE, HALF_RED, NONE, NONE],
+    [BLUE, HALF_BLUE, NONE, NONE],
+  ];
+  const PAINT = '1 0 0 rg 0 0 1 RG 2 w';
+
+  it.each([
+    ['a rectangle clip', '0 0 1.5 4 re W n'],
+    // A side drawn as a straight cubic makes the clip a mask rather than a rectangle; it covers half of column 1 as the rectangle does.
+    ['a clip mask', '0 0 m 1.5 0 l 1.5 0 1.5 4 1.5 4 c 0 4 l h W n'],
+  ])('clips the knockout of B once under %s', (_, clip) => {
+    expect(transparentPixels(`${clip} ${PAINT} 0 0 4 4 re B`)).toStrictEqual(EXPECTED);
+  });
+
+  it.each([2, 6])('clips the knockout of a glyph in render mode %i once', mode => {
+    expect(transparentPixels(`0 0 1.5 4 re W n ${PAINT} BT /F1 10 Tf ${String(mode)} Tr (A) Tj ET`)).toStrictEqual(EXPECTED);
   });
 });
 

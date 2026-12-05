@@ -76,6 +76,7 @@
     "renderPage.textClipGlyphs": 13836,
     "renderPage.textClipMask": 8577,
     "renderPage.failedShadingFunction": 6486,
-    "renderPage.clippedFillLimit": 3487789
+    "renderPage.clippedFillLimit": 3487789,
+    "renderPage.clippedKnockout": 4901
   }
 }
