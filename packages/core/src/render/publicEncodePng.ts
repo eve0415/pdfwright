@@ -57,7 +57,7 @@ export const encodePng = (page: Pick<RenderedPage, 'width' | 'height' | 'rgba'>,
   if (typeof optionsGiven !== 'object' || optionsGiven === null) {
     throw refused('options', optionsGiven, 'an object');
   }
-  const level = LEVELS.find(candidate => candidate === (options.level ?? 1));
+  const level = LEVELS.find(candidate => candidate === (options.level === undefined ? 1 : options.level));
   if (level === undefined) {
     throw refused('level', options.level, 'an integer from 0 to 9');
   }

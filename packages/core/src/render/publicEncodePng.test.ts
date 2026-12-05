@@ -216,7 +216,7 @@ describe('encodePng options', () => {
   });
 
   it('refuses a level that is not an integer from 0 to 9, naming it', () => {
-    const levels = [-1, 10, 1.5, 0.5, 9.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 32 + 1, '1', true, [1], {}];
+    const levels = [-1, 10, 1.5, 0.5, 9.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 32 + 1, '1', true, [1], {}, null];
     expect(notRefused(/encodePng: level /u, levels, level => attempt(small, { level }))).toStrictEqual([]);
   });
 
