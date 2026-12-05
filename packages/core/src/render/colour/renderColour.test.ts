@@ -519,6 +519,20 @@ const labTurns = (count: number): Array<RenderSpace> => {
   }).paints.map(paint => paint.space);
 };
 
+// What the resolver keeps counted after a P3 ICCBased space and then 256 unknown families, each a name of `length` bytes.
+const keptAfterNames = (length: number): number => {
+  const names = Array.from({ length: 256 }, (_, index) => `N${String(index)}`.padEnd(length, 'x'));
+  return paintsOf({
+    pages: [
+      {
+        content: ['P', ...names.map((_, index) => `F${String(index)}`)].map(name => `/${name} cs 0 0 1 1 re f`).join(' '),
+        resources: `/ColorSpace<</P[/ICCBased 100 0 R]${names.map((name, index) => `/F${String(index)}/${name}`).join('')}>>`,
+      },
+    ],
+    objects: [iccStream(100, 3, displayP3Bytes)],
+  }).colours.keptBytes;
+};
+
 // What a sampled function's dictionary of FunctionType, Domain, Range, Size, BitsPerSample and Length is counted as holding: 352 bytes, 64 and a byte of name for each key and 160 for each of the 11 values and array entries.
 const FUNCTION_DICTIONARY = 352 + 6 * 64 + (12 + 6 + 5 + 4 + 13 + 6) + 11 * 160;
 
@@ -701,6 +715,11 @@ describe('kept spaces', () => {
       `${'B'.repeat(228)} is not a colour space famil`,
       'C'.repeat(256),
     ]);
+  });
+
+  it('keeps no space under a name longer than 127 bytes', () => {
+    // A P3 ICCBased space, counted as ICC_SPACE + ICC_STREAM + 480 bytes, then 256 unknown families: names of 127 bytes are kept, so the 256th drops what was kept, and names of 128 bytes are not.
+    expect([keptAfterNames(127), keptAfterNames(128)]).toStrictEqual([0, ICC_SPACE + ICC_STREAM + 480]);
   });
 
   it('records each warning once and at most 1,024 warnings', () => {

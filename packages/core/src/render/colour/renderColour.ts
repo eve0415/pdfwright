@@ -106,6 +106,8 @@ const KEPT_BYTES = 16 * 1024 * 1024;
 const ROW_CACHE_SLOTS = 65_536;
 // The warnings one resolver records, each kind and detail once.
 const MAX_WARNINGS = 1024;
+// ISO 32000-1:2008, C.2, Table C.1: the longest name a conforming reader need accept, which every colour space family is within, so a longer name is no family and is not kept under its name.
+const MAX_NAME_BYTES = 127;
 // The characters a warning's detail keeps; a family name may run to the lexer's token limit.
 const DETAIL_CHARACTERS = 256;
 // How deep colour spaces may nest within one another, as conversion to CMYK allows.
@@ -567,7 +569,7 @@ export class RenderColours {
     if (scope.depth > MAX_SPACE_DEPTH) {
       throw new ResourceLimitError('color-space-depth', `colour spaces nest deeper than ${String(MAX_SPACE_DEPTH)} levels`);
     }
-    // Spaces where Default spaces apply are kept, a name by its family and any other space by its object; the others are parts of a kept space, whose reading counts what they read. A part counts each object it reads once for itself, though another part read it too: parts nested in one another each build arrays of their own from what they read, such as the tints of each DeviceN space in a chain naming one array of colorants.
+    // Spaces where Default spaces apply are kept, a name by its family, unless longer than any name need be, and any other space by its object; the others are parts of a kept space, whose reading counts what they read. A part counts each object it reads once for itself, though another part read it too: parts nested in one another each build arrays of their own from what they read, such as the tints of each DeviceN space in a chain naming one array of colorants.
     if (!scope.defaults) {
       const part: Reading = { objects: new Set(), bytes: 0 };
       const outer = this.reading;
@@ -591,8 +593,8 @@ export class RenderColours {
       if (value === undefined) {
         return undefined;
       }
-      const key = value.kind === 'name' ? latin1(value.bytes) : value;
-      const known = this.keptUnder(resources)?.get(key);
+      const key = value.kind !== 'name' ? value : value.bytes.byteLength > MAX_NAME_BYTES ? undefined : latin1(value.bytes);
+      const known = key === undefined ? undefined : this.keptUnder(resources)?.get(key);
       if (known !== undefined) {
         return { key, known };
       }
@@ -609,6 +611,9 @@ export class RenderColours {
       return found.known;
     }
     const { key, built } = found;
+    if (key === undefined) {
+      return built;
+    }
     let fresh = this.freshProfiles(built);
     // The one accounting point: a kept space counts what its parts name, and at least what it read, so that a buffer no part names is counted all the same.
     const resolved: Resolved = { ...built, bytes: Math.max(built.bytes, reading.bytes - fresh.bytes) };
