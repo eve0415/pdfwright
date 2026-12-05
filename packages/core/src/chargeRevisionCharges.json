@@ -74,6 +74,8 @@
     "renderPage.imagePlaceholder": 3136,
     "renderPage.repeatedGlyph": 7994,
     "renderPage.textClipGlyphs": 13836,
-    "renderPage.textClipMask": 8577
+    "renderPage.textClipMask": 8577,
+    "renderPage.failedShadingFunction": 6486,
+    "renderPage.clippedFillLimit": 3487789
   }
 }

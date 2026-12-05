@@ -80,6 +80,8 @@ const expectedInputs = {
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
   textClipMaskSource: 'a1830c3e3dc38a537197ea6eda1cffca15962da673ac844ca21bdee3a3678ba2',
+  failedShadingFunctionSource: '6363674dc626bd70b745accac786205873ed681fd464c65ac71ed3a1dd44a167',
+  clippedFillLimitSource: '00bcd93652b641f639b4edbe562bd975fb196ecb325359d163693f493cece139',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -595,6 +597,16 @@ const imagePlaceholderSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// A shading painted twice with sh whose Function names itself, which cannot be built: the build charges a failed evaluation and the objects it read, and the second paint charges a failed evaluation again without building.
+const failedShadingFunctionSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', 'q 3 4 30 20 re W n /Sh sh /Sh sh Q', [
+    { number: 10, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 40 0]/Function 11 0 R>>' },
+    { number: 11, body: '<</FunctionType 3/Domain[0 1]/Bounds[]/Encode[0 1]/Functions[11 0 R]>>' },
+  ]);
+
+// 13,108 triangles filled under a clip whose right side is at 1.5: each clips to 5 segments, so clipping the fill would hold 65,540 segments, past the 65,536 a path holds, and gives up after charging what it emitted.
+const clippedFillLimitSource = (): Uint8Array<ArrayBuffer> => renderSource('', `0 0 1.5 30 re W n 1 0 0 rg ${'0.5 0 m 3 0.5 l 0.5 1 l h '.repeat(13_108)}f`);
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -760,6 +772,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
+    failedShadingFunctionSource: failedShadingFunctionSource(),
+    clippedFillLimitSource: clippedFillLimitSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -929,6 +943,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
     'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
+    'renderPage.failedShadingFunction': rendered(inputs.failedShadingFunctionSource),
+    'renderPage.clippedFillLimit': rendered(inputs.clippedFillLimitSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
