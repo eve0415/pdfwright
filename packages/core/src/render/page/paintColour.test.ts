@@ -625,12 +625,15 @@ describe('a shading whose Function is an array', () => {
   const DRAWN = [...cover(MIDDLE, [1, 2], [1]), ...RED_SQUARE];
 
   // ISO 32000-1:2008, 8.7.4.5.3, Table 80: an array holds one function for each colour component, so DeviceRGB takes three.
-  it('draws an array of one function for each component and skips one of two or four, before building any', () => {
+  it('draws an array of one function for each component and skips one of two or four', () => {
     expect(ink(around([RGB_ARRAY_SHADING(`${constant(0.2)}${constant(0.4)}${constant(0.6)}`)], 1))).toStrictEqual(DRAWN);
     for (const items of [`${constant(0.2)}${constant(0.4)}`, `${constant(0.2)}${constant(0.4)}${constant(0.6)}${constant(0.8)}`]) {
       const page = around([RGB_ARRAY_SHADING(items)], 1);
       expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: undefined }]]);
     }
+  });
+
+  it('skips an array of the wrong length without building its functions', () => {
     // Four functions that name themselves would fail with function-cycle if they were built.
     const cyclic = around([RGB_ARRAY_SHADING('101 0 R 101 0 R 101 0 R 101 0 R'), stitching(101, '/Functions[101 0 R]')], 1);
     expect([ink(cyclic), reasons(cyclic)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: undefined }]]);
