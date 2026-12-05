@@ -40,6 +40,8 @@ const P3_COLOUR = [36, 155, 0];
 // CMYK 0 30 0 0 through the built-in profile, transicc: 248.6031 193.4747 217.1712; at 0 70 0 0, a tint read backwards, it is far darker.
 const MAGENTA_30_BUILT_IN = [249, 193, 217];
 
+// CalRGB under a D65 white with gammas 1.8, 2.2 and 2.4 and the matrix of the sRGB primaries, whose columns sum to the white.
+const CAL_RGB = '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 2.2 2.4]/Matrix[0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505]>>]';
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const iccStream = (number: number, components: number, bytes: Uint8Array, entries = ''): TestObject => ({
   number,
@@ -126,8 +128,7 @@ describe('colour spaces', () => {
   it('converts CalGray, CalRGB and Lab through their dictionaries', () => {
     // LittleCMS 2.16, cmsCreateGrayProfile and cmsCreateRGBProfile from the same white point, gammas and primaries (the matrix columns as xyY), into sRGB2014.icc relative colorimetric with black point compensation: gray 0.3 gives 75.1868 75.2062 75.1868; RGB 0.3 0.6 0.1 gives 94.9883 154.4202 12.8366.
     // Lab: XYZ under the D65 white by cmsLab2XYZ, as ISO 32000-1:2008, 8.6.5.4 decodes it, adapted to D50 by cmsAdaptToIlluminant (Bradford), then from cmsCreateXYZProfile into sRGB2014.icc: 50 30 -20 gives 153.4708 100.9066 153.3424, and 50 60 -60 gives 163.3385 76.8677 222.5875. Taking the values as D50 L*a*b* instead gives 156.0817 99.6109 153.7860 for the first (transicc -i *Lab).
-    const resources =
-      '/ColorSpace<</CG[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]/CR[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 2.2 2.4]/Matrix[0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505]>>]/L[/Lab<</WhitePoint[0.9505 1 1.089]>>]/L50[/Lab<</WhitePoint[0.9642 1 0.8249]>>]>>';
+    const resources = `/ColorSpace<</CG[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]/CR${CAL_RGB}/L[/Lab<</WhitePoint[0.9505 1 1.089]>>]/L50[/Lab<</WhitePoint[0.9642 1 0.8249]>>]>>`;
     expect(
       fills(
         '/CG cs 0.3 sc 0 0 1 1 re f /CR cs 0.3 0.6 0.1 sc 0 0 1 1 re f /L cs 50 30 -20 sc 0 0 1 1 re f 50 60 -60 sc 0 0 1 1 re f /L50 cs 50 30 -20 sc 0 0 1 1 re f',
@@ -264,10 +265,8 @@ describe('precedence', () => {
   it('converts DeviceRGB through DefaultRGB, else an RGB output intent, and leaves DeviceCMYK to the built-in profile', () => {
     const p3 = iccStream(100, 3, displayP3Bytes);
     expect(fills(`0.3 0.6 0.1 rg 0 0 1 1 re f ${C1} k 0 0 1 1 re f`, '', [p3], outputIntents(['GTS_PDFX', 100]))).toStrictEqual([P3_COLOUR, C1_BUILT_IN]);
-    // DefaultRGB as CalRGB with unit gammas and the identity matrix under a D50 white is linear light, far from the P3 colour.
-    expect(
-      fills('0.3 0.6 0.1 rg 0 0 1 1 re f', '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9642 1 0.8249]>>]>>', [p3], outputIntents(['GTS_PDFX', 100])),
-    ).not.toStrictEqual([P3_COLOUR]);
+    // DefaultRGB as the CalRGB space above gives its colour, 95 154 13, not the P3 colour.
+    expect(fills('0.3 0.6 0.1 rg 0 0 1 1 re f', `/ColorSpace<</DefaultRGB${CAL_RGB}>>`, [p3], outputIntents(['GTS_PDFX', 100]))).toStrictEqual([[95, 154, 13]]);
   });
 
   it('converts DeviceGray through DefaultGray, else a Gray output intent', () => {

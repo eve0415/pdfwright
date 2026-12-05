@@ -1,3 +1,5 @@
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -24,7 +26,7 @@ const GRID = Array.from({ length: STEPS.length ** 4 }, (_, index) =>
 );
 
 // The sRGB levels a document's DeviceCMYK paints convert to, with `catalog` entries such as an output intent.
-const rendered = (catalog: string, objects: Parameters<typeof textPdfBytes>[0]['objects']): Array<Array<number>> =>
+const rendered = (catalog: string, objects: ReadonlyArray<TestObject>): Array<Array<number>> =>
   inOperation(() => {
     const document = loadDocument(textPdfBytes({ pages: [{ content: '0 0 0 1 k 0 0 1 1 re f' }], objects, catalog }));
     const internals = internalsOf(document);
