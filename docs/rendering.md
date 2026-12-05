@@ -23,7 +23,7 @@ Paths reaching far outside the page are projected onto a box one pixel larger th
 Each approximation is reported with a warning, once per subject.
 
 - **Transparency groups** are drawn directly onto the page, their paints at the alpha the enclosing groups fold into theirs, without the group's blend mode, soft mask or knockout. A group whose alpha is below 1, whose blend mode is not Normal, that has a soft mask or that is a knockout group raises `transparency-approximated`.
-- **Soft masks** are not applied. The content of a soft mask's group never reaches the page, and a paint whose graphics state has a soft mask is drawn unmasked, each with `transparency-approximated`.
+- **Soft masks** are not applied. The content of a soft mask's group never reaches the page, and a paint whose graphics state has a soft mask is drawn unmasked, with `transparency-approximated`.
 - **Blend modes** other than Normal are drawn as Normal, with `transparency-approximated`.
 - **Shadings** are drawn in one flat colour through the shading's colour space, with `shading-approximated`. A shading of type 1 to 3 takes its Function at the middle of its Domain (for type 1 the centre of the Domain rectangle), each evaluation charged as the content interpreter charges one. A shading of type 4 to 7 drawn by a shading pattern takes the pattern shading's Background, and otherwise sRGB 128 128 128; `sh` ignores Background, which applies only to a shading pattern (ISO 32000-1:2008, Table 78). `sh` fills the current clip, inside the shading's BBox when it has one, and a shading pattern fills the shape it paints.
 - **Tiling patterns** are drawn in one flat colour, with `pattern-approximated`: a coloured pattern in sRGB 128 128 128, an uncoloured one in the colour `scn` gave in its underlying colour space. The pattern cell's content is not drawn.
@@ -126,14 +126,14 @@ The fraction of a byte the cells and visits leave over carries to the next charg
 | `colour-space-unreadable`   | A colour space cannot be read at all, and what it paints is not drawn.                                                                                                                                |
 | `font-not-drawn`            | A font's glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines.                                                                |
 | `image-not-drawn`           | An image is drawn as a grey placeholder, since images are not decoded.                                                                                                                                |
-| `transparency-approximated` | A transparency group is drawn directly, a soft mask's group is not drawn, a paint is drawn without its soft mask, or a blend mode is drawn as Normal.                                                 |
+| `transparency-approximated` | A transparency group is drawn directly, a paint is drawn without its soft mask, or a blend mode is drawn as Normal.                                                                                   |
 | `shading-approximated`      | A shading, or a shading pattern, is drawn in one flat colour.                                                                                                                                         |
 | `pattern-approximated`      | A tiling pattern is drawn in one flat colour.                                                                                                                                                         |
 | `paint-not-drawn`           | One object is skipped, or one glyph drawn as a box, with `reason` naming the limit or error reason that skipped it.                                                                                   |
 | `content-unreadable`        | The content interpreter could not read part of the content, such as an object it names, a stream it draws or the rest of a content stream, which is not drawn; these come after the other warnings.   |
 | `warnings-truncated`        | Warnings past the first 256 were dropped, with their count in the detail.                                                                                                                             |
 
-A colour warning's `reason` is the reason of the error behind it, where that error carries one. A transparency group, paint or blend mode in content optional content hides raises no approximation warning, but a soft mask set there still raises `transparency-approximated`.
+A colour warning's `reason` is the reason of the error behind it, where that error carries one. A transparency group, paint or blend mode in content optional content hides raises no approximation warning.
 
 ## Determinism
 
