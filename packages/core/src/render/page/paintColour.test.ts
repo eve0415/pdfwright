@@ -244,6 +244,21 @@ describe('Indexed lookups shorter than their entries', () => {
   });
 });
 
+// `count` fills, each in a ColorSpace resource naming a family of its own that does not exist, so that each raises a colour warning with a detail of its own; the detail of the truncation warning, which counts the warnings the page did not keep.
+const truncation = (count: number): string | undefined => {
+  const names = Array.from({ length: count }, (_, index) => String(index));
+  const page = render({
+    pages: [
+      {
+        content: names.map(name => `/C${name} cs 0 0 1 1 re f`).join(' '),
+        resources: `/ColorSpace<<${names.map(name => `/C${name}/Family${name}`).join('')}>>`,
+        entries: SMALL,
+      },
+    ],
+  });
+  return page.warnings.find(warning => warning.kind === 'warnings-truncated')?.detail;
+};
+
 describe('colour warnings with a reason', () => {
   const garbage: TestObject = { number: 100, body: streamBody('/N 3', 'this is not a profile') };
 
@@ -272,6 +287,14 @@ describe('colour warnings with a reason', () => {
     // The intent is ignored, so DeviceCMYK takes the built-in profile's 171 116 159.
     expect(ink(page)).toStrictEqual(cover([171, 116, 159], [0, 1, 2], [1]));
     expect(reasons(page)).toStrictEqual([{ kind: 'output-intent-unusable', reason: 'truncated' }]);
+  });
+
+  it('forwards the colour resolver warnings it records, at most 1,024, each once', () => {
+    // The page keeps 256 of them and counts the rest: 768 of 1,024, and still 768 of 1,025, since the resolver records no warning past 1,024.
+    expect([truncation(1024), truncation(1025)]).toStrictEqual([
+      '768 further warnings were not kept past the first 256',
+      '768 further warnings were not kept past the first 256',
+    ]);
   });
 });
 

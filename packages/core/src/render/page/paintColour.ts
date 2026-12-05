@@ -69,7 +69,7 @@ type PaintedSpace = { readonly kind: 'listed'; readonly use: ColorSpaceUse | und
 const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
 
 /**
- * The sRGB colours of paints, through the call's colour resolver, with the resolver's warnings forwarded after every resolution and conversion so that its list never holds more than one call adds.
+ * The sRGB colours of paints, through the call's colour resolver, with the resolver's warnings forwarded after every resolution and conversion; the resolver records each kind and detail once and at most 1,024 warnings, so a warning it meets again is not forwarded again.
  * Patterns are drawn flat: a coloured tiling pattern in sRGB 128 128 128 and an uncoloured one in the colour scn gave in its base space, each with `pattern-approximated`; a shading pattern in the colour of its shading at the middle of its Domain, or its Background for a mesh, with `shading-approximated`.
  */
 export class PaintColours {
@@ -80,6 +80,8 @@ export class PaintColours {
   private shadings = new Map<PdfDictionaryEntries, ShadingFunctions>();
   private heldBytes = 0;
   private revision: number;
+  // How many of the resolver's warnings have been forwarded.
+  private forwarded = 0;
 
   constructor(colours: RenderColours, document: DocumentInternals, warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void) {
     this.colours = colours;
@@ -88,13 +90,16 @@ export class PaintColours {
     this.revision = document.objects.objectRevision;
   }
 
-  /** Forwards the resolver's warnings and empties its list; each warning's subject is its detail. */
+  /** Forwards the resolver's warnings added since the last call, leaving its list as it is; each warning's subject is its detail. */
   drain(): void {
     const { warnings } = this.colours;
-    for (const { kind, detail, reason } of warnings) {
-      this.warn(kind, detail, detail, reason);
+    while (this.forwarded < warnings.length) {
+      const warning = warnings[this.forwarded];
+      this.forwarded++;
+      if (warning !== undefined) {
+        this.warn(warning.kind, warning.detail, warning.detail, warning.reason);
+      }
     }
-    warnings.length = 0;
   }
 
   private resolve(use: ColorSpaceUse, resources: PdfDictionaryEntries | undefined): ReturnType<RenderColours['resolve']> {
@@ -324,7 +329,7 @@ export class PaintColours {
         const streams = new WeakMap<PdfObject, Uint8Array>();
         const resolve = resolveFrom(streams);
         const evaluate = createPdfFunctionReader(resolve)(item);
-        return { evaluate, cost: functionEvaluationCost(item, resolve, streams) };
+        return { evaluate, cost: functionEvaluationCost(item, resolve, streams, { bytes: 0 }) };
       });
       return { kind: 'built', functions: built, array, bytes: held + FUNCTION_OBJECT_BYTES * objects };
     } catch (error: unknown) {
