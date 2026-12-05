@@ -1,0 +1,161 @@
+import type { RenderedPage } from '../renderPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../../document/loadDocument.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPage } from '../renderPage.ts';
+
+const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
+
+// An 8 by 6 page at one pixel a point; the page's device matrix is [1 0 0 -1 0 6], so after the prefix `1 0 0 -1 0 6 cm` user space is device space, x right and y down from the top left corner.
+const render = (content: string): RenderedPage =>
+  renderPage(loadDocument(textPdfBytes({ pages: [{ content: `1 0 0 -1 0 6 cm ${content}`, entries: '/CropBox[0 0 8 6]' }] })), 0, { size: PPI_72 });
+
+type Rgba = readonly [red: number, green: number, blue: number, alpha: number];
+
+// Red at coverage c of 255 over paper composites to (255, 255 − c, 255 − c): compositeSpan's weights are 255c × 255 for the ink and 255 × (65,025 − 255c) for the paper.
+const red = (coverage: number): Rgba => [255, 255 - coverage, 255 - coverage, 255];
+
+const LEGEND: ReadonlyMap<string, Rgba> = new Map<string, Rgba>([
+  ['.', [255, 255, 255, 255]],
+  ['R', red(255)],
+  // Half a pixel: floor(255 × 0.5 + 0.5) = 128.
+  ['p', red(128)],
+  // A quarter: floor(255 × 0.25 + 0.5) = 64.
+  ['q', red(64)],
+  ['B', [0, 0, 255, 255]],
+  // A glyph box's grey.
+  ['G', [204, 204, 204, 255]],
+]);
+
+// The whole page as rows of symbols, each pixel written as the symbol of its colour or as its four bytes.
+const rowsOf = (page: RenderedPage): Array<string> => {
+  const rows: Array<string> = [];
+  for (let y = 0; y < page.height; y++) {
+    let row = '';
+    for (let x = 0; x < page.width; x++) {
+      const at = (y * page.width + x) * 4;
+      const pixel = [...page.rgba.subarray(at, at + 4)];
+      const symbol = [...LEGEND].find(([, colour]) => colour.every((value, index) => value === pixel[index]))?.[0];
+      row += symbol ?? `[${pixel.join(',')}]`;
+    }
+    rows.push(row);
+  }
+  return rows;
+};
+
+// What a page drew, its warnings and rows, to compare with `clean`.
+const drawn = (page: RenderedPage) => ({ warnings: page.warnings, rows: rowsOf(page) });
+
+const clean = (rows: ReadonlyArray<string>) => ({ warnings: [], rows });
+
+const FILL_PAGE = '1 0 0 rg 0 0 8 6 re f';
+// A diamond of radius 3 about (4, 3), whose edges run along the pixels' diagonals.
+const DIAMOND = '4 0 m 7 3 l 4 6 l 1 3 l h';
+
+describe('rectangle clips', () => {
+  // ISO 32000-1:2008, 8.5.4: W n intersects the clip with the path's inside, so a fill of the whole page draws only inside the rectangle x 2 to 6, y 1 to 4.
+  it('clips to a rectangle on whole pixels', () => {
+    const expected = ['........', '..RRRR..', '..RRRR..', '..RRRR..', '........', '........'];
+    expect(drawn(render(`2 1 4 3 re W n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+
+  // The rectangle x 1.5 to 5.5, y 1 to 4.5 covers half of each pixel along its left, right and bottom edges and a quarter of the two bottom corners.
+  it('clips to a rectangle on half pixels', () => {
+    const expected = ['........', '.pRRRp..', '.pRRRp..', '.pRRRp..', '.qpppq..', '........'];
+    expect(drawn(render(`1.5 1 4 3.5 re W n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+
+  // x 1 to 7, y 1 to 5 intersected with x 3 to 7, y 0 to 6 is x 3 to 7, y 1 to 5.
+  it('intersects a nested rectangle clip with its parent', () => {
+    const expected = ['........', '...RRRR.', '...RRRR.', '...RRRR.', '...RRRR.', '........'];
+    expect(drawn(render(`1 1 6 4 re W n 3 0 4 6 re W n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+
+  // ISO 32000-1:2008, 8.5.4: Q restores the clip q saved, so the blue fill after it draws below the rectangle.
+  it('restores the clip at Q', () => {
+    const expected = ['........', '..RRRR..', '..RRRR..', '..RRRR..', '........', 'BBBBBBBB'];
+    expect(drawn(render(`q 2 1 4 3 re W n ${FILL_PAGE} Q 0 0 1 rg 0 5 8 1 re f`))).toStrictEqual(clean(expected));
+  });
+});
+
+describe('path clips', () => {
+  // The pixels the diamond's edges cross are cut in half along their diagonals.
+  it('clips to a diamond', () => {
+    const expected = ['...pp...', '..pRRp..', '.pRRRRp.', '.pRRRRp.', '..pRRp..', '...pp...'];
+    expect(drawn(render(`${DIAMOND} W n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+
+  // Two rectangles traced the same way, x 1 to 7 and x 2 to 6, y 1 to 5: W clips to the outer one, whose inner part winds twice, and W* to the ring between them (ISO 32000-1:2008, 8.5.4 and 8.5.3.3).
+  it('clips by the nonzero rule with W', () => {
+    const expected = ['.RRRRRR.', '.RRRRRR.', '.RRRRRR.', '.RRRRRR.', '.RRRRRR.', '.RRRRRR.'];
+    expect(drawn(render(`1 0 6 6 re 2 1 4 4 re W n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+
+  it('clips by the even-odd rule with W*', () => {
+    const expected = ['.RRRRRR.', '.R....R.', '.R....R.', '.R....R.', '.R....R.', '.RRRRRR.'];
+    expect(drawn(render(`1 0 6 6 re 2 1 4 4 re W* n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+
+  // The rectangle x 0 to 4 keeps the diamond's left half.
+  it('intersects a path clip with the rectangle clip around it', () => {
+    const expected = ['...p....', '..pR....', '.pRR....', '.pRR....', '..pR....', '...p....'];
+    expect(drawn(render(`0 0 4 6 re W n ${DIAMOND} W n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+});
+
+// Helvetica with Widths and a descriptor but no program draws each glyph as a grey box from the descent to the ascent and as wide as its width: at 5 points with 1 of character spacing from (1, 2), A spans x 1 to 4 and B x 5 to 7, y 1 to 6.
+// Without the device prefix y' = 7 − y, so both boxes cover rows 1 to 5.
+const text = (content: string): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 8 7]' }],
+        objects: [
+          { number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 66/Widths[600 400]/FontDescriptor 101 0 R>>' },
+          {
+            number: 101,
+            body: '<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 800]/ItalicAngle 0/Ascent 800/Descent -200/StemV 80>>',
+          },
+        ],
+      }),
+    ),
+    0,
+    { size: PPI_72 },
+  );
+
+describe('text clips', () => {
+  const detail: unknown = expect.stringContaining('Helvetica');
+  const FONT_WARNING = [{ kind: 'font-not-drawn', detail }];
+
+  // ISO 32000-1:2008, 9.3.6, Table 106: render mode 7 adds the glyphs to the clip at ET and paints nothing, so the fill after ET draws only inside the boxes.
+  it('clips a fill after ET to the glyph boxes in render mode 7', () => {
+    const page = text('BT /F1 5 Tf 1 Tc 7 Tr 1 2 Td (AB) Tj ET 1 0 0 rg 0 0 8 7 re f');
+    expect(page.warnings).toStrictEqual(FONT_WARNING);
+    expect(rowsOf(page)).toStrictEqual(['........', '.RRR.RR.', '.RRR.RR.', '.RRR.RR.', '.RRR.RR.', '.RRR.RR.', '........']);
+  });
+
+  // Render mode 4 also fills the glyphs, so the boxes are grey outside the red band y 3 to 5, rows 2 and 3.
+  it('fills the glyph boxes and clips to them in render mode 4', () => {
+    const page = text('BT /F1 5 Tf 1 Tc 4 Tr 1 2 Td (AB) Tj ET 1 0 0 rg 0 3 8 2 re f');
+    expect(page.warnings).toStrictEqual(FONT_WARNING);
+    expect(rowsOf(page)).toStrictEqual(['........', '.GGG.GG.', '.RRR.RR.', '.RRR.RR.', '.GGG.GG.', '.GGG.GG.', '........']);
+  });
+});
+
+describe('clips that leave nothing', () => {
+  it.each([
+    { name: 'two disjoint rectangles', clip: '0 0 2 2 re W n 4 4 2 2 re W n' },
+    { name: 'a rectangle of no area', clip: '2 2 0 0 re W n' },
+    { name: 'a diamond and a rectangle outside it', clip: `${DIAMOND} W n 0 0 1 1 re W n` },
+  ])('draws nothing under a clip of $name', ({ clip }) => {
+    const expected = ['........', '........', '........', '........', '........', '........'];
+    expect(drawn(render(`${clip} ${FILL_PAGE}`))).toStrictEqual(clean(expected));
+  });
+
+  it('draws nothing for a fill outside the clip', () => {
+    const expected = ['........', '........', '........', '........', '........', '........'];
+    expect(drawn(render('0 0 3 6 re W n 1 0 0 rg 5 0 3 6 re f'))).toStrictEqual(clean(expected));
+  });
+});
