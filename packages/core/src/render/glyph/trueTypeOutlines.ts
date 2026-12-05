@@ -69,7 +69,8 @@ export interface TrueTypeOutlines {
   readonly glyphCount: number;
   /**
    * The outline of a glyph from 0 to glyphCount − 1; an empty path for a glyph whose loca entry has no data.
-   * The points it reads and copies and the component records it walks are added to `work`; a component glyph read before, and a glyph read before as a component, are copied rather than read again, so a composite costs the points it copies, at most 4,096 for each byte of its own glyf entry.
+   * The points it reads from simple glyphs, the points it copies into composites and the points of the finished outline are added to `work.points`, and the component records it walks, those of a component copied rather than read included, to `work.components`.
+   * A component glyph read before, and a glyph read before as a component, are copied rather than read again while the components kept fit MAX_REUSED_POINTS. One outline adds at most (MAX_COMPONENT_DEPTH + 3) × MAX_OUTLINE_POINTS = 1,245,184 to `work.points`: MAX_OUTLINE_POINTS read from simple glyphs, as many copied at each of the MAX_COMPONENT_DEPTH + 1 levels a composite may stand at, and as many in the outline itself; a 16-byte composite entry can cost all of it.
    * Damaged glyph data throws ParseError with reason `font-truncated` or `font-invalid`; an outline past MAX_OUTLINE_POINTS points, MAX_OUTLINE_CONTOURS contours, MAX_OUTLINE_COMPONENTS component records or MAX_COMPONENT_DEPTH levels throws ResourceLimitError with reason `glyph-outline-points`, `glyph-outline-contours`, `glyph-outline-components` or `glyph-outline-depth`.
    */
   readonly outline: (glyph: number, work?: OutlineWork) => TrueTypeGlyph;
