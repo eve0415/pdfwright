@@ -581,7 +581,7 @@ describe('kept spaces', () => {
   });
 
   it('keeps no conversion of a Default space it does not use, so a space naming the same profile counts it', () => {
-    // DefaultCMYK names a three-component profile of 480 bytes, which DeviceCMYK cannot use; the ICCBased space then parses it for itself.
+    // DefaultCMYK names a three-component profile of 480 bytes, which DeviceCMYK cannot use; the ICCBased space then parses it for itself and counts it as twice its bytes.
     const { paints, warnings, colours } = paintsOf({
       pages: [
         { content: `${C1} k 0 0 1 1 re f /P cs 0.3 0.6 0.1 sc 0 0 1 1 re f`, resources: '/ColorSpace<</DefaultCMYK[/ICCBased 100 0 R]/P[/ICCBased 100 0 R]>>' },
@@ -591,7 +591,31 @@ describe('kept spaces', () => {
     expect(paints.map(shown)).toStrictEqual([C1_BUILT_IN, P3_COLOUR]);
     expect(warnings.map(warning => warning.kind)).toStrictEqual(['default-space-unusable']);
     expect(displayP3Bytes.length).toBe(480);
-    expect(colours.keptBytes).toBe(480);
+    expect(colours.keptBytes).toBe(2 * 480);
+  });
+
+  it('counts a profile that several kept spaces share once', () => {
+    // Three spaces, each its own array, name one profile of 480 bytes, counted once as twice its bytes.
+    const { paints, colours } = paintsOf({
+      pages: [
+        {
+          content: ['A', 'B', 'C'].map(name => `/${name} cs 0.3 0.6 0.1 sc 0 0 1 1 re f`).join(' '),
+          resources: '/ColorSpace<</A[/ICCBased 100 0 R]/B[/ICCBased 100 0 R]/C[/ICCBased 100 0 R]>>',
+        },
+      ],
+      objects: [iccStream(100, 3, displayP3Bytes)],
+    });
+    expect(paints.map(shown)).toStrictEqual([P3_COLOUR, P3_COLOUR, P3_COLOUR]);
+    expect(colours.keptBytes).toBe(2 * 480);
+  });
+
+  it('counts an unfiltered function stream as its own length, not the file it lies in', () => {
+    // A sampled function of 1,000 unfiltered samples: its function object, 3,072 bytes, and its 1,000 bytes.
+    const { colours } = paintsOf({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+      objects: [{ number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[1000]/BitsPerSample 8', '\u0000'.repeat(1000)) }],
+    });
+    expect(colours.keptBytes).toBe(3072 + 1000);
   });
 
   it('drops what it kept when an edit stores another object under a reference it read, or a new catalog', () => {
