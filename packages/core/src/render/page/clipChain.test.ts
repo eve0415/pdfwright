@@ -1,10 +1,20 @@
+import type { DrawClip } from '../../content/interpreter.ts';
+import type { RawPath } from '../../content/rawPath.ts';
 import type { RenderedPage } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { PATH_CLOSE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
+import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
+import { RenderMemory } from '../renderMemory.ts';
 import { renderPage } from '../renderPage.ts';
+
+import { ClipChain } from './clipChain.ts';
+import { TextDrawer } from './drawText.ts';
+import { GeometryError, pageTarget } from './pageRender.ts';
+import { RenderCharges } from './renderCharges.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
@@ -157,5 +167,68 @@ describe('clips that leave nothing', () => {
   it('draws nothing for a fill outside the clip', () => {
     const expected = ['........', '........', '........', '........', '........', '........'];
     expect(drawn(render('0 0 3 6 re W n 1 0 0 rg 5 0 3 6 re f'))).toStrictEqual(clean(expected));
+  });
+});
+
+// A chain on an 8 by 6 page whose device matrix is the identity, with the root clip it falls back to.
+const chainOf = () => {
+  const document = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })));
+  if (document === undefined) {
+    throw new Error('the document has no internals');
+  }
+  const surface = {
+    target: pageTarget(new Uint8ClampedArray(8 * 6 * 4), 8, 6),
+    memory: new RenderMemory(),
+    charges: new RenderCharges(),
+    guard: { left: -1, top: -1, right: 9, bottom: 7 },
+  };
+  const root = { rect: { left: 0, top: 0, right: 8, bottom: 6 } };
+  return { chain: new ClipChain(surface, root, [1, 0, 0, 1, 0, 0], new TextDrawer(document, undefined, () => undefined)), root };
+};
+
+describe('failed clip nodes', () => {
+  // A triangle whose points 1e300 map, under a matrix scaling by 1e300, to coordinates that are not finite, so that building its node throws before it charges anything.
+  const unbuildable: RawPath = {
+    matrix: [1e300, 0, 0, 1e300, 0, 0],
+    verbs: Uint8Array.of(PATH_MOVE, PATH_LINE, PATH_LINE, PATH_CLOSE),
+    points: Float64Array.of(0, 0, 1e300, 0, 0, 1e300),
+  };
+  const square: RawPath = {
+    matrix: [1, 0, 0, 1, 0, 0],
+    verbs: Uint8Array.of(PATH_MOVE, PATH_LINE, PATH_LINE, PATH_LINE, PATH_CLOSE),
+    points: Float64Array.of(1, 1, 3, 1, 3, 3, 1, 3),
+  };
+
+  // Each paint under a failed node adds one more node below the last, as `re W n` repeated without Q does: each walk reads the parent of the new node only, where walking up to the failed node would read 1 + 2 + … + 100 = 5,050 parents.
+  it('walks each node under a failed node once', () => {
+    const { chain, root } = chainOf();
+    const failed: DrawClip = { kind: 'path', path: unbuildable, rule: 'nonzero', parent: undefined };
+    expect(() => chain.clipFor(failed)).toThrow(GeometryError);
+    let reads = 0;
+    let parent = failed;
+    const results: Array<unknown> = [];
+    for (let index = 0; index < 100; index++) {
+      const above = parent;
+      const node: DrawClip = {
+        kind: 'path',
+        path: square,
+        rule: 'nonzero',
+        get parent() {
+          reads++;
+          return above;
+        },
+      };
+      results.push(chain.clipFor(node));
+      parent = node;
+    }
+    expect({ reads, results }).toStrictEqual({ reads: 100, results: Array.from({ length: 100 }, () => 'failed') });
+    expect(chain.clipFor(undefined)).toBe(root);
+  });
+
+  // The square's node is built under the root clip after a sibling chain failed, so a failure marks only its own chain.
+  it('builds a chain beside a failed node', () => {
+    const { chain } = chainOf();
+    expect(() => chain.clipFor({ kind: 'path', path: unbuildable, rule: 'nonzero', parent: undefined })).toThrow(GeometryError);
+    expect(chain.clipFor({ kind: 'path', path: square, rule: 'nonzero', parent: undefined })).toStrictEqual({ rect: { left: 1, top: 1, right: 3, bottom: 3 } });
   });
 });

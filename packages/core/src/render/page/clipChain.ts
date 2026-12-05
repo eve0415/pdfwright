@@ -61,14 +61,15 @@ const roundByte = (value: number): number => Math.floor(value + 0.5);
  * The clip of each paint, built from the interpreter's chain of clip nodes (ISO 32000-1:2008, 8.5.4) and kept per node while the node is in the current chain.
  * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once.
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
- * A node whose build fails throws to the paint that needed it and is remembered for the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
- * The failed nodes are held, one reference each, until `release` at the end of the call.
+ * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
+ * Each node found under a failed node is remembered as failed too, so that a later walk up a chain stops at the first such node: every node is walked a bounded number of times however deep the chain under a failed node grows.
+ * The failed nodes are held weakly, so that a node the content no longer reaches, once Q has restored the clip above it, can be collected.
  */
 export class ClipChain {
   private readonly nodes = new Map<DrawClip, BuiltNode>();
-  private readonly broken = new Set<DrawClip>();
+  private broken = new WeakSet<DrawClip>();
+  // The deepest node of the chain whose nodes are all built, or undefined for the root clip.
   private current: DrawClip | undefined;
-  private failed = false;
 
   private readonly surface: FillSurface;
   private readonly root: Clip;
@@ -85,11 +86,15 @@ export class ClipChain {
   /** The clip a paint under `node` is drawn with, `failed` when a node of its chain could not be built for an earlier paint; throws what building a node of a new chain throws. */
   clipFor(node: DrawClip | undefined): Clip | 'failed' {
     if (node === this.current) {
-      return this.failed ? 'failed' : this.clipOf(node);
+      return this.clipOf(node);
     }
     const unbuilt: Array<DrawClip> = [];
     let common = node;
     while (common !== undefined && !this.nodes.has(common)) {
+      if (this.broken.has(common)) {
+        this.fail(unbuilt);
+        return 'failed';
+      }
       unbuilt.push(common);
       common = common.parent;
     }
@@ -97,20 +102,19 @@ export class ClipChain {
     for (let old = this.current; old !== undefined && old !== common; old = old.parent) {
       this.drop(old);
     }
-    this.current = node;
-    // A failed node is never built, so a chain that contains one has it among its unbuilt nodes.
-    this.failed = unbuilt.some(next => this.broken.has(next));
-    if (this.failed) {
-      return 'failed';
-    }
-    for (const next of unbuilt.reverse()) {
+    this.current = common;
+    for (let index = unbuilt.length - 1; index >= 0; index--) {
+      const next = unbuilt[index];
+      if (next === undefined) {
+        break;
+      }
       try {
         this.nodes.set(next, this.build(next, this.clipOf(next.parent)));
       } catch (error: unknown) {
-        this.broken.add(next);
-        this.failed = true;
+        this.fail(unbuilt.slice(0, index + 1));
         throw error;
       }
+      this.current = next;
     }
     return this.clipOf(node);
   }
@@ -120,9 +124,14 @@ export class ClipChain {
     for (const node of this.nodes.keys()) {
       this.drop(node);
     }
-    this.broken.clear();
+    this.broken = new WeakSet();
     this.current = undefined;
-    this.failed = false;
+  }
+
+  private fail(nodes: ReadonlyArray<DrawClip>): void {
+    for (const node of nodes) {
+      this.broken.add(node);
+    }
   }
 
   private drop(node: DrawClip): void {
