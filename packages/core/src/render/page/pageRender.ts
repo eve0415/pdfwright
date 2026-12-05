@@ -1,0 +1,163 @@
+import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { Clip } from '../clip.ts';
+import type { RenderColours } from '../colour/renderColour.ts';
+import type { Bounds, DevicePath, FlatPath } from '../path.ts';
+import type { RenderMemory } from '../renderMemory.ts';
+import type { CoverageMode } from '../scan.ts';
+import type { RenderCharges } from './renderCharges.ts';
+import type { RenderWarningKind } from './renderWarnings.ts';
+
+import { clipCoverage } from '../clip.ts';
+import { compositeSpan } from '../composite.ts';
+import { coverageModeOf } from '../coverageMode.ts';
+import { flattenPath } from '../flatten.ts';
+import { guardBandPath } from '../guardBand.ts';
+import { bandPixels, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
+import { scanCoverage } from '../scan.ts';
+
+/** Where paints are composited: a straight-alpha RGBA buffer of `width` by `height` pixels that takes a band of coverage at a time. */
+export interface CompositeTarget {
+  readonly width: number;
+  readonly height: number;
+  /** Composites `colour`, sRGB bytes and an alpha from 0 to 255, through `coverage`, one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
+  composite(band: Bounds, coverage: Uint8Array, colour: readonly [red: number, green: number, blue: number, alpha: number]): void;
+}
+
+/** The page's RGBA buffer as a compositing target, Normal source-over (ISO 32000-1:2008, 11.3.6) row by row. */
+export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: number): CompositeTarget => ({
+  width,
+  height,
+  composite: (band, coverage, colour) => {
+    const stride = band.right - band.left;
+    for (let y = band.top; y < band.bottom; y++) {
+      const row = (y - band.top) * stride;
+      compositeSpan(rgba, y * width + band.left, coverage.subarray(row, row + stride), colour);
+    }
+  },
+});
+
+/**
+ * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject,, a fill of a device-space path at an sRGB colour and an alpha from 0 to 255 through the guard band, the coverage mode the path's winding allows, the clip and the charges a fill pays, and the paint's draw event sequence.
+ */
+export interface PageRender {
+  readonly target: CompositeTarget;
+  readonly clip: Clip;
+  readonly colours: RenderColours;
+  readonly memory: RenderMemory;
+  readonly document: DocumentInternals;
+  readonly charge: (bytes: number) => void;
+  readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  readonly fillPath: (path: DevicePath, colour: readonly [red: number, green: number, blue: number], alpha: number) => void;
+  /** The sequence of the draw event of the paint being drawn, which tells apart paints that carry no identity of their own, such as inline images. */
+  readonly sequence: number;
+}
+
+/** Carries a RangeError a render geometry module threw for one object's arguments, so that the object can be skipped while a RangeError from anywhere else still ends the call. */
+export class GeometryError extends Error {
+  constructor(error: RangeError) {
+    super(error.message, { cause: error });
+    this.name = 'GeometryError';
+  }
+}
+
+/** Runs a call into the render geometry modules, turning the RangeError it throws for one object's arguments, such as a coordinate that is not finite, into a GeometryError. */
+export const geometry = <T>(run: () => T): T => {
+  try {
+    return run();
+  } catch (error: unknown) {
+    if (error instanceof RangeError) {
+      throw new GeometryError(error);
+    }
+    throw error;
+  }
+};
+
+/** What filling a path draws into and pays with. */
+export interface FillSurface {
+  readonly target: CompositeTarget;
+  readonly memory: RenderMemory;
+  readonly charges: RenderCharges;
+  /** The buffer's pixel box widened by one pixel on every side: paths are projected onto it before flattening. */
+  readonly guard: Bounds;
+}
+
+/** The segments the scan converter visits in a flat path: each line and each subpath's closing line, implicit or not. */
+export const flatSegments = (path: FlatPath): number => path.subpaths.reduce((sum, { points }) => sum + points.length + 1, 0);
+
+// 64 sub-scanline samples a row, at the midpoints, as the overlapping scan takes them.
+const SUBROWS = 64;
+
+/** The sub-scanline samples the overlapping scan mode takes along the path's nonhorizontal edges within the band's rows: for an edge from y0 to y1, the samples (i + 0.5) / 64 with y0 ≤ y < y1 inside the band. */
+export const sampleVisits = (path: FlatPath, band: Bounds): number => {
+  let visits = 0;
+  const visit = (from: number, to: number): void => {
+    const top = Math.max(Math.min(from, to), band.top);
+    const bottom = Math.min(Math.max(from, to), band.bottom);
+    if (top < bottom) {
+      visits += Math.ceil(bottom * SUBROWS - 0.5) - Math.ceil(top * SUBROWS - 0.5);
+    }
+  };
+  for (const { start, points } of path.subpaths) {
+    let from = start.y;
+    for (const { y } of points) {
+      visit(from, y);
+      from = y;
+    }
+    visit(from, start.y);
+  }
+  return visits;
+};
+
+/**
+ * Scans `path` into `coverage` over `band` in `mode`, charging first the band's cells and, in overlapping mode, the sample-edge visits within it.
+ * scanCoverage reserves its own scratch: eight bytes per cell of the band in accumulate mode, eight bytes per column and 1,036 bytes in overlapping mode, released when it returns.
+ */
+export const chargedScan = (surface: FillSurface, path: FlatPath, band: Bounds, coverage: Uint8Array, mode: CoverageMode): void => {
+  if (mode === 'overlapping') {
+    surface.charges.visits(sampleVisits(path, band));
+  }
+  surface.charges.cells(bandPixels(band));
+  scanCoverage(path, band, coverage, surface.memory, mode);
+};
+
+/**
+ * Fills a device-space path at an sRGB colour and an alpha from 0 to 255 under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3).
+ * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel and scanned over its pixel box within the clip's and the buffer's.
+ * It charges 16 bytes per flattened segment, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited.
+ * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when the fill returns, a throw included; the scan's own scratch is reserved on top of it.
+ * An alpha of 0 draws and charges nothing. A RangeError from the geometry modules, for a coordinate that is not finite, becomes a GeometryError.
+ */
+export const fillDevicePath = (
+  surface: FillSurface,
+  path: DevicePath,
+  mode: CoverageMode | undefined,
+  clip: Clip,
+  colour: readonly [red: number, green: number, blue: number],
+  alpha: number,
+): void => {
+  if (alpha === 0) {
+    return;
+  }
+  geometry(() => {
+    const chosen = mode ?? coverageModeOf(path.subpaths);
+    const flat = flattenPath(guardBandPath(path, surface.guard));
+    surface.charges.segments(flatSegments(flat));
+    const { target } = surface;
+    let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
+    if (clip.mask !== undefined) {
+      band = intersectBounds(band, clip.mask.bounds);
+    }
+    band = intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
+    const pixels = bandPixels(band);
+    if (pixels === 0) {
+      return;
+    }
+    surface.charges.cells(pixels);
+    surface.memory.withBytes(pixels, () => {
+      const coverage = new Uint8Array(pixels);
+      chargedScan(surface, flat, band, coverage, chosen);
+      clipCoverage(clip, band, coverage);
+      target.composite(band, coverage, [colour[0], colour[1], colour[2], alpha]);
+    });
+  });
+};
