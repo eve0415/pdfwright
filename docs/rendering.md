@@ -22,7 +22,7 @@ Paths reaching far outside the page are projected onto a box one pixel larger th
 
 ## What is approximated
 
-Each approximation is reported with a warning, once per subject.
+Each approximation in this list is reported with a warning, once per subject.
 
 - **Transparency groups** are drawn directly onto the page, their paints at the alpha the enclosing groups fold into theirs, without the group's blend mode, soft mask or knockout. A group whose alpha is below 1, whose blend mode is not Normal, that has a soft mask or that is a knockout group raises `transparency-approximated`.
 - **Soft masks** are not applied. The content of a soft mask's group never reaches the page, and a paint whose graphics state has a soft mask is drawn unmasked, with `transparency-approximated`.
@@ -33,6 +33,8 @@ Each approximation is reported with a warning, once per subject.
 - **Images are not decoded yet.** Every image XObject, inline image and stencil mask (`ImageMask`) is drawn as a grey placeholder: its unit square filled in sRGB 128 128 128 at the paint's fill alpha, with one `image-not-drawn` warning per image. No image data is read beyond what the content interpreter reads.
 
 `fontProvider(font)` is called at most once per font in a call, only when the font's program as a whole cannot be drawn, with a `MissingFont` of the font's BaseFont (`name`), `subtype`, `reason` (`not-embedded`, `type1`, `cff2`, `unsupported-program` or `damaged`), the descriptor's `flags`, and for a Type 0 font the `ordering` of its CIDSystemInfo. It returns a font program or undefined. For a simple font, a returned sfnt is read as an embedded TrueType or OpenType program is, by its `glyf` or `CFF ` outlines, and anything else as a bare CFF program, through the same glyph selection as an embedded program. A font program from `fontProvider` replaces a missing Type 0 font only when it is a CID-keyed CFF program, bare or inside an OpenType font, whose charset maps the font's CIDs to glyphs, so a TrueType program offered for a missing CIDFontType2 font is not used and that font's glyphs are drawn as grey boxes with a `font-not-drawn` warning, since its CIDToGIDMap names glyphs of the missing program. `name` and `ordering` are read from the file and are untrusted: a provider that uses either as a path, a key or a lookup validates it first. What `fontProvider` throws propagates from `renderPage` unchanged.
+
+Two approximations raise no warning. Inside a Type 3 `d1` glyph procedure each paint is composited at the text's fill alpha on its own, so where paths of one glyph overlap they darken when that alpha is below 1, where Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 paint the procedure as one shape. An annotation's NoRotate flag (ISO 32000-1:2008, 12.5.3) is not applied, so on a rotated page such an annotation's appearance rotates with the page, as Ghostscript 10.05.1 draws it, where MuPDF 1.25.1 and Poppler 25.03 keep it upright.
 
 ## What is ignored
 
