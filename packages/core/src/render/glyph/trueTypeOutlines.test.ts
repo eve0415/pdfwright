@@ -1,3 +1,4 @@
+import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
 import type { SyntheticComponent, SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
 import type { GlyphPath } from './glyphPath.ts';
 import type { TrueTypeOutlines } from './trueTypeOutlines.ts';
@@ -431,11 +432,11 @@ describe('advance widths', () => {
 // A glyph with the advance 600 of the given glyph.
 const sameAdvance = (glyph: SyntheticGlyph): SyntheticGlyph => ({ ...glyph, advance: 600 });
 
-// A triangle of three on-curve points whose leftmost point is at x = xMin, with the header's xMin the same.
-const triangle = (xMin: number): SyntheticGlyph => ({
+// A triangle of three on-curve points whose leftmost point is at x = xMin and whose apex is at y = top, with the header's xMin the same.
+const triangle = (xMin: number, top = 100): SyntheticGlyph => ({
   advance: 600,
-  box: [xMin, 0, xMin + 100, 100],
-  contours: [[pt(xMin, 0), pt(xMin + 100, 0), pt(xMin + 50, 100)]],
+  box: [xMin, 0, xMin + 100, top],
+  contours: [[pt(xMin, 0), pt(xMin + 100, 0), pt(xMin + 50, top)]],
 });
 
 describe('the first phantom point', () => {
@@ -470,32 +471,59 @@ describe('the first phantom point', () => {
     expect(shapeOf(outlines, 3)).toEqual({ verbs: [M, L, L, Z], points: [4, 20, 44, 30, 24, 90] });
   });
 
-  it('does not move a glyph whose left side bearing hmtx does not hold, and moves it when it does', () => {
-    // hmtx is 12 bytes: the longHorMetrics of glyphs 0 and 1 at 0 and 4, and the leftSideBearings of glyphs 2 and 3 at 8 and 10; the bearings are far from the xMin of A (10) and B (5).
-    const glyphs = [EMPTY, sameAdvance(A), sameAdvance(B), sameAdvance(A)];
-    const bearings = { 1: 99, 2: 99, 3: 99 };
+  describe('for a glyph whose left side bearing hmtx does not hold', () => {
+    // hmtx is 12 bytes: the longHorMetrics of glyphs 0 and 1 at 0 and 4, and the leftSideBearings of glyphs 2 and 3 at 8 and 10.
+    // The xMins 400, 450 and 500 are far from 0 and from the bearings 97, 98 and 99, and the apexes 100, 200 and 300 tell the glyphs apart when each moves to the origin.
+    const glyphs = [EMPTY, triangle(400, 100), triangle(450, 200), triangle(500, 300)];
+    const bearings = { 1: 97, 2: 98, 3: 99 };
     const cut = (hmtxLength: number): TrueTypeOutlines => outlinesWithBearings(glyphs, bearings, { longMetrics: 2, hmtxLength });
-    // The bearing of glyph 1 is at bytes 6 and 7.
-    expect(shapeOf(cut(7), 1).points).toEqual(A_POINTS);
-    expect(shapeOf(cut(8), 1).points).toEqual([99, 20, 139, 30, 119, 90]);
-    // The bearing of glyph 2 is at bytes 8 and 9, and that of glyph 3 at bytes 10 and 11.
-    expect(shapeOf(cut(9), 2).points).toEqual([5, 5, 25, 15, 15, 45]);
-    expect(shapeOf(cut(10), 2).points).toEqual([99, 5, 119, 15, 109, 45]);
-    expect(shapeOf(cut(11), 3).points).toEqual(A_POINTS);
-    expect(shapeOf(cut(12), 3).points).toEqual([99, 20, 139, 30, 119, 90]);
+
+    it('takes the bearing as 0 when hmtx ends inside the long metric of the glyph, and reads it when the table holds it', () => {
+      // The advance of glyph 1 is at bytes 4 and 5 and its bearing at bytes 6 and 7.
+      expect(shapeOf(cut(7), 1).points).toEqual([0, 0, 100, 0, 50, 100]);
+      expect(shapeOf(cut(8), 1).points).toEqual([97, 0, 197, 0, 147, 100]);
+    });
+
+    it('takes the bearing as 0 when hmtx ends before the leftSideBearings entry of the glyph, and reads it when the table holds it', () => {
+      // The bearing of glyph 2 is at bytes 8 and 9, and that of glyph 3 at bytes 10 and 11.
+      expect(shapeOf(cut(9), 2).points).toEqual([0, 0, 100, 0, 50, 200]);
+      expect(shapeOf(cut(10), 2).points).toEqual([98, 0, 198, 0, 148, 200]);
+      expect(shapeOf(cut(11), 3).points).toEqual([0, 0, 100, 0, 50, 300]);
+      expect(shapeOf(cut(12), 3).points).toEqual([99, 0, 199, 0, 149, 300]);
+    });
+
+    it('takes the bearing as 0 when numberOfHMetrics is 0, whatever hmtx holds', () => {
+      // With no long metrics, a reader that ignored the count would find the bearing of glyph 1 at bytes 2 and 3, where 77 is written; its own entry holds 97.
+      const font = fontOf([EMPTY, triangle(400)]);
+      const hmtx = Uint8Array.from(findTable(font, 'hmtx') ?? []);
+      hmtx.set(u16(77), 2);
+      hmtx.set(u16(97), 6);
+      const hhea = Uint8Array.from(findTable(font, 'hhea') ?? []);
+      hhea.set([0, 0], 34);
+      const outlines = readTrueTypeOutlines(
+        tablesOf(
+          font,
+          new Map([
+            ['hmtx', hmtx],
+            ['hhea', hhea],
+          ]),
+        ),
+      );
+      expect(shapeOf(outlines, 1)).toEqual({ verbs: [M, L, L, Z], points: [0, 0, 100, 0, 50, 100] });
+    });
   });
 
   describe('for a glyph of a program with no horizontal metrics', () => {
-    // The bearing 99 is not the xMin of A (10), so that a bearing taken as 0, or read anyway, moves the outline.
-    const glyphs = [EMPTY, A];
-    const font = fontOf(glyphs);
+    // The bearing 99 is far from the xMin 400, so that a bearing taken as 0, or read anyway, moves the outline.
+    const font = fontOf([EMPTY, triangle(400)]);
     const hmtx = Uint8Array.from(findTable(font, 'hmtx') ?? []);
     hmtx.set(u16(99), 6);
     const hhea = Uint8Array.from(findTable(font, 'hhea') ?? []);
     const read = (replace: ReadonlyMap<string, Uint8Array | undefined>): TrueTypeOutlines => readTrueTypeOutlines(tablesOf(font, replace));
+    const stored = [400, 0, 500, 0, 450, 100];
 
     it('places the outline as it is stored when there is no hmtx table', () => {
-      expect(shapeOf(read(new Map([['hmtx', undefined]])), 1).points).toEqual(A_POINTS);
+      expect(shapeOf(read(new Map([['hmtx', undefined]])), 1).points).toEqual(stored);
     });
 
     it('places the outline as it is stored when there is no hhea table', () => {
@@ -509,7 +537,7 @@ describe('the first phantom point', () => {
           ),
           1,
         ).points,
-      ).toEqual(A_POINTS);
+      ).toEqual(stored);
     });
 
     it('places the outline as it is stored when hhea is shorter than 36 bytes, and moves it at 36', () => {
@@ -523,7 +551,7 @@ describe('the first phantom point', () => {
           ),
           1,
         ).points,
-      ).toEqual(A_POINTS);
+      ).toEqual(stored);
       expect(
         shapeOf(
           read(
@@ -534,23 +562,7 @@ describe('the first phantom point', () => {
           ),
           1,
         ).points,
-      ).toEqual([99, 20, 139, 30, 119, 90]);
-    });
-
-    it('places the outline as it is stored when numberOfHMetrics is 0', () => {
-      const none = Uint8Array.from(hhea);
-      none.set([0, 0], 34);
-      expect(
-        shapeOf(
-          read(
-            new Map([
-              ['hmtx', hmtx],
-              ['hhea', none],
-            ]),
-          ),
-          1,
-        ).points,
-      ).toEqual(A_POINTS);
+      ).toEqual([99, 0, 199, 0, 149, 100]);
     });
   });
 
@@ -669,18 +681,28 @@ describe('composite glyphs and the first phantom point', () => {
   });
 });
 
-// Glyph 1 has 65,533 points and glyph 2 is the component under test; glyph 3 places glyph 1, which a first call reads, and glyph 4 places glyph 2 twice.
+// Glyph 1 has 65,501 points, so that keeping it counts 16 + 65,501 = 65,517 units, and glyph 2 is the component under test; glyph 3 places glyph 1, which a first call reads, and glyph 4 places glyph 2 twice.
 const readingWithComponent = (points: number) => {
   const outlines = outlinesOf([
     EMPTY,
-    row(65_533),
+    row(65_501),
     row(points),
     { advance: 0, components: [place(1)] },
     { advance: 0, components: [place(2), place(2, [100, 0])] },
   ]);
   outlines.outline(3);
-  return workedOutline(outlines, 4);
+  const before = outlines.retained();
+  return { before, ...workedOutline(outlines, 4), after: outlines.retained() };
 };
+
+// Glyphs 1 to `count` have no data; glyph count + 1 places glyphs 1 to `kept` once each, and glyph count + 2 places glyphs kept + 1 to count.
+const emptyComponents = (count: number, kept: number): TrueTypeOutlines =>
+  outlinesOf([
+    EMPTY,
+    ...Array.from({ length: count }, () => EMPTY),
+    { advance: 0, components: Array.from({ length: kept }, (_, index) => place(index + 1)) },
+    { advance: 0, components: Array.from({ length: count - kept }, (_, index) => place(kept + index + 1)) },
+  ]);
 
 // Glyph 2 is 2,047 placements of A, so that each placement of it adds 1 + 2,047 = 2,048 records.
 const placementsOf = (...records: ReadonlyArray<SyntheticComponent>): ReadonlyArray<SyntheticGlyph> => [
@@ -689,6 +711,46 @@ const placementsOf = (...records: ReadonlyArray<SyntheticComponent>): ReadonlyAr
   { advance: 0, components: Array.from({ length: 2047 }, () => place(1)) },
   { advance: 0, components: records },
 ];
+
+// Glyphs 2 to 16 are a chain of 15 composites, glyph k + 1 placing glyph k, and glyph 17 places A 4,000 times.
+// Glyph 18, X, places the chain and glyph 17 in the order given, so that X walks 1 + 15 + 1 + 4,000 = 4,017 records and nests 16 levels of composites, itself included.
+// Glyph 19, Q, places X, which reaches the 16th level below Q and keeps X for reuse; glyph 20 places A `before` times; glyph 21, P, places glyph 20 and then X; glyph 22, P2, places P.
+// Below P2, X stands at level 2 and the lowest composite of the chain at level 17, which a reading with the chain first enters after 1 + 1 + before + 1 + 1 + 14 = before + 18 records; all of X would take P2 to before + 4,020 records.
+const limitFixture = (chainFirst: boolean, before: number): Uint8Array => {
+  const chain = Array.from({ length: 15 }, (_, index): SyntheticGlyph => ({ advance: 0, components: [place(index + 1)] }));
+  return fontOf([
+    EMPTY,
+    A,
+    ...chain,
+    { advance: 0, components: Array.from({ length: 4000 }, () => place(1)) },
+    { advance: 0, components: chainFirst ? [place(16), place(17)] : [place(17), place(16)] },
+    { advance: 0, components: [place(18)] },
+    { advance: 0, components: Array.from({ length: before }, () => place(1)) },
+    { advance: 0, components: [place(20), place(18)] },
+    { advance: 0, components: [place(21)] },
+  ]);
+};
+
+// The limit the outline of P2 is refused for, or 'drawn' when it is not refused.
+const refusalOf = (outlines: TrueTypeOutlines): ResourceLimitReason | 'drawn' => {
+  try {
+    outlines.outline(22);
+  } catch (error) {
+    if (error instanceof ResourceLimitError) {
+      return error.reason;
+    }
+    throw error;
+  }
+  return 'drawn';
+};
+
+// The limit P2 is refused for by a fresh value and by one that read Q first, with the records Q walked.
+const refusals = (font: Uint8Array) => {
+  const fresh = refusalOf(readTrueTypeOutlines(tablesOf(font)));
+  const afterQ = readTrueTypeOutlines(tablesOf(font));
+  const { work } = workedOutline(afterQ, 19);
+  return { qRecords: work.components, fresh, reused: refusalOf(afterQ) };
+};
 
 describe('component glyphs read before', () => {
   // Glyph 2 places A twice, glyph 3 places A once and glyph 4 places glyph 3 twice; glyph 5 places A at 5.
@@ -737,19 +799,39 @@ describe('component glyphs read before', () => {
     expect(work).toEqual({ points: 18, components: 4 });
   });
 
-  describe('up to MAX_REUSED_POINTS points', () => {
-    it('keeps a component that brings the total to 65,536 points', () => {
-      // Read once: 3, copied 3 and 3, the outline 6.
-      const { work, shape } = readingWithComponent(3);
+  describe('up to MAX_REUSED_POINTS units, each kept component counting 16 and its points', () => {
+    it('keeps a component that brings the total to 65,536 units', () => {
+      // 65,517 + 16 + 3 = 65,536. Read once: 3, copied 3 and 3, the outline 6.
+      const { before, work, shape, after } = readingWithComponent(3);
       expect(shape).toEqual({ verbs: [M, L, L, Z, M, L, L, Z], points: [0, 0, 1, 0, 2, 0, 100, 0, 101, 0, 102, 0] });
       expect(work).toEqual({ points: 15, components: 2 });
+      expect([before, after]).toEqual([65_517, 65_536]);
     });
 
-    it('does not keep a component that brings the total to 65,537 points, and reads it again', () => {
-      // Read twice: 4 and 4, copied 4 and 4, the outline 8; keeping it would give 20.
-      const { work, shape } = readingWithComponent(4);
+    it('does not keep a component that brings the total to 65,537 units, and reads it again', () => {
+      // 65,517 + 16 + 4 = 65,537. Read twice: 4 and 4, copied 4 and 4, the outline 8; keeping it would give 20.
+      const { before, work, shape, after } = readingWithComponent(4);
       expect(shape).toEqual({ verbs: [M, L, L, L, Z, M, L, L, L, Z], points: [0, 0, 1, 0, 2, 0, 3, 0, 100, 0, 101, 0, 102, 0, 103, 0] });
       expect(work).toEqual({ points: 24, components: 2 });
+      expect([before, after]).toEqual([65_517, 65_517]);
+    });
+
+    it('keeps 4,096 components with no points, which count 16 units each, and not one more', () => {
+      const outlines = emptyComponents(4097, 4096);
+      expect(outlines.retained()).toBe(0);
+      expect(workedOutline(outlines, 4098)).toEqual({ work: { points: 0, components: 4096 }, shape: { verbs: [], points: [] }, advance: 0 });
+      expect(outlines.retained()).toBe(65_536);
+      expect(workedOutline(outlines, 4099)).toEqual({ work: { points: 0, components: 1 }, shape: { verbs: [], points: [] }, advance: 0 });
+      expect(outlines.retained()).toBe(65_536);
+    });
+
+    it('keeps a component with no points that brings the total to 65,536 units after 4,095 others', () => {
+      // 4,095 × 16 = 65,520, and the last of the 4,096 brings 16 more.
+      const outlines = emptyComponents(4096, 4095);
+      outlines.outline(4097);
+      expect(outlines.retained()).toBe(65_520);
+      outlines.outline(4098);
+      expect(outlines.retained()).toBe(65_536);
     });
   });
 
@@ -802,6 +884,24 @@ describe('component glyphs read before', () => {
       const outlines = outlinesRead();
       expect(() => outlines.outline(22)).toThrow(ResourceLimitError);
       expect(() => outlines.outline(22)).toThrow(expect.objectContaining({ reason: 'glyph-outline-depth' }));
+    });
+  });
+
+  describe('against the limit a reading meets first', () => {
+    it('refuses for depth after reuse when a fresh reading meets the depth limit before the record limit', () => {
+      // The chain is entered at level 17 after 118 records, long before 4,096.
+      expect(refusals(limitFixture(true, 100))).toEqual({ qRecords: 4018, fresh: 'glyph-outline-depth', reused: 'glyph-outline-depth' });
+    });
+
+    it('refuses for the records after reuse when a fresh reading meets the record limit before the depth limit', () => {
+      // With glyph 17 placed first, the reading passes 4,096 records inside it, before it reaches the chain.
+      expect(refusals(limitFixture(false, 100))).toEqual({ qRecords: 4018, fresh: 'glyph-outline-components', reused: 'glyph-outline-components' });
+    });
+
+    it('refuses for depth when the chain is entered at the 4,096th record, and for the records at the 4,097th', () => {
+      // 4,078 + 18 = 4,096 records before the level-17 composite, and 4,079 + 18 = 4,097.
+      expect(refusals(limitFixture(true, 4078))).toEqual({ qRecords: 4018, fresh: 'glyph-outline-depth', reused: 'glyph-outline-depth' });
+      expect(refusals(limitFixture(true, 4079))).toEqual({ qRecords: 4018, fresh: 'glyph-outline-components', reused: 'glyph-outline-components' });
     });
   });
 });
