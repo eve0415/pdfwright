@@ -228,8 +228,11 @@ export const fontOutlines = (source: FontSource, font: FontModel, cache: GlyphOu
       }
       return encoding.kind === 'encoding' ? (encoding.glyphs[glyph.code] ?? 0) : encoding.detail;
     }
+    if (cff.charset.kind !== 'charset') {
+      return cff.charset.detail;
+    }
     const name = glyph.glyphName;
-    return name === undefined || cff.charset.kind !== 'charset' ? 0 : (cff.charset.glyphNamed(name) ?? 0);
+    return name === undefined ? 0 : (cff.charset.glyphNamed(name) ?? 0);
   };
 
   // The glyph index in a TrueType program, or a reason it has none.
