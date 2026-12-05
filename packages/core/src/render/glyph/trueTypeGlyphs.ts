@@ -21,10 +21,10 @@ const MAC_OS_ROMAN_ADDITIONS = [
   ['apple', 0xf0],
 ] as const;
 
-const MAC_OS_ROMAN_CODES: ReadonlyMap<string, number> = new Map([
-  ...MAC_ROMAN_ENCODING.flatMap((name, code) => (name === undefined ? [] : [[name, code] as const])),
-  ...MAC_OS_ROMAN_ADDITIONS,
-]);
+// A name MacRomanEncoding gives two codes, `space` at 0x20 and 0xCA, takes the first: Mac OS Roman puts the no-break space at 0xCA.
+const MAC_OS_ROMAN_CODES: ReadonlyMap<string, number> = new Map(
+  [...MAC_ROMAN_ENCODING.flatMap((name, code) => (name === undefined ? [] : [[name, code] as const])), ...MAC_OS_ROMAN_ADDITIONS].toReversed(),
+);
 
 // ISO 32000-1:2008, 9.6.6.4: the high bytes of the ranges a (3, 0) subtable's codes lie in, 0x0000 to 0x00FF, 0xF000 to 0xF0FF, 0xF100 to 0xF1FF and 0xF200 to 0xF2FF.
 const SYMBOL_RANGES = [0x00_00, 0xf0_00, 0xf1_00, 0xf2_00] as const;
