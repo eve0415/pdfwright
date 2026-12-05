@@ -25,7 +25,7 @@ import { pdfName } from '../../object/pdfObject.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 
-/** Something the resolver could not use as written, and what it did instead; it never throws for a damaged colour space or profile. */
+/** Something the resolver could not use as written, and what it did instead; it never throws for a damaged colour space or profile, except one whose reading passes a resource limit. */
 export interface RenderColourWarning {
   /**
    * `icc-profile-unusable`: an ICCBased profile that cannot be read or used, converted through its Alternate or the device space of its component count instead.
@@ -146,7 +146,7 @@ const level = (value: number): number => Math.round(unit(value) * 255);
 const packed = (red: number, green: number, blue: number): number => level(red) * 65_536 + level(green) * 256 + level(blue);
 const clamped = (value: number, minimum: number, maximum: number): number => (value > minimum ? (value < maximum ? value : maximum) : minimum);
 
-// Errors that mean a profile, a colour space dictionary or a function cannot be used as written, as opposed to a limit or a missing operation, which propagate.
+// Errors that mean a profile, a colour space dictionary or a function cannot be used as written, as opposed to a limit or a missing operation, which propagate. A profile whose reading passes a limit, such as a damaged tag count over 8,192, therefore ends the conversion rather than falling back to its Alternate: a limit is not damage, and every limit ends the operation that meets it.
 const unusable = (error: unknown): boolean => unreadable(error) || error instanceof InvalidProfileError || error instanceof InvalidArgumentError;
 
 const detailOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
