@@ -83,6 +83,9 @@ const windingAt = (subpaths: ReadonlyArray<ReadonlyArray<readonly [number, numbe
 // A rectangle from y = 0 to y = top, clockwise in a y-up frame.
 const under = (top: number): PathSubpath => polygon([0, 0], [0, top], [10, top], [10, 0]);
 
+// The mode coverageModeOf decides for a path, its work discarded.
+const modeOf = (subpaths: ReadonlyArray<PathSubpath>): ReturnType<typeof coverageModeOf> => coverageModeOf(subpaths, () => undefined);
+
 // The work coverageModeOf reports for a path, one entry per call of its charge.
 const charged = (subpaths: ReadonlyArray<PathSubpath>): Array<number> => {
   const calls: Array<number> = [];
@@ -92,39 +95,39 @@ const charged = (subpaths: ReadonlyArray<PathSubpath>): Array<number> => {
 
 describe('coverageModeOf', () => {
   it('accumulates a rectangle, a ring of cubics with an opposite counter, and disjoint same-wound squares', () => {
-    expect(coverageModeOf([square(0, 0, 4)])).toBe('accumulate');
-    expect(coverageModeOf([ring(0, 0, 10, false), ring(0, 0, 5, true)])).toBe('accumulate');
-    expect(coverageModeOf([ring(0, 0, 10, false), ring(0, 0, 5, true)].map(reflect))).toBe('accumulate');
-    expect(coverageModeOf([square(0, 0, 4), square(6, 1, 2)])).toBe('accumulate');
+    expect(modeOf([square(0, 0, 4)])).toBe('accumulate');
+    expect(modeOf([ring(0, 0, 10, false), ring(0, 0, 5, true)])).toBe('accumulate');
+    expect(modeOf([ring(0, 0, 10, false), ring(0, 0, 5, true)].map(reflect))).toBe('accumulate');
+    expect(modeOf([square(0, 0, 4), square(6, 1, 2)])).toBe('accumulate');
   });
 
   it('accumulates alternating nested squares and a ring with two counters', () => {
-    expect(coverageModeOf([square(0, 0, 9), square(1, 1, 7, false), square(2, 2, 5), square(3, 3, 3, false)])).toBe('accumulate');
-    expect(coverageModeOf([ring(0, 0, 20, false), ring(-8, 0, 5, true), ring(8, 0, 5, true)])).toBe('accumulate');
+    expect(modeOf([square(0, 0, 9), square(1, 1, 7, false), square(2, 2, 5), square(3, 3, 3, false)])).toBe('accumulate');
+    expect(modeOf([ring(0, 0, 20, false), ring(-8, 0, 5, true), ring(8, 0, 5, true)])).toBe('accumulate');
   });
 
   it('decides overlapping where subpaths cross, overlap or abut with opposite winding', () => {
-    expect(coverageModeOf([square(0, 0, 4), polygon([2, -1], [6, 2], [2, 5])])).toBe('overlapping');
-    expect(coverageModeOf([square(0, 0, 4), square(2, 2, 4)])).toBe('overlapping');
-    expect(coverageModeOf([square(0, 0, 4), square(4, 0, 4, false)])).toBe('overlapping');
-    expect(coverageModeOf([ring(0, 0, 10, false), ring(6, 0, 5, false)])).toBe('overlapping');
+    expect(modeOf([square(0, 0, 4), polygon([2, -1], [6, 2], [2, 5])])).toBe('overlapping');
+    expect(modeOf([square(0, 0, 4), square(2, 2, 4)])).toBe('overlapping');
+    expect(modeOf([square(0, 0, 4), square(4, 0, 4, false)])).toBe('overlapping');
+    expect(modeOf([ring(0, 0, 10, false), ring(6, 0, 5, false)])).toBe('overlapping');
   });
 
   it('decides overlapping for disjoint outermost subpaths of opposite orientation', () => {
-    expect(coverageModeOf([square(0, 0, 4), square(6, 0, 4, false)])).toBe('overlapping');
+    expect(modeOf([square(0, 0, 4), square(6, 0, 4, false)])).toBe('overlapping');
   });
 
   it('decides overlapping for nested subpaths of the same orientation', () => {
-    expect(coverageModeOf([square(0, 0, 9), square(2, 2, 5)])).toBe('overlapping');
-    expect(coverageModeOf([ring(0, 0, 10, false), ring(0, 0, 5, false)])).toBe('overlapping');
-    expect(coverageModeOf([square(0, 0, 9), square(1, 1, 7, false), square(2, 2, 5, false)])).toBe('overlapping');
+    expect(modeOf([square(0, 0, 9), square(2, 2, 5)])).toBe('overlapping');
+    expect(modeOf([ring(0, 0, 10, false), ring(0, 0, 5, false)])).toBe('overlapping');
+    expect(modeOf([square(0, 0, 9), square(1, 1, 7, false), square(2, 2, 5, false)])).toBe('overlapping');
   });
 
   it('decides overlapping for a cubic that rises past an outer edge only between its control points', () => {
     // The curve peaks at y = 9.5 inside the rectangle, while its control points reach y = 11 above it.
     const bump: PathSubpath = { start: point(6, 5), segments: [{ kind: 'cubic', first: point(6, 11), second: point(4, 11), end: point(4, 5) }], closed: false };
-    expect(coverageModeOf([polygon([0, 0], [10, 0], [10, 9.8], [0, 9.8]), bump])).toBe('overlapping');
-    expect(coverageModeOf([polygon([0, 0], [0, 9.8], [10, 9.8], [10, 0]), bump])).toBe('accumulate');
+    expect(modeOf([polygon([0, 0], [10, 0], [10, 9.8], [0, 9.8]), bump])).toBe('overlapping');
+    expect(modeOf([polygon([0, 0], [0, 9.8], [10, 9.8], [10, 0]), bump])).toBe('accumulate');
   });
 
   it('decides overlapping for a thin triangle far from the origin inside a square of the same orientation', () => {
@@ -134,14 +137,14 @@ describe('coverageModeOf', () => {
       [101_752_779.62736328, 102_784_184.43214482],
       [101_752_779.13119656, 102_784_184.53320491],
     );
-    expect(coverageModeOf([polygon([1e8, 1e8], [1.1e8, 1e8], [1.1e8, 1.1e8], [1e8, 1.1e8]), sliver])).toBe('overlapping');
+    expect(modeOf([polygon([1e8, 1e8], [1.1e8, 1e8], [1.1e8, 1.1e8], [1e8, 1.1e8]), sliver])).toBe('overlapping');
   });
 
   it('decides overlapping for a pentagram, a figure-eight and a contour traced twice', () => {
-    expect(coverageModeOf([polygon([0, -10], [6, 8], [-10, -3], [10, -3], [-6, 8])])).toBe('overlapping');
-    expect(coverageModeOf([polygon([0, 0], [4, 4], [4, 0], [0, 4])])).toBe('overlapping');
-    expect(coverageModeOf([polygon([0, 0], [4, 0], [4, 4], [0, 4], [0, 0], [4, 0], [4, 4], [0, 4])])).toBe('overlapping');
-    expect(coverageModeOf([square(0, 0, 4), square(0, 0, 4)])).toBe('overlapping');
+    expect(modeOf([polygon([0, -10], [6, 8], [-10, -3], [10, -3], [-6, 8])])).toBe('overlapping');
+    expect(modeOf([polygon([0, 0], [4, 4], [4, 0], [0, 4])])).toBe('overlapping');
+    expect(modeOf([polygon([0, 0], [4, 0], [4, 4], [0, 4], [0, 0], [4, 0], [4, 4], [0, 4])])).toBe('overlapping');
+    expect(modeOf([square(0, 0, 4), square(0, 0, 4)])).toBe('overlapping');
   });
 
   it('decides overlapping for a cubic that crosses its own chord and one that loops', () => {
@@ -151,17 +154,17 @@ describe('coverageModeOf', () => {
       closed: false,
     };
     const loop: PathSubpath = { start: point(0, 0), segments: [{ kind: 'cubic', first: point(12, 8), second: point(-8, 8), end: point(4, 0) }], closed: false };
-    expect(coverageModeOf([across])).toBe('overlapping');
-    expect(coverageModeOf([loop])).toBe('overlapping');
+    expect(modeOf([across])).toBe('overlapping');
+    expect(modeOf([loop])).toBe('overlapping');
     const bulge: PathSubpath = { start: point(0, 0), segments: [{ kind: 'cubic', first: point(1, 4), second: point(3, 4), end: point(4, 0) }], closed: false };
-    expect(coverageModeOf([bulge])).toBe('accumulate');
+    expect(modeOf([bulge])).toBe('accumulate');
   });
 
   it('splits a cubic six times to separate it from an edge and no more', () => {
     // The bump peaks at y = 9.13349 under the rectangle's top edge; its hull clears an edge at 9.1345 after six splits, and one at 9.1337 only after seven.
     const bump: PathSubpath = { start: point(6, 5), segments: [{ kind: 'cubic', first: point(7, 11), second: point(3, 10), end: point(4, 5) }], closed: false };
-    expect(coverageModeOf([under(9.1345), bump])).toBe('accumulate');
-    expect(coverageModeOf([under(9.1337), bump])).toBe('overlapping');
+    expect(modeOf([under(9.1345), bump])).toBe('accumulate');
+    expect(modeOf([under(9.1337), bump])).toBe('overlapping');
   });
 
   it('decides a single cubic whose end points coincide like any other simple closed curve', () => {
@@ -171,30 +174,30 @@ describe('coverageModeOf', () => {
       segments: [{ kind: 'cubic', first: point(10, 10), second: point(-10, 10), end: point(0, 0) }],
       closed: true,
     };
-    expect(coverageModeOf([teardrop])).toBe('accumulate');
-    expect(coverageModeOf([square(-5, -2, 12, false), teardrop])).toBe('accumulate');
-    expect(coverageModeOf([square(-5, -2, 12), teardrop])).toBe('overlapping');
-    expect(coverageModeOf([teardrop, square(3, 0, 2)])).toBe('accumulate');
-    expect(coverageModeOf([teardrop, square(1, 1, 2)])).toBe('overlapping');
+    expect(modeOf([teardrop])).toBe('accumulate');
+    expect(modeOf([square(-5, -2, 12, false), teardrop])).toBe('accumulate');
+    expect(modeOf([square(-5, -2, 12), teardrop])).toBe('overlapping');
+    expect(modeOf([teardrop, square(3, 0, 2)])).toBe('accumulate');
+    expect(modeOf([teardrop, square(1, 1, 2)])).toBe('overlapping');
   });
 
   it('ignores a subpath with two distinct points and keeps one with three collinear points', () => {
-    expect(coverageModeOf([square(0, 0, 4), polygon([-2, 2], [6, 2])])).toBe('accumulate');
+    expect(modeOf([square(0, 0, 4), polygon([-2, 2], [6, 2])])).toBe('accumulate');
     expect(
-      coverageModeOf([
+      modeOf([
         square(0, 0, 4),
         { start: point(-2, 2), segments: [{ kind: 'cubic', first: point(6, 2), second: point(-2, 2), end: point(6, 2) }], closed: true },
       ]),
     ).toBe('accumulate');
-    expect(coverageModeOf([square(0, 0, 4), polygon([-2, 2], [6, 2], [2, 2])])).toBe('overlapping');
-    expect(coverageModeOf([])).toBe('accumulate');
-    expect(coverageModeOf([polygon([1, 1], [1, 1])])).toBe('accumulate');
+    expect(modeOf([square(0, 0, 4), polygon([-2, 2], [6, 2], [2, 2])])).toBe('overlapping');
+    expect(modeOf([])).toBe('accumulate');
+    expect(modeOf([polygon([1, 1], [1, 1])])).toBe('accumulate');
   });
 
   it('decides a path at 1,024 segments and decides overlapping one segment past', () => {
-    expect(coverageModeOf([staircase(510, false)])).toBe('accumulate');
-    expect(coverageModeOf([staircase(510, true)])).toBe('overlapping');
-    expect(coverageModeOf([staircase(100, true)])).toBe('accumulate');
+    expect(modeOf([staircase(510, false)])).toBe('accumulate');
+    expect(modeOf([staircase(510, true)])).toBe('overlapping');
+    expect(modeOf([staircase(100, true)])).toBe('accumulate');
   });
 
   it('decides a path at 32,768 steps and decides overlapping one step past', () => {
@@ -204,10 +207,10 @@ describe('coverageModeOf', () => {
       return index % 2 === 0 ? polygon([0, -r], [r, 0], [0, r], [-r, 0]) : polygon([0, -r], [-r, 0], [0, r], [r, 0]);
     });
     // With a square far to the right, five steps: 25,878 + 6,384 + 3 × 167 + 5 = 32,768.
-    expect(coverageModeOf([...diamonds, ...triangles(167), square(2000, 0, 1)])).toBe('accumulate');
+    expect(modeOf([...diamonds, ...triangles(167), square(2000, 0, 1)])).toBe('accumulate');
     // A square's top and bottom edges overlap horizontally but not vertically, which is still a step: 25,878 + 6,384 + 3 × 99 + 5 × 42 = 32,769.
     const squares = Array.from({ length: 42 }, (_, j) => square(2000 + 5 * j, 0, 1));
-    expect(coverageModeOf([...diamonds, ...triangles(99), ...squares])).toBe('overlapping');
+    expect(modeOf([...diamonds, ...triangles(99), ...squares])).toBe('overlapping');
   });
 
   it('reports the steps it takes and the pieces each sweep places, and nothing for a path it decides without the test', () => {
@@ -218,11 +221,11 @@ describe('coverageModeOf', () => {
   it('decides overlapping for a coordinate past 1e150 or a non-finite one', () => {
     const past = 1e150 * (1 + Number.EPSILON);
     expect(past).toBeGreaterThan(1e150);
-    expect(coverageModeOf([polygon([0, 0], [1e150, 0], [0, -1e150])])).toBe('accumulate');
-    expect(coverageModeOf([polygon([0, 0], [past, 0], [0, -1e150])])).toBe('overlapping');
-    expect(coverageModeOf([polygon([0, 0], [1e150, 0], [0, -past])])).toBe('overlapping');
-    expect(coverageModeOf([polygon([0, 0], [Number.NaN, 0], [0, 4])])).toBe('overlapping');
-    expect(coverageModeOf([polygon([0, 0], [4, 0], [0, Number.POSITIVE_INFINITY])])).toBe('overlapping');
+    expect(modeOf([polygon([0, 0], [1e150, 0], [0, -1e150])])).toBe('accumulate');
+    expect(modeOf([polygon([0, 0], [past, 0], [0, -1e150])])).toBe('overlapping');
+    expect(modeOf([polygon([0, 0], [1e150, 0], [0, -past])])).toBe('overlapping');
+    expect(modeOf([polygon([0, 0], [Number.NaN, 0], [0, 4])])).toBe('overlapping');
+    expect(modeOf([polygon([0, 0], [4, 0], [0, Number.POSITIVE_INFINITY])])).toBe('overlapping');
   });
 
   describe('properties', () => {
@@ -242,7 +245,7 @@ describe('coverageModeOf', () => {
       let accumulated = 0;
       fc.assert(
         fc.property(fc.array(shape, { minLength: 1, maxLength: 3 }), shapes => {
-          if (coverageModeOf(shapes.map(points => polygon(...points))) === 'overlapping') {
+          if (modeOf(shapes.map(points => polygon(...points))) === 'overlapping') {
             return;
           }
           accumulated++;

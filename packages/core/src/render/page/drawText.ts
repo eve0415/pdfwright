@@ -19,6 +19,8 @@ import { fontOutlines } from '../glyph/fontOutlines.ts';
 import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
 
+import { chargeModeSteps } from './renderCharges.ts';
+
 const SUBTYPE = pdfName('Subtype').bytes;
 const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const FLAGS = pdfName('Flags').bytes;
@@ -260,7 +262,7 @@ export class TextDrawer {
       let mode = this.modes.get(result.path);
       if (mode === undefined) {
         // The winding condition survives every affine map, so it is decided once in glyph space.
-        mode = coverageModeOf(glyphSubpaths(result.path, [1, 0, 0, 1, 0, 0]));
+        mode = coverageModeOf(glyphSubpaths(result.path, [1, 0, 0, 1, 0, 0]), chargeModeSteps);
         this.modes.set(result.path, mode);
       }
       return { kind: 'outline', path: result.path, mode };

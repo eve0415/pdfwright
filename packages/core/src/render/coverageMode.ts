@@ -325,13 +325,13 @@ const separate = (contours: ReadonlyArray<Contour>, budget: Budget): boolean => 
  * An affine map preserves the condition, a reflection flipping every orientation together, so a glyph outline can be decided once in glyph space.
  * A path of more than 1,024 segments, implicit closing lines included, a coordinate beyond 1e150 in magnitude or a non-finite one is decided overlapping without the test.
  * The test is decided overlapping after 32,768 steps, where a step is a pair of pieces whose horizontal extents overlap in a sweep, and checking whether a subpath lies inside another costs one step per piece of the other.
- * `charge`, when given, is called once with the work the test did, unless it did none: the steps it took, plus one for each piece placed in each sweep, since a sweep sorts and walks every piece even where it takes no step.
+ * `charge` is called once with the work the test did, unless it did none: the steps it took, plus one for each piece placed in each sweep, since a sweep sorts and walks every piece even where it takes no step.
  */
-export const coverageModeOf = (subpaths: ReadonlyArray<PathSubpath>, charge?: (steps: number) => void): CoverageMode => {
+export const coverageModeOf = (subpaths: ReadonlyArray<PathSubpath>, charge: (steps: number) => void): CoverageMode => {
   const budget: Budget = { steps: MAX_STEPS, placed: 0 };
   const mode = decide(subpaths, budget);
   const work = MAX_STEPS - Math.max(0, budget.steps) + budget.placed;
-  if (charge !== undefined && work > 0) {
+  if (work > 0) {
     charge(work);
   }
   return mode;
