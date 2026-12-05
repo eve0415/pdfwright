@@ -219,10 +219,10 @@ interface Forwarded {
   readonly subject: string;
 }
 
-// The interpreter's details start with the operator that raised them and where it stands, `Do at offset 12 of content stream 0`, and a font's with the font's key, which is `objectNumber.generation` or `direct:` followed by the owner's `objectNumber.generation` and the resource name in hexadecimal.
+// The interpreter's details start with the operator that raised them and where it stands, `Do at offset 12 of content stream 0`, and a font's with the font's key, which holds no whitespace and is `objectNumber.generation`, `direct:` followed by the owner's `objectNumber.generation` and the resource name in hexadecimal, or for a font set by a graphics state's Font entry the same with `:ExtGState:` after the owner and the name, empty when the graphics state is indirect.
 const AT_OPERATOR = /^(\S+) at offset \d+ of [^:]*(?:: |$)/u;
 const MISSING_RESOURCE = /^\S+ at offset \d+ of [^:]*: the (\S+) resource ([^]*) is not (?:defined|a stream|a dictionary)$/u;
-const FONT_DETAIL = /^font (\d+\.\d+|direct:\d+\.\d+:[0-9a-f]*): /u;
+const FONT_DETAIL = /^font (\S+): /u;
 
 // The subject a forwarded warning deduplicates under: the font's key, so that it joins the renderer's own `font-not-drawn` for that font, the resource's category and name, or the operator, each without the content offset, so that a repeat is one warning.
 const fontSubject = (detail: string): string | undefined => FONT_DETAIL.exec(detail)?.[1];

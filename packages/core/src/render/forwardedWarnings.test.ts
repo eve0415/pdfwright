@@ -81,6 +81,50 @@ describe('warnings forwarded from the interpreter', () => {
     });
   });
 
+  describe('a font set by a graphics state', () => {
+    const BAD_ENCODING = '<</Type/Font/Subtype/TrueType/BaseFont/Helvetica/Encoding/NoSuchEncoding>>';
+    const NO_CMAP =
+      '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/90ms-RKSJ-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType2/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>/FontDescriptor<</Type/FontDescriptor/FontName/X/Flags 4/Ascent 800/Descent -200>>>>]>>';
+
+    it('reports a Type 0 font whose Encoding CMap is unavailable, from a direct graphics state', () => {
+      const page = render({
+        content: 'BT /G gs <82a0> Tj ET',
+        resources: `/ExtGState<</G<</Type/ExtGState/Font[${NO_CMAP} 10]>>>>`,
+      });
+      expect(page.warnings).toStrictEqual([
+        { kind: 'font-not-drawn', detail: 'font direct:3.0:ExtGState:47: the predefined CMap 90ms-RKSJ-H is not available' },
+      ]);
+    });
+
+    it('reports a Type 0 font whose Encoding CMap is unavailable, from an indirect graphics state', () => {
+      const page = render({
+        content: 'BT /G gs <82a0> Tj ET',
+        resources: '/ExtGState<</G 100 0 R>>',
+        objects: [{ number: 100, body: `<</Type/ExtGState/Font[${NO_CMAP} 10]>>` }],
+      });
+      expect(page.warnings).toStrictEqual([
+        { kind: 'font-not-drawn', detail: 'font direct:100.0:ExtGState:: the predefined CMap 90ms-RKSJ-H is not available' },
+      ]);
+    });
+
+    it('gives a font with an Encoding that cannot be read one warning, from a direct graphics state', () => {
+      const page = render({
+        content: 'BT /G gs (A) Tj ET',
+        resources: `/ExtGState<</G<</Type/ExtGState/Font[${BAD_ENCODING} 10]>>>>`,
+      });
+      expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program' }]);
+    });
+
+    it('gives a font with an Encoding that cannot be read one warning, from an indirect graphics state', () => {
+      const page = render({
+        content: 'BT /G gs (A) Tj ET',
+        resources: '/ExtGState<</G 100 0 R>>',
+        objects: [{ number: 100, body: `<</Type/ExtGState/Font[${BAD_ENCODING} 10]>>` }],
+      });
+      expect(page.warnings).toStrictEqual([{ kind: 'font-not-drawn', detail: 'Helvetica: not-embedded: the font embeds no program' }]);
+    });
+  });
+
   describe('a missing resource', () => {
     it('is one warning for the same XObject named twice, and the first offset is kept', () => {
       const page = render({ content: '/Missing Do /Missing Do' });
