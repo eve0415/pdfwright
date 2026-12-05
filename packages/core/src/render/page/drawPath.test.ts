@@ -479,6 +479,28 @@ describe('hairlines', () => {
     expect(drawn(page, expected)).toStrictEqual(clean(expected));
   });
 
+  // ISO 32000-1:2008, 8.4.3.6: a zero-length dash with projecting square caps paints a square as wide as the line, oriented along the path; [0 2] puts one at 1.5, 3.5, 5.5 and 7.5 along y = 3.5 (row 2 without the device prefix), each covering one pixel.
+  it('paints a square dot one pixel wide for each zero-length dash of a hairline', () => {
+    const page = renderRaw('0 w 2 J [0 2] 0 d', '1.5 3.5 m 7.5 3.5 l S', 8, 6);
+    const expected = ['........', '........', '.#.#.#.#', '........', '........', '........'];
+    expect(drawn(page, expected)).toStrictEqual(clean(expected));
+  });
+
+  // Under x' = x + 0.5y the user-space direction (−1, 2) of the line from (2.25, 2.5) is vertical on the page, so the square dot of its one zero-length dash, at device (3.5, 2.5), is axis-aligned and covers pixel (3, 2) exactly; a square turned to the user-space direction would cover parts of its neighbours.
+  it('orients the square dot of a hairline along the path on the page', () => {
+    const page = renderSheared('0 w 2 J [0 100] 0 d 2.25 2.5 m 1.25 4.5 l S', 8, 6);
+    const expected = ['........', '........', '...#....', '........', '........', '........'];
+    expect(drawn(page, expected)).toStrictEqual(clean(expected));
+  });
+
+  // ISO 32000-1:2008, 8.5.3.2: a degenerate subpath is painted as a dot only with round caps, and a dash pattern leaves it a dot.
+  it('paints the round dot of a degenerate subpath of a dashed hairline as of a solid one', () => {
+    const dashed = render('0 w 1 J [1 1] 0 d 3.5 2.5 m 3.5 2.5 l S', 8, 6);
+    const solid = render('0 w 1 J 3.5 2.5 m 3.5 2.5 l S', 8, 6);
+    expect({ warnings: dashed.warnings, rgba: [...dashed.rgba] }).toStrictEqual({ warnings: [], rgba: [...solid.rgba] });
+    expect(rowsOf(dashed, [])).toStrictEqual(['........', '........', '...b....', '........', '........', '........']);
+  });
+
   // Under x' = 2x a dashed hairline along y = 1.5 is dashed in user space, 4 pixels on and 2 off, and a vertical one at x = 2.25 lies in column 4, still one pixel wide rather than two.
   it('keeps a hairline one device pixel wide under the stretch', () => {
     const expected = ['............', '####..####..', '............', '............', '....#.......', '....#.......', '....#.......', '............'];

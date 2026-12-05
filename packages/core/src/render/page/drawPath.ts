@@ -2,14 +2,13 @@ import type { LineStyle } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { RawPath } from '../../content/rawPath.ts';
 import type { Clip } from '../clip.ts';
-import type { StrokeLine } from '../dash.ts';
-import type { Bounds, DevicePath, FillRule, FlatPath, FlatSubpath, PathSegment, PathSubpath, Point } from '../path.ts';
+import type { StrokeRun } from '../dash.ts';
+import type { Bounds, DevicePath, FillRule, FlatPath, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { FillSurface } from './pageRender.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { DashPattern } from '../dash.ts';
 import { flattenPath } from '../flatten.ts';
 import { MAX_PATH_SEGMENTS } from '../path.ts';
 import { strokePath } from '../stroke.ts';
@@ -100,34 +99,13 @@ const CAPS = ['butt', 'round', 'square'] as const;
 const JOINS = ['miter', 'round', 'bevel'] as const;
 const SQRT2 = Math.sqrt(2);
 
-// The lines of a flat subpath, closing line included, without lines of no length, as the stroker reads them.
-const linesOf = ({ start, points, closed }: FlatSubpath): ReadonlyArray<StrokeLine> => {
-  const lines: Array<StrokeLine> = [];
-  const add = (from: Point, to: Point): void => {
-    const dx = to.x - from.x;
-    const dy = to.y - from.y;
-    const scale = Math.max(Math.abs(dx), Math.abs(dy));
-    if (scale === 0) {
-      return;
-    }
-    const x = dx / scale;
-    const y = dy / scale;
-    const length = Math.sqrt(x * x + y * y);
-    const distance = scale * length;
-    if (!Number.isFinite(distance)) {
-      throw new RangeError('The stroke segment length must be finite.');
-    }
-    lines.push({ from, to, direction: { x: x / length, y: y / length }, length: distance });
-  };
-  let from = start;
-  for (const to of points) {
-    add(from, to);
-    from = to;
-  }
-  if (closed) {
-    add(from, start);
-  }
-  return lines;
+// The unit vector along a nonzero vector, scaled by its largest coordinate first so that neither square overflows or underflows.
+const unitOf = ({ x, y }: Point): Point => {
+  const scale = Math.max(Math.abs(x), Math.abs(y));
+  const u = x / scale;
+  const v = y / scale;
+  const length = Math.sqrt(u * u + v * v);
+  return { x: u / length, y: v / length };
 };
 
 const controlBox = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined => {
@@ -233,21 +211,21 @@ export const strokeUserPath = (
     const unscale: Matrix = [a / s, b / s, c / s, d / s, e, f];
     const toPixels = ({ x, y }: Point): Point => mapPoint(unscale, { x, y });
     if (width === 0) {
-      const pattern = new DashPattern(
-        line.dash.map(length => length * s),
-        line.dashPhase * s,
-      );
-      const runs: Array<FlatSubpath> = [];
-      for (const subpath of scaled.subpaths) {
-        for (const run of pattern.runs(linesOf(subpath), subpath.closed)) {
-          const [first, ...rest] = run.points.map(toPixels);
-          if (first !== undefined) {
-            // A run of one point is a zero-length dash, which the stroker caps as a dot.
-            runs.push({ start: first, points: rest.length === 0 ? [first] : rest, closed: run.closed });
-          }
-        }
-      }
-      const outline = strokePath({ subpaths: runs, fillRule: 'nonzero' }, { width: 0, cap, join, miterLimit: limit });
+      // The runs are cut in scaled user space and stroked in device space, each zero-length run keeping its direction, so that a square cap orients its dot along the path (8.4.3.6).
+      const linear: Matrix = [unscale[0], unscale[1], unscale[2], unscale[3], 0, 0];
+      const mapRun = ({ points, closed, direction }: StrokeRun): StrokeRun =>
+        direction === undefined
+          ? { points: points.map(toPixels), closed }
+          : { points: points.map(toPixels), closed, direction: unitOf(mapPoint(linear, direction)) };
+      const outline = strokePath(scaled, {
+        width: 0,
+        cap,
+        join,
+        miterLimit: limit,
+        dash: line.dash.map(length => length * s),
+        phase: line.dashPhase * s,
+        runMap: mapRun,
+      });
       fillDevicePath(surface, flatToDevice(outline), outline.coverageMode, clip, colour, alpha);
       return;
     }

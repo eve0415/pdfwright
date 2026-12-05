@@ -17,6 +17,8 @@ export interface StrokeStyle {
   readonly miterLimit?: number;
   readonly dash?: ReadonlyArray<number>;
   readonly phase?: number;
+  /** With a dash pattern, maps each dash run, and the dot of each degenerate subpath, from the space the pattern is measured in to the space the pen strokes in, direction included; unchanged when absent. */
+  readonly runMap?: (run: StrokeRun) => StrokeRun;
 }
 
 const dot = (a: Point, b: Point): number => a.x * b.x + a.y * b.y;
@@ -378,13 +380,17 @@ interface StrokeOutline extends FlatPath {
  * The forward and reverse line lists hold one record per noncoincident segment.
  * Dash runs hold up to two points per dash step, and all output contours together hold at most 65,536 points.
  */
-export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter', miterLimit = 10, dash = [], phase = 0 }: StrokeStyle): StrokeOutline => {
+export const strokePath = (
+  path: FlatPath,
+  { width, cap = 'butt', join = 'miter', miterLimit = 10, dash = [], phase = 0, runMap }: StrokeStyle,
+): StrokeOutline => {
   if (!Number.isFinite(width) || width < 0 || !Number.isFinite(miterLimit) || miterLimit < 1) {
     throw new RangeError('Invalid stroke width or miter limit.');
   }
   // ISO 32000-1:2008, 8.4.3.2 defines a device hairline for zero width.
   const pen = { radius: width === 0 ? 0.5 : width / 2, cap, join, miterLimit };
   const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase);
+  const mapRun = pattern === undefined || runMap === undefined ? (run: StrokeRun): StrokeRun => run : runMap;
   const subpaths: Array<FlatSubpath> = [];
   let overlapping = path.subpaths.length > 1 || pattern !== undefined;
   const input = new PathSegments();
@@ -415,15 +421,13 @@ export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter'
     const lines = linesOf(start, points, closed);
     if (lines.length === 0) {
       if (closed || points.length !== 0) {
-        polygon(emit => {
-          dotOutline(emit, start, pen, undefined);
-        });
+        strokeRun(mapRun({ points: [start], closed: false }), pen, polygon);
       }
     } else if (pattern === undefined) {
       overlapping = outline(lines, closed, pen, polygon) || overlapping;
     } else {
       for (const run of pattern.runs(lines, closed)) {
-        strokeRun(run, pen, polygon);
+        strokeRun(mapRun(run), pen, polygon);
       }
     }
   }
