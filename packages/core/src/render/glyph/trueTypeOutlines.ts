@@ -121,13 +121,13 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
   const longMetrics = hhea === undefined || hhea.length < 36 ? 0 : sfntReader(hhea).u16(34);
   const metrics = hmtx === undefined ? undefined : sfntReader(hmtx);
 
-  // The left side bearing of a glyph from its longHorMetric, or from leftSideBearings past numberOfHMetrics; undefined where the table does not hold it.
+  // The left side bearing of a glyph from its longHorMetric, or from leftSideBearings past numberOfHMetrics. A bearing the hmtx table does not hold, because numberOfHMetrics is 0 or the table ends early, is 0, as FreeType (tt_face_get_metrics), MuPDF, Ghostscript and Poppler read it. With no hhea or hmtx table there is no bearing and the outline stays where it is stored: engines disagree there, FreeType, MuPDF and Poppler refusing such a font and Ghostscript taking the bearing as 0.
   const sideBearingOf = (glyph: number): number | undefined => {
-    if (metrics === undefined || longMetrics === 0 || hmtx === undefined) {
+    if (metrics === undefined || hmtx === undefined || hhea === undefined || hhea.length < 36) {
       return undefined;
     }
     const at = glyph < longMetrics ? 4 * glyph + 2 : 4 * longMetrics + 2 * (glyph - longMetrics);
-    return at + 2 <= hmtx.length ? signed16(metrics.u16(at)) : undefined;
+    return longMetrics > 0 && at + 2 <= hmtx.length ? signed16(metrics.u16(at)) : 0;
   };
 
   // The advance of a glyph from its longHorMetric, or the last one's past numberOfHMetrics; undefined where the table does not hold it.
@@ -360,7 +360,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     return { raw: result, metrics, records: placed.count - recordsBefore, depth };
   };
 
-  // The x a glyph's outline moves by so that its first phantom point, pp1 = xMin − lsb from the glyph's glyf header and hmtx entry, lands on the origin (the OpenType specification's glyf chapter, "Phantom points"); 0 for a glyph with no glyf data or no hmtx entry.
+  // The x a glyph's outline moves by so that its first phantom point, pp1 = xMin − lsb from the glyph's glyf header and hmtx entry, lands on the origin (the OpenType specification's glyf chapter, "Phantom points"); 0 for a glyph with no glyf data or a program with no hhea or hmtx table.
   const originShift = (glyph: number): number => {
     const start = location(glyph);
     const lsb = sideBearingOf(glyph);
