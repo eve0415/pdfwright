@@ -1,4 +1,4 @@
-import type { RenderedPage } from './renderPage.ts';
+import type { RenderedPage, RenderPageOptions } from './renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -32,15 +32,19 @@ const bytes = textPdfBytes({
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
-const rendered = (options: object): RenderedPage => renderPage(loadDocument(bytes), 0, { size: PPI_72, ...options });
+const rendered = (options: RenderPageOptions): RenderedPage => renderPage(loadDocument(bytes), 0, { size: PPI_72, ...options });
 
-// The InvalidArgumentError fields a render with maxFontBytes at `value` throws, or undefined when it returns.
-const refused = (value: unknown): unknown => {
+// The reason and argument of the InvalidArgumentError a render with maxFontBytes at `value` throws, or `drawn` when it returns.
+const refused = (value: unknown): readonly [string | undefined, string | undefined] | 'drawn' => {
   try {
+    // @ts-expect-error -- a caller without type checking can pass any value.
     rendered({ maxFontBytes: value });
-    return undefined;
+    return 'drawn';
   } catch (error: unknown) {
-    return error instanceof InvalidArgumentError ? [error.reason, error.argument] : error;
+    if (error instanceof InvalidArgumentError) {
+      return [error.reason, error.argument];
+    }
+    throw error;
   }
 };
 
