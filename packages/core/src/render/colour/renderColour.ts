@@ -64,7 +64,7 @@ export interface ColourConverter {
   readonly ranges: ReadonlyArray<number>;
   /** A colour's components, in their ranges, as 8-bit sRGB packed into one number: red × 65,536 + green × 256 + blue. */
   readonly toSrgb: (components: ReadonlyArray<number>) => number;
-  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise. */
+  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise. */
   readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number) => SampleRowConverter;
 }
 
