@@ -234,3 +234,35 @@ it('keeps the exact endpoint of an edge that finishes at the left crop', () => {
   const shape = [polygon(point(-1, 1), point(0, y), point(1, 1))];
   expect(draw(shape, { left: 0, top: 0, right: 1, bottom: 1 })).toStrictEqual([128]);
 });
+
+// The vertex lies exactly on the first sub-scanline midpoint of row 1, where one edge ends and the next begins.
+const vertexOnSample = polygon(point(0.5, 0.25), point(3.5, 1 + 0.5 / 64), point(0.5, 3.5));
+
+it.each<FillRule>(['nonzero', 'even-odd'])('counts an edge that ends or begins on a sub-scanline once beside another subpath under %s', fillRule => {
+  const band = { left: 0, top: 0, right: 6, bottom: 4 };
+  const right = rectangle(4.25, 0.5, 5.75, 2.5);
+  const reversed = polygon(right.start, ...right.points.toReversed());
+  const alone = draw([vertexOnSample], band, fillRule, 'overlapping');
+  // The subpaths share no pixel column, so each column keeps the coverage of the subpath in it.
+  for (const second of [right, reversed]) {
+    const separate = draw([second], band, fillRule, 'overlapping');
+    const expected = alone.map((level, i) => (i % 6 < 4 ? level : (separate[i] ?? 0)));
+    expect(draw([vertexOnSample, second], band, fillRule, 'overlapping')).toStrictEqual(expected);
+  }
+  expect(alone).toStrictEqual([88, 127, 62, 7, 0, 0, 128, 255, 204, 27, 0, 0, 128, 170, 10, 0, 0, 0, 37, 1, 0, 0, 0, 0]);
+});
+
+it('reserves the overlapping scan columns and its crossing order buckets', () => {
+  const band = { left: 0, top: 0, right: 4, bottom: 2 };
+  const shape = { fillRule: 'nonzero', subpaths: [rectangle(0.5, 0.25, 3.5, 1.75)] } as const;
+  const scan = (maxRenderBytes: number): Array<number> => {
+    const output = new Uint8Array(8);
+    scanCoverage(shape, band, output, new RenderMemory({ maxRenderBytes }), 'overlapping');
+    return [...output];
+  };
+  // Four columns of eight bytes, plus 257 four-byte bucket starts and one eight-byte key.
+  expect(scan(4 * 8 + 1036)).toStrictEqual([96, 191, 191, 96, 96, 191, 191, 96]);
+  const under = (): Array<number> => scan(4 * 8 + 1035);
+  expect(under).toThrow(ResourceLimitError);
+  expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+});
