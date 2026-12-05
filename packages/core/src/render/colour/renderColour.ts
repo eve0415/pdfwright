@@ -32,7 +32,6 @@ export interface RenderColourWarning {
    * `calibrated-space-unusable`: a CalGray or CalRGB space whose dictionary cannot be used, converted as the device space of its component count.
    * `default-space-unusable`: a DefaultGray, DefaultRGB or DefaultCMYK space that cannot be read or has another number of components, ignored.
    * `output-intent-unusable`: an output intent profile that cannot be read or used, ignored.
-   * `default-cmyk-profile-unusable`: the CMYK profile given in the options cannot be used for DeviceCMYK, the built-in default CMYK profile is used instead.
    * `indexed-lookup-short`: an Indexed lookup shorter than m × (hival + 1) bytes, whose missing bytes are taken as 0.
    * `tint-transform-failed`: a tint transform that failed for a colour, which then takes the alternate space's minimum of each component.
    * `colour-space-unreadable`: a colour space that cannot be read at all, which paints nothing.
@@ -42,7 +41,6 @@ export interface RenderColourWarning {
     | 'calibrated-space-unusable'
     | 'default-space-unusable'
     | 'output-intent-unusable'
-    | 'default-cmyk-profile-unusable'
     | 'indexed-lookup-short'
     | 'tint-transform-failed'
     | 'colour-space-unreadable';
@@ -288,7 +286,7 @@ const retained = (view: Uint8Array): number => view.buffer.byteLength;
 export interface RenderColoursOptions {
   /** `honour` (the default) reads the document's output intent; `ignore` reads none, for DeviceGray, DeviceRGB and DeviceCMYK alike. */
   readonly outputIntent?: 'honour' | 'ignore';
-  /** A parsed CMYK profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile. */
+  /** A parsed CMYK profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile; what building its transform throws propagates from the first DeviceCMYK conversion, which renderPage never reaches, since it builds that transform when it checks its options. */
   readonly defaultCmykProfile?: IccProfile;
 }
 
@@ -474,20 +472,9 @@ export class RenderColours {
     return converter;
   }
 
-  // The caller's CMYK profile, else the built-in one; a caller's profile that cannot convert DeviceCMYK is reported and the built-in one used.
+  // The caller's CMYK profile, else the built-in one; what building a transform from the caller's profile throws propagates, since the caller vouches for it.
   private cmykConverter(): Converter {
-    const given = this.options.defaultCmykProfile;
-    if (given !== undefined) {
-      try {
-        return this.transform({ kind: 'icc', profile: given }, 4, unitRanges(4));
-      } catch (error: unknown) {
-        if (!unusable(error)) {
-          throw error;
-        }
-        this.warn('default-cmyk-profile-unusable', detailOf(error), error);
-      }
-    }
-    return this.transform({ kind: 'icc', profile: defaultCmykProfile() }, 4, unitRanges(4));
+    return this.transform({ kind: 'icc', profile: this.options.defaultCmykProfile ?? defaultCmykProfile() }, 4, unitRanges(4));
   }
 
   private deviceSpace(family: DeviceFamily, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {

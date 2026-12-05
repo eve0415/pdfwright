@@ -18,6 +18,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { InvalidProfileError } from '../../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
@@ -926,9 +927,9 @@ describe('options', () => {
     ]);
   });
 
-  it('uses the built-in profile, with a warning, for a given profile that cannot convert DeviceCMYK', () => {
-    const { paints, warnings } = paintsOf({ pages: [{ content: `${paintC1} ${paintC1}` }] }, { defaultCmykProfile: parseIccProfile(displayP3Bytes) });
-    expect(paints.map(shown)).toStrictEqual([expectedBuiltIn, expectedBuiltIn]);
-    expect(warnings).toStrictEqual([expect.objectContaining({ kind: 'default-cmyk-profile-unusable', reason: 'channel-mismatch' })]);
+  it('throws what building a transform from a given profile that cannot convert DeviceCMYK throws', () => {
+    const options = { defaultCmykProfile: parseIccProfile(displayP3Bytes) };
+    expect(() => paintsOf({ pages: [{ content: paintC1 }] }, options)).toThrow(InvalidProfileError);
+    expect(() => paintsOf({ pages: [{ content: paintC1 }] }, options)).toThrow(expect.objectContaining({ reason: 'channel-mismatch' }));
   });
 });
