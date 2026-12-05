@@ -946,6 +946,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `calculator-stack-values` — More than 100 values on the calculator operand stack, including the initial inputs.
 - `calculator-tokens` — Tokens in calculator function source.
 - `carrier-walk-steps` — Steps spent walking resource carriers.
+- `clip-glyphs` — Glyphs one page adds to clips for drawing, at most 262,144.
 - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
 - `cmap-entries` — Definitions and array destinations read from one CMap.
 - `cmap-variation-entries` — Selector records, ranges and mappings in a TrueType format 14 cmap.
@@ -1016,6 +1017,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `native-group-depth` — Levels of Illustrator native groups and clipping groups.
 - `object-values` — Values in one content operand, including its root value.
 - `optional-content-entries` — Array entries read from optional content structures in one inspection, such as one `extractText` call: OCProperties OCGs, the default configuration's ON, OFF, Intent and AS arrays, the categories of a Print usage application once more for each group it names, membership dictionary OCGs and visibility expression elements.
+- `path-points` — Points one path keeps for drawing, at most 1,048,576.
 - `read-refused` — A loaded document's `beforeRead` callback threw before a parse of an object or a decode of an object stream; the thrown value is the error's `cause`.
 - `recursive-form` — A form XObject paints itself through Do operators.
 - `reference-cycle-steps` — Work spent describing reference cycles during comparison.

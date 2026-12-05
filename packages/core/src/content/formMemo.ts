@@ -106,6 +106,9 @@ const STATE = {
   // Paints read only whether a soft mask or a transfer function is set; a soft mask's own group is drawn where gs sets it.
   softMask: state => flag(state.softMask !== undefined),
   transfer: state => flag(state.transfer !== undefined),
+  // Kept only for a draw handler, which a memoised interpretation refuses.
+  line: undefined,
+  drawClip: undefined,
   group: ({ group }) => `${num(group.alpha)},${text(group.blendMode)},${flag(group.softMasked)},${flag(group.transfer !== undefined)}`,
 } as const satisfies { readonly [Field in keyof GraphicsState]-?: StateField };
 
