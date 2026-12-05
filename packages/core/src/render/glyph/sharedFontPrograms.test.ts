@@ -3,13 +3,14 @@ import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
-import type { FontOutlines, GlyphOutlineResult, KeptProgram } from './fontOutlines.ts';
+import type { FontOutlines, GlyphOutlineResult, KeptProgram, ProgramStatus } from './fontOutlines.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
 import { FontCache } from '../../font/loadFont.ts';
 import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
@@ -193,6 +194,27 @@ describe('font programs shared through one store', () => {
     expect(inOperation(() => kindOf(refused.outline(glyphA(fontAt(past, 10)))))).toBe(
       `not-kept: the font program with its cmap subtable lookups counts ${String(KEPT_BYTES(data) + LOOKUP_BYTES)} bytes, which does not fit the ${String(KEPT_BYTES(data) + LOOKUP_BYTES - 1)} bytes held for font programs`,
     );
+  });
+});
+
+describe('a compressed program decoding past the store', () => {
+  it('keeps a FlateDecode program decoding to the bytes the store holds, and not one decoding to a byte more, when the document allows more', () => {
+    const data = program(0);
+    const objects = [...trueTypeFont(10, 100), { number: 100, body: streamBody('/Filter/FlateDecode', latin1Text(deflateZlib(data))) }];
+    const status = (maxBytes: number): ProgramStatus => {
+      const source = fontDocument(objects);
+      const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(maxBytes));
+      return inOperation(() => outlines.program());
+    };
+    // At the data's length the decode fits and the count does not; a byte less and the inflate passes the bound.
+    expect(status(data.length)).toStrictEqual({
+      kind: 'not-kept',
+      detail: `the font program counts ${String(KEPT_BYTES(data))} bytes, which does not fit the ${String(data.length)} bytes held for font programs`,
+    });
+    expect(status(data.length - 1)).toStrictEqual({
+      kind: 'not-kept',
+      detail: `the decoded font program passes the ${String(data.length - 1)} bytes held for font programs`,
+    });
   });
 });
 
