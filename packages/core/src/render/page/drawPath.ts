@@ -56,18 +56,21 @@ export const rawSubpaths = (path: RawPath): ReadonlyArray<PathSubpath> => {
 };
 
 /**
- * Throws ResourceLimitError `render-path-segments` for a recorded path of more lines and curves than a flattened path holds, 65,536, before any of its points is mapped: each line and curve flattens to at least one segment.
+ * Throws ResourceLimitError `render-path-segments` for a recorded path of more segments than a flattened path holds, 65,536, before any of its points is mapped: each line and curve flattens to at least one segment, and each closed subpath adds its closing segment.
  * The count is of the recorded segments, so a path past it is refused even where the guard band would merge its lines far outside the page.
  */
 export const checkRecordedSegments = (path: RawPath): void => {
   let segments = 0;
   for (const verb of path.verbs) {
-    if (verb === PATH_LINE || verb === PATH_CURVE) {
+    if (verb === PATH_LINE || verb === PATH_CURVE || verb === PATH_CLOSE) {
       segments++;
     }
   }
   if (segments > MAX_PATH_SEGMENTS) {
-    throw new ResourceLimitError('render-path-segments', `A path of ${String(segments)} lines and curves exceeds ${String(MAX_PATH_SEGMENTS)} segments.`);
+    throw new ResourceLimitError(
+      'render-path-segments',
+      `A path of ${String(segments)} lines, curves and closing lines exceeds ${String(MAX_PATH_SEGMENTS)} segments.`,
+    );
   }
 };
 

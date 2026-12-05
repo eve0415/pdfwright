@@ -648,6 +648,8 @@ describe('edges far outside the page', () => {
 // A path of `lines` lines whose points all lie beyond the page's top left corner, so that the guard band would merge them into nothing: a path is refused by the lines and curves it records, 65,536 at most, whatever the guard band would leave of them.
 const cornerLines = (lines: number): string =>
   `-10 -10 m ${Array.from({ length: lines }, (_, index) => (index % 2 === 0 ? '-20 -20 l' : '-10 -10 l')).join(' ')}`;
+// A path of `count` subpaths, each a point beyond the page's top left corner closed by h: each records no line but adds its closing segment when flattened, so it counts one segment.
+const closedPoints = (count: number): string => '-10 -10 m h '.repeat(count);
 const refused = (sequence: number) => {
   const detail: unknown = expect.stringContaining(`paint ${String(sequence)} is not drawn`);
   return { kind: 'paint-not-drawn', detail, reason: 'render-path-segments' };
@@ -673,6 +675,23 @@ describe('paths that cannot be drawn', () => {
       { warnings: [], rows: ['....', '.##.', '.##.', '....'] },
       { warnings: [refused(sequence)], rows: ['....', '.##.', '.##.', '....'] },
     ]);
+  });
+
+  it.each([
+    { name: 'a fill', paint: 'f', sequence: 0 },
+    { name: 'a stroke with round caps', paint: '1 J S', sequence: 0 },
+    { name: 'a clip', paint: 'W n 0 0 4 4 re f', sequence: 1 },
+  ])('draws $name of 65,536 closed subpaths of one point and refuses one of 65,537 before drawing the rest', ({ paint, sequence }) => {
+    const pages = [65_536, 65_537].map(count => render(`q ${closedPoints(count)} ${paint} Q 1 1 2 2 re f`, 4, 4));
+    expect(pages.map(page => ({ warnings: page.warnings, rows: rowsOf(page, []) }))).toStrictEqual([
+      { warnings: [], rows: ['....', '.##.', '.##.', '....'] },
+      { warnings: [refused(sequence)], rows: ['....', '.##.', '.##.', '....'] },
+    ]);
+  });
+
+  // The fill is refused before its points are mapped or flattened, so it charges nothing beyond what reading the content charges, which n, of the same length, charges too.
+  it('refuses a fill of 65,537 closed subpaths of one point before flattening charges anything', () => {
+    expect(spent(`q ${closedPoints(65_537)} f Q`, 4, 4)).toBe(spent(`q ${closedPoints(65_537)} n Q`, 4, 4));
   });
 
   // ISO 32000-1:2008, 8.4.3.6 allows each length, 1e308 is finite, but the pattern's period 2e308 is not.
