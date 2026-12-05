@@ -223,12 +223,14 @@ export class TextDrawer {
         }
         bytes = isUint8Array(given) ? given : undefined;
         this.provided.set(font.key, bytes);
+        // The program is read as if the descriptor embedded it, so its bytes are charged once in the call, as a decoded stream is charged, however often a change of object revision makes it read again.
+        if (bytes !== undefined) {
+          currentMeter().charge(bytes.length);
+        }
       }
       if (bytes === undefined) {
         entry = { outlines: own, note: '; fontProvider gave no program' };
       } else {
-        // The program is read as if the descriptor embedded it, which charges its bytes once, as a decoded stream is charged.
-        currentMeter().charge(bytes.length);
         const replacement = fontOutlines(this.document, font, this.cache, this.work, bytes);
         const replaced = replacement.program();
         entry =
