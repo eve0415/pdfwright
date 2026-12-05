@@ -1,5 +1,5 @@
 import type { ParseReason } from '../../error/parseError.ts';
-import type { GlyphPath } from './glyphPath.ts';
+import type { GlyphPath, OutlineWork } from './glyphPath.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -29,6 +29,7 @@ const ARGS_ARE_WORDS = 0x00_01;
 const ARGS_ARE_XY_VALUES = 0x00_02;
 const HAVE_SCALE = 0x00_08;
 const MORE_COMPONENTS = 0x00_20;
+const USE_MY_METRICS = 0x02_00;
 const HAVE_XY_SCALE = 0x00_40;
 const HAVE_TWO_BY_TWO = 0x00_80;
 const SCALED_COMPONENT_OFFSET = 0x08_00;
@@ -42,7 +43,21 @@ interface RawGlyph {
   readonly ends: Array<number>;
 }
 
-/** A TrueType glyph's outline in font units and its advance width from hmtx, undefined when the program has no hhea or hmtx table. */
+// A glyph's points and what reading them established: `metrics`, the glyph whose phantom points place the outline and give its advance, which is the glyph itself or, in a composite, the last component that sets USE_MY_METRICS; `records`, the component records walked below it; and `depth`, the levels of composite glyphs it nests, 0 for a simple glyph.
+interface Assembled {
+  readonly raw: RawGlyph;
+  readonly metrics: number;
+  readonly records: number;
+  readonly depth: number;
+}
+
+/** The most points the component glyphs a TrueTypeOutlines keeps for reuse may hold together: 65,536. */
+export const MAX_REUSED_POINTS = 65_536;
+
+/**
+ * A TrueType glyph's outline in font units, placed so that its first phantom point lies on the origin, and its advance width from hmtx, undefined when the program has no hhea or hmtx table.
+ * A composite with a component that sets USE_MY_METRICS takes both from that component's glyph.
+ */
 export interface TrueTypeGlyph {
   readonly path: GlyphPath;
   readonly advance: number | undefined;
@@ -54,9 +69,10 @@ export interface TrueTypeOutlines {
   readonly glyphCount: number;
   /**
    * The outline of a glyph from 0 to glyphCount − 1; an empty path for a glyph whose loca entry has no data.
+   * The points it reads and copies and the component records it walks are added to `work`; a component glyph read before, and a glyph read before as a component, are copied rather than read again, so a composite costs the points it copies, at most 4,096 for each byte of its own glyf entry.
    * Damaged glyph data throws ParseError with reason `font-truncated` or `font-invalid`; an outline past MAX_OUTLINE_POINTS points, MAX_OUTLINE_CONTOURS contours, MAX_OUTLINE_COMPONENTS component records or MAX_COMPONENT_DEPTH levels throws ResourceLimitError with reason `glyph-outline-points`, `glyph-outline-contours`, `glyph-outline-components` or `glyph-outline-depth`.
    */
-  readonly outline: (glyph: number) => TrueTypeGlyph;
+  readonly outline: (glyph: number, work?: OutlineWork) => TrueTypeGlyph;
 }
 
 const signed16 = (value: number): number => (value >= 0x80_00 ? value - 0x1_00_00 : value);
@@ -104,6 +120,15 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
   const hmtx = table('hmtx');
   const longMetrics = hhea === undefined || hhea.length < 36 ? 0 : sfntReader(hhea).u16(34);
   const metrics = hmtx === undefined ? undefined : sfntReader(hmtx);
+
+  // The left side bearing of a glyph from its longHorMetric, or from leftSideBearings past numberOfHMetrics; undefined where the table does not hold it.
+  const sideBearingOf = (glyph: number): number | undefined => {
+    if (metrics === undefined || longMetrics === 0 || hmtx === undefined) {
+      return undefined;
+    }
+    const at = glyph < longMetrics ? 4 * glyph + 2 : 4 * longMetrics + 2 * (glyph - longMetrics);
+    return at + 2 <= hmtx.length ? signed16(metrics.u16(at)) : undefined;
+  };
 
   // The advance of a glyph from its longHorMetric, or the last one's past numberOfHMetrics; undefined where the table does not hold it.
   const advanceOf = (glyph: number): number | undefined => {
@@ -183,12 +208,16 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     return { xs, ys, on: Array.from(flags, flag => (flag & ON_CURVE) !== 0), ends };
   };
 
-  // The points of a glyph, its components placed and transformed (the glyf chapter's composite glyph description), with `placed` counting the component records of the whole outline.
-  const assemble = (glyph: number, path: ReadonlyArray<number>, placed: { count: number }): RawGlyph => {
+  // The glyphs read as components, kept for the life of this value while their points total at most MAX_REUSED_POINTS, so that a component placed again is copied rather than read again.
+  const reused = new Map<number, Assembled>();
+  let reusedPoints = 0;
+
+  // The points of a glyph, its components placed and transformed (the glyf chapter's composite glyph description), with `placed` counting the component records of the whole outline and `work` the points produced and records walked.
+  const assemble = (glyph: number, path: ReadonlyArray<number>, placed: { count: number }, work: OutlineWork): Assembled => {
     const start = location(glyph);
     const end = location(glyph + 1);
     if (end === start) {
-      return { xs: [], ys: [], on: [], ends: [] };
+      return { raw: { xs: [], ys: [], on: [], ends: [] }, metrics: glyph, records: 0, depth: 0 };
     }
     if (end < start || end > glyf.length) {
       throw fail(`the glyf entry of glyph ${String(glyph)} does not lie inside the glyf table`, start, 'font-truncated');
@@ -198,12 +227,17 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
     }
     const contours = signed16(data.u16(start));
     if (contours >= 0) {
-      return simple(contours, start, end);
+      const raw = simple(contours, start, end);
+      work.points += raw.xs.length;
+      return { raw, metrics: glyph, records: 0, depth: 0 };
     }
     if (path.length > MAX_COMPONENT_DEPTH) {
       throw new ResourceLimitError('glyph-outline-depth', `composite glyphs are nested more than ${String(MAX_COMPONENT_DEPTH)} deep`);
     }
     const result: RawGlyph = { xs: [], ys: [], on: [], ends: [] };
+    const recordsBefore = placed.count;
+    let metrics = glyph;
+    let depth = 1;
     let at = start + 10;
     for (let more = true; more;) {
       if (at + 4 > end) {
@@ -213,6 +247,7 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
       const component = data.u16(at + 2);
       at += 4;
       placed.count++;
+      work.components++;
       if (placed.count > MAX_OUTLINE_COMPONENTS) {
         throw new ResourceLimitError('glyph-outline-components', `a glyph outline places more than ${String(MAX_OUTLINE_COMPONENTS)} components`);
       }
@@ -253,16 +288,41 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
         [a, b, c, d] = [f2dot14(at), f2dot14(at + 2), f2dot14(at + 4), f2dot14(at + 6)];
       }
       at += transformBytes;
-      const child = assemble(component, [...path, glyph], placed);
+      let child = reused.get(component);
+      if (child === undefined) {
+        const recordsAt = placed.count;
+        const read = assemble(component, [...path, glyph], placed, work);
+        child = { ...read, records: placed.count - recordsAt };
+        if (reusedPoints + child.raw.xs.length <= MAX_REUSED_POINTS) {
+          reused.set(component, child);
+          reusedPoints += child.raw.xs.length;
+        }
+      } else {
+        // A component read before counts its records and nesting as if it were read again.
+        placed.count += child.records;
+        work.components += child.records;
+        if (placed.count > MAX_OUTLINE_COMPONENTS) {
+          throw new ResourceLimitError('glyph-outline-components', `a glyph outline places more than ${String(MAX_OUTLINE_COMPONENTS)} components`);
+        }
+        if (path.length + child.depth > MAX_COMPONENT_DEPTH) {
+          throw new ResourceLimitError('glyph-outline-depth', `composite glyphs are nested more than ${String(MAX_COMPONENT_DEPTH)} deep`);
+        }
+      }
+      depth = Math.max(depth, child.depth + 1);
+      // USE_MY_METRICS: the component's phantom points place the composite and give its advance; the last component that sets it wins, as FreeType reads it.
+      if ((flags & USE_MY_METRICS) !== 0) {
+        metrics = child.metrics;
+      }
+      const { xs: childXs, ys: childYs, on: childOn, ends: childEnds } = child.raw;
       const base = result.xs.length;
-      if (base + child.xs.length > MAX_OUTLINE_POINTS) {
+      if (base + childXs.length > MAX_OUTLINE_POINTS) {
         throw new ResourceLimitError('glyph-outline-points', `a glyph outline holds more than ${String(MAX_OUTLINE_POINTS)} points`);
       }
-      if (result.ends.length + child.ends.length > MAX_OUTLINE_CONTOURS) {
+      if (result.ends.length + childEnds.length > MAX_OUTLINE_CONTOURS) {
         throw new ResourceLimitError('glyph-outline-contours', `a glyph outline holds more than ${String(MAX_OUTLINE_CONTOURS)} contours`);
       }
-      const xs = child.xs.map((x, index) => a * x + c * (child.ys[index] ?? 0));
-      const ys = child.ys.map((y, index) => b * (child.xs[index] ?? 0) + d * y);
+      const xs = childXs.map((x, index) => a * x + c * (childYs[index] ?? 0));
+      const ys = childYs.map((y, index) => b * (childXs[index] ?? 0) + d * y);
       let dx: number;
       let dy: number;
       if (xy) {
@@ -289,32 +349,46 @@ export const readTrueTypeOutlines = (table: (tag: string) => Uint8Array | undefi
       for (const [index, x] of xs.entries()) {
         result.xs.push(x + dx);
         result.ys.push((ys[index] ?? 0) + dy);
-        result.on.push(child.on[index] ?? true);
+        result.on.push(childOn[index] ?? true);
       }
-      for (const last of child.ends) {
+      for (const last of childEnds) {
         result.ends.push(last + base);
       }
+      work.points += xs.length;
       more = (flags & MORE_COMPONENTS) !== 0;
     }
-    return result;
+    return { raw: result, metrics, records: placed.count - recordsBefore, depth };
+  };
+
+  // The x a glyph's outline moves by so that its first phantom point, pp1 = xMin − lsb from the glyph's glyf header and hmtx entry, lands on the origin (the OpenType specification's glyf chapter, "Phantom points"); 0 for a glyph with no glyf data or no hmtx entry.
+  const originShift = (glyph: number): number => {
+    const start = location(glyph);
+    const lsb = sideBearingOf(glyph);
+    if (location(glyph + 1) === start || lsb === undefined) {
+      return 0;
+    }
+    return lsb - signed16(data.u16(start + 2));
   };
 
   return {
     unitsPerEm,
     glyphCount,
-    outline: glyph => {
+    outline: (glyph, work = { points: 0, components: 0 }) => {
       if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
         throw fail(`glyph ${String(glyph)} is not one of the program's ${String(glyphCount)} glyphs`, 0);
       }
-      return { path: quadraticPath(assemble(glyph, [], { count: 0 })), advance: advanceOf(glyph) };
+      const { raw, metrics } = reused.get(glyph) ?? assemble(glyph, [], { count: 0 }, work);
+      work.points += raw.xs.length;
+      return { path: quadraticPath(raw, originShift(metrics)), advance: advanceOf(metrics) };
     },
   };
 };
 
 /**
- * The path of TrueType contours: quadratic B-splines whose consecutive off-curve points imply an on-curve point midway between them (the glyf chapter). A contour starts at its first point when that is on the curve, else at its last point when that is, else midway between the two, and ends with a close; a contour of one point draws nothing.
+ * The path of TrueType contours moved right by `dx`: quadratic B-splines whose consecutive off-curve points imply an on-curve point midway between them (the glyf chapter). A contour starts at its first point when that is on the curve, else at its last point when that is, else midway between the two, and ends with a close; a contour of one point draws nothing.
  */
-const quadraticPath = ({ xs, ys, on, ends }: RawGlyph): GlyphPath => {
+const quadraticPath = ({ xs: storedXs, ys, on, ends }: RawGlyph, dx: number): GlyphPath => {
+  const xs = dx === 0 ? storedXs : storedXs.map(x => x + dx);
   const builder = new GlyphPathBuilder();
   let first = 0;
   for (const last of ends) {

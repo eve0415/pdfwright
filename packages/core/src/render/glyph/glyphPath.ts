@@ -21,6 +21,12 @@ export interface GlyphPath {
   readonly points: Float64Array<ArrayBuffer>;
 }
 
+/** The work reading glyph outlines cost, added to as each outline is read: the points produced, those a composite glyph copies from its components included, and the component records walked. A caller that charges for drawing charges these, since a small glyph entry can produce many points. */
+export interface OutlineWork {
+  points: number;
+  components: number;
+}
+
 /** The most points (end and control points) one glyph outline may hold, a TrueType glyph's components included: 65,536. */
 export const MAX_OUTLINE_POINTS = 65_536;
 
