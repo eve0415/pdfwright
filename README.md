@@ -282,6 +282,29 @@ export const checkProof = (input: Uint8Array, name: string): ProofCheck => {
 
 [Checking the text of a proof](docs/inspecting.md#checking-the-text-of-a-proof) lists the statuses and what a `match` does not prove.
 
+## Rendering a page
+
+`@pdfwright/core/render` exports `renderPage`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, and `encodePng`, which encodes those pixels as a PNG. Paths, text and clips are drawn with anti-aliasing; transparency groups, soft masks, blend modes, shadings and patterns are approximated, images are drawn as grey placeholders, and each approximation is reported in `warnings`. This example renders a page at 144 pixels per inch.
+
+```ts
+import type { RenderWarning } from '@pdfwright/core/render';
+
+import { loadDocument } from '@pdfwright/core';
+import { encodePng, renderPage } from '@pdfwright/core/render';
+
+export interface PagePreview {
+  readonly png: Uint8Array;
+  readonly warnings: ReadonlyArray<RenderWarning>;
+}
+
+export const previewPage = (input: Uint8Array, pageIndex: number): PagePreview => {
+  const page = renderPage(loadDocument(input), pageIndex, { size: { kind: 'resolution', pixelsPerInch: 144 } });
+  return { png: encodePng(page), warnings: page.warnings };
+};
+```
+
+[Rendering pages](docs/rendering.md) lists what is drawn and what is approximated, the options and their defaults, the limits, charges and memory of a call, every warning, and the render revision.
+
 ## Setting metadata
 
 `readMetadata` reports the document information dictionary and the catalog's XMP packet side by side, and `setMetadata` writes both from one input, so that they agree. The next example reads Info and XMP, updates both from one input, and checks that two saves of the same edited document produce identical bytes.
@@ -399,6 +422,7 @@ The subpath is for tests, and its API may change in any minor release. See [Fixt
 | [Editing an existing file](docs/editing.md)                | Loading, saving, ownership, comparison, memory and object reads               |
 | [Inspecting a file](docs/inspecting.md)                    | Inspection limits, fonts, spot colorants, text and proof checks               |
 | [Walking paints](docs/paints.md)                           | `walkPaints`, its form reuse, its costs and what it reads as regular content  |
+| [Rendering pages](docs/rendering.md)                       | `renderPage` and `encodePng`, approximations, limits, warnings and revisions  |
 | [Metadata](docs/metadata.md)                               | Reading and writing Info and XMP                                              |
 | [Colour conversion and PDF/X-4](docs/colour-and-pdfx.md)   | `convertToCmyk`, the bundled sRGB profile, output intents and `checkPdfX4`    |
 | [Fixture PDFs for tests](docs/fixtures.md)                 | `buildPdf` from `@pdfwright/core/testing`                                     |
