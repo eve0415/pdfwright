@@ -890,6 +890,22 @@ describe('kept spaces', () => {
     expect(dropped.spaces[2]).not.toBe(dropped.spaces[0]);
     expect(dropped.bytes).toBe(half);
   });
+  it('counts the profiles a space would keep when it compares the kept bytes with their bound', () => {
+    // A holds 8 MiB and B, sized below, the rest of 16 MiB but for 2,018 or 2,019 bytes; P, an ICCBased space, counts what it read besides its profile, ICC_SPACE + ICC_STREAM − 480 bytes, and the profile it would keep, 960, which passes the bound by one byte or meets it.
+    const half = 8 * 1024 * 1024;
+    const tint = 3072 + FUNCTION_DICTIONARY + 241;
+    const kept = (missing: number): number =>
+      paintsOf({
+        pages: [
+          {
+            content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f /P cs 0.3 0.6 0.1 sc 0 0 1 1 re f',
+            resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]/P[/ICCBased 102 0 R]>>',
+          },
+        ],
+        objects: [sampled(100, half - tint), sampled(101, half - missing - tint), iccStream(102, 3, displayP3Bytes)],
+      }).colours.keptBytes;
+    expect([ICC_SPACE + ICC_STREAM - 480 + 960, kept(2019), kept(2018)]).toStrictEqual([2019, 2 * half, 2019]);
+  });
 });
 
 describe('the built-in profile', () => {
