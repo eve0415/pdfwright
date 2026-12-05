@@ -52,6 +52,7 @@ const renderWith = async (engine: Engine, pdf: Uint8Array): Promise<InkImage> =>
       `-r${String(PPI)}`,
       '-dGraphicsAlphaBits=4',
       '-dTextAlphaBits=4',
+      '-dOverprint=/disable',
       // Ghostscript grid-fits TrueType glyphs through their instructions by default, which moved IPAGothic's ink area by up to 12 percent; renderPage and the other two draw outlines unhinted.
       '-dGridFitTT=0',
       '-dFirstPage=1',
@@ -61,7 +62,7 @@ const renderWith = async (engine: Engine, pdf: Uint8Array): Promise<InkImage> =>
       input,
     ]);
   } else if (engine === 'mutool') {
-    await runChecked('mutool', ['draw', '-q', '-r', String(PPI), '-b', 'CropBox', '-c', 'rgb', '-A', '8', '-F', 'pnm', '-o', output, input, '1']);
+    await runChecked('mutool', ['draw', '-q', '-r', String(PPI), '-b', 'CropBox', '-c', 'rgb', '-O', '0', '-A', '8', '-F', 'pnm', '-o', output, input, '1']);
   } else {
     await runChecked('pdftoppm', ['-r', String(PPI), '-f', '1', '-l', '1', '-singlefile', '-cropbox', input, path.join(directory.path, 'page')]);
   }
@@ -129,8 +130,8 @@ const textPage = (font: OpenTypeFont, writingMode: 'horizontal' | 'vertical', te
         const row = Math.floor(index / COLUMNS);
         const left = column * CELL;
         const top = height - row * CELL;
-        // A horizontal glyph's origin is on its baseline at its left; a vertical glyph's is at the top centre of its em (ISO 32000-1:2008, 9.7.4.3).
-        const [x, y] = writingMode === 'vertical' ? [left + CELL / 2, top - SIZE / 4] : [left + SIZE / 4, top - SIZE * 1.1];
+        // A horizontal glyph's origin is on its baseline at its left, here on a pixel boundary; a vertical glyph's is at the top centre of its em, displaced by the font's vertical metrics (ISO 32000-1:2008, 9.7.4.3).
+        const [x, y] = writingMode === 'vertical' ? [left + CELL / 2, top - SIZE / 4] : [left + SIZE / 4, top - SIZE * 1.125];
         writer.matrix(1, 0, 0, 1, x, y);
         writer.show(character);
       }
@@ -209,9 +210,9 @@ describe('glyph ink', () => {
           );
         }
       }
-      // 2 percent: Ghostscript's 16-level coverage inks about 0.16 pixel beyond each edge, which on the thin strokes of a glyph came to 2.6 percent at 48 points and comes to about 1 percent here; MuPDF and Poppler come within 0.5 percent. A glyph drawn at the wrong size or from the wrong outline moves its area by more.
+      // 2 percent: Ghostscript's 16-level coverage inks about 0.16 pixel beyond each edge, which on the thin strokes of a glyph came to 2.6 percent at 48 points and comes to about 1 percent here; MuPDF and Poppler come within 0.25 percent. A glyph drawn at the wrong size or from the wrong outline moves its area by more.
       expect(beyond(area, 0.02)).toStrictEqual([]);
-      // 1 pixel: a renderer's faintest edge pixels may round to paper, and Poppler puts each glyph on a whole pixel row, which moves vertical glyphs, whose origin falls inside a pixel, up by one; a glyph placed a pixel off, at the wrong origin or advance, or with the wrong vertical displacement misses by more.
+      // 1 pixel: Ghostscript's 16 coverage levels round an edge's faintest pixels to paper or ink, and Poppler puts each glyph on a whole pixel row, which moves a vertical glyph, whose origin falls inside a pixel, up by one; MuPDF and Poppler match every horizontal box exactly. A glyph placed two pixels off, at the wrong origin or advance, or with the wrong vertical displacement misses by more.
       expect(beyond(box, 1)).toStrictEqual([]);
     },
   );
