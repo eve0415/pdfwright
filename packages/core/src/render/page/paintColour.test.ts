@@ -622,10 +622,10 @@ describe('a shading whose Function is past a limit that bounds one function', ()
     ];
   };
 
-  it('draws a shading of 65,536 function objects and skips one of 65,537, with function-objects', () => {
-    expect(ink(around(tree(255), 1))).toStrictEqual([...cover([0, 0, 0], [1, 2], [1]), ...RED_SQUARE]);
-    const page = around(tree(256), 1);
-    expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: 'function-objects' }]]);
+  // Each function object counts 3,072 bytes once built, so the build passes the 4 MiB it may count long before it builds 65,536 of them.
+  it('skips a shading of 65,536 function objects with shading-function-bytes, before the limit on function objects is met', () => {
+    const page = around(tree(255), 1);
+    expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: 'shading-function-bytes' }]]);
   });
 
   it('skips only the paint of a shading pattern past one', () => {
@@ -699,10 +699,9 @@ describe('a shading whose Function is an array', () => {
     expect([ink(cyclic), reasons(cyclic)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: undefined }]]);
   });
 
-  it('draws an array of 65,536 function objects in all and skips one of 65,537, though each function holds fewer, with function-objects', () => {
-    expect(ink(around(combined(254), 1))).toStrictEqual(DRAWN);
-    const page = around(combined(255), 1);
-    expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: 'function-objects' }]]);
+  it('skips an array of 65,536 function objects in all with shading-function-bytes, before the limit on function objects is met', () => {
+    const page = around(combined(254), 1);
+    expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: 'shading-function-bytes' }]]);
   });
 });
 
@@ -786,7 +785,7 @@ describe('the Function of a shading painted again', () => {
   it.each([
     [64, 0],
     [65, 1],
-  ])('keeps the functions of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
+  ])('keeps the colours of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
     const names = Array.from({ length: count }, (_, index) => `S${String(index).padStart(2, '0')}`);
     const painted = (again: string): number => {
       const objects = names.flatMap((_, index): Array<TestObject> => [
@@ -810,67 +809,7 @@ describe('the Function of a shading painted again', () => {
   });
 });
 
-// A PDF value as a test writes it, so that the test can estimate what holding it takes apart from how the code under test holds it.
-type Model =
-  | { readonly kind: 'number'; readonly value: number }
-  | { readonly kind: 'array'; readonly items: ReadonlyArray<Model> }
-  | { readonly kind: 'dictionary'; readonly entries: ReadonlyArray<readonly [string, Model]> };
-
-const num = (value: number): Model => ({ kind: 'number', value });
-const arr = (...items: ReadonlyArray<Model>): Model => ({ kind: 'array', items });
-const dict = (...entries: ReadonlyArray<readonly [string, Model]>): Model => ({ kind: 'dictionary', entries });
-const repeated = (count: number, value: number): Array<Model> => Array.from({ length: count }, () => num(value));
-
-const written = (model: Model): string => {
-  switch (model.kind) {
-    case 'number':
-      return String(model.value);
-    case 'array':
-      return `[${model.items.map(written).join(' ')}]`;
-    case 'dictionary':
-      return `<<${model.entries.map(([key, value]) => `/${key} ${written(value)}`).join('')}>>`;
-  }
-};
-
-// 8 bytes for each number and for each array entry and dictionary value, and a byte for each byte of a key.
-const estimate = (model: Model): number => {
-  switch (model.kind) {
-    case 'number':
-      return 8;
-    case 'array':
-      return model.items.reduce((sum, item) => sum + 8 + estimate(item), 0);
-    case 'dictionary':
-      return model.entries.reduce((sum, [key, value]) => sum + key.length + 8 + estimate(value), 0);
-  }
-};
-
-const exponential = (outputs: number): Model =>
-  dict(['FunctionType', num(2)], ['Domain', arr(num(0), num(1))], ['C0', arr(...repeated(outputs, 0))], ['C1', arr(...repeated(outputs, 1))], ['N', num(1)]);
-
-const stitchingModel = (functions: ReadonlyArray<Model>): Model =>
-  dict(
-    ['FunctionType', num(3)],
-    ['Domain', arr(num(0), num(1))],
-    ['Functions', arr(...functions)],
-    ['Bounds', arr(...functions.slice(1).map((_, index) => num((index + 1) / functions.length)))],
-    ['Encode', arr(...functions.flatMap(() => [num(0), num(1)]))],
-  );
-
 const GRAY = { space: pdfName('DeviceGray'), resourceName: undefined, components: [], pattern: undefined } as const satisfies ColorSpaceUse;
-
-// The bytes the shading functions kept for a call are counted as holding after the shadings numbered `painted` are drawn flat in turn, from a document of `objects`.
-const keptBytes = (objects: ReadonlyArray<TestObject>, painted: ReadonlyArray<number>): number =>
-  inOperation(() => {
-    const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
-    if (internals === undefined) {
-      throw new Error('the document has no internals');
-    }
-    const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
-    for (const number of painted) {
-      paints.shadingColour(pdfReference(number, 0), GRAY, undefined, false);
-    }
-    return paints.keptBytes;
-  });
 
 // An axial shading, object `number`, whose Function entry is `functionEntry`.
 const axialShading = (number: number, functionEntry: string): TestObject => ({
@@ -878,116 +817,8 @@ const axialShading = (number: number, functionEntry: string): TestObject => ({
   body: `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 1 0]/Function ${functionEntry}>>`,
 });
 
-// Shading `number` and its exponential function of `outputs` outputs, object `number + 1`, whose C0 and C1 are the arrays `number + 2` and `number + 3`, with a string of `pad` bytes beside them, which the count includes a byte for each byte of.
-const padded = (number: number, outputs: number, pad: number): Array<TestObject> => [
-  axialShading(number, `${String(number + 1)} 0 R`),
-  { number: number + 1, body: `<</FunctionType 2/Domain[0 1]/C0 ${String(number + 2)} 0 R/C1 ${String(number + 3)} 0 R/N 1/Pad(${'x'.repeat(pad)})>>` },
-  { number: number + 2, body: `[${'0 '.repeat(outputs)}]` },
-  { number: number + 3, body: `[${'1 '.repeat(outputs)}]` },
-];
-const LIMIT = 16_777_216;
-
-describe('what the kept functions of shadings are counted as holding', () => {
-  it('counts at least the estimate of what each shape of function reads', () => {
-    const sampledDictionary = dict(
-      ['FunctionType', num(0)],
-      ['Domain', arr(num(0), num(1))],
-      ['Range', arr(...repeated(2000, 1))],
-      ['Size', arr(num(2))],
-      ['BitsPerSample', num(8)],
-      ['Decode', arr(...repeated(2000, 1))],
-    );
-    const sampled = '\u0000'.repeat(2000);
-    const calculatorDictionary = dict(['FunctionType', num(4)], ['Domain', arr(num(0), num(1))], ['Range', arr(num(0), num(1))]);
-    const calculator = `{${'0 add '.repeat(1000)}}`;
-    const streamOf = (model: Model, data: string): string => streamBody(written(model).slice(2, -2), data);
-    const shapes = [
-      {
-        name: 'an exponential function whose C0 and C1 hold 2,000 numbers each',
-        model: exponential(2000),
-        objects: [],
-        entry: written(exponential(2000)),
-        data: 0,
-      },
-      {
-        name: 'a stitching function of 500 exponential functions',
-        model: stitchingModel(Array.from({ length: 500 }, () => exponential(1))),
-        objects: [],
-        entry: written(stitchingModel(Array.from({ length: 500 }, () => exponential(1)))),
-        data: 0,
-      },
-      {
-        name: 'a stitching function of 20 exponential functions of 200 outputs',
-        model: stitchingModel(Array.from({ length: 20 }, () => exponential(200))),
-        objects: [],
-        entry: written(stitchingModel(Array.from({ length: 20 }, () => exponential(200)))),
-        data: 0,
-      },
-      {
-        name: 'a sampled function whose Range and Decode hold 2,000 numbers each',
-        model: sampledDictionary,
-        objects: [{ number: 101, body: streamOf(sampledDictionary, sampled) }],
-        entry: '101 0 R',
-        data: sampled.length,
-      },
-      {
-        name: 'a calculator program of 2,000 words',
-        model: calculatorDictionary,
-        objects: [{ number: 101, body: streamOf(calculatorDictionary, calculator) }],
-        entry: '101 0 R',
-        data: calculator.length,
-      },
-    ];
-    const rows = shapes.map(({ name, model, objects, entry, data }) => ({
-      name,
-      counted: keptBytes([axialShading(100, entry), ...objects], [100]),
-      estimate: estimate(model) + data,
-    }));
-    expect(rows.filter(row => row.counted < row.estimate)).toStrictEqual([]);
-  });
-
-  it('keeps functions counted at 16 MiB, and functions counted one byte more alone, dropping those kept before', () => {
-    const base = keptBytes(padded(100, 52_000, 0), [100]);
-    const pad = LIMIT - base;
-    expect([
-      pad > 0,
-      keptBytes(padded(100, 52_000, pad), [100]),
-      keptBytes(padded(100, 52_000, pad + 1), [100]),
-      keptBytes([...padded(110, 1, 0), ...padded(100, 52_000, pad)], [110, 100]),
-      keptBytes([...padded(110, 1, 0), ...padded(100, 52_000, pad + 1)], [110, 100]),
-    ]).toStrictEqual([true, LIMIT, LIMIT + 1, LIMIT, LIMIT + 1]);
-  });
-
-  it('builds the functions of a shading counted past 16 MiB once however often it is painted', () => {
-    // A stitching function of 8 exponential functions that each name the arrays 102 and 103 of 6,600 numbers, counted once for each of them: more than 16 MiB, in objects the document keeps parsed.
-    // One evaluation charges 192, 16 for the stitching function, 5 for each subfunction and 96 for each of the 6,600 outputs of the costliest: 633,848, all that a paint after the first charges when nothing is built again.
-    const subfunctions = Array.from({ length: 8 }, () => '<</FunctionType 2/Domain[0 1]/C0 102 0 R/C1 103 0 R/N 1>>').join('');
-    const objects: Array<TestObject> = [
-      axialShading(100, '101 0 R'),
-      {
-        number: 101,
-        body: `<</FunctionType 3/Domain[0 1]/Functions[${subfunctions}]/Bounds[0.125 0.25 0.375 0.5 0.625 0.75 0.875]/Encode[${'0 1 '.repeat(8)}]>>`,
-      },
-      { number: 102, body: `[${'0 '.repeat(6600)}]` },
-      { number: 103, body: `[${'1 '.repeat(6600)}]` },
-    ];
-    const charged = inOperation(() => {
-      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
-      if (internals === undefined) {
-        throw new Error('the document has no internals');
-      }
-      const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
-      const each = [0, 1, 2].map(() => {
-        const before = currentMeter().used;
-        paints.shadingColour(pdfReference(100, 0), GRAY, undefined, false);
-        return currentMeter().used - before;
-      });
-      return [paints.keptBytes > LIMIT, ...each.slice(1)];
-    });
-    expect(charged).toStrictEqual([true, 633_848, 633_848]);
-  });
-
-  it('keeps the functions of a shading under its reference, so that the shading parsed again builds nothing', () => {
+describe('the colour of a shading kept for the call', () => {
+  it('keeps the colour of a shading under its reference, so that the shading parsed again builds and evaluates nothing', () => {
     // The same shading read from a second load of the file is another dictionary under the same reference; drawing it charges one evaluation of the exponential function, 192 and 96 for its output.
     const objects = [axialShading(100, '101 0 R'), { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' }];
     const bytes = textPdfBytes({ pages: [{ content: '' }], objects });
@@ -1007,16 +838,5 @@ describe('what the kept functions of shadings are counted as holding', () => {
       return [first === again, currentMeter().used - before];
     });
     expect(charged).toStrictEqual([false, 288]);
-  });
-
-  it('keeps two shadings counted at 16 MiB together, and drops the first for one byte more', () => {
-    const first = keptBytes(padded(100, 26_000, 0), [100]);
-    const second = keptBytes(padded(110, 26_000, 0), [110]);
-    const pad = LIMIT - first - second;
-    expect([
-      pad > 0,
-      keptBytes([...padded(100, 26_000, 0), ...padded(110, 26_000, pad)], [100, 110]),
-      keptBytes([...padded(100, 26_000, 0), ...padded(110, 26_000, pad + 1)], [100, 110]),
-    ]).toStrictEqual([true, LIMIT, second + pad + 1]);
   });
 });

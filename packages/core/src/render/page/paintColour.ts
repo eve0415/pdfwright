@@ -32,7 +32,7 @@ export type Srgb = readonly [red: number, green: number, blue: number];
 /** The flat colour a coloured tiling pattern and a mesh shading without Background are drawn in. */
 export const MIDDLE_GREY: Srgb = [128, 128, 128];
 
-/** The reasons of the limits that bound one PDF function rather than the call: a function past one cannot be built or evaluated, and the shading that names it is skipped. */
+/** The reasons of the limits that bound one PDF function rather than the call, and of the bound on what building the functions of one shading may count: a function past one cannot be built or evaluated, and the shading that names it is skipped. */
 export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
   'function-cycle',
   'function-depth',
@@ -41,27 +41,58 @@ export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
   'calculator-procedure-depth',
   'calculator-stack-values',
   'calculator-tokens',
+  'shading-function-bytes',
 ]);
 
-// What a shading's Functions came to: each built with the processed bytes one evaluation charges, whether they were an array of one function for each component, and the bytes the entry is counted as holding; or the error that ended building or evaluating them, which the next evaluation throws again.
-type ShadingFunctions =
-  | {
-      readonly kind: 'built';
-      readonly functions: ReadonlyArray<{ readonly evaluate: PdfFunction; readonly cost: number }>;
-      readonly array: boolean;
-      readonly bytes: number;
-    }
+// A shading's Functions built, each with the processed bytes one evaluation charges, and whether they were an array of one function for each component; or the error that ended building them.
+type BuiltFunctions =
+  | { readonly kind: 'built'; readonly functions: ReadonlyArray<{ readonly evaluate: PdfFunction; readonly cost: number }>; readonly array: boolean }
+  | { readonly kind: 'failed'; readonly error: Error };
+
+// What a shading's Functions gave at the middle of its Domain, with the processed bytes each function's evaluation charges, or the error that ended building or evaluating them, which the next paint throws again; and the bytes the entry is counted as holding.
+type ShadingColour =
+  | { readonly kind: 'evaluated'; readonly outputs: ReadonlyArray<number>; readonly costs: ReadonlyArray<number>; readonly bytes: number }
   | { readonly kind: 'failed'; readonly error: Error; readonly bytes: number };
 
 // Errors that mean one function cannot be used, whatever the call goes on to do.
 const isFunctionFailure = (error: unknown): error is Error =>
   error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
 
-// The built shadings' functions one call keeps, as entries and as the bytes they are counted as holding (`build`); the least recently used are dropped past either, and the newest is kept whatever it counts, alone when it counts more than KEPT_BYTES, so that a shading painted again is never built again while it stays kept. A failed build or evaluation is kept as its error, counted as FAILED_BYTES.
+// The shadings one call keeps the colour of, and the bytes the kept entries and the build running may count together; what an entry of evaluated outputs is counted as holding besides 8 bytes for each number it keeps, and what an entry of an error is.
 const KEPT_SHADINGS = 64;
-const KEPT_BYTES = 16_777_216;
+const KEPT_BYTES = 4_194_304;
+const EVALUATED_BYTES = 256;
+const NUMBER_BYTES = 8;
 const FAILED_BYTES = 256;
 const FILTER = pdfName('Filter').bytes;
+
+// What building the functions of one shading has counted, `room` told of each new total so that it can refuse the build or make room for it.
+class BuildBytes {
+  private counted = 0;
+  private readonly room: (bytes: number) => void;
+
+  constructor(room: (bytes: number) => void) {
+    this.room = room;
+  }
+
+  get bytes(): number {
+    return this.counted;
+  }
+
+  set bytes(value: number) {
+    this.counted = value;
+    this.room(value);
+  }
+}
+
+// The error kept for a shading, its stack read once so that the error holds it as a string: until then an engine may hold the functions and receivers of the frames it was thrown through, a built function and its decoded samples among them.
+const settled = (error: Error): Error => {
+  const { stack } = error;
+  return stack === undefined ? error : Object.assign(error, { stack });
+};
+
+const pastBuildBytes = (): ResourceLimitError =>
+  new ResourceLimitError('shading-function-bytes', `the functions of the shading count more than ${String(KEPT_BYTES)} bytes while they are built`);
 
 // How the functions of a shading are read: `resolve` counts an object each time it is read, `quiet` only the first time.
 interface FunctionReads {
@@ -83,13 +114,17 @@ const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) &
 /**
  * The sRGB colours of paints, through the call's colour resolver, with the resolver's warnings forwarded after every resolution and conversion; the resolver records each kind and detail once and at most 1,024 warnings, so a warning it meets again is not forwarded again.
  * Patterns are drawn flat: a coloured tiling pattern in sRGB 128 128 128 and an uncoloured one in the colour scn gave in its base space, each with `pattern-approximated`; a shading pattern in the colour of its shading at the middle of its Domain, or its Background for a mesh, with `shading-approximated`.
+ *
+ * The Functions of a shading are built at its first paint, evaluated at the one input a flat colour needs and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges what its evaluation charged, or a failed evaluation.
+ * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_BYTES) at most together with the build running: an entry of outputs at 256 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of outputs holds less than it is counted as holding and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
+ * Building one shading counts what the colour resolver counts for a tint transform (`build`), and refuses the shading with ResourceLimitError `shading-function-bytes`, kept as failed, as soon as that passes 4 MiB, before it reads or decodes more: a stream is decoded under the document's maxDecodedBytes or what the build has left, whichever is less. The kept entries are dropped, least recently used first, while they and the build would count more than 4 MiB together. What a build holds beyond its count is the decoder's growing buffer, of up to twice what the build has left, and the function objects of the function it is building, which are counted at 3,072 bytes each once the function reader has built that function: measured on Node 26 at under 1 KiB each, and under 2.3 MiB for the 2,275 exponential functions in one stitching function whose reading alone counts 4 MiB.
  */
 export class PaintColours {
   private readonly colours: RenderColours;
   private readonly document: DocumentInternals;
   private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
-  // The functions of each shading read, by the reference of a shading that is an indirect object, which stays the same however often the document parses it again, and by the dictionary of a direct one, least recently used first, and the bytes they are counted as holding; dropped when the document's objects are edited.
-  private shadings = new Map<PdfDictionaryEntries | string, ShadingFunctions>();
+  // The colour of each shading painted, by the reference of a shading that is an indirect object, which stays the same however often the document parses it again, and by the dictionary of a direct one, least recently used first, and the bytes they are counted as holding.
+  private shadings = new Map<PdfDictionaryEntries | string, ShadingColour>();
   private heldBytes = 0;
   private revision: number;
   // What each object a shading's functions read is counted as holding (`countedObject`), walked once for each parsed object, a stream known by its dictionary, since each build decodes it into a new object; an edit stores new objects and changes none in place, so a count kept for an object stays true.
@@ -104,7 +139,7 @@ export class PaintColours {
     this.revision = document.objects.objectRevision;
   }
 
-  /** The bytes the kept functions of shadings are counted as holding: at most 16 MiB in all, in at most 64 shadings, unless the functions of the shading painted last alone count more, which are then the only ones kept. */
+  /** The bytes the kept colours of shadings are counted as holding: at most 4 MiB, in at most 64 shadings. */
   get keptBytes(): number {
     return this.heldBytes;
   }
@@ -259,7 +294,11 @@ export class PaintColours {
         0,
       );
     }
-    return this.convert(space, this.evaluate(reference === undefined ? dictionary : referenceSubject(reference), entry, input));
+    const key =
+      reference === undefined
+        ? { shading: dictionary, bytes: object === undefined ? 0 : this.countOf(object) }
+        : { shading: referenceSubject(reference), bytes: 0 };
+    return this.convert(space, this.evaluate(key, entry, input));
   }
 
   /** A shading's BBox in shading space as left, bottom, right and top (ISO 32000-1:2008, 8.7.4.5.1, Table 78), or undefined when it has none or it is not four numbers. */
@@ -282,42 +321,59 @@ export class PaintColours {
     return values.every(item => item !== undefined && Number.isFinite(item)) ? values.map(item => item ?? 0) : undefined;
   }
 
-  // Evaluates the Function of a shading at `input`, charging what the content interpreter charges for one evaluation of each function it holds. The functions are built once for each shading and kept, with the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work.
-  private evaluate(shading: PdfDictionaryEntries | string, entry: PdfDirectObject, input: ReadonlyArray<number>): ReadonlyArray<number> {
+  // The outputs of the Function of a shading at `input`, charging what the content interpreter charges for one evaluation of each function it holds. The first paint builds the functions, evaluates them and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work; `key` names the entry and adds what holding it takes.
+  private evaluate(
+    key: { readonly shading: PdfDictionaryEntries | string; readonly bytes: number },
+    entry: PdfDirectObject,
+    input: ReadonlyArray<number>,
+  ): ReadonlyArray<number> {
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
       this.shadings = new Map();
       this.heldBytes = 0;
     }
+    const { shading } = key;
     const meter = currentMeter();
-    let known = this.shadings.get(shading);
-    if (known === undefined) {
-      known = this.build(entry);
-      this.keep(shading, known);
-    } else {
+    const known = this.shadings.get(shading);
+    if (known !== undefined) {
       // Most recently used last.
       this.shadings.delete(shading);
       this.shadings.set(shading, known);
+      if (known.kind === 'failed') {
+        meter.charge(FAILED_EVALUATION_BYTES);
+        throw known.error;
+      }
+      // Each paint charges an evaluation of each function, though only the first runs them.
+      for (const cost of known.costs) {
+        meter.charge(cost);
+      }
+      return known.outputs;
     }
-    if (known.kind === 'failed') {
+    const built = this.build(entry);
+    if (built.kind === 'failed') {
       meter.charge(FAILED_EVALUATION_BYTES);
-      throw known.error;
+      this.keep(shading, { kind: 'failed', error: settled(built.error), bytes: FAILED_BYTES + key.bytes });
+      throw built.error;
     }
+    let outputs: ReadonlyArray<number>;
     try {
-      const outputs = known.functions.map(({ evaluate, cost }) => {
+      const each = built.functions.map(({ evaluate, cost }) => {
         meter.charge(cost);
         return evaluate(input);
       });
       // An array holds one function of one output for each component.
-      return known.array ? outputs.map(output => output[0] ?? 0) : (outputs[0] ?? []);
+      outputs = built.array ? each.map(output => output[0] ?? 0) : (each[0] ?? []);
     } catch (error: unknown) {
       if (!isFunctionFailure(error)) {
         throw error;
       }
       meter.charge(FAILED_EVALUATION_BYTES);
-      this.keep(shading, { kind: 'failed', error, bytes: FAILED_BYTES });
+      this.keep(shading, { kind: 'failed', error: settled(error), bytes: FAILED_BYTES + key.bytes });
       throw error;
     }
+    const costs = built.functions.map(({ cost }) => cost);
+    this.keep(shading, { kind: 'evaluated', outputs, costs, bytes: EVALUATED_BYTES + NUMBER_BYTES * (outputs.length + costs.length) + key.bytes });
+    return outputs;
   }
 
   private countOf(object: PdfObject): number {
@@ -330,28 +386,55 @@ export class PaintColours {
     return bytes;
   }
 
-  private keep(shading: PdfDictionaryEntries | string, functions: ShadingFunctions): void {
-    const previous = this.shadings.get(shading);
-    if (previous !== undefined) {
-      this.shadings.delete(shading);
-      this.heldBytes -= previous.bytes;
-    }
-    this.shadings.set(shading, functions);
-    this.heldBytes += functions.bytes;
+  // Drops the least recently used entries while they and `more` bytes would count more than KEPT_BYTES together.
+  private makeRoom(more: number): void {
     for (const [oldest, { bytes }] of this.shadings) {
-      if (this.shadings.size <= 1 || (this.shadings.size <= KEPT_SHADINGS && this.heldBytes <= KEPT_BYTES)) {
-        break;
+      if (this.heldBytes + more <= KEPT_BYTES) {
+        return;
       }
       this.shadings.delete(oldest);
       this.heldBytes -= bytes;
     }
   }
 
-  // Builds the functions the entry names and finds what one evaluation of each charges. A build that fails with an error that bounds or spoils one function charges for the objects it read and what a failed evaluation charges, and is kept as failed.
-  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the decoded data of each stream, an unfiltered stream at its own length.
-  private build(entry: PdfDirectObject): ShadingFunctions {
+  // Keeps the entry of a shading that has none, after dropping the least recently used entries while there would be more than KEPT_SHADINGS or they would count more than KEPT_BYTES; an entry that alone counts more is not kept.
+  private keep(shading: PdfDictionaryEntries | string, colour: ShadingColour): void {
+    if (colour.bytes > KEPT_BYTES) {
+      return;
+    }
+    this.makeRoom(colour.bytes);
+    const oldest = this.shadings.keys().next();
+    if (this.shadings.size >= KEPT_SHADINGS && oldest.done !== true) {
+      this.heldBytes -= this.shadings.get(oldest.value)?.bytes ?? 0;
+      this.shadings.delete(oldest.value);
+    }
+    this.shadings.set(shading, colour);
+    this.heldBytes += colour.bytes;
+  }
+
+  // Builds the functions the entry names and finds what one evaluation of each charges. A build that fails with an error that bounds or spoils one function charges for the objects it read and what a failed evaluation charges.
+  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the decoded data of each stream, an unfiltered stream at its own length. The count is checked at each step: past KEPT_BYTES the build fails with `shading-function-bytes`, and below it the kept entries make room for it.
+  private build(entry: PdfDirectObject): BuiltFunctions {
     let objects = 0;
-    const held = { bytes: 0 };
+    const held = new BuildBytes(bytes => {
+      if (bytes > KEPT_BYTES) {
+        throw pastBuildBytes();
+      }
+      this.makeRoom(bytes);
+    });
+    // A stream is decoded under what the build has left when that is less than the document's limit, so that decoding it stops there.
+    const decode = (object: PdfObject & { readonly kind: 'stream' }): Uint8Array | string => {
+      const left = KEPT_BYTES - held.bytes;
+      const { objects: store, maxDecodedBytes, maxNesting } = this.document;
+      if (left >= maxDecodedBytes) {
+        return decodedData(this.document, object);
+      }
+      try {
+        return decodedData({ objects: store, maxDecodedBytes: left, maxNesting }, object);
+      } catch (error: unknown) {
+        throw error instanceof ResourceLimitError && error.reason === 'max-decoded-bytes' ? pastBuildBytes() : error;
+      }
+    };
     // The function reader reads through `resolve` and finding the evaluation cost through `quiet`.
     const readsFrom = (streams: WeakMap<PdfObject, Uint8Array>): FunctionReads => {
       const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
@@ -365,7 +448,7 @@ export class PaintColours {
         held.bytes += bytes;
         let result = object;
         if (object.kind === 'stream') {
-          const data = decodedData(this.document, object);
+          const data = decode(object);
           if (typeof data === 'string') {
             throw new ParseError(`a function stream cannot be decoded: ${data}`, 0);
           }
@@ -406,13 +489,13 @@ export class PaintColours {
       const { resolve, quiet } = readsFrom(streams);
       const reader = createPdfFunctionReader(resolve);
       const built = (array ? functions.items : [entry]).map(item => ({ evaluate: reader(item), cost: functionEvaluationCost(item, quiet, streams, held) }));
-      return { kind: 'built', functions: built, array, bytes: held.bytes };
+      return { kind: 'built', functions: built, array };
     } catch (error: unknown) {
       if (!isFunctionFailure(error)) {
         throw error;
       }
       currentMeter().charge(FAILED_EVALUATION_BYTES + objects);
-      return { kind: 'failed', error, bytes: FAILED_BYTES };
+      return { kind: 'failed', error };
     }
   }
 }
