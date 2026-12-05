@@ -36,9 +36,11 @@ const symbols = new Map([
   ['K', [204, 204, 204, 255]],
   ['k', [224, 224, 224, 255]],
   ['r', [255, 127, 127, 255]],
+  ['p', [255, 102, 102, 255]],
+  ['b', [178, 178, 255, 255]],
 ]);
 
-// One letter for each pixel, rows top to bottom: `.` is paper, `R` red, `B` blue, `G` green, `K` the box grey 204 opaque, `k` that grey at alpha 153 over paper and `r` red at coverage 128 over paper.
+// One letter for each pixel, rows top to bottom: `.` is paper, `R` red, `B` blue, `G` green, `K` the box grey 204 opaque, `k` that grey at alpha 153 over paper, `r` red at coverage 128 over paper, `p` red at alpha 153 and `b` blue at alpha 77 over paper.
 // Over opaque paper a colour c at alpha a and coverage v composites to (c × a × v + 255 × (65025 − a × v)) / 65025 per channel, rounded half up: grey 204 at 153 gives (204 × 153 + 255 × 102) / 255 = 224.4, so 224, and red at coverage 128 gives green and blue 255 × 127 / 255 = 127.
 const grid = (...rows: ReadonlyArray<string>): Array<number> =>
   rows.flatMap(row =>
@@ -263,6 +265,28 @@ describe('glyph placement', () => {
     const page = renderPage(document, 0, { size: PPI_72 });
     expect(page.warnings).toStrictEqual([]);
     expect([...page.rgba]).toStrictEqual(grid('.........', '.BB..RRR.', '.BB..RRR.', '.........'));
+  });
+
+  it('strokes in a d1 glyph procedure in the fill colour at the fill alpha, and in a d0 glyph procedure in the stroke colour at the stroke alpha', () => {
+    // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph is painted in the text's fill, red at ca 0.6, 153 of 255, which Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 also use for its strokes; a d0 glyph's stroke is in the blue stroke colour at CA 0.3, 77 of 255.
+    // A glyph procedure runs under (x, y) → (0.02x + 1, 0.02y + 1): each 200 unit line at y 75 with width 50 covers x 1 to 5 and y 2 to 3, row 1; the d1 glyph's width 300 moves the d0 glyph to x 7.
+    const document = pageDocument({
+      content: '/GS0 gs 1 0 0 rg 0 0 1 RG BT /T3 2 Tf 1 1 Td (ab) Tj ET',
+      fonts: '/T3 100 0 R',
+      box: '0 0 13 4',
+      resources: '/ExtGState<</GS0<</ca 0.6/CA 0.3>>>>',
+      objects: [
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 200 100]/FontMatrix[0.01 0 0 0.01 0 0]/CharProcs<</a 101 0 R/b 102 0 R>>/Encoding<</Type/Encoding/Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[300 300]>>',
+        },
+        { number: 101, body: streamBody('', '300 0 0 50 200 100 d1 50 w 0 75 m 200 75 l S') },
+        { number: 102, body: streamBody('', '300 0 d0 50 w 0 75 m 200 75 l S') },
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('.............', '.pppp..bbbb..', '.............', '.............'));
   });
 });
 

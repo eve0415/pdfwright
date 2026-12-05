@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { createDocument, embedFont, loadDocument, parseOpenTypeFont, pt, rect } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
+import { buildPdf, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
 import { runChecked, runText } from '../../../../scripts/readerOracle.ts';
@@ -216,4 +217,51 @@ describe('glyph ink', () => {
       expect(beyond(box, 1)).toStrictEqual([]);
     },
   );
+});
+
+// A 60 by 40 point page whose content shows code 97 of a Type 3 font, object 100, whose glyph procedure is `procedure`; ExtGState GS sets ca 0.5 and CA 1.
+const type3Page = (content: string, procedure: string): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 60 40]/Contents 4 0 R/Resources<</Font<</T3 100 0 R>>/ExtGState<</GS<</ca 0.5/CA 1>>>>>>>>',
+        },
+        { number: 4, body: streamBody('', content) },
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 101 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
+        },
+        { number: 101, body: streamBody('', procedure) },
+      ],
+    },
+  ]).bytes;
+
+describe('Type 3 glyphs', () => {
+  it('paints what a d1 glyph procedure strokes in the fill colour at the fill alpha, as every renderer does in render mode 0', async () => {
+    // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator".
+    // The text fills in black at ca 0.5 and strokes in white at CA 1, so inside the stroke the red sample is 127 or 128 in the fill colour at the fill alpha, 0 at the stroke alpha and 255 in the stroke colour.
+    // The line, 200 units wide at y 500 from x 0 to 1000, is at 40 points from (10, 10) x 10 to 50 and y 26 to 34 points, columns 20 to 100 and rows 12 to 28 of the 80 pixel high page; its inside is read two pixels in from each edge.
+    const pdf = type3Page('0 g 1 1 1 RG /GS gs BT /T3 40 Tf 10 10 Td (a) Tj ET', '1000 0 0 0 1000 1000 d1 200 w 0 500 m 1000 500 l S');
+    const ours = rendered(pdf);
+    const engines = await Promise.all((['gs', 'mutool', 'pdftoppm'] as const).map(async engine => [engine, await renderWith(engine, pdf)] as const));
+    const difference: Record<string, number> = {};
+    for (const [engine, image] of engines) {
+      expect([image.width, image.height]).toStrictEqual([ours.width, ours.height]);
+      let largest = 0;
+      for (let y = 14; y < 26; y++) {
+        for (let x = 22; x < 98; x++) {
+          largest = Math.max(largest, Math.abs((ours.red[y * ours.width + x] ?? Number.NaN) - (image.red[y * image.width + x] ?? Number.NaN)));
+        }
+      }
+      difference[engine] = largest;
+    }
+    // 1 level: Ghostscript and Poppler round black at alpha 0.5 over paper, 127.5, to the nearest level and MuPDF truncates it, each within a level of the others on flat colour.
+    expect(beyond(difference, 1)).toStrictEqual([]);
+  });
 });

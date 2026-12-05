@@ -287,7 +287,7 @@ export interface MarkedContent {
 export type PaintKind = 'fill' | 'stroke' | 'fill-stroke' | 'clip' | 'text' | 'image' | 'image-mask' | 'inline-image' | 'inline-image-mask' | 'shading';
 
 /**
- * A painting operation. `colorSpaces` are the spaces it paints in: the fill space, the stroke space or both for paths and text, an image's own space or the fill space for an image mask, a shading's space.
+ * A painting operation. `colorSpaces` are the spaces it paints in: the fill space, the stroke space or both for paths and text, an image's own space or the fill space for an image mask, a shading's space. In a d1 glyph procedure the fill space stands in for the stroke space, since the glyph's shape is painted with the text's fill (ISO 32000-1:2008, 9.6.5, Table 113).
  * A Pattern space is followed by the space the pattern paints in when it has one: a shading pattern's shading space, or an uncoloured tiling pattern's base space with the components set by scn; a coloured tiling pattern's cell reports its own events.
  * A `clip` event is a path ended by n after W or W*, which paints nothing; its spaces are the fill and stroke spaces current when it was built.
  * Text in a Type 3 font gives one `text` event before each glyph it draws: in the fill space for a `d1` glyph, whose shape is painted in the colour of the text, and for a glyph whose procedure is missing or cannot be decoded; in no space for any other glyph, whose procedure's own events report what it paints (ISO 32000-1:2008, 9.6.5, Table 113).
@@ -678,12 +678,16 @@ export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
 
 /**
  * The alpha a paint event's space at an index is painted at: the stroke alpha for a stroke, the second space of a fill-stroke and the stroke space of text, the fill alpha otherwise, times the alpha of the enclosing transparency groups (ISO 32000-1:2008, 11.6.4.4).
- * Text fills before it strokes, and text in a Type 3 font is painted in its fill space only.
+ * Text fills before it strokes, and text in a Type 3 font is painted in its fill space only. Every paint in a d1 glyph procedure is painted at the fill alpha, as the glyph's shape is painted with the text's fill (9.6.5, Table 113).
  */
-export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => alphaOf(kind, state, index);
+export const paintAlpha = ({ kind, state, context }: Pick<PaintEvent, 'kind' | 'state' | 'context'>, index: number): number =>
+  alphaOf(kind, state, index, context.colour);
 
 // The alpha constant of the space at an index, before the enclosing groups' alpha is applied.
-const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => {
+const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number, colour: ColourUse): number => {
+  if (colour === 'd1-glyph') {
+    return state.fillAlpha;
+  }
   let strokes = kind === 'stroke';
   if (kind === 'fill-stroke') {
     strokes = index === 1;
@@ -693,7 +697,7 @@ const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number 
   return strokes ? state.strokeAlpha : state.fillAlpha;
 };
 
-const alphaOf = (kind: PaintKind, state: GraphicsState, index: number): number => ownAlpha(kind, state, index) * state.group.alpha;
+const alphaOf = (kind: PaintKind, state: GraphicsState, index: number, colour: ColourUse): number => ownAlpha(kind, state, index, colour) * state.group.alpha;
 
 const CONSTRUCTION = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're']);
 
@@ -1568,7 +1572,7 @@ class Interpreter {
     shape?: DrawShape,
   ): void {
     if (this.counters.length > 0 && kind !== 'clip' && colorSpaces.length > 0 && marking.length > 0) {
-      const seen = hidden === false && marking.some(owner => alphaOf(kind, state, owner) > 0);
+      const seen = hidden === false && marking.some(owner => alphaOf(kind, state, owner, scope.context.colour) > 0);
       for (const counter of this.counters) {
         counter.paints++;
         if (hidden === false) {
@@ -1653,7 +1657,14 @@ class Interpreter {
     for (const [index, use] of uses.entries()) {
       const queued = cells.length;
       const painted = isPatternSpace(use)
-        ? this.pattern(step, { use, cells, group: this.cellGroup(kind, index), hidden, space: index, alpha: ownAlpha(kind, this.state, index) })
+        ? this.pattern(step, {
+            use,
+            cells,
+            group: this.cellGroup(kind, index, step.scope.context.colour),
+            hidden,
+            space: index,
+            alpha: ownAlpha(kind, this.state, index, step.scope.context.colour),
+          })
         : undefined;
       if (painted !== undefined) {
         spaces.push(painted);
@@ -1681,10 +1692,10 @@ class Interpreter {
   }
 
   // 11.6.7: a tiling pattern's cell is "implicitly enclosed in a non-isolated transparency group", whose result the paint composites "subject to the values of the graphics state parameters in effect at the time": the alpha constant of the paint's fill or stroke, its blend mode and its soft mask.
-  private cellGroup(kind: PaintKind, index: number): GroupCompositing {
+  private cellGroup(kind: PaintKind, index: number, colour: ColourUse): GroupCompositing {
     const { blendMode, softMask, group, transfer } = this.state;
     return {
-      alpha: alphaOf(kind, this.state, index),
+      alpha: alphaOf(kind, this.state, index, colour),
       blendMode: group.blendMode === 'Normal' ? blendMode : group.blendMode,
       softMasked: group.softMasked || softMask !== undefined,
       transfer: transfer ?? group.transfer,
@@ -2507,7 +2518,7 @@ class Interpreter {
     const hidden = this.hiddenIn(scope);
     if (font.type3 === undefined && string.length > 0) {
       const fill = FILLING_MODES.has(renderMode) ? this.state.fill : undefined;
-      const stroke = STROKING_MODES.has(renderMode) ? this.state.stroke : undefined;
+      const stroke = STROKING_MODES.has(renderMode) ? this.strokeSpace(scope) : undefined;
       if (fill !== undefined || stroke !== undefined) {
         this.paintWith('text', fill ?? stroke, fill === undefined ? undefined : stroke, step, hidden, shape);
       }
@@ -3065,6 +3076,11 @@ class Interpreter {
     }
   }
 
+  // Table 113: a d1 glyph's description "is executed solely to determine the glyph's shape. Its colour shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", so what its procedure strokes is painted with the text's fill, at the fill alpha (`ownAlpha`), as Ghostscript 10.05.1 and Poppler 25.03 paint it in every render mode and MuPDF 1.25.1 in render mode 0 (9.6.5).
+  private strokeSpace(scope: Scope): ColorSpaceUse {
+    return scope.context.colour === 'd1-glyph' ? this.state.fill : this.state.stroke;
+  }
+
   private painting(operation: ContentOperation<StreamBytes>, values: ReadonlyArray<PdfDirectObject>, step: Step): void {
     const { scope } = step;
     const { operator } = operation;
@@ -3074,8 +3090,8 @@ class Interpreter {
       const shape = this.draw === undefined ? undefined : this.pathShape(operator);
       this.paintWith(
         paint,
-        paint === 'stroke' ? this.state.stroke : this.state.fill,
-        paint === 'fill-stroke' ? this.state.stroke : undefined,
+        paint === 'stroke' ? this.strokeSpace(scope) : this.state.fill,
+        paint === 'fill-stroke' ? this.strokeSpace(scope) : undefined,
         step,
         hidden,
         shape,
