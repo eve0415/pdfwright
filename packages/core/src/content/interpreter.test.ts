@@ -26,7 +26,7 @@ import { inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { interpretPage as interpretPageRaw, paintAlpha } from './interpreter.ts';
+import { interpretPage as interpretPageRaw } from './interpreter.ts';
 
 const interpretPage = inOperationOf(interpretPageRaw);
 
@@ -1458,51 +1458,6 @@ describe('glyph procedures of Type 3 fonts', () => {
       1,
       ['page', 'page/type3-glyph', 'page/type3-glyph'],
       ['used', 'used', 'd1-glyph'],
-    ]);
-  });
-
-  it('paints what a d1 glyph procedure strokes in the fill colour at the fill alpha, and what a d0 glyph procedure strokes in the stroke colour at the stroke alpha', () => {
-    // Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", its fill; a d0 glyph's description paints in the state it runs in.
-    // The text fills in 1 1 0 at ca 0.4 and strokes in 0 0 1 at CA 0.7; render mode 1 makes the glyph procedure's own text stroke.
-    const { paints } = run(
-      { content: 'BT /T3 10 Tf /GS gs 1 1 0 rg 0 0 1 RG 1 Tr (ab) Tj ET', resources: '/Font<</T3 110 0 R/F1 101 0 R>>/ExtGState<</GS<</ca 0.4/CA 0.7>>>>' },
-      [
-        { number: 110, body: TYPE3_FONT },
-        { number: 111, body: streamBody('', '1000 0 d0 0 0 m 10 0 l S 0 0 5 5 re B') },
-        { number: 112, body: streamBody('', '1000 0 0 0 750 750 d1 0 0 m 10 0 l S 0 0 5 5 re B BT /F1 10 Tf (A) Tj ET') },
-      ],
-    );
-    expect(
-      paints.map(paint => [
-        paint.kind,
-        paint.context.colour,
-        paint.colorSpaces.map(use => use.components),
-        paint.colorSpaces.map((_, index) => paintAlpha(paint, index)),
-      ]),
-    ).toStrictEqual([
-      ['text', 'used', [], []],
-      ['stroke', 'used', [[0, 0, 1]], [0.7]],
-      [
-        'fill-stroke',
-        'used',
-        [
-          [1, 1, 0],
-          [0, 0, 1],
-        ],
-        [0.4, 0.7],
-      ],
-      ['text', 'used', [[1, 1, 0]], [0.4]],
-      ['stroke', 'd1-glyph', [[1, 1, 0]], [0.4]],
-      [
-        'fill-stroke',
-        'd1-glyph',
-        [
-          [1, 1, 0],
-          [1, 1, 0],
-        ],
-        [0.4, 0.4],
-      ],
-      ['text', 'd1-glyph', [[1, 1, 0]], [0.4]],
     ]);
   });
 

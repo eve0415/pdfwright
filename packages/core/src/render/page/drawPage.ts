@@ -79,10 +79,24 @@ const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [
 
 const byte = (alpha: number): number => Math.round(alpha * 255);
 
+// A colour and its alpha from 0 to 255.
+interface Part {
+  readonly colour: Srgb;
+  readonly alpha: number;
+}
+
+const part = (colour: Srgb | undefined, alpha: number): Part | undefined => (colour === undefined ? undefined : { colour, alpha: byte(alpha) });
+
+// The parts of a paint drawn, either of them undefined when the paint does not draw it.
+interface PaintParts {
+  readonly fill: Part | undefined;
+  readonly stroke: Part | undefined;
+}
+
 // What every glyph of one text paint is drawn with: the fill and stroke colours the render mode paints and that resolve, each with its alpha from 0 to 255, the inverse of the CTM, and the matrix from user space to device space.
 interface GlyphPaint {
-  readonly fill: { readonly colour: Srgb; readonly alpha: number } | undefined;
-  readonly stroke: { readonly colour: Srgb; readonly alpha: number } | undefined;
+  readonly fill: Part | undefined;
+  readonly stroke: Part | undefined;
   readonly userFromPage: Matrix | undefined;
   readonly strokeMatrix: Matrix;
 }
@@ -218,18 +232,15 @@ export class PageDrawer {
     switch (shape.kind) {
       case 'path': {
         // ISO 32000-1:2008, 8.5.3.1 and 11.7.4.4: B and its variants fill and stroke the path as one object.
-        const fillColour = event.kind === 'fill' || event.kind === 'fill-stroke' ? paints.colourOf(event, 0, sequence) : undefined;
         const strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
-        const strokeColour = strokeIndex === undefined ? undefined : paints.colourOf(event, strokeIndex, sequence);
+        const { fill, stroke } = this.partsOf(event, event.kind === 'fill' || event.kind === 'fill-stroke', strokeIndex, sequence);
         paintRawPath(
           surface,
           clip,
           shape.path,
           device,
-          fillColour === undefined ? undefined : { rule: shape.rule, colour: fillColour, alpha: byte(paintAlpha(event, 0)) },
-          strokeColour === undefined || strokeIndex === undefined
-            ? undefined
-            : { line: state.line, colour: strokeColour, alpha: byte(paintAlpha(event, strokeIndex)) },
+          fill === undefined ? undefined : { rule: shape.rule, ...fill },
+          stroke === undefined ? undefined : { line: state.line, ...stroke },
         );
         return;
       }
@@ -266,21 +277,33 @@ export class PageDrawer {
     }
   }
 
+  // The filling and stroking parts of a paint, each its colour and its alpha from 0 to 255, or undefined where the paint does not fill or stroke or the space paints nothing; the fill space is at index 0 and the stroke space at `strokeIndex`, undefined for a paint that does not stroke.
+  // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", so a stroke in a d1 glyph procedure, and in the forms and glyph procedures it runs, is drawn with the text's fill colour at the fill alpha, as Ghostscript 10.05.1 and Poppler 25.03 draw it in every render mode and MuPDF 1.25.1 in render mode 0, and its stroke space is not resolved.
+  private partsOf(event: PaintEvent, fills: boolean, strokeIndex: number | undefined, sequence: number): PaintParts {
+    const { paints } = this.parts;
+    const fill = fills ? part(paints.colourOf(event, 0, sequence), paintAlpha(event, 0)) : undefined;
+    if (strokeIndex === undefined) {
+      return { fill, stroke: undefined };
+    }
+    if (event.context.colour !== 'd1-glyph') {
+      return { fill, stroke: part(paints.colourOf(event, strokeIndex, sequence), paintAlpha(event, strokeIndex)) };
+    }
+    return { fill, stroke: fills ? fill : part(paints.fillOf(event, sequence), paintAlpha({ kind: 'fill', state: event.state }, 0)) };
+  }
+
   // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, and 2 and 6 fill and stroke each glyph as one object (11.7.4.4).
   // Each glyph is its own object: one that meets a limit bounding one object, or a ParseError, an UnsupportedFeatureError or a RangeError of the geometry modules, is skipped and the others are drawn.
   // The paint warns once for each reason a glyph was skipped, with the subject `<sequence>:<position>` of the first glyph skipped for it, and a detail that gives the count of glyphs skipped for it and the first one's message.
   private text(event: PaintEvent, glyphs: Extract<DrawShape, { readonly kind: 'glyphs' }>['glyphs'], sequence: number): void {
-    const { paints, text, warn } = this.parts;
+    const { text, warn } = this.parts;
     const { state } = event;
     text.refresh();
     const filling = FILLING_MODES.has(state.renderMode);
     const stroking = STROKING_MODES.has(state.renderMode);
-    const strokeIndex = filling ? 1 : 0;
-    const fillColour = filling ? paints.colourOf(event, 0, sequence) : undefined;
-    const strokeColour = stroking ? paints.colourOf(event, strokeIndex, sequence) : undefined;
+    const { fill, stroke } = this.partsOf(event, filling, stroking ? (filling ? 1 : 0) : undefined, sequence);
     const paint: GlyphPaint = {
-      fill: fillColour === undefined ? undefined : { colour: fillColour, alpha: byte(paintAlpha(event, 0)) },
-      stroke: strokeColour === undefined ? undefined : { colour: strokeColour, alpha: byte(paintAlpha(event, strokeIndex)) },
+      fill,
+      stroke,
       userFromPage: inverse(state.ctm),
       strokeMatrix: multiply(state.ctm, this.parts.device),
     };

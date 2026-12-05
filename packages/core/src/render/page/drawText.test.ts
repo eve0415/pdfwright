@@ -38,9 +38,10 @@ const symbols = new Map([
   ['r', [255, 127, 127, 255]],
   ['p', [255, 102, 102, 255]],
   ['b', [178, 178, 255, 255]],
+  ['m', [255, 102, 179, 255]],
 ]);
 
-// One letter for each pixel, rows top to bottom: `.` is paper, `R` red, `B` blue, `G` green, `K` the box grey 204 opaque, `k` that grey at alpha 153 over paper, `r` red at coverage 128 over paper, `p` red at alpha 153 and `b` blue at alpha 77 over paper.
+// One letter for each pixel, rows top to bottom: `.` is paper, `R` red, `B` blue, `G` green, `K` the box grey 204 opaque, `k` that grey at alpha 153 over paper, `r` red at coverage 128 over paper, `p` red at alpha 153, `b` blue at alpha 77 and `m` sRGB 255 0 128 at alpha 153 over paper.
 // Over opaque paper a colour c at alpha a and coverage v composites to (c × a × v + 255 × (65025 − a × v)) / 65025 per channel, rounded half up: grey 204 at 153 gives (204 × 153 + 255 × 102) / 255 = 224.4, so 224, and red at coverage 128 gives green and blue 255 × 127 / 255 = 127.
 const grid = (...rows: ReadonlyArray<string>): Array<number> =>
   rows.flatMap(row =>
@@ -70,6 +71,12 @@ interface Page {
 
 const pageDocument = ({ content, fonts, box, objects, resources = '' }: Page): LoadedDocument =>
   loadDocument(textPdfBytes({ pages: [{ content, resources: `/Font<<${fonts}>>${resources}`, entries: `/CropBox[${box}]` }], objects }));
+
+// A Type 3 font, object 100, whose glyph `a` is the procedure in object 101, with the resources `resources`, under (x, y) → (0.02x + 1, 0.02y + 1) at 2 points from (1, 1).
+const d1Glyph = (resources = ''): TestObject => ({
+  number: 100,
+  body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 400 400]/FontMatrix[0.01 0 0 0.01 0 0]/CharProcs<</a 101 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[400]${resources}>>`,
+});
 
 // A rectangle glyph of the given box in font units, from the lower left corner clockwise.
 const trueTypeBox = (advance: number, box: readonly [number, number, number, number]): SyntheticGlyph => ({ advance, box });
@@ -310,6 +317,81 @@ describe('glyph placement', () => {
     const page = renderPage(document, 0, { size: PPI_72 });
     expect(page.warnings).toStrictEqual([]);
     expect([...page.rgba]).toStrictEqual(grid('.............', '.pppp..bbbb..', '.............', '.............'));
+  });
+
+  it('fills and strokes B in a d1 glyph procedure in the fill colour at the fill alpha', () => {
+    // ISO 32000-1:2008, 9.6.5, Table 113: the rectangle x 100 to 300 and y 50 to 250 stroked 100 wide covers x 50 to 350 and y 0 to 300, so x 2 to 8 and y 1 to 7, columns 2 to 7 and rows 1 to 6; its stroke band and its inside x 4 to 6 and y 3 to 5 are both red at ca 0.6, where the stroke colour would draw the band blue at CA 0.3.
+    const document = pageDocument({
+      content: '/GS0 gs 1 0 0 rg 0 0 1 RG BT /T3 2 Tf 1 1 Td (a) Tj ET',
+      fonts: '/T3 100 0 R',
+      box: '0 0 10 8',
+      resources: '/ExtGState<</GS0<</ca 0.6/CA 0.3>>>>',
+      objects: [d1Glyph(), { number: 101, body: streamBody('', '400 0 0 0 400 400 d1 100 w 100 50 200 200 re B') }],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('..........', '..pppppp..', '..pppppp..', '..pppppp..', '..pppppp..', '..pppppp..', '..pppppp..', '..........'));
+  });
+
+  it('strokes text shown in render mode 1 in a d1 glyph procedure in the fill colour at the fill alpha', () => {
+    // ISO 32000-1:2008, 9.6.5, Table 113: the TrueType glyph's 1,000 unit square at 100 points from (100, 100) covers x 100 to 200 of the procedure, and its stroke 100 wide x 50 to 250, so x 2 to 6 and y 2 to 6, columns 2 to 5 and rows 2 to 5, in red at ca 0.6 rather than the blue stroke colour at CA 0.3.
+    const document = pageDocument({
+      content: '/GS0 gs 1 0 0 rg 0 0 1 RG BT /T3 2 Tf 1 1 Td (a) Tj ET',
+      fonts: '/T3 100 0 R',
+      box: '0 0 8 8',
+      resources: '/ExtGState<</GS0<</ca 0.6/CA 0.3>>>>',
+      objects: [
+        d1Glyph('/Resources<</Font<</F1 200 0 R>>>>'),
+        { number: 101, body: streamBody('', '400 0 0 0 400 400 d1 100 w BT /F1 100 Tf 100 100 Td 1 Tr (A) Tj ET') },
+        ...trueTypeFont(
+          200,
+          trueTypeProgram([{ advance: 1000 }, trueTypeBox(1000, [0, 0, 1000, 1000])], [[0x41, 1]]),
+          '/FirstChar 65/LastChar 65/Widths[1000]',
+        ),
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([]);
+    expect([...page.rgba]).toStrictEqual(grid('........', '........', '..pppp..', '..pppp..', '..pppp..', '..pppp..', '........', '........'));
+  });
+
+  it('strokes in a d1 glyph procedure in the flat colour of a shading pattern the text fills with', () => {
+    // ISO 32000-1:2008, 9.6.5, Table 113: the line at y 75 from x 0 to 200, 50 wide, covers x 1 to 5 and y 2 to 3, row 1, in the colour of the axial shading at the middle of its Domain, red, at ca 0.6.
+    const document = pageDocument({
+      content: '/GS0 gs /Pattern cs /P0 scn 0 0 1 RG BT /T3 2 Tf 1 1 Td (a) Tj ET',
+      fonts: '/T3 100 0 R',
+      box: '0 0 7 4',
+      resources: '/ExtGState<</GS0<</ca 0.6/CA 0.3>>>>/Pattern<</P0 300 0 R>>',
+      objects: [
+        d1Glyph(),
+        { number: 101, body: streamBody('', '400 0 0 0 400 400 d1 50 w 0 75 m 200 75 l S') },
+        {
+          number: 300,
+          body: '<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 1]/N 1>>>>>>',
+        },
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([{ kind: 'shading-approximated', detail: 'a shading pattern is drawn in one flat colour' }]);
+    expect([...page.rgba]).toStrictEqual(grid('.......', '.mmmm..', '.......', '.......'));
+  });
+
+  it('strokes in a d1 glyph procedure in the colour an uncoloured tiling pattern the text fills with is set in', () => {
+    // ISO 32000-1:2008, 9.6.5, Table 113 and 8.7.3.3: the line covers row 1 from x 1 to 5 in red, the colour scn set with the pattern in its underlying space, at ca 0.6.
+    const document = pageDocument({
+      content: '/GS0 gs /Cs0 cs 1 0 0 /P0 scn 0 0 1 RG BT /T3 2 Tf 1 1 Td (a) Tj ET',
+      fonts: '/T3 100 0 R',
+      box: '0 0 7 4',
+      resources: '/ExtGState<</GS0<</ca 0.6/CA 0.3>>>>/ColorSpace<</Cs0[/Pattern/DeviceRGB]>>/Pattern<</P0 300 0 R>>',
+      objects: [
+        d1Glyph(),
+        { number: 101, body: streamBody('', '400 0 0 0 400 400 d1 50 w 0 75 m 200 75 l S') },
+        { number: 300, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 0 1 1 re f') },
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'a tiling pattern is drawn in one flat colour' }]);
+    expect([...page.rgba]).toStrictEqual(grid('.......', '.pppp..', '.......', '.......'));
   });
 });
 

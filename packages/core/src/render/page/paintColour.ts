@@ -22,6 +22,7 @@ const FUNCTION = pdfName('Function').bytes;
 const DOMAIN = pdfName('Domain').bytes;
 const BACKGROUND = pdfName('Background').bytes;
 const BBOX = pdfName('BBox').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
 
 /** An sRGB colour as three bytes. */
 export type Srgb = readonly [red: number, green: number, blue: number];
@@ -61,6 +62,9 @@ const isFunctionFailure = (error: unknown): error is Error =>
 const KEPT_SHADINGS = 64;
 const KEPT_BYTES = 16_777_216;
 const FUNCTION_OBJECT_BYTES = 256;
+
+// Where the space a pattern paints in comes from: the space the content interpreter appended to the paint's spaces, if any, or the pattern itself for a space the paint does not list.
+type PaintedSpace = { readonly kind: 'listed'; readonly use: ColorSpaceUse | undefined } | { readonly kind: 'unlisted' };
 
 const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
 
@@ -119,7 +123,21 @@ export class PaintColours {
     if (use === undefined) {
       return undefined;
     }
-    const space = this.resolve(use, event.resources);
+    // The space a pattern paints in is appended after the paint's own spaces.
+    const appended = event.spaceOf.findIndex((own, at) => own === index && at !== index);
+    return this.useColour(use, { kind: 'listed', use: appended < 0 ? undefined : event.colorSpaces[appended] }, event.resources, sequence);
+  }
+
+  /**
+   * The fill colour of the graphics state a paint happened in, in sRGB, resolved against the paint's resources, whether or not the paint lists the fill space; undefined as for `colourOf`.
+   * A pattern is drawn flat as `colourOf` draws it, a shading pattern in the colour of its shading in the shading's own ColorSpace (ISO 32000-1:2008, 8.7.4.1).
+   */
+  fillOf(event: PaintEvent, sequence: number): Srgb | undefined {
+    return this.useColour(event.state.fill, { kind: 'unlisted' }, event.resources, sequence);
+  }
+
+  private useColour(use: ColorSpaceUse, painted: PaintedSpace, resources: PdfDictionaryEntries | undefined, sequence: number): Srgb | undefined {
+    const space = this.resolve(use, resources);
     if (space.kind === 'colour') {
       return this.convert(space, use.components);
     }
@@ -131,26 +149,35 @@ export class PaintColours {
     const dictionary = value?.kind === 'stream' ? value.dictionary : dictionaryOf(value);
     const subject = pattern.reference === undefined ? `paint:${String(sequence)}` : referenceSubject(pattern.reference);
     const type = numberOf(this.read(dictionary?.get(PATTERN_TYPE)));
-    // The space a pattern paints in is appended after the paint's own spaces.
-    const appended = event.spaceOf.findIndex((own, at) => own === index && at !== index);
-    const appendedUse = appended < 0 ? undefined : event.colorSpaces[appended];
+    const paintedUse = painted.kind === 'listed' ? painted.use : undefined;
     if (type === 1) {
       this.warn('pattern-approximated', subject, 'a tiling pattern is drawn in one flat colour');
       // ISO 32000-1:2008, 8.7.3.3: an uncoloured pattern's cell is painted in the colour scn gave in the underlying space.
       if (numberOf(this.read(dictionary?.get(PAINT_TYPE))) !== 2) {
         return MIDDLE_GREY;
       }
-      if (appendedUse !== undefined) {
-        const base = this.resolve(appendedUse, event.resources);
-        return base.kind === 'colour' ? this.convert(base, appendedUse.components) : undefined;
+      if (paintedUse !== undefined) {
+        const base = this.resolve(paintedUse, resources);
+        return base.kind === 'colour' ? this.convert(base, paintedUse.components) : undefined;
       }
       return space.underlying === undefined ? undefined : this.convert(space.underlying, use.components);
     }
     if (type === 2) {
       this.warn('shading-approximated', subject, 'a shading pattern is drawn in one flat colour');
-      return appendedUse === undefined ? undefined : this.shadingColour(dictionary?.get(SHADING), appendedUse, event.resources, true);
+      const shading = dictionary?.get(SHADING);
+      const shadingUse = painted.kind === 'listed' ? paintedUse : this.shadingSpace(shading);
+      return shadingUse === undefined ? undefined : this.shadingColour(shading, shadingUse, resources, true);
     }
     return undefined;
+  }
+
+  // The ColorSpace of a shading as a paint would list it, or undefined when the shading is not a dictionary or stream.
+  private shadingSpace(shading: PdfObject | undefined): ColorSpaceUse | undefined {
+    const object = this.read(shading);
+    const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
+    return dictionary === undefined
+      ? undefined
+      : { space: this.read(dictionary.get(COLOR_SPACE)), resourceName: undefined, components: [], pattern: undefined };
   }
 
   /**
