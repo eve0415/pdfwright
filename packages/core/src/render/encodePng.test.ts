@@ -109,16 +109,63 @@ const fixtures = [
     tags: [3, 3, 2, 3],
     hash: '85179aa85c64f83c1c78cee71d320a1b8c51419cf500d4834c66614ddb6dbc88',
   },
+  {
+    // The first row's average residuals score lowest only with the predictor rounded down, and scoring alpha would change the choice.
+    name: 'opaque rows',
+    width: 3,
+    height: 3,
+    rgba: Uint8Array.of(
+      50,
+      2,
+      67,
+      255,
+      79,
+      157,
+      235,
+      255,
+      19,
+      244,
+      142,
+      255,
+      198,
+      245,
+      44,
+      255,
+      215,
+      57,
+      190,
+      255,
+      138,
+      55,
+      195,
+      255,
+      219,
+      163,
+      121,
+      255,
+      109,
+      136,
+      152,
+      255,
+      214,
+      118,
+      152,
+      255,
+    ),
+    opaque: true,
+    tags: [3, 1, 4],
+    hash: '82142959b2c11f003229a5fd6488ab2fbfb040b98319fe531df246c06e042895',
+  },
 ];
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
-it.each(fixtures)('encodes $name with the selected row filters and exact PNG bytes', async ({ width, height, rgba, tags, hash }) => {
-  const png = encodePng(width, height, rgba);
+it.each(fixtures)('encodes $name with the selected row filters and exact PNG bytes', async ({ width, height, rgba, opaque = false, tags, hash }) => {
+  const png = encodePng(width, height, rgba, { opaque });
   const chunks = parseChunks(png);
-  expect(filterTags(chunks, width * 4)).toEqual(tags);
+  expect(filterTags(chunks, width * (opaque ? 3 : 4))).toEqual(tags);
   const decoded = decodePng(png);
-  expect(decoded).toMatchObject({ width, height, colorType: 'rgba', bitDepth: 8 });
+  expect(decoded).toMatchObject({ width, height, colorType: opaque ? 'rgb' : 'rgba', bitDepth: 8 });
   expect(pngToRgba8(decoded)).toEqual(rgba);
   expect(await sha256(png)).toBe(hash);
 });
@@ -147,6 +194,13 @@ it('omits alpha only when enabled and every pixel is opaque', () => {
   const translucent = decodePng(encodePng(2, 2, rgba, { opaque: true }));
   expect(translucent.colorType).toBe('rgba');
   expect(pngToRgba8(translucent)).toEqual(Uint8Array.from(rgba));
+});
+
+it('keeps alpha when only the first pixel is translucent', () => {
+  const rgba = Uint8ClampedArray.of(3, 132, 251, 254, 20, 4, 8, 255, 39, 52, 95, 255, 244, 17, 15, 255);
+  const decoded = decodePng(encodePng(2, 2, rgba, { opaque: true }));
+  expect(decoded.colorType).toBe('rgba');
+  expect(pngToRgba8(decoded)).toEqual(Uint8Array.from(rgba));
 });
 
 it('can store every row without filtering or compression', () => {
@@ -224,6 +278,27 @@ it('reserves the encoding buffers for the duration of encoding', () => {
   expect(nested).toThrow(ResourceLimitError);
   expect(nested).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
   expect(pngToRgba8(decodePng(encodePng(1, 1, rgba, { memory })))).toEqual(rgba);
+});
+
+// One by one RGBA at level 1 filters F = 5 bytes, bounded by C = ceil((9F + 10) / 8) + 6 = 13 compressed bytes; compression's C + 14F + 524,288 = 524,371 exceeds assembly's 2C + 130 + 50 = 206.
+it('reserves the compression bound of a small image exactly', () => {
+  const rgba = Uint8Array.of(1, 2, 3, 4);
+  expect(pngToRgba8(decodePng(encodePng(1, 1, rgba, { memory: new RenderMemory({ maxRenderBytes: 524_371 }) })))).toEqual(rgba);
+  const under = (): Uint8Array => encodePng(1, 1, rgba, { memory: new RenderMemory({ maxRenderBytes: 524_370 }) });
+  expect(under).toThrow(ResourceLimitError);
+  expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+});
+
+// 2,000 by 2,000 RGBA at level 0 filters F = 16,002,000 bytes in 245 stored blocks, so C = F + 5 × 245 + 6 = 16,003,231.
+// Assembly's 2C + 130 + 50 = 32,006,642 exceeds compression's C + 14 × 1,048,576 + 524,288 = 31,207,583.
+it('reserves the assembly bound of a large stored image exactly', () => {
+  const rgba = new Uint8Array(2000 * 2000 * 4);
+  const encode = (maxRenderBytes: number): Uint8Array =>
+    encodePng(2000, 2000, rgba, { level: 0, filter: 'none', memory: new RenderMemory({ maxPixels: 4_000_000, maxRenderBytes }) });
+  expect(encode(32_006_642)).toHaveLength(16_003_231 + 130);
+  const under = (): Uint8Array => encode(32_006_641);
+  expect(under).toThrow(ResourceLimitError);
+  expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
 });
 
 describe('properties', () => {
