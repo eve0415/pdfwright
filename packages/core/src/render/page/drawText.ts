@@ -1,0 +1,288 @@
+import type { DrawGlyph } from '../../content/interpreter.ts';
+import type { Matrix } from '../../content/matrix.ts';
+import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { FontModel } from '../../font/fontModel.ts';
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { FontOutlines, GlyphOutlineResult, ProgramCannotDrawReason } from '../glyph/fontOutlines.ts';
+import type { GlyphPath, OutlineWork } from '../glyph/glyphPath.ts';
+import type { DevicePath, PathSegment, PathSubpath, Point } from '../path.ts';
+import type { CoverageMode } from '../scan.ts';
+import type { RenderWarningKind } from './renderWarnings.ts';
+
+import { isUint8Array } from '../../bytes/isUint8Array.ts';
+import { unreadable } from '../../content/unreadable.ts';
+import { currentMeter } from '../../document/operation.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { dictionaryOf, latin1, nameOf, numberOf } from '../../font/fontValues.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+import { coverageModeOf } from '../coverageMode.ts';
+import { fontOutlines } from '../glyph/fontOutlines.ts';
+import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
+import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
+
+const SUBTYPE = pdfName('Subtype').bytes;
+const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
+const FLAGS = pdfName('Flags').bytes;
+const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
+const ORDERING = pdfName('Ordering').bytes;
+
+/**
+ * A font whose program cannot be drawn, as renderPage asks `fontProvider` for a program to draw it from:
+ * - `name`: the font's BaseFont, undefined when absent;
+ * - `subtype`: the font dictionary's Subtype, such as `Type1`, `TrueType` or `Type0`;
+ * - `reason`: why its own program cannot be drawn: `not-embedded` (no program), `type1` (a Type 1 program, which is not read), `cff2` (CFF2 outlines, which are not read), `unsupported-program` (another kind of program, or a feature of one that is not read), or `damaged` (the program as a whole cannot be read);
+ * - `flags`: the font descriptor's Flags (ISO 32000-1:2008, 9.8.2), undefined without a descriptor or Flags entry;
+ * - `ordering`: for a Type 0 font, the Ordering of its descendant's CIDSystemInfo (9.7.3), such as `Japan1`.
+ */
+export interface MissingFont {
+  readonly name: string | undefined;
+  readonly subtype: string | undefined;
+  readonly reason: ProgramCannotDrawReason;
+  readonly flags: number | undefined;
+  readonly ordering: string | undefined;
+}
+
+/** Called once per font and page with each font whose program cannot be drawn, returning a font program to draw it from, or undefined for none. */
+export type FontProvider = (font: MissingFont) => Uint8Array | undefined;
+
+/** Carries what a fontProvider threw out of the interpretation, so that no reader on the way treats it as damaged content or a skipped object; renderPage throws the error it carries. */
+export class FontProviderError extends Error {
+  readonly error: unknown;
+
+  constructor(error: unknown) {
+    super('the font provider threw');
+    this.name = 'FontProviderError';
+    this.error = error;
+  }
+}
+
+/** What a glyph is drawn as: its outline in glyph space, a thousand units to the text space unit, with the coverage mode its winding allows, or a box in glyph space, as left, bottom, right and top. */
+export type GlyphShape =
+  | { readonly kind: 'outline'; readonly path: GlyphPath; readonly mode: CoverageMode }
+  | { readonly kind: 'box'; readonly box: readonly [number, number, number, number] };
+
+// A font's outlines, from its own program or from the one fontProvider gave, and what to add to a font-not-drawn warning's detail.
+interface FontEntry {
+  readonly outlines: FontOutlines;
+  readonly note: string;
+}
+
+const GLYPH_OUTLINE_LIMITS: ReadonlySet<string> = new Set([
+  'glyph-outline-points',
+  'glyph-outline-contours',
+  'glyph-outline-depth',
+  'glyph-outline-components',
+]);
+
+const mapPoint = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+
+/** A glyph path's subpaths mapped by `matrix`, each closed, quadratic curves raised to the cubics that trace them: control points p0 + 2/3 (q − p0) and p2 + 2/3 (q − p2). */
+export const glyphSubpaths = (path: GlyphPath, matrix: Matrix): ReadonlyArray<PathSubpath> => {
+  const subpaths: Array<PathSubpath> = [];
+  const { verbs, points } = path;
+  let start: Point | undefined;
+  let segments: Array<PathSegment> = [];
+  let at = 0;
+  let pen = { x: 0, y: 0 };
+  const next = (): readonly [number, number] => {
+    const pair = [points[at] ?? 0, points[at + 1] ?? 0] as const;
+    at += 2;
+    return pair;
+  };
+  for (const verb of verbs) {
+    if (verb === MOVE) {
+      const [x, y] = next();
+      pen = { x, y };
+      start = mapPoint(matrix, x, y);
+      segments = [];
+    } else if (verb === LINE) {
+      const [x, y] = next();
+      pen = { x, y };
+      segments.push({ kind: 'line', end: mapPoint(matrix, x, y) });
+    } else if (verb === QUADRATIC) {
+      const [qx, qy] = next();
+      const [x, y] = next();
+      segments.push({
+        kind: 'cubic',
+        first: mapPoint(matrix, pen.x + ((qx - pen.x) * 2) / 3, pen.y + ((qy - pen.y) * 2) / 3),
+        second: mapPoint(matrix, x + ((qx - x) * 2) / 3, y + ((qy - y) * 2) / 3),
+        end: mapPoint(matrix, x, y),
+      });
+      pen = { x, y };
+    } else if (verb === CUBIC) {
+      const [x1, y1] = next();
+      const [x2, y2] = next();
+      const [x, y] = next();
+      segments.push({ kind: 'cubic', first: mapPoint(matrix, x1, y1), second: mapPoint(matrix, x2, y2), end: mapPoint(matrix, x, y) });
+      pen = { x, y };
+    } else if (verb === CLOSE && start !== undefined) {
+      subpaths.push({ start, segments, closed: true });
+      start = undefined;
+    }
+  }
+  return subpaths;
+};
+
+/** The device path of a glyph shape under `matrix`, which maps glyph space to device space; nonzero, as glyph outlines are filled (ISO 32000-1:2008, 9.2.3). */
+export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
+  if (shape.kind === 'outline') {
+    return { subpaths: glyphSubpaths(shape.path, matrix), fillRule: 'nonzero' };
+  }
+  const [left, bottom, right, top] = shape.box;
+  const corner = (x: number, y: number): PathSegment => ({ kind: 'line', end: mapPoint(matrix, x, y) });
+  return {
+    subpaths: [{ start: mapPoint(matrix, left, bottom), segments: [corner(right, bottom), corner(right, top), corner(left, top)], closed: true }],
+    fillRule: 'nonzero',
+  };
+};
+
+/**
+ * The glyph outlines of one renderPage call: each font's outlines read once through fontOutlines, a program from the caller's fontProvider for a font whose own program cannot be drawn as a whole, and grey boxes for glyphs neither gives.
+ * Bounds and lifetimes: the outline cache holds at most its default 4 MiB of outlines; the per-font map retains each font's decoded program, bounded by the decoded bytes the call charged; the memo of glyphs past a glyph-outline limit holds one key per such glyph shown; all three are replaced when the document's object revision changes during the call, since font keys name objects of one revision. The provider's results, a program or undefined per font key, are kept for the whole call, a revision change included, so that the provider is called once per font. Everything is dropped when the call returns.
+ */
+export class TextDrawer {
+  private readonly document: DocumentInternals;
+  private readonly provider: FontProvider | undefined;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  private readonly provided = new Map<string, Uint8Array | undefined>();
+  // The coverage mode of each outline read, held only as long as the outline itself.
+  private readonly modes = new WeakMap<GlyphPath, CoverageMode>();
+  private readonly work: OutlineWork = { points: 0, components: 0 };
+  private cache = new GlyphOutlineCache();
+  private fonts = new Map<string, FontEntry>();
+  private failed = new Set<string>();
+  private revision: number;
+
+  constructor(
+    document: DocumentInternals,
+    provider: FontProvider | undefined,
+    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
+  ) {
+    this.document = document;
+    this.provider = provider;
+    this.warn = warn;
+    this.revision = document.objects.objectRevision;
+  }
+
+  /** Drops what was read under an earlier object revision; called before the fonts of each glyph paint or text clip are looked up. */
+  refresh(): void {
+    const revision = this.document.objects.objectRevision;
+    if (revision !== this.revision) {
+      this.revision = revision;
+      this.cache = new GlyphOutlineCache();
+      this.fonts = new Map();
+      this.failed = new Set();
+    }
+  }
+
+  private read(value: PdfDirectObject | undefined): PdfObject | undefined {
+    try {
+      return this.document.objects.deref(value);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
+  private missing(font: FontModel, reason: ProgramCannotDrawReason): MissingFont {
+    const own = font.descendant?.dictionary ?? font.dictionary;
+    const descriptor = dictionaryOf(this.read(own.get(FONT_DESCRIPTOR)));
+    const flags = numberOf(this.read(descriptor?.get(FLAGS)));
+    const info = dictionaryOf(this.read(font.descendant?.dictionary.get(CID_SYSTEM_INFO)));
+    const ordering = this.read(info?.get(ORDERING));
+    return {
+      name: font.baseFont === undefined ? undefined : latin1(font.baseFont),
+      subtype: nameOf(this.read(font.dictionary.get(SUBTYPE))),
+      reason,
+      flags,
+      ordering: ordering?.kind === 'string' ? latin1(ordering.bytes) : undefined,
+    };
+  }
+
+  private entry(font: FontModel): FontEntry {
+    const known = this.fonts.get(font.key);
+    if (known !== undefined) {
+      return known;
+    }
+    const own = fontOutlines(this.document, font, this.cache, this.work);
+    let entry: FontEntry = { outlines: own, note: '' };
+    const status = own.program();
+    if (status.kind === 'cannot-draw' && this.provider !== undefined) {
+      let bytes: Uint8Array | undefined;
+      if (this.provided.has(font.key)) {
+        bytes = this.provided.get(font.key);
+      } else {
+        const missing = this.missing(font, status.reason);
+        let given: unknown;
+        try {
+          given = this.provider(missing);
+        } catch (error: unknown) {
+          throw new FontProviderError(error);
+        }
+        bytes = isUint8Array(given) ? given : undefined;
+        this.provided.set(font.key, bytes);
+      }
+      if (bytes === undefined) {
+        entry = { outlines: own, note: '; fontProvider gave no program' };
+      } else {
+        // The program is read as if the descriptor embedded it, which charges its bytes once, as a decoded stream is charged.
+        currentMeter().charge(bytes.length);
+        const replacement = fontOutlines(this.document, font, this.cache, this.work, bytes);
+        const replaced = replacement.program();
+        entry =
+          replaced.kind === 'drawable'
+            ? { outlines: replacement, note: '; drawn from the program fontProvider gave' }
+            : { outlines: own, note: `; the program fontProvider gave cannot be drawn: ${replaced.reason}` };
+      }
+    }
+    this.fonts.set(font.key, entry);
+    return entry;
+  }
+
+  private box(glyph: DrawGlyph, width: number | undefined): GlyphShape {
+    const { descent, ascent } = glyph.font.verticalExtent;
+    return { kind: 'box', box: [0, descent, width ?? 500, ascent] };
+  }
+
+  /**
+   * What a glyph is drawn as: its outline from the font's program or the provider's, else a box `pdfWidth` wide (500 when the font gives no width) from the font's descent to its ascent (FontModel `verticalExtent`), with one `font-not-drawn` warning per font naming its BaseFont and reason.
+   * A glyph whose outline passes a glyph-outline limit is drawn as a box with a `paint-not-drawn` warning naming the limit, and is not read again in the call.
+   */
+  shape(glyph: DrawGlyph): GlyphShape {
+    const { font } = glyph;
+    const failedKey = `${font.key}\u0000${String(glyph.glyph.code)}`;
+    const pdfWidth = glyph.glyph.width === undefined ? undefined : glyph.glyph.width * 1000;
+    if (this.failed.has(failedKey)) {
+      return this.box(glyph, pdfWidth);
+    }
+    const entry = this.entry(font);
+    let result: GlyphOutlineResult;
+    try {
+      result = entry.outlines.outline(glyph.glyph);
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError) || !GLYPH_OUTLINE_LIMITS.has(error.reason)) {
+        throw error;
+      }
+      this.failed.add(failedKey);
+      this.warn('paint-not-drawn', `glyph:${font.key}#${String(glyph.glyph.code)}`, `a glyph is drawn as a box: ${error.message}`, error.reason);
+      return this.box(glyph, pdfWidth);
+    }
+    if (result.kind === 'outline') {
+      let mode = this.modes.get(result.path);
+      if (mode === undefined) {
+        // The winding condition survives every affine map, so it is decided once in glyph space.
+        mode = coverageModeOf(glyphSubpaths(result.path, [1, 0, 0, 1, 0, 0]));
+        this.modes.set(result.path, mode);
+      }
+      return { kind: 'outline', path: result.path, mode };
+    }
+    if (result.kind === 'cannot-draw') {
+      const name = font.baseFont === undefined ? font.key : latin1(font.baseFont);
+      this.warn('font-not-drawn', font.key, `${name}: ${result.reason}: ${result.detail}${entry.note}`);
+      return this.box(glyph, result.pdfWidth);
+    }
+    return this.box(glyph, pdfWidth);
+  }
+}
