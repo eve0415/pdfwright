@@ -186,6 +186,27 @@ const deviceN = (count: number): Extract<RenderSpace, { kind: 'colour' }> =>
     ],
   );
 
+// A Separation space over DeviceGray whose type 2 tint transform gives the tint itself.
+const MAGENTA = '[/Separation/Magenta/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]';
+
+// What converting A's first colour again charges, after 512 colours in A and `inB` in B, two spaces of one resolver painting MAGENTA.
+const firstColourCharge = (inB: number): number => {
+  const { paints } = paintsOf({
+    pages: [{ content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f', resources: `/ColorSpace<</A${MAGENTA}/B${MAGENTA}>>` }],
+  });
+  const [a, b] = paints.map(paint => paint.space);
+  if (a?.kind !== 'colour' || b?.kind !== 'colour') {
+    throw new Error('the spaces convert no colours');
+  }
+  for (let index = 0; index < 512; index++) {
+    chargesOf(a, [[index / 10_000]]);
+  }
+  for (let index = 0; index < inB; index++) {
+    chargesOf(b, [[index / 10_000]]);
+  }
+  return chargesOf(a, [[0]])[0] ?? -1;
+};
+
 // Eight tints whose key is 64 characters: 10,000,000 + `index`, then seven of 1,000,000.
 const spelledTints = (index: number): Array<number> => [10_000_000 + index, ...Array.from({ length: 7 }, () => 1_000_000)];
 // `count` tints, 10,000,000 and then 1,000,000s, whose key is 8 + 8 × (`count` − 1) characters.
@@ -835,6 +856,11 @@ describe('kept spaces', () => {
       spelledTints(512),
     ]);
     expect([miss > 0, rest]).toStrictEqual([true, [...Array.from({ length: 511 }, () => miss), 0, miss, miss, 0]]);
+  });
+
+  it('keeps 1,024 colours for all its spaces together and drops them all for one more', () => {
+    // A and B are Separation spaces whose type 2 tint transform of one output charges 288 bytes for each colour it converts: 512 colours in A and 512 in B fill the bound, so A's first is still kept, and a 513th in B drops every colour, A's among them.
+    expect([firstColourCharge(512), firstColourCharge(513)]).toStrictEqual([0, 288]);
   });
 
   it('keeps a colour whose key holds 32,768 characters and converts one whose key holds more each time', () => {
