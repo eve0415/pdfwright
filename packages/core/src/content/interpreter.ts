@@ -39,7 +39,7 @@ import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
-import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
+import { MAX_PATH_POINTS, PATH_CLOSE, PATH_CURVE, PATH_LINE, PathRecorder } from './rawPath.ts';
 import { unreadable } from './unreadable.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
@@ -495,6 +495,12 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxClipGlyphs?: number;
   /** The clipping paths a draw handler is given that the page keeps at once, every path and text clip and every form's and tiling cell's BBox, counting those of every stream drawing the current one, MAX_CLIP_PATHS by default; past it ResourceLimitError `clip-paths` is thrown. A clipping path is kept until Q or the end of its stream. */
   readonly maxClipPaths?: number;
+  /**
+   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a segment, and points, 16 bytes each, as its RawPath keeps them, and none for a text clip or a node's own record; past it ResourceLimitError `clip-paths` is thrown, before the node is kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`.
+   */
+  readonly maxClipPathBytes?: number;
+  /** The most lines, curves and closing lines a draw handler can draw of one clipping path: a clipping path of more is given to it with every verb and no points, which holds and is counted against `maxClipPathBytes` as its verbs only. Absent, every clipping path keeps its points. */
+  readonly maxDrawnClipSegments?: number;
   /** The operations a page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. */
   readonly maxOperations?: number;
   /**
@@ -523,6 +529,17 @@ export type InterpreterLimits = Required<Pick<InterpretOptions, 'maxContentBytes
 
 const refusedLimit = (caller: string, name: string, value: unknown): InvalidArgumentError =>
   new InvalidArgumentError(`${caller}: ${name} ${shownValue(value)} is not a non-negative safe integer`);
+
+// A limit of interpretPage that bounds nothing when absent.
+const optionalLimit = (name: string, value: unknown): number | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw refusedLimit('interpretPage', name, value);
+  }
+  return value;
+};
 
 /**
  * The limits of the content interpreter, with defaults applied: `maxOperations` and `maxContentBytes` from `options`, or MAX_OPERATIONS and MAX_CONTENT_BYTES.
@@ -1039,6 +1056,11 @@ class Interpreter {
   // The clip nodes kept on the page, in the current state, the states q saved and the states of the streams drawing the current one; and, for each state q saved, the count when it was saved, which Q restores.
   private clipNodes = 0;
   private clipMarks: Array<number> = [];
+  // The bytes the paths of those nodes keep, and the bytes when each state was saved, beside clipMarks.
+  private readonly maxClipPathBytes: number | undefined;
+  private readonly maxDrawnClipSegments: number | undefined;
+  private clipPathBytes = 0;
+  private clipByteMarks: Array<number> = [];
   private drawSequence = 0;
   private rawPath: PathRecorder | undefined = undefined;
   private recorded: RawPath | undefined = undefined;
@@ -1114,15 +1136,37 @@ class Interpreter {
       throw refusedLimit('interpretPage', 'maxClipPaths', maxClipPaths);
     }
     this.maxClipPaths = maxClipPaths;
+    this.maxClipPathBytes = optionalLimit('maxClipPathBytes', options.maxClipPathBytes);
+    this.maxDrawnClipSegments = optionalLimit('maxDrawnClipSegments', options.maxDrawnClipSegments);
   }
 
-  // Counts a clip node against maxClipPaths and charges it, before it is kept.
-  private keepClipNode(): void {
+  // Counts a clip node against maxClipPaths and the bytes its path keeps against maxClipPathBytes, and charges it, before it is kept.
+  private keepClipNode(clip: DrawClip): void {
     if (this.clipNodes >= this.maxClipPaths) {
       throw new ResourceLimitError('clip-paths', `a page keeps more than ${String(this.maxClipPaths)} clipping paths`);
     }
+    const bytes = clip.kind === 'path' ? clip.path.verbs.byteLength + clip.path.points.byteLength : 0;
+    if (this.maxClipPathBytes !== undefined && this.clipPathBytes + bytes > this.maxClipPathBytes) {
+      throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
+    }
     currentMeter().charge(CLIP_PATH_BYTES);
     this.clipNodes++;
+    this.clipPathBytes += bytes;
+  }
+
+  // A clipping path as a draw handler is given it: without its points when it has more lines, curves and closing lines than maxDrawnClipSegments, since such a path is refused from its verbs alone.
+  private clipPath(path: RawPath): RawPath {
+    const most = this.maxDrawnClipSegments;
+    if (most === undefined || path.verbs.length <= most) {
+      return path;
+    }
+    let segments = 0;
+    for (const verb of path.verbs) {
+      if (verb === PATH_LINE || verb === PATH_CURVE || verb === PATH_CLOSE) {
+        segments++;
+      }
+    }
+    return segments > most ? { matrix: path.matrix, verbs: path.verbs, points: new Float64Array(0) } : path;
   }
 
   // The clip of a form's or a tiling cell's BBox under the matrix that maps it to page space (8.10.1; 8.7.3.1, Table 75).
@@ -1147,7 +1191,7 @@ class Interpreter {
 
   // Adds a clipping path to the state's drawClip and reports it.
   private addDrawClip(clip: DrawClip, context: PaintContext): void {
-    this.keepClipNode();
+    this.keepClipNode(clip);
     this.state = { ...this.state, drawClip: clip };
     stopAt(this.draw?.({ kind: 'clip', clip, context, sequence: this.drawSequence++ }));
   }
@@ -1950,9 +1994,9 @@ class Interpreter {
       throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
     }
     // The stream's BBox node, and every node the stream makes, are dropped when it ends.
-    const { clipNodes, clipMarks } = this;
+    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks } = this;
     if (boxClip !== undefined) {
-      this.keepClipNode();
+      this.keepClipNode(boxClip);
     }
     const saved = {
       state: this.state,
@@ -1980,6 +2024,7 @@ class Interpreter {
     this.state = scope.initial;
     this.stack = [];
     this.clipMarks = [];
+    this.clipByteMarks = [];
     this.path = undefined;
     this.pendingClip = undefined;
     this.compatibility = 0;
@@ -2025,6 +2070,8 @@ class Interpreter {
       ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs } = saved);
       this.clipNodes = clipNodes;
       this.clipMarks = clipMarks;
+      this.clipPathBytes = clipPathBytes;
+      this.clipByteMarks = clipByteMarks;
       if (key !== undefined) {
         this.active.delete(key);
       }
@@ -2110,6 +2157,7 @@ class Interpreter {
       this.stack.push(this.state);
       if (this.draw !== undefined) {
         this.clipMarks.push(this.clipNodes);
+        this.clipByteMarks.push(this.clipPathBytes);
       }
     }
     // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
@@ -2124,6 +2172,7 @@ class Interpreter {
       this.state = saved ?? this.state;
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
       this.clipNodes = this.clipMarks.pop() ?? this.clipNodes;
+      this.clipPathBytes = this.clipByteMarks.pop() ?? this.clipPathBytes;
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
       const matrix: Matrix = [number(values, 0), number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)];
@@ -2903,7 +2952,10 @@ class Interpreter {
     if (this.pendingClip !== undefined && this.path !== undefined) {
       this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
       if (this.rawPath !== undefined) {
-        this.addDrawClip({ kind: 'path', path: this.recordedPath(this.rawPath), rule: this.pendingClip, parent: this.state.drawClip }, scope.context);
+        this.addDrawClip(
+          { kind: 'path', path: this.clipPath(this.recordedPath(this.rawPath)), rule: this.pendingClip, parent: this.state.drawClip },
+          scope.context,
+        );
       }
     }
     this.pendingClip = undefined;

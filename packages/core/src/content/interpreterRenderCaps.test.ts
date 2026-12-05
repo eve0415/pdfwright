@@ -1,0 +1,213 @@
+import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { TestPage } from '../testing/textPdf.ts';
+import type { DrawClip, InterpretOptions } from './interpreter.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { checkRecordedSegments } from '../render/page/drawPath.ts';
+import { MAX_PATH_SEGMENTS } from '../render/path.ts';
+import { inOperation } from '../testing/inOperation.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
+import { textPdf } from '../testing/textPdf.ts';
+
+import { interpretPage } from './interpreter.ts';
+
+const SIMPLE_FONT: TestObject = { number: 101, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[667]>>' };
+
+const form = (number: number, dictionary: string, content: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form${dictionary}`, content),
+});
+
+// A clipping path of one point: one verb byte and 16 bytes of point, 17 bytes.
+const POINT_CLIP = '0 0 m W n ';
+// A clipping rectangle: a move, three lines and a close, 5 verb bytes, and four points, 64 bytes; 69 bytes, as a BBox node holds.
+const RECT_CLIP = '0 0 2 3 re W n ';
+
+// The clip events of the page, interpreted with a draw handler.
+const clipsOf = (page: TestPage, objects: ReadonlyArray<TestObject>, options: InterpretOptions): Array<DrawClip> => {
+  const document = textPdf({ pages: [page], objects: [SIMPLE_FONT, ...objects] });
+  const clips: Array<DrawClip> = [];
+  inOperation(() =>
+    interpretPage(document, 0, {
+      ...options,
+      draw: event => {
+        if (event.kind === 'clip') {
+          clips.push(event.clip);
+        }
+      },
+    }),
+  );
+  return clips;
+};
+
+// The clip events the page makes with maxClipPathBytes at `bytes`, and the reason of the ResourceLimitError it throws at one byte less, or what else that throws or returns.
+const peakBytes = (page: TestPage, objects: ReadonlyArray<TestObject>, bytes: number, options: InterpretOptions = {}) => {
+  const made = clipsOf(page, objects, { ...options, maxClipPathBytes: bytes }).length;
+  let refused: unknown;
+  try {
+    refused = clipsOf(page, objects, { ...options, maxClipPathBytes: bytes - 1 }).length;
+  } catch (error: unknown) {
+    refused = error instanceof ResourceLimitError ? error.reason : error;
+  }
+  return { made, refused };
+};
+
+describe('bytes of the clip paths kept on a page', () => {
+  it("counts each path's verbs and points, so a closing verb counts though it takes no point", () => {
+    expect(peakBytes({ content: `${POINT_CLIP}${POINT_CLIP}${RECT_CLIP}` }, [], 17 + 17 + 69)).toStrictEqual({ made: 3, refused: 'clip-paths' });
+    // A move and a curve to a close: 3 verb bytes and four points.
+    expect(peakBytes({ content: `${POINT_CLIP}0 0 m 1 1 2 2 3 3 c h W n` }, [], 17 + 3 + 64)).toStrictEqual({ made: 2, refused: 'clip-paths' });
+  });
+
+  it('throws ResourceLimitError clip-paths before the node that passes the bound is given to the draw handler', () => {
+    expect(() => clipsOf({ content: RECT_CLIP }, [], { maxClipPathBytes: 68 })).toThrow(ResourceLimitError);
+    expect(() => clipsOf({ content: RECT_CLIP }, [], { maxClipPathBytes: 68 })).toThrow(expect.objectContaining({ reason: 'clip-paths' }));
+    let clips = 0;
+    const document = textPdf({ pages: [{ content: `${POINT_CLIP}${RECT_CLIP}` }] });
+    expect(() =>
+      inOperation(() =>
+        interpretPage(document, 0, {
+          maxClipPathBytes: 17 + 68,
+          draw: event => {
+            clips += event.kind === 'clip' ? 1 : 0;
+          },
+        }),
+      ),
+    ).toThrow(expect.objectContaining({ reason: 'clip-paths' }));
+    expect(clips).toBe(1);
+  });
+
+  // 8.4.4: Q restores the clip saved by q, which drops the bytes of every node made since.
+  it('drops the bytes of the nodes made since q at Q, and of none at a Q with no saved state', () => {
+    expect(peakBytes({ content: `${POINT_CLIP}q ${RECT_CLIP}${RECT_CLIP}Q `.repeat(5) }, [], 5 * 17 + 2 * 69)).toStrictEqual({
+      made: 15,
+      refused: 'clip-paths',
+    });
+    expect(peakBytes({ content: `${RECT_CLIP}Q ${RECT_CLIP}` }, [], 2 * 69)).toStrictEqual({ made: 2, refused: 'clip-paths' });
+  });
+
+  it('counts a text clip as no bytes of path', () => {
+    const page = { content: `BT /F1 10 Tf 7 Tr (AAA) Tj ET ${POINT_CLIP}`, resources: '/Font<</F1 101 0 R>>' };
+    expect(peakBytes(page, [], 17)).toStrictEqual({ made: 2, refused: 'clip-paths' });
+  });
+
+  // 8.10.1: Do clips by the form's BBox; each form's BBox and clips are kept while the forms it draws run.
+  it('counts the BBox and clips of nested forms together, and drops them when each form ends', () => {
+    // Four forms, each inside the one before, each with its BBox and two clips of three rectangles: 15 verb bytes and twelve points each.
+    const clip = `${'0 0 1 1 re '.repeat(3)}W n `;
+    const level = 69 + 2 * (15 + 12 * 16);
+    const objects = [110, 111, 112, 113].map(number =>
+      form(number, `/BBox[0 0 10 10]/Resources<</XObject<</G ${String(number + 1)} 0 R>>>>`, number === 113 ? `${clip}${clip}` : `${clip}${clip}/G Do`),
+    );
+    const resources = '/XObject<</F 110 0 R>>';
+    expect(peakBytes({ content: '/F Do', resources }, objects, 4 * level)).toStrictEqual({ made: 12, refused: 'clip-paths' });
+    // Drawn one after another, the forms keep one level of the chain more than the page each time.
+    expect(peakBytes({ content: '/F Do '.repeat(3), resources }, objects, 4 * level)).toStrictEqual({ made: 36, refused: 'clip-paths' });
+  });
+
+  // A tiling cell, a soft mask group and an annotation appearance start a chain of their own while the page's is still kept.
+  it('counts the BBox and clips of a tiling cell with the clips of the page', () => {
+    const objects = [{ number: 111, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<>>', RECT_CLIP) }];
+    const page = { content: `${POINT_CLIP}${POINT_CLIP}/Pattern cs /P scn 0 0 9 9 re f`, resources: '/Pattern<</P 111 0 R>>' };
+    expect(peakBytes(page, objects, 2 * 17 + 2 * 69)).toStrictEqual({ made: 4, refused: 'clip-paths' });
+  });
+
+  it('counts the BBox and clips of a soft mask group with the clips of the page', () => {
+    const objects = [form(112, '/BBox[0 0 50 50]/Group<</S/Transparency/CS/DeviceGray>>', RECT_CLIP)];
+    const page = { content: `${POINT_CLIP}${POINT_CLIP}/M gs`, resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 112 0 R>>>>>>' };
+    expect(peakBytes(page, objects, 2 * 17 + 2 * 69)).toStrictEqual({ made: 4, refused: 'clip-paths' });
+  });
+
+  it('counts the BBox and clips of each annotation appearance with the clips the page ends with', () => {
+    const objects = [
+      { number: 120, body: '<</Type/Annot/Subtype/Square/Rect[0 0 50 50]/F 4/AP<</N 130 0 R>>>>' },
+      { number: 121, body: '<</Type/Annot/Subtype/Square/Rect[0 0 20 20]/F 4/AP<</N 130 0 R>>>>' },
+      form(130, '/BBox[0 0 50 50]', RECT_CLIP),
+    ];
+    const page = { content: `${POINT_CLIP}${POINT_CLIP}`, entries: '/Annots[120 0 R 121 0 R]' };
+    expect(peakBytes(page, objects, 2 * 17 + 2 * 69, { annotations: 'printable' })).toStrictEqual({ made: 6, refused: 'clip-paths' });
+  });
+
+  it('bounds nothing without a draw handler, and refuses a value that is not a non-negative safe integer', () => {
+    const document = textPdf({ pages: [{ content: RECT_CLIP.repeat(3) }] });
+    expect(inOperation(() => interpretPage(document, 0, { maxClipPathBytes: 0 })).complete).toBe(true);
+    expect(() => clipsOf({ content: '' }, [], { maxClipPathBytes: -1 })).toThrow(InvalidArgumentError);
+    expect(() => clipsOf({ content: '' }, [], { maxClipPathBytes: 4.5 })).toThrow(InvalidArgumentError);
+  });
+});
+
+// The reason and message of the ResourceLimitError checkRecordedSegments throws for a path clip, or the clip's kind when it throws none.
+const refusal = (clip: DrawClip | undefined): ReadonlyArray<string> | string | undefined => {
+  try {
+    if (clip?.kind === 'path') {
+      checkRecordedSegments(clip.path);
+    }
+    return clip?.kind;
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return [error.reason, error.message];
+    }
+    throw error;
+  }
+};
+
+describe('clipping paths given without their points', () => {
+  it('keeps the points of a clipping path of maxDrawnClipSegments segments, and only the verbs of one of more', () => {
+    // The rectangle's three lines and its close are four segments.
+    const kept = clipsOf({ content: RECT_CLIP }, [], { maxDrawnClipSegments: 4 });
+    const marked = clipsOf({ content: RECT_CLIP }, [], { maxDrawnClipSegments: 3 });
+    const shapes = [...kept, ...marked].map(clip => (clip.kind === 'path' ? [[...clip.path.verbs], [...clip.path.points]] : clip.kind));
+    expect(shapes).toStrictEqual([
+      [
+        [0, 1, 1, 1, 3],
+        [0, 0, 2, 0, 2, 3, 0, 3],
+      ],
+      [[0, 1, 1, 1, 3], []],
+    ]);
+  });
+
+  it('counts the curves of a clipping path as one segment each, not their three points', () => {
+    const content = '0 0 m 1 1 2 2 3 3 c 4 4 5 5 6 6 c W n ';
+    const shapes = [2, 1].map(most =>
+      clipsOf({ content }, [], { maxDrawnClipSegments: most }).map(clip => (clip.kind === 'path' ? clip.path.points.length : -1)),
+    );
+    expect(shapes).toStrictEqual([[14], [0]]);
+  });
+
+  it('counts the verbs alone of a clipping path given without its points against maxClipPathBytes', () => {
+    expect(peakBytes({ content: RECT_CLIP }, [], 5, { maxDrawnClipSegments: 3 })).toStrictEqual({ made: 1, refused: 'clip-paths' });
+  });
+
+  it('paints the path whose clip loses its points with every point', () => {
+    const document = textPdf({ pages: [{ content: '0 0 2 3 re W f' }] });
+    const points: Array<number> = [];
+    inOperation(() =>
+      interpretPage(document, 0, {
+        maxDrawnClipSegments: 3,
+        draw: event => {
+          if (event.kind === 'paint' && event.shape.kind === 'path') {
+            points.push(event.shape.path.points.length);
+          } else if (event.kind === 'clip' && event.clip.kind === 'path') {
+            points.push(event.clip.path.points.length);
+          }
+        },
+      }),
+    );
+    expect(points).toStrictEqual([8, 0]);
+  });
+
+  it('gives a clipping path past MAX_PATH_SEGMENTS that checkRecordedSegments refuses as it refuses the path with its points', () => {
+    const content = `0 0 m ${'1 0 l '.repeat(MAX_PATH_SEGMENTS)}h W n `;
+    const [full] = clipsOf({ content }, [], {});
+    const [marked] = clipsOf({ content }, [], { maxDrawnClipSegments: MAX_PATH_SEGMENTS });
+    expect([marked?.kind === 'path' ? marked.path.points.length : -1, refusal(marked)]).toStrictEqual([0, refusal(full)]);
+    expect(refusal(full)).toStrictEqual(['render-path-segments', expect.any(String)]);
+  });
+
+  it('refuses a maxDrawnClipSegments that is not a non-negative safe integer', () => {
+    expect(() => clipsOf({ content: '' }, [], { maxDrawnClipSegments: -1 })).toThrow(InvalidArgumentError);
+  });
+});
