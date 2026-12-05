@@ -156,3 +156,14 @@ it('fills the union of overlapping dashed round caps', () => {
   const bytes = draw(shape, { width: 2, cap: 'round', dash: [1, 0.5] }, bounds(-1, -1, 6, 0));
   expect(Array.from(bytes)).toStrictEqual([49, 157, 158, 159, 158, 148, 18]);
 });
+
+it('keeps the adjacent rectangle where it extends past a short butt cap', () => {
+  const a = p(-0.375, 0.625);
+  const b = p(0.375, 0.625);
+  const c = p(1.175, 1.225);
+  const band = bounds(-3, 1, 4, 3);
+  const style = { width: 4, join: 'bevel' } as const;
+  const reference = [0, 0, 109, 227, 20, 0, 0, 0, 0, 108, 71, 0, 0, 0];
+  expect(Math.max(...distances(draw(line(a, b, c), style, band), reference))).toBeLessThanOrEqual(2);
+  expect(Math.max(...distances(draw(line(c, b, a), style, band), reference))).toBeLessThanOrEqual(2);
+});

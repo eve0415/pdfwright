@@ -190,7 +190,21 @@ const insideTrim = (before: StrokeLine, after: StrokeLine, radius: number) => {
 };
 
 // A segment whose inner offsets meet in reverse order needs a union of stroke pieces to avoid a spurious hole.
-const needsPieces = (lines: ReadonlyArray<StrokeLine>, first: StrokeLine, last: StrokeLine, closed: boolean, radius: number): boolean => {
+const needsPieces = (lines: ReadonlyArray<StrokeLine>, first: StrokeLine, last: StrokeLine, closed: boolean, { radius, cap }: Pen): boolean => {
+  if (!closed && cap === 'butt') {
+    const second = lines[1];
+    const penultimate = lines.at(-2);
+    // A neighbouring segment can extend past a butt cap even when the inner trim fits.
+    if (
+      second !== undefined &&
+      penultimate !== undefined &&
+      (radius * Math.abs(cross(first.direction, second.direction)) > first.length ||
+        radius * Math.abs(cross(penultimate.direction, last.direction)) > last.length)
+    ) {
+      return true;
+    }
+  }
+
   const noTrim = { side: 0, distance: 0 };
   let start = closed ? insideTrim(last, first, radius) : noTrim;
   for (const [i, line] of lines.entries()) {
@@ -273,7 +287,7 @@ const outline = (lines: ReadonlyArray<StrokeLine>, closed: boolean, pen: Pen, po
   if (first === undefined || last === undefined) {
     return false;
   }
-  if (needsPieces(lines, first, last, closed, pen.radius)) {
+  if (needsPieces(lines, first, last, closed, pen)) {
     strokePieces(lines, first, last, closed, pen, polygon);
     return true;
   }
