@@ -2994,7 +2994,7 @@ class Interpreter {
         hidden,
         skippable: hidden !== false,
       };
-      // A draw handler's error read as unreadable content ends the appearance, as it ends a content stream, and the next annotation is drawn.
+      // With a draw handler, an error read as unreadable content, from the draw handler or another, ends the appearance as it ends a content stream, and the next annotation is drawn; without one, such an error leaves as it did before draw events existed.
       try {
         this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
       } catch (error: unknown) {
