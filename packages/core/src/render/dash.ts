@@ -1,0 +1,185 @@
+import type { Point } from './path.ts';
+
+import { RenderLimitError } from '../error/resourceLimitError.ts';
+
+export interface StrokeLine {
+  readonly from: Point;
+  readonly to: Point;
+  readonly direction: Point;
+  readonly length: number;
+}
+
+export interface StrokeRun {
+  readonly points: ReadonlyArray<Point>;
+  readonly closed: boolean;
+  readonly direction?: Point;
+}
+
+interface DashPosition {
+  readonly index: number;
+  readonly remaining: number;
+}
+
+const MAX_DASH_STEPS = 65_536;
+const even = (value: number): boolean => value === 2 * Math.floor(value / 2);
+
+// Scale by powers of two so even a phase much larger than the period can be reduced without a rounded quotient.
+const phaseRemainder = (phase: number, period: number): number => {
+  if (phase < period) {
+    return phase;
+  }
+  let scale = period;
+  while (scale * 2 <= phase) {
+    scale *= 2;
+  }
+  while (scale > period) {
+    if (phase >= scale) {
+      phase -= scale;
+    }
+    scale /= 2;
+  }
+  return phase >= period ? phase - period : phase;
+};
+
+/** Restarts the same normalized phase in each subpath, per ISO 32000-1:2008, 8.4.3.6. */
+export class DashPattern {
+  private readonly size: number;
+  private readonly initial: DashPosition;
+  private steps = 0;
+
+  constructor(
+    private readonly lengths: ReadonlyArray<number>,
+    phase: number,
+  ) {
+    if (lengths.length > MAX_DASH_STEPS) {
+      throw this.limit();
+    }
+    this.size = even(lengths.length) ? lengths.length : lengths.length * 2;
+    let total = 0;
+    for (const length of lengths) {
+      if (!Number.isFinite(length) || length < 0) {
+        throw new RangeError('Dash lengths must be finite and nonnegative.');
+      }
+      total += length;
+    }
+    if (this.size !== lengths.length) {
+      total *= 2;
+    }
+    if (!Number.isFinite(phase) || !Number.isFinite(total) || total <= 0) {
+      throw new RangeError('A dash pattern needs a finite positive period and a finite phase.');
+    }
+    const remainder = phaseRemainder(Math.abs(phase), total);
+    let offset = phase < 0 && remainder !== 0 ? total - remainder : remainder;
+    let position = this.at(0);
+    while (offset > 0) {
+      if (offset < position.remaining) {
+        position = { index: position.index, remaining: position.remaining - offset };
+        break;
+      }
+      offset -= position.remaining;
+      position = this.next(position);
+    }
+    this.initial = position;
+  }
+
+  private at(index: number): DashPosition {
+    return { index, remaining: this.lengths[index < this.lengths.length ? index : index - this.lengths.length] ?? 0 };
+  }
+
+  private next({ index }: DashPosition): DashPosition {
+    return this.at(index + 1 === this.size ? 0 : index + 1);
+  }
+
+  private limit(): InstanceType<typeof RenderLimitError> {
+    return new RenderLimitError('render-dash-steps', 'A stroke exceeds 65,536 dash steps.');
+  }
+
+  private step(): void {
+    this.steps++;
+    if (this.steps > MAX_DASH_STEPS) {
+      throw this.limit();
+    }
+  }
+
+  /** Retains one point per on-dash fragment endpoint, bounded by 65,536 fragments and zero-length entries per stroke. */
+  runs(lines: ReadonlyArray<StrokeLine>, closed: boolean): ReadonlyArray<StrokeRun> {
+    let position = this.initial;
+    const runs: Array<StrokeRun> = [];
+    let points: Array<Point> | undefined;
+    let seamStart: StrokeRun | undefined;
+    let seamEnd: StrokeRun | undefined;
+    let startsAtSeam = false;
+    const finish = (endsAtSeam: boolean): void => {
+      if (points !== undefined) {
+        const run = { points, closed: false };
+        runs.push(run);
+        if (startsAtSeam) {
+          seamStart = run;
+        }
+        if (endsAtSeam) {
+          seamEnd = run;
+        }
+        points = undefined;
+      }
+    };
+    const zeros = (at: Point, direction: Point): void => {
+      while (position.remaining === 0) {
+        this.step();
+        if (even(position.index)) {
+          runs.push({ points: [at], closed: false, direction });
+        }
+        position = this.next(position);
+      }
+    };
+
+    for (const [index, line] of lines.entries()) {
+      const last = index === lines.length - 1;
+      let from = line.from;
+      let offset = 0;
+      while (offset < line.length) {
+        zeros(from, line.direction);
+        this.step();
+        const left = line.length - offset;
+        const endsDash = position.remaining <= left;
+        const endsLine = left <= position.remaining;
+        const span = Math.min(left, position.remaining);
+        const nextOffset = endsLine ? line.length : offset + span;
+        const to = endsLine ? line.to : pointAlong(line, nextOffset);
+        if (even(position.index)) {
+          if (points === undefined) {
+            points = [from];
+            startsAtSeam = index === 0 && offset === 0;
+          }
+          points.push(to);
+        }
+        if (endsDash) {
+          finish(last && endsLine);
+          position = this.next(position);
+        } else {
+          position = { index: position.index, remaining: position.remaining - span };
+        }
+        offset = nextOffset;
+        from = to;
+      }
+      if (last) {
+        finish(true);
+        if (!closed) {
+          zeros(line.to, line.direction);
+        }
+      }
+    }
+    if (closed && seamStart !== undefined && seamEnd !== undefined) {
+      if (seamStart === seamEnd) {
+        return runs.map(run => (run === seamStart ? { points: run.points, closed: true } : run));
+      }
+      const merged = { points: [...seamEnd.points, ...seamStart.points.slice(1)], closed: false };
+      return runs.flatMap(run => (run === seamEnd ? [] : [run === seamStart ? merged : run]));
+    }
+    return runs;
+  }
+}
+
+const pointAlong = (line: StrokeLine, distance: number): Point => ({
+  x: line.from.x + line.direction.x * distance,
+  y: line.from.y + line.direction.y * distance,
+});
