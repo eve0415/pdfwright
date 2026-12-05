@@ -1,3 +1,4 @@
+import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderColourWarning, RenderSpace } from './renderColour.ts';
@@ -9,11 +10,14 @@ import publishedCmykBytes from '../../../../../tests/fixtures/icc/CGATS001Compat
 import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import fograBytes from '../../../../../tests/fixtures/icc/fogra28l.icc?icc-bytes';
 import syntheticBytes from '../../../../../tests/fixtures/icc/synthetic-cmyk.icc?icc-bytes';
+import { createColorTransform } from '../../color/createColorTransform.ts';
+import { srgbColorSource } from '../../color/srgbSource.ts';
 import { interpretPage } from '../../content/interpreter.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
@@ -291,6 +295,13 @@ describe('fallbacks', () => {
     const objects = [iccStream(100, 4, publishedCmykBytes), iccStream(101, 4, fograBytes), iccStream(102, 4, syntheticBytes)];
     expect(fills(`/B cs ${C1} sc 0 0 1 1 re f`, '/ColorSpace<</B[/ICCBased 100 0 R]/DefaultCMYK[/ICCBased 102 0 R]>>', objects)).toStrictEqual([C1_BUILT_IN]);
     expect(fills(`/B cs ${C1} sc 0 0 1 1 re f`, '/ColorSpace<</B[/ICCBased 100 0 R]>>', objects, outputIntents(['GTS_PDFX', 101]))).toStrictEqual([C1_FOGRA]);
+    // An Alternate that is a device space is not replaced by the Default space either.
+    expect(
+      fills(`/A cs ${C1} sc 0 0 1 1 re f`, '/ColorSpace<</A[/ICCBased 103 0 R]/DefaultCMYK[/ICCBased 102 0 R]>>', [
+        ...objects,
+        iccStream(103, 4, publishedCmykBytes, '/Alternate/DeviceCMYK'),
+      ]),
+    ).toStrictEqual([C1_BUILT_IN]);
   });
 
   it('falls back when N disagrees with the profile', () => {
@@ -366,6 +377,29 @@ describe('the built-in profile', () => {
       profile.copyright,
       profile.warnings,
     ]).toStrictEqual(['input', 'CMYK', 'Lab', 'uCMY', 'CC0', []]);
+  });
+});
+
+describe('black point compensation', () => {
+  // A grid of CMYK colours, 0, 0.3, 0.7 and 1 on each axis.
+  const grid = Array.from({ length: 256 }, (_, index) => [0, 1, 2, 3].map(axis => [0, 0.3, 0.7, 1][Math.floor(index / 4 ** axis) % 4] ?? 0));
+  const converted = (profile: IccProfile, compensation: boolean): Array<Array<number>> => {
+    const transform = createColorTransform({ kind: 'icc', profile }, srgbColorSource().profile, {
+      intent: 'relativeColorimetric',
+      blackPointCompensation: compensation,
+    });
+    return grid.map(colour => {
+      const output = new Float64Array(3);
+      transform.convert(Float64Array.from(colour), output);
+      return [...output];
+    });
+  };
+
+  it('changes nothing for the built-in profile, whose black is sRGB black, and changes FOGRA28L colours', () => {
+    const builtIn = defaultCmykProfile();
+    const fogra = parseIccProfile(fograBytes);
+    expect(converted(builtIn, true)).toStrictEqual(converted(builtIn, false));
+    expect(converted(fogra, true)).not.toStrictEqual(converted(fogra, false));
   });
 });
 
