@@ -392,6 +392,43 @@ describe('through the bytes of a cmap table', () => {
     expect(select({ ...input, code: 0x30, name: 'notequal' })).toBe(5);
   });
 
+  describe('a (1, 0) subtable that maps both 0x20 and 0xCA', () => {
+    // Glyph 1 is the glyph of code 0x20 and glyph 2 that of code 0xCA, the two codes MacRomanEncoding names space.
+    const twoSpaces = syntheticTrueType({
+      name: 'Spaces',
+      glyphs: [{ advance: 500 }, { advance: 250 }, { advance: 260 }],
+      characters: [],
+      cmapSubtables: [
+        {
+          platform: 1,
+          encoding: 0,
+          format: 0,
+          mappings: [
+            [0x20, 1],
+            [0xca, 2],
+          ],
+        },
+      ],
+    });
+
+    it.each([
+      ['MacRomanEncoding', 'mac-roman', 0x41],
+      ['MacRomanEncoding for the code 0xCA', 'mac-roman', 0xca],
+      ['WinAnsiEncoding', 'win-ansi', 0x41],
+      ['WinAnsiEncoding for the code 0xA0', 'win-ansi', 0xa0],
+    ] as const)('selects the glyph of code 0x20 for the name space under %s', (_name, encoding, code) => {
+      const input = { ...subtablesOf(twoSpaces), nonsymbolic: true, encoding, postNames: post(twoSpaces) } as const;
+      expect(input.windowsUnicode).toBeUndefined();
+      expect(select({ ...input, code, name: 'space' })).toBe(1);
+    });
+
+    it('selects the glyph of code 0xCA by the code itself', () => {
+      const input = { ...subtablesOf(twoSpaces), symbolic: true, postNames: post(twoSpaces) } as const;
+      expect(select({ ...input, code: 0xca })).toBe(2);
+      expect(select({ ...input, code: 0x20 })).toBe(1);
+    });
+  });
+
   it('selects a code through the (1, 0) subtable of a program with no (3, 0) subtable', () => {
     const input = { ...subtablesOf(withoutUnicode), symbolic: true, postNames: post(withoutUnicode) } as const;
     expect(select({ ...input, code: 0xdb })).toBe(4);
