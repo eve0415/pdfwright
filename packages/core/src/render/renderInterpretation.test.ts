@@ -129,11 +129,13 @@ describe('the bytes of the clipping paths a page keeps', () => {
       return `${String(x)} ${String(y)} m ${String(x + 0.3)} ${String(y + 0.9)} ${String(x + 0.6)} ${String(y + 1.5)} ${String(x + 1)} ${String(y + 2)} c`;
     });
     const bytes = bytesOf({ content: `q ${curves.join('\n')} 0 0 m W n 0 0 1 rg 0 0 612 792 re f Q 1 0 0 rg 0 0 300 300 re f` });
-    const page = rendered(bytes);
+    // The clip's build holds 65,536 × (320 + 96) bytes for its flat subpaths and 131,072 crossings × 128 for its scan.
+    const options = { ...SMALL, maxRenderBytes: 44_044_098 };
+    const page = rendered(bytes, undefined, options);
     expect(page.warnings).toStrictEqual([]);
     expect(inked(page)).toBeGreaterThan(0);
     const { maxClipPathBytes: _, ...unbounded } = LIMITS;
-    expect(page).toStrictEqual(rendered(bytes, unbounded));
+    expect(page).toStrictEqual(rendered(bytes, unbounded, options));
   });
 });
 

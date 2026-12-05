@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Clip } from '../clip.ts';
 import type { RenderColours } from '../colour/renderColour.ts';
 import type { KnockoutPart } from '../composite.ts';
-import type { Bounds, DevicePath, FlatPath, GeometryWork } from '../path.ts';
+import type { Bounds, DevicePath, FlatPath, GeometryWork, HeldRecords } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { RenderCharges } from './renderCharges.ts';
@@ -14,7 +14,7 @@ import { compositeBand, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
-import { bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
+import { HeldTally, bandPixels, geometryWork, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 import { scanCoverage } from '../scan.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
@@ -84,9 +84,9 @@ export interface FillSurface {
   readonly guard: Bounds;
 }
 
-/** Runs `run` with a fresh count of geometry work and charges what it counted when `run` returns or throws, so that work a limit ends is paid for as work that completes is. */
-export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) => T): T => {
-  const work = geometryWork();
+/** Runs `run` with a fresh count of geometry work, whose records are taken through `held` when given, and charges what it counted when `run` returns or throws, so that work a limit ends is paid for as work that completes is. */
+export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) => T, held?: HeldRecords): T => {
+  const work = geometryWork(held);
   try {
     return run(work);
   } finally {
@@ -94,8 +94,9 @@ export const withWork = <T>(charges: RenderCharges, run: (work: GeometryWork) =>
   }
 };
 
-/** Flattens a device path at a tenth of a pixel, charging each segment it emitted, a throw included. */
-export const chargedFlatten = (charges: RenderCharges, path: DevicePath): FlatPath => withWork(charges, work => flattenPath(path, {}, work));
+/** Flattens a device path at a tenth of a pixel, charging each segment it emitted, a throw included, and taking HELD_SEGMENT_BYTES for each through `held` before keeping it. */
+export const chargedFlatten = (charges: RenderCharges, path: DevicePath, held?: HeldRecords): FlatPath =>
+  withWork(charges, work => flattenPath(path, {}, work), held);
 
 // 64 sub-scanline samples a row, at the midpoints, as the overlapping scan takes them.
 const SUBROWS = 64;
@@ -149,11 +150,85 @@ export interface PartCoverage {
   readonly coverage: Uint8Array;
 }
 
+/** A path flattened through the guard band, ready to be clipped and scanned, and the coverage mode it is scanned in. */
+export interface FlatPart {
+  readonly flat: FlatPath;
+  readonly mode: CoverageMode;
+}
+
+/** Builds the flat path of one part of a paint, taking the records it makes through `held` before it makes them, or returns undefined when the part draws nothing. */
+export type FlatSource = (held: HeldTally) => FlatPart | undefined;
+
 /**
- * Computes the coverage of a device-space path under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the path covers no pixel of the clip and the buffer.
- * The coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf); the path is projected onto the guard box, flattened at a tenth of a pixel, clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
- * It charges the coverage mode test's steps, 16 bytes per segment flattening emits, a throw of a flattening limit included, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited, and while scanning sortBytes before each full sort of a sample's crossings.
+ * The flat part of a device-space path: the coverage mode is `mode` when given, else decided from the path's winding before the guard band (coverageModeOf), and the path is projected onto the guard box and flattened at a tenth of a pixel.
+ * It charges the coverage mode test's steps and 16 bytes per segment flattening emits, a throw of a flattening limit included, and takes the guard band's copy and the flattened path through `held` as guardBandPath and flattenPath make them, giving the copy back once the path is flattened.
+ */
+export const flatDevicePart = (surface: FillSurface, path: DevicePath, mode: CoverageMode | undefined, held: HeldTally): FlatPart => {
+  const chosen = mode ?? coverageModeOf(path.subpaths, chargeModeSteps);
+  // The guard band copies are unreachable once the path is flattened, so they are given back then.
+  const copies = new HeldTally(held);
+  const flat = chargedFlatten(surface.charges, guardBandPath(path, surface.guard, copies), held);
+  copies.releaseAll();
+  return { flat, mode: chosen };
+};
+
+// Scans what `source` builds into a coverage buffer it reserves, and gives back what `source` and clipping took once the coverage is scanned, so that only the buffer outlives the call; undefined when the part draws nothing or covers no pixel.
+const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCoverage | undefined => {
+  const held = new HeldTally(surface.memory);
+  try {
+    const part = source(held);
+    if (part === undefined) {
+      return undefined;
+    }
+    const clipped = withWork(surface.charges, work => clipToBox(part.flat, clip.rect, work), held);
+    const flat = clipped ?? part.flat;
+    const { target } = surface;
+    let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
+    if (clip.mask !== undefined) {
+      band = intersectBounds(band, clip.mask.bounds);
+    }
+    band = intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
+    const pixels = bandPixels(band);
+    if (pixels === 0) {
+      return undefined;
+    }
+    surface.charges.cells(pixels);
+    surface.memory.reserve(pixels);
+    try {
+      const coverage = new Uint8Array(pixels);
+      chargedScan(surface, flat, band, coverage, part.mode);
+      clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped');
+      return { band, coverage };
+    } catch (error: unknown) {
+      surface.memory.release(pixels);
+      throw error;
+    }
+  } finally {
+    held.releaseAll();
+  }
+};
+
+/**
+ * Computes the coverage of the part `source` builds under `clip`, by its fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the part draws nothing or covers no pixel of the clip and the buffer.
+ * The flat path is clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
+ * It charges what `source` charges, then the clipping, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited, and while scanning sortBytes before each full sort of a sample's crossings.
+ * What `source` and clipping make is taken from the memory through one tally as they make it and given back once the coverage is scanned, before `use` is called, a throw included, so that a part whose paths pass the memory's limit is refused with `max-render-bytes` before more of them is made.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when `use` returns, a throw included; the scan's own scratch is reserved on top of it and released before `use` is called.
+ */
+export const withPartCoverage = <T>(surface: FillSurface, clip: Clip, source: FlatSource | undefined, use: (part: PartCoverage | undefined) => T): T => {
+  const part = source === undefined ? undefined : scanPart(surface, clip, source);
+  if (part === undefined) {
+    return use(undefined);
+  }
+  try {
+    return use(part);
+  } finally {
+    surface.memory.release(part.coverage.length);
+  }
+};
+
+/**
+ * Computes the coverage of a device-space path under `clip` as withPartCoverage computes the part flatDevicePart makes of it, the path itself taken at subpathBytes while its coverage is scanned.
  */
 export const withCoverage = <T>(
   surface: FillSurface,
@@ -161,29 +236,16 @@ export const withCoverage = <T>(
   mode: CoverageMode | undefined,
   clip: Clip,
   use: (part: PartCoverage | undefined) => T,
-): T => {
-  const chosen = mode ?? coverageModeOf(path.subpaths, chargeModeSteps);
-  const flattened = chargedFlatten(surface.charges, guardBandPath(path, surface.guard));
-  const clipped = withWork(surface.charges, work => clipToBox(flattened, clip.rect, work));
-  const flat = clipped ?? flattened;
-  const { target } = surface;
-  let band = intersectBounds(pixelBounds(pathBounds(flat)), pixelBounds(clip.rect));
-  if (clip.mask !== undefined) {
-    band = intersectBounds(band, clip.mask.bounds);
-  }
-  band = intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
-  const pixels = bandPixels(band);
-  if (pixels === 0) {
-    return use(undefined);
-  }
-  surface.charges.cells(pixels);
-  return surface.memory.withBytes(pixels, () => {
-    const coverage = new Uint8Array(pixels);
-    chargedScan(surface, flat, band, coverage, chosen);
-    clipCoverage(clip, band, coverage, clipped === undefined ? 'unclipped' : 'clipped');
-    return use({ band, coverage });
-  });
-};
+): T =>
+  withPartCoverage(
+    surface,
+    clip,
+    held => {
+      held.reserve(subpathBytes(path.subpaths));
+      return flatDevicePart(surface, path, mode, held);
+    },
+    use,
+  );
 
 /**
  * Fills a device-space path at an sRGB colour and an alpha from 0 to 255 under `clip`, by the path's fill rule (ISO 32000-1:2008, 8.5.3.3): its coverage as withCoverage computes and charges it, composited Normal source-over.

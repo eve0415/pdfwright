@@ -1,6 +1,15 @@
-import type { Bounds, DevicePath, FlatPath, FlatSubpath, GeometryWork, PathSegment, PathSubpath, Point } from './path.ts';
+import type { Bounds, DevicePath, FlatPath, FlatSubpath, GeometryWork, HeldRecords, PathSegment, PathSubpath, Point } from './path.ts';
 
-import { MAX_PATH_SEGMENTS, checkPoint, samePoint } from './path.ts';
+import {
+  FLAT_SUBPATH_BYTES,
+  HELD_SEGMENT_BYTES,
+  MAX_PATH_SEGMENTS,
+  PathSegments,
+  SUBPATH_POINT_BYTES,
+  SUBPATH_RECORD_BYTES,
+  checkPoint,
+  samePoint,
+} from './path.ts';
 
 const inside = ({ x, y }: Point, box: Bounds): boolean => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 
@@ -101,21 +110,16 @@ const clippedLine = (from: Point, to: Point, box: Bounds): ReadonlyArray<Point> 
   return [...cuts.map(point => project(point, box)), project(to, box)];
 };
 
-const guardSubpath = (subpath: PathSubpath, box: Bounds): PathSubpath => {
-  const { start, segments, closed } = subpath;
-  const points = [start, ...segments.flatMap(segment => (segment.kind === 'line' ? [segment.end] : [segment.first, segment.second, segment.end]))];
-  if (points.every(point => inside(point, box))) {
-    return subpath;
-  }
+// Projects one subpath of `count` segments, read through `segmentAt`, onto the box as guardBandPath describes, giving each segment it makes to `push` in order, and returns its start point.
+const guardSegments = (start: Point, count: number, segmentAt: (index: number) => PathSegment, box: Bounds, push: (segment: PathSegment) => void): Point => {
   const kept = (segment: PathSegment | undefined, from: Point): segment is Extract<PathSegment, { kind: 'cubic' }> =>
     segment?.kind === 'cubic' && !beyondOneSide([from, segment.first, segment.second, segment.end], box);
   // A kept cubic starts at its own start point, and a projected line starts at the projection of it.
-  const head = kept(segments[0], start) ? start : project(start, box);
-  const output: Array<PathSegment> = [];
+  const head = count > 0 && kept(segmentAt(0), start) ? start : project(start, box);
   let pen = head;
   const lineTo = (end: Point): void => {
     if (!samePoint(pen, end)) {
-      output.push({ kind: 'line', end });
+      push({ kind: 'line', end });
       pen = end;
     }
   };
@@ -126,10 +130,11 @@ const guardSubpath = (subpath: PathSubpath, box: Bounds): PathSubpath => {
     }
   };
   let from = start;
-  for (const segment of segments) {
+  for (let index = 0; index < count; index++) {
+    const segment = segmentAt(index);
     if (kept(segment, from)) {
       lineTo(from);
-      output.push(segment);
+      push(segment);
       pen = segment.end;
     } else {
       line(from, segment.end);
@@ -141,7 +146,58 @@ const guardSubpath = (subpath: PathSubpath, box: Bounds): PathSubpath => {
     line(from, start);
     lineTo(head);
   }
+  return head;
+};
+
+const subpathInside = ({ start, segments }: PathSubpath, box: Bounds): boolean =>
+  inside(start, box) &&
+  segments.every(segment => inside(segment.end, box) && (segment.kind === 'line' || (inside(segment.first, box) && inside(segment.second, box))));
+
+// A subpath's guard band copy, each segment it makes taken through `held` before it is kept: a line and its projected end point, or the slot of a kept cubic.
+const guardSubpath = (subpath: PathSubpath, box: Bounds, held: HeldRecords | undefined): PathSubpath => {
+  if (subpathInside(subpath, box)) {
+    return subpath;
+  }
+  const { start, segments, closed } = subpath;
+  held?.reserve(SUBPATH_POINT_BYTES + SUBPATH_RECORD_BYTES);
+  const output: Array<PathSegment> = [];
+  const head = guardSegments(
+    start,
+    segments.length,
+    index => segments[index] ?? { kind: 'line', end: start },
+    box,
+    segment => {
+      held?.reserve(segment.kind === 'line' ? SUBPATH_POINT_BYTES + SUBPATH_RECORD_BYTES : SUBPATH_RECORD_BYTES);
+      output.push(segment);
+    },
+  );
   return { start: head, segments: output, closed };
+};
+
+// A flat subpath projected onto the box as a subpath of its lines would be, taken through `held` at FLAT_SUBPATH_BYTES and each point it keeps at HELD_SEGMENT_BYTES before it is kept.
+const guardPoints = (subpath: FlatSubpath, box: Bounds, held: HeldRecords | undefined): FlatSubpath => {
+  const { start, points, closed } = subpath;
+  held?.reserve(FLAT_SUBPATH_BYTES);
+  const output: Array<Point> = [];
+  const head = guardSegments(
+    start,
+    points.length,
+    index => ({ kind: 'line', end: points[index] ?? start }),
+    box,
+    segment => {
+      held?.reserve(HELD_SEGMENT_BYTES);
+      output.push(segment.end);
+    },
+  );
+  return { start: head, points: output, closed };
+};
+
+const flatInside = ({ start, points }: FlatSubpath, box: Bounds): boolean => inside(start, box) && points.every(point => inside(point, box));
+
+const checkGuard = ({ left, top, right, bottom }: Bounds): void => {
+  if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom) || right < left || bottom < top) {
+    throw new RangeError('A guard box must have finite, ordered sides.');
+  }
 };
 
 /**
@@ -152,13 +208,11 @@ const guardSubpath = (subpath: PathSubpath, box: Bounds): PathSubpath => {
  * A path whose points all lie inside the box is returned as it is.
  * Projected edges can run back and forth along the box's sides, so the coverage mode is decided on the path before it is guarded; the winding inside the box, and so either mode's coverage there, is unchanged.
  * A line with a coordinate beyond 2^30 in magnitude has its crossings with the side lines computed exactly, in integers of up to about 2,100 bits.
+ * Each subpath it changes is taken through `held` before it is kept: SUBPATH_POINT_BYTES and SUBPATH_RECORD_BYTES for the subpath and for each line it makes, and SUBPATH_RECORD_BYTES for each cubic it keeps.
  * Throws RangeError for a non-finite coordinate or a box with non-finite or unordered sides.
  */
-export const guardBandPath = (path: DevicePath, guard: Bounds): DevicePath => {
-  const { left, top, right, bottom } = guard;
-  if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(right) || !Number.isFinite(bottom) || right < left || bottom < top) {
-    throw new RangeError('A guard box must have finite, ordered sides.');
-  }
+export const guardBandPath = (path: DevicePath, guard: Bounds, held?: HeldRecords): DevicePath => {
+  checkGuard(guard);
   for (const { start, segments } of path.subpaths) {
     checkPoint(start);
     for (const segment of segments) {
@@ -169,8 +223,52 @@ export const guardBandPath = (path: DevicePath, guard: Bounds): DevicePath => {
       }
     }
   }
-  const subpaths = path.subpaths.map(subpath => guardSubpath(subpath, guard));
+  const subpaths = path.subpaths.map(subpath => guardSubpath(subpath, guard, held));
   return subpaths.every((subpath, index) => subpath === path.subpaths[index]) ? path : { subpaths, fillRule: path.fillRule };
+};
+
+/**
+ * Projects a flat fill path onto the guard box as guardBandPath projects the path of its lines, and adds to `work` the segments flattenPath would emit flattening that projection, a throw of its 65,536-segment limit included, without making a flattened copy: a subpath whose points all lie inside the box is kept as it is.
+ * Each subpath it projects is taken through `work.held` at FLAT_SUBPATH_BYTES, and each point it keeps at HELD_SEGMENT_BYTES, before it is kept.
+ * Throws RangeError for a non-finite coordinate or a box with non-finite or unordered sides, and ResourceLimitError `render-path-segments` where flattening the projection would.
+ */
+export const guardBandFlat = (path: FlatPath, guard: Bounds, work?: GeometryWork): FlatPath => {
+  checkGuard(guard);
+  for (const { start, points } of path.subpaths) {
+    checkPoint(start);
+    for (const point of points) {
+      checkPoint(point);
+    }
+  }
+  let projected = 0;
+  const subpaths = path.subpaths.map(subpath => {
+    if (flatInside(subpath, guard)) {
+      return subpath;
+    }
+    projected++;
+    return guardPoints(subpath, guard, work?.held);
+  });
+  // The segments flattenPath emits for a path of lines: each closed subpath's closing segment, then each line, one at a time, so that a limit stops at the same segment.
+  const counted = { segments: 0, dashSteps: 0 };
+  const budget = new PathSegments(MAX_PATH_SEGMENTS, counted);
+  try {
+    for (const { points, closed } of subpaths) {
+      if (points.length === 0 && !closed) {
+        continue;
+      }
+      if (closed) {
+        budget.add();
+      }
+      for (let index = 0; index < points.length; index++) {
+        budget.add();
+      }
+    }
+  } finally {
+    if (work !== undefined) {
+      work.segments += counted.segments;
+    }
+  }
+  return projected > 0 ? { subpaths, fillRule: path.fillRule } : path;
 };
 
 /**
@@ -179,17 +277,16 @@ export const guardBandPath = (path: DevicePath, guard: Bounds): DevicePath => {
  * A subpath whose points all lie inside the box is kept as it is, and so is a path all of whose subpaths are.
  * Each line can gain up to four points where it crosses the side lines, so the result is undefined when it would hold more than 65,536 line and close segments, the most a flattened path holds; clipping stops at the subpath that passes them.
  * When clipping changes the path, or stops, the segments of the subpaths it went through, the one that passed the limit included, are added to `work.segments`; a path returned unchanged adds nothing.
+ * Each subpath clipping changes is taken through `work.held` at FLAT_SUBPATH_BYTES, and each point it keeps at HELD_SEGMENT_BYTES, before it is kept.
  */
 export const clipToBox = (path: FlatPath, box: Bounds, work?: GeometryWork): FlatPath | undefined => {
   const subpaths: Array<FlatSubpath> = [];
   let segments = 0;
   let changed = false;
   for (const subpath of path.subpaths) {
-    const { start, points, closed } = subpath;
     let kept = subpath;
-    if (!inside(start, box) || !points.every(point => inside(point, box))) {
-      const clipped = guardSubpath({ start, segments: points.map(end => ({ kind: 'line', end })), closed }, box);
-      kept = { start: clipped.start, points: clipped.segments.map(segment => segment.end), closed: clipped.closed };
+    if (!flatInside(subpath, box)) {
+      kept = guardPoints(subpath, box, work?.held);
       changed = true;
     }
     segments += kept.points.length + (kept.closed ? 1 : 0);

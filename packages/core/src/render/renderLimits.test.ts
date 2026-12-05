@@ -124,6 +124,10 @@ const notDrawn = (count: number): Array<ExpectedWarning> => Array.from({ length:
 // A device x of 1e300 under a scale of 1e20 is past the largest double, so the paint's device coordinates are not finite.
 const NOT_FINITE = `q 1${'0'.repeat(20)}. 0 0 1 0 0 cm 0 0 m 1${'0'.repeat(300)}. 0 l 0 1 l h f Q`;
 
+// The records a rectangle fill such as `0 0 1 1 re f` holds: while it is flattened, its subpath mapped to device space, 80 bytes for each of its 4 points and 72 for each of its 5 verbs, 680, and its flattened subpath, 320 bytes and 96 for each of its 3 points, 608; once flattened, the 608 alone, beside its coverage buffer and the scan's scratch.
+const RECT_FLATTENING = 680 + 608;
+const RECT_FLAT = 608;
+
 // The triangle (1, 1), (5, 1), (1, 5) in user space, which on an 8 by 6 page at 72 pixels per inch is (1, 5), (5, 5), (1, 1) in device space: not a rectangle, so its clip node holds a mask.
 const TRIANGLE_CLIP = '1 1 m 5 1 l 1 5 l h W n';
 
@@ -180,56 +184,61 @@ describe('renderPage limits', () => {
 
   describe('what skips one object', () => {
     it("skips a fill whose buffers pass maxRenderBytes and draws a smaller fill on the same page, and draws both at exactly the larger fill's bytes", () => {
-      // The blue fill covers the 4 by 2 page: an 8-byte coverage buffer and the accumulate scan's 8 bytes per cell of its 4 by 2 box, 64, so 72 bytes at once.
-      // The red fill covers one pixel: 1 + 8 = 9 bytes.
-      const source = { content: '0 0 1 rg 0 0 4 2 re f 1 0 0 rg 1 0 1 1 re f', cropBox: '0 0 4 2' };
+      // The blue fill covers the 10 by 8 page: its flat records, an 80-byte coverage buffer and the accumulate scan's 8 bytes per cell of its 10 by 8 box, 608 + 80 + 640 = 1,328 bytes at once, more than the 1,288 it holds while it is flattened.
+      // The red fill covers one pixel: the 1,288 bytes it holds while it is flattened are more than 608 + 1 + 8 once it is.
+      const source = { content: '0 0 1 rg 0 0 10 8 re f 1 0 0 rg 1 0 1 1 re f', cropBox: '0 0 10 8' };
+      expect(RECT_FLATTENING).toBe(1288);
       const memories: Array<RenderMemory> = [];
-      const whole = observed(source, { maxRenderBytes: 72 }, memories);
+      const whole = observed(source, { maxRenderBytes: RECT_FLAT + 80 + 640 }, memories);
+      // The red pixel is device column 1 of the bottom row, 7 × 10 + 1 in reading order.
       expect([ink(whole), whole.warnings]).toStrictEqual([
-        [at(0, 0, BLUE), at(1, 0, BLUE), at(2, 0, BLUE), at(3, 0, BLUE), at(0, 1, BLUE), at(1, 1, RED), at(2, 1, BLUE), at(3, 1, BLUE)],
+        Array.from({ length: 80 }, (_, index) => at(index % 10, Math.floor(index / 10), index === 71 ? RED : BLUE)),
         [],
       ]);
-      const skipped = observed(source, { maxRenderBytes: 71 }, memories);
-      expect([ink(skipped), skipped.warnings]).toStrictEqual([[at(1, 1, RED)], [paintNotDrawn(0, 'max-render-bytes')]]);
+      const skipped = observed(source, { maxRenderBytes: RECT_FLAT + 80 + 640 - 1 }, memories);
+      expect([ink(skipped), skipped.warnings]).toStrictEqual([[at(1, 7, RED)], [paintNotDrawn(0, 'max-render-bytes')]]);
       expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0]);
     });
 
     it('skips every paint under a clip whose mask does not fit, with one warning, and draws the paints outside it', () => {
-      // Draw events: the green fill 0, the clip 1, the red fill 2, the blue fill 3 and the black fill 4.
-      // The triangle's mask covers its device box, x 1 to 5 and y 1 to 5: 16 bytes, held while its node is in the chain.
-      // Building it scans the triangle, a single convex contour, in accumulate mode over that 4 by 4 box: 16 × 8 = 128 bytes of scratch, so 16 + 128 = 144 bytes at once.
-      // Under it the red fill needs 16 + 2 + 2 × 8 = 34 bytes and the blue 16 + 1 + 8 = 25; outside it the green fill needs 2 + 16 = 18 and the black 1 + 8 = 9.
+      // Draw events: the green fill 0, the clip 1, the red fill 2, the blue fill 3 and the black fill 4, on a 24 by 18 page.
+      // The triangle (1, 1), (17, 1), (1, 17) in user space is (1, 17), (17, 17), (1, 1) in device space; its mask covers its device box, x 1 to 17 and y 1 to 17: 256 bytes, held while its node is in the chain.
+      // While it is flattened it holds its mapped subpath, 3 points × 80 + 4 verbs × 72 = 528 bytes, and its flattened subpath, 320 + 2 points × 96 = 512; then the 512, the mask and the accumulate scan's 256 × 8 = 2,048 bytes of scratch, so 512 + 256 + 2,048 = 2,816 bytes at once.
+      // Under it the red and blue fills each need 256 + 1,288 = 1,544 bytes; outside it the green and black fills need 1,288.
       const source = {
-        content: `0 1 0 rg 6 0 2 1 re f q ${TRIANGLE_CLIP} 1 0 0 rg 1 1 1 2 re f 0 0 1 rg 3 1 1 1 re f Q 0 0 0 rg 7 5 1 1 re f`,
-        cropBox: '0 0 8 6',
+        content: '0 1 0 rg 22 0 2 1 re f q 1 1 m 17 1 l 1 17 l h W n 1 0 0 rg 1 1 1 2 re f 0 0 1 rg 3 1 1 1 re f Q 0 0 0 rg 23 17 1 1 re f',
+        cropBox: '0 0 24 18',
       };
       const memories: Array<RenderMemory> = [];
-      const whole = observed(source, { maxRenderBytes: 144 }, memories);
-      // The red fill is device x 1 to 2 and y 3 to 5, the blue x 3 to 4 and y 4 to 5, both inside the triangle, whose hypotenuse is the device line y = x.
+      const whole = observed(source, { maxRenderBytes: 512 + 256 + 2048 }, memories);
+      // The red fill is device x 1 to 2 and y 15 to 17, the blue x 3 to 4 and y 16 to 17, both inside the triangle, whose hypotenuse is the device line y = x.
       expect([ink(whole), whole.warnings]).toStrictEqual([
-        [at(7, 0, BLACK), at(1, 3, RED), at(1, 4, RED), at(3, 4, BLUE), at(6, 5, GREEN), at(7, 5, GREEN)],
+        [at(23, 0, BLACK), at(1, 15, RED), at(1, 16, RED), at(3, 16, BLUE), at(22, 17, GREEN), at(23, 17, GREEN)],
         [],
       ]);
-      // At 143 the mask's 16 bytes are reserved and the scan's 128 refused, so the mask is released, the red fill is skipped with the warning and the blue fill under the same node is skipped without one.
-      const skipped = observed(source, { maxRenderBytes: 143 }, memories);
-      expect([ink(skipped), skipped.warnings]).toStrictEqual([[at(7, 0, BLACK), at(6, 5, GREEN), at(7, 5, GREEN)], [paintNotDrawn(2, 'max-render-bytes')]]);
+      // One byte under, the mask's 256 bytes are reserved and the scan's 2,048 refused, so the mask is released, the red fill is skipped with the warning and the blue fill under the same node is skipped without one.
+      const skipped = observed(source, { maxRenderBytes: 512 + 256 + 2048 - 1 }, memories);
+      expect([ink(skipped), skipped.warnings]).toStrictEqual([
+        [at(23, 0, BLACK), at(22, 17, GREEN), at(23, 17, GREEN)],
+        [paintNotDrawn(2, 'max-render-bytes')],
+      ]);
       expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0]);
     });
 
     it('skips a fill and stroke whose stroke passes maxRenderBytes whole, leaving no fill behind, and draws both at exactly the bytes they hold together', () => {
       // Draw events: the B paint 0 and the green fill 1.
       // The blue fill of B covers device x 2 to 6 and y 1 to 5: a 16-byte coverage buffer, held while the stroke is built and scanned, since fill and stroke are composited once as one object.
-      // The red stroke, 2 wide with mitred corners, covers x 1 to 7 and y 0 to 6: a 36-byte coverage buffer, and its outline of two contours is scanned in the overlapping mode, 8 bytes per column of its 6 columns and 1,036 bytes to order crossings, 1,084.
-      // Together 16 + 36 + 1,084 = 1,136 bytes; the green fill needs 1 + 8 = 9.
+      // The red stroke, 2 wide with mitred corners, is built from the flattened rectangle, 608 bytes, and the lines of its four sides, 320 bytes each, while it makes its outline of two contours, each of four points at 96 bytes and a contour record of 320, 704: together 16 + 608 + 1,280 + 1,408 = 3,312 bytes, the paint's peak.
+      // Its outline is then scanned with only the fill's coverage beside it, over x 1 to 7 and y 0 to 6 in the overlapping mode: 16 + 1,408 + a 36-byte coverage buffer, 8 bytes per column of its 6 columns, 1,036 to order crossings and 128 for each of the 4 vertical edges, 3,056; the green fill needs 1,288.
       const source = { content: '0 0 1 rg 1 0 0 RG 2 w 2 1 4 4 re B 0 1 0 rg 7 5 1 1 re f', cropBox: '0 0 8 6' };
       const memories: Array<RenderMemory> = [];
-      const whole = observed(source, { maxRenderBytes: 1136 }, memories);
+      const whole = observed(source, { maxRenderBytes: 3312 }, memories);
       const stroke = [0, 1, 2, 3, 4, 5].flatMap(row =>
         [1, 2, 3, 4, 5, 6].map(column => at(column, row, row >= 2 && row <= 3 && column >= 3 && column <= 4 ? BLUE : RED)),
       );
       expect([ink(whole), whole.warnings]).toStrictEqual([[...stroke.slice(0, 6), at(7, 0, GREEN), ...stroke.slice(6)], []]);
       // One byte under, the stroke's buffers are refused while the fill's coverage is held: neither part is written, and the paint is warned of as not drawn.
-      const skipped = observed(source, { maxRenderBytes: 1135 }, memories);
+      const skipped = observed(source, { maxRenderBytes: 3311 }, memories);
       expect([ink(skipped), skipped.warnings]).toStrictEqual([[at(7, 0, GREEN)], [paintNotDrawn(0, 'max-render-bytes')]]);
       expect(memories.map(memory => memory.usedBytes)).toStrictEqual([0, 0]);
     });
@@ -295,18 +304,18 @@ describe('renderPage limits', () => {
     });
 
     it("forwards a colour warning's reason and a skipped paint's reason, and gives a warning without one no reason", () => {
-      // Under 9 bytes the red fill of one pixel fits (1 + 8) and so does the image's placeholder, while the blue fill of two pixels needs 2 + 16 = 18.
+      // Under 1,288 bytes the red fill of one pixel fits, as it holds that much only while it is flattened, and so does the image's placeholder, while the blue fill of 88 pixels needs 608 + 88 + 88 × 8 = 1,400 once it is flattened.
       const page = observed(
         {
-          content: '/P cs 1 0 0 sc 0 0 1 1 re f 0 0 1 rg 1 0 2 1 re f q 1 0 0 1 3 0 cm /A Do Q',
-          cropBox: '0 0 4 1',
+          content: '/P cs 1 0 0 sc 0 0 1 1 re f 0 0 1 rg 1 0 88 1 re f q 1 0 0 1 89 0 cm /A Do Q',
+          cropBox: '0 0 90 1',
           resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>/XObject<</A 101 0 R>>',
           objects: [tagCountProfile(8192), imageObject(101)],
         },
-        { maxRenderBytes: 9 },
+        { maxRenderBytes: RECT_FLATTENING },
       );
       expect([ink(page), page.warnings]).toStrictEqual([
-        [at(0, 0, RED), at(3, 0, GREY)],
+        [at(0, 0, RED), at(89, 0, GREY)],
         [TAG_TABLE_UNUSABLE, paintNotDrawn(1, 'max-render-bytes'), PLACEHOLDER],
       ]);
     });
@@ -314,14 +323,14 @@ describe('renderPage limits', () => {
 
   describe('the render byte gauge', () => {
     // Draw events: the green fill 0, the clip 1, the red fill 2 and the blue fill 3; the content ends with the clip's node still in the chain.
-    // The green fill, before the clip, is device x 6 to 8 and y 5 to 6: a 2-byte coverage buffer and the accumulate scan's 8 bytes per cell of its 2 by 1 box, 2 + 16 = 18 bytes.
+    // The green fill, before the clip, is device x 6 to 8 and y 5 to 6: 1,288 bytes while it is flattened, more than its flat records, its 2-byte coverage buffer and the accumulate scan's 8 bytes per cell of its 2 by 1 box once it is.
     // The clip's mask covers the triangle's device box, x 1 to 5 and y 1 to 5: 16 bytes, held from its build to the end of the call.
-    // Building it adds the accumulate scan's 8 bytes per cell of that 4 by 4 box, 128, so 16 + 128 = 144 bytes at once.
-    // The red path is the rectangle x 1 to 2, y 3 to 5 in device space twice, two contours that overlap, so it is scanned in overlapping mode.
-    // Its band is its pixel box within the mask's box, 1 by 2, so its coverage buffer is 2 bytes, and the overlapping scan reserves 8 bytes per column of its 1-column box and 1,036 bytes to order crossings, 1,044.
-    // While it is drawn the mask, its coverage and the scan's scratch are held at once: 16 + 2 + 1,044 = 1,062 bytes, the page's peak.
-    // The blue fill, x 3 to 4 and y 4 to 5, holds 16 + 1 + 8 = 25 bytes.
-    const PEAK = 1062;
+    // Building it holds 528 bytes of mapped records and 512 of flat ones while it is flattened, then the 512, the mask and the accumulate scan's 8 bytes per cell of that 4 by 4 box, 512 + 16 + 128 = 656 bytes.
+    // The red path is the rectangle x 1 to 2, y 3 to 5 in device space twice, two contours that overlap, so it is scanned in overlapping mode; flattened, its two rectangles hold 2 × 608 = 1,216 bytes.
+    // Its band is its pixel box within the mask's box, 1 by 2, so its coverage buffer is 2 bytes, and the overlapping scan reserves 8 bytes per column of its 1-column box, 1,036 bytes to order crossings and 128 for each of its 4 vertical edges, 1,556.
+    // While it is drawn the mask, its flat records, its coverage and the scan's scratch are held at once: 16 + 1,216 + 2 + 1,556 = 2,790 bytes, the page's peak, more than the 16 + 2 × 1,288 it holds while it is flattened.
+    // The blue fill, x 3 to 4 and y 4 to 5, holds 16 + 1,288 bytes.
+    const PEAK = 2790;
     const source = { content: `0 1 0 rg 6 0 2 1 re f q ${TRIANGLE_CLIP} 1 0 0 rg 1 1 1 2 re 1 1 1 2 re f 0 0 1 rg 3 1 1 1 re f`, cropBox: '0 0 8 6' };
 
     it('draws the page whole at exactly its peak bytes, and skips only the paint that reaches the peak one byte under', () => {

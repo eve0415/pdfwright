@@ -1,6 +1,8 @@
-import type { GeometryWork, Point } from './path.ts';
+import type { GeometryWork, HeldRecords, Point } from './path.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+
+import { HELD_SEGMENT_BYTES } from './path.ts';
 
 export interface StrokeLine {
   readonly from: Point;
@@ -21,6 +23,9 @@ interface DashPosition {
 }
 
 const MAX_DASH_STEPS = 65_536;
+
+/** The bytes the record of a dash run holds beside its points: the run and its array of points, about 72 bytes in V8. */
+export const DASH_RUN_BYTES = 96;
 const even = (value: number): boolean => value === 2 * Math.floor(value / 2);
 
 // Scale by powers of two so even a phase much larger than the period can be reduced without a rounded quotient.
@@ -114,8 +119,11 @@ export class DashPattern {
     }
   }
 
-  /** Retains one point per on-dash fragment endpoint, bounded by 65,536 fragments and zero-length entries per stroke. */
-  runs(lines: ReadonlyArray<StrokeLine>, closed: boolean): ReadonlyArray<StrokeRun> {
+  /**
+   * Retains one point per on-dash fragment endpoint, bounded by 65,536 fragments and zero-length entries per stroke.
+   * Each run is taken through `held` before it is made, at DASH_RUN_BYTES and HELD_SEGMENT_BYTES for each point it keeps, and so is the run that joins the last run to the first across the seam of a closed subpath.
+   */
+  runs(lines: ReadonlyArray<StrokeLine>, closed: boolean, held?: HeldRecords): ReadonlyArray<StrokeRun> {
     let position = this.initial;
     const runs: Array<StrokeRun> = [];
     let points: Array<Point> | undefined;
@@ -142,6 +150,7 @@ export class DashPattern {
       while (position.remaining === 0) {
         this.step();
         if (!painted && even(position.index)) {
+          held?.reserve(DASH_RUN_BYTES + HELD_SEGMENT_BYTES);
           runs.push({ points: [at], closed: false, direction });
           painted = true;
         }
@@ -167,9 +176,11 @@ export class DashPattern {
         const to = endsLine ? line.to : pointAlong(line, nextOffset);
         if (even(position.index)) {
           if (points === undefined) {
+            held?.reserve(DASH_RUN_BYTES + HELD_SEGMENT_BYTES);
             points = [from];
             startsAtSeam = index === 0 && offset === 0;
           }
+          held?.reserve(HELD_SEGMENT_BYTES);
           points.push(to);
         }
         if (endsDash) {
@@ -190,6 +201,7 @@ export class DashPattern {
       if (seamStart === seamEnd) {
         return runs.map(run => (run === seamStart ? { points: run.points, closed: true } : run));
       }
+      held?.reserve(DASH_RUN_BYTES + (seamEnd.points.length + seamStart.points.length) * HELD_SEGMENT_BYTES);
       const merged = { points: [...seamEnd.points, ...seamStart.points.slice(1)], closed: false };
       return runs.flatMap(run => (run === seamEnd ? [] : [run === seamStart ? merged : run]));
     }

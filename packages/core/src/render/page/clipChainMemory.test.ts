@@ -37,8 +37,9 @@ const pixels = (inked: ReadonlyArray<readonly [column: number, row: number, colo
 const DIAMOND_RIGHT = '4 0 m 7 3 l 4 6 l 1 3 l h W n';
 const DIAMOND_LEFT = '3 0 m 6 3 l 3 6 l 0 3 l h W n';
 
-// The accumulate scan of a node's mask holds 8 bytes a cell beside the mask: 36 + 36 × 8 = 324 bytes, the most any paint of these pages holds at once.
-const PEAK = 324;
+// Building a node's mask holds, while the diamond is flattened, its mapped subpath, 4 points × 80 + 5 verbs × 72 = 680 bytes, and its flattened subpath, 320 + 3 points × 96 = 608; then the 608, the mask and the accumulate scan's 8 bytes a cell, 608 + 36 + 36 × 8 = 932.
+// A unit square filled under a node holds the same 680 + 608 bytes while it is flattened beside the node's mask, 36 + 1,288 = 1,324 bytes, the most any paint of these pages holds at once, and 36 fewer than with the masks of both nodes.
+const PEAK = 36 + 1288;
 
 const paintNotDrawn = (sequence: number) => {
   const detail: unknown = expect.stringMatching(new RegExp(`^paint ${String(sequence)} is not drawn: `));

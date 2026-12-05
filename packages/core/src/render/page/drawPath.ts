@@ -5,54 +5,103 @@ import type { Clip } from '../clip.ts';
 import type { StrokeRun } from '../dash.ts';
 import type { Bounds, DevicePath, FillRule, FlatPath, GeometryWork, PathSegment, PathSubpath, Point } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
-import type { FillSurface, PartCoverage } from './pageRender.ts';
+import type { FillSurface, FlatPart, FlatSource, PartCoverage } from './pageRender.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { PATH_CLOSE, PATH_CURVE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { clipCoverage } from '../clip.ts';
-import { flattenPath } from '../flatten.ts';
-import { bandPixels, intersectBounds, MAX_PATH_SEGMENTS, pixelBounds } from '../path.ts';
+import { Flattener, flattenPath } from '../flatten.ts';
+import { guardBandFlat } from '../guardBand.ts';
+import {
+  bandPixels,
+  geometryWork,
+  HeldTally,
+  intersectBounds,
+  MAX_PATH_SEGMENTS,
+  pixelBounds,
+  SUBPATH_POINT_BYTES,
+  SUBPATH_RECORD_BYTES,
+  subpathBytes,
+} from '../path.ts';
 import { strokePath } from '../stroke.ts';
 
-import { geometry, withCoverage, withWork } from './pageRender.ts';
+import { flatDevicePart, geometry, withPartCoverage, withWork } from './pageRender.ts';
 
 type Colour = readonly [red: number, green: number, blue: number];
 
-/** The subpaths of a recorded path in user space, lines and cubics as the content built them, each closed where h, s, b or b* closed it. */
-export const rawSubpaths = (path: RawPath): ReadonlyArray<PathSubpath> => {
-  const subpaths: Array<PathSubpath> = [];
-  const { verbs, points } = path;
-  let start: Point | undefined;
-  let segments: Array<PathSegment> = [];
-  let closed = false;
-  let at = 0;
-  const point = (): Point => {
-    const result = { x: points[at] ?? 0, y: points[at + 1] ?? 0 };
-    at += 2;
-    return result;
-  };
-  const finish = (): void => {
-    if (start !== undefined) {
-      subpaths.push({ start, segments, closed });
+// Whether h, s, b or b* closed a subpath, and how many lines and curves it has.
+interface SubpathShape {
+  readonly closed: boolean;
+  readonly segments: number;
+}
+
+// What reads a recorded path one subpath at a time: each subpath's start point and shape, then the points of each of its lines and curves, in user space.
+interface RawVisitor {
+  subpath(x: number, y: number, shape: SubpathShape): void;
+  line(x: number, y: number): void;
+  cubic(x1: number, y1: number, x2: number, y2: number, x3: number, y3: number): void;
+}
+
+/** Reads a recorded path's subpaths from its typed arrays, as rawSubpaths would build them: a subpath begins at each move and runs to the next, closed where a close falls anywhere in it; lines and curves before the first move belong to no subpath and are passed over. */
+const walkRaw = ({ verbs, points }: RawPath, visit: RawVisitor): void => {
+  const at = (offset: number): number => points[offset] ?? 0;
+  let point = 0;
+  let index = 0;
+  while (index < verbs.length) {
+    if (verbs[index] !== PATH_MOVE) {
+      const verb = verbs[index];
+      point += verb === PATH_LINE ? 2 : verb === PATH_CURVE ? 6 : 0;
+      index++;
+      continue;
     }
-    start = undefined;
-    segments = [];
-    closed = false;
-  };
-  for (const verb of verbs) {
-    if (verb === PATH_MOVE) {
-      finish();
-      start = point();
-    } else if (verb === PATH_LINE) {
-      segments.push({ kind: 'line', end: point() });
-    } else if (verb === PATH_CURVE) {
-      segments.push({ kind: 'cubic', first: point(), second: point(), end: point() });
-    } else if (verb === PATH_CLOSE) {
-      closed = true;
+    let end = index + 1;
+    let segments = 0;
+    let closed = false;
+    for (; end < verbs.length && verbs[end] !== PATH_MOVE; end++) {
+      const verb = verbs[end];
+      if (verb === PATH_LINE || verb === PATH_CURVE) {
+        segments++;
+      } else if (verb === PATH_CLOSE) {
+        closed = true;
+      }
     }
+    visit.subpath(at(point), at(point + 1), { closed, segments });
+    point += 2;
+    for (let segment = index + 1; segment < end; segment++) {
+      const verb = verbs[segment];
+      if (verb === PATH_LINE) {
+        visit.line(at(point), at(point + 1));
+        point += 2;
+      } else if (verb === PATH_CURVE) {
+        visit.cubic(at(point), at(point + 1), at(point + 2), at(point + 3), at(point + 4), at(point + 5));
+        point += 6;
+      }
+    }
+    index = end;
   }
-  finish();
+};
+
+/** The bytes the subpaths mapRawPath makes of a recorded path hold, counted from its verbs and points before any is made: SUBPATH_POINT_BYTES a point and SUBPATH_RECORD_BYTES a verb. */
+export const rawPathBytes = ({ verbs, points }: RawPath): number => (points.length / 2) * SUBPATH_POINT_BYTES + verbs.length * SUBPATH_RECORD_BYTES;
+
+/** The subpaths of a recorded path, lines and cubics as the content built them, each closed where h, s, b or b* closed it, with every point and control point mapped by `matrix` (ISO 32000-1:2008, 8.3.4) as it is read from the path's typed arrays. */
+export const mapRawPath = (path: RawPath, [a, b, c, d, e, f]: Matrix): ReadonlyArray<PathSubpath> => {
+  const subpaths: Array<PathSubpath> = [];
+  const map = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+  let segments: Array<PathSegment> = [];
+  walkRaw(path, {
+    subpath: (x, y, { closed }) => {
+      segments = [];
+      subpaths.push({ start: map(x, y), segments, closed });
+    },
+    line: (x, y) => {
+      segments.push({ kind: 'line', end: map(x, y) });
+    },
+    cubic: (x1, y1, x2, y2, x3, y3) => {
+      segments.push({ kind: 'cubic', first: map(x1, y1), second: map(x2, y2), end: map(x3, y3) });
+    },
+  });
   return subpaths;
 };
 
@@ -103,64 +152,125 @@ const unitOf = ({ x, y }: Point): Point => {
   return { x: u / length, y: v / length };
 };
 
-const controlBox = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined => {
-  let left = Infinity;
-  let top = Infinity;
-  let right = -Infinity;
-  let bottom = -Infinity;
-  const include = ({ x, y }: Point): void => {
-    left = Math.min(left, x);
-    top = Math.min(top, y);
-    right = Math.max(right, x);
-    bottom = Math.max(bottom, y);
-  };
-  for (const { start, segments } of subpaths) {
-    include(start);
-    for (const segment of segments) {
-      if (segment.kind === 'cubic') {
-        include(segment.first);
-        include(segment.second);
+// The box of the points it is given one at a time, as Math.min and Math.max fold them, undefined for none or where a coordinate is NaN.
+class PointBox {
+  private left = Infinity;
+  private top = Infinity;
+  private right = -Infinity;
+  private bottom = -Infinity;
+
+  include(x: number, y: number): void {
+    this.left = Math.min(this.left, x);
+    this.top = Math.min(this.top, y);
+    this.right = Math.max(this.right, x);
+    this.bottom = Math.max(this.bottom, y);
+  }
+
+  // The box, throwing RangeError where a side is not finite.
+  finiteBounds(): Bounds | undefined {
+    const { left, top, right, bottom } = this;
+    if (left <= right) {
+      if (![left, top, right, bottom].every(value => Number.isFinite(value))) {
+        throw new RangeError('Device coordinates must be finite.');
       }
-      include(segment.end);
+      return { left, top, right, bottom };
     }
+    return undefined;
   }
-  return left <= right ? { left, top, right, bottom } : undefined;
+}
+
+// A path to stroke, given in user space: the bytes of records it was given in, its control box and its flattened path under a matrix, made without mapping it into records of its own where it can be.
+interface StrokeSource {
+  readonly bytes: number;
+  /** The box of every point and control point mapped by `matrix`, undefined for a path of none or one with a NaN coordinate; throws RangeError for another coordinate that is not finite. */
+  box(matrix: Matrix): Bounds | undefined;
+  /** The path mapped by `matrix` and flattened as flattenPath flattens it, the records it makes taken through `work.held`. */
+  flatten(matrix: Matrix, work: GeometryWork): FlatPath;
+}
+
+// Subpaths as they were given, mapped into records of their own, taken at subpathBytes, to be flattened.
+const subpathSource = (subpaths: ReadonlyArray<PathSubpath>): StrokeSource => ({
+  bytes: subpathBytes(subpaths),
+  box: matrix => {
+    const box = new PointBox();
+    const include = (point: Point): void => {
+      const { x, y } = mapPoint(matrix, point);
+      box.include(x, y);
+    };
+    for (const { start, segments } of subpaths) {
+      include(start);
+      for (const segment of segments) {
+        if (segment.kind === 'cubic') {
+          include(segment.first);
+          include(segment.second);
+        }
+        include(segment.end);
+      }
+    }
+    return box.finiteBounds();
+  },
+  flatten: (matrix, work) => {
+    work.held?.reserve(subpathBytes(subpaths));
+    return flattenPath({ subpaths: mapSubpaths(subpaths, matrix), fillRule: 'nonzero' }, {}, work);
+  },
+});
+
+/** Flattens a recorded path's points mapped by `matrix` as flattenPath flattens the subpaths mapRawPath makes of it, reading each point from the path's typed arrays as it is needed, so that only the flattened points are made; they are taken through `work.held` as they are emitted. */
+export const flattenRawPath = (path: RawPath, [a, b, c, d, e, f]: Matrix, rule: FillRule, work: GeometryWork): FlatPath => {
+  const flattener = new Flattener({}, work);
+  const map = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+  walkRaw(path, {
+    subpath: (x, y, { closed, segments }) => {
+      flattener.subpath(map(x, y), closed, segments);
+    },
+    line: (x, y) => {
+      flattener.line(map(x, y));
+    },
+    cubic: (x1, y1, x2, y2, x3, y3) => {
+      flattener.cubic(map(x1, y1), map(x2, y2), map(x3, y3));
+    },
+  });
+  return flattener.path(rule);
 };
 
-const checkFinite = (subpaths: ReadonlyArray<PathSubpath>): void => {
-  const box = controlBox(subpaths);
-  if (box !== undefined && ![box.left, box.top, box.right, box.bottom].every(value => Number.isFinite(value))) {
-    throw new RangeError('Device coordinates must be finite.');
-  }
-};
-
-const flatToDevice = (path: FlatPath): DevicePath => ({
-  fillRule: path.fillRule,
-  subpaths: path.subpaths.map(({ start, points, closed }) => ({ start, segments: points.map(end => ({ kind: 'line', end })), closed })),
+// A recorded path, read from its typed arrays: the interpreter keeps it, so it brings no records of the paint's own.
+const rawSource = (path: RawPath): StrokeSource => ({
+  bytes: 0,
+  box: ([a, b, c, d, e, f]) => {
+    const box = new PointBox();
+    const include = (x: number, y: number): void => {
+      box.include(a * x + c * y + e, b * x + d * y + f);
+    };
+    walkRaw(path, {
+      subpath: include,
+      line: include,
+      cubic: (x1, y1, x2, y2, x3, y3) => {
+        include(x1, y1);
+        include(x2, y2);
+        include(x3, y3);
+      },
+    });
+    return box.finiteBounds();
+  },
+  flatten: (matrix, work) => flattenRawPath(path, matrix, 'nonzero', work),
 });
 
 // A stroke outline in device space, with the coverage mode its overlaps need.
 interface DeviceOutline {
-  readonly path: DevicePath;
+  readonly path: FlatPath;
   readonly mode: CoverageMode;
 }
 
 /**
- * The device-space outline of a stroke of subpaths given in user space, mapped to device space by `toDevice`, with the line parameters of the graphics state (ISO 32000-1:2008, 8.4.3), and the coverage mode its overlaps need, or undefined when it draws nothing.
- * The pen is round in user space (8.4.3.2), so under a matrix that is not a similarity the path is stroked in user space scaled by s, the largest singular value of the matrix's 2 × 2 part A, and the outline mapped by A / s and the translation; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
+ * The device-space outline of a stroke of a path given in user space, mapped to device space by `toDevice`, with the line parameters of the graphics state (ISO 32000-1:2008, 8.4.3), and the coverage mode its overlaps need, or undefined when it draws nothing.
+ * The pen is round in user space (8.4.3.2), so under a matrix that is not a similarity the path is stroked in user space scaled by s, the largest singular value of the matrix's 2 × 2 part A, and the outline mapped by A / s and the translation as each of its points is kept; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
  * A width of 0 is the thinnest line the device can render, one pixel wide (8.4.3.2): the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at the stroker's hairline width.
- * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (w × s / 2) × max(miter limit, √2) for miter joins and (w × s / 2) × √2 otherwise, or half a pixel for a hairline, misses the guard box draws and charges nothing.
+ * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (w × s / 2) × max(miter limit, √2) for miter joins and (w × s / 2) × √2 otherwise, or half a pixel for a hairline, misses the guard box draws and charges nothing; the control box is read from the path without mapping it into records.
  * A miter limit below 1 reads as 1, which changes no join, since the miter ratio is never below 1.
- * The segments flattening and stroking emit and the dash steps taken are added to `work`, which the caller charges at 16 bytes each, a throw of a limit included.
+ * The segments flattening and stroking emit and the dash steps taken are added to `work`, which the caller charges at 16 bytes each, a throw of a limit included; the flattened path, the lines and dash runs of the subpath being stroked and the outline are taken through `work.held` as strokePath and the source make them.
  */
-const strokeOutline = (
-  surface: FillSurface,
-  subpaths: ReadonlyArray<PathSubpath>,
-  toDevice: Matrix,
-  line: LineStyle,
-  work: GeometryWork,
-): DeviceOutline | undefined => {
-  const [a, b, c, d, e, f] = toDevice;
+const strokeOutline = (surface: FillSurface, source: StrokeSource, toDevice: Matrix, line: LineStyle, work: GeometryWork): DeviceOutline | undefined => {
+  const [a, b, c, d] = toDevice;
   if (!toDevice.every(value => Number.isFinite(value))) {
     throw new RangeError('The stroke matrix must be finite.');
   }
@@ -179,9 +289,7 @@ const strokeOutline = (
   if (!Number.isFinite(s)) {
     throw new RangeError('The stroke matrix must have a finite scale.');
   }
-  const device = mapSubpaths(subpaths, toDevice);
-  checkFinite(device);
-  const box = controlBox(device);
+  const box = source.box(toDevice);
   const { width, miterLimit } = line;
   const join = JOINS[line.join] ?? 'miter';
   const cap = CAPS[line.cap] ?? 'butt';
@@ -198,11 +306,47 @@ const strokeOutline = (
   }
   const limit = Math.max(1, miterLimit);
   const dashed = line.dash.length > 0;
+  // The flattened centre line is unreachable once its outline is made, so it is taken through a tally of its own and given back then; its segments are added to `work`, a throw included.
+  const centre = new HeldTally(work.held);
+  const flatten = (matrix: Matrix): FlatPath => {
+    const centreWork = geometryWork(centre);
+    try {
+      return source.flatten(matrix, centreWork);
+    } finally {
+      work.segments += centreWork.segments;
+    }
+  };
+  const outline = strokeCentre(flatten, toDevice, s, line, { width, cap, join, miterLimit: limit, dashed }, work);
+  centre.releaseAll();
+  return { path: outline, mode: outline.coverageMode };
+};
+
+// The outline strokeOutline makes of the centre line `flatten` gives, at the scale `s` of the matrix `toDevice`.
+const strokeCentre = (
+  flatten: (matrix: Matrix) => FlatPath,
+  toDevice: Matrix,
+  s: number,
+  line: LineStyle,
+  {
+    width,
+    cap,
+    join,
+    miterLimit: limit,
+    dashed,
+  }: {
+    readonly width: number;
+    readonly cap: (typeof CAPS)[number];
+    readonly join: (typeof JOINS)[number];
+    readonly miterLimit: number;
+    readonly dashed: boolean;
+  },
+  work: GeometryWork,
+): ReturnType<typeof strokePath> => {
+  const [a, b, c, d, e, f] = toDevice;
   if (width === 0 && !dashed) {
-    const outline = strokePath(flattenPath({ subpaths: device, fillRule: 'nonzero' }, {}, work), { width: 0, cap, join, miterLimit: limit }, work);
-    return { path: flatToDevice(outline), mode: outline.coverageMode };
+    return strokePath(flatten(toDevice), { width: 0, cap, join, miterLimit: limit }, work);
   }
-  const scaled = flattenPath({ subpaths: mapSubpaths(subpaths, [s, 0, 0, s, 0, 0]), fillRule: 'nonzero' }, {}, work);
+  const scaled = flatten([s, 0, 0, s, 0, 0]);
   const unscale: Matrix = [a / s, b / s, c / s, d / s, e, f];
   const toPixels = ({ x, y }: Point): Point => mapPoint(unscale, { x, y });
   const dash = line.dash.map(length => length * s);
@@ -213,15 +357,9 @@ const strokeOutline = (
       direction === undefined
         ? { points: points.map(toPixels), closed }
         : { points: points.map(toPixels), closed, direction: unitOf(mapPoint(linear, direction)) };
-    const outline = strokePath(scaled, { width: 0, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap: mapRun }, work);
-    return { path: flatToDevice(outline), mode: outline.coverageMode };
+    return strokePath(scaled, { width: 0, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap: mapRun }, work);
   }
-  const outline = strokePath(scaled, { width: width * s, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s }, work);
-  const mapped: FlatPath = {
-    fillRule: 'nonzero',
-    subpaths: outline.subpaths.map(({ start, points, closed }) => ({ start: toPixels(start), points: points.map(toPixels), closed })),
-  };
-  return { path: flatToDevice(mapped), mode: outline.coverageMode };
+  return strokePath(scaled, { width: width * s, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, pointMap: toPixels }, work);
 };
 
 /** The fill of one paint: a device-space path, the coverage mode its winding allows or undefined to decide it, and an sRGB colour with an alpha from 0 to 255. */
@@ -240,20 +378,6 @@ export interface StrokePart {
   readonly colour: Colour;
   readonly alpha: number;
 }
-
-// The coverage of a path under the clip as withCoverage computes it, or undefined when there is no path.
-const coverageOrNone = (
-  surface: FillSurface,
-  part: { readonly path: DevicePath; readonly mode: CoverageMode | undefined } | undefined,
-  clip: Clip,
-  use: (coverage: PartCoverage | undefined) => void,
-): void => {
-  if (part === undefined) {
-    use(undefined);
-  } else {
-    withCoverage(surface, part.path, part.mode, clip, use);
-  }
-};
 
 const roundByte = (value: number): number => Math.floor(value + 0.5);
 
@@ -303,14 +427,41 @@ const clipKnockout = (surface: FillSurface, clip: Clip, fill: PartCoverage, stro
   });
 };
 
+// The fill of one paint as a source of its flat path, and its colour and alpha.
+interface FillSource {
+  readonly source: FlatSource;
+  readonly colour: Colour;
+  readonly alpha: number;
+}
+
+// The stroke of one paint as a source of the path it strokes, with the matrix that maps the path to device space, the line parameters, and its colour and alpha.
+interface StrokeSourcePart {
+  readonly source: StrokeSource;
+  readonly toDevice: Matrix;
+  readonly line: LineStyle;
+  readonly colour: Colour;
+  readonly alpha: number;
+}
+
+// The flat part of a stroke: its outline, guarded as a fill of its lines would be, the bytes of the records the stroke was given taken first.
+const strokePart = (surface: FillSurface, stroke: StrokeSourcePart, held: HeldTally): FlatPart | undefined => {
+  held.reserve(stroke.source.bytes);
+  const outline = withWork(surface.charges, work => strokeOutline(surface, stroke.source, stroke.toDevice, stroke.line, work), held);
+  if (outline === undefined) {
+    return undefined;
+  }
+  return { flat: withWork(surface.charges, work => guardBandFlat(outline.path, surface.guard, work), held), mode: outline.mode };
+};
+
 /**
  * Fills and strokes one paint under `clip` as one object (ISO 32000-1:2008, 11.7.4.4): B, B*, b and b*, and a glyph in text render mode 2 or 6, are a knockout of the fill and the stroke over the backdrop, so the stroke replaces the fill where it covers it, a partial stroke coverage weighting the replacement; with only one part, it is composited Normal source-over.
- * The clip cuts the knockout once (8.5.4): both parts are scanned over the clip's whole-pixel box without the clip, then cut by it together (clipKnockout), so a pixel the clip covers in part shows the knockout at that part, and its rectangle's fractional sides and its mask are multiplied in; a paint that only fills or only strokes is clipped as withCoverage clips it.
+ * The clip cuts the knockout once (8.5.4): both parts are scanned over the clip's whole-pixel box without the clip, then cut by it together (clipKnockout), so a pixel the clip covers in part shows the knockout at that part, and its rectangle's fractional sides and its mask are multiplied in; a paint that only fills or only strokes is clipped as withPartCoverage clips it.
  * The fill's coverage is computed first, then the stroke's outline and coverage, both held until they are composited once, so that when either part meets a limit or a coordinate that is not finite nothing of the paint is written; a part that draws nothing, such as a stroke under a singular matrix or culled beyond the guard box, leaves the other part drawn alone, cut by the clip.
  * A fill at alpha 0 draws nothing; a stroke at alpha 0 draws nothing alone and, beside a fill, still knocks the fill out where it covers it.
- * The stroke's outline is built as strokeOutline describes, charging 16 bytes per segment and dash step, and each coverage computed and charged as withCoverage describes; both coverage buffers are reserved together while the paint is composited, and with them the clip's coverage of a knockout.
+ * Each part's paths are built, charged and taken from the memory as withPartCoverage describes, and given back once its coverage is scanned: the fill's flat path while its coverage is scanned, and the stroke's flattened path, the lines and dash runs of the subpath being stroked and its outline while its outline and coverage are made, the fill's coverage held meanwhile.
+ * The stroke's outline is built as strokeOutline describes, charging 16 bytes per segment and dash step, then guarded and counted as guardBandFlat describes; both coverage buffers are reserved together while the paint is composited, and with them the clip's coverage of a knockout.
  */
-export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | undefined, stroke: StrokePart | undefined): void => {
+const paintSources = (surface: FillSurface, clip: Clip, fill: FillSource | undefined, stroke: StrokeSourcePart | undefined): void => {
   const filled = fill !== undefined && fill.alpha > 0 ? fill : undefined;
   const stroked = stroke !== undefined && (stroke.alpha > 0 || filled !== undefined) ? stroke : undefined;
   if (filled === undefined && stroked === undefined) {
@@ -331,11 +482,10 @@ export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | un
     }
     target.composite(part.band, part.coverage, colour);
   };
+  const strokeSource: FlatSource | undefined = stroked === undefined ? undefined : held => strokePart(surface, stroked, held);
   geometry(() => {
-    coverageOrNone(surface, filled, scanClip, fillCoverage => {
-      const outline =
-        stroked === undefined ? undefined : withWork(surface.charges, work => strokeOutline(surface, stroked.subpaths, stroked.toDevice, stroked.line, work));
-      coverageOrNone(surface, outline, scanClip, strokeCoverage => {
+    withPartCoverage(surface, scanClip, filled?.source, fillCoverage => {
+      withPartCoverage(surface, scanClip, strokeSource, strokeCoverage => {
         if (filled !== undefined && fillCoverage !== undefined && stroked !== undefined && strokeCoverage !== undefined) {
           clipKnockout(surface, clip, fillCoverage, strokeCoverage);
           target.knockout({ ...fillCoverage, colour: [...filled.colour, filled.alpha] }, { ...strokeCoverage, colour: [...stroked.colour, stroked.alpha] });
@@ -347,6 +497,30 @@ export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | un
       });
     });
   });
+};
+
+/**
+ * Fills and strokes one paint, given as a device-space fill path and user-space stroke subpaths, as paintSources paints it.
+ * The records it is given are taken from the memory while each part is made: the fill path at subpathBytes while its coverage is scanned, and the stroke's subpaths at subpathBytes, with the copy mapped to stroke them, while the stroke's outline and coverage are made.
+ */
+export const paintParts = (surface: FillSurface, clip: Clip, fill: FillPart | undefined, stroke: StrokePart | undefined): void => {
+  paintSources(
+    surface,
+    clip,
+    fill === undefined
+      ? undefined
+      : {
+          source: held => {
+            held.reserve(subpathBytes(fill.path.subpaths));
+            return flatDevicePart(surface, fill.path, fill.mode, held);
+          },
+          colour: fill.colour,
+          alpha: fill.alpha,
+        },
+    stroke === undefined
+      ? undefined
+      : { source: subpathSource(stroke.subpaths), toDevice: stroke.toDevice, line: stroke.line, colour: stroke.colour, alpha: stroke.alpha },
+  );
 };
 
 /** What a recorded path is filled with: its fill rule, an sRGB colour and an alpha from 0 to 255. */
@@ -363,9 +537,82 @@ export interface RawStroke {
   readonly alpha: number;
 }
 
+// The paths coverageModeOf decides overlapping without reading their segments: more than this many, implicit closing lines included.
+const MODE_TEST_SEGMENTS = 1024;
+
+// Whether a recorded path's points mapped by `matrix` can be flattened straight from its typed arrays: the coverage mode test would decide its mapped subpaths overlapping without reading them, for more than MODE_TEST_SEGMENTS segments counted as coverageModeOf counts them, and every point and control point lies inside the guard box, where the guard band keeps every subpath as it is.
+const flatWithoutRecords = (path: RawPath, [a, b, c, d, e, f]: Matrix, guard: Bounds): boolean => {
+  let segments = 0;
+  let outside = 0;
+  let startX = 0;
+  let startY = 0;
+  let endX = 0;
+  let endY = 0;
+  let open = false;
+  const take = (x: number, y: number): void => {
+    const deviceX = a * x + c * y + e;
+    const deviceY = b * x + d * y + f;
+    if (!(deviceX >= guard.left && deviceX <= guard.right && deviceY >= guard.top && deviceY <= guard.bottom)) {
+      outside++;
+    }
+    endX = deviceX;
+    endY = deviceY;
+  };
+  // A subpath counts its segments and, unless its last point is its start point, its implicit closing line.
+  const finish = (): void => {
+    if (open && (endX !== startX || endY !== startY)) {
+      segments++;
+    }
+  };
+  walkRaw(path, {
+    subpath: (x, y, shape) => {
+      finish();
+      take(x, y);
+      startX = endX;
+      startY = endY;
+      segments += shape.segments;
+      open = true;
+    },
+    line: take,
+    cubic: (x1, y1, x2, y2, x3, y3) => {
+      take(x1, y1);
+      take(x2, y2);
+      take(x3, y3);
+    },
+  });
+  finish();
+  return outside === 0 && segments > MODE_TEST_SEGMENTS;
+};
+
 /**
- * Paints a recorded path (ISO 32000-1:2008, 8.5.3) with its user-space points mapped by the path's matrix and then `device`: filled by its rule (8.5.3.3), stroked with the line parameters (8.5.3.2), or both as one object, as paintParts paints them.
+ * The flat part of a recorded path, its points mapped by `matrix`, flattened straight from its typed arrays (flattenRawPath), so that only its flattened points are made, taken through `held`, when the coverage mode test would decide its mapped subpaths overlapping without reading them and every point lies inside the guard box; else undefined.
+ * The flat path, its mode and the charges are then those flatDevicePart makes of the mapped subpaths, the mode test charging nothing, as coverageModeOf charges nothing for such a path.
+ */
+export const rawFlatPart = (surface: FillSurface, path: RawPath, matrix: Matrix, rule: FillRule, held: HeldTally): FlatPart | undefined =>
+  flatWithoutRecords(path, matrix, surface.guard)
+    ? { flat: withWork(surface.charges, work => flattenRawPath(path, matrix, rule, work), held), mode: 'overlapping' }
+    : undefined;
+
+/** The flat part of a recorded path's fill, its points mapped by `matrix`: rawFlatPart's where it gives one, else the path mapped into subpaths (mapRawPath), taken at rawPathBytes before they are made, and made flat as flatDevicePart makes it. */
+const rawFillPart = (surface: FillSurface, path: RawPath, matrix: Matrix, rule: FillRule, held: HeldTally): FlatPart => {
+  const flat = rawFlatPart(surface, path, matrix, rule, held);
+  if (flat !== undefined) {
+    return flat;
+  }
+  // The mapped subpaths are unreachable once the part is made, so they are given back then.
+  const mapped = new HeldTally(held);
+  mapped.reserve(rawPathBytes(path));
+  const part = flatDevicePart(surface, { subpaths: mapRawPath(path, matrix), fillRule: rule }, undefined, held);
+  mapped.releaseAll();
+  return part;
+};
+
+/**
+ * Paints a recorded path (ISO 32000-1:2008, 8.5.3) with its user-space points mapped by the path's matrix and then `device`: filled by its rule (8.5.3.3), stroked with the line parameters (8.5.3.2), or both as one object, as paintSources paints them.
  * checkRecordedSegments refuses a path of too many segments before any point is mapped, unless nothing would be drawn.
+ * The path's points are read from its typed arrays as each part needs them: the fill as rawFillPart makes it, and the stroke's control box and flattened path straight from the arrays, so that no subpath records of the stroke are made.
+ * What one paint takes from the memory beside its coverage buffers, each record taken before it is made, is then, for a path of p points and n verbs: the fill's mapped subpaths, SUBPATH_POINT_BYTES × p + SUBPATH_RECORD_BYTES × n, given back once flattened, unless rawFillPart flattens it straight from the arrays; the guard band's copies, given back once flattened; FLAT_SUBPATH_BYTES for each flattened subpath and outline contour and HELD_SEGMENT_BYTES for each point it keeps, held until the part is scanned; the stroke's flattened centre line, given back once its outline is made, and STROKE_LINE_BYTES for each segment, and the dash runs, of the subpath being stroked; and CROSSING_BYTES for each edge an overlapping scan keeps.
+ * Measured on V8, what is taken is at least what is held, within about a quarter more. Beside a full-page rectangle on a page of 2,041,050 pixels, whose coverage takes 2 MiB, a fill of one subpath of 65,530 cubics inside the page takes 16 MiB at its peak and one mostly beyond the page 27 MiB, a fill of 5,040 subpaths of 12 lines 16 MiB, and a fill and stroke of 32,760 cubics 21 MiB, each within the default 32 MiB, so that a path the segment limit admits is drawn unless its subpaths are mostly of one segment each.
  */
 export const paintRawPath = (
   surface: FillSurface,
@@ -380,14 +627,11 @@ export const paintRawPath = (
     return;
   }
   checkRecordedSegments(path);
-  const subpaths = rawSubpaths(path);
   const toDevice = multiply(path.matrix, device);
-  paintParts(
+  paintSources(
     surface,
     clip,
-    fill === undefined
-      ? undefined
-      : { path: { subpaths: mapSubpaths(subpaths, toDevice), fillRule: fill.rule }, mode: undefined, colour: fill.colour, alpha: fill.alpha },
-    stroke === undefined ? undefined : { subpaths, toDevice, line: stroke.line, colour: stroke.colour, alpha: stroke.alpha },
+    fill === undefined ? undefined : { source: held => rawFillPart(surface, path, toDevice, fill.rule, held), colour: fill.colour, alpha: fill.alpha },
+    stroke === undefined ? undefined : { source: rawSource(path), toDevice, line: stroke.line, colour: stroke.colour, alpha: stroke.alpha },
   );
 };

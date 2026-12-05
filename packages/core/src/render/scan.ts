@@ -115,6 +115,20 @@ interface Crossing {
 const RADIX = 256;
 const RADIX_BYTES = (RADIX + 1) * Uint32Array.BYTES_PER_ELEMENT + Float64Array.BYTES_PER_ELEMENT;
 
+/** The bytes the overlapping scan holds for each nonhorizontal edge that reaches the rows it scans: the edge's crossing record, about 88 bytes in V8, and its slots in the edge list, the active list and the sort's scratch. */
+export const CROSSING_BYTES = 128;
+
+// The nonhorizontal edges the overlapping scan keeps a crossing for: those that reach the rows of the box.
+const crossingCount = (path: FlatPath, box: Bounds): number => {
+  let count = 0;
+  visitEdges(path, (top, bottom) => {
+    if (top.y < box.bottom && bottom.y > box.top) {
+      count++;
+    }
+  });
+  return count;
+};
+
 // Sort larger runs in eight linear passes over the bytes of an IEEE 754 key.
 class CrossingOrder {
   private readonly starts = new Uint32Array(RADIX + 1);
@@ -291,8 +305,8 @@ const scanOverlaps = (path: FlatPath, box: Bounds, band: Bounds, coverage: Uint8
  * It applies the rule on 64 sub-scanline midpoints per row and integrates each filled span analytically in x.
  * Each horizontal boundary in a pixel row adds up to two levels of error and the errors of several boundaries add, so its error bound grows with the number of horizontal boundaries in the row.
  * Scratch is eight bytes per pixel of the band and path intersection in accumulate mode.
- * Overlapping mode uses eight bytes per column and 1,036 bytes for ordering crossings.
- * It retains one record and up to three array slots per nonhorizontal edge.
+ * Overlapping mode uses eight bytes per column, 1,036 bytes for ordering crossings, and CROSSING_BYTES for the record and array slots it keeps for each nonhorizontal edge that reaches the band's rows.
+ * The scratch is reserved with `memory` before any of it is made and released when the scan returns.
  * Overlapping mode keeps the crossings of each sample in order by insertion, up to four moves per active crossing; past that it sorts them in full, calling `chargeSort` with their number before each such sort.
  */
 export const scanCoverage = (path: FlatPath, band: Bounds, coverage: Uint8Array, memory: RenderMemory, mode: CoverageMode, chargeSort?: ChargeSort): void => {
@@ -309,7 +323,10 @@ export const scanCoverage = (path: FlatPath, band: Bounds, coverage: Uint8Array,
     return;
   }
   const overlapping = mode === 'overlapping';
-  memory.withBytes(width * (overlapping ? 1 : height) * Float64Array.BYTES_PER_ELEMENT + (overlapping ? RADIX_BYTES : 0), () => {
+  const scratch = overlapping
+    ? width * Float64Array.BYTES_PER_ELEMENT + RADIX_BYTES + crossingCount(path, box) * CROSSING_BYTES
+    : width * height * Float64Array.BYTES_PER_ELEMENT;
+  memory.withBytes(scratch, () => {
     coverage.fill(0);
     if (overlapping) {
       scanOverlaps(path, box, band, coverage, chargeSort);

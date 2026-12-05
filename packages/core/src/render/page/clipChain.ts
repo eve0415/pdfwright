@@ -4,17 +4,17 @@ import type { Clip, Mask } from '../clip.ts';
 import type { Bounds, DevicePath, FlatSubpath, PathSubpath } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { TextDrawer } from './drawText.ts';
-import type { FillSurface } from './pageRender.ts';
+import type { FillSurface, FlatPart } from './pageRender.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { intersectMask, rectangle } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { guardBandPath } from '../guardBand.ts';
-import { MAX_PATH_SEGMENTS, PathSegments, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds } from '../path.ts';
+import { HeldTally, MAX_PATH_SEGMENTS, PathSegments, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 
-import { checkRecordedSegments, mapSubpaths, rawSubpaths } from './drawPath.ts';
+import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
 import { chargeOutlinePoints, shapePath } from './drawText.ts';
-import { chargedFlatten, chargedScan, geometry } from './pageRender.ts';
+import { chargedFlatten, chargedScan, flatDevicePart, geometry } from './pageRender.ts';
 import { chargeModeSteps } from './renderCharges.ts';
 
 // A clip node as built: what it clips to, and the bytes its mask holds reserved while the node is in the chain.
@@ -68,6 +68,7 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
  * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once; a text clip node none of whose glyphs has an outline is its parent's clip.
  * A text clip node scans its glyphs as one nonzero path, each glyph outline, or the box of a glyph drawn as a box as shapePath traces it, a subpath of that path, in the coverage mode coverageModeOf decides for the whole path; the glyphs flattened together are held to MAX_PATH_SEGMENTS, past which the node fails with `render-path-segments`.
  * It charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is flattened, the coverage mode test of the whole path, and the pixels of its mask as cells, beside what flattening each glyph and scanning the path charge.
+ * While a node is built, the paths it makes are taken from the render memory before they are made and given back once its mask is built, a throw included: a path node's mapped subpaths, given back once flattened, unless it is flattened straight from the path's arrays as rawFlatPart flattens it, the guard band's copies, given back once flattened, and its flat path; a text clip node's glyph paths, each given back once flattened, and the flat paths of all its glyphs.
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
  * Each node found under a failed node is remembered as failed too, so that a later walk up a chain stops at the first such node: every node is walked a bounded number of times however deep the chain under a failed node grows.
@@ -190,35 +191,62 @@ export class ClipChain {
     }
   }
 
+  // Builds a node, taking the paths it makes from the memory through one tally and giving them back once its mask is built, a throw included; the mask stays reserved.
   private build(node: DrawClip, parent: Clip): BuiltNode {
-    return geometry(() => (node.kind === 'path' ? this.pathNode(node, parent) : this.glyphNode(node, parent)));
+    const held = new HeldTally(this.surface.memory);
+    try {
+      return geometry(() => (node.kind === 'path' ? this.pathNode(node, parent, held) : this.glyphNode(node, parent, held)));
+    } finally {
+      held.releaseAll();
+    }
   }
 
-  private pathNode(node: Extract<DrawClip, { readonly kind: 'path' }>, parent: Clip): BuiltNode {
+  private pathNode(node: Extract<DrawClip, { readonly kind: 'path' }>, parent: Clip, held: HeldTally): BuiltNode {
     checkRecordedSegments(node.path);
-    const subpaths = mapSubpaths(rawSubpaths(node.path), multiply(node.path.matrix, this.device));
-    checkSubpaths(subpaths);
-    if (subpaths.every(({ segments }) => segments.every(segment => segment.kind === 'line'))) {
-      const rect = rectangle({
-        fillRule: node.rule,
-        subpaths: subpaths.map(({ start, segments, closed }) => ({ start, points: segments.map(segment => segment.end), closed })),
+    const matrix = multiply(node.path.matrix, this.device);
+    // A path the coverage mode test would not read, inside the guard box, is flattened from its arrays; it has too many segments to be a rectangle.
+    const part = rawFlatPart(this.surface, node.path, matrix, node.rule, held);
+    if (part !== undefined) {
+      return this.mask(this.maskBox(pathBounds(part.flat), parent), parent, mask => {
+        chargedScan(this.surface, part.flat, mask.bounds, mask.coverage, part.mode);
       });
-      if (rect !== undefined) {
-        const narrowed = intersectBounds(intersectBounds(parent.rect, rect), this.root.rect);
-        return { clip: parent.mask === undefined ? { rect: narrowed } : { rect: narrowed, mask: parent.mask }, bytes: 0 };
-      }
     }
-    const mode = coverageModeOf(subpaths, chargeModeSteps);
-    const flat = chargedFlatten(this.surface.charges, guardBandPath({ subpaths, fillRule: node.rule }, this.surface.guard));
-    return this.mask(this.maskBox(pathBounds(flat), parent), parent, mask => {
-      chargedScan(this.surface, flat, mask.bounds, mask.coverage, mode);
+    const built = this.mappedPart(node, matrix, parent, held);
+    if (!('flat' in built)) {
+      return built;
+    }
+    return this.mask(this.maskBox(pathBounds(built.flat), parent), parent, mask => {
+      chargedScan(this.surface, built.flat, mask.bounds, mask.coverage, built.mode);
     });
   }
 
+  // A path node's subpaths mapped to device space, taken at rawPathBytes and given back once they are unreachable: the node of a rectangle, or the flat part flatDevicePart makes.
+  private mappedPart(node: Extract<DrawClip, { readonly kind: 'path' }>, matrix: Matrix, parent: Clip, held: HeldTally): BuiltNode | FlatPart {
+    const mapped = new HeldTally(held);
+    try {
+      mapped.reserve(rawPathBytes(node.path));
+      const subpaths = mapRawPath(node.path, matrix);
+      checkSubpaths(subpaths);
+      if (subpaths.every(({ segments }) => segments.every(segment => segment.kind === 'line'))) {
+        const rect = rectangle({
+          fillRule: node.rule,
+          subpaths: subpaths.map(({ start, segments, closed }) => ({ start, points: segments.map(segment => segment.end), closed })),
+        });
+        if (rect !== undefined) {
+          const narrowed = intersectBounds(intersectBounds(parent.rect, rect), this.root.rect);
+          return { clip: parent.mask === undefined ? { rect: narrowed } : { rect: narrowed, mask: parent.mask }, bytes: 0 };
+        }
+      }
+      return flatDevicePart(this.surface, { subpaths, fillRule: node.rule }, undefined, held);
+    } finally {
+      mapped.releaseAll();
+    }
+  }
+
   // ISO 32000-1:2008, 9.3.6: the glyph outlines of a text object in render modes 4 to 7 "shall be combined into a single path, treating the individual outlines as subpaths of that path and applying the nonzero winding number rule", and added to the clip at ET.
-  private glyphNode(node: Extract<DrawClip, { readonly kind: 'glyphs' }>, parent: Clip): BuiltNode {
+  private glyphNode(node: Extract<DrawClip, { readonly kind: 'glyphs' }>, parent: Clip, held: HeldTally): BuiltNode {
     this.text.refresh();
-    const measured = this.measureGlyphs(node, parent);
+    const measured = this.measureGlyphs(node, parent, held);
     if (measured === 'unclipped') {
       return { clip: parent, bytes: 0 };
     }
@@ -233,8 +261,11 @@ export class ClipChain {
       // One scan takes the whole path, so the flattened glyphs together are held to the segments one flattened path can hold, and flattening stops at the glyph that passes them.
       const segments = new PathSegments();
       const flat: Array<FlatSubpath> = [];
+      const glyphHeld = new HeldTally(held);
       for (const glyph of node.glyphs) {
-        const { subpaths } = chargedFlatten(charges, guardBandPath(this.glyphPath(glyph), guard));
+        const path = this.glyphPath(glyph, glyphHeld);
+        const { subpaths } = chargedFlatten(charges, guardBandPath(path, guard, glyphHeld), held);
+        glyphHeld.releaseAll();
         for (const subpath of subpaths) {
           segments.add(subpath.points.length + (subpath.closed ? 1 : 0));
           flat.push(subpath);
@@ -248,14 +279,17 @@ export class ClipChain {
   private measureGlyphs(
     node: Extract<DrawClip, { readonly kind: 'glyphs' }>,
     parent: Clip,
+    held: HeldTally,
   ): 'unclipped' | 'nothing' | { readonly box: Bounds; readonly mode: CoverageMode } {
     let union: Bounds | undefined;
     let outlined = false;
     // The subpaths whose coverage mode is decided, kept while they hold at most MAX_PATH_SEGMENTS segments with a closing line each: coverageModeOf decides any path of more than 1,024 overlapping without reading it, and overlapping is right for any path.
     let decided: Array<PathSubpath> | undefined = [];
+    const decidedHeld = new HeldTally(held);
     let recorded = 0;
     for (const glyph of node.glyphs) {
-      const { subpaths } = this.glyphPath(glyph);
+      const glyphHeld = new HeldTally(decidedHeld);
+      const { subpaths } = this.glyphPath(glyph, glyphHeld);
       checkSubpaths(subpaths);
       outlined ||= subpaths.length > 0;
       for (const subpath of subpaths) {
@@ -263,6 +297,7 @@ export class ClipChain {
       }
       if (recorded > MAX_PATH_SEGMENTS) {
         decided = undefined;
+        decidedHeld.releaseAll();
       } else {
         decided?.push(...subpaths);
       }
@@ -291,21 +326,27 @@ export class ClipChain {
       return 'nothing';
     }
     // The accumulate mode reads a pixel wrongly where the windings inside it differ by two or more, as where glyphs overlap or meet with opposite winding, so the mode is decided for the whole path, as for any fill.
-    return { box, mode: decided === undefined ? 'overlapping' : coverageModeOf(decided, chargeModeSteps) };
+    const mode = decided === undefined ? 'overlapping' : coverageModeOf(decided, chargeModeSteps);
+    decidedHeld.releaseAll();
+    return { box, mode };
   }
 
-  // A glyph's device path, made once as the union of the glyphs' boxes is measured and again as the glyph is flattened, so that the unflattened outlines are not all held at once; an outline's points are charged before each of the two mappings.
+  // A glyph's device path, made once as the union of the glyphs' boxes is measured and again as the glyph is flattened, so that the unflattened outlines are not all held at once; an outline's points are charged before each of the two mappings, and the path is taken through `held` at subpathBytes once made.
   // A box is traced counterclockwise in glyph space, as the outer contour of a CFF glyph is, whatever the sign of its width, so that boxes add to each other in the nonzero path.
-  private glyphPath(glyph: DrawGlyph): DevicePath {
+  private glyphPath(glyph: DrawGlyph, held: HeldTally): DevicePath {
     const shape = this.text.shape(glyph);
     if (shape.kind === 'outline') {
       chargeOutlinePoints(shape.path);
     }
     const toDevice = multiply(multiply(GLYPH_SPACE, glyph.matrix), this.device);
+    let path: DevicePath;
     if (shape.kind === 'box') {
       const [left, bottom, right, top] = shape.box;
-      return shapePath({ kind: 'box', box: [Math.min(left, right), Math.min(bottom, top), Math.max(left, right), Math.max(bottom, top)] }, toDevice);
+      path = shapePath({ kind: 'box', box: [Math.min(left, right), Math.min(bottom, top), Math.max(left, right), Math.max(bottom, top)] }, toDevice);
+    } else {
+      path = shapePath(shape, toDevice);
     }
-    return shapePath(shape, toDevice);
+    held.reserve(subpathBytes(path.subpaths));
+    return path;
   }
 }

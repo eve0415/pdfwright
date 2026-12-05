@@ -13,11 +13,11 @@ import { renderPage } from '../renderPage.ts';
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
 // A page `width` by `height` points drawn at one pixel a point, with `content` after `prefix`.
-const renderRaw = (prefix: string, content: string, width: number, height: number, resources = ''): RenderedPage =>
+const renderRaw = (prefix: string, content: string, width: number, height: number, resources = '', maxRenderBytes?: number): RenderedPage =>
   renderPage(
     loadDocument(textPdfBytes({ pages: [{ content: `${prefix} ${content}`, entries: `/CropBox[0 0 ${String(width)} ${String(height)}]`, resources }] })),
     0,
-    { size: PPI_72 },
+    maxRenderBytes === undefined ? { size: PPI_72 } : { size: PPI_72, maxRenderBytes },
   );
 
 // The page's own device matrix is [1 0 0 -1 0 height], so after the prefix `1 0 0 -1 0 height cm` user space is device space: x right and y down from the top left corner, and each later cm matrix is the whole map from user space to device pixels.
@@ -747,7 +747,8 @@ describe('paths that cannot be drawn', () => {
     { name: 'a stroke with round caps', paint: '1 J S', sequence: 0 },
     { name: 'a clip', paint: 'W n 0 0 4 4 re f', sequence: 1 },
   ])('draws $name of 65,536 closed subpaths of one point and refuses one of 65,537 before drawing the rest', ({ paint, sequence }) => {
-    const pages = [65_536, 65_537].map(count => render(`q ${closedPoints(count)} ${paint} Q 1 1 2 2 re f`, 4, 4));
+    // The records of 65,536 subpaths, mapped, projected onto the guard box and flattened, are held at once and take more than the default 32 MiB, so the pages are drawn under 64 MiB, where only the segment limit refuses a paint.
+    const pages = [65_536, 65_537].map(count => renderRaw('1 0 0 -1 0 4 cm', `q ${closedPoints(count)} ${paint} Q 1 1 2 2 re f`, 4, 4, '', 64 * 1024 * 1024));
     expect(pages.map(page => ({ warnings: page.warnings, rows: rowsOf(page, []) }))).toStrictEqual([
       { warnings: [], rows: ['....', '.##.', '.##.', '....'] },
       { warnings: [refused(sequence)], rows: ['....', '.##.', '.##.', '....'] },

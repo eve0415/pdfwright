@@ -252,19 +252,28 @@ it.each<FillRule>(['nonzero', 'even-odd'])('counts an edge that ends or begins o
   expect(alone).toStrictEqual([88, 127, 62, 7, 0, 0, 128, 255, 204, 27, 0, 0, 128, 170, 10, 0, 0, 0, 37, 1, 0, 0, 0, 0]);
 });
 
-it('reserves the overlapping scan columns and its crossing order buckets', () => {
-  const band = { left: 0, top: 0, right: 4, bottom: 2 };
-  const shape = { fillRule: 'nonzero', subpaths: [rectangle(0.5, 0.25, 3.5, 1.75)] } as const;
-  const scan = (maxRenderBytes: number): Array<number> => {
-    const output = new Uint8Array(8);
-    scanCoverage(shape, band, output, new RenderMemory({ maxRenderBytes }), 'overlapping');
-    return [...output];
-  };
-  // Four columns of eight bytes, plus 257 four-byte bucket starts and one eight-byte key.
-  expect(scan(4 * 8 + 1036)).toStrictEqual([96, 191, 191, 96, 96, 191, 191, 96]);
-  const under = (): Array<number> => scan(4 * 8 + 1035);
+// The overlapping scan of `subpaths` over the 4 by 2 band at a gauge of `maxRenderBytes`.
+const overlappingScan = (subpaths: FlatPath['subpaths'], maxRenderBytes: number): Array<number> => {
+  const output = new Uint8Array(8);
+  scanCoverage({ fillRule: 'nonzero', subpaths }, { left: 0, top: 0, right: 4, bottom: 2 }, output, new RenderMemory({ maxRenderBytes }), 'overlapping');
+  return [...output];
+};
+
+// The rectangle alone, and with a second rectangle below the band, whose two vertical edges reach none of the band's rows.
+const scanAlone = (maxRenderBytes: number): Array<number> => overlappingScan([rectangle(0.5, 0.25, 3.5, 1.75)], maxRenderBytes);
+const scanWithBelow = (maxRenderBytes: number): Array<number> => overlappingScan([rectangle(0.5, 0.25, 3.5, 1.75), rectangle(0.5, 5, 3.5, 6)], maxRenderBytes);
+
+it('reserves the overlapping scan columns, its crossing order buckets and a crossing record for each nonhorizontal edge', () => {
+  // Four columns of eight bytes, 257 four-byte bucket starts and one eight-byte key, and 128 bytes for each of the rectangle's two vertical edges.
+  expect(scanAlone(4 * 8 + 1036 + 2 * 128)).toStrictEqual([96, 191, 191, 96, 96, 191, 191, 96]);
+  const under = (): Array<number> => scanAlone(4 * 8 + 1036 + 2 * 128 - 1);
   expect(under).toThrow(ResourceLimitError);
   expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+});
+
+it('reserves no crossing record for an edge outside the rows the path covers in the band', () => {
+  expect(scanWithBelow(4 * 8 + 1036 + 2 * 128)).toStrictEqual([96, 191, 191, 96, 96, 191, 191, 96]);
+  expect(() => scanWithBelow(4 * 8 + 1036 + 2 * 128 - 1)).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
 });
 
 // One subpath of ten vertical edges from y = 0 to 1 at the given x in turn, joined by horizontal edges: all ten begin on the first sample and are taken in this order.

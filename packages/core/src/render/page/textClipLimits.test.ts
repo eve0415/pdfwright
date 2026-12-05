@@ -66,52 +66,94 @@ const warned = ({ page }: Call): Array<{ readonly kind: string; readonly reason:
 const FONT = { kind: 'font-not-drawn', reason: undefined } as const;
 const SKIPPED = { kind: 'paint-not-drawn', reason: 'max-render-bytes' } as const;
 
-// The text clip of one A at 10 points from (1, 2): the box x 1 to 5 and y 0 to 10, 4 by 10 = 40 pixels, rows 30 to 40 of the device.
-const CLIP_A = 'BT /F1 10 Tf 7 Tr 1 2 Td (A) Tj ET';
+// The text clip of one A at 20 points from (1, 4): the box x 1 to 9 and y 0 to 20, 8 by 20 = 160 pixels, rows 20 to 40 of the device.
+const CLIP_A = 'BT /F1 20 Tf 7 Tr 1 4 Td (A) Tj ET';
+
+// The records of a glyph box: its device path, 80 bytes for each of its 4 points and 72 for each of its subpath and 3 lines, 608, and its flattened subpath, 320 bytes and 96 for each of its 3 points, 608.
+const GLYPH_PATH = 608;
+const GLYPH_FLAT = 608;
+
+// A unit square filled under the clip holds, while it is flattened, its mapped subpath, 680 bytes, and its flattened subpath, 608, beside the mask.
+const FILL_FLATTENING = 680 + 608;
 
 // The text clip of A and B with 1 point of character spacing: boxes x 1 to 5 and x 6 to 10 that do not touch, and a mask over their union, x 1 to 10 and y 0 to 10, 9 by 10 = 90 pixels.
 const CLIP_AB = 'BT /F1 10 Tf 1 Tc 7 Tr 1 2 Td (AB) Tj ET';
 
 describe('the bytes a text clip holds', () => {
-  // The mask of 40 pixels is reserved and its glyph path is scanned in the accumulate mode, 8 bytes a cell of the 40: 40 + 320 = 360 bytes at once.
-  // The fill of one pixel then holds the mask, its 1-byte coverage and 8 bytes of scan: 49.
+  // The mask of 160 pixels is reserved, the glyph's path is made and flattened, 160 + 608 + 608 = 1,376 bytes, and its flat path is scanned in the accumulate mode, 8 bytes a cell of the 160: 160 + 608 + 1,280 = 2,048 bytes at once.
+  // The fill of one pixel then holds the mask and 1,288 bytes while it is flattened, 1,448.
   it('draws a paint under the clip at the bytes the clip holds while its mask is built, and skips it one byte under', () => {
     const fill = `${CLIP_A} 0 0 1 rg 1 5 1 1 re f`;
-    const whole = call(fill, 360);
+    expect(160 + FILL_FLATTENING).toBeLessThan(160 + GLYPH_FLAT + 1280);
+    const whole = call(fill, 160 + GLYPH_FLAT + 1280);
     expect([ink(whole), warned(whole)]).toStrictEqual([[`1,34:${BLUE}`], [FONT]]);
-    const under = call(fill, 359);
+    const under = call(fill, 160 + GLYPH_FLAT + 1280 - 1);
     expect([ink(under), warned(under)]).toStrictEqual([[], [FONT, SKIPPED]]);
   });
 
-  // A fill of the whole box holds the mask while it is drawn: 40 for the mask, 40 for its coverage and 320 for its scan, 400 bytes.
+  // A fill of the whole box holds the mask while it is drawn: 160 for the mask, 608 for its flat path, 160 for its coverage and 1,280 for its scan, 2,208 bytes, more than the 2,048 of the mask's build.
   it('holds the mask while a paint under it is drawn, so that a paint that covers the mask needs the mask and its own buffers', () => {
-    const fill = `${CLIP_A} 0 0 1 rg 1 0 4 10 re f`;
-    const whole = call(fill, 400);
-    expect([ink(whole), warned(whole)]).toStrictEqual([blueBox(1, 30, 5, 40), [FONT]]);
-    const under = call(fill, 399);
+    const fill = `${CLIP_A} 0 0 1 rg 1 0 8 20 re f`;
+    const whole = call(fill, 160 + 608 + 160 + 1280);
+    expect([ink(whole), warned(whole)]).toStrictEqual([blueBox(1, 20, 9, 40), [FONT]]);
+    const under = call(fill, 160 + 608 + 160 + 1280 - 1);
     expect([ink(under), warned(under)]).toStrictEqual([[], [FONT, SKIPPED]]);
   });
 
-  // Two glyphs are scanned as one path over one mask of their union, 90 pixels: 90 + 720 = 810 bytes, whatever the number of glyphs.
+  // Two glyphs are scanned as one path over one mask of their union, 90 pixels: the mask, the flat paths of both glyphs and one scan, 90 + 2 × 608 + 720 = 2,026 bytes, whatever the number of glyphs; while the second glyph is flattened, the mask, the first glyph's flat path and the second's path and flat path, 90 + 3 × 608 = 1,914.
   it('holds one mask of the union of the glyphs and one scan of the whole path, however many glyphs the clip has', () => {
     const fill = `${CLIP_AB} 0 0 1 rg 1 5 1 1 re f`;
-    const whole = call(fill, 810);
+    expect(90 + 2 * GLYPH_FLAT + GLYPH_PATH).toBeLessThan(90 + 2 * GLYPH_FLAT + 720);
+    const whole = call(fill, 90 + 2 * GLYPH_FLAT + 720);
     expect([ink(whole), warned(whole)]).toStrictEqual([[`1,34:${BLUE}`], [FONT]]);
-    const under = call(fill, 809);
+    const under = call(fill, 90 + 2 * GLYPH_FLAT + 720 - 1);
     expect([ink(under), warned(under)]).toStrictEqual([[], [FONT, SKIPPED]]);
   });
 });
 
-// One A at `size` points from (1, 4), clipped to and then filled with one pixel, under 10 bytes.
-const refused = (size: string): Call => call(`BT /F1 ${size} Tf 7 Tr 1 4 Td (A) Tj ET 0 0 1 rg 1 5 1 1 re f`, 10);
+describe('the bytes a glyph drawn as a box holds', () => {
+  // An A at 10 points from (1, 2), filled, is the box x 1 to 5 and y 0 to 10: its device path, 608 bytes, is held while its flat path, 608, its 40-byte coverage buffer and the accumulate scan's 8 bytes a cell, 320, are made, 1,576 bytes.
+  it('draws the box at the bytes its path, flat path and buffers hold, and skips it one byte under', () => {
+    const fill = 'BT /F1 10 Tf 1 2 Td (A) Tj ET';
+    const whole = call(fill, GLYPH_PATH + GLYPH_FLAT + 40 + 320);
+    // A glyph drawn as a box is filled in the grey 204 204 204, whatever the fill colour.
+    expect([ink(whole), warned(whole)]).toStrictEqual([blueBox(1, 30, 5, 40).map(pixel => pixel.replace(BLUE, '204,204,204,255')), [FONT]]);
+    const under = call(fill, GLYPH_PATH + GLYPH_FLAT + 40 + 320 - 1);
+    expect([ink(under), warned(under)]).toStrictEqual([[], [FONT, SKIPPED]]);
+  });
+});
+
+describe('the guard band copies of a text clip', () => {
+  // Two As at 40 points from (1, −31) are the boxes x 1 to 17 and x 17 to 33, y −39 to 1, reaching past the guard box below the page, so the mask covers x 1 to 33 of the bottom row, 32 pixels.
+  // Each glyph's path, 608 bytes, and its guard band copy, 152 for the subpath and for each of its 4 lines, 760, are given back once the glyph is flattened, 320 + 4 points × 96 = 704; while the second is flattened the clip holds 32 + 704 + 608 + 760 + 704 = 2,808 bytes.
+  // The boxes meet at x 17, so the path is scanned in the overlapping mode: 8 bytes for each of 32 columns, 1,036 to order crossings and 128 for each of 4 edges, 1,804, beside the mask and both flat paths, 32 + 2 × 704 + 1,804 = 3,244 bytes.
+  it("gives back each glyph's guard band copy once the glyph is flattened", () => {
+    const fill = 'BT /F1 40 Tf 7 Tr 1 -31 Td (AA) Tj ET 0 0 1 rg 1 0 1 1 re f';
+    const whole = call(fill, 32 + 2 * 704 + 1804);
+    expect([ink(whole), warned(whole)]).toStrictEqual([[`1,39:${BLUE}`], [FONT]]);
+    const under = call(fill, 32 + 2 * 704 + 1804 - 1);
+    expect([ink(under), warned(under)]).toStrictEqual([[], [FONT, SKIPPED]]);
+  });
+});
+
+// One A at 40 points from (1, 8) at a horizontal scaling of `scaling` percent, clipped to and then filled with one pixel, by default under the 608 bytes its glyph's path holds while the union of the glyphs' boxes is measured.
+const refused = (scaling: string, maxRenderBytes = GLYPH_PATH): Call =>
+  call(`BT /F1 40 Tf ${scaling} Tz 7 Tr 1 8 Td (A) Tj ET 0 0 1 rg 1 5 1 1 re f`, maxRenderBytes);
 
 describe('the charge of a text clip whose mask does not fit', () => {
-  // A mask of 4 by 10 pixels at 10 points and of 8 by 20 at 20 points from the same corner is refused under 10 bytes; the cells of the mask are charged at 4 to the byte before it is reserved, so the second page is charged (160 − 40) / 4 = 30 bytes more.
+  // A mask of 16 by 40 pixels at a scaling of 100 and of 24 by 40 at 150 from the same corner is refused under 608 bytes; the cells of the mask are charged at 4 to the byte before it is reserved, so the second page is charged (960 − 640) / 4 = 80 bytes more.
   // The paints, the text and the number of characters read are the same, so every other charge of the two pages is the same.
   it('charges the cells of the mask before the reservation that fails, a quarter byte each', () => {
-    const small = refused('10');
-    const large = refused('20');
+    const small = refused('100');
+    const large = refused('150');
     expect([ink(small), warned(small), ink(large), warned(large)]).toStrictEqual([[], [FONT, SKIPPED], [], [FONT, SKIPPED]]);
-    expect(large.spent - small.spent).toBe(30);
+    expect(large.spent - small.spent).toBe(80);
+  });
+
+  // One byte under the glyph's path, the clip is refused as the union of the glyphs' boxes is measured, before the mask's cells are charged, so the two pages are charged the same.
+  it("refuses the clip before its mask's cells are charged one byte under its glyph's path", () => {
+    const small = refused('100', GLYPH_PATH - 1);
+    const large = refused('150', GLYPH_PATH - 1);
+    expect([warned(small), warned(large), large.spent - small.spent]).toStrictEqual([[FONT, SKIPPED], [FONT, SKIPPED], 0]);
   });
 });

@@ -17,11 +17,12 @@ interface Spec {
   readonly entries?: string;
   readonly objects?: ReadonlyArray<TestObject>;
   readonly catalog?: string;
+  readonly box?: string;
 }
 
 // The page box is 10 by 6 points, so one point is one pixel, and a rectangle `x y w h re` with y 4 or 5 lies in the top rows: device row r covers the page's y from 5 - r to 6 - r.
-const pageOf = ({ content, resources, entries = '' }: Spec): TestPage => {
-  const box = `/CropBox[0 0 10 6]${entries}`;
+const pageOf = ({ content, resources, entries = '', box: cropBox = '0 0 10 6' }: Spec): TestPage => {
+  const box = `/CropBox[${cropBox}]${entries}`;
   if (content === undefined) {
     return resources === undefined ? { entries: box } : { resources, entries: box };
   }
@@ -433,16 +434,17 @@ describe('content that cannot be read', () => {
 
 describe('a clip that cannot be built', () => {
   it('skips every later paint under the failed clip, under a clip inside it and back under it, with one warning, and draws the rest', () => {
-    // The triangle's mask is 10 by 6 = 60 bytes, past the 50 maxRenderBytes allows, so each paint under it is skipped.
-    // The green 2 by 2 fill needs 4 coverage bytes and 8 scan bytes per cell, 36 in all, so it is drawn: columns 8 and 9 of rows 0 and 1.
+    // On a 20 by 12 page, building the triangle's mask of 20 by 12 = 240 bytes holds its flat path, 512 bytes, the mask and the accumulate scan's 8 bytes a cell, 1,920: 2,672, past the 2,000 maxRenderBytes allows, so each paint under it is skipped.
+    // The green 2 by 2 fill holds at most 1,288 bytes, its mapped and flat records while it is flattened, so it is drawn: columns 18 and 19 of rows 0 and 1.
     const page = render(
       {
-        content: 'q 0 0 m 10 0 l 0 6 l h W n 1 0 0 rg 0 0 10 6 re f q 0 0 5 3 re W n 0 0 10 6 re f Q 0 0 10 6 re f Q 0 1 0 rg 8 4 2 2 re f',
+        content: 'q 0 0 m 20 0 l 0 12 l h W n 1 0 0 rg 0 0 20 12 re f q 0 0 10 6 re W n 0 0 20 12 re f Q 0 0 20 12 re f Q 0 1 0 rg 18 10 2 2 re f',
+        box: '0 0 20 12',
       },
-      { maxRenderBytes: 50 },
+      { maxRenderBytes: 2000 },
     );
     const detail: unknown = expect.stringContaining('is not drawn');
-    expect(ink(page)).toStrictEqual(block(8, 0, 2, 2, [0, 255, 0]));
+    expect(ink(page)).toStrictEqual(block(18, 0, 2, 2, [0, 255, 0]));
     expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail, reason: 'max-render-bytes' }]);
   });
 });

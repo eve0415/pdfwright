@@ -524,14 +524,14 @@ const objectsPage = (text: string, spacing = 0): LoadedDocument =>
   });
 
 describe('glyphs as objects', () => {
-  // A's band is 1 pixel, a 1-byte coverage buffer and 8 bytes of accumulate scratch: 9 bytes; B's is 25 pixels, 25 + 200 = 225.
+  // Each glyph holds its device path, 608 bytes, and its flat path, 608, while it is drawn: A's band is 1 pixel, a 1-byte coverage buffer and 8 bytes of accumulate scratch, 1,216 + 9 = 1,225 bytes; B's is 25 pixels, 1,216 + 25 + 200 = 1,441.
   it('skips only the glyph whose buffers pass maxRenderBytes, draws the glyphs before and after it, and names it in the warning', () => {
-    const skipped = renderPage(objectsPage('ABA'), 0, { size: PPI_72, maxRenderBytes: 224 });
+    const skipped = renderPage(objectsPage('ABA'), 0, { size: PPI_72, maxRenderBytes: 1440 });
     expect(skipped.warnings).toStrictEqual([warningMatching('paint-not-drawn', /^glyph 1 of paint 0 is not drawn: /u, 'max-render-bytes')]);
     expect([...skipped.rgba]).toStrictEqual(
       grid('............', '............', '............', '............', '............', '.R.......R..', '............'),
     );
-    const whole = renderPage(objectsPage('ABA'), 0, { size: PPI_72, maxRenderBytes: 225 });
+    const whole = renderPage(objectsPage('ABA'), 0, { size: PPI_72, maxRenderBytes: 1441 });
     expect(whole.warnings).toStrictEqual([]);
     expect([...whole.rgba]).toStrictEqual(grid('............', '...RRRRR....', '...RRRRR....', '...RRRRR....', '...RRRRR....', '.R.RRRRR.R..', '............'));
   });
@@ -545,8 +545,8 @@ describe('glyphs as objects', () => {
   });
 
   it('names the first glyph that fails and the count of those that do in the detail, and draws the others', () => {
-    // B's buffers are 225 bytes and A's 9, so only the Bs fail at 224, the first and third glyphs of BAB; a character spacing of −2 puts the A at column 5, after the first B's advance of 4.
-    const page = renderPage(objectsPage('BAB', -2), 0, { size: PPI_72, maxRenderBytes: 224 });
+    // B needs 1,441 bytes and A 1,225, so only the Bs fail at 1,440, the first and third glyphs of BAB; a character spacing of −2 puts the A at column 5, after the first B's advance of 4.
+    const page = renderPage(objectsPage('BAB', -2), 0, { size: PPI_72, maxRenderBytes: 1440 });
     expect(page.warnings).toStrictEqual([
       warningMatching('paint-not-drawn', /^2 glyphs of paint 0 are not drawn, the first is glyph 0: /u, 'max-render-bytes'),
     ]);
