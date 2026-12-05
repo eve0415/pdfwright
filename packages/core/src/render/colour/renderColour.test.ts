@@ -908,6 +908,203 @@ describe('kept spaces', () => {
   });
 });
 
+// A PDF object as the sweep below builds it, written by `written` and walked by `estimate`, apart from the code under test.
+type Model =
+  | { readonly kind: 'number'; readonly value: number }
+  | { readonly kind: 'name'; readonly value: string }
+  | { readonly kind: 'string'; readonly bytes: Uint8Array }
+  | { readonly kind: 'array'; readonly items: ReadonlyArray<Model> }
+  | { readonly kind: 'dictionary'; readonly entries: ReadonlyArray<readonly [string, Model]>; readonly data?: Uint8Array }
+  | { readonly kind: 'reference'; readonly number: number };
+const num = (value: number): Model => ({ kind: 'number', value });
+const nm = (value: string): Model => ({ kind: 'name', value });
+const arr = (...items: ReadonlyArray<Model>): Model => ({ kind: 'array', items });
+const ref = (number: number): Model => ({ kind: 'reference', number });
+const dict = (entries: ReadonlyArray<readonly [string, Model]>, data?: Uint8Array): Model =>
+  data === undefined ? { kind: 'dictionary', entries } : { kind: 'dictionary', entries, data };
+const repeated = (count: number, value: number): Array<Model> => Array.from({ length: count }, () => num(value));
+const written = (model: Model): string => {
+  switch (model.kind) {
+    case 'number':
+      return String(model.value);
+    case 'name':
+      return `/${model.value}`;
+    case 'string':
+      return `<${hex(model.bytes)}>`;
+    case 'array':
+      return `[${model.items.map(written).join(' ')}]`;
+    case 'reference':
+      return `${String(model.number)} 0 R`;
+    case 'dictionary': {
+      const entries = model.entries.map(([key, value]) => `/${key} ${written(value)}`).join('');
+      return model.data === undefined ? `<<${entries}>>` : streamBody(`${entries}/Filter/FlateDecode`, latin1Text(deflateZlib(model.data)));
+    }
+  }
+};
+// An estimate of what holding `model` takes, apart from how the code under test holds it: 8 bytes for each number and each array entry and dictionary value, a byte for each byte of a name, string or key, and the decoded bytes of each stream, each indirect object walked once.
+const estimate = (model: Model, objects: ReadonlyMap<number, Model>, walked: Set<number>): number => {
+  switch (model.kind) {
+    case 'number':
+      return 8;
+    case 'name':
+      return model.value.length;
+    case 'string':
+      return model.bytes.length;
+    case 'array':
+      return model.items.reduce((sum, item) => sum + 8 + estimate(item, objects, walked), 0);
+    case 'reference': {
+      const target = objects.get(model.number);
+      if (target === undefined || walked.has(model.number)) {
+        return 0;
+      }
+      walked.add(model.number);
+      return estimate(target, objects, walked);
+    }
+    case 'dictionary':
+      return model.entries.reduce((sum, [key, value]) => sum + key.length + 8 + estimate(value, objects, walked), model.data?.length ?? 0);
+  }
+};
+interface Shape {
+  readonly name: string;
+  readonly spaces: ReadonlyArray<readonly [string, Model]>;
+  readonly objects: ReadonlyMap<number, Model>;
+  readonly content: string;
+}
+const separation = (name: string, transform: Model): Model => arr(nm('Separation'), nm(name), nm('DeviceGray'), transform);
+const exponential = (outputs: number): Model =>
+  dict([
+    ['FunctionType', num(2)],
+    ['Domain', arr(num(0), num(1))],
+    ['C0', arr(...repeated(outputs, 0))],
+    ['C1', arr(...repeated(outputs, 1))],
+    ['N', num(1)],
+  ]);
+const stitching = (functions: ReadonlyArray<Model>): Model =>
+  dict([
+    ['FunctionType', num(3)],
+    ['Domain', arr(num(0), num(1))],
+    ['Functions', arr(...functions)],
+    ['Bounds', arr(...functions.slice(1).map((_, index) => num((index + 1) / functions.length)))],
+    ['Encode', arr(...functions.flatMap(() => [num(0), num(1)]))],
+  ]);
+const calculator = (inputs: number, program: string): Model =>
+  dict(
+    [
+      ['FunctionType', num(4)],
+      ['Domain', arr(...repeated(2 * inputs, 1))],
+      ['Range', arr(num(0), num(1))],
+    ],
+    new TextEncoder().encode(program),
+  );
+const colorants = (count: number): Model => arr(...Array.from({ length: count }, (_, index) => nm(`C${String(index)}`)));
+const iccObject = (bytes: Uint8Array, components: number, alternate?: Model): Model =>
+  dict(
+    alternate === undefined
+      ? [['N', num(components)]]
+      : [
+          ['N', num(components)],
+          ['Alternate', alternate],
+        ],
+    bytes,
+  );
+const brokenProfile = new Uint8Array(480).fill(0x55);
+// Each space painted once in the order given, a Default space instead by a paint of its family.
+const painted = (spaces: ReadonlyArray<readonly [string, Model]>): string =>
+  spaces.map(([name]) => (name === 'DefaultCMYK' ? '0 0 0 1 k 0 0 1 1 re f' : `/${name} cs 0 0 1 1 re f`)).join(' ');
+const shape = (name: string, spaces: ReadonlyArray<readonly [string, Model]>, objects: ReadonlyArray<readonly [number, Model]>): Shape => ({
+  name,
+  spaces,
+  objects: new Map(objects),
+  content: painted(spaces),
+});
+const SHAPES: ReadonlyArray<Shape> = [
+  shape(
+    'Indexed spaces with lookup streams of 65,536 bytes',
+    [0, 1, 2].map(index => [`I${String(index)}`, arr(nm('Indexed'), nm('DeviceRGB'), num(255), ref(100 + index))]),
+    [0, 1, 2].map(index => [100 + index, dict([], new Uint8Array(65_536))]),
+  ),
+  shape(
+    'sampled functions with Range and Decode of 2,000 numbers',
+    [0, 1].map(index => [`S${String(index)}`, separation(`S${String(index)}`, ref(100 + index))]),
+    [0, 1].map(index => [
+      100 + index,
+      dict(
+        [
+          ['FunctionType', num(0)],
+          ['Domain', arr(num(0), num(1))],
+          ['Range', arr(...repeated(2000, 1))],
+          ['Size', arr(num(2))],
+          ['BitsPerSample', num(1)],
+          ['Decode', arr(...repeated(2000, 1))],
+        ],
+        new Uint8Array(250),
+      ),
+    ]),
+  ),
+  shape(
+    'exponential functions with C0 and C1 of 5,000 numbers',
+    [0, 1].map(index => [`S${String(index)}`, separation(`S${String(index)}`, ref(100 + index))]),
+    [0, 1].map(index => [100 + index, exponential(5000)]),
+  ),
+  shape('a stitching function of 500 subfunctions', [['S', separation('S', ref(100))]], [[100, stitching(Array.from({ length: 500 }, () => exponential(1)))]]),
+  shape(
+    'a stitching function of 10 stitching functions of 20',
+    [['S', separation('S', ref(100))]],
+    [[100, stitching(Array.from({ length: 10 }, () => stitching(Array.from({ length: 20 }, () => exponential(1)))))]],
+  ),
+  shape('a calculator program of 2,000 words', [['S', separation('S', ref(100))]], [[100, calculator(1, `{${'0 add '.repeat(1000)}}`)]]),
+  shape(
+    'DeviceN spaces of 2, 32 and 2,000 colorants',
+    [
+      ['N2', arr(nm('DeviceN'), colorants(2), nm('DeviceGray'), ref(100))],
+      ['N32', arr(nm('DeviceN'), colorants(32), nm('DeviceGray'), ref(101))],
+      ['N2000', arr(nm('DeviceN'), colorants(2000), nm('DeviceGray'), exponential(1))],
+    ],
+    [
+      [100, calculator(2, '{pop}')],
+      [101, calculator(32, `{${'pop '.repeat(31)}}`)],
+    ],
+  ),
+  shape(
+    'ICCBased spaces sharing one profile',
+    ['A', 'B', 'C'].map(name => [name, arr(nm('ICCBased'), ref(100))]),
+    [[100, iccObject(displayP3Bytes, 3)]],
+  ),
+  shape(
+    'ICCBased spaces of profiles of their own',
+    [0, 1, 2].map(index => [`P${String(index)}`, arr(nm('ICCBased'), ref(100 + index))]),
+    [0, 1, 2].map(index => [100 + index, iccObject(displayP3Bytes, 3)]),
+  ),
+  shape(
+    'a Default space and an Alternate space that are not used',
+    [
+      ['DefaultCMYK', arr(nm('ICCBased'), ref(100))],
+      ['B', arr(nm('ICCBased'), ref(101))],
+    ],
+    [
+      [100, iccObject(displayP3Bytes, 3)],
+      [101, iccObject(brokenProfile, 3, ref(102))],
+      [102, arr(nm('Indexed'), nm('DeviceRGB'), num(255), ref(103))],
+      [103, dict([], new Uint8Array(65_536))],
+    ],
+  ),
+];
+
+describe('the bound on what kept spaces hold', () => {
+  it('counts at least the estimate of what each shape of space reads', () => {
+    // For each shape, the bytes the resolver counts for its kept spaces against the test's own estimate of the numbers, names, strings and stream data they read.
+    const rows = SHAPES.map(({ name, spaces, objects, content }) => {
+      const { colours } = paintsOf({
+        pages: [{ content, resources: `/ColorSpace<<${spaces.map(([key, space]) => `/${key} ${written(space)}`).join('')}>>` }],
+        objects: [...objects].map(([number, model]) => ({ number, body: written(model) })),
+      });
+      const walked = new Set<number>();
+      return { name, counted: colours.keptBytes, estimate: spaces.reduce((sum, [, space]) => sum + estimate(space, objects, walked), 0) };
+    });
+    expect(rows.filter(row => row.counted < row.estimate)).toStrictEqual([]);
+  });
+});
+
 describe('the built-in profile', () => {
   it('parses without warnings and with the corrected desc tag', () => {
     const profile = defaultCmykProfile();
