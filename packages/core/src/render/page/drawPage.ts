@@ -21,7 +21,7 @@ import { drawImage } from '../image/drawImage.ts';
 import { fillRawPath, strokeRawPath, strokeUserPath } from './drawPath.ts';
 import { glyphSubpaths, shapePath } from './drawText.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
-import { referenceSubject } from './paintColour.ts';
+import { FUNCTION_LIMITS, referenceSubject } from './paintColour.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([
@@ -33,6 +33,7 @@ const OBJECT_LIMITS: ReadonlySet<string> = new Set([
   'glyph-outline-contours',
   'glyph-outline-depth',
   'glyph-outline-components',
+  ...FUNCTION_LIMITS,
 ]);
 
 /** The colour of a glyph drawn as a box. */

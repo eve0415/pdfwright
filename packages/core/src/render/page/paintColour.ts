@@ -1,13 +1,15 @@
 import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
-import type { PdfFunction } from '../../function/pdfFunction.ts';
+import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, RenderColours } from '../colour/renderColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
-import { functionEvaluationCost } from '../../content/tintTransform.ts';
+import { FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../content/tintTransform.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { decodedData, dictionaryOf, numberOf } from '../../font/fontValues.ts';
 import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { pdfName } from '../../object/pdfObject.ts';
@@ -30,6 +32,36 @@ export const MIDDLE_GREY: Srgb = [128, 128, 128];
 /** The key a warning about an indirect object uses as its subject. */
 export const referenceSubject = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
+/** The reasons of the limits that bound one PDF function rather than the call: a function past one cannot be built or evaluated, and the shading that names it is skipped. */
+export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
+  'function-cycle',
+  'function-depth',
+  'function-objects',
+  'sampled-function-entries',
+  'calculator-procedure-depth',
+  'calculator-stack-values',
+  'calculator-tokens',
+]);
+
+// What a shading's Functions came to: each built with the processed bytes one evaluation charges, whether they were an array of one function for each component, and the bytes the entry is counted as holding; or the error that ended building or evaluating them, which the next evaluation throws again.
+type ShadingFunctions =
+  | {
+      readonly kind: 'built';
+      readonly functions: ReadonlyArray<{ readonly evaluate: PdfFunction; readonly cost: number }>;
+      readonly array: boolean;
+      readonly bytes: number;
+    }
+  | { readonly kind: 'failed'; readonly error: Error; readonly bytes: number };
+
+// Errors that mean one function cannot be used, whatever the call goes on to do.
+const isFunctionFailure = (error: unknown): error is Error =>
+  error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
+
+// The built shadings' functions one call keeps, as the bytes they are counted as holding (the decoded data of their streams and FUNCTION_OBJECT_BYTES for each object read) and as entries; the least recently used are dropped past either, the newest kept whatever its count.
+const KEPT_SHADINGS = 64;
+const KEPT_BYTES = 16_777_216;
+const FUNCTION_OBJECT_BYTES = 256;
+
 const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
 
 /**
@@ -40,11 +72,16 @@ export class PaintColours {
   private readonly colours: RenderColours;
   private readonly document: DocumentInternals;
   private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  // The functions of each shading read, by the shading object, least recently used first, and the bytes they are counted as holding; dropped when the document's objects are edited.
+  private shadings = new Map<PdfDictionaryEntries, ShadingFunctions>();
+  private heldBytes = 0;
+  private revision: number;
 
   constructor(colours: RenderColours, document: DocumentInternals, warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void) {
     this.colours = colours;
     this.document = document;
     this.warn = warn;
+    this.revision = document.objects.objectRevision;
   }
 
   /** Forwards the resolver's warnings and empties its list; each warning's subject is its detail. */
@@ -143,13 +180,10 @@ export class PaintColours {
     // ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.4: Domain gives the function's input range.
     const input = type === 1 ? [(d0 + d1) / 2, (d2 + d3) / 2] : [(d0 + d1) / 2];
     const entry = dictionary.get(FUNCTION);
-    const functions = this.read(entry);
-    if (entry === undefined || functions === undefined) {
+    if (entry === undefined || this.read(entry) === undefined) {
       throw new ParseError('the shading has no Function', 0);
     }
-    // An array holds one function of one output for each component.
-    const components = functions.kind === 'array' ? functions.items.map(item => this.evaluate(item, input)[0] ?? 0) : this.evaluate(entry, input);
-    return this.convert(space, components);
+    return this.convert(space, this.evaluate(dictionary, entry, input));
   }
 
   /** A shading's BBox in shading space as left, bottom, right and top (ISO 32000-1:2008, 8.7.4.5.1, Table 78), or undefined when it has none or it is not four numbers. */
@@ -172,36 +206,106 @@ export class PaintColours {
     return values.every(item => item !== undefined && Number.isFinite(item)) ? values.map(item => item ?? 0) : undefined;
   }
 
-  // Evaluates a function once, charging what the content interpreter charges for one evaluation of it.
-  private evaluate(value: PdfDirectObject, input: ReadonlyArray<number>): ReadonlyArray<number> {
-    const streams = new WeakMap<PdfObject, Uint8Array>();
-    const read = new Map<string, PdfObject>();
-    const resolve = (item: PdfDirectObject): PdfObject => {
-      const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
-      const known = key === undefined ? undefined : read.get(key);
-      if (known !== undefined) {
-        return known;
+  // Evaluates the Function of a shading at `input`, charging what the content interpreter charges for one evaluation of each function it holds. The functions are built once for each shading and kept, with the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work.
+  private evaluate(shading: PdfDictionaryEntries, entry: PdfDirectObject, input: ReadonlyArray<number>): ReadonlyArray<number> {
+    if (this.document.objects.objectRevision !== this.revision) {
+      this.revision = this.document.objects.objectRevision;
+      this.shadings = new Map();
+      this.heldBytes = 0;
+    }
+    const meter = currentMeter();
+    let known = this.shadings.get(shading);
+    if (known === undefined) {
+      known = this.build(entry);
+      this.keep(shading, known);
+    } else {
+      // Most recently used last.
+      this.shadings.delete(shading);
+      this.shadings.set(shading, known);
+    }
+    if (known.kind === 'failed') {
+      meter.charge(FAILED_EVALUATION_BYTES);
+      throw known.error;
+    }
+    try {
+      const outputs = known.functions.map(({ evaluate, cost }) => {
+        meter.charge(cost);
+        return evaluate(input);
+      });
+      // An array holds one function of one output for each component.
+      return known.array ? outputs.map(output => output[0] ?? 0) : (outputs[0] ?? []);
+    } catch (error: unknown) {
+      if (!isFunctionFailure(error)) {
+        throw error;
       }
-      const object = this.read(item);
-      if (object === undefined) {
-        throw new ParseError('a function object cannot be read', 0);
+      meter.charge(FAILED_EVALUATION_BYTES);
+      this.keep(shading, { kind: 'failed', error, bytes: FUNCTION_OBJECT_BYTES });
+      throw error;
+    }
+  }
+
+  private keep(shading: PdfDictionaryEntries, functions: ShadingFunctions): void {
+    this.heldBytes += functions.bytes - (this.shadings.get(shading)?.bytes ?? 0);
+    this.shadings.delete(shading);
+    this.shadings.set(shading, functions);
+    for (const [oldest, { bytes }] of this.shadings) {
+      if (this.shadings.size <= 1 || (this.shadings.size <= KEPT_SHADINGS && this.heldBytes <= KEPT_BYTES)) {
+        break;
       }
-      let result = object;
-      if (object.kind === 'stream') {
-        const data = decodedData(this.document, object);
-        if (typeof data === 'string') {
-          throw new ParseError(`a function stream cannot be decoded: ${data}`, 0);
+      this.shadings.delete(oldest);
+      this.heldBytes -= bytes;
+    }
+  }
+
+  // Builds the functions the entry names and finds what one evaluation of each charges. A build that fails with an error that bounds or spoils one function charges for the objects it read and what a failed evaluation charges, and is kept as failed.
+  private build(entry: PdfDirectObject): ShadingFunctions {
+    let objects = 0;
+    let held = 0;
+    const resolveFrom = (streams: WeakMap<PdfObject, Uint8Array>): FunctionResolver => {
+      const read = new Map<string, PdfObject>();
+      return item => {
+        const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
+        const known = key === undefined ? undefined : read.get(key);
+        if (known !== undefined) {
+          return known;
         }
-        result = { kind: 'stream', dictionary: object.dictionary, data };
-        streams.set(result, data);
-      }
-      if (key !== undefined) {
-        read.set(key, result);
-      }
-      return result;
+        objects++;
+        const object = this.read(item);
+        if (object === undefined) {
+          throw new ParseError('a function object cannot be read', 0);
+        }
+        let result = object;
+        if (object.kind === 'stream') {
+          const data = decodedData(this.document, object);
+          if (typeof data === 'string') {
+            throw new ParseError(`a function stream cannot be decoded: ${data}`, 0);
+          }
+          held += data.length;
+          result = { kind: 'stream', dictionary: object.dictionary, data };
+          streams.set(result, data);
+        }
+        if (key !== undefined) {
+          read.set(key, result);
+        }
+        return result;
+      };
     };
-    const fn: PdfFunction = createPdfFunctionReader(resolve)(value);
-    currentMeter().charge(functionEvaluationCost(value, resolve, streams));
-    return fn(input);
+    try {
+      const functions = this.read(entry);
+      const array = functions?.kind === 'array';
+      const built = (array ? functions.items : [entry]).map(item => {
+        const streams = new WeakMap<PdfObject, Uint8Array>();
+        const resolve = resolveFrom(streams);
+        const evaluate = createPdfFunctionReader(resolve)(item);
+        return { evaluate, cost: functionEvaluationCost(item, resolve, streams) };
+      });
+      return { kind: 'built', functions: built, array, bytes: held + FUNCTION_OBJECT_BYTES * objects };
+    } catch (error: unknown) {
+      if (!isFunctionFailure(error)) {
+        throw error;
+      }
+      currentMeter().charge(FAILED_EVALUATION_BYTES + objects);
+      return { kind: 'failed', error, bytes: FUNCTION_OBJECT_BYTES };
+    }
   }
 }

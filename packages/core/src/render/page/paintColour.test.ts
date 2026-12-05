@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createColorTransform } from '../../color/createColorTransform.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { gammaCurveTag, iccProfileBytes, xyzTag } from '../../testing/iccProfileBytes.ts';
@@ -467,5 +468,209 @@ describe('tiling patterns drawn flat', () => {
       [...cover(GREY, [0, 1], [1]), ...cover(MIDDLE, [2, 3], [1])],
       [PATTERN_WARNING, PATTERN_WARNING],
     ]);
+  });
+});
+
+const stitching = (number: number, entries: string): TestObject => ({ number, body: `<</FunctionType 3/Domain[0 1]/Bounds[]/Encode[0 1]${entries}>>` });
+const FUNCTION_SHADING = (functionBody: string): TestObject => ({
+  number: 100,
+  body: `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 4 0]/Function ${functionBody}>>`,
+});
+const program = (number: number, source: string, domain = '[0 1]'): TestObject => ({
+  number,
+  body: streamBody(`/FunctionType 4/Domain${domain}/Range[0 1]`, source),
+});
+// Seventeen stitching functions in a chain below the shading's, past the nesting of 16.
+const chain: ReadonlyArray<TestObject> = Array.from({ length: 18 }, (_, index) =>
+  index === 17 ? { number: 101 + index, body: '<</FunctionType 2/Domain[0 1]/N 1>>' } : stitching(101 + index, `/Functions[${String(102 + index)} 0 R]`),
+);
+
+// A red square at the column 0 of row 2 before the shading, which an unskipped one over the clip 1 1 2 1 would draw into the columns 1 and 2 of row 1, and a blue one after.
+const around = (objects: ReadonlyArray<TestObject>, shadingPaints: number): RenderedPage =>
+  render({
+    pages: [
+      {
+        content: `1 0 0 rg 0 0 1 1 re f 1 1 2 1 re W n ${'/S1 sh '.repeat(shadingPaints)}`,
+        resources: '/Shading<</S1 100 0 R>>',
+        entries: SMALL,
+      },
+    ],
+    objects,
+  });
+
+// A stitching function of `count` functions, `items` being their objects or references.
+const level = (count: number, items: string): string =>
+  `<</FunctionType 3/Domain[0 1]/Functions[${items}]/Bounds[${Array.from({ length: count - 1 }, (_, index) => String((index + 1) / count)).join(' ')}]/Encode[${'0 1 '.repeat(count)}]>>`;
+
+describe('a shading whose Function is past a limit that bounds one function', () => {
+  const RED_SQUARE = cover([255, 0, 0], [0], [2]);
+
+  // The Function of each is evaluated at the middle of the Domain [0 1], so a stack past 100 values is met at the evaluation, not the build.
+  it.each([
+    ['function-cycle', [FUNCTION_SHADING('101 0 R'), stitching(101, '/Functions[101 0 R]')]],
+    ['function-depth', [FUNCTION_SHADING('101 0 R'), ...chain]],
+    ['calculator-tokens', [FUNCTION_SHADING('101 0 R'), program(101, `{${'1 pop '.repeat(5001)}}`)]],
+    ['calculator-procedure-depth', [FUNCTION_SHADING('101 0 R'), program(101, `${'{ '.repeat(17)}${'} '.repeat(17)}`)]],
+    ['calculator-stack-values', [FUNCTION_SHADING('101 0 R'), program(101, `{${' 1'.repeat(100)}}`)]],
+    [
+      'sampled-function-entries',
+      [FUNCTION_SHADING('101 0 R'), { number: 101, body: streamBody('/FunctionType 0/Domain[0 1 0 1]/Range[0 1]/Size[4097 4097]/BitsPerSample 8', '') }],
+    ],
+  ] as const)('skips only the paint of a shading past %s, with that reason', (reason, objects) => {
+    const page = around(objects, 1);
+    expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason }]]);
+  });
+
+  // A stitching function of 256 stitching functions of 256 exponential functions each, `mids` of them present; the function objects are 1 + mids + 256 × mids.
+  const LEAF = '<</FunctionType 2/Domain[0 1]/N 1>>';
+  const tree = (mids: number): ReadonlyArray<TestObject> => {
+    return [
+      FUNCTION_SHADING('101 0 R'),
+      { number: 101, body: level(mids, Array.from({ length: mids }, (_, index) => `${String(102 + index)} 0 R`).join(' ')) },
+      ...Array.from({ length: mids }, (_, index): TestObject => ({ number: 102 + index, body: level(256, LEAF.repeat(256)) })),
+    ];
+  };
+
+  it('draws a shading of 65,536 function objects and skips one of 65,537, with function-objects', () => {
+    expect(ink(around(tree(255), 1))).toStrictEqual([...cover([0, 0, 0], [1, 2], [1]), ...RED_SQUARE]);
+    const page = around(tree(256), 1);
+    expect([ink(page), reasons(page)]).toStrictEqual([RED_SQUARE, [{ kind: 'paint-not-drawn', reason: 'function-objects' }]]);
+  });
+
+  it('skips only the paint of a shading pattern past one', () => {
+    const pattern: TestObject = { number: 104, body: '<</PatternType 2/Shading 100 0 R>>' };
+    const cyclic = [FUNCTION_SHADING('101 0 R'), stitching(101, '/Functions[101 0 R]'), pattern];
+    const filled = render({
+      pages: [
+        { content: '1 0 0 rg 0 0 1 1 re f /Pattern cs /P1 scn 1 1 2 1 re f 0 0 1 rg 3 2 1 1 re f', resources: '/Pattern<</P1 104 0 R>>', entries: SMALL },
+      ],
+      objects: cyclic,
+    });
+    expect([ink(filled), reasons(filled)]).toStrictEqual([
+      [...cover([0, 0, 255], [3], [0]), ...cover([255, 0, 0], [0], [2])],
+      [
+        { kind: 'shading-approximated', reason: undefined },
+        { kind: 'paint-not-drawn', reason: 'function-cycle' },
+      ],
+    ]);
+  });
+
+  it('skips only the paint of a path in a Separation space whose tint transform is past one', () => {
+    const tinted = render({
+      pages: [
+        {
+          content: '/Spot cs 0.5 scn 0 0 1 1 re f /Fine cs 0.5 scn 1 0 1 1 re f',
+          resources: '/ColorSpace<</Spot[/Separation/Spot/DeviceRGB 101 0 R]/Fine[/Separation/Spot/DeviceRGB 102 0 R]>>',
+          entries: SMALL,
+        },
+      ],
+      objects: [stitching(101, '/Functions[101 0 R]'), { number: 102, body: '<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>' }],
+    });
+    // The pixel of the second paint is the tint 0.5 between red and blue: 128, 0, 128.
+    expect([ink(tinted), reasons(tinted)]).toStrictEqual([cover([128, 0, 128], [1], [2]), [{ kind: 'paint-not-drawn', reason: 'function-cycle' }]]);
+  });
+});
+
+// A stitching function of `count` exponential subfunctions on [0 1], and a shading that names it.
+const wide = (count: number): ReadonlyArray<TestObject> => [
+  FUNCTION_SHADING('101 0 R'),
+  {
+    number: 101,
+    body: `<</FunctionType 3/Domain[0 1]/Functions[${Array.from({ length: count }, () => '<</FunctionType 2/Domain[0 1]/N 1>>').join('')}]/Bounds[${Array.from({ length: count - 1 }, (_, index) => String((index + 1) / count)).join(' ')}]/Encode[${'0 1 '.repeat(count)}]>>`,
+  },
+];
+
+// The processed bytes renderPage charges for `paints` paints of the shading made of `objects`, or what a cap of `cap` bytes throws.
+const spent = (objects: ReadonlyArray<TestObject>, paints: number, cap: number = Number.MAX_SAFE_INTEGER): number => {
+  const document = loadDocument(
+    textPdfBytes({ pages: [{ content: `1 1 2 1 re W n ${'/S1 sh '.repeat(paints)}`, resources: '/Shading<</S1 100 0 R>>', entries: SMALL }], objects }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: PPI_72, maxProcessedBytes: cap }));
+  return budget.processedBytes.spent;
+};
+
+// The processed bytes each paint of the shading made of `objects` charges after the first.
+const perPaint = (objects: ReadonlyArray<TestObject>): number => (spent(objects, 3) - spent(objects, 1)) / 2;
+
+describe('the Function of a shading painted again', () => {
+  // One evaluation of an exponential function with no C0 charges 192 for the evaluation and 96 for its output: 288; of a stitching function of 100 exponential subfunctions, 192, 16 for the stitching function, 5 for each subfunction and 96 for the costliest of them: 804.
+  // Reading the objects of the stitching function once charges one byte for each of its 101 objects and one for each of the 100 entries of its Functions array, which a paint after the first does not charge again.
+  it('is built and costed once for each shading, and each paint charges one evaluation', () => {
+    const exponential = [FUNCTION_SHADING('101 0 R'), { number: 101, body: '<</FunctionType 2/Domain[0 1]/N 1>>' }];
+    expect(perPaint(wide(100)) - perPaint(exponential)).toBe(804 - 288);
+  });
+
+  it('ends the call past the cap on processed bytes, at the cap and one past it', () => {
+    const objects = wide(100);
+    const first = spent(objects, 1);
+    const three = spent(objects, 3);
+    expect(spent(objects, 3, three)).toBe(three);
+    expect(() => spent(objects, 3, three - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect(() => spent(objects, 1, first - 1)).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+  });
+
+  // A shading with no Function is skipped before anything is built, charging nothing.
+  const NONE: ReadonlyArray<TestObject> = [{ number: 100, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 4 0]>>' }];
+
+  it('charges a failed evaluation for each paint after a build that failed, without building again', () => {
+    const cyclic = [FUNCTION_SHADING('101 0 R'), stitching(101, '/Functions[101 0 R]')];
+    expect(perPaint(cyclic) - perPaint(NONE)).toBe(512);
+  });
+
+  it('charges a failed evaluation for each paint after the first, without evaluating again', () => {
+    const stack = [FUNCTION_SHADING('101 0 R'), program(101, `{${' 1'.repeat(100)}}`)];
+    expect(perPaint(stack) - perPaint(NONE)).toBe(512);
+  });
+
+  it('evaluates a shading again after the document changes the function it names', () => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: '1 1 2 1 re W n /S1 sh BT /F1 10 Tf (A) Tj ET /S1 sh', resources: '/Shading<</S1 100 0 R>>/Font<</F1 102 0 R>>', entries: SMALL }],
+        objects: [
+          FUNCTION_SHADING('101 0 R'),
+          { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0.2]/C1[0.2]/N 1>>' },
+          { number: 102, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/FirstChar 65/LastChar 65/Widths[500]>>' },
+          { number: 103, body: '<</FunctionType 2/Domain[0 1]/C0[0.8]/C1[0.8]/N 1>>' },
+        ],
+      }),
+    );
+    // Asked for a program between the two paints, the provider replaces the function by the one of object 103, which leaves the shading object as it was.
+    const page = renderPage(document, 0, {
+      size: PPI_72,
+      fontProvider: () => {
+        document.set({ kind: 'reference', objectNumber: 101, generation: 0 }, { kind: 'reference', objectNumber: 103, generation: 0 });
+        return undefined;
+      },
+    });
+    // 0.8 × 255 is 204, which the second paint draws over the 51 of the first and over the box between them.
+    expect(ink(page)).toStrictEqual(cover([204, 204, 204], [1, 2], [1]));
+  });
+
+  // Each shading's function is one exponential function, whose reading charges one byte, once for each time it is built.
+  it.each([
+    [64, 0],
+    [65, 1],
+  ])('keeps the functions of the last 64 shadings: %i shadings painted, then the first again, charge %i bytes more than the last again', (count, extra) => {
+    const names = Array.from({ length: count }, (_, index) => `S${String(index).padStart(2, '0')}`);
+    const painted = (again: string): number => {
+      const objects = names.flatMap((_, index): Array<TestObject> => [
+        { number: 100 + 2 * index, body: `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 4 0]/Function ${String(101 + 2 * index)} 0 R>>` },
+        { number: 101 + 2 * index, body: '<</FunctionType 2/Domain[0 1]/N 1>>' },
+      ]);
+      const resources = names.map((name, index) => `/${name} ${String(100 + 2 * index)} 0 R`).join('');
+      const document = loadDocument(
+        textPdfBytes({
+          pages: [
+            { content: `1 1 2 1 re W n ${names.map(name => `/${name} sh`).join(' ')} /${again} sh`, resources: `/Shading<<${resources}>>`, entries: SMALL },
+          ],
+          objects,
+        }),
+      );
+      const budget = createBudget([document]);
+      budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+      return budget.processedBytes.spent;
+    };
+    expect(painted('S00') - painted(names[count - 1] ?? '')).toBe(extra);
   });
 });
