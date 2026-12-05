@@ -29,6 +29,10 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `function-depth` — Nesting depth of PDF function objects.
  * - `function-objects` — Function objects built by one PDF function reader.
  * - `glyph-component-depth` — Levels of composite glyphs nested in a font being subset, at most 32.
+ * - `glyph-outline-components` — Component records one TrueType glyph outline places, those of nested composite glyphs included, at most 4,096.
+ * - `glyph-outline-contours` — Contours of one glyph outline read from an embedded font program, a TrueType glyph's components included, at most 16,384.
+ * - `glyph-outline-depth` — Levels of composite glyphs nested below one TrueType glyph outline, at most 16.
+ * - `glyph-outline-points` — End and control points of one glyph outline read from an embedded font program, a TrueType glyph's components included, at most 65,536.
  * - `graphics-state-depth` — Graphics-state saves within one content stream.
  * - `icc-clut-entries` — Entries in an ICC lookup table’s CLUT.
  * - `icc-tags` — Tags in an ICC profile.
@@ -114,6 +118,10 @@ export type ResourceLimitReason =
   | 'function-depth'
   | 'function-objects'
   | 'glyph-component-depth'
+  | 'glyph-outline-components'
+  | 'glyph-outline-contours'
+  | 'glyph-outline-depth'
+  | 'glyph-outline-points'
   | 'graphics-state-depth'
   | 'icc-clut-entries'
   | 'icc-tags'
