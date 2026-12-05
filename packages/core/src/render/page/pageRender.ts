@@ -46,7 +46,7 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
 });
 
 /**
- * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, a fill of a device-space path at an sRGB colour and an alpha from 0 to 255 through the guard band, the coverage mode the path's winding allows, the clip and the charges a fill pays, and the paint's draw event sequence.
+ * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, a fill of a device-space path at an sRGB colour and an alpha from 0 to 255 through the guard band, the coverage mode the path's winding allows, and the clip and the charges a fill pays.
  */
 export interface PageRender {
   readonly target: CompositeTarget;
@@ -57,8 +57,6 @@ export interface PageRender {
   readonly charge: (bytes: number) => void;
   readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
   readonly fillPath: (path: DevicePath, colour: readonly [red: number, green: number, blue: number], alpha: number) => void;
-  /** The sequence of the draw event of the paint being drawn, which tells apart paints that carry no identity of their own, such as inline images. */
-  readonly sequence: number;
 }
 
 /** Carries a RangeError a render geometry module threw for one object's arguments, so that the object can be skipped while a RangeError from anywhere else still ends the call. */

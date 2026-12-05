@@ -126,15 +126,13 @@ export class PageDrawer {
   private readonly parts: PageDrawerParts;
   private suppressed = 0;
   private clip: Clip;
-  private sequence = 0;
 
   constructor(parts: PageDrawerParts) {
     this.parts = parts;
     this.clip = parts.root;
     const { surface, colours, document, warn } = parts;
-    // The getters read the paint being drawn.
+    // The getter reads the clip of the paint being drawn.
     const clipOf = (): Clip => this.clip;
-    const sequenceOf = (): number => this.sequence;
     this.page = {
       target: surface.target,
       get clip() {
@@ -149,9 +147,6 @@ export class PageDrawer {
       warn,
       fillPath: (path, colour, alpha) => {
         fillDevicePath(surface, path, undefined, this.clip, colour, alpha);
-      },
-      get sequence() {
-        return sequenceOf();
       },
     };
   }
@@ -195,7 +190,6 @@ export class PageDrawer {
     if (event.kind === 'clip') {
       return;
     }
-    this.sequence = sequence;
     try {
       const clip = this.parts.chain.clipFor(event.state.drawClip);
       if (clip === 'failed') {
