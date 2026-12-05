@@ -1,0 +1,127 @@
+import type { Matrix } from '../../content/matrix.ts';
+import type { CffCharset, CffEncoding, CffPredefinedExpert } from '../../font/cff/cffCharset.ts';
+import type { CffLayout, CffOperator } from '../../font/cff/cffTable.ts';
+import type { GlyphPath } from './glyphPath.ts';
+
+import { multiply } from '../../content/matrix.ts';
+import { readCffCharset, readCffEncoding } from '../../font/cff/cffCharset.ts';
+import { checkCffTable, fdIndexOf } from '../../font/cff/cffTable.ts';
+import { CharstringRefusalError, walkGlyph } from '../../font/cff/charstring.ts';
+import { STANDARD_ENCODING } from '../../font/encoding/simpleEncodings.ts';
+
+import { GlyphPathBuilder } from './glyphPath.ts';
+
+// Adobe Technical Note #5176, Table 9: FontMatrix (12 7), [0.001 0 0 0.001 0 0] by default.
+const FONT_MATRIX = 1207;
+const DEFAULT_FONT_MATRIX = [0.001, 0, 0, 0.001, 0, 0] as const satisfies Matrix;
+
+const matrixOf = (operators: ReadonlyMap<number, CffOperator>): Matrix | undefined => {
+  const operands = operators.get(FONT_MATRIX)?.operands;
+  return operands === undefined ? undefined : [operands[0] ?? 0, operands[1] ?? 0, operands[2] ?? 0, operands[3] ?? 0, operands[4] ?? 0, operands[5] ?? 0];
+};
+
+/** A CFF glyph's outline in charstring units, its advance width in those units, and the FontMatrix that maps them to text space. */
+export interface CffGlyph {
+  readonly path: GlyphPath;
+  readonly advance: number;
+  readonly matrix: Matrix;
+}
+
+/** The outlines, charset and built-in encoding of a CFF font program. */
+export interface CffOutlines {
+  readonly layout: CffLayout;
+  readonly glyphCount: number;
+  readonly charset: CffCharset | CffPredefinedExpert;
+  /** The built-in encoding of a name-keyed font, read on the first call; undefined for a CID-keyed font. */
+  readonly encoding: () => CffEncoding | CffPredefinedExpert | undefined;
+  /**
+   * The outline of a glyph from 0 to glyphCount − 1, walked by walkGlyph in its lenient mode, each moveto closing the contour before it.
+   * The seac form of endchar in a name-keyed font draws the accent, the glyph StandardEncoding names by `achar`, moved by (adx, ady), and then the base glyph `bchar`, after the glyph's own path, as FreeType does.
+   * Throws CharstringRefusalError for a glyph walkGlyph refuses, a seac in a CID-keyed font, inside a seac component or naming a character the font lacks, and ResourceLimitError past the outline limits of GlyphPathBuilder.
+   */
+  readonly outline: (glyph: number) => CffGlyph;
+}
+
+/**
+ * Reads a CFF font program, bare (FontFile3 with Subtype Type1C or CIDFontType0C, ISO 32000-1:2008, Table 126) or the `CFF ` table of an OpenType font, whose glyph count `maxpGlyphs` then checks; checkCffTable checks its structure and readCffCharset reads its charset.
+ * A glyph's FontMatrix is the Top DICT's in a name-keyed font and, in a CID-keyed one, its Font DICT's followed by the Top DICT's (Adobe Technical Note #5176, 18), or whichever of the two is present; [0.001 0 0 0.001 0 0] when neither is.
+ * Throws what checkCffTable and readCffCharset throw for a damaged table.
+ */
+export const readCffOutlines = (table: Uint8Array, maxpGlyphs?: number): CffOutlines => {
+  const layout = checkCffTable(table, maxpGlyphs);
+  const glyphCount = layout.charStrings.count;
+  const charset = readCffCharset(table, layout);
+  const top = matrixOf(layout.topDict);
+  const matrices = layout.fontDicts.map(dict => {
+    const own = layout.keying === 'cid' ? matrixOf(dict.operators) : undefined;
+    return own === undefined ? (top ?? DEFAULT_FONT_MATRIX) : top === undefined ? own : multiply(own, top);
+  });
+  let encoding: CffEncoding | CffPredefinedExpert | undefined;
+
+  const walk = (glyph: number, builder: GlyphPathBuilder, dx: number, dy: number, inSeac: boolean): number => {
+    let accented: readonly [number, number, number, number] | undefined;
+    const { width } = walkGlyph(
+      table,
+      layout,
+      glyph,
+      {
+        moveTo: (x, y) => {
+          builder.moveTo(x + dx, y + dy);
+        },
+        lineTo: (x, y) => {
+          builder.lineTo(x + dx, y + dy);
+        },
+        curveTo: (x1, y1, x2, y2, x3, y3) => {
+          builder.cubicTo(x1 + dx, y1 + dy, x2 + dx, y2 + dy, x3 + dx, y3 + dy);
+        },
+        seac: (adx, ady, bchar, achar) => {
+          accented = [adx, ady, bchar, achar];
+        },
+      },
+      Number.POSITIVE_INFINITY,
+      'lenient',
+    );
+    builder.close();
+    if (accented !== undefined) {
+      const [adx, ady, bchar, achar] = accented;
+      // Adobe Technical Note #5177, Appendix C: seac composes two glyphs of StandardEncoding, and it is defined for name-keyed fonts only.
+      const component = (code: number): number => {
+        const name = Number.isInteger(code) ? STANDARD_ENCODING[code] : undefined;
+        const found = name === undefined || charset.kind !== 'charset' ? undefined : charset.glyphNamed(name);
+        if (inSeac || layout.keying === 'cid' || found === undefined) {
+          throw new CharstringRefusalError('seac', `glyph ${String(glyph)} composes a character seac cannot draw from this font`, 0, 0);
+        }
+        return found;
+      };
+      const accent = component(achar);
+      const base = component(bchar);
+      walk(accent, builder, dx + adx, dy + ady, true);
+      walk(base, builder, dx, dy, true);
+    }
+    return width;
+  };
+
+  return {
+    layout,
+    glyphCount,
+    charset,
+    encoding: () => {
+      if (layout.keying === 'cid') {
+        return undefined;
+      }
+      if (charset.kind !== 'charset') {
+        return charset;
+      }
+      encoding ??= readCffEncoding(table, layout, charset);
+      return encoding;
+    },
+    outline: glyph => {
+      if (!Number.isInteger(glyph) || glyph < 0 || glyph >= glyphCount) {
+        throw new CharstringRefusalError('invalid', `glyph ${String(glyph)} is not one of the program's ${String(glyphCount)} glyphs`, 0, 0);
+      }
+      const builder = new GlyphPathBuilder();
+      const advance = walk(glyph, builder, 0, 0, false);
+      return { path: builder.build(), advance, matrix: matrices[fdIndexOf(table, layout, glyph)] ?? DEFAULT_FONT_MATRIX };
+    },
+  };
+};
