@@ -366,16 +366,17 @@ describe('boxes in colours that draw nothing', () => {
       }),
     );
 
+  const FONT = warningMatching('font-not-drawn', /^Helvetica: not-embedded: /u);
+  const UNREADABLE = warningMatching('colour-space-unreadable', /ICCBased/u);
+
   it.each([
-    ['a /None fill in mode 0', '/None cs 1 scn 0 G', 0],
-    ['a /None stroke in mode 1', '0 g /None CS 1 SCN', 1],
-    ['a /None fill and stroke in mode 2', '/None cs 1 scn /None CS 1 SCN', 2],
-    ['a fill in a space that cannot be read in mode 0', '/Broken cs 1 scn', 0],
-  ])('draws no box for %s', (_, paints, mode) => {
+    { name: 'a /None fill in mode 0', paints: '/None cs 1 scn 0 G', mode: 0, warnings: [FONT] },
+    { name: 'a /None stroke in mode 1', paints: '0 g /None CS 1 SCN', mode: 1, warnings: [FONT] },
+    { name: 'a /None fill and stroke in mode 2', paints: '/None cs 1 scn /None CS 1 SCN', mode: 2, warnings: [FONT] },
+    { name: 'a fill in a space that cannot be read in mode 0', paints: '/Broken cs 1 scn', mode: 0, warnings: [UNREADABLE, FONT] },
+  ])('draws no box for $name', ({ paints, mode, warnings }) => {
     const page = renderPage(boxPage(paints, mode), 0, { size: PPI_72 });
-    expect(page.warnings.map(warning => warning.kind).filter(kind => kind !== 'icc-profile-unusable' && kind !== 'colour-space-unreadable')).toStrictEqual([
-      'font-not-drawn',
-    ]);
+    expect(page.warnings).toStrictEqual(warnings);
     expect([...page.rgba]).toStrictEqual(paper(16, 14));
   });
 
@@ -684,6 +685,13 @@ describe('text clip charges', () => {
   });
 });
 
+// The charge of drawing B a second time, in mode 0 rather than mode 3, on a page whose font F1 the objects give.
+const secondDraw = (objects: ReadonlyArray<TestObject>): number => {
+  const page = (mode: number): LoadedDocument =>
+    pageDocument({ content: `BT 1 0 0 rg /F1 10 Tf 1 1 Td (B) Tj ${String(mode)} Tr (B) Tj ET`, fonts: '/F1 100 0 R', box: '0 0 13 7', objects });
+  return charged(page(0)) - charged(page(3));
+};
+
 describe('glyph outline limits', () => {
   // Glyph 1 is a 200 by 300 box and glyph k + 1 places glyph k, so glyph 18 has 16 levels of composites below it and glyph 19 has 17.
   const chain = Array.from({ length: 18 }, (_, index): SyntheticGlyph => ({ advance: 300, components: [{ glyph: index + 1 }] }));
@@ -708,6 +716,19 @@ describe('glyph outline limits', () => {
     expect([...page.rgba]).toStrictEqual(
       grid('.............', '....KKKKKKKK.', '....KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '.RR.KKKKKKKK.', '....KKKKKKKK.'),
     );
+  });
+
+  // A second B, past the depth limit, is drawn as a box from the remembered refusal: it reads nothing and charges no outline points, so its draw costs what drawing the same box of a font with no program costs.
+  it('charges a later draw of a glyph past a limit only for its box', () => {
+    const program = trueTypeProgram(chainGlyphs, [[0x42, 19]]);
+    const plain: ReadonlyArray<TestObject> = [
+      {
+        number: 100,
+        body: '<</Type/Font/Subtype/TrueType/BaseFont/Plain/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[300 400]/FontDescriptor 101 0 R>>',
+      },
+      { number: 101, body: '<</Type/FontDescriptor/FontName/Plain/Flags 32/Ascent 500/Descent -100>>' },
+    ];
+    expect(secondDraw(trueTypeFont(100, program, '/FirstChar 65/LastChar 66/Widths[300 400]', '/Ascent 500/Descent -100'))).toBe(secondDraw(plain));
   });
 
   it('warns once for a glyph past a limit that three codes select through Differences, drawing each as a box', () => {
