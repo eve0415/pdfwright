@@ -947,6 +947,7 @@ Noto Sans CJK JP (Debian's fonts-noto-cjk 20240730) draws the ordinary glyphs fo
 - `calculator-tokens` — Tokens in calculator function source.
 - `carrier-walk-steps` — Steps spent walking resource carriers.
 - `clip-glyphs` — Glyphs one page adds to clips for drawing, at most 262,144.
+- `clip-paths` — Clipping paths one page keeps at once for drawing, at most 65,536.
 - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
 - `cmap-entries` — Definitions and array destinations read from one CMap.
 - `cmap-variation-entries` — Selector records, ranges and mappings in a TrueType format 14 cmap.

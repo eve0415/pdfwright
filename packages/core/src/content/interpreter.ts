@@ -88,6 +88,15 @@ export const MAX_CLIP_GLYPHS = 262_144;
 /** The processed bytes a glyph kept in a clip is charged: the six 8-byte numbers of the matrix it keeps, as a recorded point is charged its two coordinates. */
 export const CLIP_GLYPH_BYTES = 48;
 
+/** The default for `InterpretOptions.maxClipPaths`: 65,536 clipping paths, about 37 MB of heap at CLIP_PATH_BYTES and one point each. */
+export const MAX_CLIP_PATHS = 65_536;
+
+/**
+ * The processed bytes a clipping path kept for a draw handler is charged as a node of the clip, beside the PATH_POINT_BYTES of each point of its path: the heap the node, its path and the path's two typed arrays hold.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200,000 nodes kept against the same content keeping none: 560, 576 and 608 bytes a node for paths of one, two and four points, which is 544 beside the 16 charged for each point. A text clip holds about 240 bytes beside about 143 for each glyph, against this and CLIP_GLYPH_BYTES for each glyph.
+ */
+export const CLIP_PATH_BYTES = 544;
+
 const ISOLATED = pdfName('I').bytes;
 const KNOCKOUT = pdfName('K').bytes;
 const LINE_WIDTH = pdfName('LW').bytes;
@@ -484,6 +493,8 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxPathPoints?: number;
   /** The glyphs text in render modes 4 to 7 adds to clips for a draw handler over a page, counting text in Type 3 glyph procedures, forms and patterns each time it is drawn, MAX_CLIP_GLYPHS by default; past it ResourceLimitError `clip-glyphs` is thrown. */
   readonly maxClipGlyphs?: number;
+  /** The clipping paths a draw handler is given that the page keeps at once, every path and text clip and every form's and tiling cell's BBox, counting those of every stream drawing the current one, MAX_CLIP_PATHS by default; past it ResourceLimitError `clip-paths` is thrown. A clipping path is kept until Q or the end of its stream. */
+  readonly maxClipPaths?: number;
   /** The operations a page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. */
   readonly maxOperations?: number;
   /**
@@ -954,7 +965,7 @@ interface Nested {
   readonly scope: Scope;
   /** An annotation appearance starts with no marked-content sequence open; other streams continue those of the stream that draws them. */
   readonly markedContent: 'inherit' | 'fresh';
-  /** The clip of a form's or a tiling cell's BBox, reported to a draw handler as the stream's first event, so that content the handler cannot read there ends the stream and not the one drawing it. */
+  /** The clip of a form's or a tiling cell's BBox, kept as a node of the clip while the stream runs and reported to a draw handler as the stream's first event, so that content the handler cannot read there ends the stream and not the one drawing it. */
   readonly boxClip?: DrawClip | undefined;
 }
 
@@ -1024,6 +1035,10 @@ class Interpreter {
   private readonly maxClipGlyphs: number;
   // The glyphs added to clips so far on the page, in every stream, which nothing resets; unlike shownGlyphs, it counts text in glyph procedures too.
   private clipGlyphCount = 0;
+  private readonly maxClipPaths: number;
+  // The clip nodes kept on the page, in the current state, the states q saved and the states of the streams drawing the current one; and, for each state q saved, the count when it was saved, which Q restores.
+  private clipNodes = 0;
+  private clipMarks: Array<number> = [];
   private drawSequence = 0;
   private rawPath: PathRecorder | undefined = undefined;
   private recorded: RawPath | undefined = undefined;
@@ -1094,6 +1109,20 @@ class Interpreter {
       throw refusedLimit('interpretPage', 'maxClipGlyphs', maxClipGlyphs);
     }
     this.maxClipGlyphs = maxClipGlyphs;
+    const maxClipPaths: unknown = options.maxClipPaths ?? MAX_CLIP_PATHS;
+    if (typeof maxClipPaths !== 'number' || !Number.isSafeInteger(maxClipPaths) || maxClipPaths < 0) {
+      throw refusedLimit('interpretPage', 'maxClipPaths', maxClipPaths);
+    }
+    this.maxClipPaths = maxClipPaths;
+  }
+
+  // Counts a clip node against maxClipPaths and charges it, before it is kept.
+  private keepClipNode(): void {
+    if (this.clipNodes >= this.maxClipPaths) {
+      throw new ResourceLimitError('clip-paths', `a page keeps more than ${String(this.maxClipPaths)} clipping paths`);
+    }
+    currentMeter().charge(CLIP_PATH_BYTES);
+    this.clipNodes++;
   }
 
   // The clip of a form's or a tiling cell's BBox under the matrix that maps it to page space (8.10.1; 8.7.3.1, Table 75).
@@ -1118,6 +1147,7 @@ class Interpreter {
 
   // Adds a clipping path to the state's drawClip and reports it.
   private addDrawClip(clip: DrawClip, context: PaintContext): void {
+    this.keepClipNode();
     this.state = { ...this.state, drawClip: clip };
     stopAt(this.draw?.({ kind: 'clip', clip, context, sequence: this.drawSequence++ }));
   }
@@ -1919,6 +1949,11 @@ class Interpreter {
       const depthReason = this.document.maxNesting <= MAX_CONTENT_DEPTH ? 'max-nesting' : 'content-stream-depth';
       throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
     }
+    // The stream's BBox node, and every node the stream makes, are dropped when it ends.
+    const { clipNodes, clipMarks } = this;
+    if (boxClip !== undefined) {
+      this.keepClipNode();
+    }
     const saved = {
       state: this.state,
       stack: this.stack,
@@ -1944,6 +1979,7 @@ class Interpreter {
     this.textObject = undefined;
     this.state = scope.initial;
     this.stack = [];
+    this.clipMarks = [];
     this.path = undefined;
     this.pendingClip = undefined;
     this.compatibility = 0;
@@ -1987,6 +2023,8 @@ class Interpreter {
         textObject: this.textObject,
       } = saved);
       ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs } = saved);
+      this.clipNodes = clipNodes;
+      this.clipMarks = clipMarks;
       if (key !== undefined) {
         this.active.delete(key);
       }
@@ -2070,6 +2108,9 @@ class Interpreter {
         throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
       this.stack.push(this.state);
+      if (this.draw !== undefined) {
+        this.clipMarks.push(this.clipNodes);
+      }
     }
     // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
     else if (operator === 'Q') {
@@ -2081,6 +2122,8 @@ class Interpreter {
         }
       }
       this.state = saved ?? this.state;
+      // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
+      this.clipNodes = this.clipMarks.pop() ?? this.clipNodes;
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
       const matrix: Matrix = [number(values, 0), number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)];

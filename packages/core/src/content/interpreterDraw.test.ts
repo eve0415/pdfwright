@@ -654,6 +654,9 @@ describe('annotations', () => {
   });
 });
 
+// A page whose one string of `glyphs` glyphs adds them to the clip.
+const clipString = (glyphs: number): TestPage => ({ content: `BT /F1 1 Tf 7 Tr (${'A'.repeat(glyphs)}) Tj ET`, resources: '/Font<</F1 101 0 R>>' });
+
 // The processed bytes a page that shows three glyphs in a render mode charges, with or without a draw handler.
 const charged = (mode: number, draw: boolean): number => {
   const document = textPdf({
@@ -751,20 +754,20 @@ describe('limits and charges', () => {
   });
 
   it('keeps MAX_CLIP_GLYPHS glyphs of one string in a clip by default and throws ResourceLimitError clip-glyphs at one more', () => {
-    const page = (glyphs: number): TestPage => ({ content: `BT /F1 1 Tf 7 Tr (${'A'.repeat(glyphs)}) Tj ET`, resources: '/Font<</F1 101 0 R>>' });
-    const [clip] = drawRun(page(262_144)).events;
+    const [clip] = drawRun(clipString(262_144)).events;
     expect(clip?.kind === 'clip' && clip.clip.kind === 'glyphs' && clip.clip.glyphs.length).toBe(262_144);
-    expect(() => drawRun(page(262_145))).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
+    expect(() => drawRun(clipString(262_145))).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
   });
 
-  it('charges 48 processed bytes for each glyph a draw handler is given in a clip', () => {
+  it('charges 48 processed bytes for each glyph a draw handler is given in a clip, beside the clip node they make', () => {
     // Mode 7 adds the glyphs to the clip, and mode 3 shows them invisibly and adds none.
-    expect([charged(7, true) - charged(3, true), charged(7, false) - charged(3, false)]).toStrictEqual([3 * 48, 0]);
+    expect([charged(7, true) - charged(3, true), charged(7, false) - charged(3, false)]).toStrictEqual([3 * 48 + 544, 0]);
     expect(CLIP_GLYPH_BYTES).toBe(48);
   });
 
-  it('charges 16 processed bytes for each point and 48 for each clip glyph a draw handler is given, and inspection sees what it saw', () => {
+  it('charges 16 processed bytes for each point, 48 for each clip glyph and 544 for each clip node a draw handler is given, and inspection sees what it saw', () => {
     // The page's paths and BBox rectangles keep 71 points: 5 and 2 in the first two paths, 4 in each of 4 rectangles on the page, 4 in each of 7 rectangles in forms, the cell and the glyph procedure, and 4 in each of 4 form BBox clips and the cell's; the text clip keeps 2 glyphs.
-    expect(inspectRich({ draw: () => undefined })).toStrictEqual({ ...RICH_INSPECTION, charged: RICH_INSPECTION.charged + 71 * 16 + 2 * 48 });
+    // The clip keeps 9 nodes: 2 W n paths on the page and 1 in a form, the BBox of each of 4 forms and of the cell, and the text clip.
+    expect(inspectRich({ draw: () => undefined })).toStrictEqual({ ...RICH_INSPECTION, charged: RICH_INSPECTION.charged + 71 * 16 + 2 * 48 + 9 * 544 });
   });
 });
