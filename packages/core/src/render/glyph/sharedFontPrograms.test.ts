@@ -1,6 +1,7 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { SyntheticGlyph } from '../../testing/syntheticTrueType.ts';
 import type { FontOutlines, GlyphOutlineResult, KeptProgram } from './fontOutlines.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -13,6 +14,7 @@ import { fontDocument } from '../../font/testing/fontDocument.ts';
 import { pdfReference } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
 import { fontOutlines } from './fontOutlines.ts';
@@ -234,5 +236,134 @@ describe('replacement programs in the store', () => {
     expect(programs.size).toBe(KEPT_BYTES(given));
     expect(inOperation(() => kindOf(replaced.outline(glyphA(fontAt(source, 10)))))).toBe('outline');
     expect(programs.size).toBe(KEPT_BYTES(given) + LOOKUP_BYTES);
+  });
+});
+
+// A Type 0 font, object `number`, whose CIDFontType0 descendant embeds no program, which a replacement program draws.
+const missingType0 = (number: number): TestObject => ({
+  number,
+  body: `<</Type/Font/Subtype/Type0/BaseFont/Missing/Encoding/Identity-H/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/Missing/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor ${String(number + 1)} 0 R>>]>>`,
+});
+
+const BOX = [0, 0, 500, 700] as const;
+
+// The bytes of the CFF INDEX at `at` (Adobe Technical Note #5176, 5): a Card16 count, 2 bytes alone when it is 0, else an OffSize, count + 1 offsets of that size, and the data, whose length is the last offset less 1.
+const indexLength = (data: Uint8Array, at: number): number => {
+  const count = (data[at] ?? 0) * 256 + (data[at + 1] ?? 0);
+  if (count === 0) {
+    return 2;
+  }
+  const size = data[at + 2] ?? 0;
+  const last = at + 3 + count * size;
+  let offset = 0;
+  for (let index = 0; index < size; index++) {
+    offset = offset * 256 + (data[last + index] ?? 0);
+  }
+  return 3 + (count + 1) * size + offset - 1;
+};
+
+// The count of a store after the program of `number` asks whether it can be drawn, given `data` in place of its own.
+// The charges of successive reads, with the bytes the store counts after them.
+interface Charges {
+  readonly charges: ReadonlyArray<number>;
+  readonly size: number;
+}
+
+// A kind of result, or of program status, with the bytes the store counts after it.
+interface Counted {
+  readonly kind: string;
+  readonly size: number;
+}
+
+const countWith = (source: DocumentInternals, number: number, data: Uint8Array): Counted => {
+  const programs = new FontPrograms<KeptProgram>();
+  const outlines = fontOutlines(source, fontAt(source, number), new GlyphOutlineCache(), undefined, data, programs);
+  return { kind: inOperation(() => outlines.program()).kind, size: programs.size };
+};
+
+describe('what a kept program is counted for', () => {
+  it('counts a CID-keyed CFF program its data, 58 bytes for each glyph of its charset and 1,024 for each Font DICT', () => {
+    const data = syntheticCffTable({
+      name: 'Cid',
+      characters: [],
+      glyphs: [{ advance: 0 }, { advance: 500, box: BOX, cid: 5 }, { advance: 500, box: BOX, cid: 6, fd: 1 }, { advance: 500, box: BOX, cid: 9 }],
+      keying: { kind: 'cid', fontDicts: [{}, {}] },
+    }).bytes;
+    const source = fontDocument([missingType0(10), missingDescriptor(11)]);
+    expect(countWith(source, 10, data)).toStrictEqual({ kind: 'drawable', size: 1024 + data.length + 4 * 58 + 2 * 1024 });
+  });
+
+  it('counts a name-keyed CFF program its glyph names too, 80 bytes for each glyph and the bytes of its String INDEX', () => {
+    const table = syntheticCffTable({
+      name: 'Named',
+      characters: [],
+      glyphs: [{ advance: 0 }, { advance: 500, box: BOX, sid: 34 }, { advance: 500, box: BOX, sid: 35 }, { advance: 500, box: BOX }],
+    });
+    const data = table.bytes;
+    const source = fontDocument([missingFont(10), missingDescriptor(11)]);
+    expect(countWith(source, 10, data)).toStrictEqual({
+      kind: 'drawable',
+      size: 1024 + data.length + 4 * 58 + 1024 + 4 * 80 + indexLength(data, table.layout.topDict[1]),
+    });
+  });
+
+  it('does not pin a name-keyed CFF program a Type 0 font cannot use', () => {
+    const data = syntheticCffTable({ name: 'Named', characters: [], glyphs: [{ advance: 0 }, { advance: 500, box: BOX, sid: 34 }] }).bytes;
+    const source = fontDocument([missingType0(10), missingDescriptor(11)]);
+    expect(countWith(source, 10, data)).toStrictEqual({ kind: 'cannot-draw', size: 0 });
+  });
+
+  it('counts the post names a simple TrueType font selects through, 80 bytes and a byte per character for each, while they fit', () => {
+    // No cmap subtable, so A is found by its post name: .notdef, A and B, 9 characters.
+    const data = syntheticTrueType({
+      name: 'Named',
+      glyphs: [{ advance: 500 }, { advance: 500, box: BOX }, { advance: 500, box: BOX }],
+      characters: [],
+      cmapSubtables: [],
+      post: { names: [0, 'A', 'B'] },
+    });
+    const names = 3 * 80 + 9;
+    const read = (maxBytes: number): Counted => {
+      const source = fontDocument([...trueTypeFont(10, 100), streamObject(100, data)]);
+      const programs = new FontPrograms<KeptProgram>(maxBytes);
+      const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+      return { kind: inOperation(() => kindOf(outlines.outline(glyphA(fontAt(source, 10))))), size: programs.size };
+    };
+    expect(read(KEPT_BYTES(data) + names)).toStrictEqual({ kind: 'outline', size: KEPT_BYTES(data) + names });
+    expect(read(KEPT_BYTES(data) + names - 1)).toStrictEqual({
+      kind: `not-kept: the font program with its post names counts ${String(KEPT_BYTES(data) + names)} bytes, which does not fit the ${String(KEPT_BYTES(data) + names - 1)} bytes held for font programs`,
+      size: KEPT_BYTES(data),
+    });
+  });
+
+  it('keeps a glyph refused for a glyph-outline limit while it fits, a byte for each glyph of the program and 4,096 for the first error of the limit, and reads it again, charged again, when it does not', () => {
+    // Glyph 1 is a box and glyph k + 1 places glyph k, so A, glyph 19, passes the 16 levels of composites glyph-outline-depth allows after 17 component records, 17 × 16 bytes.
+    const chain = Array.from({ length: 18 }, (_, index): SyntheticGlyph => ({ advance: 300, components: [{ glyph: index + 1 }] }));
+    const data = syntheticTrueType({ name: 'Deep', glyphs: [{ advance: 500 }, { advance: 300, box: [0, 0, 200, 300] }, ...chain], characters: [[0x41, 19]] });
+    const refusal = 20 + 4096;
+    const reads = (maxBytes: number): Charges => {
+      const source = fontDocument([...trueTypeFont(10, 100), streamObject(100, data)]);
+      const programs = new FontPrograms<KeptProgram>(maxBytes);
+      const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+      inOperation(() => outlines.program());
+      const charges = [0, 1].map(() => charged(() => outlines.outline(glyphA(fontAt(source, 10)))));
+      return { charges, size: programs.size };
+    };
+    expect(reads(KEPT_BYTES(data) + LOOKUP_BYTES + refusal)).toStrictEqual({ charges: [272, 0], size: KEPT_BYTES(data) + LOOKUP_BYTES + refusal });
+    expect(reads(KEPT_BYTES(data) + LOOKUP_BYTES + refusal - 1)).toStrictEqual({ charges: [272, 272], size: KEPT_BYTES(data) + LOOKUP_BYTES });
+  });
+
+  it('does not keep a program whose decoded data passes the bytes the store holds, when the document allows more', () => {
+    const data = program(0);
+    const source = fontDocument([...trueTypeFont(10, 100), streamObject(100, data)]);
+    const programs = new FontPrograms<KeptProgram>(data.length - 1);
+    const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+    expect(inOperation(() => outlines.program())).toStrictEqual({
+      kind: 'not-kept',
+      detail: `the decoded font program passes the ${String(data.length - 1)} bytes held for font programs`,
+    });
+    // The verdict is kept for the font, too large for the store itself, so that the stream is not decoded again.
+    expect(programs.size).toBe(0);
+    expect(charged(() => outlines.program())).toBe(0);
   });
 });

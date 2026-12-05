@@ -480,19 +480,23 @@ export const fontOutlines = (
     if (refused !== undefined) {
       return remember(refused, undefined);
     }
+    // A program this font cannot use is not pinned for it, though another font it was given for may have pinned it.
+    const unusable = (program: Program): boolean => font.subtype === 'Type0' && program.kind === 'cff' && program.cff.layout.keying !== 'cid';
     let kept = programs.get(data);
     if (kept === undefined) {
       const program = replacementProgram(data);
       if (program.kind === 'none' || program.kind === 'not-kept') {
         return remember(program, undefined);
       }
-      const bytes = programBytes(program, data);
-      kept = keptProgram(data, program);
-      if (!programs.add(data, kept, bytes, true)) {
-        return remember(notKept(doesNotFit('the program fontProvider gave', bytes, programs)), undefined);
+      if (!unusable(program)) {
+        const bytes = programBytes(program, data);
+        kept = keptProgram(data, program);
+        if (!programs.add(data, kept, bytes, true)) {
+          return remember(notKept(doesNotFit('the program fontProvider gave', bytes, programs)), undefined);
+        }
       }
     }
-    if (font.subtype === 'Type0' && kept.program.kind === 'cff' && kept.program.cff.layout.keying !== 'cid') {
+    if (kept === undefined || unusable(kept.program)) {
       return remember(none('unsupported-program', 'a name-keyed CFF program cannot replace the program of a Type 0 font'), undefined);
     }
     return kept;
