@@ -486,6 +486,26 @@ describe('hairlines', () => {
   });
 });
 
+// `value` × 10^-zeros for a digit `value`.
+const tiny = (value: number, zeros: number): string => `0.${'0'.repeat(zeros - 1)}${String(value)}`;
+const angle = (unit: (value: number) => string): string => `${unit(2)} w ${unit(1)} ${unit(2)} m ${unit(5)} ${unit(2)} l ${unit(5)} ${unit(6)} l S`;
+
+describe('stroke scales near the ends of the double range', () => {
+  // The right angle (1, 2), (5, 2), (5, 6), 2 wide, written in units of 1e-80 under a matrix scaling by 1e80, and in units of 1e170 under one scaling by 1e-170: the pen scale is the matrix's, and its squares or its determinant, computed directly, would overflow to infinity or underflow to 0.
+  const JOINED = ['........', '.#####..', '.#####..', '....##..', '....##..', '....##..', '........'];
+
+  it.each([
+    { name: '1e80', content: `${big(80)} 0 0 ${big(80)} 0 0 cm ${angle(value => tiny(value, 80))}` },
+    { name: '1e-170', content: `${tiny(1, 170)} 0 0 ${tiny(1, 170)} 0 0 cm ${angle(value => `${String(value)}${'0'.repeat(170)}.`)}` },
+  ])('strokes under a matrix scaling by $name as at scale 1', ({ content }) => {
+    expect(drawn(render(content, 8, 7), JOINED)).toStrictEqual(clean(JOINED));
+  });
+
+  it('strokes the same right angle at scale 1', () => {
+    expect(drawn(render(angle(String), 8, 7), JOINED)).toStrictEqual(clean(JOINED));
+  });
+});
+
 describe('miter limits', () => {
   // The right-angle join of (1, 2), (5, 2), (5, 7), 2 wide: its miter length over the width is √2 (ISO 32000-1:2008, 8.4.3.5), so a limit below √2 bevels it, cutting pixel (5, 1) in half along its diagonal.
   const JOIN = '2 w 1 2 m 5 2 l 5 7 l S';

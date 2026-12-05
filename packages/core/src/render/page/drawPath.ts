@@ -171,9 +171,15 @@ export const strokeUserPath = (
     if (!toDevice.every(value => Number.isFinite(value))) {
       throw new RangeError('The stroke matrix must be finite.');
     }
-    const determinant = a * d - b * c;
-    const sum = a * a + b * b + c * c + d * d;
-    const s = Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * determinant * determinant))) / 2);
+    // The 2 × 2 part divided by its largest entry has entries of at most 1, so neither its squares overflow nor its determinant underflows to 0 for a matrix whose scale is a double.
+    const largest = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
+    if (largest === 0) {
+      return;
+    }
+    const [na, nb, nc, nd] = [a / largest, b / largest, c / largest, d / largest];
+    const determinant = na * nd - nb * nc;
+    const sum = na * na + nb * nb + nc * nc + nd * nd;
+    const s = largest * Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * determinant * determinant))) / 2);
     if (determinant === 0 || s === 0) {
       return;
     }
