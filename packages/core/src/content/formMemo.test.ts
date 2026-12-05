@@ -32,6 +32,8 @@ const STATE: GraphicsState = {
   blendMode: 'Normal',
   softMask: undefined,
   transfer: undefined,
+  line: { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [], dashPhase: 0 },
+  drawClip: undefined,
   group: { alpha: 1, blendMode: 'Normal', softMasked: false, transfer: undefined },
 };
 
