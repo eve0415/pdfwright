@@ -372,7 +372,7 @@ describe('glyph placement', () => {
       ],
     });
     const page = renderPage(document, 0, { size: PPI_72 });
-    expect(page.warnings).toStrictEqual([{ kind: 'shading-approximated', detail: 'a shading pattern is drawn in one flat colour' }]);
+    expect(page.warnings).toStrictEqual([{ kind: 'shading-approximated', detail: 'the shading pattern /P0 (300 0 R) is drawn in one flat colour' }]);
     expect([...page.rgba]).toStrictEqual(grid('.......', '.mmmm..', '.......', '.......'));
   });
 
@@ -390,7 +390,7 @@ describe('glyph placement', () => {
       ],
     });
     const page = renderPage(document, 0, { size: PPI_72 });
-    expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'a tiling pattern is drawn in one flat colour' }]);
+    expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'the tiling pattern /P0 (300 0 R) is drawn in one flat colour' }]);
     expect([...page.rgba]).toStrictEqual(grid('.......', '.pppp..', '.......', '.......'));
   });
 });

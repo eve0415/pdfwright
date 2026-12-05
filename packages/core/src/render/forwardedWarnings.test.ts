@@ -171,6 +171,41 @@ describe('warnings forwarded from the interpreter', () => {
     });
   });
 
+  describe('objects with no identity of their own', () => {
+    it('keeps the missing XObject before 300 inline images, which are one warning', () => {
+      const image = 'q 10 0 0 10 10 10 cm BI /W 1 /H 1 /CS /G /BPC 8 ID A EI Q';
+      const page = render({ content: `/Nope Do ${Array.from({ length: 300 }, () => image).join(' ')}` });
+      expect(page.warnings).toStrictEqual([
+        { kind: 'image-not-drawn', detail: "images are not decoded, so the inline images in the page's content are drawn as grey placeholders" },
+        { kind: 'content-unreadable', detail: 'Do at offset 6 of content stream 0: the XObject resource Nope is not defined' },
+      ]);
+    });
+
+    it('keeps the font-not-drawn of a Type 3 font whose d1 glyph procedures hold inline image masks, which are one warning for the font', () => {
+      const procedure = streamBody('', '10 0 0 0 1 1 d1 BI /W 1 /H 1 /IM true /BPC 1 ID A EI');
+      const page = render({
+        content: `BT /T3 1 Tf (${'ab'.repeat(150)}) Tj ET`,
+        resources: '/Font<</T3 100 0 R>>',
+        objects: [
+          // A FontMatrix of three numbers is reported, and the font is drawn with the default matrix.
+          {
+            number: 100,
+            body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[1 0 0]/CharProcs<</a 101 0 R/b 102 0 R>>/Encoding<</Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[10 10]>>',
+          },
+          { number: 101, body: procedure },
+          { number: 102, body: procedure },
+        ],
+      });
+      expect(page.warnings).toStrictEqual([
+        {
+          kind: 'image-not-drawn',
+          detail: 'images are not decoded, so the inline images in the glyph procedures of font /T3 (100 0 R) are drawn as grey placeholders',
+        },
+        { kind: 'font-not-drawn', detail: 'font 100.0: the Type 3 FontMatrix is not an array of six numbers' },
+      ]);
+    });
+  });
+
   describe('a missing resource', () => {
     it('is one warning for the same XObject named twice, and the first offset is kept', () => {
       const page = render({ content: '/Missing Do /Missing Do' });

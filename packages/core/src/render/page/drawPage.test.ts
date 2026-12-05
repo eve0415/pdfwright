@@ -56,6 +56,9 @@ const form = (number: number, dictionary: string, content: string): TestObject =
 
 const GROUP = '/Group<</S/Transparency>>';
 
+const groupDetail = (reference: string): string =>
+  `the transparency group ${reference} is drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`;
+
 const approximated = (count: number, text: string): Array<{ readonly kind: string; readonly detail: unknown }> => {
   const detail: unknown = expect.stringContaining(text);
   return Array.from({ length: count }, () => ({ kind: 'transparency-approximated', detail }));
@@ -91,6 +94,18 @@ describe('transparency groups', () => {
     });
     expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, colour));
     expect(page.warnings).toStrictEqual(approximated(1, 'transparency group'));
+  });
+
+  it('names each transparency group by its reference', () => {
+    const page = render({
+      content: '/Half gs /Fm Do /Fm2 Do /Fm Do',
+      resources: '/XObject<</Fm 100 0 R/Fm2 101 0 R>>/ExtGState<</Half<</ca 0.5>>>>',
+      objects: [form(100, GROUP, '1 0 0 rg 1 4 2 2 re f'), form(101, GROUP, '1 0 0 rg 5 4 2 2 re f')],
+    });
+    expect(page.warnings).toStrictEqual([
+      { kind: 'transparency-approximated', detail: groupDetail('100 0 R') },
+      { kind: 'transparency-approximated', detail: groupDetail('101 0 R') },
+    ]);
   });
 
   it('draws a group of alpha 1, Normal blend, no soft mask and no knockout with no warning, its paints at their own alpha', () => {
@@ -154,6 +169,36 @@ describe('soft masks and blend modes', () => {
     });
     expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [255, 0, 0]));
     expect(page.warnings).toStrictEqual(approximated(1, 'soft mask'));
+  });
+
+  it('names the group of the soft mask it does not apply, one warning for each group', () => {
+    const page = render({
+      content: '/Sm gs 1 0 0 rg 1 4 2 2 re f /Sm2 gs 5 4 2 2 re f /Sm gs 0 0 1 1 re f',
+      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>/Sm2<</SMask<</S/Luminosity/G 102 0 R>>>>>>',
+      objects: [MASK_GROUP, form(102, '/Group<</S/Transparency/CS/DeviceGray>>', '0 1 0 rg 0 0 10 6 re f')],
+    });
+    expect(page.warnings).toStrictEqual([
+      { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked' },
+      { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 102 0 R are drawn unmasked' },
+    ]);
+  });
+
+  it('warns once for the soft masks with no group of each content stream, naming the stream', () => {
+    const page = render({
+      content: '/Sm gs 1 0 0 rg 1 4 2 2 re f 5 4 2 2 re f /Fm Do',
+      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity>>>>>>/XObject<</Fm 100 0 R>>',
+      objects: [form(100, '', '0 0 1 1 re f 2 0 1 1 re f')],
+    });
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'transparency-approximated',
+        detail: "a soft mask with no group is not applied in the page's content, and the paints under it are drawn unmasked",
+      },
+      {
+        kind: 'transparency-approximated',
+        detail: 'a soft mask with no group is not applied in form /Fm (100 0 R), and the paints under it are drawn unmasked',
+      },
+    ]);
   });
 
   it('draws nothing and warns of nothing for a soft mask no paint uses, since its group never paints the page', () => {

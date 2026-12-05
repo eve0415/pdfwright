@@ -1,3 +1,5 @@
+import type { RenderWarning } from '../page/renderWarnings.ts';
+
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -15,7 +17,7 @@ const render = (content: string) =>
         pages: [
           {
             content,
-            resources: '/XObject<</Im1 100 0 R/Im2 101 0 R/Mk 102 0 R>>/ExtGState<</Faint<</ca 0.3/CA 0.6>>>>',
+            resources: '/XObject<</Im1 100 0 R/Im2 101 0 R/Mk 102 0 R/Fm1 103 0 R>>/ExtGState<</Faint<</ca 0.3/CA 0.6>>>>',
             entries: '/CropBox[0 0 8 6]',
           },
         ],
@@ -24,6 +26,13 @@ const render = (content: string) =>
           { number: 100, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'zzzz') },
           { number: 101, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'yyyy') },
           { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1/Filter/JPXDecode', 'xxxx') },
+          {
+            number: 103,
+            body: streamBody(
+              '/Type/XObject/Subtype/Form/BBox[0 0 8 6]',
+              'BI /W 1 /H 1 /BPC 8 /CS /G /F /JPXDecode ID zzzz EI 1 0 0 1 2 0 cm BI /W 1 /H 1 /BPC 8 /CS /G /F /JPXDecode ID zzzz EI',
+            ),
+          },
         ],
       }),
     ),
@@ -33,6 +42,18 @@ const render = (content: string) =>
 
 const INLINE = 'BI /W 1 /H 1 /BPC 8 /CS /G /F /JPXDecode ID zzzz EI';
 const INLINE_MASK = 'BI /W 1 /H 1 /IM true /BPC 1 /F /JPXDecode ID zzzz EI';
+
+// The warning of an image XObject, named as the details name it.
+const imageWarning = (name: string): RenderWarning => ({
+  kind: 'image-not-drawn',
+  detail: `images are not decoded, so image ${name} is drawn as a grey placeholder`,
+});
+
+// The warning of the inline images of one content stream.
+const inlineWarning = (stream: string): RenderWarning => ({
+  kind: 'image-not-drawn',
+  detail: `images are not decoded, so the inline images in ${stream} are drawn as grey placeholders`,
+});
 
 const IMAGES = [
   ['an image XObject', '/Im1 Do'],
@@ -191,10 +212,10 @@ describe('warnings', () => {
         'G.G.G...',
       ),
     );
-    expect(page.warnings).toStrictEqual(notDrawn(1));
+    expect(page.warnings).toStrictEqual([imageWarning('/Im1 (100 0 R)')]);
   });
 
-  it('warns once for each of two image XObjects', () => {
+  it('warns once for each of two image XObjects, each named by its resource name and reference', () => {
     const page = render('/Im1 Do 1 0 0 1 2 0 cm /Im2 Do 1 0 0 1 2 0 cm /Im1 Do');
     expect([...page.rgba]).toStrictEqual(
       grid(
@@ -207,7 +228,7 @@ describe('warnings', () => {
         'G.G.G...',
       ),
     );
-    expect(page.warnings).toStrictEqual(notDrawn(2));
+    expect(page.warnings).toStrictEqual([imageWarning('/Im1 (100 0 R)'), imageWarning('/Im2 (101 0 R)')]);
   });
 
   it('warns once for each of an image and an image mask drawn from separate XObjects', () => {
@@ -223,7 +244,7 @@ describe('warnings', () => {
         'G.G.G...',
       ),
     );
-    expect(page.warnings).toStrictEqual(notDrawn(2));
+    expect(page.warnings).toStrictEqual([imageWarning('/Im1 (100 0 R)'), imageWarning('/Mk (102 0 R)')]);
   });
 
   it('warns once for one inline image', () => {
@@ -239,11 +260,11 @@ describe('warnings', () => {
         '........',
       ),
     );
-    expect(page.warnings).toStrictEqual(notDrawn(1));
+    expect(page.warnings).toStrictEqual([inlineWarning("the page's content")]);
   });
 
-  it('warns once for each of several inline images with identical bytes', () => {
-    // An inline image has no identity beyond its place in the content, so three that are byte for byte the same are three images.
+  it('warns once for the several inline images of one content stream', () => {
+    // An inline image has no identity beyond its place in the content, so the inline images of one stream are one subject.
     const page = render(`${INLINE} 1 0 0 1 2 0 cm ${INLINE} 1 0 0 1 2 0 cm ${INLINE}`);
     expect([...page.rgba]).toStrictEqual(
       grid(
@@ -256,11 +277,16 @@ describe('warnings', () => {
         'G.G.G...',
       ),
     );
-    expect(page.warnings).toStrictEqual(notDrawn(3));
+    expect(page.warnings).toStrictEqual([inlineWarning("the page's content")]);
   });
 
-  it('warns once for each inline image mask with identical bytes', () => {
+  it('warns once for the inline image masks of one content stream', () => {
     const page = render(`${INLINE_MASK} 1 0 0 1 2 0 cm ${INLINE_MASK}`);
-    expect(page.warnings).toStrictEqual(notDrawn(2));
+    expect(page.warnings).toStrictEqual([inlineWarning("the page's content")]);
+  });
+
+  it('warns once for the inline images of each content stream, naming the form that holds them', () => {
+    const page = render(`${INLINE} /Fm1 Do ${INLINE} /Fm1 Do`);
+    expect(page.warnings).toStrictEqual([inlineWarning("the page's content"), inlineWarning('form /Fm1 (103 0 R)')]);
   });
 });

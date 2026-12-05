@@ -3,6 +3,7 @@ import type { ColorSpaceUse } from '../../content/interpreter.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
+import type { RenderWarning } from './renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -498,6 +499,65 @@ describe('tiling patterns drawn flat', () => {
     expect([ink(page), warned(page, FLAT)]).toStrictEqual([
       [...cover(GREY, [0, 1], [1]), ...cover(MIDDLE, [2, 3], [1])],
       [PATTERN_WARNING, PATTERN_WARNING],
+    ]);
+  });
+});
+
+// The warning of a shading or pattern drawn flat, `object` naming it as the detail does.
+const flat = (kind: 'shading-approximated' | 'pattern-approximated', object: string): RenderWarning => ({
+  kind,
+  detail: `${object} is drawn in one flat colour`,
+});
+const AXIAL_BODY = '<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 4 0]/Domain[0 4]/Function<</FunctionType 2/Domain[0 4]/C0[1 0 0]/C1[0 0 1]/N 1>>>>';
+const shadingForm = (number: number, content: string, resources: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 4 3]/Resources<<${resources}>>`, content),
+});
+
+describe('what the warnings of shadings and patterns name', () => {
+  it('names two shading objects by their Shading resource names and references, so that their details differ', () => {
+    const page = shaded([axial(), { number: 103, body: axial().body }], '/S1 sh /S2 sh /S1 sh');
+    expect(page.warnings).toStrictEqual([flat('shading-approximated', 'the shading /S1 (100 0 R)'), flat('shading-approximated', 'the shading /S2 (103 0 R)')]);
+  });
+
+  it('warns once for the shadings with no object number of each content stream, naming the first and the stream', () => {
+    const page = render({
+      pages: [{ content: '/D1 sh /D2 sh /Fm1 Do', resources: `/Shading<</D1 ${AXIAL_BODY}/D2 ${AXIAL_BODY}>>/XObject<</Fm1 100 0 R>>`, entries: SMALL }],
+      objects: [shadingForm(100, '/D3 sh /D1 sh', `/Shading<</D3 ${AXIAL_BODY}/D1 ${AXIAL_BODY}>>`)],
+    });
+    expect(page.warnings).toStrictEqual([
+      { kind: 'shading-approximated', detail: "the shadings with no object number in the page's content, the first /D1, are drawn in one flat colour" },
+      { kind: 'shading-approximated', detail: 'the shadings with no object number in form /Fm1 (100 0 R), the first /D3, are drawn in one flat colour' },
+    ]);
+  });
+
+  it('names two shading patterns of one shading by their names and references', () => {
+    const page = shaded([axial(), shadingPattern(104), shadingPattern(105)], `${fillWith('P1')} /P2 scn 0 0 1 1 re f`);
+    expect(page.warnings).toStrictEqual([
+      flat('shading-approximated', 'the shading pattern /P1 (104 0 R)'),
+      flat('shading-approximated', 'the shading pattern /P2 (105 0 R)'),
+    ]);
+  });
+
+  it('warns once for the shading patterns with no object number of a content stream, naming the first and the stream', () => {
+    const page = render({
+      pages: [
+        {
+          content: '/Pattern cs /Q1 scn 1 1 2 1 re f /Q2 scn 0 0 1 1 re f',
+          resources: '/Pattern<</Q1<</PatternType 2/Shading 100 0 R>>/Q2<</PatternType 2/Shading 100 0 R>>>>',
+          entries: SMALL,
+        },
+      ],
+      objects: [axial()],
+    });
+    expect(page.warnings).toStrictEqual([flat('shading-approximated', "the shading pattern /Q1, which has no object number, in the page's content")]);
+  });
+
+  it('names two tiling patterns by their names and references', () => {
+    const page = tiled('/Pattern cs /P1 scn 0 1 1 1 re f /U cs 0.2 0.4 0.6 /P2 scn 2 1 1 1 re f');
+    expect(page.warnings).toStrictEqual([
+      flat('pattern-approximated', 'the tiling pattern /P1 (100 0 R)'),
+      flat('pattern-approximated', 'the tiling pattern /P2 (101 0 R)'),
     ]);
   });
 });

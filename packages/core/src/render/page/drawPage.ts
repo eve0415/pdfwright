@@ -21,7 +21,8 @@ import { drawImage } from '../image/drawImage.ts';
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
-import { FUNCTION_LIMITS, referenceSubject } from './paintColour.ts';
+import { FUNCTION_LIMITS } from './paintColour.ts';
+import { holdingStream, namedReference, referenceSubject, resourceName } from './warningSubject.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([
@@ -166,12 +167,12 @@ export class PageDrawer {
         return undefined;
       case 'begin-group':
         if (this.suppressed === 0 && !event.hidden && (event.alpha < 1 || event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout)) {
-          const subject = event.reference === undefined ? `group:${String(event.sequence)}` : referenceSubject(event.reference);
-          warn(
-            'transparency-approximated',
-            subject,
-            'a transparency group is drawn directly, its paints at the folded alpha, without its blend mode, soft mask or knockout',
-          );
+          // The event names no stream that holds the group, so the groups with no object number are one subject.
+          const [subject, group] =
+            event.reference === undefined
+              ? ['group', 'transparency groups with no object number are']
+              : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
+          warn('transparency-approximated', subject, `${group} drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`);
         }
         return undefined;
       // A soft mask's group makes the mask and never paints the page (ISO 32000-1:2008, 11.6.5.2), so discarding it approximates nothing; each visible paint under the mask is warned of as it is drawn unmasked.
@@ -213,11 +214,25 @@ export class PageDrawer {
     }
   }
 
-  private approximations({ state }: PaintEvent): void {
-    const { warn } = this.parts;
+  private approximations(event: PaintEvent): void {
+    const { warn, document } = this.parts;
+    const { state } = event;
     if (state.softMask !== undefined) {
-      const subject = state.softMask.group === undefined ? `soft-mask:${String(this.sequence)}` : referenceSubject(state.softMask.group);
-      warn('transparency-approximated', subject, 'a soft mask is not applied, and the paint is drawn unmasked');
+      const { group } = state.softMask;
+      if (group === undefined) {
+        const stream = holdingStream(document, event.context, event.resourceChain);
+        warn(
+          'transparency-approximated',
+          `soft-mask:${stream.key}`,
+          `a soft mask with no group is not applied in ${stream.description}, and the paints under it are drawn unmasked`,
+        );
+      } else {
+        warn(
+          'transparency-approximated',
+          referenceSubject(group),
+          `a soft mask is not applied, and the paints under the mask whose group is ${referenceSubject(group)} are drawn unmasked`,
+        );
+      }
     }
     // ISO 32000-1:2008, 11.3.5: the interpreter reads Compatible as Normal.
     if (state.blendMode !== 'Normal') {
@@ -233,7 +248,7 @@ export class PageDrawer {
       case 'path': {
         // ISO 32000-1:2008, 8.5.3.1 and 11.7.4.4: B and its variants fill and stroke the path as one object.
         const strokeIndex = event.kind === 'stroke' ? 0 : event.kind === 'fill-stroke' ? 1 : undefined;
-        const { fill, stroke } = this.partsOf(event, event.kind === 'fill' || event.kind === 'fill-stroke', strokeIndex, sequence);
+        const { fill, stroke } = this.partsOf(event, event.kind === 'fill' || event.kind === 'fill-stroke', strokeIndex);
         paintRawPath(
           surface,
           clip,
@@ -255,7 +270,7 @@ export class PageDrawer {
           shape,
           toDevice: multiply(state.ctm, device),
           alpha: byte(paintAlpha(event, 0)),
-          fill: mask ? paints.colourOf(event, 0, sequence) : undefined,
+          fill: mask ? paints.colourOf(event, 0) : undefined,
         });
         return;
       }
@@ -269,26 +284,42 @@ export class PageDrawer {
         const box = paints.shadingBox(shape.shading);
         const { width, height } = surface.target;
         const area = box === undefined ? quad([1, 0, 0, 1, 0, 0], [0, 0, width, height]) : quad(multiply(state.ctm, device), box);
-        const subject = shape.reference === undefined ? `paint:${String(sequence)}` : referenceSubject(shape.reference);
-        this.parts.warn('shading-approximated', subject, 'a shading is drawn in one flat colour');
+        this.shadingWarning(event, shape);
         fillDevicePath(surface, area, undefined, clip, colour, byte(paintAlpha(event, 0)));
         return;
       }
     }
   }
 
+  // A shading sh paints is named by its Shading resource name and reference; one that is not an indirect object is keyed by the stream that holds it, so that its warning is one for that stream, and named by the first one's resource name.
+  private shadingWarning(event: PaintEvent, shape: Extract<DrawShape, { readonly kind: 'shading' }>): void {
+    const { warn, document } = this.parts;
+    if (shape.reference !== undefined) {
+      warn(
+        'shading-approximated',
+        referenceSubject(shape.reference),
+        `the shading ${namedReference(document, event.resources, 'Shading', shape.reference)} is drawn in one flat colour`,
+      );
+      return;
+    }
+    const stream = holdingStream(document, event.context, event.resourceChain);
+    const name = resourceName(document, event.resources, 'Shading', shape.shading);
+    const first = name === undefined ? '' : `, the first /${name},`;
+    warn('shading-approximated', `shading:${stream.key}`, `the shadings with no object number in ${stream.description}${first} are drawn in one flat colour`);
+  }
+
   // The filling and stroking parts of a paint, each its colour and its alpha from 0 to 255, or undefined where the paint does not fill or stroke or the space paints nothing; the fill space is at index 0 and the stroke space at `strokeIndex`, undefined for a paint that does not stroke.
   // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", so a stroke in a d1 glyph procedure, and in the forms and glyph procedures it runs, is drawn with the text's fill colour at the fill alpha, as Ghostscript 10.05.1 and Poppler 25.03 draw it in every render mode and MuPDF 1.25.1 in render mode 0, and its stroke space is not resolved.
-  private partsOf(event: PaintEvent, fills: boolean, strokeIndex: number | undefined, sequence: number): PaintParts {
+  private partsOf(event: PaintEvent, fills: boolean, strokeIndex: number | undefined): PaintParts {
     const { paints } = this.parts;
-    const fill = fills ? part(paints.colourOf(event, 0, sequence), paintAlpha(event, 0)) : undefined;
+    const fill = fills ? part(paints.colourOf(event, 0), paintAlpha(event, 0)) : undefined;
     if (strokeIndex === undefined) {
       return { fill, stroke: undefined };
     }
     if (event.context.colour !== 'd1-glyph') {
-      return { fill, stroke: part(paints.colourOf(event, strokeIndex, sequence), paintAlpha(event, strokeIndex)) };
+      return { fill, stroke: part(paints.colourOf(event, strokeIndex), paintAlpha(event, strokeIndex)) };
     }
-    return { fill, stroke: fills ? fill : part(paints.fillOf(event, sequence), paintAlpha({ kind: 'fill', state: event.state }, 0)) };
+    return { fill, stroke: fills ? fill : part(paints.fillOf(event), paintAlpha({ kind: 'fill', state: event.state }, 0)) };
   }
 
   // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, and 2 and 6 fill and stroke each glyph as one object (11.7.4.4).
@@ -300,7 +331,7 @@ export class PageDrawer {
     text.refresh();
     const filling = FILLING_MODES.has(state.renderMode);
     const stroking = STROKING_MODES.has(state.renderMode);
-    const { fill, stroke } = this.partsOf(event, filling, stroking ? (filling ? 1 : 0) : undefined, sequence);
+    const { fill, stroke } = this.partsOf(event, filling, stroking ? (filling ? 1 : 0) : undefined);
     const paint: GlyphPaint = {
       fill,
       stroke,

@@ -10,9 +10,11 @@ import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { decodedData, dictionaryOf, numberOf } from '../../font/fontValues.ts';
+import { decodedData, dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+
+import { holdingStream, referenceSubject } from './warningSubject.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;
 const PAINT_TYPE = pdfName('PaintType').bytes;
@@ -29,9 +31,6 @@ export type Srgb = readonly [red: number, green: number, blue: number];
 
 /** The flat colour a coloured tiling pattern and a mesh shading without Background are drawn in. */
 export const MIDDLE_GREY: Srgb = [128, 128, 128];
-
-/** The key a warning about an indirect object uses as its subject. */
-export const referenceSubject = (reference: PdfReference): string => `${String(reference.objectNumber)} ${String(reference.generation)} R`;
 
 /** The reasons of the limits that bound one PDF function rather than the call: a function past one cannot be built or evaluated, and the shading that names it is skipped. */
 export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
@@ -68,6 +67,12 @@ const FILTER = pdfName('Filter').bytes;
 interface FunctionReads {
   readonly resolve: FunctionResolver;
   readonly quiet: FunctionResolver;
+}
+
+// The subject of a pattern warning and the words that name the pattern in its detail.
+interface NamedPattern {
+  readonly subject: string;
+  readonly object: string;
 }
 
 // Where the space a pattern paints in comes from: the space the content interpreter appended to the paint's spaces, if any, or the pattern itself for a space the paint does not list.
@@ -135,27 +140,28 @@ export class PaintColours {
 
   /**
    * The colour space at `index` of a paint in sRGB, or undefined when it paints nothing: a space that resolves to none or cannot be read, a Pattern space with no pattern or one that is neither a tiling nor a shading pattern.
-   * `sequence` is the paint's draw event sequence, the subject of a pattern warning for a pattern that is not an indirect object.
+   * A pattern warning's subject is the pattern's reference, or for a pattern that is not an indirect object the content stream that holds the paint.
    */
-  colourOf(event: PaintEvent, index: number, sequence: number): Srgb | undefined {
+  colourOf(event: PaintEvent, index: number): Srgb | undefined {
     const use = event.colorSpaces[index];
     if (use === undefined) {
       return undefined;
     }
     // The space a pattern paints in is appended after the paint's own spaces.
     const appended = event.spaceOf.findIndex((own, at) => own === index && at !== index);
-    return this.useColour(use, { kind: 'listed', use: appended < 0 ? undefined : event.colorSpaces[appended] }, event.resources, sequence);
+    return this.useColour(use, { kind: 'listed', use: appended < 0 ? undefined : event.colorSpaces[appended] }, event);
   }
 
   /**
    * The fill colour of the graphics state a paint happened in, in sRGB, resolved against the paint's resources, whether or not the paint lists the fill space; undefined as for `colourOf`.
    * A pattern is drawn flat as `colourOf` draws it, a shading pattern in the colour of its shading in the shading's own ColorSpace (ISO 32000-1:2008, 8.7.4.1).
    */
-  fillOf(event: PaintEvent, sequence: number): Srgb | undefined {
-    return this.useColour(event.state.fill, { kind: 'unlisted' }, event.resources, sequence);
+  fillOf(event: PaintEvent): Srgb | undefined {
+    return this.useColour(event.state.fill, { kind: 'unlisted' }, event);
   }
 
-  private useColour(use: ColorSpaceUse, painted: PaintedSpace, resources: PdfDictionaryEntries | undefined, sequence: number): Srgb | undefined {
+  private useColour(use: ColorSpaceUse, painted: PaintedSpace, event: PaintEvent): Srgb | undefined {
+    const { resources } = event;
     const space = this.resolve(use, resources);
     if (space.kind === 'colour') {
       return this.convert(space, use.components);
@@ -166,11 +172,19 @@ export class PaintColours {
     const pattern = use.pattern;
     const value = pattern.value?.kind === 'reference' ? this.read(pattern.value) : pattern.value;
     const dictionary = value?.kind === 'stream' ? value.dictionary : dictionaryOf(value);
-    const subject = pattern.reference === undefined ? `paint:${String(sequence)}` : referenceSubject(pattern.reference);
     const type = numberOf(this.read(dictionary?.get(PATTERN_TYPE)));
+    // A pattern is named as the stream whose scn chose it names it; one that is not an indirect object is keyed by the stream that holds the paint, so that its warning is one for that stream.
+    const named = (kind: string): NamedPattern => {
+      if (pattern.reference !== undefined) {
+        return { subject: referenceSubject(pattern.reference), object: `the ${kind} /${latin1(pattern.name)} (${referenceSubject(pattern.reference)})` };
+      }
+      const stream = holdingStream(this.document, event.context, event.resourceChain);
+      return { subject: `pattern:${stream.key}`, object: `the ${kind} /${latin1(pattern.name)}, which has no object number, in ${stream.description}` };
+    };
     const paintedUse = painted.kind === 'listed' ? painted.use : undefined;
     if (type === 1) {
-      this.warn('pattern-approximated', subject, 'a tiling pattern is drawn in one flat colour');
+      const { subject, object } = named('tiling pattern');
+      this.warn('pattern-approximated', subject, `${object} is drawn in one flat colour`);
       // ISO 32000-1:2008, 8.7.3.3: an uncoloured pattern's cell is painted in the colour scn gave in the underlying space.
       if (numberOf(this.read(dictionary?.get(PAINT_TYPE))) !== 2) {
         return MIDDLE_GREY;
@@ -182,7 +196,8 @@ export class PaintColours {
       return space.underlying === undefined ? undefined : this.convert(space.underlying, use.components);
     }
     if (type === 2) {
-      this.warn('shading-approximated', subject, 'a shading pattern is drawn in one flat colour');
+      const { subject, object } = named('shading pattern');
+      this.warn('shading-approximated', subject, `${object} is drawn in one flat colour`);
       const shading = dictionary?.get(SHADING);
       const shadingUse = painted.kind === 'listed' ? paintedUse : this.shadingSpace(shading);
       return shadingUse === undefined ? undefined : this.shadingColour(shading, shadingUse, resources, true);
