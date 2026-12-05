@@ -314,10 +314,10 @@ describe('glyph placement', () => {
 });
 
 describe('fonts without a program', () => {
-  it('draws each glyph as a grey box at the fill alpha, its width wide and from Descent to Ascent, else 500 wide from −200 to 800, with one warning per font', () => {
+  it('draws each glyph as a grey box at the alpha of the part that paints, its width wide and from Descent to Ascent, else 500 wide from −200 to 800, with one warning per font', () => {
     // At 10 points, Mystery's box is its width 400 → 4 wide and its Descent −100 to Ascent 600 → y 2 to 9 about the baseline at 3, rows 12 − 9 = 3 to 9, at x 1 and 6.
     // Anonymous, with neither Widths nor a descriptor, is 5 wide from y −2 + 3 = 1 to 8 + 3 = 11, rows 1 to 10, at x 11 and 17.
-    // Mode 2 fills and strokes; the box is drawn once at the fill alpha 0.6, 153 of 255, not at the stroke alpha 0.3, and not in the red fill colour.
+    // Mode 2 fills and strokes; the box is drawn once at the larger of the fill alpha 0.6, 153 of 255, and the stroke alpha 0.3, and not in the red fill colour.
     const document = pageDocument({
       content: '/GS0 gs 1 0 0 rg 0 0 1 RG BT 2 Tr /F1 10 Tf 1 3 Td (A) Tj 5 0 Td (A) Tj /F2 10 Tf 5 0 Td (A) Tj 6 0 Td (A) Tj ET',
       fonts: '/F1 100 0 R/F2 102 0 R',
@@ -350,6 +350,39 @@ describe('fonts without a program', () => {
         '.......................',
       ),
     );
+  });
+});
+
+// The pixel at column 4, row 7 lies inside A's box.
+const boxPixel = (mode: number, state: string): ReadonlyArray<number> => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          content: `/A gs BT /F1 10 Tf ${String(mode)} Tr 2 4 Td (A) Tj ET`,
+          resources: `/ExtGState<</A<<${state}>>>>/Font<</F1 100 0 R>>`,
+          entries: '/CropBox[0 0 16 14]',
+        },
+      ],
+      objects: [{ number: 100, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' }],
+    }),
+  );
+  const { rgba, width } = renderPage(document, 0, { size: PPI_72 });
+  return [...rgba.subarray((7 * width + 4) * 4, (7 * width + 4) * 4 + 4)];
+};
+
+describe('the alpha of a box', () => {
+  // A box is filled grey 204 once, at the larger alpha of the parts the render mode paints: the fill's for the fill and the stroke's for the stroke.
+  // Over paper, grey 204 at alpha a composites to (204 × a + 255 × (255 − a)) / 255: at 0.3, 77, that is 240 (239.6), and at 0.7, 179, 219 (219.2).
+  it.each([
+    { name: 'the fill alpha in mode 0', mode: 0, state: '/ca 0.3/CA 0.7', pixel: [240, 240, 240, 255] },
+    { name: 'the stroke alpha in mode 1', mode: 1, state: '/ca 0.3/CA 0.7', pixel: [219, 219, 219, 255] },
+    { name: 'the stroke alpha in mode 1 when the fill alpha is 0', mode: 1, state: '/ca 0/CA 1', pixel: [204, 204, 204, 255] },
+    { name: 'nothing in mode 1 when the stroke alpha is 0', mode: 1, state: '/ca 1/CA 0', pixel: [255, 255, 255, 255] },
+    { name: 'the larger alpha in mode 2, the stroke one', mode: 2, state: '/ca 0.3/CA 0.7', pixel: [219, 219, 219, 255] },
+    { name: 'the larger alpha in mode 2, the fill one', mode: 2, state: '/ca 0.7/CA 0.3', pixel: [219, 219, 219, 255] },
+  ])('draws $name', ({ mode, state, pixel }) => {
+    expect(boxPixel(mode, state)).toStrictEqual(pixel);
   });
 });
 

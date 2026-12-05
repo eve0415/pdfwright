@@ -79,11 +79,10 @@ const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [
 
 const byte = (alpha: number): number => Math.round(alpha * 255);
 
-// What every glyph of one text paint is drawn with: the fill and stroke colours the render mode paints and that resolve, each with its alpha from 0 to 255, the alpha of a box, the inverse of the CTM, and the matrix from user space to device space.
+// What every glyph of one text paint is drawn with: the fill and stroke colours the render mode paints and that resolve, each with its alpha from 0 to 255, the inverse of the CTM, and the matrix from user space to device space.
 interface GlyphPaint {
   readonly fill: { readonly colour: Srgb; readonly alpha: number } | undefined;
   readonly stroke: { readonly colour: Srgb; readonly alpha: number } | undefined;
-  readonly boxAlpha: number;
   readonly userFromPage: Matrix | undefined;
   readonly strokeMatrix: Matrix;
 }
@@ -282,7 +281,6 @@ export class PageDrawer {
     const paint: GlyphPaint = {
       fill: fillColour === undefined ? undefined : { colour: fillColour, alpha: byte(paintAlpha(event, 0)) },
       stroke: strokeColour === undefined ? undefined : { colour: strokeColour, alpha: byte(paintAlpha(event, strokeIndex)) },
-      boxAlpha: byte(state.fillAlpha * state.group.alpha),
       userFromPage: inverse(state.ctm),
       strokeMatrix: multiply(state.ctm, this.parts.device),
     };
@@ -312,7 +310,7 @@ export class PageDrawer {
     }
   }
 
-  // One glyph as its own object. A glyph drawn as a box is filled grey at the fill alpha where a part the render mode paints has a colour that draws: a /None Separation or a colour that cannot be resolved draws no box for its part (ISO 32000-1:2008, 8.6.6.4).
+  // One glyph as its own object. A glyph drawn as a box is filled grey once, at the larger of the alphas of the parts the render mode paints whose colour draws, the fill's alpha for the fill and the stroke's for the stroke: a /None Separation or a colour that cannot be resolved draws no box for its part (ISO 32000-1:2008, 8.6.6.4).
   private glyph(event: PaintEvent, glyph: DrawGlyph, paint: GlyphPaint): void {
     const { surface, device, text } = this.parts;
     const { clip } = this;
@@ -320,7 +318,14 @@ export class PageDrawer {
     const toGlyph = multiply(GLYPH_SPACE, glyph.matrix);
     if (shape.kind === 'box') {
       if (paint.fill !== undefined || paint.stroke !== undefined) {
-        fillDevicePath(surface, shapePath(shape, multiply(toGlyph, device)), undefined, clip, BOX_GREY, paint.boxAlpha);
+        fillDevicePath(
+          surface,
+          shapePath(shape, multiply(toGlyph, device)),
+          undefined,
+          clip,
+          BOX_GREY,
+          Math.max(paint.fill?.alpha ?? 0, paint.stroke?.alpha ?? 0),
+        );
       }
       return;
     }
