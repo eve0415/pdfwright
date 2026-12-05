@@ -37,7 +37,7 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
 });
 
 /**
- * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject,, a fill of a device-space path at an sRGB colour and an alpha from 0 to 255 through the guard band, the coverage mode the path's winding allows, the clip and the charges a fill pays, and the paint's draw event sequence.
+ * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, a fill of a device-space path at an sRGB colour and an alpha from 0 to 255 through the guard band, the coverage mode the path's winding allows, the clip and the charges a fill pays, and the paint's draw event sequence.
  */
 export interface PageRender {
   readonly target: CompositeTarget;
