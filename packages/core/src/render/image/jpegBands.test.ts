@@ -4,12 +4,13 @@ import type { RenderPageOptions } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { decodeJpegRows } from '../../jpeg/decodeJpeg.ts';
 import { grey, imageObject, PLACEHOLDER, rgbaRows } from '../../testing/imagePage.ts';
-import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, layout, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, layout, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { renderPageObserved } from '../renderPage.ts';
+import { renderPage, renderPageObserved } from '../renderPage.ts';
 
 // A three-component JPEG of 200 by 40 samples, luma sampled 2 by 2 and both chroma components 1 by 1, so that an MCU is 16 by 16 samples and an MCU row 16 rows: 13 MCUs across and 3 down, the last column and row of MCUs padded past the image (ITU-T T.81 (1992), A.2.4).
 const WIDTH = 200;
@@ -49,30 +50,44 @@ const SEQUENTIAL = dcJpeg({ width: WIDTH, height: HEIGHT, sampling: SAMPLING, di
 
 // The same data units as a progressive frame (SOF2) with one interleaved DC first scan of all three components (G.1.2.1), which keeps the coefficients of every data unit of the padded grids until its rows are read.
 const COMPONENTS = SAMPLING.map((factors, index) => [index + 1, factors, 0]);
-const PROGRESSIVE = jpeg(
-  [
-    Q_EIGHT,
-    DC_CATEGORIES,
-    sof({ height: HEIGHT, width: WIDTH, components: COMPONENTS, marker: 0xc2 }),
-    sos(
-      COMPONENTS.map(([id = 0]) => [id, 0x00]),
-      [0, 0, 0],
-    ),
-  ],
-  entropyBytes(DIFFERENCES.map(dcBits).join('')),
-);
+const PROGRESSIVE_HEADERS = [
+  Q_EIGHT,
+  DC_CATEGORIES,
+  sof({ height: HEIGHT, width: WIDTH, components: COMPONENTS, marker: 0xc2 }),
+  sos(
+    COMPONENTS.map(([id = 0]) => [id, 0x00]),
+    [0, 0, 0],
+  ),
+];
+const DC_ENTROPY = entropyBytes(DIFFERENCES.map(dcBits).join(''));
+const PROGRESSIVE = jpeg(PROGRESSIVE_HEADERS, DC_ENTROPY);
+
+// The same frame in two scans: the DC scan, then a first AC scan of coefficients 1 to 63 of the luma component alone (G.1.1.1.1), non-interleaved over its 25 by 5 data units, ceil(200 / 8) by ceil(40 / 8) (A.2.2), each coding only an end-of-block, the one-bit code 0 of AC_EOB, so that every AC coefficient stays 0 and the samples are those of the one-scan frame.
+// Against PROGRESSIVE it adds AC_EOB's 22 bytes, the scan header's 10 and 125 bits of entropy-coded data padded to 16 bytes: 48 bytes, 374 in all against 326.
+const TWO_SCANS = jpeg([AC_EOB, ...PROGRESSIVE_HEADERS], [...DC_ENTROPY, ...sos([[1, 0x00]], [1, 63, 0]), ...entropyBytes('0'.repeat(125))]);
 
 // The image drawn over a page of 50 by 10 points at 72 pixels per inch: reduced fourfold along both axes, so that it is decoded at full scale, eight being the least reduction along both that decodes at an eighth; each pixel then covers 4 by 4 samples of one data unit.
 const IMAGE = `/Width ${String(WIDTH)}/Height ${String(HEIGHT)}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode`;
 
-const draw = (data: Uint8Array, options: RenderPageOptions = {}) => {
-  const memories: Array<RenderMemory> = [];
-  const document = loadDocument(
+const documentOf = (data: Uint8Array) =>
+  loadDocument(
     textPdfBytes({
       pages: [{ content: '50 0 0 10 0 0 cm /Im1 Do', resources: '/XObject<</Im1 100 0 R>>', entries: '/CropBox[0 0 50 10]' }],
       objects: [imageObject(100, IMAGE, data)],
     }),
   );
+
+// What renderPage charges a budget for the page that draws `data`, and the page it draws.
+const charged = (data: Uint8Array) => {
+  const document = documentOf(data);
+  const budget = createBudget([document]);
+  const page = budget.run(() => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent' }));
+  return { processed: budget.processedBytes.spent, page };
+};
+
+const draw = (data: Uint8Array, options: RenderPageOptions = {}) => {
+  const memories: Array<RenderMemory> = [];
+  const document = documentOf(data);
   const page = renderPageObserved(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent', ...options }, memory => {
     memories.push(memory);
   });
@@ -156,5 +171,18 @@ describe('the coefficients of a progressive JPEG drawn row by row', () => {
     const { page } = draw(PROGRESSIVE, { maxCoefficientBytes: COEFFICIENTS - 1 });
     expect([...page.rgba]).toStrictEqual(filled(PLACEHOLDER));
     expect(page.warnings).toStrictEqual([overLimit('max-coefficient-bytes')]);
+  });
+
+  it('charges the frame its coefficient bytes for each of its scans before its first row', () => {
+    const { jpeg: decoded } = decodeJpegRows(TWO_SCANS);
+    const one = charged(PROGRESSIVE);
+    const two = charged(TWO_SCANS);
+    // Both draw the same samples. The two-scan frame reads 48 encoded bytes more, its Length of 374 having as many digits as 326, and is charged its 29,952 coefficient bytes twice where the one-scan frame is charged them once: 48 + 29,952 = 30,000.
+    expect({
+      frame: [decoded.scans, decoded.coefficientBytes],
+      rgba: [[...one.page.rgba], [...two.page.rgba]],
+      warnings: [one.page.warnings, two.page.warnings],
+      more: two.processed - one.processed,
+    }).toStrictEqual({ frame: [2, COEFFICIENTS], rgba: [DRAWN, DRAWN], warnings: [[], []], more: 48 + COEFFICIENTS });
   });
 });
