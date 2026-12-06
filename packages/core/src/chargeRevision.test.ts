@@ -102,6 +102,14 @@ const expectedInputs = {
   eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   offPageImageArraysSource: '24dfe69d724d58cb72026ee0628d5ea51c6d334c96e4e7786e985f577338e1a6',
+  matteJpegSource: '90515d54bfe15f87b670adfc252a1c0fb29f0d1a5a3623b31f87a1131025fae4',
+  clippedImageRowsSource: '47ec7be86c7511a6c7df010edbdb58f3ba906e5fc11c094ca4a928171464e350',
+  reducedOneBitImageSource: 'e6d5a3397f476b8d0197fe9ac98a6953a975195579a8a64fd26fbe939ce6f7bf',
+  reducedIndexedImageSource: 'c99cbaa9a133210b8d8fe43cad68704f3be815ba628232829649b6944f875572',
+  stencilImageSource: '4dbec21cc712205b25a0cb6ef50de5010d10e443efab50736e2c75dec1522217',
+  twiceDrawnImageSource: '99402e3a16a05a75f96ca2171fc8466c7ae962d1ab834854418066a175fec018',
+  deviceNImageSource: '9516128fc70692af0732b0d1d4b0a35fb38c6b84504a43dc0c5f97e7b9dc5164',
+  largeRowCacheSource: '06f6b89f08812cc1655b9d14c3eb06e980807648ad726f1cf76fb5250cbeeb1a',
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
   textClipMaskSource: 'a1830c3e3dc38a537197ea6eda1cffca15962da673ac844ca21bdee3a3678ba2',
@@ -894,6 +902,96 @@ const eighthJpegSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// The page of eighthJpegSoftMaskSource with a Matte on the SMask of the JPEG's size: a Matte is removed only beside a mask read row by row with its image (ISO 32000-1:2008, 11.6.5.3), so the JPEG is decoded and charged at its full 16 by 16 samples rather than at an eighth, and its mask is read in step with it.
+const matteJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 2 0 0 2 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/SMask 11 0 R',
+      dcJpeg({ width: 16, height: 16, differences: [20, -35, 50, -12] }),
+    ),
+    {
+      number: 11,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Matte[0.25]',
+        Uint8Array.from({ length: 256 }, (_, index) => (index * 71 + 40) % 256),
+      ),
+    },
+  ]);
+
+// An unfiltered DeviceGray image of 80 by 24 samples drawn over 40 by 24 points from the page's bottom left corner under the clip `0 0 4 2 re W n`: its cells reach rows 21 to 23 and the first 10 samples of each, and rows 0 to 20 above them are read and charged ROW_BYTES each but no cells.
+const clippedImageRowsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 0 0 4 2 re W n 40 0 0 24 0 0 cm /Im Do Q', [
+    imageObject(
+      '/Width 80/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.from({ length: 1920 }, (_, index) => (index * 53 + 19) % 256),
+    ),
+  ]);
+
+// An unfiltered DeviceGray image of 24 by 12 samples of 1 bit drawn reduced onto 6 by 3 pixels: a reduced image averages its samples as 8-bit codes, so its converter is built on 256 codes rather than its 2.
+const reducedOneBitImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 6 0 0 3 4 9 cm /Im Do Q', [
+    imageObject(
+      '/Width 24/Height 12/ColorSpace/DeviceGray/BitsPerComponent 1',
+      Uint8Array.from({ length: 36 }, (_, index) => (index * 97 + 13) % 256),
+    ),
+  ]);
+
+// An unfiltered Indexed image of 12 by 8 samples of 2 bits over a DeviceRGB lookup of 4 colours, drawn reduced onto 4 by 2 pixels: its converter is built on its 4 indices, at its own 2 bits, though it is reduced, and each of its 8 rows charges its 12 samples as cells, one a sample, not one for each component of the colour it indexes.
+const reducedIndexedImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 2 6 9 cm /Im Do Q', [
+    imageObject(
+      '/Width 12/Height 8/ColorSpace[/Indexed/DeviceRGB 3<FF000000FF000000FFC08040>]/BitsPerComponent 2',
+      Uint8Array.from({ length: 24 }, (_, index) => (index * 71 + 29) % 256),
+    ),
+  ]);
+
+// A stencil mask (ISO 32000-1:2008, 8.9.6.2) of 16 by 8 samples painted blue, enlarged over 32 by 16 pixels: each of its 8 rows charges its 16 samples as cells.
+const stencilImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 0 0 1 rg 32 0 0 16 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 8/ImageMask true',
+      Uint8Array.from({ length: 16 }, (_, index) => (index * 89 + 7) % 256),
+    ),
+  ]);
+
+// An unfiltered DeviceGray image of 4 by 3 samples with a Decode array, drawn twice: its dictionary is read, and the 2 items of its Decode charged, at its first paint only, and its declared 12 bytes are charged to the image budget once.
+const twiceDrawnImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 12 4 4 cm /Im Do Q q 16 0 0 12 20 14 cm /Im Do Q', [
+    imageObject(
+      '/Width 4/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[1 0]',
+      Uint8Array.from({ length: 12 }, (_, index) => (index * 53 + 19) % 256),
+    ),
+  ]);
+
+// A DeviceN image of 3 by 1 samples of five colorants, whose tint transform is a Type 4 function, enlarged over 30 by 10 pixels: a converter of more than four components keeps no cache, so each of its 3 cells is charged CONVERSION_BYTES as it is converted.
+const deviceNImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 10 5 5 cm /Im Do Q', [
+    imageObject(
+      '/Width 3/Height 1/ColorSpace[/DeviceN[/A/B/C/D/E]/DeviceGray 11 0 R]/BitsPerComponent 8',
+      Uint8Array.of(10, 200, 30, 90, 250, 140, 20, 60, 180, 0, 75, 255, 5, 120, 33),
+    ),
+    { number: 11, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1]/Range[0 1]', '{ add add add add 5 div }') },
+  ]);
+
+// A Flate DeviceRGB image of 200 by 200 samples in three colours, columns 0 to 49, 50 to 129 and 130 to 199, drawn at its size on a page of 200 by 200 points: its 40,000 cells size its row converter's cache at the most it takes, 65,536 slots, charged 1,024 bytes.
+const largeRowCacheSource = (): Uint8Array<ArrayBuffer> => {
+  const colours = [
+    [200, 30, 10],
+    [15, 160, 90],
+    [40, 70, 230],
+  ] as const;
+  const row = Array.from({ length: 200 }, (_, column) => colours[column < 50 ? 0 : column < 130 ? 1 : 2]).flat();
+  return onePage('/XObject<</Im 10 0 R>>', 'q 200 0 0 200 0 0 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 200/Height 200/ColorSpace/DeviceRGB/BitsPerComponent 8',
+        Uint8Array.from(Array.from({ length: 200 }, () => row).flat()),
+      ),
+    },
+  ]);
+};
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1316,6 +1414,14 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
     parentChainSource: parentChainSource(),
     offPageImageArraysSource: offPageImageArraysSource(),
+    matteJpegSource: matteJpegSource(),
+    clippedImageRowsSource: clippedImageRowsSource(),
+    reducedOneBitImageSource: reducedOneBitImageSource(),
+    reducedIndexedImageSource: reducedIndexedImageSource(),
+    stencilImageSource: stencilImageSource(),
+    twiceDrawnImageSource: twiceDrawnImageSource(),
+    deviceNImageSource: deviceNImageSource(),
+    largeRowCacheSource: largeRowCacheSource(),
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
@@ -1523,6 +1629,15 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.eighthJpegSoftMask': drawn(inputs.eighthJpegSoftMaskSource),
     'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
     'renderPage.offPageImageArrays': drawn(inputs.offPageImageArraysSource),
+    'renderPage.matteJpeg': drawn(inputs.matteJpegSource),
+    'renderPage.clippedImageRows': drawn(inputs.clippedImageRowsSource),
+    'renderPage.reducedOneBitImage': drawn(inputs.reducedOneBitImageSource),
+    'renderPage.reducedIndexedImage': drawn(inputs.reducedIndexedImageSource),
+    'renderPage.stencilImage': drawn(inputs.stencilImageSource),
+    'renderPage.twiceDrawnImage': drawn(inputs.twiceDrawnImageSource),
+    'renderPage.twiceDrawnImageBytes': drawnImageBytes(inputs.twiceDrawnImageSource),
+    'renderPage.deviceNImage': drawn(inputs.deviceNImageSource),
+    'renderPage.largeRowCache': drawn(inputs.largeRowCacheSource),
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
     'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
