@@ -515,3 +515,34 @@ export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions)
 /** Inflates borrowed encoded stream data under the chunked output limit. */
 export const inflateStreamChunks = (data: StreamBytes, options?: Omit<ChunkedInflateOptions, 'copyInput'>): Generator<Uint8Array<ArrayBuffer>> =>
   scanThenDecodeChunks(data, maxOutputBytes(options), options);
+
+const decodeChunksOnce = function* (
+  data: StreamBytes,
+  limit: number,
+  meter: WorkMeter | undefined,
+  onWarning: ((warning: FlateWarning) => void) | undefined,
+): Generator<Uint8Array<ArrayBuffer>, void, undefined> {
+  const warnings: Array<FlateWarning> = [];
+  for (const chunk of decodeChunks(data, limit, warnings)) {
+    meter?.charge(chunk.byteLength);
+    yield chunk;
+  }
+  for (const warning of warnings) {
+    onWarning?.(warning);
+  }
+};
+
+/**
+ * Inflates borrowed encoded stream data in one pass, where `inflateStreamChunks` inflates it twice to report the trailer warnings before the first chunk.
+ * Each chunk of at most 64 KiB is yielded as it is produced, so the chunks before damage reach the caller before the ParseError for it is thrown, and each is charged to `meter` by its byteLength before it is yielded.
+ * The trailer warnings (RFC 1950, 2.2) go to `onWarning` after the last chunk, and none is reported for a stream that throws.
+ * At most `maxOutputBytes` bytes are yielded in total, and output past it throws ResourceLimitError with reason `max-output-bytes`, as `inflateStreamChunks` does; `maxOutputBytes` is validated when called, before iteration starts.
+ */
+export const inflateStreamChunksOnce = (
+  data: StreamBytes,
+  options: {
+    readonly maxOutputBytes: number;
+    readonly meter: WorkMeter | undefined;
+    readonly onWarning?: (warning: FlateWarning) => void;
+  },
+): Generator<Uint8Array<ArrayBuffer>, void, undefined> => decodeChunksOnce(data, maxOutputBytes(options), options.meter, options.onWarning);
