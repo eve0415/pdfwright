@@ -15,7 +15,6 @@ import { interpretPage, processedBytesCap } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, withCappedDocumentOperation } from '../document/documentInternals.ts';
 import { currentMeter } from '../document/operation.ts';
-import { readPageGeometry } from '../document/pageGeometry.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
@@ -33,6 +32,7 @@ import { PaintColours } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
 import { PendingWarnings, RenderWarnings } from './page/renderWarnings.ts';
 import { MAX_PATH_SEGMENTS } from './path.ts';
+import { readPageGeometry } from './readPageGeometry.ts';
 import { RenderMemory } from './renderMemory.ts';
 
 export type { MissingFontReason } from './page/drawText.ts';
