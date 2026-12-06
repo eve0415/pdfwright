@@ -2,7 +2,7 @@
 
 ## Converting to CMYK
 
-`convertToCmyk` takes a caller-supplied RGB source ICC profile and a caller-supplied output-class CMYK ICC profile. No profile is assumed for DeviceRGB, and `srgbProfileBytes()` supplies the bundled sRGB profile when DeviceRGB colours are sRGB.
+`convertToCmyk` takes a caller-supplied RGB source ICC profile and a caller-supplied output-class CMYK ICC profile. No profile is assumed for DeviceRGB, and `srgbProfileBytes()` supplies the bundled sRGB profile when DeviceRGB colours are sRGB. Rendering (`@pdfwright/core/render`) assumes the built-in CMYK profile for DeviceCMYK when a page has no DefaultCMYK and its file has no usable output intent, while conversion to CMYK and the PDF/X checks assume no profile.
 
 It converts reachable RGB and calibrated paints in page content, forms, images, patterns, shadings, transparency groups and annotation appearances, and its report separates those changes.
 

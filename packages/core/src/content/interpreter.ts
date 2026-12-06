@@ -88,6 +88,21 @@ export const MAX_CLIP_GLYPHS = 262_144;
 /** The processed bytes a glyph kept in a clip is charged: the six 8-byte numbers of the matrix it keeps, as a recorded point is charged its two coordinates. */
 export const CLIP_GLYPH_BYTES = 48;
 
+/**
+ * The bytes a glyph added to a clip is counted against `InterpretOptions.maxClipPathBytes`, from the show operator that adds it until the clip node that keeps it is dropped: the glyph's entry, its matrix and its slot in the node's array.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, at a paint after ET, with 10,000 to 60,000 glyphs of one string kept in a text clip against the same string in render mode 0: 159 to 164 bytes a glyph.
+ */
+export const CLIP_GLYPH_HEAP_BYTES = 164;
+
+/** The default for `InterpretOptions.maxClipPaths`: 65,536 clipping paths, about 37 MB of heap at CLIP_PATH_BYTES and one point each. */
+export const MAX_CLIP_PATHS = 65_536;
+
+/**
+ * The processed bytes a clipping path kept for a draw handler is charged as a node of the clip, beside the PATH_POINT_BYTES of each point of its path: the heap the node, its path and the path's two typed arrays hold.
+ * Measured under V8 in Node 26 as heap and ArrayBuffer bytes after a forced collection, with 200,000 nodes kept against the same content keeping none: 560, 576 and 608 bytes a node for paths of one, two and four points, which is 544 beside the 16 charged for each point. A text clip holds about 240 bytes beside CLIP_GLYPH_HEAP_BYTES for each glyph, against this and CLIP_GLYPH_BYTES for each glyph.
+ */
+export const CLIP_PATH_BYTES = 544;
+
 const ISOLATED = pdfName('I').bytes;
 const KNOCKOUT = pdfName('K').bytes;
 const LINE_WIDTH = pdfName('LW').bytes;
@@ -471,6 +486,8 @@ export interface InterpretHandlers {
   readonly fontKey?: (key: string) => InterpretControl;
   /** Called with what a renderer draws; without it nothing it alone needs is read, kept or charged. */
   readonly draw?: (event: DrawEvent) => InterpretControl;
+  /** Called with each warning, in the order `InterpretResult.warnings` would list it, instead of adding it there, so that the interpretation keeps none; `complete` is unchanged by it. */
+  readonly warning?: (warning: InspectWarning) => void;
 }
 
 export interface InterpretOptions extends InterpretHandlers {
@@ -484,6 +501,16 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxPathPoints?: number;
   /** The glyphs text in render modes 4 to 7 adds to clips for a draw handler over a page, counting text in Type 3 glyph procedures, forms and patterns each time it is drawn, MAX_CLIP_GLYPHS by default; past it ResourceLimitError `clip-glyphs` is thrown. */
   readonly maxClipGlyphs?: number;
+  /** The clipping paths a draw handler is given that the page keeps at once, every path and text clip and every form's and tiling cell's BBox, counting those of every stream drawing the current one, MAX_CLIP_PATHS by default; past it ResourceLimitError `clip-paths` is thrown. A clipping path is kept until Q or the end of its stream. */
+  readonly maxClipPaths?: number;
+  /**
+   * The bytes the paths of the clipping paths counted by `maxClipPaths` hold at once: each path's verbs, one byte a verb, a move included, and points, 16 bytes each, as its RawPath keeps them from the node's clip event until Q or the end of its stream drops the node, and CLIP_GLYPH_HEAP_BYTES for each glyph of a text clip, from the show operator that adds it, in the text object of the current stream or of a stream drawing it, until its node is dropped or its text object or stream ends without making one; none for a node's own record. Past it ResourceLimitError `clip-paths` is thrown, before the node or the glyphs are kept or charged. Absent, the paths' bytes are not bounded apart from the nodes' count and `maxPathPoints`, and the glyphs apart from `maxClipGlyphs`.
+   */
+  readonly maxClipPathBytes?: number;
+  /** The most lines, curves and closing lines a draw handler can draw of one clipping path: a clipping path of more is given to it with every verb and no points, which holds and is counted against `maxClipPathBytes` as its verbs only. Absent, every clipping path keeps its points. */
+  readonly maxDrawnClipSegments?: number;
+  /** The most lines, curves and closing lines a draw handler can draw of one painted path: a path of more is given to it in its paint event with every verb and no points, so that only its verbs are copied from the path as content built it. Absent, every painted path keeps its points. */
+  readonly maxDrawnPathSegments?: number;
   /** The operations a page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. */
   readonly maxOperations?: number;
   /**
@@ -491,6 +518,10 @@ export interface InterpretOptions extends InterpretHandlers {
    * The operation count does not see bytes that produce no operations, such as comments, so a large form drawn many times would otherwise cost unbounded time.
    */
   readonly maxContentBytes?: number;
+  /**
+   * The decoded bytes of form, pattern cell and annotation content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. Absent, kept content is bounded by `maxContentBytes` alone.
+   */
+  readonly maxKeptContentBytes?: number;
   /** Maximum glyphs text-show events may deliver for a page; default 1,000,000. */
   readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
@@ -512,6 +543,17 @@ export type InterpreterLimits = Required<Pick<InterpretOptions, 'maxContentBytes
 
 const refusedLimit = (caller: string, name: string, value: unknown): InvalidArgumentError =>
   new InvalidArgumentError(`${caller}: ${name} ${shownValue(value)} is not a non-negative safe integer`);
+
+// A limit of interpretPage that bounds nothing when absent.
+const optionalLimit = (name: string, value: unknown): number | undefined => {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw refusedLimit('interpretPage', name, value);
+  }
+  return value;
+};
 
 /**
  * The limits of the content interpreter, with defaults applied: `maxOperations` and `maxContentBytes` from `options`, or MAX_OPERATIONS and MAX_CONTENT_BYTES.
@@ -954,6 +996,8 @@ interface Nested {
   readonly scope: Scope;
   /** An annotation appearance starts with no marked-content sequence open; other streams continue those of the stream that draws them. */
   readonly markedContent: 'inherit' | 'fresh';
+  /** The clip of a form's or a tiling cell's BBox, kept as a node of the clip while the stream runs and reported to a draw handler as the stream's first event, so that content the handler cannot read there ends the stream and not the one drawing it. */
+  readonly boxClip?: DrawClip | undefined;
 }
 
 /** How a form-like stream is drawn: under which source, in which starting state, with which enclosing sources. */
@@ -1020,8 +1064,20 @@ class Interpreter {
   private readonly draw: ((event: DrawEvent) => InterpretControl) | undefined;
   private readonly maxPathPoints: number;
   private readonly maxClipGlyphs: number;
-  // The glyphs added to clips so far on the page, which glyph procedures do not reset as they reset shownGlyphs.
+  // The glyphs added to clips so far on the page, in every stream, which nothing resets; unlike shownGlyphs, it counts text in glyph procedures too.
   private clipGlyphCount = 0;
+  private readonly maxClipPaths: number;
+  // The clip nodes kept on the page, in the current state, the states q saved and the states of the streams drawing the current one; and, for each state q saved, the count when it was saved, which Q restores.
+  private clipNodes = 0;
+  private clipMarks: Array<number> = [];
+  // The bytes the paths of those nodes keep, and the bytes when each state was saved, beside clipMarks.
+  private readonly maxClipPathBytes: number | undefined;
+  private readonly maxDrawnClipSegments: number | undefined;
+  private readonly maxDrawnPathSegments: number | undefined;
+  private clipPathBytes = 0;
+  private clipByteMarks: Array<number> = [];
+  // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
+  private pendingClipGlyphs = 0;
   private drawSequence = 0;
   private rawPath: PathRecorder | undefined = undefined;
   private recorded: RawPath | undefined = undefined;
@@ -1058,6 +1114,8 @@ class Interpreter {
   // The forms decoded once, by reference, and the decoded content of those decoded again with what decoding its data charged, which later draws read and charge instead of decoding it again. Both hold what references resolve to at `keptRevision`, and an edit of the document's objects drops them.
   private decodedOnce = new Set<string>();
   private keptContent = new Map<string, KeptContent>();
+  private keptBytes = 0;
+  private readonly maxKeptContentBytes: number | undefined;
   private keptRevision: number;
   // The draws of forms already run, when forms are run once for each state; the number of the streams being drawn; the Type 3 glyph text paints made in a colour, which tell a run that made one; the reads of streams an edit set or added, which tell a run that read one; the unreadable errors swallowed from a paint handler, which cut a stream's run short, and from a font load, which can call the caller's CMap provider, either of which may succeed at the next draw; and the fewest sources of a paint event made since the innermost run began.
   private readonly memo: FormMemo | undefined;
@@ -1092,6 +1150,29 @@ class Interpreter {
       throw refusedLimit('interpretPage', 'maxClipGlyphs', maxClipGlyphs);
     }
     this.maxClipGlyphs = maxClipGlyphs;
+    const maxClipPaths: unknown = options.maxClipPaths ?? MAX_CLIP_PATHS;
+    if (typeof maxClipPaths !== 'number' || !Number.isSafeInteger(maxClipPaths) || maxClipPaths < 0) {
+      throw refusedLimit('interpretPage', 'maxClipPaths', maxClipPaths);
+    }
+    this.maxClipPaths = maxClipPaths;
+    this.maxClipPathBytes = optionalLimit('maxClipPathBytes', options.maxClipPathBytes);
+    this.maxDrawnClipSegments = optionalLimit('maxDrawnClipSegments', options.maxDrawnClipSegments);
+    this.maxDrawnPathSegments = optionalLimit('maxDrawnPathSegments', options.maxDrawnPathSegments);
+    this.maxKeptContentBytes = optionalLimit('maxKeptContentBytes', options.maxKeptContentBytes);
+  }
+
+  // Counts a clip node against maxClipPaths and the bytes its path or glyphs keep against maxClipPathBytes, and charges it, before it is kept; a text clip's glyphs leave pendingClipGlyphs as its node counts them.
+  private keepClipNode(clip: DrawClip): void {
+    if (this.clipNodes >= this.maxClipPaths) {
+      throw new ResourceLimitError('clip-paths', `a page keeps more than ${String(this.maxClipPaths)} clipping paths`);
+    }
+    const bytes = clip.kind === 'path' ? clip.path.verbs.byteLength + clip.path.points.byteLength : clip.glyphs.length * CLIP_GLYPH_HEAP_BYTES;
+    if (this.maxClipPathBytes !== undefined && this.clipPathBytes + this.pendingClipGlyphs * CLIP_GLYPH_HEAP_BYTES + bytes > this.maxClipPathBytes) {
+      throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path`);
+    }
+    currentMeter().charge(CLIP_PATH_BYTES);
+    this.clipNodes++;
+    this.clipPathBytes += bytes;
   }
 
   // The clip of a form's or a tiling cell's BBox under the matrix that maps it to page space (8.10.1; 8.7.3.1, Table 75).
@@ -1116,6 +1197,7 @@ class Interpreter {
 
   // Adds a clipping path to the state's drawClip and reports it.
   private addDrawClip(clip: DrawClip, context: PaintContext): void {
+    this.keepClipNode(clip);
     this.state = { ...this.state, drawClip: clip };
     stopAt(this.draw?.({ kind: 'clip', clip, context, sequence: this.drawSequence++ }));
   }
@@ -1135,8 +1217,18 @@ class Interpreter {
     return this.memo === undefined ? result : { ...result, formReuse: { skipped: this.skippedDraws, pastBounds: this.drawsPastBounds } };
   }
 
+  // Gives a warning to the warning handler, or keeps it for the result.
+  private report(warning: InspectWarning): void {
+    const { warning: handler } = this.handlers;
+    if (handler === undefined) {
+      this.warnings.push(warning);
+    } else {
+      handler(warning);
+    }
+  }
+
   warn(code: InspectWarningCode, detail: string, incomplete: boolean): void {
-    this.warnings.push({ code, detail });
+    this.report({ code, detail });
     if (incomplete) {
       this.complete = false;
     }
@@ -1151,7 +1243,7 @@ class Interpreter {
     for (const warning of membership.warnings) {
       if (!this.reportedWarnings.has(warning)) {
         this.reportedWarnings.add(warning);
-        this.warnings.push(warning);
+        this.report(warning);
       }
     }
     this.complete &&= membership.complete;
@@ -1228,13 +1320,16 @@ class Interpreter {
     }
   }
 
-  run(streams: ReadonlyArray<StreamBytes>, scope: Scope): void {
+  run(streams: ReadonlyArray<StreamBytes>, scope: Scope, boxClip?: DrawClip): void {
     // Bytes that produce no operations, such as comments, are invisible to maxOperations, so the bytes lexed are bounded apart.
     this.contentBytes += streams.reduce((sum, stream) => sum + stream.byteLength, 0);
     if (this.contentBytes > this.maxContentBytes) {
       throw new ResourceLimitError('max-content-bytes', `the page interprets more than maxContentBytes (${String(this.maxContentBytes)} bytes) of content`);
     }
     try {
+      if (boxClip !== undefined) {
+        stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
+      }
       const step = new Step(scope);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
       for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken)) {
@@ -1759,10 +1854,7 @@ class Interpreter {
         () => ({ kind: 'begin-tiling', pattern: stream, reference, paint: drawn, alpha, coloured: base === undefined, state, hidden: hidden !== false }),
         'end-tiling',
         () => {
-          if (boxClip !== undefined) {
-            stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
-          }
-          this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit' });
+          this.nested(step.where, { value: reference, data, scope, markedContent: 'inherit', boxClip });
         },
       );
     }
@@ -1817,6 +1909,7 @@ class Interpreter {
       this.keptRevision = this.document.objects.objectRevision;
       this.decodedOnce = new Set();
       this.keptContent = new Map();
+      this.keptBytes = 0;
     }
     // An edited or added object's stream data can be an array its caller keeps and changes, which changes what the document reads (see `LoadedDocument.set`), so it is decoded on every draw. A stream read from the input is kept, since docs/editing.md says that a change to the input made during a call may not be seen until the next call.
     const key = reference === undefined || this.document.objects.changes.has(reference.objectNumber) ? undefined : referenceKey(reference);
@@ -1842,7 +1935,10 @@ class Interpreter {
     const data = decodedBytes(this.document, stream, keeping ? counted : meter);
     if (typeof data !== 'string') {
       if (keeping) {
-        this.keptContent.set(key, { data, charged });
+        if (this.maxKeptContentBytes === undefined || this.keptBytes + data.byteLength <= this.maxKeptContentBytes) {
+          this.keptContent.set(key, { data, charged });
+          this.keptBytes += data.byteLength;
+        }
       } else if (key !== undefined && !this.active.has(key)) {
         this.decodedOnce.add(key);
       }
@@ -1906,7 +2002,7 @@ class Interpreter {
   }
 
   // Interprets a stream inside the current one, with its own graphics state stack, and restores everything the stream could change.
-  private nested(where: string, { value, data, scope, markedContent }: Nested): void {
+  private nested(where: string, { value, data, scope, markedContent, boxClip }: Nested): void {
     const key = value?.kind === 'reference' ? referenceKey(value) : undefined;
     if (key !== undefined && this.active.has(key)) {
       this.warn('content-cycle', `${where}: ${scope.label(0)} is already being drawn`, true);
@@ -1916,6 +2012,11 @@ class Interpreter {
     if (this.depth >= limit) {
       const depthReason = this.document.maxNesting <= MAX_CONTENT_DEPTH ? 'max-nesting' : 'content-stream-depth';
       throw new ResourceLimitError(depthReason, `content streams nest deeper than ${String(limit)}`);
+    }
+    // The stream's BBox node, and every node the stream makes, are dropped when it ends.
+    const { clipNodes, clipMarks, clipPathBytes, clipByteMarks, pendingClipGlyphs } = this;
+    if (boxClip !== undefined) {
+      this.keepClipNode(boxClip);
     }
     const saved = {
       state: this.state,
@@ -1942,6 +2043,8 @@ class Interpreter {
     this.textObject = undefined;
     this.state = scope.initial;
     this.stack = [];
+    this.clipMarks = [];
+    this.clipByteMarks = [];
     this.path = undefined;
     this.pendingClip = undefined;
     this.compatibility = 0;
@@ -1958,7 +2061,7 @@ class Interpreter {
     }
     this.depth++;
     try {
-      this.run([data], scope);
+      this.run([data], scope, boxClip);
       if (this.markedContent.length > this.markedFloor) {
         this.warn(
           'marked-content-unbalanced',
@@ -1985,6 +2088,11 @@ class Interpreter {
         textObject: this.textObject,
       } = saved);
       ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs } = saved);
+      this.clipNodes = clipNodes;
+      this.clipMarks = clipMarks;
+      this.clipPathBytes = clipPathBytes;
+      this.clipByteMarks = clipByteMarks;
+      this.pendingClipGlyphs = pendingClipGlyphs;
       if (key !== undefined) {
         this.active.delete(key);
       }
@@ -2030,10 +2138,7 @@ class Interpreter {
       return;
     }
     const run = (): void => {
-      if (boxClip !== undefined) {
-        stopAt(this.draw?.({ kind: 'clip', clip: boxClip, context: scope.context, sequence: this.drawSequence++ }));
-      }
-      this.nested(where, { value, data, scope, markedContent: drawing.markedContent });
+      this.nested(where, { value, data, scope, markedContent: drawing.markedContent, boxClip });
     };
     // A soft mask's group is reported by the soft mask's events.
     if (!group || source.kind === 'soft-mask') {
@@ -2071,6 +2176,10 @@ class Interpreter {
         throw new ResourceLimitError('graphics-state-depth', `graphics states nest deeper than ${String(MAX_STATE_DEPTH)}`);
       }
       this.stack.push(this.state);
+      if (this.draw !== undefined) {
+        this.clipMarks.push(this.clipNodes);
+        this.clipByteMarks.push(this.clipPathBytes);
+      }
     }
     // 8.4.4, Table 57: Q restores "the most recently saved state"; an unbalanced Q has none to restore and is ignored, as renderers ignore it in a form or an annotation appearance, where MuPDF 1.25.1 resets the state elsewhere.
     else if (operator === 'Q') {
@@ -2082,6 +2191,9 @@ class Interpreter {
         }
       }
       this.state = saved ?? this.state;
+      // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
+      this.clipNodes = this.clipMarks.pop() ?? this.clipNodes;
+      this.clipPathBytes = this.clipByteMarks.pop() ?? this.clipPathBytes;
     } else if (operator === 'cm') {
       // 8.3.4: the operand matrix is premultiplied with the CTM.
       const matrix: Matrix = [number(values, 0), number(values, 1), number(values, 2), number(values, 3), number(values, 4), number(values, 5)];
@@ -2169,6 +2281,7 @@ class Interpreter {
     else if (operator === 'BT') {
       this.setLine(IDENTITY);
       this.textClip = false;
+      this.pendingClipGlyphs -= this.clipGlyphs?.length ?? 0;
       this.clipGlyphs = undefined;
       this.textObject = this.textObjects++;
     } else if (operator === 'ET') {
@@ -2201,6 +2314,7 @@ class Interpreter {
     }
     this.textClip = false;
     if (this.clipGlyphs !== undefined) {
+      this.pendingClipGlyphs -= this.clipGlyphs.length;
       this.addDrawClip({ kind: 'glyphs', glyphs: this.clipGlyphs, parent: this.state.drawClip }, scope.context);
       this.clipGlyphs = undefined;
     }
@@ -2512,8 +2626,12 @@ class Interpreter {
       if (this.clipGlyphCount + drawn.length > this.maxClipGlyphs) {
         throw new ResourceLimitError('clip-glyphs', `a page adds more than ${String(this.maxClipGlyphs)} glyphs to clips`);
       }
+      if (this.maxClipPathBytes !== undefined && this.clipPathBytes + (this.pendingClipGlyphs + drawn.length) * CLIP_GLYPH_HEAP_BYTES > this.maxClipPathBytes) {
+        throw new ResourceLimitError('clip-paths', `the clipping paths a page keeps hold more than ${String(this.maxClipPathBytes)} bytes of path and glyphs`);
+      }
       currentMeter().charge(drawn.length * CLIP_GLYPH_BYTES);
       this.clipGlyphCount += drawn.length;
+      this.pendingClipGlyphs += drawn.length;
       this.clipGlyphs ??= [];
       for (const glyph of drawn) {
         this.clipGlyphs.push(glyph);
@@ -2843,6 +2961,15 @@ class Interpreter {
     return this.recorded;
   }
 
+  // The recorded path as a draw handler is given it: without its points when it has more lines, curves and closing lines than `most`, since such a path is refused from its verbs alone, its verbs then taken from the copy already made or else copied alone; the copy without points is not kept, so that a paint and a clip of the same path, whose bounds differ, each get their own.
+  private drawnPath(raw: PathRecorder, most: number | undefined): RawPath {
+    if (most === undefined || raw.segments <= most) {
+      return this.recordedPath(raw);
+    }
+    const { recorded } = this;
+    return recorded === undefined ? raw.verbsOnly() : { matrix: recorded.matrix, verbs: recorded.verbs, points: new Float64Array(0) };
+  }
+
   // What a path-painting operator draws, closing the path first for s, b and b* (Table 60); nothing when no path was built.
   private pathShape(operator: string): DrawShape | undefined {
     const raw = this.rawPath;
@@ -2853,7 +2980,7 @@ class Interpreter {
       raw.close();
       this.recorded = undefined;
     }
-    return { kind: 'path', path: this.recordedPath(raw), rule: EVEN_ODD_PAINTS.has(operator) ? 'even-odd' : 'nonzero' };
+    return { kind: 'path', path: this.drawnPath(raw, this.maxDrawnPathSegments), rule: EVEN_ODD_PAINTS.has(operator) ? 'even-odd' : 'nonzero' };
   }
 
   // 8.5.4: "After the path has been painted, the clipping path in the graphics state shall be set to the intersection of the current clipping path and the newly constructed path."
@@ -2861,7 +2988,10 @@ class Interpreter {
     if (this.pendingClip !== undefined && this.path !== undefined) {
       this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
       if (this.rawPath !== undefined) {
-        this.addDrawClip({ kind: 'path', path: this.recordedPath(this.rawPath), rule: this.pendingClip, parent: this.state.drawClip }, scope.context);
+        this.addDrawClip(
+          { kind: 'path', path: this.drawnPath(this.rawPath, this.maxDrawnClipSegments), rule: this.pendingClip, parent: this.state.drawClip },
+          scope.context,
+        );
       }
     }
     this.pendingClip = undefined;
@@ -2952,7 +3082,15 @@ class Interpreter {
         hidden,
         skippable: hidden !== false,
       };
-      this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
+      // With a draw handler, an error read as unreadable content, from the draw handler or another, ends the appearance as it ends a content stream, and the next annotation is drawn; without one, such an error leaves as it did before draw events existed.
+      try {
+        this.drawForm(where, { value, stream, parentScope: pageScope, drawing, decoded });
+      } catch (error: unknown) {
+        if (this.draw === undefined || !unreadable(error)) {
+          throw error;
+        }
+        this.warn('content-unreadable', `${where} cannot be drawn further: ${error.message}`, true);
+      }
     }
   }
 

@@ -1,7 +1,8 @@
 import type { IccProfile } from '../../icc/iccProfile.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
-import type { RenderColourWarning, RenderSpace } from './renderColour.ts';
+import type { RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -18,6 +19,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { InvalidProfileError } from '../../error/invalidProfileError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
@@ -75,6 +77,7 @@ interface Painted {
 // The fill space and colour of each fill a page paints, resolved as a renderer resolves them, with the warnings resolving gave.
 const paintsOf = (
   input: TextPdf,
+  options?: RenderColoursOptions,
 ): { readonly paints: Array<Painted>; readonly warnings: ReadonlyArray<RenderColourWarning>; readonly colours: RenderColours } =>
   inOperation(() => {
     const document = loadDocument(textPdfBytes(input));
@@ -82,7 +85,7 @@ const paintsOf = (
     if (internals === undefined) {
       throw new Error('the document has no internals');
     }
-    const colours = new RenderColours(internals);
+    const colours = new RenderColours(internals, options);
     const paints: Array<Painted> = [];
     interpretPage(internals, 0, {
       paint: event => {
@@ -103,8 +106,13 @@ const shown = ({ space, components }: Painted): Array<number> | string =>
   space.kind === 'colour' ? inOperation(() => rgb(space.toSrgb(components))) : space.kind;
 
 // Each fill of `content` against the page resources and objects, as sRGB levels or the kind of space that paints no colour.
-const fills = (content: string, resources = '', objects: ReadonlyArray<TestObject> = [], catalog = ''): Array<Array<number> | string> =>
-  paintsOf({ pages: [{ content, resources }], objects, catalog }).paints.map(shown);
+const fills = (
+  content: string,
+  resources = '',
+  objects: ReadonlyArray<TestObject> = [],
+  catalog = '',
+  options?: RenderColoursOptions,
+): Array<Array<number> | string> => paintsOf({ pages: [{ content, resources }], objects, catalog }, options).paints.map(shown);
 
 // Pattern spaces nested `depth` deep through indirect objects, ending in DeviceRGB.
 const nested = (depth: number): Array<TestObject> =>
@@ -178,6 +186,27 @@ const deviceN = (count: number): Extract<RenderSpace, { kind: 'colour' }> =>
       },
     ],
   );
+
+// A Separation space over DeviceGray whose type 2 tint transform gives the tint itself.
+const MAGENTA = '[/Separation/Magenta/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]';
+
+// What converting A's first colour again charges, after 512 colours in A and `inB` in B, two spaces of one resolver painting MAGENTA.
+const firstColourCharge = (inB: number): number => {
+  const { paints } = paintsOf({
+    pages: [{ content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f', resources: `/ColorSpace<</A${MAGENTA}/B${MAGENTA}>>` }],
+  });
+  const [a, b] = paints.map(paint => paint.space);
+  if (a?.kind !== 'colour' || b?.kind !== 'colour') {
+    throw new Error('the spaces convert no colours');
+  }
+  for (let index = 0; index < 512; index++) {
+    chargesOf(a, [[index / 10_000]]);
+  }
+  for (let index = 0; index < inB; index++) {
+    chargesOf(b, [[index / 10_000]]);
+  }
+  return chargesOf(a, [[0]])[0] ?? -1;
+};
 
 // Eight tints whose key is 64 characters: 10,000,000 + `index`, then seven of 1,000,000.
 const spelledTints = (index: number): Array<number> => [10_000_000 + index, ...Array.from({ length: 7 }, () => 1_000_000)];
@@ -647,6 +676,33 @@ describe('edges of the rules', () => {
   });
 });
 
+// What the resolver keeps counted, resolving with no resources `count` CalGray spaces, then a space refused for what it counts, then one CalGray space more: after the spaces, after the refused one and after the last; and what one CalGray space alone counts.
+const keptAroundRefused = (count: number): { readonly kept: ReadonlyArray<number>; readonly one: number } =>
+  inOperation(() => {
+    const objects: Array<TestObject> = Array.from({ length: count + 1 }, (_, index) => ({
+      number: 100 + index,
+      body: `[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma ${(1 + index / 1000).toFixed(3)}>>]`,
+    }));
+    objects.push({ number: 9000, body: blackSeparation(16 * 1024 * 1024) });
+    const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const space = (number: number): PdfObject | undefined => internals.objects.deref(pdfReference(number, 0));
+    const alone = new RenderColours(internals);
+    alone.resolve(space(100), undefined);
+    const colours = new RenderColours(internals);
+    for (let index = 0; index < count; index++) {
+      colours.resolve(space(100 + index), undefined);
+    }
+    const kept = [colours.keptBytes];
+    colours.resolve(space(9000), undefined);
+    kept.push(colours.keptBytes);
+    colours.resolve(space(100 + count), undefined);
+    kept.push(colours.keptBytes);
+    return { kept, one: alone.keptBytes };
+  });
+
 describe('kept spaces', () => {
   it('counts an Indexed space as at least what it read, its whole lookup stream, though it keeps only the bytes its entries use', () => {
     // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: each keeps 3 bytes of lookup and a 4-byte colour, but counts what it read, its array of 5 values and 16 bytes of names, 816 bytes, the lookup stream's dictionary of Filter and Length, 823, and the 65,536 bytes decoded. DeviceRGB, kept by name, holds nothing.
@@ -663,6 +719,15 @@ describe('kept spaces', () => {
     });
     expect(paints.map(shown)).toStrictEqual(names.map(() => [0, 0, 0]));
     expect(colours.keptBytes).toBe(20 * (816 + 823 + 65_536));
+  });
+
+  it('counts a refused space among the 256 kept, dropping them all first when they are full', () => {
+    // After 255 spaces the refused one takes the 256th place, so the next space drops all of them; after 256 the refused one drops them all first, and the next space is kept beside it.
+    const [under, full] = [keptAroundRefused(255), keptAroundRefused(256)];
+    expect([under.kept, full.kept]).toStrictEqual([
+      [255 * under.one, 255 * under.one, under.one],
+      [256 * full.one, 0, full.one],
+    ]);
   });
 
   it('keeps no conversion of a Default space it does not use, so a space naming the same profile counts it', () => {
@@ -830,6 +895,11 @@ describe('kept spaces', () => {
     expect([miss > 0, rest]).toStrictEqual([true, [...Array.from({ length: 511 }, () => miss), 0, miss, miss, 0]]);
   });
 
+  it('keeps 1,024 colours for all its spaces together and drops them all for one more', () => {
+    // A and B are Separation spaces whose type 2 tint transform of one output charges 288 bytes for each colour it converts: 512 colours in A and 512 in B fill the bound, so A's first is still kept, and a 513th in B drops every colour, A's among them.
+    expect([firstColourCharge(512), firstColourCharge(513)]).toStrictEqual([0, 288]);
+  });
+
   it('keeps a colour whose key holds 32,768 characters and converts one whose key holds more each time', () => {
     // 4,096 tints spelled in 7 digits and one in 8, with 4,095 spaces, are 32,768 characters; 4,097 tints are 32,776.
     expect([longTints(4096).join(' '), longTints(4097).join(' ')].map(key => key.length)).toStrictEqual([32_768, 32_776]);
@@ -994,6 +1064,264 @@ describe('kept spaces', () => {
         objects: [sampled(100, half - tint), sampled(101, half - missing - tint), iccStream(102, 3, displayP3Bytes)],
       }).colours.keptBytes;
     expect([ICC_SPACE + ICC_STREAM - 480 + 960, kept(2019), kept(2018)]).toStrictEqual([2019, 2 * half, 2019]);
+  });
+});
+
+// The compressed data of `length` zero bytes, compressed once for every stream that holds it.
+const deflatedZeros = new Map<number, string>();
+const zeros = (length: number): string => {
+  let data = deflatedZeros.get(length);
+  if (data === undefined) {
+    data = latin1Text(deflateZlib(new Uint8Array(length)));
+    deflatedZeros.set(length, data);
+  }
+  return data;
+};
+// A sampled function of `size` zero samples from 0 to 1, its data FlateDecode-compressed.
+const sharedSampled = (number: number, size: number): TestObject => ({
+  number,
+  body: streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(size)}]/BitsPerSample 8/Filter/FlateDecode`, zeros(size)),
+});
+// The colours of two fills in a Separation space over DeviceGray whose sampled tint transform holds `samples` zeros, the warnings and what the resolver keeps counted.
+const separationOf = (samples: number) => {
+  const { paints, warnings, colours } = paintsOf({
+    pages: [{ content: '/S cs 0 sc 0 0 1 1 re f /S cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+    objects: [sharedSampled(100, samples)],
+  });
+  return { shown: paints.map(shown), warnings, bytes: colours.keptBytes };
+};
+// The colour 0.5 g paints, and the kind and reason of each warning, when DefaultGray is a Separation space whose sampled tint transform holds `samples` zeros.
+const defaultGrayOf = (samples: number) => {
+  const { paints, warnings } = paintsOf({
+    pages: [{ content: '0.5 g 0 0 1 1 re f', resources: '/ColorSpace<</DefaultGray[/Separation/S/DeviceGray 100 0 R]>>' }],
+    objects: [sharedSampled(100, samples)],
+  });
+  return [paints.map(shown), warnings.map(warning => [warning.kind, warning.reason])];
+};
+// [/Separation/S/DeviceGray<<…>>(…)] with a string of `length` bytes, whose tint transform, an exponential function from 0 to 0, paints black. Reading it counts 3,052 + length bytes: 160 for the array, 170, 161 and 170 for its names, 2,135 for the function's dictionary, and 256 and a byte for each byte of the string.
+const blackSeparation = (length: number): string => `[/Separation/S/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[0]/N 1>>(${'x'.repeat(length)})]`;
+const BLACK_SEPARATION = 3052;
+// The colours a page paints and the kind and reason of each warning.
+const paintedWith = (input: TextPdf) => {
+  const { paints, warnings } = paintsOf(input);
+  return [paints.map(shown), warnings.map(warning => [warning.kind, warning.reason])];
+};
+
+// What 0.5 g paints, and the warnings, when DefaultGray, object 100 or given directly, is `blackSeparation(length)`.
+const overriddenGrayOf = (length: number, indirect: boolean) =>
+  paintedWith({
+    pages: [
+      {
+        content: '0.5 g 0 0 1 1 re f',
+        resources: indirect ? '/ColorSpace<</DefaultGray 100 0 R>>' : `/ColorSpace<</DefaultGray${blackSeparation(length)}>>`,
+      },
+    ],
+    objects: indirect ? [{ number: 100, body: blackSeparation(length) }] : [],
+  });
+// What 0.5 paints, and the warnings, in an ICCBased space whose profile, 4 bytes, is unusable and whose Alternate, object 101, is `blackSeparation(length)`.
+const alternateOf = (length: number) =>
+  paintedWith({
+    pages: [{ content: '/P cs 0.5 sc 0 0 1 1 re f', resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
+    objects: [
+      { number: 100, body: streamBody('/N 1/Alternate 101 0 R', '0000') },
+      { number: 101, body: blackSeparation(length) },
+    ],
+  });
+const REFUSED: RenderColourWarning = {
+  kind: 'colour-space-unreadable',
+  detail: 'the colour space counts more than 16777216 bytes',
+  reason: 'color-space-bytes',
+};
+
+// What the resolver keeps counted after resolving `space` against no resources, in a document whose object 12 is the name DeviceRGB.
+const keptAfterNaming = (space: PdfObject): number =>
+  inOperation(() => {
+    const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: [{ number: 12, body: '/DeviceRGB' }] })));
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const colours = new RenderColours(internals);
+    colours.resolve(space, undefined);
+    return colours.keptBytes;
+  });
+
+describe('spaces past the bound', () => {
+  const cap = 16 * 1024 * 1024;
+  // A sampled tint transform counted as its function object, 3,072 bytes, its dictionary with a Filter, FUNCTION_DICTIONARY + 241 bytes, and its samples.
+  const tint = 3072 + FUNCTION_DICTIONARY + 241;
+
+  it('keeps a space that counts 16 MiB and refuses one that counts a byte more, or whose lookup alone does, as unreadable', () => {
+    // An Indexed space whose lookup stream decodes to 16 MiB counts more than 16 MiB with its array and the stream's dictionary.
+    const indexed = paintsOf({
+      pages: [{ content: '/I cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</I[/Indexed/DeviceRGB 0 100 0 R]>>' }],
+      objects: [zeroStream(100, '', cap)],
+    });
+    expect([
+      separationOf(cap - tint),
+      separationOf(cap - tint + 1),
+      { shown: indexed.paints.map(shown), warnings: indexed.warnings, bytes: indexed.colours.keptBytes },
+    ]).toStrictEqual([
+      {
+        shown: [
+          [0, 0, 0],
+          [0, 0, 0],
+        ],
+        warnings: [],
+        bytes: cap,
+      },
+      { shown: ['unreadable', 'unreadable'], warnings: [REFUSED], bytes: 0 },
+      { shown: ['unreadable'], warnings: [REFUSED], bytes: 0 },
+    ]);
+  });
+
+  it('stops building a tint transform at the function whose samples take what it has read past 16 MiB', () => {
+    // A stitching function of 30 sampled functions of 4 MiB each: what the space has read passes 16 MiB with the samples of the fourth. A function whose samples decode to more than maxDecodedBytes, 16 MiB, ends the operation when it is decoded: as the fifth it is never decoded, and as the fourth it is.
+    const quarter = 4 * 1024 * 1024;
+    const resolvedWith = (oversized: number) =>
+      paintsOf({
+        pages: [{ content: '/S cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/S/DeviceGray 100 0 R]>>' }],
+        objects: [
+          {
+            number: 100,
+            body: `<</FunctionType 3/Domain[0 1]/Functions[${Array.from({ length: 30 }, (_, index) => `${String(101 + index)} 0 R`).join(' ')}]/Bounds[${Array.from({ length: 29 }, (_, index) => String((index + 1) / 30)).join(' ')}]/Encode[${numbers(60, 0)}]>>`,
+          },
+          ...Array.from({ length: 30 }, (_, index) => sharedSampled(101 + index, index === oversized ? cap + 1 : quarter)),
+        ],
+      });
+    const fifth = resolvedWith(4);
+    expect([fifth.paints.map(shown), fifth.warnings, fifth.colours.keptBytes]).toStrictEqual([['unreadable'], [REFUSED], 0]);
+    expect(() => resolvedWith(3)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    expect(() => resolvedWith(3)).toThrow(ResourceLimitError);
+  });
+
+  it('stops building a space at the stream whose data takes what it has read past 16 MiB, before reading its Alternate', () => {
+    // An ICCBased space whose profile stream decodes to 16 MiB of zeros, which is no profile, falls back to its Alternate, an Indexed space whose lookup decodes to more than maxDecodedBytes and ends the operation when it is decoded; with a profile stream of 1,000 zeros it is.
+    const resolvedWith = (profile: number) =>
+      paintsOf({
+        pages: [{ content: '/P cs 0 0 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
+        objects: [zeroStream(100, '/N 3/Alternate[/Indexed/DeviceRGB 0 101 0 R]', profile), zeroStream(101, '', cap + 1)],
+      });
+    const refused = resolvedWith(cap);
+    expect([refused.paints.map(shown), refused.warnings, refused.colours.keptBytes]).toStrictEqual([['unreadable'], [REFUSED], 0]);
+    expect(() => resolvedWith(1000)).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+  });
+
+  it('drops the kept spaces as soon as they and the space being built count more than 16 MiB, though that space is then refused', () => {
+    // A counts 8 MiB and is kept; B, which counts a byte more than 16 MiB, drops A while it is built, so that nothing is kept once B is refused, where A or B counting 8 MiB less keeps A.
+    const keptAfter = (second: number): number =>
+      paintsOf({
+        pages: [
+          {
+            content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 0 0 1 1 re f',
+            resources: '/ColorSpace<</A[/Separation/A/DeviceGray 100 0 R]/B[/Separation/B/DeviceGray 101 0 R]>>',
+          },
+        ],
+        objects: [sharedSampled(100, cap / 2 - tint), sharedSampled(101, second)],
+      }).colours.keptBytes;
+    expect([keptAfter(cap - tint + 1), keptAfter(cap / 2 - tint - 4096)]).toStrictEqual([0, cap / 2 + (cap / 2 - 4096)]);
+  });
+
+  it('keeps a space that its own reading counts past the bound under its key, so that resolving it again reads none of it', () => {
+    // Object 12 is an array of one string of 16 MiB, counted at 160 bytes for the array, 256 for the string and a byte for each of its bytes: 16,777,632 bytes. The document's parsed array, which its cache serves to every read, counts each read of its items, which counting it reads once.
+    const outcome = inOperation(() => {
+      const internals = internalsOf(
+        loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: [{ number: 12, body: `[(${'x'.repeat(16 * 1024 * 1024)})]` }] })),
+      );
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const space = internals.objects.deref(pdfReference(12, 0));
+      if (space?.kind !== 'array') {
+        throw new Error('object 12 is not an array');
+      }
+      const { items } = space;
+      let reads = 0;
+      Object.defineProperty(space, 'items', {
+        get: () => {
+          reads++;
+          return items;
+        },
+      });
+      const colours = new RenderColours(internals);
+      const first = colours.resolve(pdfReference(12, 0), undefined).kind;
+      const readsAfterFirst = reads;
+      const second = colours.resolve(pdfReference(12, 0), undefined).kind;
+      return { kinds: [first, second], reads: [readsAfterFirst, reads], warnings: colours.warnings };
+    });
+    expect(outcome).toStrictEqual({ kinds: ['unreadable', 'unreadable'], reads: [1, 1], warnings: [REFUSED] });
+  });
+
+  it('counts a space read through a reference to a name at the name object it read', () => {
+    // Object 12 is the name DeviceRGB, counted at 160 bytes and a byte for each of its 9 bytes; the same name given directly reads no object.
+    expect([keptAfterNaming(pdfReference(12, 0)), keptAfterNaming(pdfName('DeviceRGB'))]).toStrictEqual([169, 0]);
+  });
+
+  it('ignores a Default space, indirect or direct, whose own object takes what reading it counts past the bound, so that the device space converts', () => {
+    const ignored = [
+      [[128, 128, 128]],
+      [
+        ['colour-space-unreadable', 'color-space-bytes'],
+        ['default-space-unusable', undefined],
+      ],
+    ];
+    expect([
+      overriddenGrayOf(cap - BLACK_SEPARATION, true),
+      overriddenGrayOf(cap - BLACK_SEPARATION + 1, true),
+      overriddenGrayOf(cap - BLACK_SEPARATION + 1, false),
+    ]).toStrictEqual([[[[0, 0, 0]], []], ignored, ignored]);
+  });
+
+  it('converts an ICCBased space whose profile cannot be used through the device space when reading its Alternate takes what it counts past the bound', () => {
+    // The space [/ICCBased 100 0 R] counts ICC_SPACE bytes, its profile stream's dictionary of N, Alternate and Length 1,040 bytes and its 4 bytes of data, which are no profile, before its Alternate, object 101, is read.
+    const before = ICC_SPACE + 352 + 3 * 64 + (1 + 9 + 6) + 3 * 160 + 4;
+    expect([alternateOf(cap - before - BLACK_SEPARATION), alternateOf(cap - before - BLACK_SEPARATION + 1)]).toStrictEqual([
+      [[[0, 0, 0]], [['icc-profile-unusable', 'truncated']]],
+      [
+        [[128, 128, 128]],
+        [
+          ['icc-profile-unusable', 'truncated'],
+          ['colour-space-unreadable', 'color-space-bytes'],
+        ],
+      ],
+    ]);
+  });
+
+  it('takes what a refused Alternate read out of the count of the space around it, so that the Indexed space holding it is not refused and paints its lookup', () => {
+    // The outer ICCBased space, N 1 with no usable profile, converts through its Alternate, an Indexed space over an ICCBased base of N 3, also with no usable profile, whose own Alternate counts more than 16 MiB and is refused: the base converts as DeviceRGB, and entry 0 of the lookup, ff 00 00, paints red.
+    // Were the refused Alternate's bytes left in the count, the Indexed space would pass the bound as well and be refused, and the outer space would convert 0 as DeviceGray, black.
+    expect(
+      paintedWith({
+        pages: [{ content: '/P cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</P[/ICCBased 110 0 R]>>' }],
+        objects: [
+          { number: 110, body: streamBody('/N 1/Alternate 111 0 R', '0000') },
+          { number: 111, body: '[/Indexed 100 0 R 0 102 0 R]' },
+          { number: 100, body: '[/ICCBased 103 0 R]' },
+          { number: 103, body: streamBody('/N 3/Alternate 101 0 R', '0000') },
+          { number: 101, body: blackSeparation(cap + 1) },
+          { number: 102, body: streamBody('', '\u00ff\u0000\u0000') },
+        ],
+      }),
+    ).toStrictEqual([
+      [[255, 0, 0]],
+      [
+        ['icc-profile-unusable', 'truncated'],
+        ['colour-space-unreadable', 'color-space-bytes'],
+      ],
+    ]);
+  });
+
+  it('refuses a Default space past the bound alone, so that the device space ignores it', () => {
+    // DefaultGray is a Separation space whose sampled tint transform, all zeros, paints black: counted at 16 MiB it is used, and a byte more it is refused and 0.5 g paints sRGB grey.
+    expect([defaultGrayOf(cap - tint), defaultGrayOf(cap - tint + 1)]).toStrictEqual([
+      [[[0, 0, 0]], []],
+      [
+        [[128, 128, 128]],
+        [
+          ['colour-space-unreadable', 'color-space-bytes'],
+          ['default-space-unusable', undefined],
+        ],
+      ],
+    ]);
   });
 });
 
@@ -1455,5 +1783,98 @@ describe('sample rows', () => {
         }),
       );
     });
+  });
+});
+
+// The sRGB levels a profile gives a colour under the options the resolver converts with, each channel rounded to the nearest level.
+const through = (profile: IccProfile, colour: ReadonlyArray<number>): Array<number> => {
+  const transform = createColorTransform({ kind: 'icc', profile }, srgbColorSource().profile, {
+    intent: 'relativeColorimetric',
+    blackPointCompensation: true,
+  });
+  const output = new Float64Array(3);
+  transform.convert(Float64Array.from(colour), output);
+  return [...output].map(value => Math.round(value * 255));
+};
+
+describe('options', () => {
+  const fogra = parseIccProfile(fograBytes);
+  const synthetic = parseIccProfile(syntheticBytes);
+  const fograStream = iccStream(100, 4, fograBytes);
+  const syntheticStream = iccStream(101, 4, syntheticBytes);
+  const grayStream = iccStream(103, 1, iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] }));
+  const p3Stream = iccStream(102, 3, displayP3Bytes);
+  const cmyk = [0.3, 0.6, 0.1, 0.05];
+  const expectedFogra = through(fogra, cmyk);
+  const expectedSynthetic = through(synthetic, cmyk);
+  const expectedBuiltIn = through(defaultCmykProfile(), cmyk);
+  const paintC1 = `${C1} k 0 0 1 1 re f`;
+  // DeviceCMYK, DeviceRGB and DeviceGray fills.
+  const allFamilies = `${paintC1} 0.2 0.4 0.6 rg 0 0 1 1 re f 0.2 g 0 0 1 1 re f`;
+  const p3Colour = through(parseIccProfile(displayP3Bytes), [0.2, 0.4, 0.6]);
+  const unconverted = [
+    [51, 102, 153],
+    [51, 51, 51],
+  ];
+
+  it('picks a DeviceCMYK value the three profiles convert to three different colours', () => {
+    expect(new Set([expectedFogra, expectedSynthetic, expectedBuiltIn].map(colour => colour.join(' '))).size).toBe(3);
+  });
+
+  it('converts DeviceCMYK through the output intent, else the given profile, else the built-in profile', () => {
+    const objects = [fograStream, syntheticStream];
+    expect([
+      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { defaultCmykProfile: synthetic }),
+      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 101]), { defaultCmykProfile: fogra }),
+      fills(paintC1, '', objects, outputIntents(['GTS_PDFX', 100]), { outputIntent: 'honour', defaultCmykProfile: synthetic }),
+      fills(paintC1, '', [], '', { defaultCmykProfile: synthetic }),
+      fills(paintC1, '', [], '', { defaultCmykProfile: fogra }),
+      fills(paintC1, '', [], '', {}),
+    ]).toStrictEqual([[expectedFogra], [expectedSynthetic], [expectedFogra], [expectedSynthetic], [expectedFogra], [expectedBuiltIn]]);
+  });
+
+  it('converts DeviceCMYK through DefaultCMYK before the output intent and the given profile', () => {
+    expect(
+      fills(paintC1, '/ColorSpace<</DefaultCMYK[/ICCBased 101 0 R]>>', [fograStream, syntheticStream], outputIntents(['GTS_PDFX', 100]), {
+        defaultCmykProfile: fogra,
+      }),
+    ).toStrictEqual([expectedSynthetic]);
+    expect(fills(paintC1, '/ColorSpace<</DefaultCMYK[/ICCBased 101 0 R]>>', [syntheticStream], '', { defaultCmykProfile: fogra })).toStrictEqual([
+      expectedSynthetic,
+    ]);
+  });
+
+  it('honours an RGB and a Gray output intent by default, and reads none for any device family when it is ignored', () => {
+    const objects = [fograStream, p3Stream, grayStream];
+    const ignored = { outputIntent: 'ignore' } as const;
+    expect(fills('0.2 0.4 0.6 rg 0 0 1 1 re f', '', objects, outputIntents(['GTS_PDFX', 102]))).toStrictEqual([p3Colour]);
+    expect(p3Colour).not.toStrictEqual(unconverted[0]);
+    // The Gray intent's gamma 1.8 profile gives 95 for 0.3, as above, so it moves 0.2 off the 51 of an unconverted grey.
+    expect(fills('0.2 g 0 0 1 1 re f', '', objects, outputIntents(['GTS_PDFX', 103]))).not.toStrictEqual([unconverted[1]]);
+    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 100]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
+    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 102]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
+    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 103]), ignored)).toStrictEqual([expectedBuiltIn, ...unconverted]);
+    expect(fills(allFamilies, '', objects, outputIntents(['GTS_PDFX', 100]), { ...ignored, defaultCmykProfile: synthetic })).toStrictEqual([
+      expectedSynthetic,
+      ...unconverted,
+    ]);
+  });
+
+  it('gives no output intent warning when the output intent is ignored, however damaged it is', () => {
+    const objects = [{ number: 100, body: streamBody('/N 4', 'not a profile') }];
+    const catalog = outputIntents(['GTS_PDFX', 100]);
+    const honoured = paintsOf({ pages: [{ content: allFamilies }], objects, catalog });
+    const ignored = paintsOf({ pages: [{ content: allFamilies }], objects, catalog }, { outputIntent: 'ignore' });
+    expect([honoured.warnings.map(warning => warning.kind), ignored.warnings, ignored.paints.map(shown)]).toStrictEqual([
+      ['output-intent-unusable'],
+      [],
+      [expectedBuiltIn, ...unconverted],
+    ]);
+  });
+
+  it('throws what building a transform from a given profile that cannot convert DeviceCMYK throws', () => {
+    const options = { defaultCmykProfile: parseIccProfile(displayP3Bytes) };
+    expect(() => paintsOf({ pages: [{ content: paintC1 }] }, options)).toThrow(InvalidProfileError);
+    expect(() => paintsOf({ pages: [{ content: paintC1 }] }, options)).toThrow(expect.objectContaining({ reason: 'channel-mismatch' }));
   });
 });

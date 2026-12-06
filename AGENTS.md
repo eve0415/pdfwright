@@ -5,6 +5,7 @@ pdfwright is a TypeScript PDF library for print production, licensed MIT OR Apac
 ## Layout
 
 - `packages/core` is `@pdfwright/core`, the core package. Its subpath `@pdfwright/core/testing` exports `buildPdf`, the fixture builder this repository's tests use, from `src/testing/pdfBuilder.ts`.
+- `@pdfwright/core/render`, from `packages/core/src/render.ts`, is the page renderer: it exports `renderPage`, which draws a page to 8-bit sRGB pixels, `encodePng`, which encodes them as PNG, `RENDER_REVISION`, and their option, result and warning types. Its implementation is under `packages/core/src/render/`, and `docs/rendering.md` documents it.
 - `packages/illustrator` is `@pdfwright/illustrator`, which writes Illustrator-layered PDFs from a print-production artwork model.
 - `tests/` holds tests that span packages. `runtime.test.ts` asserts that every Vitest project runs its test bodies in the runtime it names, with the property-test setup loaded and `WeakRef` defined and, in the workers project, workerd at a compatibility date no earlier than 2025-05-05, and that every entry the packages' exports maps name loads there. `publicApi.test.ts` imports each entry by its specifier, pins the names of its value exports and runs one round trip through each. Both compare their lists with the exports maps, so a new subpath fails them until it is added. `setupFastCheck.ts` is the setup file every project loads.
 - `scripts/` holds repository scripts, which run on Node.
@@ -73,6 +74,8 @@ Tests are colocated with the code they test, and the file suffix decides where a
 
 When identical input and options produce different written bytes, raise the `OUTPUT_REVISION` of each package whose written bytes change and re-record its pinned hashes, including when correcting output. A core change that moves an Illustrator hash raises both revisions.
 
+When identical input and options produce different pixels from `renderPage` or different PNG bytes from `encodePng`, raise `RENDER_REVISION` in `@pdfwright/core` and re-record its pinned hashes, including when correcting output. A change to `deflateZlib` that moves PNG bytes raises it, and raises `OUTPUT_REVISION` too when PDF bytes move; a change anywhere else in core that moves a render hash raises it.
+
 `CHARGE_REVISION` in `@pdfwright/core` follows one rule. The revision is raised whenever identical input and options are charged differently, including to correct an undercount or an overcharge; a change to a charge that no pinned figure reaches adds a figure with it. Re-record the charges in the same change. A change that adds a charge site adds a figure that the test pins and that moves with that site.
 
 Inside the test suite the package names resolve to the source entries through each package's `exports`. The `publishConfig.exports` that npm consumers receive must name the same subpaths, which `scripts/packageManifest.ts` checks wherever a manifest is read, and only `check:packages` imports through it.
@@ -95,6 +98,7 @@ Every new or changed test follows these rules.
 - **Library source uses web-standard APIs only**: no Node built-ins, no WebAssembly, no native code. oxlint's `import/no-nodejs-modules` rejects `node:` imports in `packages/*/src` and `tests/` except oracle tests, the root tsconfig sets `types: []` so Node globals such as `process` and `Buffer` do not type-check, and the browser project runs the suite where neither exists.
 - **The workers project cannot prove the absence of Node APIs**, because `@cloudflare/vitest-plugin` enables `nodejs_compat`. The lint rule, the tsconfigs and the browser project are what enforce the rule above.
 - **Cloudflare Workers is supported from compatibility date 2025-05-05.** Library source may rely on globals available from that date, `WeakRef` among them. The workers project runs workerd at a date no earlier than that, which `tests/runtime.test.ts` checks.
+- **Pixels and geometry are identical in every runtime.** Arithmetic that reaches pixels or geometry uses only `+ - * /`, `Math.sqrt`, `Math.fround`, `Math.abs`, `Math.floor`, `Math.ceil`, `Math.round`, `Math.min`, `Math.max`, integer operations (`BigInt` included, which `render/guardBand.ts` uses for exact crossings) and typed-array stores, never `**`, `Math.hypot`, `Math.pow` or a transcendental function of the engine; where one is needed, use core's kernels in `color/`, `icc/` and `function/deterministicMath.ts`. Sorts take total comparators. This binds every change to pixel or geometry code.
 - **`scripts/` and `*.config.ts` run on Node** and may import `node:` modules.
 
 ## Type safety

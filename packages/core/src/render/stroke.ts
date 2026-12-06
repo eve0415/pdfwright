@@ -1,11 +1,11 @@
 import type { StrokeLine, StrokeRun } from './dash.ts';
-import type { FlatPath, FlatSubpath, Point } from './path.ts';
+import type { FlatPath, FlatSubpath, GeometryWork, Point } from './path.ts';
 import type { CoverageMode } from './scan.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { DashPattern } from './dash.ts';
-import { PATH_TOLERANCE, PathSegments, checkPoint, samePoint } from './path.ts';
+import { DASH_RUN_BYTES, DashPattern } from './dash.ts';
+import { FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, HeldTally, MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, checkPoint, samePoint } from './path.ts';
 
 type Cap = 'butt' | 'round' | 'square';
 type Join = 'miter' | 'round' | 'bevel';
@@ -17,7 +17,14 @@ export interface StrokeStyle {
   readonly miterLimit?: number;
   readonly dash?: ReadonlyArray<number>;
   readonly phase?: number;
+  /** With a dash pattern, maps each dash run, and the dot of each degenerate subpath, from the space the pattern is measured in to the space the pen strokes in, direction included; unchanged when absent. */
+  readonly runMap?: (run: StrokeRun) => StrokeRun;
+  /** Maps each point of the outline as it is kept, after it is checked and compared with the point before it, so that the outline is returned in the space the map leads to without a copy; unchanged when absent. */
+  readonly pointMap?: (point: Point) => Point;
 }
+
+/** The bytes the lines of one subpath hold while it is stroked, for each line: its record forward and reversed, each with its direction and length, about 300 bytes in V8. */
+export const STROKE_LINE_BYTES = 320;
 
 const dot = (a: Point, b: Point): number => a.x * b.x + a.y * b.y;
 const cross = (a: Point, b: Point): number => a.x * b.y - a.y * b.x;
@@ -377,18 +384,33 @@ interface StrokeOutline extends FlatPath {
  * The coverage mode accounts for overlaps between pieces, runs and subpaths.
  * The forward and reverse line lists hold one record per noncoincident segment.
  * Dash runs hold up to two points per dash step, and all output contours together hold at most 65,536 points.
+ * Each output point and each dash step is added to `work` as it is made.
+ * Through `work.held` it takes HELD_SEGMENT_BYTES for each output point and FLAT_SUBPATH_BYTES for each output contour before keeping them, which it keeps; and while it strokes one subpath, STROKE_LINE_BYTES for each of the subpath's segments, its closing segment included, before making its lines, the dash runs it cuts as DashPattern.runs takes them, and each run `runMap` maps at DASH_RUN_BYTES and HELD_SEGMENT_BYTES a point, all given back once the subpath is stroked.
  */
-export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter', miterLimit = 10, dash = [], phase = 0 }: StrokeStyle): StrokeOutline => {
+export const strokePath = (
+  path: FlatPath,
+  { width, cap = 'butt', join = 'miter', miterLimit = 10, dash = [], phase = 0, runMap, pointMap }: StrokeStyle,
+  work?: GeometryWork,
+): StrokeOutline => {
   if (!Number.isFinite(width) || width < 0 || !Number.isFinite(miterLimit) || miterLimit < 1) {
     throw new RangeError('Invalid stroke width or miter limit.');
   }
   // ISO 32000-1:2008, 8.4.3.2 defines a device hairline for zero width.
   const pen = { radius: width === 0 ? 0.5 : width / 2, cap, join, miterLimit };
-  const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase);
+  const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase, work);
+  const subpathHeld = new HeldTally(work?.held);
+  const mapRun =
+    pattern === undefined || runMap === undefined
+      ? (run: StrokeRun): StrokeRun => run
+      : (run: StrokeRun): StrokeRun => {
+          subpathHeld.reserve(DASH_RUN_BYTES + run.points.length * HELD_SEGMENT_BYTES);
+          return runMap(run);
+        };
+  const keep = pointMap ?? ((point: Point): Point => point);
   const subpaths: Array<FlatSubpath> = [];
   let overlapping = path.subpaths.length > 1 || pattern !== undefined;
   const input = new PathSegments();
-  const output = new PathSegments();
+  const output = new PathSegments(MAX_PATH_SEGMENTS, work);
   const polygon = (draw: (emit: Emit) => void): void => {
     let start: Point | undefined;
     let previous: Point | undefined;
@@ -397,34 +419,42 @@ export const strokePath = (path: FlatPath, { width, cap = 'butt', join = 'miter'
       checkPoint(point);
       if (start === undefined) {
         output.add();
-        start = point;
+        start = keep(point);
       } else if (previous === undefined || !samePoint(previous, point)) {
         output.add();
-        points.push(point);
+        points.push(keep(point));
       }
       previous = point;
     });
     if (start !== undefined) {
+      work?.held?.reserve(FLAT_SUBPATH_BYTES);
       subpaths.push({ start, points, closed: true });
     }
   };
 
-  for (const { start, points, closed } of path.subpaths) {
-    input.add(points.length + (closed ? 1 : 0));
-    checkPoint(start);
+  // One subpath's lines and dash runs are made in a call of their own, so that none of them is reachable once its reservation is given back.
+  const strokeSubpath = (start: Point, points: ReadonlyArray<Point>, closed: boolean): void => {
+    subpathHeld.reserve((points.length + (closed ? 1 : 0)) * STROKE_LINE_BYTES);
     const lines = linesOf(start, points, closed);
     if (lines.length === 0) {
       if (closed || points.length !== 0) {
-        polygon(emit => {
-          dotOutline(emit, start, pen, undefined);
-        });
+        strokeRun(mapRun({ points: [start], closed: false }), pen, polygon);
       }
     } else if (pattern === undefined) {
       overlapping = outline(lines, closed, pen, polygon) || overlapping;
     } else {
-      for (const run of pattern.runs(lines, closed)) {
-        strokeRun(run, pen, polygon);
+      for (const run of pattern.runs(lines, closed, subpathHeld)) {
+        strokeRun(mapRun(run), pen, polygon);
       }
+    }
+  };
+  for (const { start, points, closed } of path.subpaths) {
+    input.add(points.length + (closed ? 1 : 0));
+    checkPoint(start);
+    try {
+      strokeSubpath(start, points, closed);
+    } finally {
+      subpathHeld.releaseAll();
     }
   }
   return { fillRule: 'nonzero', subpaths, coverageMode: overlapping ? 'overlapping' : 'accumulate' };

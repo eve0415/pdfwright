@@ -7,7 +7,7 @@ import { reExports } from './packageEntries.ts';
 const core = new URL('../packages/core/', import.meta.url);
 const readme = await readFile(new URL('README.md', core), 'utf8');
 const entries = await Promise.all(
-  ['src/index.ts', 'src/testing.ts'].map(async path => {
+  ['src/index.ts', 'src/render.ts', 'src/testing.ts'].map(async path => {
     const entry = new URL(path, core);
     return reExports(await readFile(entry, 'utf8'))
       .filter(({ name, typeOnly }) => typeOnly && name.endsWith('Reason'))

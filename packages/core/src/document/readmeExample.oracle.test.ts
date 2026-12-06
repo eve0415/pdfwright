@@ -21,6 +21,7 @@ const examples = [
   ['## Editing an existing file', 'editExample.ts'],
   ['### Paints', '../inspect/paints/paintsOnlyWhiteExample.ts'],
   ['### Checking the text of a proof', '../inspect/proofExample.ts'],
+  ['## Rendering a page', '../render/renderExample.ts'],
   ['## Setting metadata', '../metadata/metadataExample.ts'],
   ['## Colour conversion and PDF/X-4 checks', '../colorConvert/printConversionExample.ts'],
   ['## Fixture PDFs for tests', '../testing/fixtureExample.ts'],

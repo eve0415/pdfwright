@@ -1,0 +1,167 @@
+/**
+ * What a render warning reports:
+ * - `icc-profile-unusable`, `calibrated-space-unusable`, `default-space-unusable`, `output-intent-unusable`, `indexed-lookup-short`, `tint-transform-failed`, `colour-space-unreadable`: a colour space or profile that could not be used as written, and what was drawn instead;
+ * - `font-not-drawn`: a font whose glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines, or a font, or a part of one, that could not be read, or whose predefined Encoding CMap is not available, so that its text is drawn from what could be read or not drawn, its subject being the font's key whichever of the renderer and the content interpreter found it;
+ * - `image-not-drawn`: an image drawn as a grey placeholder, since images are not decoded: one warning for each image XObject, named by its XObject resource name and reference (`image /Im1 (12 0 R)`), and one for the inline images of each content stream, named by the stream that holds them (the page's content, a form, the glyph procedures of a Type 3 font or an annotation's appearance);
+ * - `transparency-approximated`: a transparency group drawn directly at its folded alpha, named by its reference; a paint under a soft mask drawn unmasked, one warning for each mask group, named by its reference, and one for the masks with no group of each content stream; or a blend mode drawn as Normal, one warning for each blend mode;
+ * - `shading-approximated`: a shading or shading pattern drawn in one flat colour, named by its resource name and reference, one warning for each; the shadings or shading patterns with no object number are one warning for each content stream, which names the stream and the first one's name;
+ * - `pattern-approximated`: a tiling pattern drawn in one flat colour, named by its resource name and reference, one warning for each;
+ * - `clip-approximated`: a text clip whose glyphs flatten to more than 65,536 segments together, built glyph by glyph with each glyph's coverage united into the clip rather than as one nonzero path (ISO 32000-1:2008, 9.3.6), so that glyphs meeting inside a pixel can leave a seam, glyphs overlapping inside a pixel cover it more than their area does, and glyphs of opposite winding do not cancel, one warning for each clip, with `reason` `render-path-segments`;
+ * - `paint-not-drawn`: one object skipped, or glyphs of a text paint skipped alone, one warning for each reason (subject the paint's sequence and the position of the first glyph skipped for that reason, the count of them in the detail), or one glyph drawn as a box past a glyph outline limit (subject the font's key and the glyph's index in its program), with `reason` naming the limit or error that skipped it;
+ * - `content-unreadable`: content the interpreter could not read and did not draw: a content stream that cannot be decoded, an object or nested stream that cannot be read, which alone is skipped, or content it cannot parse, which ends the content being read: the rest of the page's content streams, which are read as one (ISO 32000-1:2008, 7.8.2), or the rest of the form, pattern cell, glyph procedure or appearance it is in; a resource the content names that its resource dictionary does not define, or defines as something other than the object the operator needs, whose operator then draws or sets nothing; a text-showing operator with no font set; an operator whose operands are wrong, which is skipped whole and leaves what it would draw out; and a form or pattern that is already being drawn, which is not drawn again; a missing resource is reported once for each category and name, text with no font set once, and a skipped operator once for each operator;
+ * - `annotation-not-drawn`: annotations that the `annotations` mode and optional content show but whose normal appearance is not drawn as it stands, one warning for each `reason`: `no-normal-appearance`, an annotation with no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one, which is not drawn, since ISO 32000-1:2008, Table 164 leaves drawing one without an appearance to the reader; or `need-appearances`, a widget in a document whose interactive form sets NeedAppearances, drawn from the appearance it has, if any, rather than one constructed for its field (12.7.2, Table 218); the detail counts the annotations and names their subtypes; a Popup, a Link whose colour C is the empty array or whose border has width 0 in its BS or, without BS, its Border entry, a widget whose Rect has no width or no height, and a signature field's widget with no normal appearance and the NoView flag set are not reported, since they draw nothing without an appearance;
+ * - `warnings-truncated`: warnings past the 256 kept were dropped, with their count in the detail; a warning the content interpreter reports (`content-unreadable`, `annotation-not-drawn`, and `font-not-drawn` for a font it could not read) is kept in place of a renderer warning, so the renderer's warnings are the ones dropped while any is kept.
+ */
+export type RenderWarningKind =
+  | 'icc-profile-unusable'
+  | 'calibrated-space-unusable'
+  | 'default-space-unusable'
+  | 'output-intent-unusable'
+  | 'indexed-lookup-short'
+  | 'tint-transform-failed'
+  | 'colour-space-unreadable'
+  | 'font-not-drawn'
+  | 'image-not-drawn'
+  | 'transparency-approximated'
+  | 'shading-approximated'
+  | 'pattern-approximated'
+  | 'clip-approximated'
+  | 'paint-not-drawn'
+  | 'content-unreadable'
+  | 'annotation-not-drawn'
+  | 'warnings-truncated';
+
+/** Something renderPage drew otherwise than the page describes, or did not draw: its kind, a detail for a person, and for a colour warning the reason of the error behind it, where it carries one, or `color-space-bytes` for a `colour-space-unreadable` space refused because it counts more than the colour resolver's bound, with no error behind it, for `paint-not-drawn` the limit or error reason that skipped the object, for `clip-approximated` the limit that made the clip approximated, or for `annotation-not-drawn` the reason its appearance is not drawn as it stands. */
+export interface RenderWarning {
+  readonly kind: RenderWarningKind;
+  readonly detail: string;
+  readonly reason?: string;
+}
+
+/** The most warnings a page keeps before the rest are counted in one `warnings-truncated` warning. */
+export const MAX_RENDER_WARNINGS = 256;
+
+// The most code points a kept warning's subject and detail hold.
+const MAX_WARNING_CHARACTERS = 256;
+
+// The first MAX_WARNING_CHARACTERS code points of `text`, rebuilt from them, since a slice of a string can keep the whole string alive.
+const cut = (text: string): string =>
+  text.length <= MAX_WARNING_CHARACTERS
+    ? text
+    : Array.from(text.slice(0, 2 * MAX_WARNING_CHARACTERS))
+        .slice(0, MAX_WARNING_CHARACTERS)
+        .join('');
+
+// The key a warning is deduplicated under: its kind and its subject cut as kept.
+const keyOf = (kind: RenderWarningKind, subject: string): string => `${kind}\u0000${cut(subject)}`;
+
+// A kept warning, its key, and whether it reports what the content interpreter found, which a renderer warning never displaces.
+interface Kept {
+  readonly key: string;
+  readonly warning: RenderWarning;
+  forwarded: boolean;
+}
+
+/**
+ * The warnings of one page: one per kind and subject (a font's key, an image's reference, the stream that holds an object with no identity of its own, a colour warning's detail), the first kept, each subject and detail cut to its first 256 code points, so that subjects alike in those are one subject.
+ * It keeps at most 256 warnings and their keys, and past that counts every warning whose key is not a kept one, repeats included, so its memory does not grow with the warnings a page produces; it is dropped when the call returns.
+ * A forwarded warning, one the content interpreter found, is kept within the 256 in place of the renderer's warning added last when the store is full, which is then counted as dropped, so that renderer warnings never crowd out what the interpreter reports; it is dropped only when all 256 kept warnings are forwarded ones.
+ */
+export class RenderWarnings {
+  private readonly kept: Array<Kept> = [];
+  private readonly keys = new Map<string, Kept>();
+  private dropped = 0;
+
+  /** Adds a warning the renderer found. */
+  add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+    this.keep(kind, subject, detail, reason, false);
+  }
+
+  /** Adds a warning the content interpreter found; one whose key is already kept from the renderer marks that warning forwarded, as if it had been added so. */
+  addForwarded(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+    this.keep(kind, subject, detail, reason, true);
+  }
+
+  private keep(kind: RenderWarningKind, subject: string, detail: string, reason: string | undefined, forwarded: boolean): void {
+    const key = keyOf(kind, subject);
+    const found = this.keys.get(key);
+    if (found !== undefined) {
+      found.forwarded ||= forwarded;
+      return;
+    }
+    if (this.kept.length === MAX_RENDER_WARNINGS) {
+      this.dropped++;
+      const displaced = forwarded ? this.kept.findLastIndex(entry => !entry.forwarded) : -1;
+      if (displaced < 0) {
+        return;
+      }
+      const [removed] = this.kept.splice(displaced, 1);
+      if (removed !== undefined) {
+        this.keys.delete(removed.key);
+      }
+    }
+    const kept = cut(detail);
+    const entry: Kept = { key, warning: reason === undefined ? { kind, detail: kept } : { kind, detail: kept, reason }, forwarded };
+    this.keys.set(key, entry);
+    this.kept.push(entry);
+  }
+
+  /** Counts `count` further warnings as dropped: the forwarded warnings past those PendingWarnings holds, which adding them would each have dropped. */
+  countDropped(count: number): void {
+    this.dropped += count;
+  }
+
+  /** The kept warnings in the order they were first added, then a `warnings-truncated` warning when any were dropped. */
+  list(): ReadonlyArray<RenderWarning> {
+    const kept = this.kept.map(({ warning }) => warning);
+    return this.dropped === 0
+      ? kept
+      : [
+          ...kept,
+          { kind: 'warnings-truncated', detail: `${String(this.dropped)} further warnings were not kept past the first ${String(MAX_RENDER_WARNINGS)}` },
+        ];
+  }
+}
+
+// A forwarded warning PendingWarnings holds, its subject and detail cut as RenderWarnings keeps them.
+interface Pending {
+  readonly kind: RenderWarningKind;
+  readonly subject: string;
+  readonly detail: string;
+  readonly reason: string | undefined;
+}
+
+/**
+ * The forwarded warnings of a page, gathered while the content interpreter runs and added to the page's RenderWarnings after it returns, with the same result as adding each when it is reported: the first warning of each of the first 256 keys, in the order they were first reported, and a count of the warnings reported past them whose key is not among them, repeats included.
+ * Adding the first 256 keys' warnings leaves 256 forwarded warnings kept, which none displaces, so each later warning with another key would only be counted as dropped; its memory is therefore at most 256 warnings and their keys, each subject and detail cut to 256 code points, whatever the count of warnings reported, and it is dropped when the call returns.
+ */
+export class PendingWarnings {
+  private readonly first = new Map<string, Pending>();
+  private past = 0;
+
+  /** Holds a warning the content interpreter found, for `addTo`. */
+  add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
+    const key = keyOf(kind, subject);
+    if (this.first.has(key)) {
+      return;
+    }
+    if (this.first.size < MAX_RENDER_WARNINGS) {
+      this.first.set(key, { kind, subject: cut(subject), detail: cut(detail), reason });
+    } else {
+      this.past++;
+    }
+  }
+
+  /** The warnings held, at most MAX_RENDER_WARNINGS. */
+  get held(): number {
+    return this.first.size;
+  }
+
+  /** Adds the warnings held to `warnings`, which must hold no forwarded warning yet, as forwarded ones, as if each warning given to `add` were added in turn. */
+  addTo(warnings: RenderWarnings): void {
+    for (const { kind, subject, detail, reason } of this.first.values()) {
+      warnings.addForwarded(kind, subject, detail, reason);
+    }
+    warnings.countDropped(this.past);
+  }
+}

@@ -49,7 +49,8 @@ it('fills a crossing with opposite winding on the two sides', () => {
   expect(draw([contour], band, 'even-odd')).toStrictEqual([128, 128, 128, 128]);
 });
 
-it('gives zero area to coincident and horizontal geometry', () => {
+// Pixels are covered by the area the path encloses, so a path that encloses none covers nothing. This is a known difference from ISO 32000-1:2008, 10.6.4, whose scan conversion rule marks every pixel the boundary of a filled region passes through, so that a region of zero width or height still paints a line one pixel wide.
+it('gives zero area to coincident and horizontal geometry, a known difference from the scan conversion rule of ISO 32000-1:2008, 10.6.4', () => {
   expect(draw([polygon(point(1, 0), point(1, 0), point(2, 0))], { left: 0, top: 0, right: 3, bottom: 1 })).toStrictEqual([0, 0, 0]);
 });
 
@@ -233,4 +234,94 @@ it('keeps the exact endpoint of an edge that finishes at the left crop', () => {
   const y = (0.5 - Number.EPSILON) / 4_294_967_296;
   const shape = [polygon(point(-1, 1), point(0, y), point(1, 1))];
   expect(draw(shape, { left: 0, top: 0, right: 1, bottom: 1 })).toStrictEqual([128]);
+});
+
+// The vertex lies exactly on the first sub-scanline midpoint of row 1, where one edge ends and the next begins.
+const vertexOnSample = polygon(point(0.5, 0.25), point(3.5, 1 + 0.5 / 64), point(0.5, 3.5));
+
+it.each<FillRule>(['nonzero', 'even-odd'])('counts an edge that ends or begins on a sub-scanline once beside another subpath under %s', fillRule => {
+  const band = { left: 0, top: 0, right: 6, bottom: 4 };
+  const right = rectangle(4.25, 0.5, 5.75, 2.5);
+  const reversed = polygon(right.start, ...right.points.toReversed());
+  const alone = draw([vertexOnSample], band, fillRule, 'overlapping');
+  // The subpaths share no pixel column, so each column keeps the coverage of the subpath in it.
+  for (const second of [right, reversed]) {
+    const separate = draw([second], band, fillRule, 'overlapping');
+    const expected = alone.map((level, i) => (i % 6 < 4 ? level : (separate[i] ?? 0)));
+    expect(draw([vertexOnSample, second], band, fillRule, 'overlapping')).toStrictEqual(expected);
+  }
+  expect(alone).toStrictEqual([88, 127, 62, 7, 0, 0, 128, 255, 204, 27, 0, 0, 128, 170, 10, 0, 0, 0, 37, 1, 0, 0, 0, 0]);
+});
+
+// The overlapping scan of `subpaths` over the 4 by 2 band at a gauge of `maxRenderBytes`.
+const overlappingScan = (subpaths: FlatPath['subpaths'], maxRenderBytes: number): Array<number> => {
+  const output = new Uint8Array(8);
+  scanCoverage({ fillRule: 'nonzero', subpaths }, { left: 0, top: 0, right: 4, bottom: 2 }, output, new RenderMemory({ maxRenderBytes }), 'overlapping');
+  return [...output];
+};
+
+// The rectangle alone, and with a second rectangle below the band, whose two vertical edges reach none of the band's rows.
+const scanAlone = (maxRenderBytes: number): Array<number> => overlappingScan([rectangle(0.5, 0.25, 3.5, 1.75)], maxRenderBytes);
+const scanWithBelow = (maxRenderBytes: number): Array<number> => overlappingScan([rectangle(0.5, 0.25, 3.5, 1.75), rectangle(0.5, 5, 3.5, 6)], maxRenderBytes);
+
+it('reserves the overlapping scan columns, its crossing order buckets and a crossing record for each nonhorizontal edge', () => {
+  // Four columns of eight bytes, 257 four-byte bucket starts and one eight-byte key, and 128 bytes for each of the rectangle's two vertical edges.
+  expect(scanAlone(4 * 8 + 1036 + 2 * 128)).toStrictEqual([96, 191, 191, 96, 96, 191, 191, 96]);
+  const under = (): Array<number> => scanAlone(4 * 8 + 1036 + 2 * 128 - 1);
+  expect(under).toThrow(ResourceLimitError);
+  expect(under).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+});
+
+it('reserves no crossing record for an edge outside the rows the path covers in the band', () => {
+  expect(scanWithBelow(4 * 8 + 1036 + 2 * 128)).toStrictEqual([96, 191, 191, 96, 96, 191, 191, 96]);
+  expect(() => scanWithBelow(4 * 8 + 1036 + 2 * 128 - 1)).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+});
+
+// One subpath of ten vertical edges from y = 0 to 1 at the given x in turn, joined by horizontal edges: all ten begin on the first sample and are taken in this order.
+const comb = (xs: ReadonlyArray<number>): FlatPath['subpaths'] => {
+  const points = xs.flatMap((x, i) => (i % 2 === 0 ? [point(x, 0), point(x, 1)] : [point(x, 1), point(x, 0)]));
+  const [start = point(0, 0), ...rest] = points;
+  return [polygon(start, ...rest)];
+};
+
+interface SortedScan {
+  readonly sorts: Array<number>;
+  readonly coverage: Array<number>;
+}
+
+// The full sorts the overlapping scan reports, with the number of crossings each sorts, and the coverage it writes.
+const scanSorting = (subpaths: FlatPath['subpaths'], band: Bounds): SortedScan => {
+  const sorts: Array<number> = [];
+  const output = new Uint8Array((band.right - band.left) * (band.bottom - band.top));
+  scanCoverage({ fillRule: 'nonzero', subpaths }, band, output, new RenderMemory(), 'overlapping', crossings => {
+    sorts.push(crossings);
+  });
+  return { sorts, coverage: [...output] };
+};
+
+describe('ordering the crossings of the overlapping scan', () => {
+  const band = { left: 0, top: 0, right: 10, bottom: 1 };
+  const columns = [255, 0, 255, 0, 255, 0, 255, 0, 255, 0];
+
+  it('sorts in full once insertion has made four moves per crossing, and reports the crossings it sorts', () => {
+    // 40 inversions among ten crossings.
+    expect(scanSorting(comb([4, 9, 8, 7, 6, 5, 3, 2, 1, 0]), band)).toStrictEqual({ sorts: [10], coverage: columns });
+  });
+
+  it('keeps the crossings in order by insertion one move under the allowance', () => {
+    // 39 inversions among ten crossings.
+    expect(scanSorting(comb([4, 9, 8, 7, 6, 5, 2, 3, 1, 0]), band)).toStrictEqual({ sorts: [], coverage: columns });
+  });
+
+  it('does not reorder coincident vertical edges whose interpolated x would round differently', () => {
+    // 64 rectangles between x = 0.1 and 0.7, all from y = 0 and each ending at its own y below 2: the 128 edges enter in subpath order and are sorted once.
+    const strips = Array.from({ length: 64 }, (_, i) => rectangle(0.1, 0, 0.7, 2 - (0.05 * i) / 64));
+    expect(scanSorting(strips, { left: 0, top: 0, right: 1, bottom: 2 })).toStrictEqual({ sorts: [128], coverage: [153, 153] });
+  });
+
+  // Whether the scan skips the rows between the shapes or samples them is not seen here: both write the same coverage and sort nothing.
+  it('writes no coverage on the rows between two shapes and the coverage of the next shape from the row where its edges begin', () => {
+    const shapes = [rectangle(0.5, 0.25, 1, 0.75), rectangle(0, 2.5, 1, 3.25)];
+    expect(scanSorting(shapes, { left: 0, top: 0, right: 1, bottom: 5 })).toStrictEqual({ sorts: [], coverage: [64, 0, 128, 64, 0] });
+  });
 });

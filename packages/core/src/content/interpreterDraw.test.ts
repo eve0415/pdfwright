@@ -239,6 +239,15 @@ const drawRun = (page: TestPage, objects: ReadonlyArray<TestObject> = [], option
 const paints = (events: ReadonlyArray<DrawEvent>): Array<Extract<DrawEvent, { readonly kind: 'paint' }>> =>
   events.flatMap(event => (event.kind === 'paint' ? [event] : []));
 
+// A Type 3 font, object 114, whose glyph a (code 97) runs `procedure`, with SIMPLE_FONT as its F1.
+const type3Font = (procedure: string): ReadonlyArray<TestObject> => [
+  {
+    number: 114,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 115 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</F1 101 0 R>>>>>>',
+  },
+  { number: 115, body: streamBody('', procedure) },
+];
+
 describe('paths', () => {
   // ISO 32000-1:2008, 8.5.2.1, Table 59 and 8.5.3.1, Table 60.
   it('draws each painted path with its curves, closes, fill rule and the CTM it was built under', () => {
@@ -461,6 +470,11 @@ describe('groups', () => {
       [['nonzero 0 0 m 100 0 l 100 100 l 0 100 l h @ 1 0 0 1 0 0'], 0.125],
       [[cellBox], 0.125],
     ]);
+    // The cell's clip is made in the cell, as its paints are.
+    expect(events.flatMap(event => (event.kind === 'clip' ? [event.context.sources.map(source => source.kind).join('/')] : []))).toStrictEqual([
+      'page/form',
+      'page/form/tiling-pattern',
+    ]);
   });
 
   it('reports whether a group or a cell is hidden, the soft mask a group is drawn with, and whether a cell is coloured', () => {
@@ -640,6 +654,9 @@ describe('annotations', () => {
   });
 });
 
+// A page whose one string of `glyphs` glyphs adds them to the clip.
+const clipString = (glyphs: number): TestPage => ({ content: `BT /F1 1 Tf 7 Tr (${'A'.repeat(glyphs)}) Tj ET`, resources: '/Font<</F1 101 0 R>>' });
+
 // The processed bytes a page that shows three glyphs in a render mode charges, with or without a draw handler.
 const charged = (mode: number, draw: boolean): number => {
   const document = textPdf({
@@ -715,14 +732,42 @@ describe('limits and charges', () => {
     expect(() => drawRun(page, objects, { maxClipGlyphs: 9, maxGlyphs: 2 })).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
   });
 
-  it('charges 48 processed bytes for each glyph a draw handler is given in a clip', () => {
+  // The count runs over the page and nested streams alike: a glyph procedure neither starts it afresh nor restores it when it ends.
+  it('counts the clip glyphs of the page and of the glyph procedures it draws against one maxClipGlyphs', () => {
+    const objects = type3Font('1000 0 d0 BT /F1 10 Tf 7 Tr (AAA) Tj ET');
+    for (const content of ['BT /F1 10 Tf 7 Tr (AAA) Tj ET BT /T3 10 Tf (a) Tj ET', 'BT /T3 10 Tf (aa) Tj ET']) {
+      const page = { content, resources: '/Font<</F1 101 0 R/T3 114 0 R>>' };
+      expect(drawRun(page, objects, { maxClipGlyphs: 6 }).events.filter(event => event.kind === 'clip')).toHaveLength(2);
+      expect(() => drawRun(page, objects, { maxClipGlyphs: 5 })).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
+    }
+  });
+
+  it('adds the glyphs of a text object a glyph procedure interrupts to the clip at the ET of that text object, not at an ET in the procedure', () => {
+    const { events } = drawRun(
+      { content: 'BT /F1 10 Tf 7 Tr (A) Tj /T3 10 Tf (a) Tj ET', resources: '/Font<</F1 101 0 R/T3 114 0 R>>' },
+      type3Font('1000 0 d0 ET 0 0 1 1 re f'),
+    );
+    expect(events.map(event => eventText(event))).toStrictEqual([
+      '0 paint fill nonzero 0 0 m 1 0 l 1 1 l 0 1 l h @ 0.01 0 0 0.01 6.67 0',
+      '1 clip glyphs 65@10 0 0 10 0 0',
+    ]);
+  });
+
+  it('keeps MAX_CLIP_GLYPHS glyphs of one string in a clip by default and throws ResourceLimitError clip-glyphs at one more', () => {
+    const [clip] = drawRun(clipString(262_144)).events;
+    expect(clip?.kind === 'clip' && clip.clip.kind === 'glyphs' && clip.clip.glyphs.length).toBe(262_144);
+    expect(() => drawRun(clipString(262_145))).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
+  });
+
+  it('charges 48 processed bytes for each glyph a draw handler is given in a clip, beside the clip node they make', () => {
     // Mode 7 adds the glyphs to the clip, and mode 3 shows them invisibly and adds none.
-    expect([charged(7, true) - charged(3, true), charged(7, false) - charged(3, false)]).toStrictEqual([3 * 48, 0]);
+    expect([charged(7, true) - charged(3, true), charged(7, false) - charged(3, false)]).toStrictEqual([3 * 48 + 544, 0]);
     expect(CLIP_GLYPH_BYTES).toBe(48);
   });
 
-  it('charges 16 processed bytes for each point and 48 for each clip glyph a draw handler is given, and inspection sees what it saw', () => {
+  it('charges 16 processed bytes for each point, 48 for each clip glyph and 544 for each clip node a draw handler is given, and inspection sees what it saw', () => {
     // The page's paths and BBox rectangles keep 71 points: 5 and 2 in the first two paths, 4 in each of 4 rectangles on the page, 4 in each of 7 rectangles in forms, the cell and the glyph procedure, and 4 in each of 4 form BBox clips and the cell's; the text clip keeps 2 glyphs.
-    expect(inspectRich({ draw: () => undefined })).toStrictEqual({ ...RICH_INSPECTION, charged: RICH_INSPECTION.charged + 71 * 16 + 2 * 48 });
+    // The clip keeps 9 nodes: 2 W n paths on the page and 1 in a form, the BBox of each of 4 forms and of the cell, and the text clip.
+    expect(inspectRich({ draw: () => undefined })).toStrictEqual({ ...RICH_INSPECTION, charged: RICH_INSPECTION.charged + 71 * 16 + 2 * 48 + 9 * 544 });
   });
 });

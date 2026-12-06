@@ -47,13 +47,98 @@ export const PATH_TOLERANCE = 0.1;
 /** A flattened path or stroke outline can retain at most 65,536 line and close segments. */
 export const MAX_PATH_SEGMENTS = 65_536;
 
+/** Takes the bytes of records a render geometry call is about to make, before it makes them, so that a caller can reserve them with its render memory; `reserve` throws when they do not fit, and `release` gives back bytes reserved before for records that are dropped. */
+export interface HeldRecords {
+  reserve(bytes: number): void;
+  release(bytes: number): void;
+}
+
+/**
+ * The bytes a point record of an emitted segment holds, reserved through `GeometryWork.held` as each segment of a flattened path, a guard band copy, a path clipped to a box or a stroke outline is emitted: an object of two numbers, each a number of its own, and its slot in an array, about 80 bytes in V8 and 96 with the slack of a growing array.
+ * Where the record is shared with the path it was made from, as a flattened line's end point is, the figure counts the record again.
+ */
+export const HELD_SEGMENT_BYTES = 96;
+
+/** Takes bytes through a parent's HeldRecords, when there is one, and keeps their total, so that the records one stage made can be given back together when the stage drops them. */
+export class HeldTally implements HeldRecords {
+  private readonly parent: HeldRecords | undefined;
+  private held = 0;
+
+  constructor(parent: HeldRecords | undefined) {
+    this.parent = parent;
+  }
+
+  /** The bytes taken and not yet given back. */
+  get bytes(): number {
+    return this.held;
+  }
+
+  reserve(bytes: number): void {
+    this.parent?.reserve(bytes);
+    this.held += bytes;
+  }
+
+  release(bytes: number): void {
+    this.parent?.release(bytes);
+    this.held -= bytes;
+  }
+
+  /** Gives back every byte taken and not yet given back. */
+  releaseAll(): void {
+    this.release(this.held);
+  }
+}
+
+/** The bytes the record of a flattened subpath holds beside the points it adds as segments: an object of three fields, its start point and its points array, about 162 bytes in V8 while the array is empty and about 314 once its first backing store of 17 slots is made. */
+export const FLAT_SUBPATH_BYTES = 320;
+
+/** The bytes a point record of a path's subpaths holds: an object of two numbers, each a number of its own, about 72 bytes in V8, and the slack of the arrays that hold them. */
+export const SUBPATH_POINT_BYTES = 80;
+
+/** The bytes the record of a subpath, a line or a cubic holds beside its points: an object of up to four fields, about 56 bytes in V8, and its slot in an array. */
+export const SUBPATH_RECORD_BYTES = 72;
+
+/** The bytes subpaths of lines and cubics hold, counted as SUBPATH_POINT_BYTES for each start point, end point and control point and SUBPATH_RECORD_BYTES for each subpath and segment. */
+export const subpathBytes = (subpaths: ReadonlyArray<PathSubpath>): number => {
+  let bytes = 0;
+  for (const { segments } of subpaths) {
+    bytes += SUBPATH_POINT_BYTES + SUBPATH_RECORD_BYTES;
+    for (const segment of segments) {
+      bytes += (segment.kind === 'line' ? SUBPATH_POINT_BYTES : 3 * SUBPATH_POINT_BYTES) + SUBPATH_RECORD_BYTES;
+    }
+  }
+  return bytes;
+};
+
+/** The work of render geometry calls, counted as it is done so that a caller can charge it even when a limit ends a call: segments a flattened path or a stroke outline emitted, and dash steps taken; and, when `held` is given, the records each call makes, taken before it makes them. */
+export interface GeometryWork {
+  segments: number;
+  dashSteps: number;
+  readonly held?: HeldRecords | undefined;
+}
+
+export const geometryWork = (held?: HeldRecords): GeometryWork => (held === undefined ? { segments: 0, dashSteps: 0 } : { segments: 0, dashSteps: 0, held });
+
+/** Counts segments against `limit`, adding each to `work` when given, the one past the limit included, and taking HELD_SEGMENT_BYTES for each through `work.held` before the limit is checked. */
 export class PathSegments {
+  private readonly limit: number;
+  private readonly work: GeometryWork | undefined;
   private used = 0;
 
-  constructor(private readonly limit: number = MAX_PATH_SEGMENTS) {}
+  constructor(limit: number = MAX_PATH_SEGMENTS, work?: GeometryWork) {
+    this.limit = limit;
+    this.work = work;
+  }
 
-  add(count = 1): void {
+  /** Counts `count` segments, taking HELD_SEGMENT_BYTES for each through the work's held records unless `holds` is false, for segments that keep no point record. */
+  add(count = 1, holds = true): void {
     this.used += count;
+    if (this.work !== undefined) {
+      this.work.segments += count;
+      if (holds) {
+        this.work.held?.reserve(count * HELD_SEGMENT_BYTES);
+      }
+    }
     if (this.used > this.limit) {
       throw new ResourceLimitError('render-path-segments', `A flattened path exceeds ${String(this.limit)} segments.`);
     }

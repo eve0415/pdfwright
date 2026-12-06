@@ -1,3 +1,4 @@
+import type { RectangleCoverage } from './clip.ts';
 import type { Bounds, FlatPath } from './path.ts';
 
 import { expect, it } from 'vitest';
@@ -36,26 +37,47 @@ const triangle: FlatPath = {
   ],
 };
 
-it('intersects rectangular clips geometrically, including fractional edges', () => {
-  const coverage = Uint8Array.of(255, 128, 255, 255, 128, 255);
-  const memory = new RenderMemory({ maxRenderBytes: 0 });
-  const outer = rectangleClip({ left: 0.25, top: 0, right: 2, bottom: 2 });
-  withClip(outer, rect({ left: 0.5, top: 0, right: 3, bottom: 1.5 }), band, memory, 'accumulate', clip => {
-    clipCoverage(clip, band, coverage);
+// A fill clipped to the rectangle geometrically has exact coverage on its fractional sides, which is not multiplied again; an unclipped one is multiplied by the rectangle's area in each pixel: half of column 0, which the rectangle x 0.5 to 2, y 0 to 1.5 covers from x 0.5, and half of row 1, which it covers to y 1.5.
+it('intersects rectangular clips as bounds, and multiplies by their area only a fill not clipped to them', () => {
+  const rects: Array<Bounds> = [];
+  const covered = (rectangle: RectangleCoverage): Array<number> => {
+    const coverage = Uint8Array.of(255, 128, 255, 255, 128, 255);
+    const outer = rectangleClip({ left: 0.25, top: 0, right: 2, bottom: 2 });
+    withClip(outer, rect({ left: 0.5, top: 0, right: 3, bottom: 1.5 }), band, new RenderMemory({ maxRenderBytes: 0 }), 'accumulate', clip => {
+      rects.push(clip.rect);
+      clipCoverage(clip, band, coverage, rectangle);
+    });
+    return [...coverage];
+  };
+  expect({ clipped: covered('clipped'), unclipped: covered('unclipped'), rects }).toStrictEqual({
+    clipped: [255, 128, 0, 255, 128, 0],
+    unclipped: [128, 128, 0, 64, 64, 0],
+    rects: [
+      { left: 0.5, top: 0, right: 2, bottom: 1.5 },
+      { left: 0.5, top: 0, right: 2, bottom: 1.5 },
+    ],
   });
-  expect([...coverage]).toStrictEqual([128, 128, 0, 64, 64, 0]);
 });
 
-it('intersects nested path masks with each other and with rectangle coverage', () => {
+// The coverage of a full band under the triangle's mask intersected with itself, inside the rectangle x 0.25 to 3.
+const maskCovered = (rectangle: RectangleCoverage): Array<number> => {
   const coverage = Uint8Array.of(255, 255, 255, 255, 255, 255);
   const memory = new RenderMemory();
   const outer = rectangleClip({ left: 0.25, top: 0, right: 3, bottom: 2 });
   withClip(outer, triangle, band, memory, 'accumulate', first => {
     withClip(first, triangle, band, memory, 'accumulate', clip => {
-      clipCoverage(clip, band, coverage);
+      clipCoverage(clip, band, coverage, rectangle);
     });
   });
-  expect([...coverage]).toStrictEqual([191, 64, 0, 48, 0, 0]);
+  return [...coverage];
+};
+
+// The triangle's mask covers pixel (0, 0) whole and (1, 0) and (0, 1) by half, 128, so the two masks together give 128 × 128 / 255 = 64 there; the rectangle's side at 0.25 multiplies column 0 by 0.75 only for an unclipped fill.
+it('intersects nested path masks with each other and multiplies the coverage by their product', () => {
+  expect({ clipped: maskCovered('clipped'), unclipped: maskCovered('unclipped') }).toStrictEqual({
+    clipped: [255, 64, 0, 64, 0, 0],
+    unclipped: [191, 64, 0, 48, 0, 0],
+  });
 });
 
 it('uses only the mask box within the active band and leaves the parent reusable', () => {
@@ -64,27 +86,33 @@ it('uses only the mask box within the active band and leaves the parent reusable
   const memory = new RenderMemory({ maxRenderBytes: 18 });
   const outer = rectangleClip(band);
   withClip(outer, triangle, row, memory, 'accumulate', clip => {
-    clipCoverage(clip, row, coverage);
+    clipCoverage(clip, row, coverage, 'clipped');
   });
   expect([...coverage]).toStrictEqual([128, 0, 0]);
-  clipCoverage(outer, row, coverage.fill(255));
+  clipCoverage(outer, row, coverage.fill(255), 'clipped');
   expect([...coverage]).toStrictEqual([255, 255, 255]);
 });
 
 it('clears coverage when the clip and band are disjoint', () => {
   const coverage = new Uint8Array(6).fill(255);
   withClip(rectangleClip(band), triangle, { ...band, top: 2, bottom: 4 }, new RenderMemory(), 'accumulate', clip => {
-    clipCoverage(clip, { ...band, top: 2, bottom: 4 }, coverage);
+    clipCoverage(clip, { ...band, top: 2, bottom: 4 }, coverage, 'clipped');
   });
   expect([...coverage]).toStrictEqual([0, 0, 0, 0, 0, 0]);
 });
 
-it('clips a negative one-column rectangle and clears the rows below it', () => {
+// The rectangle x -1.875 to -1.125 covers three quarters of pixel (-2, -1): 255 for a clipped fill and 191 for an unclipped one.
+it('keeps the one pixel of a negative one-column rectangle and clears the rows below it', () => {
   const band = { left: -3, top: -2, right: 0, bottom: 1 };
-  const coverage = new Uint8Array(9).fill(255);
-  const rect = rectangleClip({ left: -1.875, top: -1, right: -1.125, bottom: 0 });
-  clipCoverage(rect, band, coverage);
-  expect([...coverage]).toStrictEqual([0, 0, 0, 0, 191, 0, 0, 0, 0]);
+  const covered = (rectangle: RectangleCoverage): Array<number> => {
+    const coverage = new Uint8Array(9).fill(255);
+    clipCoverage(rectangleClip({ left: -1.875, top: -1, right: -1.125, bottom: 0 }), band, coverage, rectangle);
+    return [...coverage];
+  };
+  expect({ clipped: covered('clipped'), unclipped: covered('unclipped') }).toStrictEqual({
+    clipped: [0, 0, 0, 0, 255, 0, 0, 0, 0],
+    unclipped: [0, 0, 0, 0, 191, 0, 0, 0, 0],
+  });
 });
 
 it('scans a rectangle with a displaced closing point', () => {
@@ -105,7 +133,7 @@ it('scans a rectangle with a displaced closing point', () => {
   };
   const coverage = new Uint8Array(6).fill(255);
   withClip(rectangleClip(band), shape, band, new RenderMemory(), 'accumulate', clip => {
-    clipCoverage(clip, band, coverage);
+    clipCoverage(clip, band, coverage, 'clipped');
   });
   expect([...coverage]).toStrictEqual([128, 255, 0, 128, 255, 0]);
 });
@@ -130,7 +158,7 @@ it('bounds scratch for a rectangle followed by a retraced edge', () => {
   const coverage = new Uint8Array(6).fill(255);
   const use = (maxRenderBytes: number): void => {
     withClip(rectangleClip(band), shape, band, new RenderMemory({ maxRenderBytes }), 'accumulate', clip => {
-      clipCoverage(clip, band, coverage);
+      clipCoverage(clip, band, coverage, 'clipped');
     });
   };
   const beyond = (): void => {
@@ -159,7 +187,7 @@ it('clears a disjoint fractional path and rectangle within the same pixel', () =
   const coverage = new Uint8Array(6).fill(255);
   const outer = rectangleClip({ ...band, left: 0.75 });
   withClip(outer, shape, band, new RenderMemory({ maxRenderBytes: 0 }), 'accumulate', clip => {
-    clipCoverage(clip, band, coverage);
+    clipCoverage(clip, band, coverage, 'clipped');
   });
   expect([...coverage]).toStrictEqual([0, 0, 0, 0, 0, 0]);
 });
@@ -180,7 +208,7 @@ it('rounds mask products up when their fractional part is greater than one half'
     ],
   };
   withClip(rectangleClip(band), shape, band, new RenderMemory(), 'accumulate', clip => {
-    clipCoverage(clip, band, coverage);
+    clipCoverage(clip, band, coverage, 'clipped');
   });
   expect([...coverage]).toStrictEqual([112, 16, 0, 16, 0, 0]);
 });
@@ -195,7 +223,7 @@ it('uses the chosen fill rule on overlapping clip contours', () => {
   };
   const coverage = new Uint8Array(6).fill(255);
   withClip(rectangleClip(band), shape, band, new RenderMemory(), 'overlapping', clip => {
-    clipCoverage(clip, band, coverage);
+    clipCoverage(clip, band, coverage, 'clipped');
   });
   expect([...coverage]).toStrictEqual([64, 0, 0, 0, 0, 0]);
 });

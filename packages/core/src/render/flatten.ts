@@ -1,8 +1,8 @@
-import type { DevicePath, FlatPath, FlatSubpath, Point } from './path.ts';
+import type { DevicePath, FillRule, FlatPath, FlatSubpath, GeometryWork, HeldRecords, Point } from './path.ts';
 
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 
-import { MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, checkPoint } from './path.ts';
+import { FLAT_SUBPATH_BYTES, MAX_PATH_SEGMENTS, PATH_TOLERANCE, PathSegments, checkPoint } from './path.ts';
 
 const MAX_DEPTH = 16;
 
@@ -53,46 +53,93 @@ const cubic = (emit: (end: Point) => void, a: Point, b: Point, c: Point, d: Poin
   cubic(emit, middle, bcd, cd, d, remaining - 1);
 };
 
-/** Bisects cubics to within one tenth of a device pixel, retaining one point per emitted line and one stack frame per subdivision level. */
-export const flattenPath = (path: DevicePath, { maxDepth = MAX_DEPTH, maxSegments = MAX_PATH_SEGMENTS }: FlattenLimits = {}): FlatPath => {
-  if (
-    !Number.isInteger(maxDepth) ||
-    maxDepth < 0 ||
-    maxDepth > MAX_DEPTH ||
-    !Number.isInteger(maxSegments) ||
-    maxSegments < 0 ||
-    maxSegments > MAX_PATH_SEGMENTS
-  ) {
-    throw new RangeError('Invalid flattening limits.');
+/**
+ * Flattens a path given one subpath and one segment at a time, as flattenPath flattens a path it is given whole, so that a caller can feed it points it maps as it reads them without making the path's segment records.
+ * Each subpath is begun with its start point, whether it is closed and how many lines and curves it has: one with none that is not closed is skipped, as flattenPath skips it, and its segments, if any are given, are not read.
+ */
+export class Flattener {
+  private readonly subpaths: Array<FlatSubpath> = [];
+  private readonly budget: PathSegments;
+  private readonly maxDepth: number;
+  private readonly held: HeldRecords | undefined;
+  private points: Array<Point> | undefined;
+  private from: Point = { x: 0, y: 0 };
+  private readonly emit = (end: Point): void => {
+    this.budget.add();
+    this.points?.push(end);
+  };
+
+  constructor({ maxDepth = MAX_DEPTH, maxSegments = MAX_PATH_SEGMENTS }: FlattenLimits = {}, work?: GeometryWork) {
+    if (
+      !Number.isInteger(maxDepth) ||
+      maxDepth < 0 ||
+      maxDepth > MAX_DEPTH ||
+      !Number.isInteger(maxSegments) ||
+      maxSegments < 0 ||
+      maxSegments > MAX_PATH_SEGMENTS
+    ) {
+      throw new RangeError('Invalid flattening limits.');
+    }
+    this.maxDepth = maxDepth;
+    this.budget = new PathSegments(maxSegments, work);
+    this.held = work?.held;
   }
-  const subpaths: Array<FlatSubpath> = [];
-  const budget = new PathSegments(maxSegments);
-  for (const { start, segments, closed } of path.subpaths) {
-    if (segments.length === 0 && !closed) {
-      continue;
+
+  /** Begins a subpath at `start`, closed or not, of `segments` lines and curves. */
+  subpath(start: Point, closed: boolean, segments: number): void {
+    if (segments === 0 && !closed) {
+      this.points = undefined;
+      return;
     }
     checkPoint(start);
+    // A closing segment keeps no point of its own.
     if (closed) {
-      budget.add();
+      this.budget.add(1, false);
     }
+    this.held?.reserve(FLAT_SUBPATH_BYTES);
     const points: Array<Point> = [];
-    const emit = (end: Point): void => {
-      budget.add();
-      points.push(end);
-    };
-    let from = start;
-    for (const segment of segments) {
-      checkPoint(segment.end);
-      if (segment.kind === 'line') {
-        emit(segment.end);
-      } else {
-        checkPoint(segment.first);
-        checkPoint(segment.second);
-        cubic(emit, from, segment.first, segment.second, segment.end, maxDepth);
-      }
-      from = segment.end;
-    }
-    subpaths.push({ start, points, closed });
+    this.subpaths.push({ start, points, closed });
+    this.points = points;
+    this.from = start;
   }
-  return { fillRule: path.fillRule, subpaths };
+
+  line(end: Point): void {
+    if (this.points === undefined) {
+      return;
+    }
+    checkPoint(end);
+    this.emit(end);
+    this.from = end;
+  }
+
+  cubic(first: Point, second: Point, end: Point): void {
+    if (this.points === undefined) {
+      return;
+    }
+    checkPoint(end);
+    checkPoint(first);
+    checkPoint(second);
+    cubic(this.emit, this.from, first, second, end, this.maxDepth);
+    this.from = end;
+  }
+
+  path(fillRule: FillRule): FlatPath {
+    return { fillRule, subpaths: this.subpaths };
+  }
+}
+
+/** Bisects cubics to within one tenth of a device pixel, retaining one point per emitted line and one stack frame per subdivision level, and adding each emitted segment to `work` as it is emitted; through `work.held` it takes FLAT_SUBPATH_BYTES for each subpath and HELD_SEGMENT_BYTES for each point it keeps before keeping them. */
+export const flattenPath = (path: DevicePath, limits: FlattenLimits = {}, work?: GeometryWork): FlatPath => {
+  const flattener = new Flattener(limits, work);
+  for (const { start, segments, closed } of path.subpaths) {
+    flattener.subpath(start, closed, segments.length);
+    for (const segment of segments) {
+      if (segment.kind === 'line') {
+        flattener.line(segment.end);
+      } else {
+        flattener.cubic(segment.first, segment.second, segment.end);
+      }
+    }
+  }
+  return flattener.path(path.fillRule);
 };

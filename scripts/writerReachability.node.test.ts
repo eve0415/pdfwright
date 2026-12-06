@@ -70,7 +70,7 @@ describe('font writer reachability', () => {
     },
   );
 
-  it('reaches the page copier through the package entries that import core', async () => {
+  it('reaches the page copier through the package entries that import core, except the fixture builder and the renderer', async () => {
     const entries = (await workspacePackages(ROOT)).flatMap(workspace =>
       workspace.entries.map(entry => [entry.specifier, path.join(workspace.directory, entry.source)] as const),
     );
@@ -83,7 +83,7 @@ describe('font writer reachability', () => {
       entries.map(([specifier]) => [
         specifier,
         true,
-        specifier !== '@pdfwright/core/testing'
+        specifier !== '@pdfwright/core/testing' && specifier !== '@pdfwright/core/render'
           ? ['copyPage.ts', 'groupValue.ts', 'layerArray.ts', 'mergeOptionalContent.ts', 'placePage.ts', 'placementHost.ts']
               .map(file => path.join(PLACE, file))
               .toSorted()

@@ -5,12 +5,14 @@ import type { CoverageMode } from './scan.ts';
 import { bandPixels, intersectBounds, pathBounds, pixelBounds, samePoint } from './path.ts';
 import { scanCoverage } from './scan.ts';
 
-interface Mask {
+/** An 8-bit coverage mask over integer device bounds, one byte per pixel, rows top to bottom. */
+export interface Mask {
   readonly bounds: Bounds;
   readonly coverage: Uint8Array;
 }
 
-interface Clip {
+/** A clip as a device rectangle, with fractional sides, and an optional mask inside it. */
+export interface Clip {
   readonly rect: Bounds;
   readonly mask?: Mask;
 }
@@ -24,7 +26,8 @@ const axis = (a: Point, b: Point): 'x' | 'y' | undefined => {
   return a.y === b.y && a.x !== b.x ? 'x' : undefined;
 };
 
-const rectangle = (path: FlatPath): Bounds | undefined => {
+/** The axis-aligned rectangle a flat path of one subpath with four corners traces, or undefined for any other path. */
+export const rectangle = (path: FlatPath): Bounds | undefined => {
   const [subpath] = path.subpaths;
   if (path.subpaths.length !== 1 || subpath === undefined) {
     return undefined;
@@ -44,7 +47,8 @@ const rectangle = (path: FlatPath): Bounds | undefined => {
 
 const multiply = (a: number, b: number): number => Math.floor((a * b) / 255 + 0.5);
 
-const intersectMask = (child: Mask, parent: Mask): void => {
+/** Multiplies each byte of the child mask by the parent's byte at the same pixel, the child's bounds lying within the parent's. */
+export const intersectMask = (child: Mask, parent: Mask): void => {
   const { left, top, right, bottom } = child.bounds;
   const parentStride = parent.bounds.right - parent.bounds.left;
   let index = 0;
@@ -88,8 +92,18 @@ export const withClip = <T>(parent: Clip, path: FlatPath, band: Bounds, memory: 
 
 const overlap = (from: number, to: number, pixel: number): number => Math.min(to, pixel + 1) - Math.max(from, pixel);
 
-/** Applies a clip to a tightly packed band in place. Integer rectangle interiors need no per-pixel masking. */
-export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array): void => {
+/**
+ * How a fill met the clip's rectangle before its coverage was scanned:
+ * - `clipped`: the fill was clipped to the rectangle geometrically (clipToBox), so its coverage on the rectangle's fractional sides is already exact;
+ * - `unclipped`: it was not, because clipping would have passed the segment limit, so each pixel is multiplied by the rectangle's area in it, an approximation where an edge of the fill and a fractional side share a pixel.
+ */
+export type RectangleCoverage = 'clipped' | 'unclipped';
+
+/**
+ * Applies a clip to a tightly packed band in place: clears every pixel outside the pixel box of the clip's rectangle and its mask, multiplies each pixel inside by the mask's byte there, and by the rectangle's area in it when `rectangle` is `unclipped`.
+ * A mask's coverage is always multiplied, an approximation where an edge of the fill and an edge of the mask cross one pixel.
+ */
+export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array, rectangle: RectangleCoverage): void => {
   if (coverage.length !== bandPixels(band)) {
     throw new RangeError('The coverage buffer must match the band.');
   }
@@ -105,27 +119,28 @@ export const clipCoverage = (clip: Clip, band: Bounds, coverage: Uint8Array): vo
   const stride = band.right - band.left;
   const maskStride = mask === undefined ? 0 : mask.bounds.right - mask.bounds.left;
   coverage.fill(0, 0, (box.top - band.top) * stride);
+  coverage.fill(0, (box.bottom - band.top) * stride);
+  const sides = box.left > band.left || box.right < band.right;
+  // Rows whose columns all lie inside the box are left as they are when nothing is multiplied in.
+  if (!sides && rectangle === 'clipped' && mask === undefined) {
+    return;
+  }
   for (let y = box.top; y < box.bottom; y++) {
     const row = (y - band.top) * stride;
-    const start = row + box.left - band.left;
-    const end = row + box.right - band.left;
-    coverage.fill(0, row, start);
-    coverage.fill(0, end, row + stride);
-
-    const dy = overlap(rect.top, rect.bottom, y);
-    if (mask === undefined && dy === 1) {
-      coverage[start] = Math.floor((coverage[start] ?? 0) * overlap(rect.left, rect.right, box.left) + 0.5);
-      if (end > start + 1) {
-        coverage[end - 1] = Math.floor((coverage[end - 1] ?? 0) * overlap(rect.left, rect.right, box.right - 1) + 0.5);
-      }
+    if (sides) {
+      coverage.fill(0, row, row + box.left - band.left);
+      coverage.fill(0, row + box.right - band.left, row + stride);
+    }
+    if (rectangle === 'clipped' && mask === undefined) {
       continue;
     }
+    const dy = rectangle === 'clipped' ? 1 : overlap(rect.top, rect.bottom, y);
+    let source = mask === undefined ? 0 : (y - mask.bounds.top) * maskStride + box.left - mask.bounds.left;
     for (let x = box.left; x < box.right; x++) {
       const index = row + x - band.left;
-      const maskValue = mask === undefined ? 255 : (mask.coverage[(y - mask.bounds.top) * maskStride + x - mask.bounds.left] ?? 0);
-      const clipped = multiply(coverage[index] ?? 0, maskValue);
-      coverage[index] = Math.floor(clipped * (dy * overlap(rect.left, rect.right, x)) + 0.5);
+      const masked = mask === undefined ? (coverage[index] ?? 0) : multiply(coverage[index] ?? 0, mask.coverage[source] ?? 0);
+      coverage[index] = rectangle === 'clipped' ? masked : Math.floor(masked * (dy * overlap(rect.left, rect.right, x)) + 0.5);
+      source++;
     }
   }
-  coverage.fill(0, (box.bottom - band.top) * stride);
 };

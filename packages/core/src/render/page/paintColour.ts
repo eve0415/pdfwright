@@ -1,0 +1,592 @@
+import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
+import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { WorkMeter } from '../../error/workBudget.ts';
+import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
+import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
+import type { ColourConverter, RenderColours } from '../colour/renderColour.ts';
+import type { RenderWarningKind } from './renderWarnings.ts';
+import type { HoldingStream } from './warningSubject.ts';
+
+import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
+import { unreadable } from '../../content/unreadable.ts';
+import { currentMeter } from '../../document/operation.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { decodeStream } from '../../filter/decodeStream.ts';
+import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
+import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+import { functionEvaluationCost } from '../functionEvaluationCost.ts';
+
+import { holdingStream, referenceSubject } from './warningSubject.ts';
+
+const PATTERN_TYPE = pdfName('PatternType').bytes;
+const PAINT_TYPE = pdfName('PaintType').bytes;
+const SHADING = pdfName('Shading').bytes;
+const SHADING_TYPE = pdfName('ShadingType').bytes;
+const FUNCTION = pdfName('Function').bytes;
+const DOMAIN = pdfName('Domain').bytes;
+const BACKGROUND = pdfName('Background').bytes;
+const BBOX = pdfName('BBox').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
+
+/** An sRGB colour as three bytes. */
+export type Srgb = readonly [red: number, green: number, blue: number];
+
+/** The flat colour a coloured tiling pattern and a mesh shading without Background are drawn in. */
+export const MIDDLE_GREY: Srgb = [128, 128, 128];
+
+/** The reasons of the limits that bound one PDF function rather than the call, and of the bound on what building the functions of one shading may count: a function past one cannot be built or evaluated, and the shading that names it is skipped. */
+export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
+  'function-cycle',
+  'function-depth',
+  'function-objects',
+  'sampled-function-entries',
+  'calculator-procedure-depth',
+  'calculator-stack-values',
+  'calculator-tokens',
+  'shading-function-bytes',
+]);
+
+// A shading's Functions built, each with the processed bytes one evaluation charges, and whether they were an array of one function for each component; or the error that ended building them.
+type BuiltFunctions =
+  | { readonly kind: 'built'; readonly functions: ReadonlyArray<{ readonly evaluate: PdfFunction; readonly cost: number }>; readonly array: boolean }
+  | { readonly kind: 'failed'; readonly error: Error };
+
+// What a shading's Functions gave at the middle of its Domain, with the processed bytes each function's evaluation charges, or the error that ended building or evaluating them, which the next paint throws again; and the bytes the entry is counted as holding.
+type ShadingColour =
+  | { readonly kind: 'evaluated'; readonly outputs: ReadonlyArray<number>; readonly costs: ReadonlyArray<number>; readonly bytes: number }
+  | { readonly kind: 'failed'; readonly error: Error; readonly bytes: number };
+
+// Errors that mean one function cannot be used, whatever the call goes on to do.
+const isFunctionFailure = (error: unknown): error is Error =>
+  error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
+
+// The shadings one call keeps the colour of, and the bytes the kept entries and the build running may count together; what an entry of evaluated outputs is counted as holding besides 8 bytes for each number it keeps, and what an entry of an error is.
+const KEPT_SHADINGS = 64;
+const KEPT_BYTES = 4_194_304;
+const EVALUATED_BYTES = 256;
+const NUMBER_BYTES = 8;
+const FAILED_BYTES = 256;
+const FILTER = pdfName('Filter').bytes;
+
+// What building the functions of one shading has counted, `room` told of each new total so that it can refuse the build or make room for it.
+class BuildBytes {
+  private counted = 0;
+  private readonly room: (bytes: number) => void;
+
+  constructor(room: (bytes: number) => void) {
+    this.room = room;
+  }
+
+  get bytes(): number {
+    return this.counted;
+  }
+
+  set bytes(value: number) {
+    this.counted = value;
+    this.room(value);
+  }
+}
+
+// The error kept for a shading, its stack read once so that the error holds it as a string: until then an engine may hold the functions and receivers of the frames it was thrown through, a built function and its decoded samples among them.
+const settled = (error: Error): Error => {
+  const { stack } = error;
+  return stack === undefined ? error : Object.assign(error, { stack });
+};
+
+const pastBuildBytes = (): ResourceLimitError =>
+  new ResourceLimitError('shading-function-bytes', `the functions of the shading count more than ${String(KEPT_BYTES)} bytes while they are built`);
+
+// The meter a function stream's filters charge their output to while a shading's functions are built: it charges the running operation's meter too, and refuses with `shading-function-bytes` once the output would pass `room`, what the build has left, before a filter writes it, keeping the operation meter's own error where that meter has no more room.
+class BuildOutputMeter implements WorkMeter {
+  used = 0;
+  private readonly room: number;
+  private readonly operation: WorkMeter;
+
+  constructor(room: number, operation: WorkMeter) {
+    this.room = room;
+    this.operation = operation;
+  }
+
+  get remaining(): number {
+    return Math.max(0, Math.min(this.room - this.used, this.operation.remaining));
+  }
+
+  charge(bytes: number): void {
+    const left = this.room - this.used;
+    if (bytes > left && left < this.operation.remaining) {
+      throw pastBuildBytes();
+    }
+    this.operation.charge(bytes);
+    this.used += bytes;
+  }
+
+  refuse(): never {
+    if (this.room - this.used < this.operation.remaining) {
+      throw pastBuildBytes();
+    }
+    return this.operation.refuse();
+  }
+}
+
+// A function stream's decoded data and the bytes its filters wrote.
+interface DecodedStream {
+  readonly data: Uint8Array;
+  readonly written: number;
+}
+
+// How the functions of a shading are read: `resolve` counts an object each time it is read, `quiet` only the first time.
+interface FunctionReads {
+  readonly resolve: FunctionResolver;
+  readonly quiet: FunctionResolver;
+}
+
+// The subject of a pattern warning and the words that name the pattern in its detail.
+interface NamedPattern {
+  readonly subject: string;
+  readonly object: string;
+}
+
+// Where the space a pattern paints in comes from: the space the content interpreter appended to the paint's spaces, if any, or the pattern itself for a space the paint does not list.
+type PaintedSpace = { readonly kind: 'listed'; readonly use: ColorSpaceUse | undefined } | { readonly kind: 'unlisted' };
+
+/** The content stream that holds a paint, as `holdingStream` names it, or with the form, pattern or font that drew it named by its reference alone when the resources that would give its name cannot be read. */
+export const paintStream = (document: DocumentInternals, event: PaintEvent): HoldingStream => {
+  try {
+    return holdingStream(document, event.context, event.resourceChain);
+  } catch (error: unknown) {
+    if (!unreadable(error)) {
+      throw error;
+    }
+    return holdingStream(document, event.context, []);
+  }
+};
+
+const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
+
+/**
+ * The sRGB colours of paints, through the call's colour resolver, with the resolver's warnings forwarded after every resolution and conversion; the resolver records each kind and detail once and at most 1,024 warnings, so a warning it meets again is not forwarded again.
+ * Patterns are drawn flat: a coloured tiling pattern in sRGB 128 128 128 and an uncoloured one in the colour scn gave in its base space, each with `pattern-approximated`; a shading pattern in the colour of its shading at the middle of its Domain, or its Background for a mesh, with `shading-approximated`.
+ *
+ * The Functions of a shading are built at its first paint, evaluated at the one input a flat colour needs and dropped, decoded samples and all; what is kept is the outputs and what each function's evaluation charges, or the error that ended the build or the evaluation, so that a paint of the shading again builds and evaluates nothing, and charges what its evaluation charged, or a failed evaluation.
+ * Kept are at most 64 shadings (KEPT_SHADINGS), counted at 4 MiB (KEPT_BYTES) at most together with the build running: an entry of outputs at 256 bytes and 8 for each output and each function, an entry of an error at 256 bytes, its stack read so that it holds a string rather than the frames it was thrown through, and either, for a shading that is not an indirect object and is kept under its parsed dictionary, at what that dictionary is counted as holding (`countedObject`), since the entry holds it. Past either bound the least recently used are dropped, and an entry that alone counts more than 4 MiB is not kept, so that the bound holds whatever a shading counts. Measured on Node 26, an entry of outputs holds less than it is counted as holding, from one output to 6,000, and an entry of an error about 1.4 KiB with its stack, so the kept entries hold at most about 4.1 MiB. Everything kept is dropped when the document's objects are edited, and a shading dropped is built and charged again at its next paint.
+ * Building one shading counts its function objects, calculator programs and the objects they read as the colour resolver counts those of a tint transform (`build`), and the data of each stream: an unfiltered stream at its own length, and a filtered one at every byte its filters write, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both. It refuses the shading with ResourceLimitError `shading-function-bytes`, kept as failed, as soon as that count passes 4 MiB, before it reads more or a filter writes more: the filters charge their output through a meter that refuses the write that would take the count past 4 MiB, while the stream is decoded under the document's own maxDecodedBytes, whose refusal, like the processed-bytes meter's, ends the call. The kept entries are dropped, least recently used first, while they and the build would count more than 4 MiB together. What a build holds beyond its count is the decoder's working buffers while a filter writes, up to about three times the output that filter is writing, which can reach what the build has left, and the function objects of the function it is building, which are counted at 3,072 bytes each once the function reader has built that function: measured on Node 26 at under 1 KiB each, and under 2.3 MiB for the 2,275 exponential functions in one stitching function whose reading alone counts 4 MiB.
+ */
+export class PaintColours {
+  private readonly colours: RenderColours;
+  private readonly document: DocumentInternals;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  // The colour of each shading painted, by the reference of a shading that is an indirect object, which stays the same however often the document parses it again, and by the dictionary of a direct one, least recently used first, and the bytes they are counted as holding.
+  private shadings = new Map<PdfDictionaryEntries | string, ShadingColour>();
+  private heldBytes = 0;
+  private revision: number;
+  // What each object a shading's functions read is counted as holding (`countedObject`), walked once for each parsed object, a stream known by its dictionary, since each build decodes it into a new object; an edit stores new objects and changes none in place, so a count kept for an object stays true.
+  private readonly counted = new WeakMap<object, number>();
+  // How many of the resolver's warnings have been forwarded.
+  private forwarded = 0;
+
+  constructor(colours: RenderColours, document: DocumentInternals, warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void) {
+    this.colours = colours;
+    this.document = document;
+    this.warn = warn;
+    this.revision = document.objects.objectRevision;
+  }
+
+  /** The bytes the kept colours of shadings are counted as holding: at most 4 MiB, in at most 64 shadings. */
+  get keptBytes(): number {
+    return this.heldBytes;
+  }
+
+  /** Forwards the resolver's warnings added since the last call, leaving its list as it is; each warning's subject is its detail. */
+  drain(): void {
+    const { warnings } = this.colours;
+    while (this.forwarded < warnings.length) {
+      const warning = warnings[this.forwarded];
+      this.forwarded++;
+      if (warning !== undefined) {
+        this.warn(warning.kind, warning.detail, warning.detail, warning.reason);
+      }
+    }
+  }
+
+  /**
+   * The space of `use` resolved, its warnings named as `spaceName` names it, those raised since forwarded.
+   * `event` is the paint that names the space, if any, whose content stream names a space, or a Default space replacing it, that is not an indirect object.
+   */
+  private resolve(use: ColorSpaceUse, resources: PdfDictionaryEntries | undefined, event?: PaintEvent): ReturnType<RenderColours['resolve']> {
+    const name = this.spaceName(use, event);
+    const space = this.colours.resolve(
+      use.space,
+      resources,
+      name === undefined ? undefined : { name, stream: event === undefined ? undefined : () => paintStream(this.document, event).description },
+    );
+    this.drain();
+    return space;
+  }
+
+  // How a colour warning names a space, given as a function that the resolver calls only when it needs the name: a ColorSpace resource by its name and reference, `/CS1 (12 0 R)`, or one that is not an indirect object by its name and the content stream of the paint, since streams may each list a different space under one name; a space given by its family name, or written directly in a shading, by that family name; undefined for a space with no family name to name it by.
+  private spaceName(use: ColorSpaceUse, event: PaintEvent | undefined): (() => string) | undefined {
+    if (use.resourceName !== undefined) {
+      const name = `/${latin1(use.resourceName)}`;
+      const { reference } = use;
+      if (reference !== undefined) {
+        return () => `${name} (${referenceSubject(reference)})`;
+      }
+      return event === undefined ? () => name : () => `${name}, which has no object number, in ${paintStream(this.document, event).description}`;
+    }
+    const family = use.space?.kind === 'array' ? use.space.items[0] : use.space;
+    if (family?.kind !== 'name') {
+      return undefined;
+    }
+    const name = latin1(family.bytes);
+    return () => name;
+  }
+
+  /** A colour's components converted by `space` to sRGB, the resolver's warnings forwarded. */
+  convert(space: ColourConverter, components: ReadonlyArray<number>): Srgb {
+    const packed = space.toSrgb(components);
+    this.drain();
+    return unpack(packed);
+  }
+
+  private read(value: PdfObject | undefined): PdfObject | undefined {
+    return value?.kind === 'reference' ? this.document.objects.deref(value) : value;
+  }
+
+  /**
+   * The colour space at `index` of a paint in sRGB, or undefined when it paints nothing: a space that resolves to none or cannot be read, a Pattern space with no pattern or one that is neither a tiling nor a shading pattern.
+   * A pattern warning's subject is the pattern's reference, or for a pattern that is not an indirect object the content stream that holds the paint.
+   */
+  colourOf(event: PaintEvent, index: number): Srgb | undefined {
+    const use = event.colorSpaces[index];
+    if (use === undefined) {
+      return undefined;
+    }
+    // The space a pattern paints in is appended after the paint's own spaces.
+    const appended = event.spaceOf.findIndex((own, at) => own === index && at !== index);
+    return this.useColour(use, { kind: 'listed', use: appended < 0 ? undefined : event.colorSpaces[appended] }, event);
+  }
+
+  /**
+   * The fill colour of the graphics state a paint happened in, in sRGB, resolved against the paint's resources, whether or not the paint lists the fill space; undefined as for `colourOf`.
+   * A pattern is drawn flat as `colourOf` draws it, a shading pattern in the colour of its shading in the shading's own ColorSpace (ISO 32000-1:2008, 8.7.4.1).
+   */
+  fillOf(event: PaintEvent): Srgb | undefined {
+    return this.useColour(event.state.fill, { kind: 'unlisted' }, event);
+  }
+
+  private useColour(use: ColorSpaceUse, painted: PaintedSpace, event: PaintEvent): Srgb | undefined {
+    const { resources } = event;
+    const space = this.resolve(use, resources, event);
+    if (space.kind === 'colour') {
+      return this.convert(space, use.components);
+    }
+    if (space.kind !== 'pattern' || use.pattern === undefined) {
+      return undefined;
+    }
+    const pattern = use.pattern;
+    const value = pattern.value?.kind === 'reference' ? this.read(pattern.value) : pattern.value;
+    const dictionary = value?.kind === 'stream' ? value.dictionary : dictionaryOf(value);
+    const type = numberOf(this.read(dictionary?.get(PATTERN_TYPE)));
+    // A pattern is named as the stream whose scn chose it names it; one that is not an indirect object is keyed by the stream that holds the paint, so that its warning is one for that stream.
+    const named = (kind: string): NamedPattern => {
+      if (pattern.reference !== undefined) {
+        return { subject: referenceSubject(pattern.reference), object: `the ${kind} /${latin1(pattern.name)} (${referenceSubject(pattern.reference)})` };
+      }
+      const stream = paintStream(this.document, event);
+      return { subject: `pattern:${stream.key}`, object: `the ${kind} /${latin1(pattern.name)}, which has no object number, in ${stream.description}` };
+    };
+    const paintedUse = painted.kind === 'listed' ? painted.use : undefined;
+    if (type === 1) {
+      const { subject, object } = named('tiling pattern');
+      this.warn('pattern-approximated', subject, `${object} is drawn in one flat colour`);
+      // ISO 32000-1:2008, 8.7.3.3: an uncoloured pattern's cell is painted in the colour scn gave in the underlying space.
+      if (numberOf(this.read(dictionary?.get(PAINT_TYPE))) !== 2) {
+        return MIDDLE_GREY;
+      }
+      if (paintedUse !== undefined) {
+        const base = this.resolve(paintedUse, resources, event);
+        return base.kind === 'colour' ? this.convert(base, paintedUse.components) : undefined;
+      }
+      return space.underlying === undefined ? undefined : this.convert(space.underlying, use.components);
+    }
+    if (type === 2) {
+      const { subject, object } = named('shading pattern');
+      this.warn('shading-approximated', subject, `${object} is drawn in one flat colour`);
+      const shading = dictionary?.get(SHADING);
+      const shadingUse = painted.kind === 'listed' ? paintedUse : this.shadingSpace(shading);
+      return shadingUse === undefined ? undefined : this.shadingColour(shading, shadingUse, resources, true, undefined, event);
+    }
+    return undefined;
+  }
+
+  // The ColorSpace of a shading as a paint would list it, or undefined when the shading is not a dictionary or stream.
+  private shadingSpace(shading: PdfObject | undefined): ColorSpaceUse | undefined {
+    const object = this.read(shading);
+    const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
+    return dictionary === undefined
+      ? undefined
+      : { space: this.read(dictionary.get(COLOR_SPACE)), resourceName: undefined, components: [], pattern: undefined };
+  }
+
+  /**
+   * The one colour a shading is drawn in, in its ColorSpace `use` resolved against `resources`, or undefined when the space paints nothing: for types 1 to 3 its Function at the middle of its Domain (for type 1 the centre of the Domain rectangle, [0 1 0 1] by default; for types 2 and 3 (t0 + t1) / 2 of [0 1] by default), each evaluation charged as the content interpreter charges a function's; for types 4 to 7 the Background of a shading pattern when it has one (ISO 32000-1:2008, 8.7.4.5.1, Table 78: Background applies only to a shading pattern), else sRGB 128 128 128.
+   * `reference` is the indirect object the shading was read from, if any, under which its functions are kept; `event` is the paint, if any, whose content stream names a Default space that is not an indirect object in a warning.
+   * A shading that cannot be read throws ParseError.
+   */
+  shadingColour(
+    shading: PdfObject | undefined,
+    use: ColorSpaceUse,
+    resources: PdfDictionaryEntries | undefined,
+    pattern: boolean,
+    reference: PdfReference | undefined = shading?.kind === 'reference' ? shading : undefined,
+    event?: PaintEvent,
+  ): Srgb | undefined {
+    const object = this.read(shading);
+    const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
+    if (dictionary === undefined) {
+      throw new ParseError('the shading is not a dictionary or stream', 0);
+    }
+    const type = numberOf(this.read(dictionary.get(SHADING_TYPE)));
+    const space = this.resolve(use, resources, event);
+    if (space.kind !== 'colour') {
+      return undefined;
+    }
+    if (type === 4 || type === 5 || type === 6 || type === 7) {
+      const background = pattern ? this.numbers(dictionary.get(BACKGROUND)) : undefined;
+      return background?.length === space.components ? this.convert(space, background) : MIDDLE_GREY;
+    }
+    if (type !== 1 && type !== 2 && type !== 3) {
+      throw new ParseError('the ShadingType is not 1 to 7', 0);
+    }
+    const domain = this.numbers(dictionary.get(DOMAIN)) ?? (type === 1 ? [0, 1, 0, 1] : [0, 1]);
+    const [d0 = 0, d1 = 1, d2 = 0, d3 = 1] = domain;
+    // ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.4: Domain gives the function's input range.
+    const input = type === 1 ? [(d0 + d1) / 2, (d2 + d3) / 2] : [(d0 + d1) / 2];
+    const entry = dictionary.get(FUNCTION);
+    const functions = this.read(entry);
+    if (entry === undefined || functions === undefined) {
+      throw new ParseError('the shading has no Function', 0);
+    }
+    // ISO 32000-1:2008, 8.7.4.5.2 to 8.7.4.5.4, Tables 79 to 81: an array of functions holds one function for each colour component, so another number is refused before any is built.
+    if (functions.kind === 'array' && functions.items.length !== space.components) {
+      throw new ParseError(
+        `the shading's Function array holds ${String(functions.items.length)} functions for ${String(space.components)} colour components`,
+        0,
+      );
+    }
+    const key =
+      reference === undefined
+        ? { shading: dictionary, bytes: object === undefined ? 0 : this.countOf(object) }
+        : { shading: referenceSubject(reference), bytes: 0 };
+    return this.convert(space, this.evaluate(key, entry, input));
+  }
+
+  /** A shading's BBox in shading space as left, bottom, right and top (ISO 32000-1:2008, 8.7.4.5.1, Table 78), or undefined when it has none or it is not four numbers. */
+  shadingBox(shading: PdfObject | undefined): readonly [number, number, number, number] | undefined {
+    const object = this.read(shading);
+    const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
+    const box = this.numbers(dictionary?.get(BBOX));
+    const [x0, y0, x1, y1] = box ?? [];
+    return box?.length === 4 && x0 !== undefined && y0 !== undefined && x1 !== undefined && y1 !== undefined
+      ? [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)]
+      : undefined;
+  }
+
+  private numbers(value: PdfObject | undefined): Array<number> | undefined {
+    const array = this.read(value);
+    if (array?.kind !== 'array') {
+      return undefined;
+    }
+    const values = array.items.map(item => numberOf(this.read(item)));
+    return values.every(item => item !== undefined && Number.isFinite(item)) ? values.map(item => item ?? 0) : undefined;
+  }
+
+  // The outputs of the Function of a shading at `input`, charging what the content interpreter charges for one evaluation of each function it holds. The first paint builds the functions, evaluates them and keeps only what they gave, or the error of a build or an evaluation that fails, so that a shading painted again repeats none of that work; `key` names the entry and adds what holding it takes.
+  private evaluate(
+    key: { readonly shading: PdfDictionaryEntries | string; readonly bytes: number },
+    entry: PdfDirectObject,
+    input: ReadonlyArray<number>,
+  ): ReadonlyArray<number> {
+    if (this.document.objects.objectRevision !== this.revision) {
+      this.revision = this.document.objects.objectRevision;
+      this.shadings = new Map();
+      this.heldBytes = 0;
+    }
+    const { shading } = key;
+    const meter = currentMeter();
+    const known = this.shadings.get(shading);
+    if (known !== undefined) {
+      // Most recently used last.
+      this.shadings.delete(shading);
+      this.shadings.set(shading, known);
+      if (known.kind === 'failed') {
+        meter.charge(FAILED_EVALUATION_BYTES);
+        throw known.error;
+      }
+      // Each paint charges an evaluation of each function, though only the first runs them.
+      for (const cost of known.costs) {
+        meter.charge(cost);
+      }
+      return known.outputs;
+    }
+    const built = this.build(entry);
+    if (built.kind === 'failed') {
+      meter.charge(FAILED_EVALUATION_BYTES);
+      this.keep(shading, { kind: 'failed', error: settled(built.error), bytes: FAILED_BYTES + key.bytes });
+      throw built.error;
+    }
+    let outputs: ReadonlyArray<number>;
+    try {
+      const each = built.functions.map(({ evaluate, cost }) => {
+        meter.charge(cost);
+        return evaluate(input);
+      });
+      // An array holds one function of one output for each component.
+      outputs = built.array ? each.map(output => output[0] ?? 0) : (each[0] ?? []);
+    } catch (error: unknown) {
+      if (!isFunctionFailure(error)) {
+        throw error;
+      }
+      meter.charge(FAILED_EVALUATION_BYTES);
+      this.keep(shading, { kind: 'failed', error: settled(error), bytes: FAILED_BYTES + key.bytes });
+      throw error;
+    }
+    const costs = built.functions.map(({ cost }) => cost);
+    this.keep(shading, { kind: 'evaluated', outputs, costs, bytes: EVALUATED_BYTES + NUMBER_BYTES * (outputs.length + costs.length) + key.bytes });
+    return outputs;
+  }
+
+  private countOf(object: PdfObject): number {
+    const key = object.kind === 'stream' ? object.dictionary : object;
+    let bytes = this.counted.get(key);
+    if (bytes === undefined) {
+      bytes = countedObject(object).bytes;
+      this.counted.set(key, bytes);
+    }
+    return bytes;
+  }
+
+  // Drops the least recently used entries while they and `more` bytes would count more than KEPT_BYTES together.
+  private makeRoom(more: number): void {
+    for (const [oldest, { bytes }] of this.shadings) {
+      if (this.heldBytes + more <= KEPT_BYTES) {
+        return;
+      }
+      this.shadings.delete(oldest);
+      this.heldBytes -= bytes;
+    }
+  }
+
+  // Keeps the entry of a shading that has none, after dropping the least recently used entries while there would be more than KEPT_SHADINGS or they would count more than KEPT_BYTES; an entry that alone counts more is not kept.
+  private keep(shading: PdfDictionaryEntries | string, colour: ShadingColour): void {
+    if (colour.bytes > KEPT_BYTES) {
+      return;
+    }
+    this.makeRoom(colour.bytes);
+    const oldest = this.shadings.keys().next();
+    if (this.shadings.size >= KEPT_SHADINGS && oldest.done !== true) {
+      this.heldBytes -= this.shadings.get(oldest.value)?.bytes ?? 0;
+      this.shadings.delete(oldest.value);
+    }
+    this.shadings.set(shading, colour);
+    this.heldBytes += colour.bytes;
+  }
+
+  // Builds the functions the entry names and finds what one evaluation of each charges. A build that fails with an error that bounds or spoils one function charges for the objects it read and what a failed evaluation charges.
+  // The functions are counted as the colour resolver counts a tint transform: each function object built and each calculator program as the content interpreter's tint transforms count them (`functionEvaluationCost`), the values of each object read through a reference each time a function object reads it, since each copies the arrays it names, and of a direct Function entry or an array of functions read through a reference (`countedObject`), and the data of each stream, an unfiltered stream at its own length and a filtered one at every byte its filters write. The count is checked at each step: past KEPT_BYTES the build fails with `shading-function-bytes`, and below it the kept entries make room for it.
+  private build(entry: PdfDirectObject): BuiltFunctions {
+    let objects = 0;
+    const held = new BuildBytes(bytes => {
+      if (bytes > KEPT_BYTES) {
+        throw pastBuildBytes();
+      }
+      this.makeRoom(bytes);
+    });
+    // A stream is decoded under the document's limits, its filters' output charged through a meter that refuses the build once that output and what the build has counted would pass KEPT_BYTES, before a filter writes it; it gives the data and the bytes its filters wrote.
+    const decode = (object: PdfObject & { readonly kind: 'stream' }): DecodedStream => {
+      const { objects, maxDecodedBytes } = this.document;
+      const meter = currentMeter();
+      const outputMeter = new BuildOutputMeter(KEPT_BYTES - held.bytes, meter);
+      try {
+        const data = decodeStream(object, {
+          maxDecodedBytes,
+          joinIdentity: objects.store.joinStream,
+          meter,
+          outputMeter,
+          warn: (): void => {
+            // Flate trailer warnings leave the decoded data usable; the function reader reports what it lacks.
+          },
+          deref: value => objects.deref(value),
+        });
+        return { data, written: outputMeter.used };
+      } catch (error: unknown) {
+        if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+          throw new ParseError(`a function stream cannot be decoded: ${error.message}`, 0);
+        }
+        throw error;
+      }
+    };
+    // The function reader reads through `resolve` and finding the evaluation cost through `quiet`.
+    const readsFrom = (streams: WeakMap<PdfObject, Uint8Array>): FunctionReads => {
+      const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
+      const first = (item: PdfObject, key: string | undefined): PdfObject => {
+        objects++;
+        const object = this.read(item);
+        if (object === undefined) {
+          throw new ParseError('a function object cannot be read', 0);
+        }
+        const bytes = key === undefined ? 0 : this.countOf(object);
+        held.bytes += bytes;
+        let result = object;
+        if (object.kind === 'stream') {
+          const { data, written } = decode(object);
+          // An unfiltered stream counts its own length. A filtered one counts every byte its filters wrote, the output of each filter in its chain and of each predictor, or the whole buffer its data is a view of where no filter wrote it, as with an empty Filter array.
+          held.bytes += this.read(object.dictionary.get(FILTER)) === undefined ? data.byteLength : Math.max(written, data.buffer.byteLength);
+          result = { kind: 'stream', dictionary: object.dictionary, data };
+          streams.set(result, data);
+        }
+        if (key !== undefined) {
+          read.set(key, { object: result, bytes });
+        }
+        return result;
+      };
+      return {
+        resolve: item => {
+          const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
+          const known = key === undefined ? undefined : read.get(key);
+          if (known === undefined) {
+            return first(item, key);
+          }
+          held.bytes += known.bytes;
+          return known.object;
+        },
+        quiet: item => {
+          const key = item.kind === 'reference' ? referenceSubject(item) : undefined;
+          return (key === undefined ? undefined : read.get(key)?.object) ?? first(item, key);
+        },
+      };
+    };
+    try {
+      const functions = this.read(entry);
+      const array = functions?.kind === 'array';
+      if (functions !== undefined && (entry.kind !== 'reference' || array)) {
+        held.bytes += this.countOf(functions);
+      }
+      // One reader builds every function of the array, so that the limits on function objects bound them together and an object two of them name is read and built once.
+      const streams = new WeakMap<PdfObject, Uint8Array>();
+      const { resolve, quiet } = readsFrom(streams);
+      const reader = createPdfFunctionReader(resolve);
+      const built = (array ? functions.items : [entry]).map(item => ({ evaluate: reader(item), cost: functionEvaluationCost(item, quiet, streams, held) }));
+      return { kind: 'built', functions: built, array };
+    } catch (error: unknown) {
+      if (!isFunctionFailure(error)) {
+        throw error;
+      }
+      currentMeter().charge(FAILED_EVALUATION_BYTES + objects);
+      return { kind: 'failed', error };
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import type { CreatedSaveOptions, EncodedStream, ObjectStreamMode, PdfObject, SaveOptions, SegmentedStreamBytes, StreamBytes } from '@pdfwright/core';
 import type { DecodedPng, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
 import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
+import type { FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
 import type { SpotColor } from '@pdfwright/illustrator';
 
 import {
@@ -14,6 +15,7 @@ import {
   contiguousStreamBytes,
   createBudget,
   createDocument,
+  decodePng,
   deflateZlib,
   embedFont,
   extractText,
@@ -27,6 +29,7 @@ import {
   pdfName,
   pdfLiteralString,
   pdfReference,
+  pngToRgba8,
   pt,
   readContentOperations,
   splitByFont,
@@ -35,6 +38,7 @@ import {
   UnsupportedFeatureError,
   walkPaints,
 } from '@pdfwright/core';
+import { encodePng, renderPage } from '@pdfwright/core/render';
 import { BuildPdfError, buildPdf, latin1Bytes, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { readIllustratorPdf, writeIllustratorPdf } from '@pdfwright/illustrator';
 import { decompress } from 'fzstd';
@@ -46,6 +50,7 @@ import { readManifest } from '../scripts/packageManifest.ts';
 // Each entry is imported by its specifier, so its exports map is resolved as a dependent workspace package resolves it.
 const entries = {
   '@pdfwright/core': await import('@pdfwright/core'),
+  '@pdfwright/core/render': await import('@pdfwright/core/render'),
   '@pdfwright/core/testing': await import('@pdfwright/core/testing'),
   '@pdfwright/illustrator': await import('@pdfwright/illustrator'),
 };
@@ -159,6 +164,7 @@ describe('public API', () => {
         'writeGtsPdfxOutputIntent',
         'writePdfX4Metadata',
       ],
+      '@pdfwright/core/render': ['RENDER_REVISION', 'encodePng', 'renderPage'],
       '@pdfwright/core/testing': ['BuildPdfError', 'buildPdf', 'latin1Bytes', 'latin1Text', 'streamBody'],
       '@pdfwright/illustrator': ['IllustratorContainerError', 'OUTPUT_REVISION', 'readIllustratorPdf', 'writeIllustratorPdf'],
     });
@@ -589,6 +595,40 @@ describe('@pdfwright/core', () => {
   });
 });
 
+describe('@pdfwright/core/render', () => {
+  it('renders a page at 72 pixels per inch and encodes it as a PNG that decodes to the same samples', () => {
+    // A 3 by 2 point page: an orange rectangle over the left two points of the top half, a blue one over the right point of the bottom half.
+    const bytes = buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 3 2]/Contents 4 0 R/Resources<<>>>>' },
+          { number: 4, body: streamBody('', '1 0.2 0 rg 0 1 2 1 re f 0 0 1 rg 2 0 1 1 re f') },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes;
+    const page = renderPage(loadDocument(bytes), 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+    // DeviceRGB is drawn as sRGB, 0.2 × 255 = 51, on opaque white paper; device rows run top to bottom, so user y from 1 to 2 is the first row.
+    const orange = [255, 51, 0];
+    const white = [255, 255, 255];
+    const blue = [0, 0, 255];
+    const rows = [
+      [orange, orange, white],
+      [white, white, blue],
+    ];
+    const rgb = rows.flatMap(row => row.flat());
+    const rgba = rows.flatMap(row => row.flatMap(pixel => [...pixel, 255]));
+    expect({ ...page, rgba: [...page.rgba] }).toStrictEqual({ width: 3, height: 2, rgba, warnings: [] });
+
+    const png = decodePng(encodePng(page));
+    expect([png.width, png.height, png.colorType, png.bitDepth, [...png.samples]]).toStrictEqual([3, 2, 'rgb', 8, rgb]);
+    expect([...pngToRgba8(png)]).toStrictEqual(rgba);
+  });
+});
+
 describe('@pdfwright/core/testing', () => {
   it('builds a file whose update stores its page in a compressed object stream, which loadDocument reads back', () => {
     const content = latin1Text(deflateZlib(latin1Bytes('BT /F1 12 Tf 10 20 Td (Hi) Tj ET')));
@@ -697,6 +737,7 @@ const joinSpans = (data: SegmentedStreamBytes) => contiguousStreamBytes(data);
 
 it('declares newly allocated bytes with ArrayBuffer backing', () => {
   type Core = (typeof entries)['@pdfwright/core'];
+  type Render = (typeof entries)['@pdfwright/core/render'];
   type Testing = (typeof entries)['@pdfwright/core/testing'];
   type Illustrator = (typeof entries)['@pdfwright/illustrator'];
   type Bytes = Uint8Array<ArrayBuffer>;
@@ -755,6 +796,12 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   expectTypeOf<ReturnType<Page['addResource']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<Form['placement']['colorants']>().toEqualTypeOf<ReadonlyArray<Bytes>>();
   expectTypeOf<Colorant['name']>().toEqualTypeOf<Bytes>();
+  expectTypeOf<ReturnType<Render['renderPage']>['rgba']>().toEqualTypeOf<Uint8ClampedArray<ArrayBuffer>>();
+  expectTypeOf<ReturnType<Render['encodePng']>>().toEqualTypeOf<Bytes>();
+  expectTypeOf<NonNullable<RenderPageOptions['fontProvider']>>().toEqualTypeOf<FontProvider>();
+  expectTypeOf<Parameters<FontProvider>[0]>().toEqualTypeOf<MissingFont>();
+  expectTypeOf<MissingFont['reason']>().toEqualTypeOf<MissingFontReason>();
+  expectTypeOf<MissingFontReason>().toEqualTypeOf<'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged'>();
   expectTypeOf<ReturnType<Testing['latin1Bytes']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Testing['buildPdf']>['bytes']>().toEqualTypeOf<Bytes>();
   expectTypeOf<ReturnType<Illustrator['writeIllustratorPdf']>>().toEqualTypeOf<Bytes>();

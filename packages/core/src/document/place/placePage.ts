@@ -29,9 +29,10 @@ import { internalsOf } from '../documentInternals.ts';
 import { formRecordsOf } from '../formRecord.ts';
 import { createInheritedCache, inherited } from '../loadedPage.ts';
 import { currentMeter, withinBudget } from '../operation.ts';
+import { pageGeometry, readPlacementBoxes } from '../pageGeometry.ts';
 import { versionNumber } from '../readStructure.ts';
 
-import { preparePageCopy, readPlacementBoxes } from './copyPage.ts';
+import { preparePageCopy } from './copyPage.ts';
 import { prepareOptionalContent, registerOptionalContent } from './mergeOptionalContent.ts';
 import { placementHostOf } from './placementHost.ts';
 
@@ -134,53 +135,6 @@ const maxStructureBytes = (value: number | undefined, source: LoadedDocument): n
     throw new InvalidArgumentError(`placePage: maxStructureBytes ${shownValue(limit)} is not a positive safe integer`);
   }
   return limit;
-};
-
-interface Geometry {
-  readonly bbox: PlacementReport['bbox'];
-  readonly rotate: PlacementReport['rotate'];
-  readonly userUnit: number;
-  readonly width: number;
-  readonly height: number;
-  readonly matrix: ReadonlyArray<number>;
-}
-
-const geometry = (boxes: PlacementBoxes, box: BoxName): Geometry => {
-  const [left, bottom, right, top] = boxes.box.rect;
-  const [ml, mb, mr, mt] = boxes.mediaBox.rect;
-  // ISO 32000-1:2008, 14.11.2: page boundaries are effectively reduced to their intersection with MediaBox.
-  const bbox = [Math.max(left, ml), Math.max(bottom, mb), Math.min(right, mr), Math.min(top, mt)] as const;
-  const [x0, y0, x1, y1] = bbox;
-  if (x0 >= x1 || y0 >= y1) {
-    throw new ValidationError(`the page's ${box} has no area inside MediaBox`, 'page-box-empty');
-  }
-  // ISO 32000-1:2008, Table 30: Rotate is clockwise in multiples of 90, and UserUnit is a positive number of PDF points.
-  const rotate = ((boxes.rotate % 360) + 360) % 360;
-  if (rotate !== 0 && rotate !== 90 && rotate !== 180 && rotate !== 270) {
-    throw new ParseError('page Rotate is not a multiple of 90', 0);
-  }
-  const { userUnit } = boxes;
-  const width = (x1 - x0) * userUnit;
-  const height = (y1 - y0) * userUnit;
-  if (userUnit <= 0 || !Number.isFinite(width) || !Number.isFinite(height)) {
-    throw new ParseError('page UserUnit does not give finite positive dimensions', 0);
-  }
-  // ISO 32000-1:2008, 8.10.1 and Table 95: Matrix maps the form's BBox from form space to user space.
-  const matrices = {
-    0: [1, 0, 0, 1, -x0, -y0],
-    90: [0, -1, 1, 0, -y0, x1],
-    180: [-1, 0, 0, -1, x1, y1],
-    270: [0, 1, -1, 0, y1, -x0],
-  };
-  const quarterTurn = rotate === 90 || rotate === 270;
-  return {
-    bbox,
-    rotate,
-    userUnit,
-    width: quarterTurn ? height : width,
-    height: quarterTurn ? width : height,
-    matrix: matrices[rotate].map(value => (value === 0 ? 0 : value * userUnit)),
-  };
 };
 
 const deref = (page: PageCopy, value: PdfDirectObject | undefined): PdfDirectObject | undefined => {
@@ -594,7 +548,7 @@ export const placePage = (target: PdfDocument | LoadedDocument, source: LoadedDo
   const uncopied = structureBytesBudget(maxStructureBytes(options.maxStructureBytes, source));
   const outside = <R>(read: () => R): R => withinBudget(uncopied, read);
   const prepare = (page: PageCopy<PlacementBoxes>) => {
-    const { bbox, rotate, userUnit, width, height, matrix } = geometry(page.boxes, box);
+    const { bbox, rotate, userUnit, width, height, matrix } = pageGeometry(page.boxes, box);
     const { catalog } = page;
     const features = featuresOf(page);
     const { colorants, overprint, transparency } = features;

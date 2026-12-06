@@ -167,3 +167,92 @@ it('keeps the adjacent rectangle where it extends past a short butt cap', () => 
   expect(Math.max(...distances(draw(line(a, b, c), style, band), reference))).toBeLessThanOrEqual(2);
   expect(Math.max(...distances(draw(line(c, b, a), style, band), reference))).toBeLessThanOrEqual(2);
 });
+
+const along = (point: Point, direction: Point, distance: number): Point => p(point.x - direction.y * distance, point.y + direction.x * distance);
+
+const positive = (piece: ReadonlyArray<Point>): ReadonlyArray<Point> => {
+  let twiceArea = 0;
+  for (const [i, a] of piece.entries()) {
+    const b = piece[i + 1] ?? piece[0] ?? a;
+    twiceArea += a.x * b.y - a.y * b.x;
+  }
+  return twiceArea > 0 ? piece : piece.toReversed();
+};
+
+// The reference is the stroke as the union of convex pieces: a rectangle per segment for butt caps and a bevel triangle on the outside of each join (ISO 32000-1:2008, 8.4.3.3 and 8.4.3.4).
+// Both scans apply the rule per sub-scanline at the same boundaries, so two levels bound their difference.
+const bevelUnion = (points: ReadonlyArray<Point>, radius: number, closed: boolean): FlatPath => {
+  const directions = points.map((from, i) => {
+    const to = points[i + 1] ?? points[0] ?? from;
+    const length = Math.sqrt((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y));
+    return p((to.x - from.x) / length, (to.y - from.y) / length);
+  });
+  const pieces: Array<ReadonlyArray<Point>> = [];
+  const segments = closed ? points.length : points.length - 1;
+  for (let i = 0; i < segments; i++) {
+    const from = points[i] ?? p(0, 0);
+    const to = points[i + 1] ?? points[0] ?? from;
+    const d = directions[i] ?? p(1, 0);
+    pieces.push([along(from, d, radius), along(to, d, radius), along(to, d, -radius), along(from, d, -radius)]);
+  }
+  for (let i = closed ? 0 : 1; i < (closed ? points.length : points.length - 1); i++) {
+    const before = directions[(i + points.length - 1) % points.length] ?? p(1, 0);
+    const after = directions[i] ?? p(1, 0);
+    const vertex = points[i] ?? p(0, 0);
+    const outside = before.x * after.y - before.y * after.x > 0 ? -radius : radius;
+    pieces.push([vertex, along(vertex, before, outside), along(vertex, after, outside)]);
+  }
+  return {
+    fillRule: 'nonzero',
+    subpaths: pieces.map(positive).map(([start = p(0, 0), ...rest]) => ({ start, points: rest, closed: false })),
+  };
+};
+
+const union = (shape: FlatPath, band: Bounds): Uint8Array<ArrayBuffer> => {
+  const bytes = new Uint8Array((band.right - band.left) * (band.bottom - band.top));
+  scanCoverage(shape, band, bytes, new RenderMemory(), 'overlapping');
+  return bytes;
+};
+
+const openPath = (...points: ReadonlyArray<Point>): FlatPath => line(points[0] ?? p(0, 0), ...points.slice(1));
+const closedPath = (...points: ReadonlyArray<Point>): FlatPath => ({
+  fillRule: 'nonzero',
+  subpaths: [{ start: points[0] ?? p(0, 0), points: points.slice(1), closed: true }],
+});
+
+it.each([
+  { name: 'an open outline of three segments that crosses itself', points: [p(1.3, 2.4), p(9.2, 2.4), p(5.6, 6.7), p(5.6, 0.3)], closed: false },
+  { name: 'a closed outline that crosses itself', points: [p(1.2, 1.3), p(8.7, 6.1), p(8.7, 1.3), p(1.2, 6.1)], closed: true },
+])('fills the union of the pieces of $name', ({ points, closed }) => {
+  const band = bounds(-1, -1, 11, 8);
+  const shape = closed ? closedPath(...points) : openPath(...points);
+  const errors = distances(draw(shape, { width: 1.3, join: 'bevel' }, band), [...union(bevelUnion(points, 0.65, closed), band)]);
+  expect(Math.max(...errors)).toBeLessThanOrEqual(2);
+});
+
+it('fills the union of two crossing subpaths', () => {
+  const band = bounds(0, -1, 10, 8);
+  const shape: FlatPath = {
+    fillRule: 'nonzero',
+    subpaths: [
+      { start: p(1.3, 3.1), points: [p(8.6, 3.1)], closed: false },
+      { start: p(4.7, 0.4), points: [p(4.7, 6.8)], closed: false },
+    ],
+  };
+  const reference: FlatPath = {
+    fillRule: 'nonzero',
+    subpaths: [...bevelUnion([p(1.3, 3.1), p(8.6, 3.1)], 0.75, false).subpaths, ...bevelUnion([p(4.7, 0.4), p(4.7, 6.8)], 0.75, false).subpaths],
+  };
+  expect(Math.max(...distances(draw(shape, { width: 1.5 }, band), [...union(reference, band)]))).toBeLessThanOrEqual(2);
+});
+
+it('keeps the neighbouring rectangle where it extends past the butt cap at one end only', () => {
+  const a = p(-0.375, 0.625);
+  const b = p(0.375, 0.625);
+  const c = p(2.775, 2.425);
+  const band = bounds(-3, -2, 5, 5);
+  const style = { width: 4, join: 'bevel' } as const;
+  const forward = distances(draw(openPath(a, b, c), style, band), [...union(bevelUnion([a, b, c], 2, false), band)]);
+  const backward = distances(draw(openPath(c, b, a), style, band), [...union(bevelUnion([c, b, a], 2, false), band)]);
+  expect(Math.max(...forward, ...backward)).toBeLessThanOrEqual(2);
+});
