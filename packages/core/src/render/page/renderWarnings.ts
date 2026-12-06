@@ -134,30 +134,39 @@ interface Pending {
  * Adding the first 256 keys' warnings leaves 256 forwarded warnings kept, which none displaces, so each later warning with another key would only be counted as dropped; its memory is therefore at most 256 warnings and their keys, each subject and detail cut to 256 code points, whatever the count of warnings reported, and it is dropped when the call returns.
  */
 export class PendingWarnings {
-  private readonly first = new Map<string, Pending>();
+  // The warnings held in the order they were first reported, and the same under their kind and cut subject, which is their key without building it for each warning reported.
+  private readonly first: Array<Pending> = [];
+  private readonly subjects = new Map<RenderWarningKind, Map<string, Pending>>();
   private past = 0;
 
   /** Holds a warning the content interpreter found, for `addTo`. */
   add(kind: RenderWarningKind, subject: string, detail: string, reason?: string): void {
-    const key = keyOf(kind, subject);
-    if (this.first.has(key)) {
+    const kept = cut(subject);
+    let ofKind = this.subjects.get(kind);
+    if (ofKind?.has(kept) === true) {
       return;
     }
-    if (this.first.size < MAX_RENDER_WARNINGS) {
-      this.first.set(key, { kind, subject: cut(subject), detail: cut(detail), reason });
-    } else {
+    if (this.first.length === MAX_RENDER_WARNINGS) {
       this.past++;
+      return;
     }
+    if (ofKind === undefined) {
+      ofKind = new Map();
+      this.subjects.set(kind, ofKind);
+    }
+    const pending: Pending = { kind, subject: kept, detail: cut(detail), reason };
+    ofKind.set(kept, pending);
+    this.first.push(pending);
   }
 
   /** The warnings held, at most MAX_RENDER_WARNINGS. */
   get held(): number {
-    return this.first.size;
+    return this.first.length;
   }
 
   /** Adds the warnings held to `warnings`, which must hold no forwarded warning yet, as forwarded ones, as if each warning given to `add` were added in turn. */
   addTo(warnings: RenderWarnings): void {
-    for (const { kind, subject, detail, reason } of this.first.values()) {
+    for (const { kind, subject, detail, reason } of this.first) {
       warnings.addForwarded(kind, subject, detail, reason);
     }
     warnings.countDropped(this.past);
