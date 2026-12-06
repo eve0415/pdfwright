@@ -12,7 +12,8 @@ import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
 import { magick, runChecked } from '../../../../../scripts/readerOracle.ts';
-import { decodeJpegRows } from '../../jpeg/decodeJpeg.ts';
+import { decodeJpeg, decodeJpegRows } from '../../jpeg/decodeJpeg.ts';
+import { seededBytes } from '../../testing/seededBytes.ts';
 import { defaultCmykProfile } from '../colour/defaultCmykProfile.ts';
 
 // Every page here is A4 as Ghostscript sizes it, 595 by 842 points, drawn at 144 pixels per inch, two pixels to the point, so that it is 1,190 by 1,684 pixels in every renderer.
@@ -50,8 +51,8 @@ const parsePpm = (bytes: Uint8Array): RgbImage => {
 
 const BUILT_IN = defaultCmykProfile().bytes;
 
-// Page 1 of `pdf`, as drawImage.oracle.test.ts renders it: anti-aliasing on, overprint simulation off and the CropBox as the image, Ghostscript given the built-in profile as its default DeviceCMYK profile. MuPDF, built without ICC support, is given none and compared on DeviceRGB only. Only the exit code is read: MuPDF warns on standard error on every run that it has no ICC support.
-const renderWith = async (engine: Engine, pdf: Uint8Array): Promise<RgbImage> => {
+// Page 1 of `pdf`, as drawImage.oracle.test.ts renders it: anti-aliasing on, overprint simulation off and the CropBox as the image, Ghostscript given the built-in profile as its default DeviceCMYK profile. MuPDF, built without ICC support, is given none and compared on DeviceRGB only. Only the exit code is read: MuPDF warns on standard error on every run that it has no ICC support. `options` are added to Ghostscript's arguments.
+const renderWith = async (engine: Engine, pdf: Uint8Array, options: ReadonlyArray<string> = []): Promise<RgbImage> => {
   await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-photograph-'));
   const input = path.join(directory.path, 'page.pdf');
   const output = path.join(directory.path, 'page.ppm');
@@ -73,6 +74,7 @@ const renderWith = async (engine: Engine, pdf: Uint8Array): Promise<RgbImage> =>
       '-dLastPage=1',
       '-dUseCropBox',
       `-sDefaultCMYKProfile=${profile}`,
+      ...options,
       `-sOutputFile=${output}`,
       input,
     ]);
@@ -376,6 +378,111 @@ describe('a 600 ppi CMYK photograph of A4', () => {
     expect(beyond({ gs: measured.gs }, 3)).toStrictEqual([]);
     expect(measured.uninvertedAgainstGs).toBeGreaterThan(3);
   }, 300_000);
+});
+
+// A triangle wave of period 1 between 0 and 1.
+const triangle = (t: number): number => 2 * Math.abs(t - Math.floor(t + 0.5));
+
+// 1,920 by 1,152 RGB samples like a photograph: smooth ramps, colour that swings over periods of 46 to 52 samples, slowly enough that a filter averaging each device pixel's samples follows it but quickly enough that the mean of 16 by 16 samples, which the DC term of a 2 by 2 subsampled chroma data unit gives, departs from the mean of a device pixel's 12 by 12, and seeded noise of up to 7 levels in each channel.
+const SMOOTH = { width: 1920, height: 1152 } as const;
+const smoothSamples = (): Uint8Array => {
+  const { width, height } = SMOOTH;
+  const noise = seededBytes(width * height * 3, 2024);
+  const samples = new Uint8Array(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const at = (y * width + x) * 3;
+      const jitter = (channel: number): number => ((noise[at + channel] ?? 0) >> 4) - 7;
+      samples[at] = Math.round(40 + (150 * x) / width + 50 * triangle(y / 52) + jitter(0));
+      samples[at + 1] = Math.round(50 + (120 * y) / height + 60 * triangle(x / 48) + jitter(1));
+      samples[at + 2] = Math.round(60 + 140 * triangle((x + y) / 46) + jitter(2));
+    }
+  }
+  return samples;
+};
+
+// Drawn 80 by 48 points from (50, 100), 160 by 96 device pixels at 144 pixels per inch: twelve samples to a device pixel along each axis, past the eightfold reduction at which a JPEG with every component at full resolution is decoded at an eighth of its size, short of the sixteenfold across at which one with chroma halved across is, so that each is decoded at full scale and box-averaged.
+const REDUCED = { left: 100, top: (PAGE.height - 148) * 2, width: 160, height: 96 } as const;
+
+const smoothPdf = (jpeg: Uint8Array): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${String(PAGE.width)} ${String(PAGE.height)}]/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>>>`,
+        },
+        { number: 4, body: streamBody('', 'q 80 0 0 48 50 100 cm /I Do Q') },
+        {
+          number: 5,
+          body: streamBody(
+            `/Type/XObject/Subtype/Image/Width ${String(SMOOTH.width)}/Height ${String(SMOOTH.height)}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode`,
+            latin1Text(jpeg),
+          ),
+        },
+      ],
+    },
+  ]).bytes;
+
+// The full decode of `jpeg` box-averaged onto the page: each device pixel of REDUCED the rounded mean of the 12 by 12 decoded samples it covers, every other pixel paper white.
+const boxAveraged = (jpeg: Uint8Array, page: RgbImage): RgbImage => {
+  const decoded = decodeJpeg(jpeg);
+  const factor = SMOOTH.width / REDUCED.width;
+  const sums = new Float64Array(REDUCED.width * REDUCED.height * 3);
+  let y = 0;
+  for (const row of decoded.rows()) {
+    for (let x = 0; x < SMOOTH.width; x++) {
+      for (let channel = 0; channel < 3; channel++) {
+        const at = (Math.floor(y / factor) * REDUCED.width + Math.floor(x / factor)) * 3 + channel;
+        sums[at] = (sums[at] ?? Number.NaN) + (row[x * 3 + channel] ?? Number.NaN);
+      }
+    }
+    y++;
+  }
+  const rgb = new Uint8Array(page.width * page.height * 3).fill(255);
+  for (let py = 0; py < REDUCED.height; py++) {
+    for (let px = 0; px < REDUCED.width; px++) {
+      for (let channel = 0; channel < 3; channel++) {
+        rgb[((REDUCED.top + py) * page.width + REDUCED.left + px) * 3 + channel] = Math.round(
+          (sums[(py * REDUCED.width + px) * 3 + channel] ?? Number.NaN) / (factor * factor),
+        );
+      }
+    }
+  }
+  return { width: page.width, height: page.height, rgb };
+};
+
+describe('subsampled JPEGs reduced between eight and sixteen times', () => {
+  it.each([
+    ['4:2:0', '2x2,1x1,1x1', [0x22, 0x11, 0x11]],
+    ['4:2:2', '2x1,1x1,1x1', [0x21, 0x11, 0x11]],
+  ] as const)(
+    'draws a photograph-like JPEG with %s chroma as its full decode box-averaged, and as Ghostscript filters it within 10 levels',
+    async (name, factors, sampling) => {
+      const jpeg = await magick(
+        ['-size', `${String(SMOOTH.width)}x${String(SMOOTH.height)}`, '-depth', '8', 'rgb:-', '-sampling-factor', factors, '-quality', '90', 'jpeg:-'],
+        smoothSamples(),
+      );
+      expect(frameOf(jpeg)).toMatchObject({ size: [SMOOTH.width, SMOOTH.height], progressive: false, scans: 1, sampling });
+      const pdf = smoothPdf(jpeg);
+      const ours = rendered(pdf);
+      // Ghostscript takes one sample for each device pixel of a reduced image unless it is asked to filter every image, which InterpolateControl -1 does.
+      const gs = await renderWith('gs', pdf, ['-dInterpolateControl=-1']);
+      const rects = [{ left: REDUCED.left, top: REDUCED.top, right: REDUCED.left + REDUCED.width, bottom: REDUCED.top + REDUCED.height }];
+      const reference = boxAveraged(jpeg, ours);
+      const measured = { boxAveraged: largestDifference(ours, reference, rects), gs: largestDifference(ours, gs, rects) };
+      report(`${name} JPEG reduced twelve times`, { ...measured, gsAgainstBoxAveraged: largestDifference(gs, reference, rects) });
+      // 1 level, as for the reduced images of drawImage.oracle.test.ts: both are box averages of the same decoded samples, apart from where each rounds.
+      expect(beyond({ boxAveraged: measured.boxAveraged }, 1)).toStrictEqual([]);
+      // 10 levels: Ghostscript's filter weighs samples past each device pixel's own 12 by 12 and decodes in libjpeg's fixed point, and so differs from the box average by itself by up to 8 levels on this fixture (gsAgainstBoxAveraged), where an eighth-scale decode differed by 23 to 32; 2 more levels are for rounding.
+      expect(beyond({ gs: measured.gs }, 10)).toStrictEqual([]);
+    },
+    120_000,
+  );
 });
 
 /** What one render in a Node process of its own measured. */
