@@ -111,6 +111,7 @@
     "renderPage.stencilImage": 2713,
     "renderPage.twiceDrawnImage": 19857,
     "renderPage.twiceDrawnImageBytes": 12,
+    "renderPage.colourKeyImage": 4697,
     "renderPage.deviceNImage": 8031,
     "renderPage.largeRowCache": 186128,
     "renderPage.damagedHexImage": 12122,

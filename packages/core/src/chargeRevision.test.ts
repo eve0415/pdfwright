@@ -111,6 +111,7 @@ const expectedInputs = {
   reducedIndexedImageSource: 'c99cbaa9a133210b8d8fe43cad68704f3be815ba628232829649b6944f875572',
   stencilImageSource: '4dbec21cc712205b25a0cb6ef50de5010d10e443efab50736e2c75dec1522217',
   twiceDrawnImageSource: '99402e3a16a05a75f96ca2171fc8466c7ae962d1ab834854418066a175fec018',
+  colourKeyImageSource: '5b60c0eeef83f08db1898bb3ba32c794de39b8d84324aa9b8e857386b8317191',
   deviceNImageSource: '9516128fc70692af0732b0d1d4b0a35fb38c6b84504a43dc0c5f97e7b9dc5164',
   damagedHexImageSource: '30097f3ec975b8c075a146857794115dd6cd7b66a0bdb0af04b19ca5375e7db0',
   damagedFlateImageSource: '69032793a754b10fa8e4f0ea6298b968199f17c8d1b5bdb164540ca11baac635',
@@ -968,6 +969,15 @@ const twiceDrawnImageSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// An unfiltered DeviceRGB image of 4 by 3 samples with a colour key Mask of 6 numbers, drawn twice: the 6 items of its colour key are read and charged at each paint.
+const colourKeyImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 12 4 4 cm /Im Do Q q 16 0 0 12 20 14 cm /Im Do Q', [
+    imageObject(
+      '/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8/Mask[0 99 0 255 0 255]',
+      Uint8Array.from({ length: 36 }, (_, index) => (index * 53 + 19) % 256),
+    ),
+  ]);
+
 // A DeviceN image of 3 by 1 samples of five colorants, whose tint transform is a Type 4 function, enlarged over 30 by 10 pixels: a converter of more than four components keeps no cache, so each of its 3 cells is charged CONVERSION_BYTES as it is converted.
 const deviceNImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 10 5 5 cm /Im Do Q', [
@@ -1519,6 +1529,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     reducedIndexedImageSource: reducedIndexedImageSource(),
     stencilImageSource: stencilImageSource(),
     twiceDrawnImageSource: twiceDrawnImageSource(),
+    colourKeyImageSource: colourKeyImageSource(),
     deviceNImageSource: deviceNImageSource(),
     largeRowCacheSource: largeRowCacheSource(),
     damagedHexImageSource: damagedHexImageSource(),
@@ -1740,6 +1751,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.stencilImage': drawn(inputs.stencilImageSource),
     'renderPage.twiceDrawnImage': drawn(inputs.twiceDrawnImageSource),
     'renderPage.twiceDrawnImageBytes': drawnImageBytes(inputs.twiceDrawnImageSource),
+    'renderPage.colourKeyImage': drawn(inputs.colourKeyImageSource),
     'renderPage.deviceNImage': drawn(inputs.deviceNImageSource),
     'renderPage.largeRowCache': drawn(inputs.largeRowCacheSource),
     'renderPage.damagedHexImage': rendered(inputs.damagedHexImageSource),
