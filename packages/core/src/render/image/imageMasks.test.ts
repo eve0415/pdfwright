@@ -663,3 +663,33 @@ describe('a JPEG with a Matte drawn reduced eightfold', () => {
     expect([...jpeg.rgba]).not.toStrictEqual([...unmatted.rgba]);
   });
 });
+
+describe('a JPEG whose frame is taller than its Height', () => {
+  it("reduces an SMask of the dictionary's size onto its own grid, since its rows part from the frame's, rather than reading it row by row beside them", () => {
+    // The image's dictionary and its SMask are 8 by 8, but its frame is 8 by 16, two flat data units of 138 over 113: its rows are the frame's, 16, which the mask's 8 cannot be read beside.
+    // Drawn over 8 by 8 pixels, device row y shows two frame rows, 138 for rows 0 to 3 and 113 below, at the alpha of mask row y, 255 − 20y.
+    const page = renderImagePage({
+      width: 8,
+      height: 8,
+      content: '8 0 0 8 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(
+          100,
+          '/Width 8/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/SMask 101 0 R',
+          dcJpeg({ width: 8, height: 16, differences: [10, -25] }),
+        ),
+        softMask(
+          101,
+          '/Width 8/Height 8/BitsPerComponent 8',
+          Uint8Array.from({ length: 64 }, (_, index) => 255 - 20 * Math.floor(index / 8)),
+        ),
+      ],
+    });
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows(
+        ...Array.from({ length: 8 }, (_, y) => Array.from({ length: 8 }, () => withAlpha(y < 4 ? [138, 138, 138] : [113, 113, 113], 255 - 20 * y))),
+      ),
+      warnings: [],
+    });
+  });
+});
