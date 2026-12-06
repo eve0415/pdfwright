@@ -363,7 +363,7 @@ const strokeCentre = (
   const toPixels = ({ x, y }: Point): Point => mapPoint(unscale, { x, y });
   const dash = line.dash.map(length => length * s);
   if (width === 0) {
-    // The runs are cut in scaled user space and stroked in device space, each zero-length run keeping its direction, so that a square cap orients its dot along the path (8.4.3.6).
+    // The runs are cut in scaled user space and stroked in device space, each zero-length run keeping its direction, so that a square cap orients its dot along the path (8.4.3.6 and 8.5.3.2).
     const linear: Matrix = [unscale[0], unscale[1], unscale[2], unscale[3], 0, 0];
     const mapRun = ({ points, closed, direction }: StrokeRun): StrokeRun =>
       direction === undefined
