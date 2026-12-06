@@ -44,6 +44,7 @@ const description = (fields: Partial<ImageDescription> = {}): ImageDescription =
   height: 2,
   bitsPerComponent: 8,
   decode: undefined,
+  interpolate: false,
   mask: undefined,
   ...fields,
 });

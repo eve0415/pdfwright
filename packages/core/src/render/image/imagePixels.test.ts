@@ -315,7 +315,7 @@ describe('resampling', () => {
   it('reduces 8 samples drawn 2.5 pixels wide onto ceil(2.5) = 3 cells, not 2', () => {
     // The inverse matrix steps u by 1 / 2.5 = 0.4 a device pixel, so the grid has min(8, ceil(1 / 0.4)) = 3 cells across. In units of 1 / 24 of the square, sample s covers [3s, 3s + 3) and cell k covers [8k, 8k + 8).
     // The samples are 10 50 30 200 90 241 0 120. Cell 0 takes 3, 3 and 2 units of samples 0 to 2: (30 + 150 + 60) / 8 = 30. Cell 1 takes 1, 3, 3 and 1 of samples 2 to 5: (30 + 600 + 270 + 241) / 8 = 142.6 → 143. Cell 2 takes 2, 3 and 3 of samples 5 to 7: (482 + 0 + 360) / 8 = 105.25 → 105.
-    // Pixel centres lie at u 0.2, 0.6 and 1.0, which is 3u − 0.5 = 0.1, 1.3 and 2.5 in cells, the last clamped to 2: 0.9 × 30 + 0.1 × 143 = 41.3 → 41, 0.7 × 143 + 0.3 × 105 = 131.6 → 132, and 105.
+    // Pixel centres lie at u 0.2 and 0.6, which fall in cells 0 and 1, [0, 1/3) and [1/3, 2/3): a reduced axis takes the cell its centre falls in, 30 and 143, where sampling between the cell centres would give 0.9 × 30 + 0.1 × 143 = 41.3 and 0.7 × 143 + 0.3 × 105 = 131.6.
     // The unit square ends at x 2.5, on the third pixel's centre, which lies on its right side and so outside it (ISO 32000-1:2008, 10.6.4): that pixel is not painted. Two cells of four samples each would give 72.5 at the first pixel.
     const page = drawn(
       3,
@@ -324,14 +324,14 @@ describe('resampling', () => {
       '/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
       Uint8Array.of(10, 50, 30, 200, 90, 241, 0, 120),
     );
-    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(41), grey(132), CLEAR]));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(30), grey(143), CLEAR]));
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('blends the last pixel a page cuts from an enlarged image with the cell after it', () => {
-    // 2 samples, 20 and 220, drawn 8 pixels wide on a page 3 pixels wide: pixel centre X + 0.5 lies at u = (X + 0.5) / 8, which is 2u − 0.5 in cells, clamped below at 0.
+  it('blends the last pixel a page cuts from an enlarged image with the cell after it when the image asks for interpolation', () => {
+    // 2 samples, 20 and 220, drawn 8 pixels wide on a page 3 pixels wide with Interpolate true: pixel centre X + 0.5 lies at u = (X + 0.5) / 8, which is 2u − 0.5 in cells, clamped below at 0.
     // Pixels 0 and 1 lie at −0.375 and −0.125, clamped to cell 0, 20. Pixel 2 lies at 0.125: 0.875 × 20 + 0.125 × 220 = 45, so it reads cell 1, which lies past the last pixel centre the page shows.
-    const page = drawn(3, 1, '8 0 0 1 0 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(20, 220));
+    const page = drawn(3, 1, '8 0 0 1 0 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true', Uint8Array.of(20, 220));
     expect([...page.rgba]).toStrictEqual(rgbaRows([grey(20), grey(20), grey(45)]));
     expect(page.warnings).toStrictEqual([]);
   });
@@ -350,10 +350,16 @@ describe('resampling', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('enlarges 2 by 2 samples bilinearly between the cell centres, clamped at the edges, with row 0 at the top', () => {
-    // Pixel k along an axis lies at (k + 0.5) / 4 of the square, which is k / 2 − 0.25 in cells, clamped to 0 to 1: the weights of cells 0 and 1 are 1 0, 0.75 0.25, 0.25 0.75 and 0 1.
+  it('enlarges 2 by 2 samples bilinearly between the cell centres, clamped at the edges, with row 0 at the top, when the image asks for interpolation', () => {
+    // ISO 32000-1:2008, 8.9.5.3: Interpolate true enables interpolation. Pixel k along an axis lies at (k + 0.5) / 4 of the square, which is k / 2 − 0.25 in cells, clamped to 0 to 1: the weights of cells 0 and 1 are 1 0, 0.75 0.25, 0.25 0.75 and 0 1.
     // The samples are 10 210 over 90 30. Pixel (1, 1) is 0.75 × 0.75 × 10 + 0.25 × 0.75 × 210 + 0.75 × 0.25 × 90 + 0.25 × 0.25 × 30 = 63.75 → 64; pixel (2, 1) is 131.25 → 131 and pixel (2, 2) 73.75 → 74.
-    const page = drawn(4, 4, '4 0 0 4 0 0 cm /Im1 Do', '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(10, 210, 90, 30));
+    const page = drawn(
+      4,
+      4,
+      '4 0 0 4 0 0 cm /Im1 Do',
+      '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true',
+      Uint8Array.of(10, 210, 90, 30),
+    );
     expect([...page.rgba]).toStrictEqual(
       rgbaRows(
         [grey(10), grey(60), grey(160), grey(210)],
@@ -373,10 +379,10 @@ describe('resampling', () => {
   it('samples a skewed image at each pixel centre and paints the pixels whose centres lie inside the parallelogram', () => {
     // 2 0 1 2 1 0 cm sends (u, v) to (1 + 2u + v, 2v): the corners (1, 0), (3, 0), (4, 2) and (2, 2), with sides x = 1 + y / 2 and x = 3 + y / 2.
     // ISO 32000-1:2008, 10.6.4 paints only the pixels whose centres lie inside, at the full alpha: device row 0, its centres at page y 1.5, between x 1.75 and 3.75, holds columns 2 and 3; device row 1, at page y 0.5, between x 1.25 and 3.25, holds columns 1 and 2.
-    // The inverse is v = 1 − Y / 2 and u = X / 2 + Y / 4 − 1, and the samples 40 and 220 are cells whose centres lie at u 0.25 and 0.75.
+    // The inverse is v = 1 − Y / 2 and u = X / 2 + Y / 4 − 1, and the samples 40 and 220 are cells whose centres lie at u 0.25 and 0.75, sampled between their centres since the image asks for interpolation.
     // Device row 0 (Y 0.5): column 2 has u 0.375, 40 × 0.75 + 220 × 0.25 = 85, and column 3 u 0.875, clamped to 220.
     // Device row 1 (Y 1.5): column 1 has u 0.125, clamped to 40, and column 2 u 0.625, 40 × 0.25 + 220 × 0.75 = 175.
-    const page = drawn(4, 2, '2 0 1 2 1 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(40, 220));
+    const page = drawn(4, 2, '2 0 1 2 1 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true', Uint8Array.of(40, 220));
     expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, CLEAR, grey(85), grey(220)], [CLEAR, grey(40), grey(175), CLEAR]));
     expect(page.warnings).toStrictEqual([]);
   });
@@ -387,7 +393,7 @@ describe('resampling', () => {
       4,
       4,
       '1 1 2 2 re W n 4 0 0 4 0 0 cm /Im1 Do',
-      '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8',
+      '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true',
       Uint8Array.of(10, 210, 90, 30),
     );
     expect([...page.rgba]).toStrictEqual(
@@ -401,7 +407,7 @@ describe('resampling', () => {
       4,
       4,
       '0 0 m 4 0 l 0 4 l h W n 4 0 0 4 0 0 cm /Im1 Do',
-      '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8',
+      '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true',
       Uint8Array.of(10, 210, 90, 30),
     );
     expect([...page.rgba]).toStrictEqual(
@@ -412,6 +418,14 @@ describe('resampling', () => {
         [grey(90), grey(75), grey(45), [30, 30, 30, 128]],
       ),
     );
+  });
+
+  it('enlarges 2 by 2 samples by the nearest sample when the image does not ask for interpolation', () => {
+    // ISO 32000-1:2008, 8.9.5.3 and Table 89: Interpolate is false by default, and each pixel centre takes the sample whose cell it falls in: pixels 0 and 1 along each axis lie at 0.125 and 0.375 of the square, in cell 0, and pixels 2 and 3 at 0.625 and 0.875, in cell 1.
+    const page = drawn(4, 4, '4 0 0 4 0 0 cm /Im1 Do', '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(10, 210, 90, 30));
+    const top = [grey(10), grey(10), grey(210), grey(210)];
+    const bottom = [grey(90), grey(90), grey(30), grey(30)];
+    expect([...page.rgba]).toStrictEqual(rgbaRows(top, top, bottom, bottom));
   });
 
   describe('properties', () => {
@@ -460,5 +474,87 @@ describe('resampling', () => {
         }),
       );
     });
+  });
+});
+
+// The middle row of the 1-bit pattern black, white, black enlarged tenfold with Interpolate true: sample centres lie at pixels 5, 15 and 25, pixel x at (x + 0.5) / 10 − 0.5 in cells, clamped to 0 to 2, so pixels 5 to 14 rise by 25.5 from 12.75 and pixels 15 to 24 fall back, each rounded half up.
+const RAMP = [0, 0, 0, 0, 0, 13, 38, 64, 89, 115, 140, 166, 191, 217, 242, 242, 217, 191, 166, 140, 115, 89, 64, 38, 13, 0, 0, 0, 0, 0];
+
+// Ten pixels of each of `values` in turn.
+const tenfold = (...values: ReadonlyArray<Rgba>): Array<Rgba> => values.flatMap(value => Array.from({ length: 10 }, () => value));
+
+// Ten rows of `row`.
+const rows = (row: ReadonlyArray<Rgba>): Array<number> => rgbaRows(...Array.from({ length: 10 }, () => row));
+
+// Four pixels of `cell` and four of 255.
+const blocks = (cell: number): Array<Rgba> => [cell, cell, cell, cell, 255, 255, 255, 255].map(value => grey(value));
+
+describe('interpolation', () => {
+  // A 1-bit DeviceGray image of three samples, black, white and black, the bits 010 padded to 0x40, drawn 30 by 10 pixels.
+  const PATTERN = '/Width 3/Height 1/ColorSpace/DeviceGray/BitsPerComponent 1';
+
+  it('enlarges a 1-bit pattern by the nearest sample, in its two colours only, when Interpolate is absent or not a boolean', () => {
+    // ISO 32000-1:2008, 8.9.5.3: interpolation "shall be disabled by default". Pixel x's centre (x + 0.5) / 30 falls in sample ⌊(x + 0.5) / 10⌋: pixels 0 to 9 black, 10 to 19 white, 20 to 29 black, in every row.
+    const expected = rows(tenfold(grey(0), grey(255), grey(0)));
+    const absent = drawn(30, 10, '30 0 0 10 0 0 cm /Im1 Do', PATTERN, Uint8Array.of(0x40));
+    const number = drawn(30, 10, '30 0 0 10 0 0 cm /Im1 Do', `${PATTERN}/Interpolate 1`, Uint8Array.of(0x40));
+    const off = drawn(30, 10, '30 0 0 10 0 0 cm /Im1 Do', `${PATTERN}/Interpolate false`, Uint8Array.of(0x40));
+    expect([[...absent.rgba], [...number.rgba], [...off.rgba]]).toStrictEqual([expected, expected, expected]);
+  });
+
+  it('enlarges the same pattern bilinearly when Interpolate is true, an inline image through its abbreviation I', () => {
+    // 8.9.7, Table 93: I abbreviates Interpolate in an inline image.
+    const expected = rows(RAMP.map(value => grey(value)));
+    const image = drawn(30, 10, '30 0 0 10 0 0 cm /Im1 Do', `${PATTERN}/Interpolate true`, Uint8Array.of(0x40));
+    const inline = renderImagePage({ width: 30, height: 10, content: '30 0 0 10 0 0 cm BI /W 3 /H 1 /CS /G /BPC 1 /I true ID @ EI', resources: '' });
+    expect([[...image.rgba], [...inline.rgba]]).toStrictEqual([expected, expected]);
+  });
+
+  it('enlarges a stencil mask with hard edges, and smooths them only when it asks for interpolation (ISO 32000-1:2008, 8.9.6.2)', () => {
+    // The mask's samples 0, 1 and 0 paint the red fill where they are 0: the first and last ten columns, at full alpha, and nothing between.
+    // With Interpolate true the alpha is the ramp's complement, 255 − RAMP[x], in the fill colour.
+    const mask = '/Width 3/Height 1/ImageMask true/BitsPerComponent 1';
+    const hard = drawn(30, 10, '1 0 0 rg 30 0 0 10 0 0 cm /Im1 Do', mask, Uint8Array.of(0x40));
+    const smooth = drawn(30, 10, '1 0 0 rg 30 0 0 10 0 0 cm /Im1 Do', `${mask}/Interpolate true`, Uint8Array.of(0x40));
+    expect([[...hard.rgba], [...smooth.rgba]]).toStrictEqual([
+      rows(tenfold([255, 0, 0, 255], CLEAR, [255, 0, 0, 255])),
+      rows(RAMP.map((value): Rgba => [255, 0, 0, 255 - value])),
+    ]);
+  });
+
+  it("samples a soft mask of another size by its image's Interpolate", () => {
+    // A 1 by 1 grey image of 200 whose SMask, object 101, is 3 by 1 samples of alpha 255, 0 and 255, drawn 30 by 10: the mask is enlarged tenfold beside the image.
+    // By default its alpha takes the nearest sample, so the middle ten columns are not painted; with Interpolate true on the image the alpha is the ramp's complement, 255 − RAMP[x].
+    const mask = streamObject(101, '/Type/XObject/Subtype/Image/Width 3/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(255, 0, 255));
+    const page = (entries: string) =>
+      renderImagePage({
+        width: 30,
+        height: 10,
+        content: '30 0 0 10 0 0 cm /Im1 Do',
+        objects: [imageObject(100, `/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R${entries}`, Uint8Array.of(200)), mask],
+      });
+    expect([[...page('').rgba], [...page('/Interpolate true').rgba]]).toStrictEqual([
+      rows(tenfold([200, 200, 200, 255], CLEAR, [200, 200, 200, 255])),
+      rows(RAMP.map((value): Rgba => [200, 200, 200, 255 - value])),
+    ]);
+  });
+
+  it('takes the cell a centre falls in along a reduced axis and samples the enlarged axis by Interpolate', () => {
+    // 2 by 6 samples drawn 8 wide and 2.5 tall from y 0 on a page 8 by 3. Column 0 runs 0, 40, 80, 120, 160, 200 down the rows and column 1 is 255 throughout.
+    // The rows are reduced onto ⌈2.5⌉ = 3 cells of two rows each: 20, 100 and 180 in column 0, 255 in column 1. Device rows 0, 1 and 2 have their centres at 1 − v = 0, 0.4 and 0.8, in cells 0, 1 and 2; sampling between the cell centres instead would mix cells 0 and 1 in row 1 and cells 1 and 2 in row 2.
+    // The columns are enlarged fourfold: by default pixels 0 to 3 take column 0 and pixels 4 to 7 column 1. With Interpolate true pixel x lies at (x + 0.5) / 4 − 0.5 in cells, clamped to 0 to 1: weights of column 1 of 0, 0, 0.125, 0.375, 0.625, 0.875, 1 and 1.
+    // Row 0 then holds 20, 20, 0.875 × 20 + 0.125 × 255 = 49.375 → 49, 108.125 → 108, 166.875 → 167, 225.625 → 226, 255 and 255; row 1 from cell 100, 119.375 → 119, 158.125 → 158, 196.875 → 197 and 235.625 → 236; row 2 from cell 180, 189.375 → 189, 208.125 → 208, 226.875 → 227 and 245.625 → 246.
+    const grid = '/Width 2/Height 6/ColorSpace/DeviceGray/BitsPerComponent 8';
+    const data = Uint8Array.of(0, 255, 40, 255, 80, 255, 120, 255, 160, 255, 200, 255);
+    const nearest = drawn(8, 3, '8 0 0 2.5 0 0 cm /Im1 Do', grid, data);
+    const interpolated = drawn(8, 3, '8 0 0 2.5 0 0 cm /Im1 Do', `${grid}/Interpolate true`, data);
+    expect([[...nearest.rgba], [...interpolated.rgba]]).toStrictEqual([
+      rgbaRows(blocks(20), blocks(100), blocks(180)),
+      rgbaRows(
+        [20, 20, 49, 108, 167, 226, 255, 255].map(value => grey(value)),
+        [100, 100, 119, 158, 197, 236, 255, 255].map(value => grey(value)),
+        [180, 180, 189, 208, 227, 246, 255, 255].map(value => grey(value)),
+      ),
+    ]);
   });
 });

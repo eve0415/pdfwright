@@ -175,6 +175,20 @@ describe('readImageDescription', () => {
     expect(decodeOf(2n ** 1024n)).toBe('malformed');
   });
 
+  it('reads Interpolate as true only where it is the boolean true, following a reference (ISO 32000-1:2008, 8.9.5.3, Table 89)', () => {
+    // Object 101 holds the boolean true, which object 100 names by reference.
+    const objects = [
+      image('/Width 1/Height 1/BitsPerComponent 8/Interpolate 101 0 R', 100),
+      { number: 101, body: 'true' },
+      image('/Width 1/Height 1/BitsPerComponent 8/Interpolate true', 102),
+      image('/Width 1/Height 1/BitsPerComponent 8/Interpolate false', 103),
+      image('/Width 1/Height 1/BitsPerComponent 8/Interpolate 1', 104),
+      image('/Width 1/Height 1/BitsPerComponent 8/Interpolate/true', 105),
+      image('/Width 1/Height 1/BitsPerComponent 8', 106),
+    ];
+    expect([100, 102, 103, 104, 105, 106].map(number => describeXObject(objects, number).interpolate)).toStrictEqual([true, true, false, false, false, false]);
+  });
+
   it('accepts a Width, Height and BitsPerComponent of 1', () => {
     const read = describeXObject([image('/Width 1/Height 1/BitsPerComponent 1')], 100);
     expect([read.width, read.height, read.bitsPerComponent]).toStrictEqual([1, 1, 1]);

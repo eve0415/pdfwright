@@ -15,6 +15,7 @@ const DECODE = pdfName('Decode').bytes;
 const SMASK = pdfName('SMask').bytes;
 const MASK = pdfName('Mask').bytes;
 const MATTE = pdfName('Matte').bytes;
+const INTERPOLATE = pdfName('Interpolate').bytes;
 
 /** A stream of samples: its dictionary, its encoded data, its filters with their parameters (abbreviated filter names expanded, ISO 32000-1:2008, 8.9.7, Table 93), and the object that keys its image budget charge. */
 export interface SampleStream {
@@ -55,11 +56,13 @@ export interface ColourKeyMask {
   readonly ranges: ReadonlyArray<number>;
 }
 
-/** What an image is: its sample stream, grid and Decode as written, whether it is a stencil mask (ImageMask, 8.9.6.2), and what masks it. */
+/** What an image is: its sample stream, grid and Decode as written, whether it is a stencil mask (ImageMask, 8.9.6.2), whether it asks for interpolation, and what masks it. */
 export interface ImageDescription extends SampleGrid {
   readonly stream: SampleStream;
   readonly stencil: boolean;
   readonly decode: ReadonlyArray<number> | 'malformed' | undefined;
+  /** Whether its Interpolate entry is true (ISO 32000-1:2008, 8.9.5.3, Table 89, default false; an inline image's I, Table 93): any other value, a value that is not a boolean among them, is false. */
+  readonly interpolate: boolean;
   /** The SMask, which wins over Mask (ISO 32000-1:2008, 8.9.5, Table 89), else the Mask, else undefined. */
   readonly mask: SoftMaskImage | StencilMaskImage | ColourKeyMask | undefined;
 }
@@ -169,6 +172,7 @@ export const readImageDescription = (
   const dictionary = source.kind === 'image' ? source.dictionary : source.parameters;
   const key = source.kind === 'image' ? source.key : source.data;
   const bits = deref(dictionary.get(BITS_PER_COMPONENT));
+  const interpolation = deref(dictionary.get(INTERPOLATE));
   return {
     stream: sampleStream(dictionary, source.data, key, deref),
     stencil,
@@ -177,6 +181,7 @@ export const readImageDescription = (
     // ISO 32000-1:2008, Table 89: an image mask's BitsPerComponent, if present, is 1.
     bitsPerComponent: stencil && bits === undefined ? 1 : positiveInteger(bits, 'BitsPerComponent'),
     decode: numbers(deref(dictionary.get(DECODE)), deref),
+    interpolate: interpolation?.kind === 'boolean' && interpolation.value,
     mask: stencil ? undefined : maskOf(dictionary, deref, source.kind === 'inline-image'),
   };
 };

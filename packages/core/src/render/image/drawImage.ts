@@ -118,7 +118,7 @@ const naming = (page: PageRender, image: ImagePaint): ImageNaming => {
 // The cells along one axis of `samples` samples: about one a device pixel, where `step` is the most the unit square coordinate changes from one device pixel to the next, and never more than the samples, so a reduced image keeps about one cell a device pixel and an enlarged one its samples.
 const cellsFor = (samples: number, step: number): number => Math.min(samples, Math.max(1, Math.ceil(1 / step)));
 
-// The cells of `cells` that bilinear sampling reads for coordinates from `from` to `to`: the cell before the first sample position and the one after the last.
+// The cells of `cells` that sampling reads for coordinates from `from` to `to`: the cell before the first sample position and the one after the last, which bilinear sampling reads and which hold the cells the coordinates fall in too.
 const windowSpan = (from: number, to: number, cells: number): Span => {
   const start = Math.min(cells - 1, Math.max(0, Math.floor(from * cells - 0.5)));
   const end = Math.max(start + 1, Math.min(cells, Math.floor(to * cells - 0.5) + 2));
@@ -161,24 +161,37 @@ const exact = (grid: CellGrid, width: number, height: number): boolean =>
   Number.isSafeInteger(width * grid.columns * height * grid.rows * 255) ||
   (Number.isSafeInteger(width * grid.columns * 255) && Number.isSafeInteger(height * grid.rows * 255));
 
-/** A reduced plane: `channels` bytes a cell of the grid's window, rows top to bottom. */
+/** How a plane is sampled along each axis: bilinearly between the cell centres, or from the one cell a pixel centre falls in. */
+interface Smoothing {
+  readonly columns: boolean;
+  readonly rows: boolean;
+}
+
+/** A reduced plane: `channels` bytes a cell of the grid's window, rows top to bottom, and how it is sampled. */
 interface Plane {
   readonly grid: CellGrid;
   readonly cells: Uint8Array;
   readonly channels: number;
+  readonly smooth: Smoothing;
 }
 
-// The unit square coordinate of a pixel centre as a position among a plane's window cells, clamped at the window's edges: cell centres lie at (k + 0.5) / cells.
-const position = (coordinate: number, cells: number, span: Span): number =>
-  Math.min(span.end - span.start - 1, Math.max(0, coordinate * cells - 0.5 - span.start));
+// How a plane of `width` by `height` samples on `grid` is sampled: an axis enlarged or drawn at its size, one cell a sample, is interpolated bilinearly only when the image asks for interpolation (ISO 32000-1:2008, 8.9.5.3, which disables it by default) and otherwise takes its nearest sample, the one whose cell the pixel centre falls in (10.6.4); an axis reduced onto fewer cells than samples takes the cell the pixel centre falls in, a box average, whether or not interpolation is asked for, so that a reduced image is not softened a second time.
+const smoothingOf = (grid: CellGrid, width: number, height: number, interpolate: boolean): Smoothing => ({
+  columns: interpolate && grid.columns >= width,
+  rows: interpolate && grid.rows >= height,
+});
 
-// Writes into `out` from `at` the colour plane bilinearly sampled at (u, v), its colours weighted by its alpha, and returns the alpha, from 0 to 255 as a real number.
+// The unit square coordinate of a pixel centre as a position among a plane's window cells, clamped at the window's edges: between the cell centres, which lie at (k + 0.5) / cells, when `smooth`, and else the cell [k / cells, (k + 1) / cells) it falls in.
+const position = (coordinate: number, cells: number, span: Span, smooth: boolean): number =>
+  Math.min(span.end - span.start - 1, Math.max(0, smooth ? coordinate * cells - 0.5 - span.start : Math.floor(coordinate * cells) - span.start));
+
+// Writes into `out` from `at` the colour plane sampled at (u, v) by its smoothing, its colours weighted by its alpha, and returns the alpha, from 0 to 255 as a real number.
 const sampleColour = (plane: Plane, u: number, v: number, out: Uint8Array, at: number): number => {
-  const { grid, cells } = plane;
+  const { grid, cells, smooth } = plane;
   const { window } = grid;
   const columns = window.columns.end - window.columns.start;
-  const gx = position(u, grid.columns, window.columns);
-  const gy = position(1 - v, grid.rows, window.rows);
+  const gx = position(u, grid.columns, window.columns, smooth.columns);
+  const gy = position(1 - v, grid.rows, window.rows, smooth.rows);
   const x0 = Math.floor(gx);
   const y0 = Math.floor(gy);
   const x1 = Math.min(x0 + 1, columns - 1);
@@ -209,13 +222,13 @@ const sampleColour = (plane: Plane, u: number, v: number, out: Uint8Array, at: n
   return alpha;
 };
 
-// The alpha plane bilinearly sampled at (u, v), from 0 to 255 as a real number.
+// The alpha plane sampled at (u, v) by its smoothing, from 0 to 255 as a real number.
 const sampleAlpha = (plane: Plane, u: number, v: number): number => {
-  const { grid, cells } = plane;
+  const { grid, cells, smooth } = plane;
   const { window } = grid;
   const columns = window.columns.end - window.columns.start;
-  const gx = position(u, grid.columns, window.columns);
-  const gy = position(1 - v, grid.rows, window.rows);
+  const gx = position(u, grid.columns, window.columns, smooth.columns);
+  const gy = position(1 - v, grid.rows, window.rows, smooth.rows);
   const x0 = Math.floor(gx);
   const y0 = Math.floor(gy);
   const x1 = Math.min(x0 + 1, columns - 1);
@@ -359,7 +372,7 @@ const readingBytes = (cells: number, channels: number, samples: number, packedRo
 
 /**
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
- * Its coverage is computed first, the pixels whose centres the unit square mapped by `toDevice` covers under the clip (withImageCoverage, ISO 32000-1:2008, 10.6.4), so that images that abut leave no seam and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells bilinearly through the inverse of `toDevice`, and the result is composited at the paint's alpha.
+ * Its coverage is computed first, the pixels whose centres the unit square mapped by `toDevice` covers under the clip (withImageCoverage, ISO 32000-1:2008, 10.6.4), so that images that abut leave no seam and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells through the inverse of `toDevice` (smoothingOf): along an axis drawn at its size or enlarged, the nearest sample, or bilinearly between the samples when the image's Interpolate is true (8.9.5.3); along a reduced axis, the cell it falls in. A mask is sampled by its image's Interpolate. The result is composited at the paint's alpha.
  * A stencil mask paints its fill colour where its decoded sample is 0, and nothing where the fill paints nothing. An SMask (11.6.5.3) gives alpha, a Matte being removed from the colours of an image of its size; a Mask stream is a stencil of its own size (8.9.6.3), and a Mask array a colour key on the raw samples (8.9.6.4); a mask of another size than its image is reduced onto a grid of its own.
  * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the same pixels at the paint's alpha, with one warning per image: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn. The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
  */
@@ -509,7 +522,12 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
     }
     page.memory.reserve(reserved);
     try {
-      const colourPlane: Plane = { grid, cells: new Uint8Array(windowCells(grid) * 4), channels: 4 };
+      const colourPlane: Plane = {
+        grid,
+        cells: new Uint8Array(windowCells(grid) * 4),
+        channels: 4,
+        smooth: smoothingOf(grid, description.width, description.height, description.interpolate),
+      };
       const read = readColour(page, plan, source, lockStep, colourPlane, { indices, ownBits, matte, reducerChannels });
       source.rows.return?.(undefined);
       lockStep?.rows.return?.(undefined);
@@ -522,7 +540,12 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
       let damage = read.damage;
       let maskPlane: Plane | undefined;
       if (maskGrid !== undefined && mask !== undefined) {
-        maskPlane = { grid: maskGrid, cells: new Uint8Array(windowCells(maskGrid)), channels: 1 };
+        maskPlane = {
+          grid: maskGrid,
+          cells: new Uint8Array(windowCells(maskGrid)),
+          channels: 1,
+          smooth: smoothingOf(maskGrid, mask.image.width, mask.image.height, description.interpolate),
+        };
         const maskRead = readMask(page, fromDevice, mask, maskPlane);
         if (maskRead !== undefined && 'warning' in maskRead) {
           return maskRead;
