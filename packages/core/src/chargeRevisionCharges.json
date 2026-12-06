@@ -30,6 +30,7 @@
     "decodeStream.converted": 835,
     "walkPaints.everyDraw": 36008,
     "walkPaints.oncePerState": 35796,
+    "walkPaints.longNames": 10150,
     "walkPaints.tintsRebuilt": 16770,
     "walkPaints.stitchingRange": 22286,
     "walkPaints.wrongLength": 8880,

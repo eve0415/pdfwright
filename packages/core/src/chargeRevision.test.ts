@@ -47,6 +47,7 @@ const expectedInputs = {
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
+  longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
   rangeSource: 'f72f08e5801884aee414f0906e74530941491718d54d33aaf67d4b23241b6f7a',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
@@ -464,6 +465,33 @@ const tintsSource = (): Uint8Array<ArrayBuffer> =>
       { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.1 0.1 0.1 0.3]/N 1>>' },
     ],
   );
+
+// 20 draws of the form Fm in the colour space resource `name`, at tint 0.7.
+const longNameDraws = (name: string): string => Array.from({ length: 20 }, () => `/${name} cs 0.7 sc /Fm Do`).join(' ');
+
+// A page of two content streams that draw one form 20 times each in a Separation space named by a long ColorSpace resource name: the first stream names 130 other names before its 65-byte name, the second uses a 128-byte name; a walk with forms once per state runs the form once for each.
+const longNamesSource = (): Uint8Array<ArrayBuffer> => {
+  const medium = `CS_${'q'.repeat(62)}`;
+  const long = `CS_${'r'.repeat(125)}`;
+  const space = '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.5 1 0]/N 1>>]';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</ColorSpace<</${medium} ${space}/${long} ${space}>>/XObject<</Fm 6 0 R>>>>/Contents[4 0 R 5 0 R]>>`,
+        },
+        { number: 4, body: streamBody('', `${Array.from({ length: 130 }, (_, index) => `/P${String(index)} zz`).join(' ')} ${longNameDraws(medium)}`) },
+        { number: 5, body: streamBody('', longNameDraws(long)) },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', FILL) },
+      ],
+    },
+  ]).bytes;
+};
 
 // A page that fills in three tints of a Separation space whose tint transform is a stitching function with a Range of four outputs, over another such function, over a type 2 function.
 const rangeSource = (): Uint8Array<ArrayBuffer> =>
@@ -1204,6 +1232,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     blankRunSource: blankRunSource(),
     paddedLengthSource: paddedLengthSource(),
     tintsSource: tintsSource(),
+    longNamesSource: longNamesSource(),
     rangeSource: rangeSource(),
     xrefLengthSource: xrefLengthSource(),
     recoverySource: recoverySource(),
@@ -1365,6 +1394,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     }),
     'walkPaints.everyDraw': charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.longNames': charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.tintsRebuilt': chargedOn(() => {
       const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });
       return {
