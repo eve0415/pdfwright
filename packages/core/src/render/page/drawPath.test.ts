@@ -269,7 +269,8 @@ describe('fill and stroke as one object under a clip', () => {
   });
 
   // The fill of the open line x = 2 encloses no area and covers no pixel, so B draws the stroke alone, x 1 to 3, under the clip x 0 to 2.5, which keeps half of column 2.
-  it('clips the stroke of B alone where its fill covers no pixel', () => {
+  // A fill that encloses no area drawing nothing is a known difference from ISO 32000-1:2008, 10.6.4, whose scan conversion rule would mark the pixels of column 2 that the fill's boundary passes through.
+  it('clips the stroke of B alone where its fill covers no pixel, a known difference from ISO 32000-1:2008, 10.6.4', () => {
     const row = [NONE, BLUE, HALF_BLUE, NONE];
     expect(transparentPixels(`0 0 2.5 4 re W n ${PAINT} 2 0 m 2 4 l B`)).toStrictEqual([row, row, row, row]);
   });

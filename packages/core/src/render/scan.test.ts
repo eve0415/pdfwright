@@ -49,7 +49,8 @@ it('fills a crossing with opposite winding on the two sides', () => {
   expect(draw([contour], band, 'even-odd')).toStrictEqual([128, 128, 128, 128]);
 });
 
-it('gives zero area to coincident and horizontal geometry', () => {
+// Pixels are covered by the area the path encloses, so a path that encloses none covers nothing. This is a known difference from ISO 32000-1:2008, 10.6.4, whose scan conversion rule marks every pixel the boundary of a filled region passes through, so that a region of zero width or height still paints a line one pixel wide.
+it('gives zero area to coincident and horizontal geometry, a known difference from the scan conversion rule of ISO 32000-1:2008, 10.6.4', () => {
   expect(draw([polygon(point(1, 0), point(1, 0), point(2, 0))], { left: 0, top: 0, right: 3, bottom: 1 })).toStrictEqual([0, 0, 0]);
 });
 

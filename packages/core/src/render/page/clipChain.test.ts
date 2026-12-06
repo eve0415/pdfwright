@@ -286,6 +286,7 @@ describe('text clips of glyphs without outlines', () => {
   });
 
   // A glyph with an outline clips, even to nothing: a contour that encloses no area leaves no pixel, and beside it a space adds nothing to the A.
+  // The contour of no area leaving no pixel is a known difference from ISO 32000-1:2008, 10.6.4, whose scan conversion rule would keep the pixels its outline passes through.
   it.each([
     ['an outline of no area', 'BT /F1 10 Tf 7 Tr 0 1 Td ( B) Tj ET', ['........', '........', '........', '........', '........', '........']],
     ['a space and a box', 'BT /F1 10 Tf 7 Tr 0 1 Td ( A) Tj ET', ['........', '........', '........', '..BBB...', '..BBB...', '........']],
@@ -515,9 +516,10 @@ describe('the rectangle reading of a path clip', () => {
 });
 
 describe('clips that leave nothing', () => {
+  // A clip of no area leaving nothing is a known difference from ISO 32000-1:2008, 10.6.4, whose scan conversion rule would keep the pixels the rectangle's boundary passes through.
   it.each([
     { name: 'two disjoint rectangles', clip: '0 0 2 2 re W n 4 4 2 2 re W n' },
-    { name: 'a rectangle of no area', clip: '2 2 0 0 re W n' },
+    { name: 'a rectangle of no area, a known difference from ISO 32000-1:2008, 10.6.4', clip: '2 2 0 0 re W n' },
     { name: 'a diamond and a rectangle outside it', clip: `${DIAMOND} W n 0 0 1 1 re W n` },
   ])('draws nothing under a clip of $name', ({ clip }) => {
     const expected = ['........', '........', '........', '........', '........', '........'];
