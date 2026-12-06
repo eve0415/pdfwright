@@ -87,6 +87,7 @@
     "renderPage.sharedFontProgram": 11870,
     "renderPage.evictedFontProgram": 19574,
     "renderPage.evictedClipProgram": 12719,
-    "renderPage.forwardedWarnings": 1943
+    "renderPage.forwardedWarnings": 1943,
+    "renderPage.keptFontEntries": 139544
   }
 }

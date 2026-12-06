@@ -94,6 +94,7 @@ const expectedInputs = {
   evictedClipProgramSource: '7c6622058290c07e64bf9c43bf62f2252dfddac5d899dda9b5779235458acab0',
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
+  keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -743,6 +744,15 @@ const clipPathsSource = (glyphs: number, then = ''): Uint8Array<ArrayBuffer> =>
     `BT 7 Tr /F1 1 Tf (${'A'.repeat(glyphs)}) Tj ET ${then}`,
   );
 
+// One A shown in each of 1,025 simple fonts with no program, each given directly in the resources with a Differences array of five entries, so that the last font's entry is made while 1,024 are kept and is charged its Differences array.
+const keptFontEntriesSource = (): Uint8Array<ArrayBuffer> => {
+  const fonts = Array.from({ length: 1025 }, (_, index) => index);
+  return renderSource(
+    `/Font<<${fonts.map(index => `/F${String(index)}<</Type/Font/Subtype/Type1/BaseFont/Box${String(index)}/Encoding<</Differences[65/A/B/C/D]>>/FirstChar 65/LastChar 65/Widths[500]>>`).join('')}>>`,
+    `BT ${fonts.map(index => `/F${String(index)} 1 Tf (A) Tj`).join(' ')} ET`,
+  );
+};
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -928,6 +938,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     tintSource: tintSource(),
     shadingSource: shadingSource(),
     repeatedShadingSource: repeatedShadingSource(),
+    keptFontEntriesSource: keptFontEntriesSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -1136,6 +1147,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       fontProvider: () => inputs.evictedClipProvided,
     }),
     'renderPage.forwardedWarnings': rendered(inputs.forwardedWarningsSource),
+    'renderPage.keptFontEntries': rendered(inputs.keptFontEntriesSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
