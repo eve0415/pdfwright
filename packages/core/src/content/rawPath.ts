@@ -40,6 +40,7 @@ export class PathRecorder {
   private readonly maxPoints: number;
   private verbs = new Uint8Array(8);
   private verbCount = 0;
+  private segmentCount = 0;
   private points = new Float64Array(16);
   private pointCount = 0;
   // Whether a subpath is open, which h closes and a segment extends; the current point and the open subpath's first point, in user space.
@@ -59,6 +60,9 @@ export class PathRecorder {
       this.verbs = grown;
     }
     this.verbs[this.verbCount++] = code;
+    if (code !== PATH_MOVE) {
+      this.segmentCount++;
+    }
   }
 
   // Makes room for `count` more points within the limit, charging them first.
@@ -158,8 +162,18 @@ export class PathRecorder {
     this.current = this.start = [x, y];
   }
 
+  /** The lines, curves and closing lines recorded so far, each one segment whatever its points. */
+  get segments(): number {
+    return this.segmentCount;
+  }
+
   /** The path recorded so far; later segments are not seen by it. */
   path(): RawPath {
     return { matrix: this.matrix, verbs: this.verbs.slice(0, this.verbCount), points: this.points.slice(0, this.pointCount * 2) };
+  }
+
+  /** The path recorded so far with its verbs and no points, copying the verbs alone; later segments are not seen by it. */
+  verbsOnly(): RawPath {
+    return { matrix: this.matrix, verbs: this.verbs.slice(0, this.verbCount), points: new Float64Array(0) };
   }
 }

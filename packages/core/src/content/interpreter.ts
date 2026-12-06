@@ -39,7 +39,7 @@ import { IDENTITY, multiply, transformPoint } from './matrix.ts';
 import { checkOperands } from './operands.ts';
 import { pageContent } from './pageContent.ts';
 import { PathBuilder } from './path.ts';
-import { MAX_PATH_POINTS, PATH_CLOSE, PATH_CURVE, PATH_LINE, PathRecorder } from './rawPath.ts';
+import { MAX_PATH_POINTS, PathRecorder } from './rawPath.ts';
 import { unreadable } from './unreadable.ts';
 
 const RESOURCES = pdfName('Resources').bytes;
@@ -509,6 +509,8 @@ export interface InterpretOptions extends InterpretHandlers {
   readonly maxClipPathBytes?: number;
   /** The most lines, curves and closing lines a draw handler can draw of one clipping path: a clipping path of more is given to it with every verb and no points, which holds and is counted against `maxClipPathBytes` as its verbs only. Absent, every clipping path keeps its points. */
   readonly maxDrawnClipSegments?: number;
+  /** The most lines, curves and closing lines a draw handler can draw of one painted path: a path of more is given to it in its paint event with every verb and no points, so that only its verbs are copied from the path as content built it. Absent, every painted path keeps its points. */
+  readonly maxDrawnPathSegments?: number;
   /** The operations a page may execute, counting a form's operations each time it is drawn; past it ResourceLimitError is thrown. */
   readonly maxOperations?: number;
   /**
@@ -1071,6 +1073,7 @@ class Interpreter {
   // The bytes the paths of those nodes keep, and the bytes when each state was saved, beside clipMarks.
   private readonly maxClipPathBytes: number | undefined;
   private readonly maxDrawnClipSegments: number | undefined;
+  private readonly maxDrawnPathSegments: number | undefined;
   private clipPathBytes = 0;
   private clipByteMarks: Array<number> = [];
   // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
@@ -1154,6 +1157,7 @@ class Interpreter {
     this.maxClipPaths = maxClipPaths;
     this.maxClipPathBytes = optionalLimit('maxClipPathBytes', options.maxClipPathBytes);
     this.maxDrawnClipSegments = optionalLimit('maxDrawnClipSegments', options.maxDrawnClipSegments);
+    this.maxDrawnPathSegments = optionalLimit('maxDrawnPathSegments', options.maxDrawnPathSegments);
     this.maxKeptContentBytes = optionalLimit('maxKeptContentBytes', options.maxKeptContentBytes);
   }
 
@@ -1169,21 +1173,6 @@ class Interpreter {
     currentMeter().charge(CLIP_PATH_BYTES);
     this.clipNodes++;
     this.clipPathBytes += bytes;
-  }
-
-  // A clipping path as a draw handler is given it: without its points when it has more lines, curves and closing lines than maxDrawnClipSegments, since such a path is refused from its verbs alone.
-  private clipPath(path: RawPath): RawPath {
-    const most = this.maxDrawnClipSegments;
-    if (most === undefined || path.verbs.length <= most) {
-      return path;
-    }
-    let segments = 0;
-    for (const verb of path.verbs) {
-      if (verb === PATH_LINE || verb === PATH_CURVE || verb === PATH_CLOSE) {
-        segments++;
-      }
-    }
-    return segments > most ? { matrix: path.matrix, verbs: path.verbs, points: new Float64Array(0) } : path;
   }
 
   // The clip of a form's or a tiling cell's BBox under the matrix that maps it to page space (8.10.1; 8.7.3.1, Table 75).
@@ -2972,6 +2961,15 @@ class Interpreter {
     return this.recorded;
   }
 
+  // The recorded path as a draw handler is given it: without its points when it has more lines, curves and closing lines than `most`, since such a path is refused from its verbs alone, its verbs then taken from the copy already made or else copied alone; the copy without points is not kept, so that a paint and a clip of the same path, whose bounds differ, each get their own.
+  private drawnPath(raw: PathRecorder, most: number | undefined): RawPath {
+    if (most === undefined || raw.segments <= most) {
+      return this.recordedPath(raw);
+    }
+    const { recorded } = this;
+    return recorded === undefined ? raw.verbsOnly() : { matrix: recorded.matrix, verbs: recorded.verbs, points: new Float64Array(0) };
+  }
+
   // What a path-painting operator draws, closing the path first for s, b and b* (Table 60); nothing when no path was built.
   private pathShape(operator: string): DrawShape | undefined {
     const raw = this.rawPath;
@@ -2982,7 +2980,7 @@ class Interpreter {
       raw.close();
       this.recorded = undefined;
     }
-    return { kind: 'path', path: this.recordedPath(raw), rule: EVEN_ODD_PAINTS.has(operator) ? 'even-odd' : 'nonzero' };
+    return { kind: 'path', path: this.drawnPath(raw, this.maxDrawnPathSegments), rule: EVEN_ODD_PAINTS.has(operator) ? 'even-odd' : 'nonzero' };
   }
 
   // 8.5.4: "After the path has been painted, the clipping path in the graphics state shall be set to the intersection of the current clipping path and the newly constructed path."
@@ -2991,7 +2989,7 @@ class Interpreter {
       this.state = { ...this.state, clip: this.state.clip.intersect(this.path, this.pendingClip) };
       if (this.rawPath !== undefined) {
         this.addDrawClip(
-          { kind: 'path', path: this.clipPath(this.recordedPath(this.rawPath)), rule: this.pendingClip, parent: this.state.drawClip },
+          { kind: 'path', path: this.drawnPath(this.rawPath, this.maxDrawnClipSegments), rule: this.pendingClip, parent: this.state.drawClip },
           scope.context,
         );
       }
