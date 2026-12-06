@@ -2,11 +2,11 @@ import type { CmapLookup, SimpleTrueTypeInput } from './trueTypeGlyphs.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { readCmapSubtable } from '../../font/trueType/cmapTable.ts';
 import { readPostNames } from '../../font/trueType/postNames.ts';
 import { findTable } from '../../font/trueType/sfnt.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
+import { readCmapSubtable } from './cmapSubtable.ts';
 import { simpleTrueTypeGlyph } from './trueTypeGlyphs.ts';
 
 const lookup = (entries: ReadonlyArray<readonly [number, number]>): CmapLookup => {
