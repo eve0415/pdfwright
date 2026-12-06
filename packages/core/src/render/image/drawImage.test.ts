@@ -200,6 +200,51 @@ describe('placeholder geometry', () => {
   });
 });
 
+// The fill colours of a stencil mask that resolving would warn of or fail on: a tiling pattern, drawn in one flat colour with a warning; a shading pattern whose shading cannot be read; and a shading pattern whose Function names itself.
+const renderWithPatterns = (content: string) =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content, resources: '/XObject<</Mk 102 0 R>>/Pattern<</Tile 110 0 R/Unreadable 111 0 R/Cyclic 113 0 R>>', entries: '/CropBox[0 0 8 6]' }],
+        objects: [
+          { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1/Filter/JPXDecode', 'xxxx') },
+          { number: 110, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 g 0 0 1 1 re f') },
+          { number: 111, body: '<</PatternType 2/Shading 112 0 R>>' },
+          { number: 112, body: '<</ShadingType 9/ColorSpace/DeviceGray>>' },
+          { number: 113, body: '<</PatternType 2/Shading 114 0 R>>' },
+          { number: 114, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 8 0]/Function 115 0 R>>' },
+          { number: 115, body: '<</FunctionType 3/Domain[0 1]/Functions[115 0 R]/Bounds[]/Encode[0 1]>>' },
+        ],
+      }),
+    ),
+    0,
+    { size: PPI_72 },
+  );
+
+// 2 0 0 3 3 1 cm is the rectangle from x 3 to 5 and y 1 to 4: columns 3 and 4, device rows 2 to 4.
+const PLACEHOLDER = grid('........', '........', '...GG...', '...GG...', '...GG...', '........');
+
+describe('stencil mask fill colour', () => {
+  describe.each(MASKS)('%s', (_name, draw) => {
+    it.each(['Tile', 'Unreadable', 'Cyclic'])(
+      'draws the grey placeholder with only its own warning under the %s pattern, whose colour it does not resolve',
+      pattern => {
+        const page = renderWithPatterns(`/Pattern cs /${pattern} scn q 2 0 0 3 3 1 cm ${draw} Q`);
+        expect([...page.rgba]).toStrictEqual(PLACEHOLDER);
+        expect(page.warnings).toStrictEqual(notDrawn(1));
+      },
+    );
+  });
+
+  it('warns of the tiling pattern for a path filled with it beside the mask', () => {
+    const page = renderWithPatterns('/Pattern cs /Tile scn q 2 0 0 3 3 1 cm /Mk Do Q 0 0 1 1 re f');
+    expect(page.warnings).toStrictEqual([
+      imageWarning('/Mk (102 0 R)'),
+      { kind: 'pattern-approximated', detail: 'the tiling pattern /Tile (110 0 R) is drawn in one flat colour' },
+    ]);
+  });
+});
+
 describe('warnings', () => {
   it('warns once for an image XObject drawn three times', () => {
     const page = render('q /Im1 Do Q q 1 0 0 1 2 0 cm /Im1 Do Q q 1 0 0 1 4 0 cm /Im1 Do Q');

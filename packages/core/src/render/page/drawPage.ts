@@ -257,17 +257,10 @@ export class PageDrawer {
         this.text(event, shape.glyphs, sequence);
         return;
       case 'image':
-      case 'inline-image': {
-        const mask = event.kind === 'image-mask' || event.kind === 'inline-image-mask';
-        drawImage(this.page, {
-          paint: event,
-          shape,
-          toDevice: multiply(state.ctm, device),
-          alpha: byte(paintAlpha(event, 0)),
-          fill: mask ? paints.colourOf(event, 0) : undefined,
-        });
+      case 'inline-image':
+        // A stencil mask's fill colour is not resolved, since the placeholder is grey whatever it is.
+        drawImage(this.page, { paint: event, shape, toDevice: multiply(state.ctm, device), alpha: byte(paintAlpha(event, 0)) });
         return;
-      }
       case 'shading': {
         const use = event.colorSpaces[0];
         const colour = use === undefined ? undefined : paints.shadingColour(shape.shading, use, event.resources, false, shape.reference);
