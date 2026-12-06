@@ -24,7 +24,7 @@ const cut = (text: string): string => Array.from(cutWarningText(text)).join('');
 
 /**
  * Reads an image's dictionary with readImageEntries, and gives what the reading came to, an error it throws for a damaged dictionary or an over-long Filter or DecodeParms array included; any other error propagates.
- * An image XObject's reading is kept under its reference for the rest of the call, so that every later paint of it, through however many forms, reads and charges nothing; inline images and image XObjects with no object number are read at each paint.
+ * An image XObject's reading is kept under its reference for the rest of the call, so that every later paint of it, through however many forms, reads and charges nothing of its dictionary but its Decode, colour key and Matte arrays, which are read at each paint; inline images and image XObjects with no object number are read at each paint.
  * Kept are at most KEPT_IMAGE_READS readings, the one used least recently dropped past them and read and charged again at its next paint. A reading holds no object of the document: an image's and its mask's grids, Interpolate and filter names, at most MAX_FILTER_ENTRIES names of a filter this library decodes for each stream and no Decode, colour key or Matte numbers, which are read at each paint, or else a filter name or a warning's detail cut to 256 code points; measured on Node 26 at most about 2.7 KiB each, so the kept readings hold at most about 2.7 MiB. All are dropped when the document's object revision changes, since a reference names an object of one revision, and when the call returns.
  */
 export class ImageReads {
