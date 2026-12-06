@@ -676,6 +676,33 @@ describe('edges of the rules', () => {
   });
 });
 
+// What the resolver keeps counted, resolving with no resources `count` CalGray spaces, then a space refused for what it counts, then one CalGray space more: after the spaces, after the refused one and after the last; and what one CalGray space alone counts.
+const keptAroundRefused = (count: number): { readonly kept: ReadonlyArray<number>; readonly one: number } =>
+  inOperation(() => {
+    const objects: Array<TestObject> = Array.from({ length: count + 1 }, (_, index) => ({
+      number: 100 + index,
+      body: `[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma ${(1 + index / 1000).toFixed(3)}>>]`,
+    }));
+    objects.push({ number: 9000, body: blackSeparation(16 * 1024 * 1024) });
+    const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const space = (number: number): PdfObject | undefined => internals.objects.deref(pdfReference(number, 0));
+    const alone = new RenderColours(internals);
+    alone.resolve(space(100), undefined);
+    const colours = new RenderColours(internals);
+    for (let index = 0; index < count; index++) {
+      colours.resolve(space(100 + index), undefined);
+    }
+    const kept = [colours.keptBytes];
+    colours.resolve(space(9000), undefined);
+    kept.push(colours.keptBytes);
+    colours.resolve(space(100 + count), undefined);
+    kept.push(colours.keptBytes);
+    return { kept, one: alone.keptBytes };
+  });
+
 describe('kept spaces', () => {
   it('counts an Indexed space as at least what it read, its whole lookup stream, though it keeps only the bytes its entries use', () => {
     // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: each keeps 3 bytes of lookup and a 4-byte colour, but counts what it read, its array of 5 values and 16 bytes of names, 816 bytes, the lookup stream's dictionary of Filter and Length, 823, and the 65,536 bytes decoded. DeviceRGB, kept by name, holds nothing.
@@ -692,6 +719,15 @@ describe('kept spaces', () => {
     });
     expect(paints.map(shown)).toStrictEqual(names.map(() => [0, 0, 0]));
     expect(colours.keptBytes).toBe(20 * (816 + 823 + 65_536));
+  });
+
+  it('counts a refused space among the 256 kept, dropping them all first when they are full', () => {
+    // After 255 spaces the refused one takes the 256th place, so the next space drops all of them; after 256 the refused one drops them all first, and the next space is kept beside it.
+    const [under, full] = [keptAroundRefused(255), keptAroundRefused(256)];
+    expect([under.kept, full.kept]).toStrictEqual([
+      [255 * under.one, 255 * under.one, under.one],
+      [256 * full.one, 0, full.one],
+    ]);
   });
 
   it('keeps no conversion of a Default space it does not use, so a space naming the same profile counts it', () => {
