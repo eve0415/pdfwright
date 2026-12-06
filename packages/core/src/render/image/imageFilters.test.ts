@@ -146,6 +146,13 @@ describe('filters that are not decoded', () => {
     expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.map(() => [PLACEHOLDER, PLACEHOLDER])));
     expect(page.warnings).toStrictEqual([{ kind: 'image-not-drawn', detail: `image /Im1 (100 0 R) is not drawn: its ${named} filter is not decoded` }]);
   });
+  it('draws the grey placeholder for a Crypt filter that needs decryption (ISO 32000-1:2008, 7.4.10)', () => {
+    // A Crypt filter other than Identity needs the document's security handler, which pdfwright does not apply.
+    const page = drawRows('/Filter[/Crypt]/DecodeParms[<</Name/StdCF>>]', SAMPLES);
+    expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.map(() => [PLACEHOLDER, PLACEHOLDER])));
+    const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is not drawn: /u);
+    expect(page.warnings).toStrictEqual([{ kind: 'image-not-drawn', detail, reason: 'crypt-filter' }]);
+  });
 });
 
 describe('damaged data', () => {
