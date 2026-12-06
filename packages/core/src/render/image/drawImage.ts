@@ -23,7 +23,7 @@ import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels } from '../path.ts';
 
 import { BoxReducer } from './boxReducer.ts';
-import { GRID_TOLERANCE, gridLine, gridTolerance, imageBand, withImageCoverage } from './imageCoverage.ts';
+import { GRID_TOLERANCE, gridLine, gridTolerance, imageBand, squareMeetsBand, withImageCoverage } from './imageCoverage.ts';
 import { describeImage } from './imageDescription.ts';
 import { maskWords, matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows } from './sampleRows.ts';
@@ -444,7 +444,7 @@ const oneComponent = (resolved: RenderSpace, space: PdfObject): boolean => {
 
 /**
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
- * An image wholly off the page or under an empty clip draws nothing and nothing of it is read (imageBand). Its dictionary is read through the call's ImageReads, once in a call for an image XObject, and its streams taken from the paint (describeImage).
+ * An image whose unit square meets no pixel of the page under the bounds of the clip, its box tested (imageBand) and then its sides (squareMeetsBand), draws nothing and nothing of it is read. Its dictionary is read through the call's ImageReads, once in a call for an image XObject, and its streams taken from the paint (describeImage).
  * Its coverage is computed first, the pixels whose centres the unit square mapped by `toDevice` covers under the clip (withImageCoverage, ISO 32000-1:2008, 10.6.4), so that images that abut leave no seam and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells through the inverse of `toDevice` (smoothingOf): along an axis drawn at its size or enlarged, the nearest sample, or bilinearly between the samples when the image's Interpolate is true (8.9.5.3); along a reduced axis, the cell it falls in. A mask is sampled by its image's Interpolate. The result is composited at the paint's alpha.
  * A stencil mask paints its fill colour where its decoded sample is 0, and nothing where the fill paints nothing. An SMask (11.6.5.3) gives alpha, a Matte being removed from the colours of an image of its size; a Mask stream is a stencil of its own size (8.9.6.3), and a Mask array a colour key on the raw samples (8.9.6.4); a mask of another size than its image is reduced onto a grid of its own.
  * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the same pixels at the paint's alpha, with one warning per image and cause: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn, and for each entry ignored as written and for damage to its mask's data, which its detail names, each a cause of its own. Damage to the image's data and to its mask's are each reported: after the first damage to either of an image and a mask of its size read row by row together, the other is read on to the last row the window reads, its rows charged and not drawn, to find its own, and a mask of another size is read after the image's rows however they ended. A limit that bounds one image ends the reading at once, beside any damage found before it; an image whose stream cannot be opened draws the placeholder before its mask is opened, and a mask of its size that cannot be opened before the image's rows are read. An image that is not a stencil mask is not drawn in a d1 glyph procedure, with `image-damaged` (9.6.5, Table 113). The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
@@ -459,8 +459,9 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   if (fromDevice === undefined || !toDevice.every(value => Number.isFinite(value))) {
     throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
   }
-  // An image wholly off the page or under an empty clip draws nothing, and nothing of it is read.
-  if (bandPixels(imageBand(page, toDevice)) === 0) {
+  // An image whose square meets no pixel of the page under the clip's bounds draws nothing, and nothing of it is read.
+  const band = imageBand(page, toDevice);
+  if (bandPixels(band) === 0 || !squareMeetsBand(toDevice, band, gridTolerance(page))) {
     return;
   }
   const named = naming(page, image);

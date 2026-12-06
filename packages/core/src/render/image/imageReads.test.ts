@@ -118,6 +118,9 @@ const changedMidCall = (key: string): number => {
   return budget.processedBytes.spent;
 };
 
+// What drawing image 20, one sample behind JPXDecode, through `matrix` charges and warns of.
+const jpxDrawnAt = (matrix: string): Charged => charged(pagePdf('/XObject<</I 20 0 R>>', `q ${matrix} cm /I Do Q`, plainImage('/Filter/JPXDecode')));
+
 describe('reading an image dictionary', () => {
   it('reads nothing of an image drawn wholly off the page, however long its arrays, through however many forms', () => {
     // Each draw moves the image 1,000 points left of and below the page, so that it covers no pixel and nothing of its dictionary is read: objects 21 and 22 are never parsed, and a chain of 20,000 filters charges what a chain of one does.
@@ -125,6 +128,18 @@ describe('reading an image dictionary', () => {
     const short = charged(thousandDraws('1 0 0 1 -1000 -1000', longChain(1)));
     expect(long).toStrictEqual(short);
     expect(long.warnings).toStrictEqual([]);
+  });
+
+  it.each([
+    // Turned 45° about (-8, -8), 10 points from each corner along the axes: its box reaches 2 points into the page's lower left corner, while the square, |x + 8| + |y + 8| ≤ 10, lies 6 points off the page's corner (0, 0) along both axes.
+    ['reads nothing of an image whose turned square misses the page while its box reaches into it', '10 10 -10 10 -8 -18', [], 0],
+    // Turned about (-2, -2), the square holds the page's corner pixel, whose centre (0.5, 0.5) lies within |x + 2| + |y + 2| ≤ 10, so its dictionary is read, its JPXDecode filter not decoded: its one Filter item, 16 bytes, and the placeholder's 8 by 8 pixels of its box, their centres tested and the clip multiplied in, 2 × 64 cells at 4 a byte, 32.
+    ['reads the dictionary of an image whose turned square reaches into the page', '10 10 -10 10 -2 -12', [{ kind: 'image-not-drawn' }], 48],
+  ])('%s', (_, matrix, warnings, more) => {
+    // Against the same image moved 80 points further down, wholly off the page, whose matrix is as long.
+    const drawn = jpxDrawnAt(matrix);
+    const off = jpxDrawnAt(matrix.replace(/-1[28]$/u, '-98'));
+    expect({ more: drawn.processed - off.processed, warnings: drawn.warnings }).toStrictEqual({ more, warnings });
   });
 
   it('draws nothing and warns of nothing for an inline image whose corners lie about 10^16 pixels right of the page', () => {

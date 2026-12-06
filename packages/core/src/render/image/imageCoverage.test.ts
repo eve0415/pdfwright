@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { multiply } from '../../content/matrix.ts';
 import { CLEAR, imageObject, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
 
-import { coveredColumns, coverHairline, hairlineOf } from './imageCoverage.ts';
+import { coveredColumns, coverHairline, hairlineOf, squareMeetsBand } from './imageCoverage.ts';
 
 // The grid tolerance of a page 60 pixels square, 10^-9 of its side, which every square here lies within.
 const TOLERANCE = 1e-9 * 60;
@@ -247,6 +247,29 @@ const rowPixels = (row: number, first: number, last: number): Array<readonly [nu
 // The pixels [column, row] of column `column` from row `first` to row `last`.
 const columnPixels = (column: number, first: number, last: number): Array<readonly [number, number]> =>
   Array.from({ length: last - first + 1 }, (_, index) => [column, first + index] as const);
+
+// A band of 2 by 2 pixels at the device origin.
+const BAND_2 = { left: 0, top: 0, right: 2, bottom: 2 } as const satisfies Bounds;
+
+// A square turned 45° in device space, its half-diagonals `half` long, centred on (x, y): its first side runs along (1, 1) and its second along (−1, 1).
+const diamond = (half: number, x: number, y: number): Matrix => [half, half, -half, half, x, y - half];
+
+describe('squareMeetsBand', () => {
+  it.each([
+    // Centred on (3, −1), 2 from the band's corner (2, 0) in |dx| + |dy|, the square's side from (3, 0) to (2, −1), along its first side, faces the corner 1 away.
+    ['a square past the line of its first side', diamond(1, 3, -1), false],
+    // Centred on (−1, −1), its side from (0, −1) to (−1, 0), along its second side, faces the corner (0, 0) 1 away.
+    ['a square past the line of its second side', diamond(1, -1, -1), false],
+    ['a square inside the band', [1, 0, 0, 1, 0.5, 0.5], true],
+    // Half-diagonals of 1.9985 leave the side facing (2, 0) 0.0015 short of it in |dx| + |dy|, within twice the tolerance 0.001, which the projection on the side's normal (−h, h) scales by |−h| + |h| = 2h; 1.997 leaves it 0.003 short.
+    ['a square within the tolerance of the band', diamond(1.9985, 3, -1), true],
+    ['a square past the tolerance of the band', diamond(1.997, 3, -1), false],
+    // Its corners are finite, but their projections overflow and are not numbers, which separate nothing.
+    ['a square whose projections overflow', diamond(1e200, 3e200, -1e200), true],
+  ] as const)('judges %s', (_, matrix, meets) => {
+    expect(squareMeetsBand(matrix, BAND_2, 0.001)).toBe(meets);
+  });
+});
 
 describe('hairlineOf', () => {
   it('gives the centre line along the longer pair of sides of a square less than one pixel across', () => {
