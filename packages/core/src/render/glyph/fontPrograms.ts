@@ -14,12 +14,15 @@ interface Held<Value> {
 /**
  * The font programs one caller keeps, each counted at the bytes its caller states, at most `maxBytes` (DEFAULT_FONT_PROGRAM_BYTES by default) in all.
  * A value is kept under a key, a string or the Uint8Array it was read from, compared by identity. A pinned value stays until the store is dropped; any other is dropped, least recently used first, when a value added or grown needs its room. A value that does not fit beside the pinned ones, even with every other value dropped, is not kept, and nothing is dropped for it.
+ * A key that is a Uint8Array keeps the whole buffer it lies in alive, which `bufferBytes` gives a caller to count.
  */
 export class FontPrograms<Value> {
   readonly maxBytes: number;
   private readonly entries = new Map<string | Uint8Array, Held<Value>>();
   private held = 0;
   private pinnedBytes = 0;
+  // The buffers that values pinned under a Uint8Array key lie in.
+  private readonly pinnedBuffers = new WeakSet<ArrayBufferLike>();
 
   constructor(maxBytes: number = DEFAULT_FONT_PROGRAM_BYTES) {
     this.maxBytes = maxBytes;
@@ -38,6 +41,11 @@ export class FontPrograms<Value> {
   /** The bytes the value under `key` counts for, undefined when none is kept there. */
   bytesOf(key: string | Uint8Array): number | undefined {
     return this.entries.get(key)?.bytes;
+  }
+
+  /** The bytes of the buffer `view` lies in that a value pinned under `view` keeps alive and no pinned value counts yet: the buffer's whole length, or 0 once a value pinned under a view of the same buffer is kept. */
+  bufferBytes(view: Uint8Array): number {
+    return this.pinnedBuffers.has(view.buffer) ? 0 : view.buffer.byteLength;
   }
 
   /** The value kept under `key`, which becomes the most recently used. */
@@ -65,6 +73,9 @@ export class FontPrograms<Value> {
     this.held += bytes;
     if (pinned) {
       this.pinnedBytes += bytes;
+      if (typeof key !== 'string') {
+        this.pinnedBuffers.add(key.buffer);
+      }
     }
     return true;
   }

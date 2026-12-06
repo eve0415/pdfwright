@@ -185,19 +185,19 @@ const keptProgram = (key: string | Uint8Array | undefined, program: Program): Ke
 });
 
 /**
- * The bytes a program is counted for when kept: PROGRAM_BYTES, its data's length, and for a CFF program CHARSET_GLYPH_BYTES per glyph, FONT_DICT_BYTES per Font DICT and, for a name-keyed one, whose glyph names are mapped on demand, NAME_BYTES per glyph and the bytes of its String INDEX, which hold every name's characters.
+ * The bytes a program is counted for when kept: PROGRAM_BYTES, `dataBytes` for its data, and for a CFF program CHARSET_GLYPH_BYTES per glyph, FONT_DICT_BYTES per Font DICT and, for a name-keyed one, whose glyph names are mapped on demand, NAME_BYTES per glyph and the bytes of its String INDEX, which hold every name's characters.
  * A program that cannot be drawn or kept is counted PROGRAM_BYTES and 2 bytes per character of its detail. What is parsed or kept later, cmap subtable lookups, post names, refused glyphs and a TrueType program's component glyphs kept for reuse, is counted as it is parsed or kept.
  */
-const programBytes = (program: Program, data: Uint8Array): number => {
+const programBytes = (program: Program, dataBytes: number): number => {
   if (program.kind === 'none' || program.kind === 'not-kept') {
     return PROGRAM_BYTES + 2 * program.detail.length;
   }
   if (program.kind === 'truetype') {
-    return PROGRAM_BYTES + data.length;
+    return PROGRAM_BYTES + dataBytes;
   }
   const { cff } = program;
   const names = cff.layout.keying === 'name' ? cff.glyphCount * NAME_BYTES + Math.max(0, cff.layout.strings.end - cff.layout.strings.start) : 0;
-  return PROGRAM_BYTES + data.length + cff.glyphCount * CHARSET_GLYPH_BYTES + cff.layout.fontDicts.length * FONT_DICT_BYTES + names;
+  return PROGRAM_BYTES + dataBytes + cff.glyphCount * CHARSET_GLYPH_BYTES + cff.layout.fontDicts.length * FONT_DICT_BYTES + names;
 };
 
 // The detail of a program or parsed part counted `bytes` that does not fit the store beside the programs pinned there.
@@ -467,7 +467,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * A CID or name no glyph has selects glyph 0, .notdef, as does an index past the program's glyphs.
  * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above. For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
  * Results are kept in `cache` under the font's key whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
- * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedData` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, and the component glyphs a TrueType program keeps for reuse, which are counted as they are parsed or kept; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
+ * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedData` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once; since it keeps the whole buffer it lies in alive, its data is counted as that buffer's length, once for all the programs pinned under views of one buffer. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, and the component glyphs a TrueType program keeps for reuse, which are counted as they are parsed or kept; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
  * A program the descriptor embeds whose stream states its decoded length, Length1 for FontFile2 or else DL, as a direct positive integer no greater than that limit, has the store make room for that length and PROGRAM_BYTES before it is decoded, dropping unpinned programs least recently used first, and nothing when the length does not fit beside the pinned programs; a length that understates leaves the rest to be dropped once the program is counted, and one that overstates drops programs that are then read again when needed, charged again.
  * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font. A component glyph of a TrueType program is kept for reuse only once the store counts REUSED_UNIT_BYTES for each unit it counts against MAX_REUSED_POINTS, dropping other programs to make room; one that does not fit beside the pinned programs is not kept, and its glyph is drawn all the same, the component read again, charged again, wherever it is placed again.
  * Each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
@@ -496,7 +496,7 @@ export const fontOutlines = (
   const remember = (program: Program, shared: string | undefined): KeptProgram => {
     own = keptProgram(undefined, program);
     if (shared !== undefined) {
-      programs.add(shared, keptProgram(shared, program), programBytes(program, new Uint8Array(0)), false);
+      programs.add(shared, keptProgram(shared, program), programBytes(program, 0), false);
     }
     return own;
   };
@@ -515,7 +515,8 @@ export const fontOutlines = (
         return remember(program, undefined);
       }
       if (!unusable(program)) {
-        const bytes = programBytes(program, data);
+        // The store keeps `data` alive, and with it the whole buffer it lies in, which is counted once for every program pinned under a view of it.
+        const bytes = programBytes(program, programs.bufferBytes(data));
         kept = keptProgram(data, program);
         if (!programs.add(data, kept, bytes, true)) {
           return remember(notKept(doesNotFit('the program fontProvider gave', bytes, programs)), undefined);
@@ -557,7 +558,7 @@ export const fontOutlines = (
     if (program.kind === 'none' || program.kind === 'not-kept') {
       return remember(program, key);
     }
-    const bytes = programBytes(program, data);
+    const bytes = programBytes(program, data.length);
     const kept = keptProgram(key, program);
     return programs.add(key, kept, bytes, false) ? kept : remember(notKept(doesNotFit('the font program', bytes, programs)), key);
   };

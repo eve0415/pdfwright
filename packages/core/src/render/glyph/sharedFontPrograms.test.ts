@@ -343,6 +343,53 @@ describe('replacement programs in the store', () => {
     expect(programs.size).toBe(KEPT_BYTES(data) + LOOKUP_BYTES);
   });
 
+  it('counts a replacement program that is a view of a larger buffer at the whole buffer, which the view keeps alive, pinning it when that fills the store exactly and refusing it a byte less', () => {
+    const data = program(0);
+    // The program 4,096 bytes into a buffer with 4,096 bytes after it.
+    const buffer = new Uint8Array(data.length + 8192);
+    buffer.set(data, 4096);
+    const view = buffer.subarray(4096, 4096 + data.length);
+    const counted = 1024 + buffer.length;
+    const source = fontDocument([missingFont(10), missingDescriptor(11)]);
+    const pinnedIn = (maxBytes: number) => {
+      const programs = new FontPrograms<KeptProgram>(maxBytes);
+      const status = inOperation(() => fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, view, programs).program());
+      return { status, size: programs.size };
+    };
+    expect([pinnedIn(counted), pinnedIn(counted - 1)]).toStrictEqual([
+      { status: { kind: 'drawable' }, size: counted },
+      {
+        status: {
+          kind: 'not-kept',
+          detail: `the program fontProvider gave counts ${String(counted)} bytes, which does not fit the ${String(counted - 1)} bytes held for font programs`,
+        },
+        size: 0,
+      },
+    ]);
+  });
+
+  it('counts a buffer once for all the replacement programs that lie in it, and an equal buffer again', () => {
+    const data = program(0);
+    const buffer = new Uint8Array(2 * data.length);
+    buffer.set(data, 0);
+    buffer.set(data, data.length);
+    const source = fontDocument([missingFont(10), missingDescriptor(11), missingFont(20), missingDescriptor(21), missingFont(30), missingDescriptor(31)]);
+    const programs = new FontPrograms<KeptProgram>();
+    const sizeAfter = (number: number, given: Uint8Array) => {
+      const status = inOperation(() => fontOutlines(source, fontAt(source, number), new GlyphOutlineCache(), undefined, given, programs).program());
+      return { status: status.kind, size: programs.size };
+    };
+    expect([
+      sizeAfter(10, buffer.subarray(0, data.length)),
+      sizeAfter(20, buffer.subarray(data.length)),
+      sizeAfter(30, buffer.slice().subarray(0, data.length)),
+    ]).toStrictEqual([
+      { status: 'drawable', size: 1024 + buffer.length },
+      { status: 'drawable', size: 2 * 1024 + buffer.length },
+      { status: 'drawable', size: 3 * 1024 + 2 * buffer.length },
+    ]);
+  });
+
   it('never drops a replacement program for a program the document embeds, which is not kept when it does not fit beside it', () => {
     const given = program(0);
     const embedded = program(100);

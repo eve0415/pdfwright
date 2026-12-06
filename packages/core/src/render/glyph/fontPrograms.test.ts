@@ -70,6 +70,20 @@ describe('FontPrograms', () => {
     expect(store.get(Uint8Array.of(1, 2, 3))).toBeUndefined();
   });
 
+  it('gives the bytes of the buffer a view lies in until a value is pinned under a view of that buffer, and not for an unpinned value or a refused one', () => {
+    const store = new FontPrograms<string>(100);
+    const buffer = new ArrayBuffer(64);
+    const first = new Uint8Array(buffer, 8, 4);
+    const second = new Uint8Array(buffer, 32, 4);
+    const before = store.bufferBytes(second);
+    store.add(first, 'U', 10, false);
+    const unpinned = store.bufferBytes(second);
+    store.add(new Uint8Array(buffer, 16, 4), 'R', 101, true);
+    const refused = store.bufferBytes(second);
+    store.add(first, 'P', 10, true);
+    expect([before, unpinned, refused, store.bufferBytes(second), store.bufferBytes(new Uint8Array(64))]).toStrictEqual([64, 64, 64, 0, 64]);
+  });
+
   it('grows a value up to the bound, dropping other unpinned values least recently used first, and refuses a byte more', () => {
     const store = new FontPrograms<string>(100);
     store.add('p', 'P', 20, true);
