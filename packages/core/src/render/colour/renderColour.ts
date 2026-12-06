@@ -72,6 +72,8 @@ export interface ColourConverter {
   readonly toSrgb: (components: ReadonlyArray<number>) => number;
   /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise; like the space, it converts with what the space was resolved from. */
   readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number) => SampleRowConverter;
+  /** Whether `rows` reads image samples as indices into an Indexed lookup, its default Decode being 0 to 2^n − 1 (ISO 32000-1:2008, 8.9.5.2, Table 90), rather than as component values in the components' ranges; it holds for an Indexed space however it is reached, named directly, as a Default space or as the Alternate of an ICCBased space whose profile is unusable. */
+  readonly readsIndices: boolean;
 }
 
 /**
@@ -295,6 +297,7 @@ const colourSpace = (converter: Converter, converted: ConvertedColours): ColourC
   ranges: converter.ranges,
   toSrgb: converted.memoised(converter),
   rows: (decode, bitsPerComponent) => rowConverter(converter, decode, bitsPerComponent),
+  readsIndices: converter.defaultDecode !== undefined,
 });
 
 // An ICC conversion by the reference of its profile stream and its Range, with the bytes its parsed profile holds.

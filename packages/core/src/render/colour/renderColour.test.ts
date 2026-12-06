@@ -1636,6 +1636,9 @@ describe('black point compensation', () => {
 // The pixel of entry `index` of a 16-entry lookup whose entry i is i × 17, 255 − i × 17 and 0.
 const entry = (index: number): Array<number> => [index * 17, 255 - index * 17, 0, 7];
 
+// An ICCBased profile stream, object 100, of four bytes that are no profile, with `entries` in its dictionary.
+const unusableProfile = (entries: string): TestObject => ({ number: 100, body: streamBody(entries, '0000') });
+
 describe('sample rows', () => {
   it('maps samples through Decode before converting them', () => {
     const gray = converter('0 g 0 0 1 1 re f');
@@ -1691,6 +1694,39 @@ describe('sample rows', () => {
       [255, 0, 0, 7],
       [51, 102, 204, 7],
     ]);
+  });
+
+  describe('readsIndices', () => {
+    const INDEXED = '[/Indexed/DeviceRGB 1<ff000000ff00>]';
+    const indexedAlternate = '/N 1/Alternate[/Indexed/DeviceRGB 1<ff000000ff00>]';
+
+    it.each([
+      ['an Indexed space named directly', converter('/I cs 0 sc 0 0 1 1 re f', `/ColorSpace<</I${INDEXED}>>`)],
+      ['an Indexed space as DefaultGray', converter('0 g 0 0 1 1 re f', `/ColorSpace<</DefaultGray${INDEXED}>>`)],
+      [
+        'the Indexed Alternate of an ICCBased space whose profile is unusable',
+        converter('/C cs 0 sc 0 0 1 1 re f', '/ColorSpace<</C[/ICCBased 100 0 R]>>', [unusableProfile(indexedAlternate)]),
+      ],
+    ])('is true for %s, whose default Decode is 0 to 2^n − 1', (_, space) => {
+      expect(space.readsIndices).toBe(true);
+      // 2-bit sample 1 is index 1, green, where a component value would map to 1/3 of the range.
+      expect(row(space, undefined, 2, [0, 1])).toStrictEqual([
+        [255, 0, 0, 7],
+        [0, 255, 0, 7],
+      ]);
+    });
+
+    it.each([
+      ['DeviceRGB', converter('1 0 0 rg 0 0 1 1 re f')],
+      ['an ICCBased RGB space', converter('/C cs 1 0 0 sc 0 0 1 1 re f', '/ColorSpace<</C[/ICCBased 100 0 R]>>', [iccStream(100, 3, displayP3Bytes)])],
+      ['a Separation space', converter('/S cs 1 sc 0 0 1 1 re f', `/ColorSpace<</S${MAGENTA}>>`)],
+      [
+        'the Alternate of an ICCBased space whose profile is unusable, when it is not Indexed',
+        converter('/C cs 0 sc 0 0 1 1 re f', '/ColorSpace<</C[/ICCBased 100 0 R]>>', [unusableProfile('/N 1/Alternate/DeviceGray')]),
+      ],
+    ])('is false for %s', (_, space) => {
+      expect(space.readsIndices).toBe(false);
+    });
   });
 
   it('converts CMYK samples as paints of the same colour are converted', () => {
