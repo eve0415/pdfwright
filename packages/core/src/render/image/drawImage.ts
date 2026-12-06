@@ -47,6 +47,7 @@ const IMAGE_LIMITS: ReadonlySet<string> = new Set([
   'max-scans',
   'max-output-bytes',
   'max-render-bytes',
+  'render-filter-stages',
 ]);
 
 /** The slots of a row converter's cache of two to four components for each processed byte building it is charged, for the cache it allocates and fills: 1,024 bytes for the 65,536 slots of the largest. */

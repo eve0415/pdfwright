@@ -167,6 +167,22 @@ describe('damaged data', () => {
     expect(page.warnings).toStrictEqual([damagedWarning('partial')]);
   });
 
+  it.each([
+    // ISO 32000-1:2008, 7.4.4.2: a clear-table code, 15 literal codes, then code 400, past the 272 entries the table holds by then, so the decoder fails after 15 bytes.
+    ['LZWDecode', '/Filter/LZWDecode', lzwLiterals([...SAMPLES.subarray(0, 15), 400])],
+    // 7.4.5: a literal run of 15 bytes, then a run declaring 6 bytes of which only 2 follow, so the decoder fails after 15 bytes.
+    ['RunLengthDecode', '/Filter/RunLengthDecode', Uint8Array.of(14, ...SAMPLES.subarray(0, 15), 5, ...SAMPLES.subarray(15, 17))],
+    [
+      'ASCIIHexDecode then RunLengthDecode',
+      '/Filter[/ASCIIHexDecode/RunLengthDecode]',
+      text(`${hex(Uint8Array.of(14, ...SAMPLES.subarray(0, 15), 5, ...SAMPLES.subarray(15, 17)))}>`),
+    ],
+  ] as const)('draws the two rows %s decodes before its data fails inside the third, and leaves the rest undrawn', (_name, filter, data) => {
+    const page = drawRows(filter, data);
+    expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.slice(0, 2).map(pixelsOf), [CLEAR, CLEAR], [CLEAR, CLEAR]));
+    expect(page.warnings).toStrictEqual([damagedWarning('partial')]);
+  });
+
   it('draws the placeholder for data that ends before its first row', () => {
     const page = drawRows('/Filter/FlateDecode', deflateZlib(SAMPLES.subarray(0, 5)));
     expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.map(() => [PLACEHOLDER, PLACEHOLDER])));

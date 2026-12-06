@@ -388,11 +388,11 @@ describe('openSampleRows', () => {
     });
   });
 
-  describe('other chains of stream filters', () => {
-    it('decodes an LZWDecode stream whole within maxDecodedBytes, at the limit, charging the encoded and decoded bytes and the declared size', () => {
+  describe('other chains of stream filters, streamed', () => {
+    it('streams an LZWDecode stream past maxDecodedBytes, charging the encoded and decoded bytes and the declared size', () => {
       const samples = [5, 250, 17, 130, 66, 201, 9, 44, 180, 33, 91, 222];
       const encoded = lzwLiterals(samples);
-      const { internals, streams } = load([{ dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/LZWDecode', data: encoded }], { maxDecodedBytes: 12 });
+      const { internals, streams } = load([{ dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/LZWDecode', data: encoded }], { maxDecodedBytes: 11 });
       const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 3, channels: 1, bits: 8 })))));
       expect(rows).toStrictEqual({
         result: [samples.slice(0, 4), samples.slice(4, 8), samples.slice(8)],
@@ -401,21 +401,41 @@ describe('openSampleRows', () => {
       });
     });
 
-    it('throws ResourceLimitError max-decoded-bytes for an LZWDecode stream one byte past maxDecodedBytes', () => {
-      const { internals, streams } = load(
-        [{ dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/LZWDecode', data: lzwLiterals([5, 250, 17, 130, 66, 201, 9, 44, 180, 33, 91, 222]) }],
-        {
-          maxDecodedBytes: 11,
-        },
-      );
+    // The LZWDecode stage holds its 64 KiB output chunk and the full one being read, 2 × 65,536, its table of 4,096 entries of 6 bytes and an entry of 4,096 bytes: 159,744.
+    it("reserves the LZWDecode stage's 159,744 bytes while the rows are read, refused one byte short and released when the iterator is returned", () => {
+      const { internals, streams } = load([
+        { dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/LZWDecode', data: lzwLiterals([5, 250, 17, 130, 66, 201, 9, 44, 180, 33, 91, 222]) },
+      ]);
+      const grid = { width: 4, height: 3, channels: 1, bits: 8 } as const;
+      const memory = new RenderMemory({ maxRenderBytes: 159_744 });
+      const held = measured(() => {
+        const rows = rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { memory })));
+        const first = take(rows, 1);
+        const during = memory.usedBytes;
+        rows.return?.(undefined);
+        return { first, during, after: memory.usedBytes };
+      });
+      expect(held.result).toStrictEqual({ first: [[5, 250, 17, 130]], during: 159_744, after: 0 });
+      const tight = new RenderMemory({ maxRenderBytes: 159_743 });
       const open = (): void => {
-        measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 3, channels: 1, bits: 8 })))));
+        measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { memory: tight }))), 1));
       };
       expect(open).toThrow(ResourceLimitError);
-      expect(open).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+      expect(open).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+      expect(tight.usedBytes).toBe(0);
     });
 
-    it('throws image-truncated at the first missing row of a chain decoded whole', () => {
+    it('decodes no more of a RunLengthDecode stream than the 64 KiB chunk that holds the rows asked for', () => {
+      // ISO 32000-1:2008, 7.4.5: a length byte of 129 repeats the next byte 128 times; 2,048 such runs of the byte 7 and 128, the end of data, give 4 rows of 65,536 bytes.
+      const encoded = Uint8Array.from({ length: 2048 * 2 + 1 }, (_, index) => (index === 4096 ? 128 : index % 2 === 0 ? 129 : 7));
+      const { internals, streams } = load([{ dictionary: '/Width 65536/Height 4/BitsPerComponent 8/Filter/RunLengthDecode', data: encoded }]);
+      const run = measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 65_536, height: 4, channels: 1, bits: 8 }))), 1));
+      expect(run.result).toStrictEqual([Array.from({ length: 65_536 }, () => 7)]);
+      expect(run.processed).toBe(encoded.length + 65_536);
+      expect(run.images).toBe(4 * 65_536);
+    });
+
+    it('throws image-truncated at the first missing row of a streamed chain', () => {
       const { internals, streams } = load([
         { dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/ASCIIHexDecode', data: hex(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9)) },
       ]);

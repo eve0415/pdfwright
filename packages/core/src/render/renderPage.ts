@@ -76,7 +76,7 @@ export interface RenderPageOptions {
   readonly maxFontBytes?: number;
   /**
    * The most bytes the quantized DCT coefficients of one JPEG image may hold while it is decoded, by default 41,943,040 (40 MiB): a progressive JPEG, or a sequential one in several scans, keeps every coefficient of the image until its last scan, 128 bytes for each 8 by 8 block of each component, so the default admits about 14 megapixels with 4:2:0 sampling, 7 with three components unsampled, 5.2 in CMYK and 21 in grey. The bound is checked before the coefficients are allocated; past it the image is decoded at an eighth of its size, 2 bytes a block, when it is drawn reduced eightfold or more along both axes, and otherwise drawn as a grey placeholder with an `image-over-limit` warning. A JPEG in one sequential scan keeps no coefficients. A positive safe integer.
-   * An image's samples are read row by row and never held whole, so their size is not bounded by an option: its declared size counts against the document's `maxImageBytes`, which ends the page past it.
+   * An image's samples are read row by row and never held whole, so their size is not bounded by an option: its declared size counts against the document's `maxImageBytes`, which ends the page past it. Its filters are decoded as a stream as the rows are read, their buffers counted against `maxRenderBytes`, except the filters before a DCTDecode filter, whose output the JPEG decoder reads whole: that output is decoded whole within the document's `maxDecodedBytes`, past which the image is drawn as a grey placeholder with an `image-over-limit` warning.
    */
   readonly maxCoefficientBytes?: number;
 }
@@ -290,7 +290,8 @@ const checked = (options: RenderPageOptions): Checked => {
     maxPixels: count('maxPixels', options.maxPixels),
     maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
-    maxCoefficientBytes: options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
+    maxCoefficientBytes:
+      options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
     content: contentLimits(options),
     defaultCmykProfile: undefined,
   };

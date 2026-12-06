@@ -1,12 +1,16 @@
 import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { Rgba } from '../../testing/imagePage.ts';
+import type { RenderMemory } from '../renderMemory.ts';
 import type { RenderPageOptions } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
 import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPageObserved } from '../renderPage.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an opaque image covers whole holds the image's colour as drawn.
 
@@ -97,16 +101,11 @@ describe("the document's maxDecodedBytes", () => {
       load: { maxDecodedBytes },
     });
 
-  it('decodes an LZWDecode image whole at the limit', () => {
-    const page = drawLzw(32);
+  // Its rows are decoded as they are read and none is kept, so maxDecodedBytes, which bounds what is held, does not bound its samples: it draws one byte past its 32 decoded bytes as at them, the limit still holding the 22 bytes of the page's content.
+  it.each([32, 31, 22])('draws an LZWDecode image of 32 decoded bytes under a maxDecodedBytes of %s, since its rows are not held', limit => {
+    const page = drawLzw(limit);
     expect([...page.rgba]).toStrictEqual(rgbaRows(...[0, 1, 2, 3].map(row => SAMPLES.slice(row * 8, row * 8 + 8).map(grey))));
     expect(page.warnings).toStrictEqual([]);
-  });
-
-  it('draws the placeholder for an LZWDecode image one byte past it', () => {
-    const page = drawLzw(31);
-    expect([...page.rgba]).toStrictEqual(filled(8, 4, PLACEHOLDER));
-    expect(page.warnings).toStrictEqual([overLimit('max-decoded-bytes')]);
   });
 
   // A baseline JPEG of the same samples, drawn into 4 by 4 pixels: reduced fourfold, so decoded at full scale, 16 × 16 = 256 bytes of samples, and each pixel the mean of 4 by 4 samples of one data unit.
@@ -177,6 +176,86 @@ describe('the render byte gauge', () => {
     const page = draw(3067);
     expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, CLEAR, RED]));
     expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
+  });
+});
+
+describe('the render byte gauge for a streamed filter', () => {
+  // 128 grey samples in one row, (i × 13) mod 256, behind LZWDecode, drawn into 4 by 1 pixels, then a red fill at x 5 to 6 on a 6 by 1 page; as above, the window is all 4 cells, which take 32 samples each.
+  // What is held at once while the rows are read, one reservation a line:
+  // The coverage of the unit square: 4.
+  // The colour plane, 4 bytes for each of the 4 window cells: 16.
+  // BoxReducer.bytes(4 cells, 1 channel): 200.
+  // The samples the window reads, as codes, sRGB and alpha, 128 × (1 + 8): 1,152.
+  // The row being cut and the row yielded, 2 × 128: 256.
+  // The conversion row, 4 cells × 4: 16.
+  // The LZWDecode stage: its 64 KiB output chunk and the full one being read, 2 × 65,536, its table of 4,096 prefix codes and lengths of two bytes and appended and first bytes of one, 4,096 × 6, and an entry of 4,096 bytes: 159,744.
+  // 4 + 16 + 200 + 1,152 + 256 + 16 + 159,744 = 161,388. The stage is released when the rows are returned, before the composite row of 16 bytes is reserved, so compositing holds 1,660.
+  const SAMPLES = Array.from({ length: 128 }, (_, index) => (index * 13) % 256);
+  const PEAK = 161_388;
+  const draw = (options: RenderPageOptions = {}) => {
+    const memories: Array<RenderMemory> = [];
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: 'q 4 0 0 1 0 0 cm /Im1 Do Q 1 0 0 rg 5 0 1 1 re f', resources: '/XObject<</Im1 100 0 R>>', entries: '/CropBox[0 0 6 1]' }],
+        objects: [imageObject(100, '/Width 128/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/LZWDecode', lzwLiterals(SAMPLES))],
+      }),
+    );
+    const page = renderPageObserved(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent', ...options }, memory => {
+      memories.push(memory);
+    });
+    expect(memories).toHaveLength(1);
+    return { page, peak: memories[0]?.peakBytes ?? Number.NaN };
+  };
+  const RED: Rgba = [255, 0, 0, 255];
+  // Each pixel centre falls on one cell, the mean of its 32 samples: 3,376, 4,400, 4,144 and 3,888 / 32 are 105.5, 137.5, 129.5 and 121.5, rounded half up.
+  const DRAWN = rgbaRows([grey(106), grey(138), grey(130), grey(122), CLEAR, RED]);
+
+  it('draws the image with the gauge peaking at the reservations above, the LZWDecode stage among them', () => {
+    const { page, peak } = draw();
+    expect([...page.rgba]).toStrictEqual(DRAWN);
+    expect(page.warnings).toStrictEqual([]);
+    expect(peak).toBe(PEAK);
+  });
+
+  it('draws the image with maxRenderBytes at that peak', () => {
+    const { page } = draw({ maxRenderBytes: PEAK });
+    expect([...page.rgba]).toStrictEqual(DRAWN);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the placeholder through the coverage one byte under it, then the rest of the page', () => {
+    const { page } = draw({ maxRenderBytes: PEAK - 1 });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, CLEAR, RED]));
+    expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
+  });
+});
+
+// ISO 32000-1:2008, 7.4.5: a literal run of n bytes is the length byte n − 1 and the bytes, and 128 ends the data; each RunLengthDecode filter of a chain undoes one level, so `levels` filters give back the one sample.
+const runLengthLevels = (sample: number, levels: number): Uint8Array =>
+  Array.from({ length: levels }).reduce<Uint8Array>(bytes => Uint8Array.of(bytes.length - 1, ...bytes, 128), Uint8Array.of(sample));
+
+// Image /Im1, one grey sample of 77 behind `levels` RunLengthDecode filters, drawn on a page of 1 by 1 point.
+const drawBehindRunLength = (levels: number) =>
+  renderImagePage({
+    width: 1,
+    height: 1,
+    content: '1 0 0 1 0 0 cm /Im1 Do',
+    objects: [
+      imageObject(100, `/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[${'/RunLengthDecode'.repeat(levels)}]`, runLengthLevels(77, levels)),
+    ],
+  });
+
+describe('the filters of one image', () => {
+  it('draws an image behind 32 decoding filters', () => {
+    const page = drawBehindRunLength(32);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(77)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the placeholder for an image behind 33', () => {
+    const page = drawBehindRunLength(33);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER]));
+    expect(page.warnings).toStrictEqual([overLimit('render-filter-stages')]);
   });
 });
 

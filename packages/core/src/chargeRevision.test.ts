@@ -823,7 +823,7 @@ const chainedJpegSource = (): Uint8Array<ArrayBuffer> =>
     imageObject('/Width 8/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/ASCIIHexDecode/DCTDecode]', latin1Bytes(`${imageJpeg(1).toHex()}>`)),
   ]);
 
-// An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded whole as the stream decoding decodes it.
+// An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
     imageObject(
