@@ -8,7 +8,7 @@ import type { Bounds, Point } from '../path.ts';
 import type { CellGrid, Span } from './boxReducer.ts';
 import type { ImageDescription, SampleStream } from './imageDescription.ts';
 import type { ImagePlan, MaskPlan } from './imagePlan.ts';
-import type { SampleRows } from './sampleRows.ts';
+import type { ReducedCells, SampleRows } from './sampleRows.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -341,13 +341,13 @@ const readRows = (page: PageRender, rows: Iterator<Uint8Array, unknown>, last: n
 
 const isJpeg = (stream: SampleStream): boolean => stream.filters.at(-1)?.name === 'DCTDecode';
 
-// Whether a JPEG stream is decoded at an eighth of its size: when it is drawn reduced eightfold or more along both axes.
-const eighthOf = (stream: SampleStream, fromDevice: Matrix, width: number, height: number): boolean => {
+// The cells a JPEG stream is reduced onto along each axis, by which openSampleRows picks the scale it is decoded at (jpegScaleOf); undefined for any other stream.
+const jpegCellsOf = (stream: SampleStream, fromDevice: Matrix, width: number, height: number): ReducedCells | undefined => {
   if (!isJpeg(stream)) {
-    return false;
+    return undefined;
   }
   const [ia, ib, ic, id] = fromDevice;
-  return cellsFor(width, Math.max(Math.abs(ia), Math.abs(ic))) * 8 <= width && cellsFor(height, Math.max(Math.abs(ib), Math.abs(id))) * 8 <= height;
+  return { columns: cellsFor(width, Math.max(Math.abs(ia), Math.abs(ic))), rows: cellsFor(height, Math.max(Math.abs(ib), Math.abs(id))) };
 };
 
 const open = (
@@ -358,7 +358,7 @@ const open = (
   height: number,
   channels: number,
   bits: number,
-  eighth = true,
+  eighthAllowed = true,
 ): SampleRows =>
   openSampleRows(page.document, stream, {
     width,
@@ -366,7 +366,7 @@ const open = (
     channels,
     bits,
     maxCoefficientBytes: page.maxCoefficientBytes,
-    eighth: eighth && eighthOf(stream, fromDevice, width, height),
+    cells: eighthAllowed ? jpegCellsOf(stream, fromDevice, width, height) : undefined,
     declared: rowBytes(width, channels, bits) * height,
     memory: page.memory,
   });

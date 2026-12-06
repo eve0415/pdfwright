@@ -94,6 +94,7 @@ const expectedInputs = {
   smallSoftMaskSource: 'ef524bf1a0c36860c88d73451537532cb60835acf385a3f857a2c19b0837c527',
   damagedSoftMaskSource: 'a3dfe97f05ab9f74f2e931b2016d11a0f1afc0ad746a10a8443fe8f0718a8e2e',
   cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
+  reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
@@ -835,6 +836,15 @@ const cutJpegSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// A DeviceRGB baseline JPEG of 32 by 32 samples with 2 by 2 subsampled chroma, four MCUs of six data units, drawn onto 3 by 3 pixels: 3 cells along each axis span fewer than the 16 samples a chroma data unit covers, so it is decoded at full scale, charged its two MCU rows of 16 rows of 96 bytes, and reduced.
+const reducedSubsampledJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 3 0 0 3 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 32/Height 32/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode',
+      dcJpeg({ width: 32, height: 32, sampling: [0x22, 0x11, 0x11], differences: Array.from({ length: 24 }, (_, index) => ((index * 37) % 61) - 30) }),
+    ),
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1198,6 +1208,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     smallSoftMaskSource: softMaskSource(3, 2),
     damagedSoftMaskSource: damagedSoftMaskSource(),
     cutJpegSource: cutJpegSource(),
+    reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
     parentChainSource: parentChainSource(),
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
@@ -1398,6 +1409,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.smallSoftMask': drawn(inputs.smallSoftMaskSource),
     'renderPage.damagedSoftMask': rendered(inputs.damagedSoftMaskSource),
     'renderPage.cutJpeg': rendered(inputs.cutJpegSource),
+    'renderPage.reducedSubsampledJpeg': drawn(inputs.reducedSubsampledJpegSource),
     'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),

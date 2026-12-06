@@ -110,7 +110,11 @@ export interface DecodeJpegOptions {
 }
 
 type Conversion = 'none' | 'ycbcr' | 'ycck';
-type JpegScale = 'full' | 'eighth';
+/** The scale a JPEG is decoded at: every sample, or one sample for each 8 by 8 block. */
+export type JpegScale = 'full' | 'eighth';
+
+/** Picks the scale of a JPEG from its frame components' sampling factors, once its frame header is read. */
+export type JpegScaleChooser = (components: ReadonlyArray<{ readonly horizontal: number; readonly vertical: number }>) => JpegScale;
 type BlockSize = 1 | 8;
 
 const coefficientsPerBlock = (blockSize: BlockSize): 1 | 64 => (blockSize === 1 ? 1 : 64);
@@ -216,7 +220,8 @@ const chargeSegments = (budgets: HeaderBudgets, count: number): void => {
 };
 
 interface Limits {
-  readonly blockSize: BlockSize;
+  /** Set when the frame header is read where a chooser picks the scale; nothing before the frame header reads it. */
+  blockSize: BlockSize;
   readonly maxRowBytes: number;
   readonly maxDecodedBytes: number;
   // The output samples accepted: maxDecodedBytes for decodeJpeg, whose caller may hold them all; unbounded for decodeJpegRows, whose caller holds one row at a time.
@@ -1272,8 +1277,8 @@ const positiveInteger = (value: number | undefined, fallback: number, name: stri
   return resolved;
 };
 
-// decodeJpeg and decodeJpegRows: `rowByRow` lifts the bound maxDecodedBytes puts on the output samples, which a caller holding one row at a time does not hold.
-const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: boolean): DecodedJpeg => {
+// decodeJpeg and decodeJpegRows: `rowByRow` lifts the bound maxDecodedBytes puts on the output samples, which a caller holding one row at a time does not hold; `scaleOf`, when given, picks the scale in place of `options.scale` once the frame header is read.
+const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: boolean, scaleOf?: JpegScaleChooser): DecodedJpeg => {
   let data: ByteView;
   if (isUint8Array(input)) {
     // Reading the SOI of a detached contiguous input has always reported a truncated JPEG.
@@ -1289,7 +1294,7 @@ const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: bo
   if (requestedScale !== undefined && requestedScale !== 'full' && requestedScale !== 'eighth') {
     throw new InvalidArgumentError('JPEG scale must be full or eighth');
   }
-  const scale = requestedScale ?? 'full';
+  let scale: JpegScale = requestedScale ?? 'full';
   // Null takes the default, as it does for the other limits.
   const requestedSteps = options.maxDecodeSteps ?? undefined;
   const maxDecodedBytes = positiveInteger(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes');
@@ -1367,6 +1372,10 @@ const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: bo
     parseHeaderSegment({ state, data, marker: current.marker, bounds });
     state.segmentAfterScan = state.scans.length > 0;
     if (before === undefined && state.frame !== undefined) {
+      if (scaleOf !== undefined) {
+        scale = scaleOf(state.frame.components);
+        limits.blockSize = scale === 'eighth' ? 1 : 8;
+      }
       state.scanned.push(...state.frame.components.map(() => false));
       if (limits.maxDecodeSteps === undefined) {
         // The default limit depends on the frame, so the steps taken so far are carried into budgets of the frame's own limits. Steps other than entropy-coded bytes take at most a sequential frame's default whatever the process, since only a progressive frame's entropy-coded data grows with its scans.
@@ -1398,11 +1407,11 @@ export interface RowByRowJpeg {
 
 /**
  * Reads a JPEG as decodeJpeg does, with the same options and limits, and the same errors but for data cut short (below), for a caller that takes each row `rows` yields as it is yielded and keeps none of them: its output samples are not bounded by `maxDecodedBytes`, since such a caller holds one MCU row at a time, `bandBytes`, which `maxRowBytes` bounds, beside the coefficient buffer of a progressive frame or a sequential frame in several scans, which `maxCoefficientBytes` bounds. `maxDecodedBytes` still bounds the ICC profile reassembled from APP2 segments.
- * A frame of height 0 takes its height from DNL within the 65535-line format limit alone.
+ * A frame of height 0 takes its height from DNL within the 65535-line format limit alone. `scaleOf`, when given, picks the scale from the frame components' sampling factors once the frame header is read, in place of `options.scale`.
  * Data that ends inside the entropy-coded data of a sequential frame in one scan, short of its EOI marker, ends the scan there instead of being refused: `rows` yields the rows of every MCU row decoded before the end and then throws ParseError `image-truncated`, or every row when the data holds the whole scan. A progressive frame, or one in several scans, cut short is refused as decodeJpeg refuses it.
  */
-export const decodeJpegRows = (input: StreamBytes, options: DecodeJpegOptions = {}): RowByRowJpeg => {
-  const jpeg = decodeWith(input, options, true);
+export const decodeJpegRows = (input: StreamBytes, options: DecodeJpegOptions = {}, scaleOf?: JpegScaleChooser): RowByRowJpeg => {
+  const jpeg = decodeWith(input, options, true, scaleOf);
   const band = bands.get(jpeg);
   return { jpeg, bandBytes: band?.bytes ?? 0, bandRows: band?.rows ?? 1 };
 };

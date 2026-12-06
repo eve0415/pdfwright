@@ -20,7 +20,7 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 
 import { readImageDescription } from './imageDescription.ts';
-import { openSampleRows, undecodableFilter } from './sampleRows.ts';
+import { jpegScaleOf, openSampleRows, undecodableFilter } from './sampleRows.ts';
 
 const UNLIMITED = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
 
@@ -67,7 +67,7 @@ const optionsOf = (
 ): SampleRowsOptions => ({
   ...grid,
   maxCoefficientBytes: 1 << 30,
-  eighth: false,
+  cells: undefined,
   declared: Math.ceil((grid.width * grid.channels * grid.bits) / 8) * grid.height,
   memory: new RenderMemory(),
   ...overrides,
@@ -216,6 +216,54 @@ describe('undecodableFilter', () => {
   ])('judges DCTDecode decodable only as the last filter of %j, naming %s', (names, expected) => {
     // The JPEG decoder reads its data whole and decodes it to samples, so no filter can follow it.
     expect(undecodableFilter(chain(...names))).toBe(expected);
+  });
+});
+
+describe('jpegScaleOf', () => {
+  // Frame components' sampling factors (ITU-T T.81 (1992), A.1.1): every component at full resolution, chroma halved across, and chroma halved both ways.
+  const FULL = [
+    { horizontal: 1, vertical: 1 },
+    { horizontal: 1, vertical: 1 },
+    { horizontal: 1, vertical: 1 },
+  ];
+  const HALVED_ACROSS = [
+    { horizontal: 2, vertical: 1 },
+    { horizontal: 1, vertical: 1 },
+    { horizontal: 1, vertical: 1 },
+  ];
+  const HALVED_BOTH = [
+    { horizontal: 2, vertical: 2 },
+    { horizontal: 1, vertical: 1 },
+    { horizontal: 1, vertical: 1 },
+  ];
+
+  // 160 by 160 samples onto `columns` by `rows` cells: 20 cells are an eightfold reduction, 10 a sixteenfold one, and one cell more falls just short of each.
+  it.each([
+    ['4:4:4', 20, 20, 'eighth', FULL],
+    ['4:4:4', 21, 20, 'full', FULL],
+    ['4:4:4', 20, 21, 'full', FULL],
+    ['grey', 20, 20, 'eighth', [{ horizontal: 1, vertical: 1 }]],
+    ['grey with factors 2 by 2', 20, 20, 'eighth', [{ horizontal: 2, vertical: 2 }]],
+    ['4:2:2', 10, 20, 'eighth', HALVED_ACROSS],
+    ['4:2:2', 11, 20, 'full', HALVED_ACROSS],
+    ['4:2:2', 10, 21, 'full', HALVED_ACROSS],
+    ['4:2:2', 20, 10, 'full', HALVED_ACROSS],
+    ['4:2:0', 10, 10, 'eighth', HALVED_BOTH],
+    ['4:2:0', 11, 10, 'full', HALVED_BOTH],
+    ['4:2:0', 10, 11, 'full', HALVED_BOTH],
+    ['4:2:0', 20, 20, 'full', HALVED_BOTH],
+  ] as const)('decodes %s reduced onto %i by %i cells at %s scale', (_name, columns, rows, scale, components) => {
+    expect(jpegScaleOf(160, 160, { columns, rows }, components)).toBe(scale);
+  });
+
+  it('takes the factors of an odd ratio exactly: chroma at 2 of 3 across needs cells of 12 samples', () => {
+    const components = [
+      { horizontal: 3, vertical: 1 },
+      { horizontal: 2, vertical: 1 },
+    ];
+    // 10 × 8 × 3 = 240 ≤ 120 × 2, and 11 × 8 × 3 = 264 > 240.
+    expect(jpegScaleOf(120, 8, { columns: 10, rows: 1 }, components)).toBe('eighth');
+    expect(jpegScaleOf(120, 8, { columns: 11, rows: 1 }, components)).toBe('full');
   });
 });
 
@@ -488,10 +536,11 @@ describe('openSampleRows', () => {
       expect(run).toStrictEqual({ result: { shape: [17, 9, 1, 8], rows: JPEG_ROWS }, processed: JPEG.length + 9 * 17, images: 17 * 9 });
     });
 
-    it('yields an eighth of the size, rounded up, from the DC terms when eighth is set', () => {
+    it('yields an eighth of the size, rounded up, from the DC terms when its cells each span 8 samples or more', () => {
       const { internals, streams } = load([{ dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode', data: JPEG }]);
       const run = measured(() => {
-        const opened = openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID, { eighth: true }));
+        // 2 × 8 ≤ 17 across and 1 × 8 ≤ 9 down.
+        const opened = openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID, { cells: { columns: 2, rows: 1 } }));
         return { shape: opened.kind === 'rows' ? [opened.width, opened.height, opened.channels, opened.bits] : opened, rows: take(rowsOf(opened), 2) };
       });
       expect(run).toStrictEqual({
