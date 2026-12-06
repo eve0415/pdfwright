@@ -471,6 +471,23 @@ describe('images that abut', () => {
     expect([...page.rgba]).toStrictEqual(letters('..........', '..........', '.....BBB..', '...AAABB..', '....AA....', '..........', '..........'));
   });
 
+  it('leave no seam and paint no pixel twice along a slanted edge they share, crossing pixel centres', () => {
+    // 1 0 5/3 5 2.2 2.6 cm slants the unit square's sides by 1 across for each 3 up; B is A moved 1 right in A's own space, so they share A's right side on a page 12 by 12.
+    // In device space, y = 12 − page y, A's left side runs from (2.2, 9.4) up to (3.8667, 4.4), at x = 2.2 + (9.4 − y) / 3 on row y's centre line, and its right side, B's left, 1 further right.
+    // Rows 4 to 8 have their centres between y 4.4 and 9.4: row 4 meets A's left side at x 3.83, row 5 at 3.5, row 6 at 3.17, row 7 at 2.83 and row 8 at 2.5, so A paints column 4, 3, 3, 3 and 2 and B the next one; on rows 5 and 8 the shared side crosses a column centre, which B, to its right, takes alone.
+    const page = renderImagePage({
+      width: 12,
+      height: 12,
+      content: '/Half gs q 1 0 1.6666666666666667 5 2.2 2.6 cm /A Do 1 0 0 1 1 0 cm /B Do Q',
+      resources: RESOURCES,
+      objects: PAIR,
+    });
+    const empty = '............';
+    expect([...page.rgba]).toStrictEqual(
+      letters(empty, empty, empty, empty, '....AB......', '...AB.......', '...AB.......', '...AB.......', '..AB........', empty, empty, empty),
+    );
+  });
+
   it('leave no seam in a grid of two by two images turned by a rotation that is not a quarter turn, meeting at a pixel centre', () => {
     // Each image is 2 1 -1 2 cm, A from (4.5, 0.5), B moved by (2, 1), C by (-1, 2) and D by (1, 3), on a page 10 by 8: together a parallelogram of area 20, every centre inside it painted by one image.
     // The four meet at the page point (5.5, 3.5), device (5.5, 4.5), the centre of row 4, column 5: A's top corner and D's bottom corner, which the row's centre line touches without crossing, C's right corner, which lies on C's right sides, and B's left corner, so B paints it.
@@ -484,5 +501,22 @@ describe('images that abut', () => {
     expect([...page.rgba]).toStrictEqual(
       letters('..........', '..........', '....DDD...', '..CCCDD...', '...CCBBB..', '...AAABB..', '....AA....', '..........'),
     );
+  });
+});
+
+describe('an image whose square covers no pixel centre', () => {
+  it('draws nothing and reads nothing of its data, though its square is more than a pixel across and its box holds pixels', () => {
+    // 0.75 0.75 −0.75 0.75 2 1.25 cm turns the unit square an eighth of a turn into a diamond centred on the device point (2, 2), 1.06 along each side and 0.75 from its centre to each corner, on a page 4 by 4: its box holds columns and rows 1 and 2, whose centres lie a whole pixel from (2, 2) along the axes, outside it.
+    // Its data holds 1 of its 16 bytes, so reading it would warn of damage.
+    const page = renderImagePage({
+      width: 4,
+      height: 4,
+      content: '0.75 0.75 -0.75 0.75 2 1.25 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 4/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(77))],
+    });
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows(...Array.from({ length: 4 }, () => Array.from({ length: 4 }, () => CLEAR))),
+      warnings: [],
+    });
   });
 });
