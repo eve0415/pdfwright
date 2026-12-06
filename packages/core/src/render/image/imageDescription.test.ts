@@ -51,6 +51,9 @@ const describeXObject = (objects: ReadonlyArray<TestObject>, number: number, ste
 
 const image = (dictionary: string, number = 100): TestObject => ({ number, body: streamBody(dictionary, 'abcdef') });
 
+// A name of 300 bytes as written in a PDF, bytes 0x80 and 0x9F first, then 254 `A` and 44 of `last`, so that two such names differ only past byte 256.
+const longName = (last: string): string => `/#80#9F${'A'.repeat(254)}${last.repeat(44)}`;
+
 const entries = (values: Record<string, PdfDirectObject>): PdfDictionaryEntries =>
   new PdfDictionaryEntries(Object.entries(values).map(([key, value]) => [pdfName(key).bytes, value]));
 
@@ -226,6 +229,23 @@ describe('readImageEntries and describeImage', () => {
     expect([soft.mask, stencil.mask]).toStrictEqual([
       { kind: 'undecodable-mask', of: 'soft-mask', filter: 'JPXDecode' },
       { kind: 'undecodable-mask', of: 'stencil-mask', filter: 'JBIG2Decode' },
+    ]);
+  });
+
+  it("spells an image's or its mask's filter name that names no filter by its first 256 bytes, one character a byte", () => {
+    const spelled = `\u0080\u009F${'A'.repeat(254)}`;
+    const own = inOperation(() => {
+      const internals = internalsWith([image(`/Width 1/Height 1/BitsPerComponent 8/Filter${longName('B')}`, 100)]);
+      const object = internals.objects.deref(pdfReference(100, 0));
+      if (object?.kind !== 'stream') {
+        throw new Error('object 100 is not a stream');
+      }
+      return readImageEntries(internals, object.dictionary, object.data, false, false);
+    });
+    const soft = describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/SMask 101 0 R', 100), image(`/Filter${longName('C')}`, 101)], 100);
+    expect([own, soft.mask]).toStrictEqual([
+      { kind: 'undecodable', filter: spelled },
+      { kind: 'undecodable-mask', of: 'soft-mask', filter: spelled },
     ]);
   });
 
