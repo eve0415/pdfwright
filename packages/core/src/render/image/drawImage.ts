@@ -3,8 +3,8 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { PageRender } from '../page/pageRender.ts';
 import type { PathSegment, Point } from '../path.ts';
 
-import { MIDDLE_GREY } from '../page/paintColour.ts';
-import { holdingStream, namedReference, referenceSubject } from '../page/warningSubject.ts';
+import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
+import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 
 /**
  * An image a paint draws: the paint event, its image or inline image shape, the matrix from the image's unit square to device space (the CTM followed by the device matrix, ISO 32000-1:2008, 8.9.4), and the paint's fill alpha folded with the enclosing groups' from 0 to 255.
@@ -29,7 +29,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     const name = namedReference(page.document, paint.resources, 'XObject', shape.reference);
     page.warn('image-not-drawn', referenceSubject(shape.reference), `images are not decoded, so image ${name} is drawn as a grey placeholder`);
   } else {
-    const stream = holdingStream(page.document, paint.context, paint.resourceChain);
+    const stream = paintStream(page.document, paint);
     const what = shape.kind === 'image' ? 'images with no object number' : 'inline images';
     page.warn(
       'image-not-drawn',

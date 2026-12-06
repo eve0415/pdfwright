@@ -202,6 +202,19 @@ describe('the name of a Default space', () => {
 });
 
 describe('the stream a warning names when the resources that name it cannot be read', () => {
+  it('names the font by its reference alone for an inline image in a Type 3 glyph, and draws its placeholder', () => {
+    const page = render(glyphPage('1000 0 0 1000 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID a EI', '', UNREADABLE_FONTS, [BROKEN], ''));
+    expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({
+      pixels: Array.from({ length: 12 }, () => '128,128,128,255'),
+      warnings: [
+        {
+          kind: 'image-not-drawn',
+          detail: 'images are not decoded, so the inline images in the glyph procedures of font 100 0 R are drawn as grey placeholders',
+        },
+      ],
+    });
+  });
+
   it('names the font by its reference alone for a shading with no object number that sh paints in a Type 3 glyph, and draws the shading', () => {
     const page = render(glyphPage('/Sh0 sh', `/Shading<<${SHADING}>>`, UNREADABLE_FONTS, [BROKEN], ''));
     expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({
