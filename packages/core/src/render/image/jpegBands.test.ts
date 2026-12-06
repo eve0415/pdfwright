@@ -66,7 +66,7 @@ const PROGRESSIVE = jpeg(PROGRESSIVE_HEADERS, DC_ENTROPY);
 // Against PROGRESSIVE it adds AC_EOB's 22 bytes, the scan header's 10 and 125 bits of entropy-coded data padded to 16 bytes: 48 bytes, 374 in all against 326.
 const TWO_SCANS = jpeg([AC_EOB, ...PROGRESSIVE_HEADERS], [...DC_ENTROPY, ...sos([[1, 0x00]], [1, 63, 0]), ...entropyBytes('0'.repeat(125))]);
 
-// The image drawn over a page of 50 by 10 points at 72 pixels per inch: reduced fourfold along both axes, so that it is decoded at full scale, eight being the least reduction along both that decodes at an eighth; each pixel then covers 4 by 4 samples of one data unit.
+// The image drawn over a page of 50 by 10 points at 72 pixels per inch: reduced fourfold along both axes, so that it is decoded at full scale, eight being the least reduction along both that decodes any JPEG at an eighth; each pixel then covers 4 by 4 samples of one data unit.
 const IMAGE = `/Width ${String(WIDTH)}/Height ${String(HEIGHT)}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode`;
 
 const documentOf = (data: Uint8Array) =>

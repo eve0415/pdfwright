@@ -228,7 +228,7 @@ const rgbBlock = (bx: number, by: number): Array<number> => [
   (5 + 11 * bx * by + 3 * by) % 256,
 ];
 
-// 3,000 by 2,000 RGB samples, 18,000,000 bytes decoded, drawn 375 by 250 points with its bottom left corner at (50, 100), four samples to a device pixel: decoded at full scale, eight being the least reduction along both axes that decodes at an eighth. Blocks of 128 samples are 32 pixels and a whole number of 16 by 16 MCUs, so that no 8 by 8 data unit of luma or of 2 by 2 subsampled chroma straddles two colours, every decoder decodes each block's interior flat, and a box filter and a nearest sample agree there.
+// 3,000 by 2,000 RGB samples, 18,000,000 bytes decoded, drawn 375 by 250 points with its bottom left corner at (50, 100), four samples to a device pixel: decoded at full scale, eight being the least reduction along both axes that decodes a JPEG with no subsampled component at an eighth, and sixteen one with 2 by 2 subsampled chroma. Blocks of 128 samples are 32 pixels and a whole number of 16 by 16 MCUs, so that no 8 by 8 data unit of luma or of 2 by 2 subsampled chroma straddles two colours, every decoder decodes each block's interior flat, and a box filter and a nearest sample agree there.
 const rgbPhotograph = (name: string, factors: string, sampling: ReadonlyArray<number>): Photograph => ({
   name,
   width: 3000,
