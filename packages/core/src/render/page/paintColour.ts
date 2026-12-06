@@ -152,6 +152,18 @@ interface NamedPattern {
 // Where the space a pattern paints in comes from: the space the content interpreter appended to the paint's spaces, if any, or the pattern itself for a space the paint does not list.
 type PaintedSpace = { readonly kind: 'listed'; readonly use: ColorSpaceUse | undefined } | { readonly kind: 'unlisted' };
 
+/** The content stream that holds a paint, as `holdingStream` names it, or with the form, pattern or font that drew it named by its reference alone when the resources that would give its name cannot be read. */
+export const paintStream = (document: DocumentInternals, event: PaintEvent): HoldingStream => {
+  try {
+    return holdingStream(document, event.context, event.resourceChain);
+  } catch (error: unknown) {
+    if (!unreadable(error)) {
+      throw error;
+    }
+    return holdingStream(document, event.context, []);
+  }
+};
+
 const unpack = (packed: number): Srgb => [(packed >> 16) & 0xff, (packed >> 8) & 0xff, packed & 0xff];
 
 /**
@@ -208,7 +220,7 @@ export class PaintColours {
     const space = this.colours.resolve(
       use.space,
       resources,
-      name === undefined ? undefined : { name, stream: event === undefined ? undefined : () => this.holding(event).description },
+      name === undefined ? undefined : { name, stream: event === undefined ? undefined : () => paintStream(this.document, event).description },
     );
     this.drain();
     return space;
@@ -222,7 +234,7 @@ export class PaintColours {
       if (reference !== undefined) {
         return () => `${name} (${referenceSubject(reference)})`;
       }
-      return event === undefined ? () => name : () => `${name}, which has no object number, in ${this.holding(event).description}`;
+      return event === undefined ? () => name : () => `${name}, which has no object number, in ${paintStream(this.document, event).description}`;
     }
     const family = use.space?.kind === 'array' ? use.space.items[0] : use.space;
     if (family?.kind !== 'name') {
@@ -230,18 +242,6 @@ export class PaintColours {
     }
     const name = latin1(family.bytes);
     return () => name;
-  }
-
-  // The content stream that holds a paint, as `holdingStream` names it, or with the form, pattern or font that drew it named by its reference alone when the resources that would give its name cannot be read.
-  private holding(event: PaintEvent): HoldingStream {
-    try {
-      return holdingStream(this.document, event.context, event.resourceChain);
-    } catch (error: unknown) {
-      if (!unreadable(error)) {
-        throw error;
-      }
-      return holdingStream(this.document, event.context, []);
-    }
   }
 
   /** A colour's components converted by `space` to sRGB, the resolver's warnings forwarded. */
@@ -295,7 +295,7 @@ export class PaintColours {
       if (pattern.reference !== undefined) {
         return { subject: referenceSubject(pattern.reference), object: `the ${kind} /${latin1(pattern.name)} (${referenceSubject(pattern.reference)})` };
       }
-      const stream = this.holding(event);
+      const stream = paintStream(this.document, event);
       return { subject: `pattern:${stream.key}`, object: `the ${kind} /${latin1(pattern.name)}, which has no object number, in ${stream.description}` };
     };
     const paintedUse = painted.kind === 'listed' ? painted.use : undefined;

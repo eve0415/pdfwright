@@ -11,8 +11,8 @@ import { renderPage } from '../renderPage.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
-// A Type 3 font, object 100, selected by the Font entry of a graphics state rather than by a Font resource, whose glyph a fills its 1,000 units square in the colour `paint` sets, with `resources` as the font's ColorSpace and Pattern resources; at 4 points it covers the 4 by 3 page. The page's Font entry is `font`.
-const glyphPage = (paint: string, resources: string, font: string, objects: ReadonlyArray<TestObject> = []): Uint8Array =>
+// A Type 3 font, object 100, selected by the Font entry of a graphics state rather than by a Font resource, whose glyph a fills its 1,000 units square in the colour `paint` sets, or draws `paint` alone when `fill` is empty, with `resources` as the font's ColorSpace and Pattern resources; at 4 points it covers the 4 by 3 page. The page's Font entry is `font`.
+const glyphPage = (paint: string, resources: string, font: string, objects: ReadonlyArray<TestObject> = [], fill = ' 0 0 1000 1000 re f'): Uint8Array =>
   textPdfBytes({
     pages: [{ content: 'BT /GS0 gs (a) Tj ET', resources: `/ExtGState<</GS0<</Font[100 0 R 4]>>>>${font}`, entries: '/CropBox[0 0 4 3]' }],
     objects: [
@@ -20,7 +20,7 @@ const glyphPage = (paint: string, resources: string, font: string, objects: Read
         number: 100,
         body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 101 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<${resources}>>>>`,
       },
-      { number: 101, body: streamBody('', `1000 0 d0 ${paint} 0 0 1000 1000 re f`) },
+      { number: 101, body: streamBody('', `1000 0 d0 ${paint}${fill}`) },
       ...objects,
     ],
   });
@@ -198,5 +198,20 @@ describe('the name of a Default space', () => {
     const paint = '1 0 0 rg';
     const resources = '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>';
     expect(spent('/Font 102 0 R', paint, resources)).toBe(spent('', paint, resources));
+  });
+});
+
+describe('the stream a warning names when the resources that name it cannot be read', () => {
+  it('names the font by its reference alone for a soft mask with no group in a Type 3 glyph, and draws the paint under it', () => {
+    const page = render(glyphPage('/Sm gs 1 0 0 rg', '/ExtGState<</Sm<</SMask<</S/Luminosity>>>>>>', UNREADABLE_FONTS, [BROKEN]));
+    expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({
+      pixels: RED,
+      warnings: [
+        {
+          kind: 'transparency-approximated',
+          detail: 'a soft mask with no group is not applied in the glyph procedures of font 100 0 R, and the paints under it are drawn unmasked',
+        },
+      ],
+    });
   });
 });

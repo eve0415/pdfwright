@@ -21,7 +21,7 @@ import { drawImage } from '../image/drawImage.ts';
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
-import { FUNCTION_LIMITS } from './paintColour.ts';
+import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
 import { holdingStream, namedReference, referenceSubject, resourceName } from './warningSubject.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. */
@@ -214,7 +214,7 @@ export class PageDrawer {
     if (state.softMask !== undefined) {
       const { group } = state.softMask;
       if (group === undefined) {
-        const stream = holdingStream(document, event.context, event.resourceChain);
+        const stream = paintStream(document, event);
         warn(
           'transparency-approximated',
           `soft-mask:${stream.key}`,
