@@ -121,6 +121,33 @@ describe('FontPrograms', () => {
     expect(store.size).toBe(70);
   });
 
+  it('counts a value added again under its key at its new bytes alone when both would fit', () => {
+    // 50 and 20 fit together in 100, so only replacing the first value, not making room, leaves 20 counted.
+    const store = new FontPrograms<string>(100);
+    store.add('a', 'A', 50, false);
+    expect(store.add('a', 'A2', 20, false)).toBe(true);
+    expect([store.get('a'), store.bytesOf('a'), store.size]).toStrictEqual(['A2', 20, 20]);
+  });
+
+  it('counts a pinned value added again under its key at its new bytes alone as pinned, leaving room for the rest', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('p', 'P', 50, true);
+    store.add('p', 'P2', 20, true);
+    // 80 fits beside the 20 pinned bytes, and would not beside 70.
+    expect(store.add('a', 'A', 80, false)).toBe(true);
+    expect([store.size, store.pinnedSize, store.bytesOf('p'), store.bytesOf('a')]).toStrictEqual([100, 20, 20, 80]);
+  });
+
+  it('grows the least recently used value by dropping the others, never the value itself', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('a', 'A', 60, false);
+    store.add('b', 'B', 30, false);
+    // `a` is used least recently, so making room for it to grow by 20 would drop it first were it not the value growing; `b` is dropped instead.
+    expect(store.grow('a', 20)).toBe(true);
+    expect(contents(store, ['a', 'b'])).toStrictEqual({ kept: ['a'], size: 80 });
+    expect(store.bytesOf('a')).toBe(80);
+  });
+
   it('reserves room by dropping unpinned values least recently used first, no more than it needs, and drops nothing for room that does not fit beside the pinned values', () => {
     const store = new FontPrograms<string>(100);
     store.add('p', 'P', 20, true);
