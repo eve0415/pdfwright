@@ -195,6 +195,12 @@ const outlineClip = (scaling: string, maxRenderBytes: number): Call => {
   return call(content, maxRenderBytes, outlineDocument(content));
 };
 
+// Two As at 100 points from (0, 1), at one place with −30 of character spacing, at a horizontal scaling of `scaling` percent, clipped to and then filled with one pixel.
+const twice = (scaling: string, maxRenderBytes: number): Call => {
+  const content = `BT /F1 100 Tf ${scaling} Tz 7 Tr 0 1 Td -30 Tc (AA) Tj ET 0 0 1 rg 1 1 1 1 re f`;
+  return call(content, maxRenderBytes, outlineDocument(content));
+};
+
 describe('the bytes a text clip holds for the outlines it keeps', () => {
   // While the union of the glyphs' boxes is measured the clip holds the A's shape, its outline and its device path, 136 + 581 + 608 = 1,325 bytes.
   // A mask of 36 by 20 pixels at a scaling of 120 and of 39 by 20 at 130 does not fit beside the shape and the outline, so at 1,325 bytes the cells of each mask are charged before its reservation fails, and the second page is charged (780 − 720) / 4 = 15 bytes more; one byte under, the clip is refused as it is measured, and the two pages are charged the same.
@@ -204,5 +210,15 @@ describe('the bytes a text clip holds for the outlines it keeps', () => {
     expect(pages.map(warned)).toStrictEqual([[SKIPPED], [SKIPPED], [SKIPPED], [SKIPPED]]);
     const [narrowAt, wideAt, narrowUnder, wideUnder] = pages.map(({ spent }) => spent);
     expect([(wideAt ?? 0) - (narrowAt ?? 0), (wideUnder ?? 0) - (narrowUnder ?? 0)]).toStrictEqual([15, 0]);
+  });
+
+  // Two As at one place, with −30 of character spacing, keep one outline: while the second is measured the clip holds both shapes, the outline once and both device paths, 2 × 136 + 581 + 2 × 608 = 2,069 bytes, where an outline counted for each glyph would make it 2,650.
+  // A mask of 39 by 20 pixels at a scaling of 130 and of 40 by 20 at 133 from x 0 fits after the measure, but neither page fits the next glyph path beside it, so at 2,069 bytes the second page is charged (800 − 780) / 4 = 5 bytes more for the cells; one byte under, the clip is refused as it is measured.
+  it('holds an outline that several glyphs share once', () => {
+    const measured = 2 * KEPT_SHAPE + KEPT_OUTLINE + 2 * GLYPH_PATH;
+    const pages = [measured, measured - 1].flatMap(bound => [twice('130', bound), twice('133', bound)]);
+    expect(pages.map(warned)).toStrictEqual([[SKIPPED], [SKIPPED], [SKIPPED], [SKIPPED]]);
+    const [narrowAt, wideAt, narrowUnder, wideUnder] = pages.map(({ spent }) => spent);
+    expect([(wideAt ?? 0) - (narrowAt ?? 0), (wideUnder ?? 0) - (narrowUnder ?? 0)]).toStrictEqual([5, 0]);
   });
 });
