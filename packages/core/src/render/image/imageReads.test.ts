@@ -76,6 +76,25 @@ const plainImage = (entries: string): ReadonlyArray<TestObject> => [
 
 const nulls = (count: number): string => `[${'null '.repeat(count)}]`;
 
+// What drawing images 1 to 1,025, objects 99 + n, in `order` charges for image 1's DecodeParms of 33 nulls, 528 bytes at each reading of its dictionary, against the same array under DecodeParmX, which nothing reads.
+const extraReading = (order: ReadonlyArray<number>): number => {
+  const processed = (key: string): number => {
+    const images = Array.from({ length: 1025 }, (_, index) => ({
+      number: 100 + index,
+      body: streamBody(
+        `/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode${index === 0 ? `/${key}${nulls(33)}` : ''}`,
+        '80>',
+      ),
+    }));
+    const resources = `/XObject<<${images.map(({ number }) => `/I${String(number - 99)} ${String(number)} 0 R`).join('')}>>`;
+    return charged(pagePdf(resources, order.map(image => `q 4 0 0 4 2 2 cm /I${String(image)} Do Q`).join('\n'), images)).processed;
+  };
+  return processed('DecodeParms') - processed('DecodeParmX');
+};
+
+// The image numbers 1 to `last`.
+const firstImages = (last: number): Array<number> => Array.from({ length: last }, (_, index) => index + 1);
+
 describe('reading an image dictionary', () => {
   it('reads nothing of an image drawn wholly off the page, however long its arrays, through however many forms', () => {
     // Each draw moves the image 1,000 points left of and below the page, so that it covers no pixel and nothing of its dictionary is read: objects 21 and 22 are never parsed, and a chain of 20,000 filters charges what a chain of one does.
@@ -105,6 +124,45 @@ describe('reading an image dictionary', () => {
     const read = charged(thousandDraws('4 0 0 4 2 2', hexImage('/Decode[1 0]')));
     const unread = charged(thousandDraws('4 0 0 4 2 2', hexImage('/DecodX[1 0]')));
     expect({ more: read.processed - unread.processed, warnings: [read.warnings, unread.warnings] }).toStrictEqual({ more: 32_000, warnings: [[], []] });
+  });
+
+  it('keeps the readings of the 1,024 images drawn most recently, reading an image again once 1,024 others have been drawn after it', () => {
+    // Image 1 drawn again after 1,024 others is read again; drawn again after 1,023 others and once more after the 1,025th, it is among the 1,024 images drawn most recently, 2 dropped in its place, so it is read once.
+    expect([extraReading([...firstImages(1025), 1]), extraReading([...firstImages(1024), 1, 1025, 1])]).toStrictEqual([1056, 528]);
+  });
+
+  it('reads an image again after its object is replaced during the call', () => {
+    // Image 20, of one sample 64, is drawn at x 0 to 4; the missing font's provider then replaces it by image 21, two samples 64 and 192, and it is drawn again at x 4 to 8, its two samples over 2 pixels each.
+    const document = loadDocument(
+      pagePdf('/XObject<</I 20 0 R>>/Font<</F 30 0 R>>', 'q 4 0 0 4 0 0 cm /I Do Q BT /F 4 Tf 30 20 Td (A) Tj ET q 4 0 0 4 4 0 cm /I Do Q', [
+        { number: 20, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode', '40>') },
+        {
+          number: 21,
+          body: streamBody('/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode', '40C0>'),
+        },
+        { number: 30, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+      ]),
+    );
+    const image = { kind: 'reference', objectNumber: 20, generation: 0 } as const;
+    const replacement = { kind: 'reference', objectNumber: 21, generation: 0 } as const;
+    const page = renderPage(document, 0, {
+      size: PPI_72,
+      background: 'transparent',
+      fontProvider: () => {
+        document.set(image, document.get(replacement));
+        return undefined;
+      },
+    });
+    // The bottom 4 device rows of the page 40 wide hold the two draws; the text, drawn as a box above them, is warned of as its font has no program.
+    const row = [
+      ...Array.from({ length: 6 }, () => [64, 64, 64, 255]),
+      ...Array.from({ length: 2 }, () => [192, 192, 192, 255]),
+      ...Array.from({ length: 32 }, () => [0, 0, 0, 0]),
+    ].flat();
+    expect({ rgba: [...page.rgba.subarray(26 * 40 * 4)], warnings: page.warnings }).toStrictEqual({
+      rgba: [...row, ...row, ...row, ...row],
+      warnings: [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }],
+    });
   });
 
   it('refuses a chain of 20,000 filters with the placeholder before reading one of them', () => {
