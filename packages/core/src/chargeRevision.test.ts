@@ -74,6 +74,8 @@ const expectedInputs = {
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
   shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
   repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
+  clipPathsGlyphsSource: 'ea2e78862473693db8126a402097bbf1e46d0662b938a8a6803ffbd96728dd63',
+  clipPathsNodeSource: '2ca533f9c6d7577e7401372d26094f6011213beda914da7b051cc6f3d108915a',
   strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
   dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
   segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
@@ -734,6 +736,13 @@ const repeatedShadingSource = (): Uint8Array<ArrayBuffer> =>
     { number: 11, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{0.5 mul 0.25 add}') },
   ]);
 
+// A text clip of `glyphs` copies of A in Helvetica, which has no program, so that each is kept as its box: 28,772 copies pass the 4,718,592 bytes of path renderPage lets a page's clips keep when they are shown, and 28,771 leave 148 bytes, which `then` may pass.
+const clipPathsSource = (glyphs: number, then = ''): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[667]>>>>',
+    `BT 7 Tr /F1 1 Tf (${'A'.repeat(glyphs)}) Tj ET ${then}`,
+  );
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -825,6 +834,32 @@ const rendered = (input: Input, options: RenderPageOptions = {}): number =>
     renderPage(document, 0, { size: PPI_72, ...options });
   });
 
+// The processed bytes renderPage charges for the first page of `input` at 72 pixels per inch before it throws ResourceLimitError `reason`: a budget of the charge must meet that limit, and one byte fewer the processed-bytes limit.
+const renderedUntil = (input: Input, reason: string): number => {
+  const run = (maxProcessedBytes?: number) => {
+    const document = loadDocument(input);
+    const budget = createBudget([document], maxProcessedBytes === undefined ? {} : { maxProcessedBytes });
+    try {
+      budget.run(() => {
+        renderPage(document, 0, { size: PPI_72 });
+        return undefined;
+      });
+      return { spent: budget.processedBytes.spent, reason: undefined };
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError)) {
+        throw error;
+      }
+      return { spent: budget.processedBytes.spent, reason: error.reason };
+    }
+  };
+  const { spent, reason: met } = run();
+  expect(
+    [met, run(spent).reason, run(spent - 1).reason],
+    'The call must meet its limit, under a budget of its charge too, and one byte fewer must refuse it.',
+  ).toStrictEqual([reason, reason, 'max-processed-bytes']);
+  return spent;
+};
+
 // The processed bytes of placing the first page of `source` into a loaded `target` and drawing it on the target's first page, which writes the placed objects into the target, charged to a budget that lists both.
 const drawnPlacement = (source: Input, target: Input): number =>
   chargedOn(() => {
@@ -893,6 +928,11 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     tintSource: tintSource(),
     shadingSource: shadingSource(),
     repeatedShadingSource: repeatedShadingSource(),
+    clipPathsGlyphsSource: clipPathsSource(28_772),
+    clipPathsNodeSource: clipPathsSource(
+      28_771,
+      `0 0 m ${Array.from({ length: 8 }, (_, index) => `${String(index + 1)} ${String(index % 2)} l`).join(' ')} W n`,
+    ),
     strokeSource: strokeSource(),
     clippedKnockoutSource: clippedKnockoutSource(),
     shadingFunctionArraySource: shadingFunctionArraySource(),
@@ -1074,6 +1114,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.tintTransforms': rendered(inputs.tintSource),
     'renderPage.shading': rendered(inputs.shadingSource),
     'renderPage.repeatedShading': rendered(inputs.repeatedShadingSource),
+    'renderPage.clipPathsGlyphs': renderedUntil(inputs.clipPathsGlyphsSource, 'clip-paths'),
+    'renderPage.clipPathsNode': renderedUntil(inputs.clipPathsNodeSource, 'clip-paths'),
     'renderPage.stroke': rendered(inputs.strokeSource),
     'renderPage.dashedStroke': rendered(inputs.dashedStrokeSource),
     'renderPage.segmentLimit': rendered(inputs.segmentLimitSource),

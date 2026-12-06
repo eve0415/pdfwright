@@ -69,6 +69,8 @@
     "renderPage.tintTransforms": 5588,
     "renderPage.shading": 1989,
     "renderPage.repeatedShading": 6821,
+    "renderPage.clipPathsGlyphs": 29221,
+    "renderPage.clipPathsNode": 1410973,
     "renderPage.stroke": 1106,
     "renderPage.dashedStroke": 4347,
     "renderPage.segmentLimit": 1049165,
