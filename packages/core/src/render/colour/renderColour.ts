@@ -11,7 +11,7 @@ import { createColorTransform } from '../../color/createColorTransform.ts';
 import { D50, labToXyz } from '../../color/pcs.ts';
 import { destinationEvaluator } from '../../color/profilePipeline.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
-import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../content/tintTransform.ts';
+import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -23,6 +23,7 @@ import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../../icc/iccStructure.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 

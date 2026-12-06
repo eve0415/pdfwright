@@ -6,7 +6,7 @@ import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } f
 import type { ColourConverter, RenderColours } from '../colour/renderColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
-import { countedObject, FAILED_EVALUATION_BYTES, functionEvaluationCost } from '../../content/tintTransform.ts';
+import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -15,6 +15,7 @@ import { decodeStream } from '../../filter/decodeStream.ts';
 import { dictionaryOf, latin1, numberOf } from '../../font/fontValues.ts';
 import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 
 import { holdingStream, referenceSubject } from './warningSubject.ts';
 
