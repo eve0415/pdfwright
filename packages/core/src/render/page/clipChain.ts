@@ -346,7 +346,7 @@ export class ClipChain {
       this.warn(
         'clip-approximated',
         `text-clip:${ordinal}`,
-        `text clip ${ordinal} of the page, whose ${String(node.glyphs.length)} glyphs flatten to more than ${String(MAX_PATH_SEGMENTS)} segments together, is built glyph by glyph, each glyph's coverage united into the clip, so glyphs that meet inside a pixel can leave a seam and glyphs of opposite winding do not cancel`,
+        `a text clip of ${String(node.glyphs.length)} glyphs whose outlines flatten to more than ${String(MAX_PATH_SEGMENTS)} segments together, number ${ordinal} of such clips on the page, is built glyph by glyph, each glyph's coverage united into the clip, so glyphs that meet inside a pixel can leave a seam and glyphs of opposite winding do not cancel`,
         'render-path-segments',
       );
     }

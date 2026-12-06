@@ -90,7 +90,7 @@ const REFUSED = { kind: 'paint-not-drawn', reason: 'render-path-segments' } as c
 
 const BLUE_PAGE = '0 0 1 rg 0 0 16 8 re f';
 
-// At 10 points an A is 3 by 2 pixels. A1 at (0.5, 0.5) spans x 0.5 to 3.5 and y 0.5 to 2.5, device rows 5.5 to 7.5, so its edges cut pixels in half and its corners in quarters; A2 at (10.5, 0.5) is the same box 10 pixels right, and A3 at (10.5, 4.5) the same box 4 pixels above A2. The `b` Bs and `a` As stacked at (6, 5), where −3 of character spacing cancels each advance of 3, span x 6 to 9 and y 5 to 7, device rows 1 and 2, on whole pixels. No two of these share a pixel.
+// At 10 points an A is 3 by 2 pixels. A1 at (0.5, 0.5) spans x 0.5 to 3.5 and y 0.5 to 2.5, device rows 5.5 to 7.5, so its edges cut pixels in half and its corners in quarters; A2 at (10.5, 0.5) is the same box 10 pixels right, and A3 at (10.5, 4.5) the same box 4 pixels above A2. The `b` Bs and `a` As stacked at (6, 5), where −3 of character spacing cancels each advance of 3, span x 6 to 9 and y 5 to 7, device rows 1 and 2, on whole pixels, where a union of their coverages fills each pixel as one path does. No glyph outside the stack shares a pixel with another glyph.
 const clip = (b: number, a: number, after = ''): string =>
   `BT /F1 10 Tf 7 Tr 1 0 0 1 0.5 0.5 Tm (A) Tj 1 0 0 1 6 5 Tm -3 Tc (${'B'.repeat(b)}${'A'.repeat(a)}) Tj 0 Tc 1 0 0 1 10.5 0.5 Tm (A) Tj${after} ET`;
 
@@ -108,8 +108,8 @@ const PICTURE = [
 ];
 
 describe('a text clip past the segments one path holds', () => {
-  // A1, 4 Bs and 16,379 As stacked, and A2 flatten to 4 + 12 + 65,516 + 4 = 65,536 segments, the most one path holds, and are clipped to as one path; with 3 Bs and 16,380 As, 4 + 9 + 65,520 + 4 = 65,537, the clip is built glyph by glyph from A2 on, which passes the limit, and since no two glyphs share a pixel the pictures are the same.
-  it('builds the clip glyph by glyph one segment past the limit, with the picture of one path where no glyphs share a pixel', () => {
+  // A1, 4 Bs and 16,379 As stacked, and A2 flatten to 4 + 12 + 65,516 + 4 = 65,536 segments, the most one path holds, and are clipped to as one path; with 3 Bs and 16,380 As, 4 + 9 + 65,520 + 4 = 65,537, the clip is built glyph by glyph once A2 passes the limit, and since only the stack on whole pixels shares pixels the pictures are the same.
+  it('builds the clip glyph by glyph one segment past the limit, with the picture of one path where glyphs share only whole pixels', () => {
     expect([drawn(rendered(`${clip(4, 16_379)} ${BLUE_PAGE}`)), drawn(rendered(`${clip(3, 16_380)} ${BLUE_PAGE}`))]).toStrictEqual([
       { warnings: [], rows: PICTURE },
       { warnings: [APPROXIMATED], rows: PICTURE },
@@ -128,8 +128,12 @@ describe('a text clip past the segments one path holds', () => {
   // The clip is built once for both fills under it and reported once; a second clip past the limit, after Q has restored the clip, is reported again.
   it('reports each clip built glyph by glyph once, however many paints it clips', () => {
     const page = rendered(`q ${clip(3, 16_380)} 0 0 1 rg 0 0 8 8 re f 8 0 8 8 re f Q q ${clip(3, 16_380, A3)} ${BLUE_PAGE} Q`);
-    const first: unknown = expect.stringMatching(/^text clip 1 of the page, whose 16385 glyphs /u);
-    const second: unknown = expect.stringMatching(/^text clip 2 of the page, whose 16386 glyphs /u);
+    const first: unknown = expect.stringMatching(
+      /^a text clip of 16385 glyphs whose outlines flatten to more than 65536 segments together, number 1 of such clips on the page, /u,
+    );
+    const second: unknown = expect.stringMatching(
+      /^a text clip of 16386 glyphs whose outlines flatten to more than 65536 segments together, number 2 of such clips on the page, /u,
+    );
     expect(page.warnings).toStrictEqual([
       { ...APPROXIMATED, detail: first },
       { ...APPROXIMATED, detail: second },
