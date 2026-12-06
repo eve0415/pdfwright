@@ -62,7 +62,7 @@ const oversized = (): PdfObject => pdfArray([pdfName('DeviceRGB'), pdfString(new
 const hex = (bytes: Uint8Array): string => [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 const grayProfile = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] });
 
-// [/Separation/S [/ICCBased 100 0 R] 101 0 R], whose tint transform, object 101, is a sampled function of `samples` zeros: with 16,769,500 samples the space alone counts less than 16 MiB and more with the profile its alternate names, counted 688 bytes, and with 100 fewer it counts less with the profile too.
+// [/Separation/S [/ICCBased 100 0 R] 101 0 R], whose tint transform, object 101, is a sampled function of `samples` zeros: with 16,769,479 samples the space counts 16,776,529 bytes alone, and with the profile its alternate names, counted 688 bytes, a byte more than 16 MiB; with one sample fewer it counts exactly 16 MiB with the profile.
 const separationOver = (samples: number) => ({
   colours: resolverOver([
     { number: 100, body: streamBody('/N 1/Filter/ASCIIHexDecode', `${hex(grayProfile)}>`) },
@@ -88,9 +88,9 @@ describe('the spaces a resolver keeps', () => {
     expect({ ...outcome, keptBytes: colours.keptBytes }).toStrictEqual({ kinds: ['unreadable', 'unreadable'], alive: [false, false], keptBytes: 0 });
   });
 
-  it('holds a space refused for what it counts with its profiles only weakly, and keeps one counted 16 MiB with them', async () => {
-    const refused = separationOver(16_769_500);
-    const fits = separationOver(16_769_400);
+  it('holds a space refused for what it counts with its profiles only weakly, and keeps one counted exactly 16 MiB with them', async () => {
+    const refused = separationOver(16_769_479);
+    const fits = separationOver(16_769_478);
     expect([
       await resolvedAndCollected(refused.colours, () => [[refused.space(), undefined]]),
       await resolvedAndCollected(fits.colours, () => [[fits.space(), undefined]]),
