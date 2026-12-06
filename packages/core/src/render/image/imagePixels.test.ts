@@ -606,3 +606,138 @@ describe('interpolation', () => {
     ]);
   });
 });
+
+// A DeviceRGB image 1 sample wide and `count` tall whose sample j is j >> 8, j & 255 and 0, so that a pixel's colour names the sample it took.
+const numbered = (count: number) =>
+  imageObject(
+    100,
+    `/Width 1/Height ${String(count)}/ColorSpace/DeviceRGB/BitsPerComponent 8`,
+    Uint8Array.from({ length: count * 3 }, (_, index) => {
+      const sample = Math.floor(index / 3);
+      return [sample >> 8, sample & 255, 0][index % 3] ?? 0;
+    }),
+  );
+
+// The rows of a page 1 wide and `height` tall: row `first` + i holds sample `from` + i for i below `count`, and every other row is clear.
+const column = (height: number, first: number, from: number, count: number): Array<number> =>
+  rgbaRows(
+    ...Array.from({ length: height }, (_, y): Array<Rgba> => [
+      y >= first && y < first + count ? [(from + y - first) >> 8, (from + y - first) & 255, 0, 255] : CLEAR,
+    ]),
+  );
+
+// The image `count` tall drawn at its size by 1 0 0 count 0 f cm on a page 1 wide and `height` tall, given as its MediaBox: its top edge lies at device y height − f − count, a few units in the last place off the decimal value where height − f is not exact.
+const strip = (height: number, count: number, f: string): Array<number> => [
+  ...renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content: `q 1 0 0 ${String(count)} 0 ${f} cm /Im1 Do Q`, resources: '/XObject<</Im1 100 0 R>>', mediaBox: `0 0 1 ${String(height)}` }],
+        objects: [numbered(count)],
+      }),
+    ),
+    0,
+    { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent' },
+  ).rgba,
+];
+
+describe('images drawn at their size with an edge on a pixel centre', () => {
+  it('draws each sample row once for an image whose top edge lies on a row centre by other arithmetic', () => {
+    // On a page 10 by 16.44, 3 0 0 5 2.5 1.94 cm puts the image from page y 1.94 to 6.94, device y 9.5 to 14.5, the top edge reached as 16.44 − 1.94 − 5, a few units in the last place off 9.5, and from x 2.5 to 5.5.
+    // Rows 9 to 13 and columns 2 to 4 have their centres inside, each on a boundary between samples, and each takes the sample below it and to its right: sample row r in device row 9 + r and sample column c in column 2 + c.
+    const samples = [0, 1, 2, 3, 4].map(row => [0, 1, 2].map(index => 10 + 50 * row + 10 * index));
+    const page = drawn(
+      10,
+      16.44,
+      'q 3 0 0 5 2.5 1.94 cm /Im1 Do Q',
+      '/Width 3/Height 5/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.from(samples.flat()),
+    );
+    const blank = [undefined, undefined, undefined];
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows(
+        ...Array.from({ length: 16 }, (_, y) =>
+          [undefined, undefined, ...(samples[y - 9] ?? blank), undefined, undefined, undefined, undefined, undefined].map(value =>
+            value === undefined ? CLEAR : grey(value),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it('takes an edge within 10^-9 pixel of a row centre near device y 0 as on it, and decides one 10^-6 off by the centre alone', () => {
+    // f = 0.5 − δ on a page count + 1 tall puts the top edge at device y 0.5 + δ and the bottom edge at count + 0.5 + δ.
+    // For δ of 10^-12, 10^-10 and −10^-12, within the tolerance of 10^-9 pixel there, each edge and each boundary between samples is on a row centre, which the image takes on its top edge and leaves on its bottom edge: rows 0 to count − 1 hold samples 0 to count − 1, and row count is clear. An edge 10^-12 below the centre and not taken would leave row 0 clear and draw one row lower.
+    // For δ of ±10^-6 in the image 2 tall, past the tolerance, the centre alone decides: below the centre, row 0 lies outside and rows 1 and 2 hold samples 0 and 1, the centre of row 2, 2.5, lying above the bottom edge at 2.5 + 10^-6; above it, rows 0 and 1 hold them.
+    const offsets = ['0.499999999999', '0.4999999999', '0.500000000001'];
+    expect([
+      ...offsets.flatMap(f => [2, 2000].map(count => ({ f, count, rgba: strip(count + 1, count, f) }))),
+      ...['0.499999', '0.500001'].map(f => ({ f, count: 2, rgba: strip(3, 2, f) })),
+    ]).toStrictEqual([
+      ...offsets.flatMap(f => [2, 2000].map(count => ({ f, count, rgba: column(count + 1, 0, 0, count) }))),
+      { f: '0.499999', count: 2, rgba: column(3, 1, 0, 2) },
+      { f: '0.500001', count: 2, rgba: column(3, 0, 0, 2) },
+    ]);
+  });
+
+  it('takes an edge within 8 × 10^-7 pixel of a row centre near device y 800 as on it, the tolerance growing with the coordinate', () => {
+    // f = 0.5 − δ on a page count + 801 tall puts the top edge at device y 800.5 + δ.
+    // The tolerance there is 10^-9 × 800.5, about 8 × 10^-7, and grows below it, so for every δ here each edge and each boundary between samples is on a row centre: rows 800 to 799 + count hold samples 0 to count − 1.
+    // A tolerance of 10^-9 of the sample coordinate, which lies between 0 and 2 in the image 2 tall, would leave the boundary between its samples at 801.5 + δ off row 801's centre for δ of 10^-8 and more, and the row would take sample 0 again.
+    const offsets = ['0.499999999999', '0.4999999999', '0.49999999', '0.4999999', '0.4999996', '0.500000000001', '0.50000001', '0.5000001', '0.5000004'];
+    expect(offsets.flatMap(f => [2, 2000].map(count => ({ f, count, rgba: strip(count + 801, count, f) })))).toStrictEqual(
+      offsets.flatMap(f => [2, 2000].map(count => ({ f, count, rgba: column(count + 801, 800, 0, count) }))),
+    );
+  });
+
+  describe('properties', () => {
+    it('draws each sample of an image at its size once, in its place, at any offset in hundredths in any quarter turn or flip', () => {
+      // A DeviceGray image 3 by 4 whose sample at column c and row r is 10 + 20 × (3r + c), drawn through [3a 3b 4c 4d e f] for a quarter turn or flip [a b c d], on a page 12 wide and between 12.01 and 14 tall.
+      // Its footprint is the device box from `left` to `top`, both in hundredths and either any hundredth or on a pixel centre, the top edge reached by the device matrix as height − f − the image's own extent, and its pixels are those whose centres lie in it (ISO 32000-1:2008, 10.6.4).
+      // Each device cell of the footprint holds one sample, which the pixel whose centre it holds takes: the cell of sample (c, r) is found by mapping its centre, u = (c + 0.5) / 3 and v = 1 − (r + 0.5) / 4, through the orientation.
+      const orientation = fc.constantFrom(
+        [1, 0, 0, 1],
+        [0, 1, -1, 0],
+        [-1, 0, 0, -1],
+        [0, -1, 1, 0],
+        [-1, 0, 0, 1],
+        [0, 1, 1, 0],
+        [1, 0, 0, -1],
+        [0, -1, -1, 0],
+      );
+      const fraction = fc.oneof(fc.constant(50), fc.integer({ min: 0, max: 99 }));
+      const placement = fc.record({
+        orientation,
+        left: fc.tuple(fc.integer({ min: 1, max: 5 }), fraction).map(([whole, part]) => whole * 100 + part),
+        top: fc.tuple(fc.integer({ min: 1, max: 5 }), fraction).map(([whole, part]) => whole * 100 + part),
+        height: fc.integer({ min: 1201, max: 1400 }),
+      });
+      const data = Uint8Array.from({ length: 12 }, (_, index) => 10 + 20 * index);
+      fc.assert(
+        fc.property(placement, ({ orientation: [a, b, c, d], left, top, height }) => {
+          const e = left - Math.min(0, 300 * a) - Math.min(0, 400 * c);
+          const raised = Math.max(0, 300 * b) + Math.max(0, 400 * d);
+          const f = height - top - raised;
+          const matrix = [300 * a, 300 * b, 400 * c, 400 * d, e, f].map(value => (value / 100).toFixed(2)).join(' ');
+          const page = drawn(12, height / 100, `q ${matrix} cm /Im1 Do Q`, '/Width 3/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8', data);
+          const placed = new Map<string, number>();
+          for (let index = 0; index < 12; index++) {
+            const u = ((index % 3) + 0.5) / 3;
+            const v = 1 - (Math.floor(index / 3) + 0.5) / 4;
+            const x = 3 * a * u + 4 * c * v - Math.min(0, 3 * a) - Math.min(0, 4 * c);
+            const y = raised / 100 - (3 * b * u + 4 * d * v);
+            placed.set(`${String(Math.floor(x))} ${String(Math.floor(y))}`, data[index] ?? 0);
+          }
+          const firstColumn = Math.ceil((left - 50) / 100);
+          const firstRow = Math.ceil((top - 50) / 100);
+          const expected = Array.from({ length: Math.floor(height / 100 + 0.5) }, (_, y) =>
+            Array.from({ length: 12 }, (_, x) => {
+              const value = placed.get(`${String(x - firstColumn)} ${String(y - firstRow)}`);
+              return value === undefined ? CLEAR : grey(value);
+            }),
+          );
+          expect([...page.rgba]).toStrictEqual(rgbaRows(...expected));
+        }),
+      );
+    });
+  });
+});
