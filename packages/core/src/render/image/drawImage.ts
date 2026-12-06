@@ -15,6 +15,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { readStreamFilters } from '../../filter/decodeStream.ts';
+import { rowCacheSlots } from '../colour/renderColour.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
@@ -48,11 +49,8 @@ const IMAGE_LIMITS: ReadonlySet<string> = new Set([
   'max-render-bytes',
 ]);
 
-// The bytes the direct-mapped cache of a row converter of two to four components holds: two arrays of 65,536 four-byte slots.
-const ROW_CACHE_BYTES = 524_288;
-
-/** The processed bytes building a row converter for two to four components is charged, for the 512 KiB cache it allocates and fills. */
-export const ROW_CACHE_CHARGE = 1024;
+/** The slots of a row converter's cache of two to four components for each processed byte building it is charged, for the cache it allocates and fills: 1,024 bytes for the 65,536 slots of the largest. */
+export const ROW_CACHE_SLOTS_PER_BYTE = 64;
 
 /** The processed bytes each colour an image's row converter converts is charged before it converts it: each of the 2^n codes of one component, each miss of the cache of two to four components, each pixel past four. */
 export const CONVERSION_BYTES = 32;
@@ -322,14 +320,14 @@ const open = (page: PageRender, stream: SampleStream, fromDevice: Matrix, width:
     memory: page.memory,
   });
 
-// The row converter of an image, built once: at 8 bits on codes, or at its own bits on the samples of one component drawn unreduced or of a space that reads indices. It charges each colour it converts before converting it, at CONVERSION_BYTES, beside what the resolver charges for a tint transform: the 2^n codes of one component as it is built, and each colour two or more components convert as rows are converted; and ROW_CACHE_CHARGE for the cache of two to four components.
-const makeConverter = (page: PageRender, plan: ImagePlan, space: ColourConverter, depth: number): SampleRowConverter => {
+// The row converter of an image, built once: at 8 bits on codes, or at its own bits on the samples of one component drawn unreduced or of a space that reads indices. It charges each colour it converts before converting it, at CONVERSION_BYTES, beside what the resolver charges for a tint transform: the 2^n codes of one component as it is built, and each colour two or more components convert as rows are converted; and its cache of two to four components, sized to the cells it converts, one byte for every ROW_CACHE_SLOTS_PER_BYTE slots.
+const makeConverter = (page: PageRender, plan: ImagePlan, space: ColourConverter, depth: number, cells: number): SampleRowConverter => {
   if (plan.channels === 1) {
     page.charge(2 ** depth * CONVERSION_BYTES);
   } else if (plan.channels <= 4) {
-    page.charge(ROW_CACHE_CHARGE);
+    page.charge(rowCacheSlots(cells) / ROW_CACHE_SLOTS_PER_BYTE);
   }
-  const converter = space.rows(plan.decode, depth);
+  const converter = space.rows(plan.decode, depth, cells);
   page.paints.drain();
   const charge = (): void => {
     page.charge(CONVERSION_BYTES);
@@ -482,7 +480,7 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
     // The samples the window's columns overlap, as BoxReducer reads them.
     const samples = Math.ceil((window.columns.end * source.width) / grid.columns) - Math.floor((window.columns.start * source.width) / grid.columns);
     const packedRow = rowBytes(source.width, source.channels, source.bits);
-    const cacheBytes = space !== undefined && channels >= 2 && channels <= 4 ? ROW_CACHE_BYTES : 0;
+    const cacheBytes = space !== undefined && channels >= 2 && channels <= 4 ? rowCacheSlots(windowCells(grid)) * 8 : 0;
     let reserved = windowCells(grid) * 4 + readingBytes(cells, reducerChannels, samples, packedRow) + cacheBytes + cells * 4;
     if (lockStep !== undefined) {
       reserved += samples + 2 * rowBytes(lockStep.width, 1, lockStep.bits);
@@ -548,7 +546,7 @@ const readColour = (
   const { grid, cells } = plane;
   const { window } = grid;
   const width = window.columns.end - window.columns.start;
-  const converter = space === undefined ? undefined : makeConverter(page, plan, space, indices || ownBits ? source.bits : 8);
+  const converter = space === undefined ? undefined : makeConverter(page, plan, space, indices || ownBits ? source.bits : 8, windowCells(grid));
   const conversion = new Uint8Array(width * 4);
   const reducer = new BoxReducer(source.width, source.height, grid, reducerChannels, (row, codes, alpha) => {
     const offset = (row - window.rows.start) * width * 4;
