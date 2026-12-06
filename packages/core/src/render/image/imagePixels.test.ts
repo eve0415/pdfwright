@@ -689,6 +689,27 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     );
   });
 
+  it('takes the side of a quarter turn for an inverse matrix a rounding away from it', () => {
+    // 5 0 0 7 3.5 3.5 cm then T 1 −1 T 1 0 cm draws a 7 by 5 image through [5T 7 −5 7T 8.5 3.5]: for T = 0 a quarter turn, sample column c running up the page from y 3.5 + c and sample row r leftwards from x 8.5 − r, half a pixel off the grid on a page 12 by 12.
+    // Device row Y's centre lies at page y 11.5 − Y, on the boundary at u = (8 − Y) / 7, and column X's at x X + 0.5, on the boundary at 1 − v = X − 3, so every centre in columns 3 to 7 and rows 1 to 7 lies on a corner of four samples and takes the one below it and to its right: column X takes sample row X − 3 and row Y sample column 7 − Y.
+    // An entry of 10^-17 to 10^-10 in place of 0 turns the image by no more than 10^-10 and draws the same: each of the 35 samples once, in that place.
+    const data = Uint8Array.from({ length: 35 }, (_, index) => 5 + 7 * index);
+    const turned = ['0', '0.00000000000000001', '-0.00000000000000001', '0.000000000001', '-0.000000000001', '0.0000000001'];
+    const expected = rgbaRows(
+      ...Array.from({ length: 12 }, (_, y) =>
+        Array.from({ length: 12 }, (_, x) => (x >= 3 && x <= 7 && y >= 1 && y <= 7 ? grey(data[(x - 3) * 7 + 7 - y] ?? 0) : CLEAR)),
+      ),
+    );
+    expect(
+      turned.map(t => ({
+        t,
+        rgba: [
+          ...drawn(12, 12, `q 5 0 0 7 3.5 3.5 cm ${t} 1 -1 ${t} 1 0 cm /Im1 Do Q`, '/Width 7/Height 5/ColorSpace/DeviceGray/BitsPerComponent 8', data).rgba,
+        ],
+      })),
+    ).toStrictEqual(turned.map(t => ({ t, rgba: expected })));
+  });
+
   describe('properties', () => {
     it('draws each sample of an image at its size once, in its place, at any offset in hundredths in any quarter turn or flip', () => {
       // A DeviceGray image 3 by 4 whose sample at column c and row r is 10 + 20 × (3r + c), drawn through [3a 3b 4c 4d e f] for a quarter turn or flip [a b c d], on a page 12 wide and between 12.01 and 14 tall.

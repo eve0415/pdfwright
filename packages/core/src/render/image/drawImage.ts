@@ -23,7 +23,7 @@ import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels } from '../path.ts';
 
 import { BoxReducer } from './boxReducer.ts';
-import { deviceTolerance, gridLine, imageBand, withImageCoverage } from './imageCoverage.ts';
+import { deviceTolerance, GRID_TOLERANCE, gridLine, imageBand, withImageCoverage } from './imageCoverage.ts';
 import { describeImage } from './imageDescription.ts';
 import { maskWords, matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows } from './sampleRows.ts';
@@ -216,9 +216,9 @@ interface Ahead {
   readonly rows: AxisSide;
 }
 
-// The side of an axis whose coordinate changes by `x` for each device pixel along x and by `y` along y.
+// The side of an axis whose coordinate changes by `x` for each device pixel along x and by `y` along y. An `x` within the grid tolerance of zero relative to `y` counts as zero, so that a matrix a rounding away from a quarter turn takes the quarter turn's side rather than one an entry of 1e-17 decides.
 const sideOf = (x: number, y: number): AxisSide =>
-  x === 0 ? { ahead: y > 0, alongX: false, step: Math.abs(y) } : { ahead: x > 0, alongX: true, step: Math.abs(x) };
+  Math.abs(x) <= GRID_TOLERANCE * Math.abs(y) ? { ahead: y > 0, alongX: false, step: Math.abs(y) } : { ahead: x > 0, alongX: true, step: Math.abs(x) };
 
 // The side each axis grows towards under `fromDevice`: u is the columns' coordinate and 1 − v the rows'.
 const aheadOf = ([a, b, c, d]: Matrix): Ahead => ({ columns: sideOf(a, c), rows: sideOf(-b, -d) });
