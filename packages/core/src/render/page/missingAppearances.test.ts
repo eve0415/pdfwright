@@ -263,6 +263,17 @@ describe('annotations whose normal appearance is not drawn', () => {
       ['FT Tx and NoView', signature('/FT/Tx/F 36'), [widgetWarning]],
       ['its own FT Tx under a parent field of FT Sig, and NoView', signature('/FT/Tx/Parent 300 0 R/F 36', [SIG_PARENT]), [widgetWarning]],
       [
+        'an FT referring to null under a parent field of FT Sig, and NoView',
+        signature('/FT 303 0 R/Parent 300 0 R/F 36', [SIG_PARENT, { number: 303, body: 'null' }]),
+        [],
+      ],
+      ['an FT referring to no object under a parent field of FT Sig, and NoView', signature('/FT 304 0 R/Parent 300 0 R/F 36', [SIG_PARENT]), []],
+      [
+        'an FT referring to Tx under a parent field of FT Sig, and NoView',
+        signature('/FT 303 0 R/Parent 300 0 R/F 36', [SIG_PARENT, { number: 303, body: '/Tx' }]),
+        [widgetWarning],
+      ],
+      [
         'no FT on a Parent chain that returns to itself, and NoView',
         signature('/Parent 301 0 R/F 36', [
           { number: 301, body: '<</Parent 302 0 R>>' },

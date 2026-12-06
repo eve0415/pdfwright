@@ -154,13 +154,13 @@ export class MissingAppearances {
     return annotationFlags(this.read(annotation.get(FLAGS))).noView && this.fieldType(annotation) === 'Sig';
   }
 
-  // Table 220: FT is inheritable, so a widget without one takes its nearest parent field's; a Parent chain that returns to a field already read ends the search.
+  // Table 220: FT is inheritable, so a widget without one takes its nearest parent field's; an FT of null, or referring to null or to no object, is absent (7.3.7, 7.3.10), as is one that cannot be read. A Parent chain that returns to a field already read ends the search.
   private fieldType(widget: PdfDictionaryEntries): string | undefined {
     const seen = new Set<number>();
     let field: PdfDictionaryEntries | undefined = widget;
     while (field !== undefined) {
       const type = this.read(field.get(FIELD_TYPE));
-      if (type !== undefined) {
+      if (type !== undefined && type.kind !== 'null') {
         return nameOf(type);
       }
       const parent = field.get(PARENT);
