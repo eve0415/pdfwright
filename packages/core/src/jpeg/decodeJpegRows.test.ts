@@ -259,4 +259,20 @@ describe('decodeJpegRows on data that ends before its EOI marker', () => {
     expect(() => decodeJpegRows(cut)).toThrow(ParseError);
     expect(() => decodeJpegRows(cut)).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: cut.length }));
   });
+
+  it('throws image-truncated before any row for a frame of three components cut inside a first scan that codes only the first', () => {
+    // Three components of one 8 by 8 block, each in a scan of its own; the first scan's two entropy-coded bytes, after SOI, the tables, the frame header and its SOS segment, are cut to one.
+    const headers = [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 8, width: 8, components: [1, 2, 3].map(id => [id, 0x11, 0]) })];
+    const whole = jpeg([...headers, oneBlockScan(1, 20), oneBlockScan(2, -35), oneBlockScan(3, 50)], []);
+    const cut = whole.subarray(0, 2 + [...headers, sos([[1, 0x00]])].flat().length + 1);
+    expect(() => decodeJpegRows(cut)).toThrow(ParseError);
+    expect(() => decodeJpegRows(cut)).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: cut.length }));
+  });
+
+  it('throws image-truncated before any row for a frame of height 0 cut inside its first scan, before the DNL segment that gives its height', () => {
+    // The 16 by 24 image with Y = 0 in its frame header and a DNL segment of 24 lines after its scan (ITU-T T.81 (1992), B.2.5): its headers are as long as the uncut image's, so its entropy-coded bytes begin at offset 149 too, and the data is cut one byte into them.
+    const cut = dcJpeg({ width: 16, height: 24, differences: CUT_DIFFERENCES, dnl: { frameHeight: 0, lines: 24 } }).subarray(0, ENTROPY_START + 1);
+    expect(() => decodeJpegRows(cut)).toThrow(ParseError);
+    expect(() => decodeJpegRows(cut)).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: cut.length }));
+  });
 });
