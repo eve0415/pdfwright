@@ -6,6 +6,7 @@ import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
 import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
+import { dcJpeg } from '../../testing/jpegFixture.ts';
 
 // Drawn at 72 pixels per inch, each point is one pixel.
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -98,6 +99,26 @@ const maskedPage = (width: number, data: number): Charged =>
     ),
   );
 
+// The 256 samples of an unfiltered DeviceGray image of 16 by 16 samples of 8 bits.
+const rawSamples = (step: number): Uint8Array => Uint8Array.from({ length: 256 }, (_, index) => (index * step) % 256);
+
+// What a page charges that draws a DeviceGray image of 16 by 16 samples of 8 bits, `image` with the entries `filter` beside them, over 2 by 2 points, with a soft mask of its size, object 1001, with the entries `maskEntries` beside them, whose data is `mask` followed by `extra` zero bytes.
+const sameSizeMaskPage = (filter: string, image: Uint8Array, maskEntries: string, mask: Uint8Array, extra: number): Charged =>
+  charged(
+    imagesPage(
+      [placed(1000, `/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8${filter}/SMask 1001 0 R`, image, '2 0 0 2 10 10')],
+      [
+        {
+          number: 1001,
+          body: streamBody(
+            `/Type/XObject/Subtype/Image/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8${maskEntries}`,
+            latin1Text(Uint8Array.from([...mask, ...Array.from({ length: extra }, () => 0)])),
+          ),
+        },
+      ],
+    ),
+  );
+
 // What a page charges that draws a DeviceGray image of 1 by 3 samples of 8 bits, 0x20, 0x90 and 0xE0 top to bottom, whose data `rows` is behind FlateDecode with Predictor `predictor` of one column (ISO 32000-1:2008, 7.4.4.4, Table 8), stored uncompressed so that its encoded length is the data's plus 11.
 const predicted = (predictor: number, rows: ReadonlyArray<number>): Charged =>
   charged(
@@ -180,6 +201,47 @@ describe('the charges of images', () => {
     expect({ warnings: [one.warnings, five.warnings], more: [five.processed - one.processed, five.image - one.image] }).toStrictEqual({
       warnings: [0, 0],
       more: [1, 0],
+    });
+  });
+
+  it('charges the encoded bytes of a soft mask of its image size once, whether it is read in step with the image or reduced apart from the rows of a JPEG decoded at an eighth', () => {
+    // A grey baseline JPEG of 16 by 16 samples, 2 by 2 data units, drawn over 2 by 2 pixels: each of its 2 by 2 cells spans 8 samples, so it is decoded at an eighth of its size, 2 by 2 samples, and its unfiltered mask of 16 by 16 is reduced onto a grid of its own.
+    const jpeg = dcJpeg({ width: 16, height: 16, differences: [20, -35, 50, -12] });
+    // An unfiltered image, whose rows the mask is read in step with.
+    const raw = rawSamples(13);
+    const [jpegShort, jpegLong, rawShort, rawLong] = [
+      sameSizeMaskPage('/Filter/DCTDecode', jpeg, '', rawSamples(7), 0),
+      sameSizeMaskPage('/Filter/DCTDecode', jpeg, '', rawSamples(7), 40),
+      sameSizeMaskPage('', raw, '', rawSamples(7), 0),
+      sameSizeMaskPage('', raw, '', rawSamples(7), 40),
+    ];
+    // The 40 bytes past the mask's last row are never cut into rows, and its Length of 296 has as many digits as 256, so only its encoded bytes, charged once as the mask is opened, differ: 40 either way; the declared samples are the same.
+    expect({
+      warnings: [jpegShort, jpegLong, rawShort, rawLong].map(({ warnings }) => warnings),
+      more: [
+        jpegLong.processed - jpegShort.processed,
+        jpegLong.image - jpegShort.image,
+        rawLong.processed - rawShort.processed,
+        rawLong.image - rawShort.image,
+      ],
+    }).toStrictEqual({
+      warnings: [0, 0, 0, 0],
+      more: [40, 0, 40, 0],
+    });
+  });
+
+  it('reads and charges twice a JPEG soft mask with a Matte whose frame parts from its image, once at full scale beside the image and once at an eighth on its own grid', () => {
+    // A grey baseline JPEG of 32 by 32 samples, 4 by 4 data units, as the soft mask of an unfiltered image, both declared 16 by 16 and drawn over 2 by 2 pixels.
+    const mask = dcJpeg({ width: 32, height: 32, differences: Array.from({ length: 16 }, (_, index) => ((index * 37) % 61) - 30) });
+    const page = (matte: string, extra: number): Charged => sameSizeMaskPage('', rawSamples(13), `/Filter/DCTDecode${matte}`, mask, extra);
+    const [mattedShort, mattedLong, plainShort, plainLong] = [page('/Matte[0.5]', 0), page('/Matte[0.5]', 40), page('', 0), page('', 40)];
+    // With a Matte the mask is opened at full scale to be read in step with the image, its frame of 32 by 32 parts from the image's 16 by 16 rows, and it is opened again where its 2 by 2 cells allow an eighth of its size: its encoded bytes, 40 more past its EOI marker, which the JPEG decoder ignores, and a Length of 209 with as many digits as 169, are charged at each opening, 80. Without a Matte it is opened once, at an eighth, 40.
+    expect({
+      warnings: [mattedShort, mattedLong, plainShort, plainLong].map(({ warnings }) => warnings),
+      more: [mattedLong.processed - mattedShort.processed, plainLong.processed - plainShort.processed],
+    }).toStrictEqual({
+      warnings: [0, 0, 0, 0],
+      more: [80, 40],
     });
   });
 

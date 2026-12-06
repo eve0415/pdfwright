@@ -538,7 +538,7 @@ const drawCovered = (
   if (source.kind === 'undecodable') {
     return { kind: 'placeholder', warning: 'image-not-drawn', why: `its ${source.filter} filter is not decoded`, reason: undefined };
   }
-  let maskSource: SampleRows | undefined;
+  let maskSource: Extract<SampleRows, { readonly kind: 'rows' }> | undefined;
   try {
     const grid = gridOf(fromDevice, part.band, source.width, source.height);
     if (!exact(grid, source.width, source.height)) {
@@ -566,13 +566,13 @@ const drawCovered = (
           reason: undefined,
         };
       }
-      maskSource = opened;
-      if (maskSource.width !== source.width || maskSource.height !== source.height) {
-        maskSource.rows.return?.(undefined);
-        maskSource = undefined;
+      // A mask whose rows part from the image's is reduced onto its own grid afterwards, read from this opening, so that its data is read and charged once. Until then it is held as the lock-step mask is held while the image is read, and has read no row. A JPEG mask opened at full scale for its Matte, which rows that part cannot remove, is closed instead and opened again where it may be decoded at an eighth of its size.
+      maskSource = matted && isJpeg(mask.image.stream) && (opened.width !== source.width || opened.height !== source.height) ? undefined : opened;
+      if (maskSource === undefined) {
+        opened.rows.return?.(undefined);
       }
     }
-    const lockStep = maskSource?.kind === 'rows' ? maskSource : undefined;
+    const lockStep = maskSource !== undefined && maskSource.width === source.width && maskSource.height === source.height ? maskSource : undefined;
     const maskGrid = mask === undefined || lockStep !== undefined ? undefined : gridOf(fromDevice, part.band, mask.image.width, mask.image.height);
     if (maskGrid !== undefined && mask !== undefined && !exact(maskGrid, mask.image.width, mask.image.height)) {
       return {
@@ -635,7 +635,7 @@ const drawCovered = (
           channels: 1,
           smooth: smoothingOf(maskGrid, mask.image.width, mask.image.height, description.interpolate),
         };
-        const maskRead = readMask(page, fromDevice, mask, maskPlane);
+        const maskRead = readMask(page, fromDevice, mask, maskPlane, maskSource);
         if (maskRead?.kind === 'placeholder') {
           return maskRead;
         }
@@ -653,9 +653,7 @@ const drawCovered = (
     }
   } finally {
     source.rows.return?.(undefined);
-    if (maskSource?.kind === 'rows') {
-      maskSource.rows.return?.(undefined);
-    }
+    maskSource?.rows.return?.(undefined);
   }
 };
 
@@ -756,9 +754,16 @@ const readColour = (
   return failed.mask && read.damage !== undefined && mask !== undefined ? { rows: read.rows, damage: ofMask(read.damage, mask) } : read;
 };
 
-// Reduces a mask of another size than its image onto its own grid; returns the placeholder when its filter cannot be decoded, a limit that bounds one image stops it or damage stops it before its first row, else the damage that stopped it after some rows, if any, each naming the mask.
-const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: Plane): Failure | undefined => {
-  const source = openMask(page, mask, fromDevice);
+// Reduces a mask of another size than its image's rows onto its own grid, from `opened` when the mask was opened already, else opening it; returns the placeholder when its filter cannot be decoded, a limit that bounds one image stops it or damage stops it before its first row, else the damage that stopped it after some rows, if any, each naming the mask.
+const readMask = (
+  page: PageRender,
+  fromDevice: Matrix,
+  mask: MaskPlan,
+  plane: Plane,
+  opened: Extract<SampleRows, { readonly kind: 'rows' }> | undefined,
+): Failure | undefined => {
+  // A mask not opened already is opened here: a mask of another size than its image, or a JPEG mask opened at full scale for its Matte and closed, whose frame is then read a second time, and charged again, to be decoded at the scale its own grid allows.
+  const source = opened ?? openMask(page, mask, fromDevice);
   if (source.kind === 'partial') {
     return { ...source, kind: 'placeholder', warning: 'image-damaged' };
   }
