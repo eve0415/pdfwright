@@ -150,7 +150,7 @@ const DEFAULT_KEYS: Readonly<Record<DeviceFamily, Uint8Array>> = {
   DeviceCMYK: pdfName('DefaultCMYK').bytes,
 };
 
-// 8.9.7, Table 93: the abbreviations an inline image may use for a family name.
+// 8.9.7, Table 94: the abbreviations an inline image may use for a family name.
 const FAMILY_NAMES: ReadonlyMap<string, string> = new Map([
   ['G', 'DeviceGray'],
   ['RGB', 'DeviceRGB'],

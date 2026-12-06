@@ -247,7 +247,7 @@ describe('colour spaces', () => {
 });
 
 describe('inline images', () => {
-  it('expands abbreviated keys and filter names, and applies its Decode and decode parameters (ISO 32000-1:2008, 8.9.7, Tables 92 and 93)', () => {
+  it('expands abbreviated keys and filter names, and applies its Decode and decode parameters (ISO 32000-1:2008, 8.9.7, Tables 93 and 94)', () => {
     // The rows 10 30 and 200 150 under TIFF Predictor 2 are 10 20 and 200 206 (150 − 200 modulo 256), deflated and then written in hexadecimal; Decode [1 0] gives 245 225 and 55 105.
     // Ignoring DP would draw 245 235 and 55 49, and ignoring D 10 30 and 200 150.
     const encoded = Array.from(deflateZlib(Uint8Array.of(10, 20, 200, 206)), byte => byte.toString(16).padStart(2, '0')).join('');

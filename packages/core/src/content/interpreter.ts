@@ -410,7 +410,7 @@ export interface MissingAppearanceEvent {
   readonly sequence: number;
 }
 
-/** What a paint draws: a path filled or stroked by the fill rule, the glyphs of text in a font other than Type 3, whose glyph procedures report their own paints, an image XObject or image mask with its dictionary, an inline image with its parameters under their full key names (Table 92), or a shading. */
+/** What a paint draws: a path filled or stroked by the fill rule, the glyphs of text in a font other than Type 3, whose glyph procedures report their own paints, an image XObject or image mask with its dictionary, an inline image with its parameters under their full key names (Table 93), or a shading. */
 export type DrawShape =
   | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule }
   | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph> }
@@ -475,7 +475,7 @@ export interface InterpretHandlers {
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /**
-   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 92), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 93), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
   /** Asked, when forms run once for each state, before a draw of a form whose first run made paint events is skipped, with the number of sources of the shallowest of them: true when a paint event with that many sources would end something the handler waits for, and the draw is then run, so that what the handler does at that event happens where running the form makes it happen. It must not call out of the interpretation. */
@@ -871,7 +871,7 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
 const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
 
-// 8.9.7, Table 92: the abbreviations of inline image keys.
+// 8.9.7, Table 93: the abbreviations of inline image keys.
 const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
   ['BPC', 'BitsPerComponent'],
   ['CS', 'ColorSpace'],
@@ -3431,7 +3431,7 @@ class Interpreter {
     if (this.handlers.ambiguous !== undefined && !reportedBits) {
       this.checkInlineImageEnd(step, image, isMask ? { kind: 'components', count: 1 } : this.inlineSpace(space, use));
     }
-    // 8.9.7, Table 92 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
+    // 8.9.7, Table 93 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
     const counts = new Map<string, number>();
     for (let index = 0; index + 1 < image.parameters.length; index += 2) {
       const key = image.parameters[index];
@@ -3454,7 +3454,7 @@ class Interpreter {
   }
 }
 
-// An inline image with its parameters under their full key names (Table 92), copied, since the reader reuses its operand arrays.
+// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays.
 const inlineShape = (image: InlineImage<StreamBytes>): DrawShape => {
   const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
   for (let index = 0; index + 1 < image.parameters.length; index += 2) {

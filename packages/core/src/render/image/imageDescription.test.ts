@@ -83,7 +83,7 @@ describe('readImageDescription', () => {
     expect(read.stream.key).toBe(object);
   });
 
-  it("expands the abbreviated filter names an inline image's parameters give (ISO 32000-1:2008, 8.9.7, Table 93), keyed to its data", () => {
+  it("expands the abbreviated filter names an inline image's parameters give (ISO 32000-1:2008, 8.9.7, Table 94), keyed to its data", () => {
     const data = Uint8Array.of(9, 8, 7);
     const read = describeInline(
       entries({ Width: pdfInteger(1), Height: pdfInteger(3), BitsPerComponent: pdfInteger(8), Filter: names('AHx', 'A85', 'LZW', 'Fl', 'RL', 'CCF', 'DCT') }),

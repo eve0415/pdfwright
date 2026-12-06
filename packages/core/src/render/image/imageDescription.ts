@@ -20,7 +20,7 @@ const MATTE = pdfName('Matte').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const INTERPOLATE = pdfName('Interpolate').bytes;
 
-/** A stream of samples: its dictionary, its encoded data, its filters with their parameters (abbreviated filter names expanded, ISO 32000-1:2008, 8.9.7, Table 93), and the object that keys its image budget charge. */
+/** A stream of samples: its dictionary, its encoded data, its filters with their parameters (abbreviated filter names expanded, ISO 32000-1:2008, 8.9.7, Table 94), and the object that keys its image budget charge. */
 export interface SampleStream {
   readonly dictionary: PdfDictionaryEntries;
   readonly data: StreamBytes;
@@ -192,7 +192,7 @@ const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean)
 };
 
 /**
- * Reads what an image paint draws from an image XObject's dictionary or an inline image's parameters, whose keys arrive expanded and whose filter names are expanded here (ISO 32000-1:2008, 8.9.7, Tables 92 and 93).
+ * Reads what an image paint draws from an image XObject's dictionary or an inline image's parameters, whose keys arrive expanded and whose filter names are expanded here (ISO 32000-1:2008, 8.9.7, Tables 93 and 94).
  * Throws ParseError `image-invalid` for a Width, Height or BitsPerComponent that is not a positive integer, and what reading the filters throws for a malformed Filter or DecodeParms; a BitsPerComponent of an unsupported depth and a malformed Decode are left for the caller to judge.
  */
 export const readImageDescription = (
