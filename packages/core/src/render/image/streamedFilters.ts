@@ -15,6 +15,7 @@ import { updateAdler32 } from '../../flate/adler32.ts';
 import { ChunkedInflateOutput } from '../../flate/chunkedInflateOutput.ts';
 import { decodeCompressedChunks, dynamicTrees, FIXED, inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { HUFFMAN_SYMBOL_BITS, HUFFMAN_SYMBOL_MASK } from '../../flate/tables.ts';
+import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { streamSpans } from '../../object/streamBytes.ts';
 import { isWhitespace } from '../../parse/characterClass.ts';
@@ -823,14 +824,6 @@ interface PlannedFilter {
   readonly values: DecoderValues;
 }
 
-const latin1 = (bytes: Uint8Array): string => {
-  let text = '';
-  for (const byte of bytes) {
-    text += String.fromCodePoint(byte);
-  }
-  return text;
-};
-
 // ISO 32000-1:2008, 7.4.10, Table 14: Name defaults to Identity, and 7.6.5, Table 26: Identity passes the data through unchanged; 7.3.9: a null value is the same as omitting the entry.
 const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a-name' => {
   if (name === undefined || name.kind === 'null') {
@@ -839,7 +832,7 @@ const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a
   if (name.kind !== 'name') {
     return 'not-a-name';
   }
-  return latin1(name.bytes) === 'Identity' ? 'identity' : 'other';
+  return nameIs(name.bytes, 'Identity') ? 'identity' : 'other';
 };
 
 const integerOrAbsent = (value: PdfObject | undefined): boolean => value === undefined || value.kind === 'null' || value.kind === 'integer';

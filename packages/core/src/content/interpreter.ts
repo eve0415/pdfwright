@@ -25,6 +25,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
+import { nameIs } from '../object/nameBytes.ts';
 import { nullEntriesOf, PdfDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
@@ -3208,8 +3209,9 @@ class Interpreter {
       return;
     }
     const subtype = this.deref(object.dictionary.get(SUBTYPE));
-    const kind = subtype?.kind === 'name' ? latin1(subtype.bytes) : undefined;
-    if (kind !== 'Form' && kind !== 'Image') {
+    // Table 95 and Table 89: a form's Subtype is Form and an image's Image, compared by bytes so that a long name costs no more than a short one.
+    const kind = subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Form') ? 'Form' : nameIs(subtype.bytes, 'Image') ? 'Image' : undefined;
+    if (kind === undefined) {
       this.ambiguity(`${where}: the XObject ${latin1(name)} is neither a form nor an image`);
       return;
     }

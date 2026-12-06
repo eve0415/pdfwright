@@ -22,8 +22,10 @@ import { decodedData, dictionaryOf, latin1, numberOf } from '../../font/fontValu
 import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../../icc/iccStructure.ts';
+import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
+import { quotedName } from '../page/renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 
@@ -150,13 +152,19 @@ const DEFAULT_KEYS: Readonly<Record<DeviceFamily, Uint8Array>> = {
   DeviceCMYK: pdfName('DefaultCMYK').bytes,
 };
 
-// 8.9.7, Table 94: the abbreviations an inline image may use for a family name.
-const FAMILY_NAMES: ReadonlyMap<string, string> = new Map([
+// 8.6.3, Table 61: the colour space families, each written as its name; and 8.9.7, Table 94: the abbreviations an inline image may use for a family name. Each spelling with the family it names.
+const FAMILY_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
+  ...['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab', 'ICCBased', 'Indexed', 'Pattern', 'Separation', 'DeviceN'].map(
+    name => [name, name] as const,
+  ),
   ['G', 'DeviceGray'],
   ['RGB', 'DeviceRGB'],
   ['CMYK', 'DeviceCMYK'],
   ['I', 'Indexed'],
-]);
+];
+
+// The family a name written as `bytes` names, or undefined for a name that names none, compared by length and then byte by byte, so that a name of any length is judged in at most as many steps as the longest family name has bytes for each spelling.
+const familyName = (bytes: Uint8Array): string | undefined => FAMILY_SPELLINGS.find(([spelling]) => nameIs(bytes, spelling))?.[1];
 
 const DEVICE_COMPONENTS: Readonly<Record<DeviceFamily, number>> = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 };
 const deviceOf = (components: number): DeviceFamily => (components === 1 ? 'DeviceGray' : components === 3 ? 'DeviceRGB' : 'DeviceCMYK');
@@ -900,8 +908,7 @@ export class RenderColours {
       this.warn('colour-space-unreadable', 'the colour space is neither a family name nor an array beginning with one');
       return UNREADABLE;
     }
-    const written = latin1(familyObject.bytes);
-    const family = FAMILY_NAMES.get(written) ?? written;
+    const family = familyName(familyObject.bytes);
     const items = value?.kind === 'array' ? value.items : [];
     if (family === 'DeviceGray' || family === 'DeviceRGB' || family === 'DeviceCMYK') {
       return this.deviceSpace(family, resources, scope);
@@ -934,7 +941,7 @@ export class RenderColours {
     if (family === 'Separation' || family === 'DeviceN') {
       return this.special(family, items, resources, scope);
     }
-    this.warn('colour-space-unreadable', `${written} is not a colour space family`);
+    this.warn('colour-space-unreadable', `${quotedName(familyObject.bytes)} is not a colour space family`);
     return UNREADABLE;
   }
 

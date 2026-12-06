@@ -19,6 +19,7 @@ import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 
+import { quotedName } from './renderWarnings.ts';
 import { holdingStream, referenceSubject } from './warningSubject.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;
@@ -240,8 +241,7 @@ export class PaintColours {
     if (family?.kind !== 'name') {
       return undefined;
     }
-    const name = latin1(family.bytes);
-    return () => name;
+    return () => quotedName(family.bytes);
   }
 
   /** The colour space at `index` of a paint resolved, as `colourOf` resolves it, its warnings forwarded; undefined when the paint lists no space there. */

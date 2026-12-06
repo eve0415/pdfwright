@@ -14,7 +14,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { latin1 } from '../../font/fontValues.ts';
+import { nameIs } from '../../object/nameBytes.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';
@@ -439,7 +439,7 @@ const oneComponent = (resolved: RenderSpace, space: PdfObject): boolean => {
     return resolved.components === 1 && !resolved.readsIndices;
   }
   const family = space.kind === 'array' ? space.items[0] : undefined;
-  return resolved.kind === 'none' && family?.kind === 'name' && latin1(family.bytes) === 'Separation';
+  return resolved.kind === 'none' && family?.kind === 'name' && nameIs(family.bytes, 'Separation');
 };
 
 /**
