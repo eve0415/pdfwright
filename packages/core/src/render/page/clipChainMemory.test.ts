@@ -97,7 +97,7 @@ const chainOf = (test: (chain: { readonly chain: ClipChain; readonly memory: Ren
     guard: { left: -1, top: -1, right: 9, bottom: 7 },
   };
   const root = { rect: { left: 0, top: 0, right: 8, bottom: 6 } };
-  const chain = new ClipChain(surface, root, [1, 0, 0, 1, 0, 0], new TextDrawer(document, undefined, () => undefined));
+  const chain = new ClipChain(surface, root, [1, 0, 0, 1, 0, 0], new TextDrawer(document, undefined, () => undefined), () => undefined);
   // The chain's charges are read from the running operation, so the test runs inside a budget over the document.
   createBudget([loaded]).run(() => {
     test({ chain, memory, root });

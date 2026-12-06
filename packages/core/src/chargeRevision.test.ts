@@ -80,6 +80,7 @@ const expectedInputs = {
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
   textClipMaskSource: 'a1830c3e3dc38a537197ea6eda1cffca15962da673ac844ca21bdee3a3678ba2',
+  textClipApproximatedSource: 'b2d282e59f33bdb5d26cba65bbf50d88e3d6f2dcf439c691cb97999c31deae15',
   failedShadingFunctionSource: '6363674dc626bd70b745accac786205873ed681fd464c65ac71ed3a1dd44a167',
   refusedShadingBuildSource: '4382e09d06bdf04d38e3c9e2261c2ea2a2b58176a6c110e9a32161c01f460fbc',
   clippedFillLimitSource: '00bcd93652b641f639b4edbe562bd975fb196ecb325359d163693f493cece139',
@@ -554,6 +555,10 @@ const textClipGlyphsSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 const textClipMaskSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 7 Tr 25 Tc 3 2 Td (AA) Tj ET 0 0 1 rg 0 0 5 5 re f', trueTypeFontObjects(program));
 
+// 16,385 copies of A stacked in render mode 7, 65,540 flattened segments together, past the 65,536 one path holds: the clip is built glyph by glyph, each copy scanned on its own and the pixels of its box charged as cells as it is united into the mask; then a fill within the clip.
+const textClipApproximatedSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R>>', `BT /F1 10 Tf 7 Tr -5 Tc 3 5 Td (${'A'.repeat(16_385)}) Tj ET 0 0 1 rg 0 0 40 30 re f`, trueTypeFontObjects(program));
+
 // A and B in font 10 and A in font 20, whose descriptor 21 names the same FontFile2 stream 12 as font 10's: the stream is decoded and its program read once for both fonts, while each font reads its glyphs' outlines.
 const sharedFontProgramSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R/F2 20 0 R>>', '0 0 1 rg BT /F1 20 Tf 2 6 Td (AB) Tj /F2 20 Tf (A) Tj ET', [
@@ -888,6 +893,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
+    textClipApproximatedSource: textClipApproximatedSource(trueTypeProgram()),
     sharedFontProgramSource: sharedFontProgramSource(trueTypeProgram()),
     evictedFontProgramSource: evictedFontProgramSource(),
     evictedClipProgramSource: evictedClipProgramSource(),
@@ -1065,6 +1071,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
     'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
+    'renderPage.textClipApproximated': rendered(inputs.textClipApproximatedSource),
     'renderPage.failedShadingFunction': rendered(inputs.failedShadingFunctionSource),
     'renderPage.refusedShadingBuild': rendered(inputs.refusedShadingBuildSource),
     'renderPage.clippedFillLimit': rendered(inputs.clippedFillLimitSource),

@@ -383,7 +383,7 @@ const render = (
   };
   const root = { rect: device.page };
   const text = new TextDrawer(parts, settings.fontProvider, warn, settings.maxFontBytes);
-  const chain = new ClipChain(surface, root, device.matrix, text);
+  const chain = new ClipChain(surface, root, device.matrix, text, warn);
   const paints = new PaintColours(colours, parts, warn);
   const drawer = new PageDrawer({ surface, device: device.matrix, root, chain, paints, text, colours, document: parts, warn });
   const missing = new MissingAppearances(parts, pageIndex);

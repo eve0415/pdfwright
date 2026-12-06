@@ -51,6 +51,7 @@ const chainOf = () => {
     { rect: { left: 0, top: 0, right: 8, bottom: 6 } },
     [1, 0, 0, 1, 0, 0],
     new TextDrawer(document, undefined, () => undefined),
+    () => undefined,
   );
   return {
     chain,

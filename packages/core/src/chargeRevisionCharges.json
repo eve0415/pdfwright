@@ -75,6 +75,7 @@
     "renderPage.repeatedGlyph": 7994,
     "renderPage.textClipGlyphs": 13794,
     "renderPage.textClipMask": 7725,
+    "renderPage.textClipApproximated": 11583133,
     "renderPage.failedShadingFunction": 6486,
     "renderPage.refusedShadingBuild": 4264093,
     "renderPage.clippedFillLimit": 4064541,

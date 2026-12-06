@@ -2,17 +2,18 @@ import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { Clip, Mask } from '../clip.ts';
 import type { GlyphPath } from '../glyph/glyphPath.ts';
-import type { Bounds, DevicePath, FlatSubpath, PathSubpath } from '../path.ts';
+import type { Bounds, DevicePath, FlatPath, FlatSubpath, PathSubpath } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
 import type { GlyphShape, TextDrawer } from './drawText.ts';
 import type { FillSurface, FlatPart } from './pageRender.ts';
+import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { intersectMask, rectangle } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { pathBytes } from '../glyph/glyphPath.ts';
 import { guardBandPath } from '../guardBand.ts';
-import { HeldTally, MAX_PATH_SEGMENTS, PathSegments, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
+import { HeldTally, MAX_PATH_SEGMENTS, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 
 import { checkRecordedSegments, mapRawPath, rawFlatPart, rawPathBytes } from './drawPath.ts';
 import { chargeOutlinePoints, shapePath } from './drawText.ts';
@@ -31,7 +32,15 @@ interface ChainRecord {
   readonly parent: ChainRecord | undefined;
 }
 
+// A glyph of a text clip flattened and not yet scanned, and the bytes its flat path holds.
+interface FlatGlyph {
+  readonly subpaths: ReadonlyArray<FlatSubpath>;
+  readonly held: HeldTally;
+}
+
 const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
+
+const roundByte = (value: number): number => Math.floor(value + 0.5);
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
 
@@ -73,8 +82,9 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
 /**
  * The clip of each paint, built from the interpreter's chain of clip nodes (ISO 32000-1:2008, 8.5.4) and kept per node while the node is in the current chain.
  * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once; a text clip node none of whose glyphs has an outline is its parent's clip.
- * A text clip node scans its glyphs as one nonzero path, each glyph outline, or the box of a glyph drawn as a box as shapePath traces it, a subpath of that path, in the coverage mode coverageModeOf decides for the whole path; the glyphs flattened together are held to MAX_PATH_SEGMENTS, past which the node fails with `render-path-segments`.
- * It charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is flattened, the coverage mode test of the whole path, and the pixels of its mask as cells, beside what flattening each glyph and scanning the path charge.
+ * A text clip node scans its glyphs as one nonzero path, each glyph outline, or the box of a glyph drawn as a box as shapePath traces it, a subpath of that path, in the coverage mode coverageModeOf decides for the whole path.
+ * When the glyphs flattened together pass MAX_PATH_SEGMENTS, the node is built glyph by glyph instead: each glyph, from the first, is scanned on its own in the overlapping mode into a coverage buffer over its box within the mask, reserved while it is used, and united into the mask as a + b − ab, and its flat path is given back once it is united; the node is reported once with `clip-approximated`, since glyphs meeting inside a pixel can then leave a seam and glyphs of opposite winding no longer cancel. A glyph that alone flattens past MAX_PATH_SEGMENTS fails the node with `render-path-segments`.
+ * It charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is flattened, the coverage mode test of the whole path, and the pixels of its mask as cells, beside what flattening each glyph and scanning the path charge; built glyph by glyph, it charges each glyph's scan and the pixels of its box as cells once more as it is united.
  * While a node is built, the paths it makes are taken from the render memory before they are made and given back once its mask is built, a throw included: a path node's mapped subpaths, given back once flattened, unless it is flattened straight from the path's arrays as rawFlatPart flattens it, the guard band's copies, given back once flattened, and its flat path; a text clip node's glyph shapes, each looked up once for both the measure and the scan and given back once its glyph's path is made to be flattened, the outlines they keep, each counted once however many glyphs share it, its glyph paths, each given back once flattened, and the flat paths of all its glyphs.
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released, the record dropping the mask with them, when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
@@ -84,6 +94,9 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
 export class ClipChain {
   private nodes = new WeakMap<DrawClip, ChainRecord>();
   private broken = new WeakSet<DrawClip>();
+  // The text clip nodes built glyph by glyph and reported, so that a node built again after it left the chain is reported once.
+  private approximated = new WeakSet<DrawClip>();
+  private approximations = 0;
   // The record of the deepest node of the chain whose nodes are all built, or undefined for the root clip.
   private current: ChainRecord | undefined;
 
@@ -91,12 +104,20 @@ export class ClipChain {
   private readonly root: Clip;
   private readonly device: Matrix;
   private readonly text: TextDrawer;
+  private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
 
-  constructor(surface: FillSurface, root: Clip, device: Matrix, text: TextDrawer) {
+  constructor(
+    surface: FillSurface,
+    root: Clip,
+    device: Matrix,
+    text: TextDrawer,
+    warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
+  ) {
     this.surface = surface;
     this.root = root;
     this.device = device;
     this.text = text;
+    this.warn = warn;
   }
 
   /** The clip a paint under `node` is drawn with, `failed` when a node of its chain could not be built for an earlier paint; throws what building a node of a new chain throws. */
@@ -280,10 +301,12 @@ export class ClipChain {
     const { charges, guard } = this.surface;
     // The mask over the union of the glyphs' boxes is cleared and walked whatever the glyphs cover, so its pixels are charged as cells before it is reserved.
     charges.cells(bandPixels(box));
-    return this.mask(box, parent, mask => {
-      // One scan takes the whole path, so the flattened glyphs together are held to the segments one flattened path can hold, and flattening stops at the glyph that passes them.
-      const segments = new PathSegments();
-      const flat: Array<FlatSubpath> = [];
+    // Whether the glyphs passed the segments one path holds, set as the mask is built.
+    const outcome = { united: false };
+    const built = this.mask(box, parent, mask => {
+      // One scan takes the whole path while the flattened glyphs together hold at most the segments one flattened path can hold; past them, each glyph is united into the mask on its own.
+      let segments = 0;
+      const pending: Array<FlatGlyph> = [];
       const glyphHeld = new HeldTally(held);
       for (let index = 0; index < shapes.length; index++) {
         const glyph = node.glyphs[index];
@@ -294,14 +317,67 @@ export class ClipChain {
         const path = this.glyphPath(glyph, shape, glyphHeld);
         shapes[index] = undefined;
         kept.release(KEPT_SHAPE_BYTES);
-        const { subpaths } = chargedFlatten(charges, guardBandPath(path, guard, glyphHeld), held);
+        const flatHeld = new HeldTally(held);
+        const { subpaths } = chargedFlatten(charges, guardBandPath(path, guard, glyphHeld), flatHeld);
         glyphHeld.releaseAll();
-        for (const subpath of subpaths) {
-          segments.add(subpath.points.length + (subpath.closed ? 1 : 0));
-          flat.push(subpath);
+        pending.push({ subpaths, held: flatHeld });
+        if (!outcome.united) {
+          for (const subpath of subpaths) {
+            segments += subpath.points.length + (subpath.closed ? 1 : 0);
+          }
+          outcome.united = segments > MAX_PATH_SEGMENTS;
+        }
+        if (outcome.united) {
+          for (const flat of pending) {
+            this.unite({ fillRule: 'nonzero', subpaths: flat.subpaths }, mask);
+            flat.held.releaseAll();
+          }
+          pending.length = 0;
         }
       }
-      chargedScan(this.surface, { fillRule: 'nonzero', subpaths: flat }, mask.bounds, mask.coverage, mode);
+      if (!outcome.united) {
+        chargedScan(this.surface, { fillRule: 'nonzero', subpaths: pending.flatMap(flat => flat.subpaths) }, mask.bounds, mask.coverage, mode);
+      }
+    });
+    if (outcome.united && !this.approximated.has(node)) {
+      this.approximated.add(node);
+      this.approximations++;
+      const ordinal = String(this.approximations);
+      this.warn(
+        'clip-approximated',
+        `text-clip:${ordinal}`,
+        `text clip ${ordinal} of the page, whose ${String(node.glyphs.length)} glyphs flatten to more than ${String(MAX_PATH_SEGMENTS)} segments together, is built glyph by glyph, each glyph's coverage united into the clip, so glyphs that meet inside a pixel can leave a seam and glyphs of opposite winding do not cancel`,
+        'render-path-segments',
+      );
+    }
+    return built;
+  }
+
+  // Scans one glyph of a text clip built glyph by glyph in the overlapping mode, which reads any path exactly, into a coverage buffer over its box within the mask, reserved while it is used, and unites it into the mask as a + b − ab; the pixels of its box are charged as cells for the union beside what the scan charges.
+  private unite(flat: FlatPath, mask: Mask): void {
+    const { memory, charges } = this.surface;
+    const band = intersectBounds(pixelBounds(pathBounds(flat)), mask.bounds);
+    const pixels = bandPixels(band);
+    if (pixels === 0) {
+      return;
+    }
+    charges.cells(pixels);
+    memory.withBytes(pixels, () => {
+      const coverage = new Uint8Array(pixels);
+      chargedScan(this.surface, flat, band, coverage, 'overlapping');
+      const stride = mask.bounds.right - mask.bounds.left;
+      const width = band.right - band.left;
+      for (let y = band.top; y < band.bottom; y++) {
+        let source = (y - band.top) * width;
+        let target = (y - mask.bounds.top) * stride + band.left - mask.bounds.left;
+        for (let x = band.left; x < band.right; x++) {
+          const a = mask.coverage[target] ?? 0;
+          const b = coverage[source] ?? 0;
+          mask.coverage[target] = a + b - roundByte((a * b) / 255);
+          source++;
+          target++;
+        }
+      }
     });
   }
 
