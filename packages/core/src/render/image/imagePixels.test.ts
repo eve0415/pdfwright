@@ -769,6 +769,18 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     );
   });
 
+  it('measures the tolerance of a boundary between samples in device pixels, not in samples', () => {
+    // Four samples drawn 16 wide from x 0.50000004 on a page 17 by 1, whose tolerance is 1.7 × 10^-8 of a pixel: the boundaries lie at 4.50000004, 8.50000004 and 12.50000004, each 4 × 10^-8 of a pixel past a column's centre, outside the tolerance, so columns 4, 8 and 12 keep the sample before. Measured in samples, 10^-8 of a sample from the boundary, the same distance would lie within it and give those columns the sample after. Column 0's centre lies as far before the image's left edge, so it is clear.
+    const page = drawn(
+      17,
+      1,
+      '16 0 0 1 0.50000004 0 cm /Im1 Do',
+      '/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.of(10, 80, 150, 220),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, ...[10, 80, 150, 220].flatMap(value => Array.from({ length: 4 }, () => grey(value)))]));
+  });
+
   it('takes the side of a quarter turn for an axis turned from it by exactly the grid tolerance', () => {
     // 0 −4 1 −10^-9 0 4.5 cm on a page 1 by 5 sends the unit square to device [0 4 1 10^-9 0 0.5]: u runs down from row 0's centre to row 4's, and v across the one column, falling 10^-9 of a pixel over it.
     // Its inverse has u changing by 0.25 for each device pixel down and by −2.5 × 10^-10, exactly 10^-9 of that, for each pixel right, which counts as no change: u runs down, so row 2, whose centre lies on the boundary between the samples 0 and 255, takes the one below it. Taking the side from the change along x, u falling to the right, would give row 2 the sample above it.
