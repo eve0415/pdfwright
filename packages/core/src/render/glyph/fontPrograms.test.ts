@@ -121,6 +121,27 @@ describe('FontPrograms', () => {
     expect(store.size).toBe(70);
   });
 
+  it('keeps the value under a key when a value added again under it does not fit beside the pinned values, and replaces it when it fits', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('p', 'P', 50, true);
+    store.add('a', 'A', 30, false);
+    // 51 bytes do not fit beside the pinned 50, so `a` keeps its value; 50 fit once `a`'s own 30 are given back.
+    expect(store.add('a', 'A2', 51, false)).toBe(false);
+    expect([store.get('a'), store.size, store.pinnedSize]).toStrictEqual(['A', 80, 50]);
+    expect(store.add('a', 'A3', 50, false)).toBe(true);
+    expect([store.get('a'), store.size, store.pinnedSize]).toStrictEqual(['A3', 100, 50]);
+  });
+
+  it('gives back the pinned bytes of a pinned value added again under its key before deciding whether the new value fits', () => {
+    const store = new FontPrograms<string>(100);
+    store.add('p', 'P', 60, true);
+    // 100 fit once the 60 pinned under the same key are given back; 101 do not, and the value stays.
+    expect(store.add('p', 'P2', 101, true)).toBe(false);
+    expect([store.get('p'), store.pinnedSize]).toStrictEqual(['P', 60]);
+    expect(store.add('p', 'P3', 100, true)).toBe(true);
+    expect([store.get('p'), store.size, store.pinnedSize]).toStrictEqual(['P3', 100, 100]);
+  });
+
   it('counts a value added again under its key at its new bytes alone when both would fit', () => {
     // 50 and 20 fit together in 100, so only replacing the first value, not making room, leaves 20 counted.
     const store = new FontPrograms<string>(100);

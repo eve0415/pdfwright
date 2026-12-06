@@ -13,7 +13,7 @@ interface Held<Value> {
 
 /**
  * The font programs one caller keeps, each counted at the bytes its caller states, at most `maxBytes` (DEFAULT_FONT_PROGRAM_BYTES by default) in all.
- * A value is kept under a key, a string or the Uint8Array it was read from, compared by identity. A pinned value stays until the store is dropped; any other is dropped, least recently used first, when a value added or grown needs its room. A value that does not fit beside the pinned ones, even with every other value dropped, is not kept, and nothing is dropped for it.
+ * A value is kept under a key, a string or the Uint8Array it was read from, compared by identity. A pinned value stays until the store is dropped or a value is added in its place under its key; any other is dropped, least recently used first, when a value added or grown needs its room. A value that does not fit beside the pinned ones, even with every other value dropped, is not kept, and nothing is dropped for it.
  * A key that is a Uint8Array keeps the whole buffer it lies in alive, which `bufferBytes` gives a caller to count.
  */
 export class FontPrograms<Value> {
@@ -60,15 +60,17 @@ export class FontPrograms<Value> {
     return held.value;
   }
 
-  /** Keeps `value` under `key`, counted at `bytes`, dropping unpinned values least recently used first until it fits; false, with nothing dropped, when it does not fit beside the pinned values. */
+  /** Keeps `value` under `key`, in place of any value kept there, counted at `bytes`, dropping unpinned values least recently used first until it fits; false, with nothing dropped, the value kept under `key` included, when it does not fit beside the pinned values other than that one. */
   add(key: string | Uint8Array, value: Value, bytes: number, pinned: boolean): boolean {
     const previous = this.entries.get(key);
+    if (this.pinnedBytes - (previous?.pinned === true ? previous.bytes : 0) + bytes > this.maxBytes) {
+      return false;
+    }
     if (previous !== undefined) {
       this.remove(key, previous);
     }
-    if (!this.makeRoom(bytes, undefined)) {
-      return false;
-    }
+    // The check above is the one makeRoom makes once `previous` is removed, so the room is always made.
+    this.makeRoom(bytes, undefined);
     this.entries.set(key, { value, bytes, pinned });
     this.held += bytes;
     if (pinned) {
