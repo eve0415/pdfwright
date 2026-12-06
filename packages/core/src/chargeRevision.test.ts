@@ -100,6 +100,8 @@ const expectedInputs = {
   cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
+  parentCycleSource: '76adb84e74090b268dedcaac918df33edf4bc682c8f916e50deafebbb8bf6ef9',
+  keptParentsSource: '6e4a6973ad4106cfdc3b5c0b5add0af1bfdd67de20dc9cf794e34898e04837b9',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   offPageImageArraysSource: '24dfe69d724d58cb72026ee0628d5ea51c6d334c96e4e7786e985f577338e1a6',
   matteJpegSource: '90515d54bfe15f87b670adfc252a1c0fb29f0d1a5a3623b31f87a1131025fae4',
@@ -1156,6 +1158,50 @@ const parentChainSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]).bytes;
 
+// A page 40 by 30 points filled blue, whose annotations are `widgets`, objects 5 onwards, each a printing NoView widget with no appearance whose Parent is the given object, beside `objects`.
+const widgetsSource = (widgets: ReadonlyArray<number>, objects: ReadonlyArray<TestObject>): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<>>/Contents 4 0 R/Annots[${widgets.map((_, index) => `${String(5 + index)} 0 R`).join(' ')}]>>`,
+        },
+        { number: 4, body: streamBody('', '0 0 1 rg 3 4 29 17 re f') },
+        ...widgets.map((parent, index) => ({
+          number: 5 + index,
+          body: `<</Type/Annot/Subtype/Widget/Rect[${String(2 + 12 * index)} 2 ${String(12 + 12 * index)} 8]/F 36/Parent ${String(parent)} 0 R>>`,
+        })),
+        ...objects,
+      ],
+    },
+  ]).bytes;
+
+// One widget whose Parent chain runs through parent fields 11, 12 and 13 and back to 12, none with a field type: the walk ends where it returns to 12, after 3 steps charged PARENT_STEP_BYTES each, and the widget is reported as not drawn.
+const parentCycleSource = (): Uint8Array<ArrayBuffer> =>
+  widgetsSource(
+    [11],
+    [
+      { number: 11, body: '<</T(a)/Parent 12 0 R>>' },
+      { number: 12, body: '<</T(b)/Parent 13 0 R>>' },
+      { number: 13, body: '<</T(c)/Parent 12 0 R>>' },
+    ],
+  );
+
+// Three widgets over a chain of 1,025 parent fields, objects 11 to 1035, of which only 1035 has a field type, Sig: the first walks all 1,025, each step charged PARENT_STEP_BYTES, and keeps the type for the first 1,024 it read; the second, whose Parent is 1034, the last kept, takes it without a step, and the third, whose Parent is 1035, which was not kept, reads it in one step.
+const keptParentsSource = (): Uint8Array<ArrayBuffer> =>
+  widgetsSource(
+    [11, 1034, 1035],
+    Array.from({ length: 1025 }, (_, index) => ({
+      number: 11 + index,
+      body: index === 1024 ? '<</FT/Sig/T(signatures)>>' : `<</T(f${String(index)})/Parent ${String(12 + index)} 0 R>>`,
+    })),
+  );
+
 // A shading painted twice with sh whose Function names itself, which cannot be built: the build charges a failed evaluation and the objects it read, and the second paint charges a failed evaluation again without building.
 const failedShadingFunctionSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/Shading<</Sh 10 0 R>>', 'q 3 4 30 20 re W n /Sh sh /Sh sh Q', [
@@ -1456,6 +1502,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
     eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
     parentChainSource: parentChainSource(),
+    parentCycleSource: parentCycleSource(),
+    keptParentsSource: keptParentsSource(),
     offPageImageArraysSource: offPageImageArraysSource(),
     matteJpegSource: matteJpegSource(),
     clippedImageRowsSource: clippedImageRowsSource(),
@@ -1673,6 +1721,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.reducedSubsampledJpeg': drawn(inputs.reducedSubsampledJpegSource),
     'renderPage.eighthJpegSoftMask': drawn(inputs.eighthJpegSoftMaskSource),
     'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
+    'renderPage.parentCycle': rendered(inputs.parentCycleSource, { annotations: 'printable' }),
+    'renderPage.keptParents': drawn(inputs.keptParentsSource, { annotations: 'printable' }),
     'renderPage.offPageImageArrays': drawn(inputs.offPageImageArraysSource),
     'renderPage.matteJpeg': drawn(inputs.matteJpegSource),
     'renderPage.clippedImageRows': drawn(inputs.clippedImageRowsSource),

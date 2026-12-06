@@ -100,6 +100,8 @@
     "renderPage.reducedSubsampledJpeg": 7358,
     "renderPage.eighthJpegSoftMask": 14483,
     "renderPage.parentChain": 9317,
+    "renderPage.parentCycle": 4910,
+    "renderPage.keptParents": 724152,
     "renderPage.offPageImageArrays": 108663,
     "renderPage.matteJpeg": 15130,
     "renderPage.clippedImageRows": 13433,
