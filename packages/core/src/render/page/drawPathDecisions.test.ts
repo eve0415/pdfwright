@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
@@ -110,6 +112,79 @@ describe('the cull of strokes beyond the guard box', () => {
       expect([paint(drawn, 'S') > paint(drawn, 'n'), paint(culled, 'S') === paint(culled, 'n')]).toStrictEqual([true, true]);
     },
   );
+});
+
+// A page of `width` by `height` in its own user space, y up, with `content` drawn `shift` to the right of where it is written.
+const shifted = (
+  content: string,
+  width: number,
+  height: number,
+  shift: number,
+  resources = '',
+  objects: ReadonlyArray<{ number: number; body: string }> = [],
+): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content: `1 0 0 1 ${String(shift)} 0 cm ${content}`, entries: `/CropBox[0 0 ${String(width)} ${String(height)}]`, resources }],
+        objects,
+      }),
+    ),
+    0,
+    { size: PPI_72 },
+  );
+
+// The bytes of the page's pixels in columns `left` to `left + width - 1`, row by row.
+const columns = (page: RenderedPage, left: number, width: number): Array<Array<number>> =>
+  Array.from({ length: page.height }, (_, y) => [...page.rgba.subarray((y * page.width + left) * 4, (y * page.width + left + width) * 4)]);
+
+describe('the control box of a stroke that decides whether it is culled', () => {
+  it('draws a stroked cubic whose end points lie left of the page and whose control points reach onto it, as a wider page that holds the whole curve draws it', () => {
+    // The curve from (-30, 2) through the control points (40, 2) and (40, 28) to (-30, 28) reaches x = (-30 + 3 × 40 + 3 × 40 - 30) / 8 = 22.5 at t = 1/2, where y = 15 and it runs vertically. Its end points lie 30 left of the page, beyond the reach of a 1 wide stroke, so only the control points put its box on the page.
+    // Drawn 40 to the right on a page 70 wide, the whole curve is on the page, and columns 40 to 69 there are the 30 columns of the narrow page.
+    // Row 14, y 15 to 16, holds the curve between x 22.36 and 22.5, so the 1 wide stroke covers at least 0.86 of pixel 22 there: 255 - 0.86 × 255 = 36 at most.
+    const content = '1 w 0 g -30 2 m 40 2 40 28 -30 28 c S';
+    const page = shifted(content, 30, 30, 0);
+    expect([page.warnings, columns(page, 0, 30)]).toStrictEqual([[], columns(shifted(content, 70, 30, 40), 40, 30)]);
+    expect(pixel(page, 22, 14)[0]).toBeLessThanOrEqual(36);
+  });
+
+  it('draws a stroked glyph whose on-curve points lie left of the page and whose control point reaches onto it, as a wider page that holds the whole glyph draws it', () => {
+    // The TrueType contour (0, 0) on, (3000, 500) off, (0, 1000) on, in 1,000 units to the em at 10 points and moved 8 left, is the quadratic from (-8, 0) through (22, 5) to (-8, 10): y = 10t and x = -8 + 6y - 0.6y², which reaches x = 7 at y = 5. Its on-curve points lie 8 left of the page, beyond the reach of a 1 wide stroke with round joins, √2 / 2, so only the control point puts its box on the page; a miter join's reach of 5 would put the on-curve points' box on the page by itself.
+    // In row 1, y 4 to 5, the curve runs from x 6.4 to 7 and the stroke covers more than half of pixel 6: at y = 5 its band is x 6.5 to 7.5, and lower down it lies further left and is wider across, so the pixel is darker than 255 / 2.
+    const program = syntheticTrueType({
+      name: 'Reach',
+      glyphs: [
+        { advance: 500 },
+        {
+          advance: 1000,
+          box: [0, 0, 1500, 1000],
+          contours: [
+            [
+              [0, 0, true],
+              [3000, 500, false],
+              [0, 1000, true],
+            ],
+          ],
+        },
+      ],
+      characters: [[0x41, 1]],
+      unitsPerEm: 1000,
+    });
+    const objects = [
+      {
+        number: 100,
+        body: '<</Type/Font/Subtype/TrueType/BaseFont/Reach/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[1000]/FontDescriptor 101 0 R>>',
+      },
+      { number: 101, body: '<</Type/FontDescriptor/FontName/Reach/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
+      { number: 102, body: streamBody('/Filter/ASCIIHexDecode', `${[...program].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`) },
+    ];
+    const content = '1 w 1 j 0 G BT /F1 10 Tf 1 Tr -8 0 Td (A) Tj ET';
+    const resources = '/Font<</F1 100 0 R>>';
+    const page = shifted(content, 10, 6, 0, resources, objects);
+    expect([page.warnings, columns(page, 0, 10)]).toStrictEqual([[], columns(shifted(content, 20, 6, 10, resources, objects), 10, 10)]);
+    expect(pixel(page, 6, 1)[0]).toBeLessThan(128);
+  });
 });
 
 describe('a stroke at alpha 0', () => {
