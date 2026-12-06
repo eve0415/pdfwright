@@ -131,6 +131,12 @@
     "renderPage.evictedFontProgram": 19574,
     "renderPage.evictedClipProgram": 12719,
     "renderPage.forwardedWarnings": 1943,
-    "renderPage.keptFontEntries": 139544
+    "renderPage.keptFontEntries": 139544,
+    "renderPage.longFilterName": 4168,
+    "renderPage.rowCacheMisses": 8054,
+    "renderPage.nonNumberDecode": 11257,
+    "renderPage.nonNameFilter": 3053,
+    "renderPage.nullDecodeParms": 11408,
+    "renderPage.uncoveredImage": 2501
   }
 }

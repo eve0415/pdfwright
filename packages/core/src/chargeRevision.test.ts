@@ -133,6 +133,12 @@ const expectedInputs = {
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
+  longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
+  rowCacheMissesSource: 'b66fc483b4b60fde3d7a943ce0839e9ea67dd833a76fa2cc111583be1d00e78d',
+  nonNumberDecodeSource: 'fb565e8b3e7cd5f52f1cd6145e13ba145fd7a84a9c950cccdd7fd897e47cabfd',
+  nonNameFilterSource: '2a2150319d88b45581d674dd77fc6dbe02023e531a05f394b93b64ad23de76be',
+  nullDecodeParmsSource: '0344794d50b69b532afea3eeaba728e4852c972890412fe05414778681309992',
+  uncoveredImageSource: '88e9d4eace5be66f789479d55233f8205e52dffb04fbcc91e1952cb9ae19337b',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1009,6 +1015,54 @@ const largeRowCacheSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
+// One DeviceGray sample whose Filter, object 11, is two references to object 12, a name of 300 bytes that names no filter: each item is charged 16 bytes and the 256 bytes of the name it spells, and the image draws the placeholder.
+const longFilterNameSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 4 2 2 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter 11 0 R', Uint8Array.of(0x80)),
+    { number: 11, body: '[12 0 R 12 0 R]' },
+    { number: 12, body: `/${'A'.repeat(300)}` },
+  ]);
+
+// A Flate DeviceRGB image of 200 by 4 samples, each row the same 200 colours of a linear congruential sequence, drawn at its size: its 800 cells size its row converter's cache at 2,048 slots, and each colour that misses the cache, at its first sight or after another colour took its slot, is charged.
+const rowCacheMissesSource = (): Uint8Array<ArrayBuffer> => {
+  let state = 12_345;
+  const row = Array.from({ length: 600 }, () => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return state % 256;
+  });
+  return onePage('/XObject<</Im 10 0 R>>', 'q 200 0 0 4 0 0 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate('/Type/XObject/Subtype/Image/Width 200/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.from([row, row, row, row].flat())),
+    },
+  ]);
+};
+
+// One DeviceGray sample whose Decode is two names: its two items are charged before the first is found not to be a number, and the Decode is ignored with a warning.
+const nonNumberDecodeSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 4 2 2 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[/a /b]', Uint8Array.of(0x80)),
+  ]);
+
+// One DeviceGray sample whose Filter's second item is a number: its two items are charged before the chain is read and refused, and the image draws the placeholder.
+const nonNameFilterSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 4 2 2 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/AHx 5]', latin1Bytes('80>')),
+  ]);
+
+// One ASCIIHexDecode DeviceGray sample whose DecodeParms refers to object 11, null, which counts as no item and is charged nothing.
+const nullDecodeParmsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 4 2 2 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/AHx/DecodeParms 11 0 R', latin1Bytes('80>')),
+    { number: 11, body: 'null' },
+  ]);
+
+// One DeviceGray sample drawn as a square turned 45° about the device point (10, 10), a pixel corner, its half-diagonals 0.7 pixel: its box covers 4 pixels, whose centres lie 1 pixel from the corner along both axes, outside the square, so their centres are charged and tested and nothing of the image is read.
+const uncoveredImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 0.7 0.7 -0.7 0.7 10 19.3 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(0x80)),
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1504,6 +1558,12 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     shadingSource: shadingSource(),
     repeatedShadingSource: repeatedShadingSource(),
     keptFontEntriesSource: keptFontEntriesSource(),
+    longFilterNameSource: longFilterNameSource(),
+    rowCacheMissesSource: rowCacheMissesSource(),
+    nonNumberDecodeSource: nonNumberDecodeSource(),
+    nonNameFilterSource: nonNameFilterSource(),
+    nullDecodeParmsSource: nullDecodeParmsSource(),
+    uncoveredImageSource: uncoveredImageSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -1801,6 +1861,12 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     }),
     'renderPage.forwardedWarnings': rendered(inputs.forwardedWarningsSource),
     'renderPage.keptFontEntries': rendered(inputs.keptFontEntriesSource),
+    'renderPage.longFilterName': rendered(inputs.longFilterNameSource),
+    'renderPage.rowCacheMisses': drawn(inputs.rowCacheMissesSource),
+    'renderPage.nonNumberDecode': rendered(inputs.nonNumberDecodeSource),
+    'renderPage.nonNameFilter': rendered(inputs.nonNameFilterSource),
+    'renderPage.nullDecodeParms': drawn(inputs.nullDecodeParmsSource),
+    'renderPage.uncoveredImage': drawn(inputs.uncoveredImageSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
