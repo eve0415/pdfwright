@@ -112,6 +112,15 @@ const form = (number: number, paint: string, colorSpaces: string, patterns = '')
   body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 4 3]/Resources<</ColorSpace<<${colorSpaces}>>/Pattern<<${patterns}>>>>`, `${paint} 0 0 4 3 re f`),
 });
 
+// A shading resource /Sh0 with no object number, red over its Domain, in DeviceRGB.
+const SHADING = '/Sh0<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>';
+
+// A form, object `number`, whose content is `/Sh0 sh`, with `colorSpaces` as its ColorSpace resources and SHADING as its Shading resources.
+const shadingForm = (number: number, colorSpaces: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 4 3]/Resources<</ColorSpace<<${colorSpaces}>>/Shading<<${SHADING}>>>>`, '/Sh0 sh'),
+});
+
 // A page that draws `drawn` of the forms Fm1, object 100, and Fm2, object 101.
 const formsPage = (drawn: string, first: TestObject, second: TestObject, objects: ReadonlyArray<TestObject> = []): RenderedPage =>
   render(
@@ -163,6 +172,17 @@ describe('the name of a Default space', () => {
       unusableDefault('/DefaultRGB, which has no object number, in form /Fm1 (100 0 R)'),
       unusableDefault('/DefaultRGB, which has no object number, in form /Fm2 (101 0 R)'),
     ]);
+  });
+
+  it('names the Default space of a shading that sh paints by the stream whose resources list it', () => {
+    const page = formsPage('/Fm1 Do /Fm2 Do', shadingForm(100, '/DefaultRGB/DeviceGray'), shadingForm(101, '/DefaultRGB/DeviceCMYK'));
+    expect({ pixels: pixels(page), defaults: page.warnings.filter(({ kind }) => kind === 'default-space-unusable') }).toStrictEqual({
+      pixels: RED,
+      defaults: [
+        unusableDefault('/DefaultRGB, which has no object number, in form /Fm1 (100 0 R)'),
+        unusableDefault('/DefaultRGB, which has no object number, in form /Fm2 (101 0 R)'),
+      ],
+    });
   });
 
   it('names a Default space with no object number in a Type 3 glyph by the font alone when the Font resources of the page cannot be read', () => {
