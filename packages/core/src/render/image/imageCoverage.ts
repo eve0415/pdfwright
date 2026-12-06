@@ -12,40 +12,40 @@ export interface CoveredColumns {
   readonly end: number;
 }
 
-/** How far a position may lie from a line of the device grid, or from a boundary between an image's cells, and still count as on it, in device pixels for each device pixel of the coordinate's magnitude and never less than this: an edge or a pixel centre that lies on such a line is computed some units in the last place to either side of it, by arithmetic that differs between two images that share an edge and between an image's coverage and its sampling. */
+/** How far a position may lie from a line of the device grid, or from a boundary between an image's cells, and still count as on it, in device pixels for each device pixel of the target's larger side and never less than this: an edge or a pixel centre that lies on such a line is computed some units in the last place to either side of it, by arithmetic that differs between two images that share an edge and between an image's coverage and its sampling. */
 export const GRID_TOLERANCE = 1e-9;
 
-/** The tolerance, in device pixels, at device coordinate `coordinate`. */
-export const deviceTolerance = (coordinate: number): number => GRID_TOLERANCE * Math.max(1, Math.abs(coordinate));
+/** The one tolerance, in device pixels, by which every position on the page is decided to lie on a grid line: GRID_TOLERANCE times the target's larger side, so that the decision is the same at both edges of an image and at every cell boundary between them. */
+export const gridTolerance = (page: PageRender): number => GRID_TOLERANCE * Math.max(1, page.target.width, page.target.height);
 
-/** The integer nearest `value` when `value` lies within `tolerance` of it, else undefined. An image's coverage and its sampling both decide whether a position lies on a line through it, each with the tolerance in device pixels that deviceTolerance gives at the position, so that the two put a pixel centre on the same side of the image's edge. */
+/** The integer nearest `value` when `value` lies within `tolerance` of it, else undefined. An image's coverage and its sampling both decide whether a position lies on a line through it, each with the page's one tolerance in device pixels (gridTolerance), so that the two put a pixel centre on the same side of the image's edge. */
 export const gridLine = (value: number, tolerance: number): number | undefined => {
   const line = Math.round(value);
   return Math.abs(value - line) <= tolerance ? line + 0 : undefined;
 };
 
-// A device coordinate within its tolerance of a pixel centre, k + 0.5, moved onto it, else the coordinate itself.
-const onCentre = (coordinate: number): number => {
-  const line = gridLine(coordinate - 0.5, deviceTolerance(coordinate));
+// A device coordinate within `tolerance` of a pixel centre, k + 0.5, moved onto it, else the coordinate itself.
+const onCentre = (coordinate: number, tolerance: number): number => {
+  const line = gridLine(coordinate - 0.5, tolerance);
   return line === undefined ? coordinate : line + 0.5;
 };
 
-// The corners of the unit square through `toDevice`, in order round the square, each y coordinate within its tolerance of a pixel centre moved onto it and each coordinate then halved so that the difference of two of them never overflows; halving is exact, so an edge two images share on a row's centre line gives both the same halves, whatever arithmetic reached it.
-const halfCorners = ([a, b, c, d, e, f]: Matrix): ReadonlyArray<Point> =>
+// The corners of the unit square through `toDevice`, in order round the square, each y coordinate within `tolerance` of a pixel centre moved onto it and each coordinate then halved so that the difference of two of them never overflows; halving is exact, so an edge two images share on a row's centre line gives both the same halves, whatever arithmetic reached it.
+const halfCorners = ([a, b, c, d, e, f]: Matrix, tolerance: number): ReadonlyArray<Point> =>
   [
     [0, 0],
     [1, 0],
     [1, 1],
     [0, 1],
-  ].map(([u = 0, v = 0]) => ({ x: (a * u + c * v + e) * 0.5, y: onCentre(b * u + d * v + f) * 0.5 }));
+  ].map(([u = 0, v = 0]) => ({ x: (a * u + c * v + e) * 0.5, y: onCentre(b * u + d * v + f, tolerance) * 0.5 }));
 
 /**
  * The columns of device row `row` whose pixel centres lie within the unit square mapped by `toDevice` (ISO 32000-1:2008, 10.6.4: "only those pixels whose centres lie within the region shall be painted"), or undefined when the row's centre line misses it.
  * A centre on the region's boundary belongs to the side the device grid puts after it: one on a left or top edge is inside, one on a right or bottom edge outside, device y growing downwards. The rule is decided in device space, whatever the orientation of the image, so two images that share an edge share each centre on it between them, the one to the right or below taking it, even when one of them is mirrored.
- * Each edge crosses the centre line from its upper end, so that the crossing an edge gives is the same whichever image's square it bounds, and a crossing or a corner within its tolerance of a pixel centre (deviceTolerance) is moved onto it, so that the same holds when the two squares reach the edge through different arithmetic.
+ * Each edge crosses the centre line from its upper end, so that the crossing an edge gives is the same whichever image's square it bounds, and a crossing or a corner within `tolerance` device pixels of a pixel centre (gridTolerance) is moved onto it, so that the same holds when the two squares reach the edge through different arithmetic.
  */
-export const coveredColumns = (toDevice: Matrix, row: number): CoveredColumns | undefined => {
-  const corners = halfCorners(toDevice);
+export const coveredColumns = (toDevice: Matrix, row: number, tolerance: number): CoveredColumns | undefined => {
+  const corners = halfCorners(toDevice, tolerance);
   const centre = (row + 0.5) * 0.5;
   let from = Number.POSITIVE_INFINITY;
   let to = Number.NEGATIVE_INFINITY;
@@ -58,7 +58,7 @@ export const coveredColumns = (toDevice: Matrix, row: number): CoveredColumns | 
     const [upper, lower] = p.y < q.y ? [p, q] : [q, p];
     // A centre line through the upper end of an edge crosses it, and one through the lower end does not, so each vertex is crossed once.
     if (upper.y <= centre && centre < lower.y) {
-      const x = onCentre(2 * (upper.x + ((centre - upper.y) / (lower.y - upper.y)) * (lower.x - upper.x)));
+      const x = onCentre(2 * (upper.x + ((centre - upper.y) / (lower.y - upper.y)) * (lower.x - upper.x)), tolerance);
       from = Math.min(from, x);
       to = Math.max(to, x);
     }
@@ -113,9 +113,10 @@ export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (p
   return page.memory.withBytes(pixels, () => {
     const coverage = new Uint8Array(pixels);
     const width = band.right - band.left;
+    const tolerance = gridTolerance(page);
     let covered = false;
     for (let y = band.top; y < band.bottom; y++) {
-      const columns = coveredColumns(toDevice, y);
+      const columns = coveredColumns(toDevice, y, tolerance);
       if (columns === undefined) {
         continue;
       }

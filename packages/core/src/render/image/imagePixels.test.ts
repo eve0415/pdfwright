@@ -664,9 +664,9 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     );
   });
 
-  it('takes an edge within 10^-9 pixel of a row centre near device y 0 as on it, and decides one 10^-6 off by the centre alone', () => {
-    // f = 0.5 − δ on a page count + 1 tall puts the top edge at device y 0.5 + δ and the bottom edge at count + 0.5 + δ.
-    // For δ of 10^-12, 10^-10 and −10^-12, within the tolerance of 10^-9 pixel there, each edge and each boundary between samples is on a row centre, which the image takes on its top edge and leaves on its bottom edge: rows 0 to count − 1 hold samples 0 to count − 1, and row count is clear. An edge 10^-12 below the centre and not taken would leave row 0 clear and draw one row lower.
+  it("takes an edge within the page's tolerance of a row centre near device y 0 as on it, and decides one 10^-6 off on a page 3 tall by the centre alone", () => {
+    // f = 0.5 − δ on a page count + 1 tall puts the top edge at device y 0.5 + δ and the bottom edge at count + 0.5 + δ. The page's tolerance is 10^-9 of its larger side: 3 × 10^-9 on the page 3 tall and 2.001 × 10^-6 on the page 2001 tall.
+    // For δ of 10^-12, 10^-10 and −10^-12, within either tolerance, each edge and each boundary between samples is on a row centre, which the image takes on its top edge and leaves on its bottom edge: rows 0 to count − 1 hold samples 0 to count − 1, and row count is clear. An edge 10^-12 below the centre and not taken would leave row 0 clear and draw one row lower.
     // For δ of ±10^-6 in the image 2 tall, past the tolerance, the centre alone decides: below the centre, row 0 lies outside and rows 1 and 2 hold samples 0 and 1, the centre of row 2, 2.5, lying above the bottom edge at 2.5 + 10^-6; above it, rows 0 and 1 hold them.
     const offsets = ['0.499999999999', '0.4999999999', '0.500000000001'];
     expect([
@@ -679,14 +679,25 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     ]);
   });
 
-  it('takes an edge within 8 × 10^-7 pixel of a row centre near device y 800 as on it, the tolerance growing with the coordinate', () => {
+  it("takes an edge within the page's tolerance of a row centre near device y 800 as on it", () => {
     // f = 0.5 − δ on a page count + 801 tall puts the top edge at device y 800.5 + δ.
-    // The tolerance there is 10^-9 × 800.5, about 8 × 10^-7, and grows below it, so for every δ here each edge and each boundary between samples is on a row centre: rows 800 to 799 + count hold samples 0 to count − 1.
+    // The page's tolerance is 10^-9 of its larger side, 8.03 × 10^-7 on the page 803 tall and 2.801 × 10^-6 on the page 2801 tall, so for every δ here each edge and each boundary between samples is on a row centre: rows 800 to 799 + count hold samples 0 to count − 1.
     // A tolerance of 10^-9 of the sample coordinate, which lies between 0 and 2 in the image 2 tall, would leave the boundary between its samples at 801.5 + δ off row 801's centre for δ of 10^-8 and more, and the row would take sample 0 again.
     const offsets = ['0.499999999999', '0.4999999999', '0.49999999', '0.4999999', '0.4999996', '0.500000000001', '0.50000001', '0.5000001', '0.5000004'];
     expect(offsets.flatMap(f => [2, 2000].map(count => ({ f, count, rgba: strip(count + 801, count, f) })))).toStrictEqual(
       offsets.flatMap(f => [2, 2000].map(count => ({ f, count, rgba: column(count + 801, 800, 0, count) }))),
     );
+  });
+
+  it('decides both edges of an image and every boundary between its samples by the one tolerance of the page', () => {
+    // An image 2000 tall at its size by 1 0 0 2000 0 f cm. A tolerance that grew with the device coordinate would decide its top and bottom edges, or its boundaries near device y 0 and near y 800, differently, and skip a sample.
+    // On a page 2001 tall, f = 0.499999 puts the top edge at device y 0.5 + 10^-6, within the page's tolerance of 2.001 × 10^-6: rows 0 to 1999 hold samples 0 to 1999 and row 2000 is clear.
+    // On a page 800 tall, f = 0.5 − δ puts the image from device y −1200.5 + δ to 799.5 + δ, and for δ of 10^-8, 10^-7 and 4 × 10^-7, within the page's tolerance of 8 × 10^-7, row y's centre lies on the boundary above sample y + 1201, which it takes: rows 0 to 798 hold samples 1201 to 1999 and row 799, whose centre lies on the bottom edge, is clear.
+    const below = ['0.49999999', '0.4999999', '0.4999996'];
+    expect([{ f: '0.499999', rgba: strip(2001, 2000, '0.499999') }, ...below.map(f => ({ f, rgba: strip(800, 2000, f) }))]).toStrictEqual([
+      { f: '0.499999', rgba: column(2001, 0, 0, 2000) },
+      ...below.map(f => ({ f, rgba: column(800, 0, 1201, 799) })),
+    ]);
   });
 
   it('takes the side of a quarter turn for an inverse matrix a rounding away from it', () => {

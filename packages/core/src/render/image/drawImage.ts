@@ -23,7 +23,7 @@ import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { bandPixels } from '../path.ts';
 
 import { BoxReducer } from './boxReducer.ts';
-import { deviceTolerance, GRID_TOLERANCE, gridLine, imageBand, withImageCoverage } from './imageCoverage.ts';
+import { GRID_TOLERANCE, gridLine, gridTolerance, imageBand, withImageCoverage } from './imageCoverage.ts';
 import { describeImage } from './imageDescription.ts';
 import { maskWords, matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows } from './sampleRows.ts';
@@ -203,10 +203,9 @@ const smoothingOf = (grid: CellGrid, width: number, height: number, interpolate:
   rows: interpolate && grid.rows >= height,
 });
 
-/** How one axis of a plane meets the device grid: whether its coordinate grows towards device +x, or towards device +y where it does not change along x, which is the side of a cell boundary that takes a pixel centre on it; whether its cell boundaries are measured along device x, else along device y; and how much its coordinate changes for each device pixel along that direction. */
+/** How one axis of a plane meets the device grid: whether its coordinate grows towards device +x, or towards device +y where it does not change along x, which is the side of a cell boundary that takes a pixel centre on it; and how much its coordinate changes for each device pixel along that direction. */
 interface AxisSide {
   readonly ahead: boolean;
-  readonly alongX: boolean;
   readonly step: number;
 }
 
@@ -218,32 +217,32 @@ interface Ahead {
 
 // The side of an axis whose coordinate changes by `x` for each device pixel along x and by `y` along y. An `x` within the grid tolerance of zero relative to `y` counts as zero, so that a matrix a rounding away from a quarter turn takes the quarter turn's side rather than one an entry of 1e-17 decides.
 const sideOf = (x: number, y: number): AxisSide =>
-  Math.abs(x) <= GRID_TOLERANCE * Math.abs(y) ? { ahead: y > 0, alongX: false, step: Math.abs(y) } : { ahead: x > 0, alongX: true, step: Math.abs(x) };
+  Math.abs(x) <= GRID_TOLERANCE * Math.abs(y) ? { ahead: y > 0, step: Math.abs(y) } : { ahead: x > 0, step: Math.abs(x) };
 
 // The side each axis grows towards under `fromDevice`: u is the columns' coordinate and 1 − v the rows'.
 const aheadOf = ([a, b, c, d]: Matrix): Ahead => ({ columns: sideOf(a, c), rows: sideOf(-b, -d) });
 
-// The cell [k / cells, (k + 1) / cells) a coordinate falls in, for the pixel centre at device (x, y). A coordinate within the device tolerance of a boundary (deviceTolerance, at the centre's device coordinate along the axis's direction) is on it, as the image's own edges put such a centre on them (withImageCoverage), and takes the cell on the boundary's device right, or below it where the boundary runs along device x, as those edges give such a centre to the image to their right or below, whichever side of the boundary rounding left the coordinate, so that each sample keeps its own pixels whatever the image's orientation.
-const cellOf = (coordinate: number, cells: number, side: AxisSide, x: number, y: number): number => {
+// The cell [k / cells, (k + 1) / cells) a coordinate falls in. A coordinate within `tolerance` device pixels of a boundary (gridTolerance), measured along the axis's direction, is on it, as the image's own edges put such a centre on them (withImageCoverage), and takes the cell on the boundary's device right, or below it where the boundary runs along device x, as those edges give such a centre to the image to their right or below, whichever side of the boundary rounding left the coordinate, so that each sample keeps its own pixels whatever the image's orientation.
+const cellOf = (coordinate: number, cells: number, side: AxisSide, tolerance: number): number => {
   const scaled = coordinate * cells;
-  const boundary = gridLine(scaled, deviceTolerance(side.alongX ? x : y) * cells * side.step);
+  const boundary = gridLine(scaled, tolerance * cells * side.step);
   if (boundary !== undefined) {
     return side.ahead ? boundary : boundary - 1;
   }
   return Math.floor(scaled);
 };
 
-// The unit square coordinate of the pixel centre at device (x, y) as a position among a plane's window cells, clamped at the window's edges: between the cell centres, which lie at (k + 0.5) / cells, when `smooth`, and else the cell it falls in (cellOf).
-const position = (coordinate: number, cells: number, span: Span, smooth: boolean, side: AxisSide, x: number, y: number): number =>
-  Math.min(span.end - span.start - 1, Math.max(0, smooth ? coordinate * cells - 0.5 - span.start : cellOf(coordinate, cells, side, x, y) - span.start));
+// The unit square coordinate of a pixel centre as a position among a plane's window cells, clamped at the window's edges: between the cell centres, which lie at (k + 0.5) / cells, when `smooth`, and else the cell it falls in (cellOf).
+const position = (coordinate: number, cells: number, span: Span, smooth: boolean, side: AxisSide, tolerance: number): number =>
+  Math.min(span.end - span.start - 1, Math.max(0, smooth ? coordinate * cells - 0.5 - span.start : cellOf(coordinate, cells, side, tolerance) - span.start));
 
-// Writes into `out` from `at` the colour plane sampled at (u, v), the pixel centre at device (x, y), by its smoothing, its colours weighted by its alpha, and returns the alpha, from 0 to 255 as a real number.
-const sampleColour = (plane: Plane, u: number, v: number, x: number, y: number, ahead: Ahead, out: Uint8Array, at: number): number => {
+// Writes into `out` from `at` the colour plane sampled at (u, v) by its smoothing, a position within `tolerance` device pixels of a cell boundary taken as on it, its colours weighted by its alpha, and returns the alpha, from 0 to 255 as a real number.
+const sampleColour = (plane: Plane, u: number, v: number, ahead: Ahead, tolerance: number, out: Uint8Array, at: number): number => {
   const { grid, cells, smooth } = plane;
   const { window } = grid;
   const columns = window.columns.end - window.columns.start;
-  const gx = position(u, grid.columns, window.columns, smooth.columns, ahead.columns, x, y);
-  const gy = position(1 - v, grid.rows, window.rows, smooth.rows, ahead.rows, x, y);
+  const gx = position(u, grid.columns, window.columns, smooth.columns, ahead.columns, tolerance);
+  const gy = position(1 - v, grid.rows, window.rows, smooth.rows, ahead.rows, tolerance);
   const x0 = Math.floor(gx);
   const y0 = Math.floor(gy);
   const x1 = Math.min(x0 + 1, columns - 1);
@@ -274,13 +273,13 @@ const sampleColour = (plane: Plane, u: number, v: number, x: number, y: number, 
   return alpha;
 };
 
-// The alpha plane sampled at (u, v), the pixel centre at device (x, y), by its smoothing, from 0 to 255 as a real number.
-const sampleAlpha = (plane: Plane, u: number, v: number, x: number, y: number, ahead: Ahead): number => {
+// The alpha plane sampled at (u, v) by its smoothing, a position within `tolerance` device pixels of a cell boundary taken as on it, from 0 to 255 as a real number.
+const sampleAlpha = (plane: Plane, u: number, v: number, ahead: Ahead, tolerance: number): number => {
   const { grid, cells, smooth } = plane;
   const { window } = grid;
   const columns = window.columns.end - window.columns.start;
-  const gx = position(u, grid.columns, window.columns, smooth.columns, ahead.columns, x, y);
-  const gy = position(1 - v, grid.rows, window.rows, smooth.rows, ahead.rows, x, y);
+  const gx = position(u, grid.columns, window.columns, smooth.columns, ahead.columns, tolerance);
+  const gy = position(1 - v, grid.rows, window.rows, smooth.rows, ahead.rows, tolerance);
   const x0 = Math.floor(gx);
   const y0 = Math.floor(gy);
   const x1 = Math.min(x0 + 1, columns - 1);
@@ -308,6 +307,7 @@ const composite = (
     const colours = new Uint8Array(width * 4);
     const [a, b, c, d, e, f] = fromDevice;
     const ahead = aheadOf(fromDevice);
+    const tolerance = gridTolerance(page);
     for (let y = band.top; y < band.bottom; y++) {
       const centreY = y + 0.5;
       const start = (y - band.top) * width;
@@ -320,9 +320,9 @@ const composite = (
         const centreX = x + 0.5;
         const u = a * centreX + c * centreY + e;
         const v = b * centreX + d * centreY + f;
-        let opacity = sampleColour(colour, u, v, centreX, centreY, ahead, colours, at);
+        let opacity = sampleColour(colour, u, v, ahead, tolerance, colours, at);
         if (mask !== undefined) {
-          opacity = (opacity * sampleAlpha(mask, u, v, centreX, centreY, ahead)) / 255;
+          opacity = (opacity * sampleAlpha(mask, u, v, ahead, tolerance)) / 255;
         }
         if (fill !== undefined) {
           [colours[at], colours[at + 1], colours[at + 2]] = fill;
