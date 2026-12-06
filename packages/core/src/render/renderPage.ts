@@ -14,6 +14,7 @@ import { srgbColorSource } from '../color/srgbSource.ts';
 import { interpretPage, processedBytesCap } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, withCappedDocumentOperation } from '../document/documentInternals.ts';
+import { currentMeter } from '../document/operation.ts';
 import { readPageGeometry } from '../document/pageGeometry.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -63,7 +64,7 @@ export interface RenderPageOptions {
   readonly maxPixels?: number;
   /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning. */
   readonly maxRenderBytes?: number;
-  /** The most bytes the call may process, capped by the document's own limit. */
+  /** The most bytes the call may process, capped by the document's own limit; beside the content and objects read and the drawing work, each warning of the content interpreter that a render warning reports is charged one byte for each UTF-16 code unit of its detail. */
   readonly maxProcessedBytes?: number;
   /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data, with a CFF program's charset and Font DICTs, and, as reading its glyphs parses or keeps them, its cmap subtable lookups, post names and refused glyphs and, for a TrueType program, 56 bytes for each unit of the component glyphs it keeps for reuse, at most 65,536 units (3,670,016 bytes); past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
   readonly maxFontBytes?: number;
@@ -272,22 +273,35 @@ const operatorSubject = (detail: string): string => {
   return operator === undefined ? detail : `operator:${operator}`;
 };
 
-// The render warning that reports an interpreter warning, or undefined for one that says nothing was left out: an unknown operator, unbalanced marked content, a font's widths or Unicode mapping, and what optional content reading recovered from.
+// Charges reading a forwarded warning to the running operation's meter before the renderer reads it: one byte for each UTF-16 code unit of its detail, which finding its subject and key reads whole, so that a page of many such warnings is charged the work of reading them beside the content that raised them.
+const chargeRead = (detail: string): void => {
+  currentMeter().charge(detail.length);
+};
+
+// The render warning that reports an interpreter warning, charged as chargeRead charges it, or undefined for one that says nothing was left out, charged nothing: an unknown operator, unbalanced marked content, a font's widths or Unicode mapping, and what optional content reading recovered from.
 // A font's `font-unreadable` and `cmap-unavailable` for its Encoding (the other `cmap-unavailable` is the CID-to-Unicode map, which only text extraction reads) leave glyphs undrawn, a missing resource, an operator skipped for its operands, a form that draws itself and unreadable content leave what they name undrawn.
 const forwarded = (code: InspectWarningCode, detail: string): Forwarded | undefined => {
   switch (code) {
     case 'content-unreadable':
     case 'content-cycle':
+      chargeRead(detail);
       return { kind: 'content-unreadable', subject: detail };
     case 'resource-missing':
+      chargeRead(detail);
       return { kind: 'content-unreadable', subject: resourceSubject(detail) };
     case 'bad-operands':
+      chargeRead(detail);
       return { kind: 'content-unreadable', subject: operatorSubject(detail) };
     case 'font-unreadable':
+      chargeRead(detail);
       return { kind: 'font-not-drawn', subject: fontSubject(detail) ?? detail };
     case 'cmap-unavailable': {
       const subject = detail.includes(': the predefined CMap ') ? fontSubject(detail) : undefined;
-      return subject === undefined ? undefined : { kind: 'font-not-drawn', subject };
+      if (subject === undefined) {
+        return undefined;
+      }
+      chargeRead(detail);
+      return { kind: 'font-not-drawn', subject };
     }
     default:
       return undefined;
