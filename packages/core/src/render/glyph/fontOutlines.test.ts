@@ -774,10 +774,19 @@ describe('the work counter', () => {
   });
 });
 
-// A program status with its cannot-draw detail, which is prose, left out.
-type StatusSummary = { readonly kind: 'drawable' } | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason };
+// A program status with its cannot-draw and not-kept details, which are prose, left out.
+type StatusSummary = { readonly kind: 'drawable' } | { readonly kind: 'cannot-draw'; readonly reason: ProgramCannotDrawReason } | { readonly kind: 'not-kept' };
 
-const statusSummary = (status: ProgramStatus): StatusSummary => (status.kind === 'cannot-draw' ? { kind: status.kind, reason: status.reason } : status);
+const statusSummary = (status: ProgramStatus): StatusSummary => {
+  switch (status.kind) {
+    case 'cannot-draw':
+      return { kind: status.kind, reason: status.reason };
+    case 'not-kept':
+      return { kind: status.kind };
+    case 'drawable':
+      return status;
+  }
+};
 
 // The program status before and after the glyphs are read, and the result for each code of `shown`, through one fontOutlines value reading `replacement`, when given, in place of the descriptor's program.
 const readingOf = (
