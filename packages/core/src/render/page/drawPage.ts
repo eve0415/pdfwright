@@ -17,6 +17,7 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { drawImage } from '../image/drawImage.ts';
+import { ImageReads } from '../image/imageReads.ts';
 import { inverse } from '../inverseMatrix.ts';
 
 import { paintParts, paintRawPath } from './drawPath.ts';
@@ -131,6 +132,7 @@ export class PageDrawer {
       paints,
       charges: surface.charges,
       maxCoefficientBytes,
+      images: new ImageReads(document),
     };
   }
 

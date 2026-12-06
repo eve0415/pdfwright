@@ -2,6 +2,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Clip } from '../clip.ts';
 import type { RenderColours } from '../colour/renderColour.ts';
 import type { KnockoutPart } from '../composite.ts';
+import type { ImageReads } from '../image/imageReads.ts';
 import type { Bounds, DevicePath, FlatPath, GeometryWork, HeldRecords } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode } from '../scan.ts';
@@ -64,6 +65,8 @@ export interface PageRender {
   readonly charges: RenderCharges;
   /** The most bytes the coefficients of one JPEG may hold while it is decoded: the `maxCoefficientBytes` option. */
   readonly maxCoefficientBytes: number;
+  /** The call's image dictionaries read, kept by reference. */
+  readonly images: ImageReads;
 }
 
 /** Carries a RangeError a render geometry module threw for one object's arguments, so that the object can be skipped while a RangeError from anywhere else still ends the call. */

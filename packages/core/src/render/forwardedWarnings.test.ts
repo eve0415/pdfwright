@@ -174,7 +174,7 @@ describe('warnings forwarded from the interpreter', () => {
 
   describe('objects with no identity of their own', () => {
     it('keeps the missing XObject before 300 inline images, which are one warning', () => {
-      const image = 'q 10 0 0 10 10 10 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /JPXDecode ID A EI Q';
+      const image = 'q 4 0 0 4 1 1 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /JPXDecode ID A EI Q';
       const page = render({ content: `/Nope Do ${Array.from({ length: 300 }, () => image).join(' ')}` });
       expect(page.warnings).toStrictEqual([
         { kind: 'image-not-drawn', detail: "an inline image in the page's content is not drawn: its JPXDecode filter is not decoded" },

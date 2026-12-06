@@ -99,6 +99,7 @@ const expectedInputs = {
   cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
+  offPageImageArraysSource: '24dfe69d724d58cb72026ee0628d5ea51c6d334c96e4e7786e985f577338e1a6',
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
   textClipMaskSource: 'a1830c3e3dc38a537197ea6eda1cffca15962da673ac844ca21bdee3a3678ba2',
@@ -930,6 +931,25 @@ const d1ColourImageSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// A page that draws image 20, one DeviceGray sample behind an indirect Filter array of 20,000 FlateDecode filters, object 21, and a DecodeParms array of as many empty dictionaries, object 22, a thousand times wholly off the page: each draw moves it 1,000 points left of and below the page, in form 30, which form 31 draws ten times, which the page draws ten times. Nothing of the image's dictionary is read, so objects 21 and 22 are never parsed.
+const offPageImageArraysSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</G 31 0 R>>', '/G Do\n'.repeat(10), [
+    {
+      number: 20,
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter 21 0 R/DecodeParms 22 0 R', 'x'),
+    },
+    { number: 21, body: `[${'/Fl'.repeat(20_000)}]` },
+    { number: 22, body: `[${'<<>>'.repeat(20_000)}]` },
+    {
+      number: 30,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[-2000 -2000 2000 2000]/Resources<</XObject<</I 20 0 R>>>>',
+        'q 1 0 0 1 -1000 -1000 cm /I Do Q\n'.repeat(10),
+      ),
+    },
+    { number: 31, body: streamBody('/Type/XObject/Subtype/Form/BBox[-2000 -2000 2000 2000]/Resources<</XObject<</F 30 0 R>>>>', '/F Do\n'.repeat(10)) },
+  ]);
+
 // Two widgets that print, with NoView set and no appearance, whose field type Sig is found through a Parent chain of two steps, each charged PARENT_STEP_BYTES: the first through parent fields 11 and 12, read through references, and the second through direct dictionaries. A third widget whose chain reaches field 11, which the first kept, ends there without a charge.
 const parentChainSource = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
@@ -1248,6 +1268,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     cutJpegSource: cutJpegSource(),
     reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
     parentChainSource: parentChainSource(),
+    offPageImageArraysSource: offPageImageArraysSource(),
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
@@ -1452,6 +1473,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.cutJpeg': rendered(inputs.cutJpegSource),
     'renderPage.reducedSubsampledJpeg': drawn(inputs.reducedSubsampledJpegSource),
     'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
+    'renderPage.offPageImageArrays': drawn(inputs.offPageImageArraysSource),
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
     'renderPage.textClipMask': rendered(inputs.textClipMaskSource),

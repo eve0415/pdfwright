@@ -1,6 +1,5 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
-import type { StreamFilter } from '../../filter/decodeStream.ts';
 import type { SampleStream } from './imageDescription.ts';
 import type { SampleRows, SampleRowsOptions } from './sampleRows.ts';
 
@@ -11,6 +10,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { operationBudgets, withBudgets } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { readStreamFilters } from '../../filter/decodeStream.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { decodedBytes } from '../../font/fontValues.ts';
@@ -19,7 +19,6 @@ import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 
-import { readImageDescription } from './imageDescription.ts';
 import { jpegScaleOf, openSampleRows, undecodableFilter } from './sampleRows.ts';
 
 const UNLIMITED = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
@@ -55,7 +54,7 @@ const load = (images: ReadonlyArray<TestImage>, options?: LoadOptions): Loaded =
       if (object?.kind !== 'stream') {
         throw new Error(`object ${String(100 + index)} is not a stream`);
       }
-      return readImageDescription(internals, { kind: 'image', dictionary: object.dictionary, data: object.data, key: object }, false).stream;
+      return { dictionary: object.dictionary, data: object.data, key: object, filters: readStreamFilters(object, value => internals.objects.deref(value)) };
     }),
   );
   return { internals, streams };
@@ -204,9 +203,6 @@ const THREE_COMPONENT_JPEG = dcJpeg(8, 8, [3, -5, 10], 3);
 
 const hex = (bytes: Uint8Array): Uint8Array => new TextEncoder().encode(`${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`);
 
-// A chain of filters with no decode parameters.
-const chain = (...names: ReadonlyArray<string>): ReadonlyArray<StreamFilter> => names.map(name => ({ name, parameters: undefined }));
-
 describe('undecodableFilter', () => {
   it.each([
     [['DCTDecode'], undefined],
@@ -215,7 +211,7 @@ describe('undecodableFilter', () => {
     [['ASCIIHexDecode', 'DCTDecode', 'FlateDecode'], 'DCTDecode'],
   ])('judges DCTDecode decodable only as the last filter of %j, naming %s', (names, expected) => {
     // The JPEG decoder reads its data whole and decodes it to samples, so no filter can follow it.
-    expect(undecodableFilter(chain(...names))).toBe(expected);
+    expect(undecodableFilter(names)).toBe(expected);
   });
 });
 

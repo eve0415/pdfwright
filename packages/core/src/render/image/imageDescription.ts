@@ -3,12 +3,16 @@ import type { StreamFilter } from '../../filter/decodeStream.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 
+import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
-import { readStreamFilters } from '../../filter/decodeStream.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { readStreamFilterChain } from '../../filter/decodeStream.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
+import { maskWords } from './imagePlan.ts';
 import { undecodableFilter } from './sampleRows.ts';
+import { MAX_FILTER_STAGES } from './streamedFilters.ts';
 
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
@@ -19,6 +23,24 @@ const MASK = pdfName('Mask').bytes;
 const MATTE = pdfName('Matte').bytes;
 const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const INTERPOLATE = pdfName('Interpolate').bytes;
+const FILTER = pdfName('Filter').bytes;
+const DECODE_PARMS = pdfName('DecodeParms').bytes;
+
+/** The processed bytes each item of an image's or its mask's Filter, DecodeParms, Decode, colour key Mask and Matte entries is charged before the entry is read, a value that is not an array counting as one item and an absent or null one as none. */
+export const DESCRIPTION_ENTRY_BYTES = 16;
+
+/** The most items a sample stream's Filter or DecodeParms array may hold: MAX_FILTER_STAGES filters that decode and the identity Crypt filter, which comes first (ISO 32000-1:2008, 7.4.10), so that one more is never a chain that decodes. */
+export const MAX_FILTER_ENTRIES: number = MAX_FILTER_STAGES + 1;
+
+// ISO 32000-1:2008, Annex C, Table C.1: a DeviceN space has at most 32 colorants, the most components of any colour space.
+const MAX_COMPONENTS = 32;
+
+/** The most numbers a Decode or colour key Mask array may hold, two for each of the most components a colour space has, and a Matte, one for each. */
+export const MAX_DECODE_ENTRIES: number = 2 * MAX_COMPONENTS;
+export const MAX_MATTE_ENTRIES: number = MAX_COMPONENTS;
+
+/** The names of a stream's filters in decoding order, abbreviations expanded (ISO 32000-1:2008, 8.9.7, Table 94); their parameters are taken from DecodeParms by position when the stream is read (describeImage). */
+type FilterNames = ReadonlyArray<string>;
 
 /** A stream of samples: its dictionary, its encoded data, its filters with their parameters (abbreviated filter names expanded, ISO 32000-1:2008, 8.9.7, Table 94), and the object that keys its image budget charge. */
 export interface SampleStream {
@@ -36,21 +58,31 @@ export interface SampleGrid {
   readonly bitsPerComponent: number;
 }
 
-/** A soft mask image (ISO 32000-1:2008, 11.6.5.3): a DeviceGray grid of its own size and depth whose samples are alpha, with its own Decode and Matte. */
-export interface SoftMaskImage extends SampleGrid {
+/** A soft mask (ISO 32000-1:2008, 11.6.5.3) as its dictionary is read: a DeviceGray grid of its own size and depth whose samples are alpha, its filters' names, and its own Decode and Matte. */
+export interface SoftMaskEntries extends SampleGrid {
   readonly kind: 'soft-mask';
-  readonly stream: SampleStream;
+  readonly filters: FilterNames;
   /** Its Decode array as written, checked against one component later; undefined when absent. */
   readonly decode: ReadonlyArray<number> | 'malformed' | undefined;
   /** The Matte entry as written, the colour, in the parent image's colour space, the parent's samples were blended with (11.6.5.3, Table 146), checked against its components later; undefined when absent. */
   readonly matte: ReadonlyArray<number> | 'malformed' | undefined;
 }
 
-/** An explicit mask (ISO 32000-1:2008, 8.9.6.3): a stencil mask of its own size, one bit a sample, painted where its decoded sample is 0. */
-export interface StencilMaskImage extends SampleGrid {
-  readonly kind: 'stencil-mask';
+/** A soft mask image with its sample stream. */
+export interface SoftMaskImage extends Omit<SoftMaskEntries, 'filters'> {
   readonly stream: SampleStream;
+}
+
+/** An explicit mask (ISO 32000-1:2008, 8.9.6.3) as its dictionary is read: a stencil mask of its own size, one bit a sample, painted where its decoded sample is 0, and its filters' names. */
+export interface StencilMaskEntries extends SampleGrid {
+  readonly kind: 'stencil-mask';
+  readonly filters: FilterNames;
   readonly decode: ReadonlyArray<number> | 'malformed' | undefined;
+}
+
+/** An explicit mask with its sample stream. */
+export interface StencilMaskImage extends Omit<StencilMaskEntries, 'filters'> {
+  readonly stream: SampleStream;
 }
 
 /** A colour key mask (ISO 32000-1:2008, 8.9.6.4): a minimum and maximum raw sample value for each component, checked against the colour space later. */
@@ -79,6 +111,16 @@ export interface ImageDescription extends SampleGrid {
   readonly ignoredMasks: ReadonlyArray<'SMask' | 'Mask'>;
 }
 
+/** An image as its dictionary or inline parameters are read, holding no object of the document: its grid, its filters' names, Decode and Interpolate, and what masks it. */
+export interface ImageEntries extends Omit<ImageDescription, 'stream' | 'mask'> {
+  readonly kind: 'entries';
+  readonly filters: FilterNames;
+  readonly mask: SoftMaskEntries | StencilMaskEntries | ColourKeyMask | UndecodableMask | undefined;
+}
+
+/** What reading an image's dictionary gives: its entries, or the first of its filters that cannot be decoded, judged before its grid is read, since an image behind one, such as JPXDecode, may omit what the rest of its dictionary would need (8.9.5, Table 89). */
+export type ImageRead = ImageEntries | { readonly kind: 'undecodable'; readonly filter: string };
+
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
 
 const derefOf =
@@ -96,8 +138,25 @@ const positiveInteger = (value: PdfObject | undefined, name: string): number => 
   throw damaged(`the image ${name} is not a positive integer`);
 };
 
-// An array of numbers as written, 'malformed' when it is present and not an array of finite numbers, undefined when absent or null.
-const numbers = (value: PdfObject | undefined, deref: Deref): ReadonlyArray<number> | 'malformed' | undefined => {
+// The items of an entry as written: an array's, one for any other value, none for an absent or null one.
+const itemCount = (value: PdfObject | undefined): number => {
+  if (value === undefined || value.kind === 'null') {
+    return 0;
+  }
+  return value.kind === 'array' ? value.items.length : 1;
+};
+
+const chargeItems = (count: number): void => {
+  currentMeter().charge(count * DESCRIPTION_ENTRY_BYTES);
+};
+
+// An array of numbers as written, 'malformed' when it is present and not an array of finite numbers, undefined when absent or null; an array of more than `most` items, which no colour space admits, is refused as damaged before it is read, and the items of one that is not are charged first. `entry` names it for the refusal, as `its Decode`.
+const numbers = (value: PdfObject | undefined, deref: Deref, most: number, entry: string): ReadonlyArray<number> | 'malformed' | undefined => {
+  const count = itemCount(value);
+  if (count > most) {
+    throw damaged(`${entry} array has ${String(count)} entries, more than the ${String(most)} any colour space takes`);
+  }
+  chargeItems(count);
   if (value === undefined || value.kind === 'null') {
     return undefined;
   }
@@ -115,20 +174,40 @@ const numbers = (value: PdfObject | undefined, deref: Deref): ReadonlyArray<numb
   return result;
 };
 
-const sampleStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, key: WeakKey, deref: Deref): SampleStream => ({
-  dictionary,
-  data,
-  filters: readStreamFilters({ kind: 'stream', dictionary, data }, deref),
-  key,
-});
+// The names of a stream's filters, read as readStreamFilters reads them, without copying a DecodeParms dictionary. A Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items is refused with ResourceLimitError `render-filter-stages` before either is read, and their items are charged first. `whose` names the stream for the refusal, as `its`.
+const filterNames = (dictionary: PdfDictionaryEntries, data: StreamBytes, deref: Deref, whose: string): FilterNames => {
+  const filters = itemCount(deref(dictionary.get(FILTER)));
+  const parameters = itemCount(deref(dictionary.get(DECODE_PARMS)));
+  for (const [entry, count] of [
+    ['Filter', filters],
+    ['DecodeParms', parameters],
+  ] as const) {
+    if (count > MAX_FILTER_ENTRIES) {
+      throw new ResourceLimitError(
+        'render-filter-stages',
+        `${whose} ${entry} array has ${String(count)} entries, more than the ${String(MAX_FILTER_ENTRIES)} a chain of ${String(MAX_FILTER_STAGES)} filters that decode and the identity Crypt filter takes`,
+      );
+    }
+  }
+  chargeItems(filters + parameters);
+  return readStreamFilterChain({ kind: 'stream', dictionary, data }, deref).map(filter => FILTER_NAMES.get(filter.name) ?? filter.name);
+};
+
+// The names of the filters an image may name, ISO 32000-1:2008, 7.4.1, Table 6, each held once, so that a name kept is not a string of its own built from the name's bytes.
+const FILTER_NAMES: ReadonlyMap<string, string> = new Map(
+  ['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'CCITTFaxDecode', 'JBIG2Decode', 'DCTDecode', 'JPXDecode', 'Crypt'].map(
+    name => [name, name],
+  ),
+);
 
 // A value that is present: neither absent nor null, which ISO 32000-1:2008, 7.3.9 makes equivalent to absent, as a reference to no object is.
 const present = (value: PdfObject | undefined): value is PdfObject => value !== undefined && value.kind !== 'null';
 
-const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskImage | UndecodableMask => {
+const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskEntries | UndecodableMask => {
   const { dictionary } = object;
-  const stream = sampleStream(dictionary, object.data, object, deref);
-  const undecodable = undecodableFilter(stream.filters);
+  const whose = `${maskWords('soft-mask')}'s`;
+  const filters = filterNames(dictionary, object.data, deref, whose);
+  const undecodable = undecodableFilter(filters);
   if (undecodable !== undefined) {
     return { kind: 'undecodable-mask', of: 'soft-mask', filter: undecodable };
   }
@@ -139,35 +218,36 @@ const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref):
   }
   return {
     kind: 'soft-mask',
-    stream,
+    filters,
     width: positiveInteger(deref(dictionary.get(WIDTH)), 'SMask Width'),
     height: positiveInteger(deref(dictionary.get(HEIGHT)), 'SMask Height'),
     bitsPerComponent: positiveInteger(deref(dictionary.get(BITS_PER_COMPONENT)), 'SMask BitsPerComponent'),
-    decode: numbers(deref(dictionary.get(DECODE)), deref),
-    matte: numbers(deref(dictionary.get(MATTE)), deref),
+    decode: numbers(deref(dictionary.get(DECODE)), deref, MAX_DECODE_ENTRIES, `${whose} Decode`),
+    matte: numbers(deref(dictionary.get(MATTE)), deref, MAX_MATTE_ENTRIES, `${whose} Matte`),
   };
 };
 
-const stencilMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): StencilMaskImage | UndecodableMask => {
+const stencilMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): StencilMaskEntries | UndecodableMask => {
   const { dictionary } = object;
-  const stream = sampleStream(dictionary, object.data, object, deref);
-  const undecodable = undecodableFilter(stream.filters);
+  const whose = `${maskWords('stencil-mask')}'s`;
+  const filters = filterNames(dictionary, object.data, deref, whose);
+  const undecodable = undecodableFilter(filters);
   if (undecodable !== undefined) {
     return { kind: 'undecodable-mask', of: 'stencil-mask', filter: undecodable };
   }
   const bits = deref(dictionary.get(BITS_PER_COMPONENT));
   return {
     kind: 'stencil-mask',
-    stream,
+    filters,
     width: positiveInteger(deref(dictionary.get(WIDTH)), 'Mask Width'),
     height: positiveInteger(deref(dictionary.get(HEIGHT)), 'Mask Height'),
     // ISO 32000-1:2008, 8.9.6.3: the mask is an image mask, whose BitsPerComponent, if present, is 1 (Table 89).
     bitsPerComponent: bits === undefined ? 1 : positiveInteger(bits, 'Mask BitsPerComponent'),
-    decode: numbers(deref(dictionary.get(DECODE)), deref),
+    decode: numbers(deref(dictionary.get(DECODE)), deref, MAX_DECODE_ENTRIES, `${whose} Decode`),
   };
 };
 
-const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean): Pick<ImageDescription, 'mask' | 'ignoredMasks'> => {
+const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean): Pick<ImageEntries, 'mask' | 'ignoredMasks'> => {
   // ISO 32000-1:2008, Table 89: an image with both SMask and Mask uses SMask; an inline image has neither an SMask nor a Mask stream, being unable to refer to an object.
   // An SMask that is not a stream, the type Table 89 requires, is ignored as if absent, and the Mask is then read.
   const ignoredMasks: Array<'SMask' | 'Mask'> = [];
@@ -184,7 +264,7 @@ const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean)
   if (mask?.kind === 'stream') {
     return { mask: inline ? undefined : stencilMask(mask, deref), ignoredMasks };
   }
-  const ranges = numbers(mask, deref);
+  const ranges = numbers(mask, deref, MAX_DECODE_ENTRIES, 'its colour key Mask');
   if (ranges === 'malformed') {
     ignoredMasks.push('Mask');
   }
@@ -192,30 +272,101 @@ const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean)
 };
 
 /**
- * Reads what an image paint draws from an image XObject's dictionary or an inline image's parameters, whose keys arrive expanded and whose filter names are expanded here (ISO 32000-1:2008, 8.9.7, Tables 93 and 94).
- * Throws ParseError `image-invalid` for a Width, Height or BitsPerComponent that is not a positive integer, and what reading the filters throws for a malformed Filter or DecodeParms; a BitsPerComponent of an unsupported depth and a malformed Decode are left for the caller to judge.
+ * Reads what an image paint draws from an image XObject's dictionary or an inline image's parameters, whose keys arrive expanded and whose filter names are expanded here (ISO 32000-1:2008, 8.9.7, Tables 93 and 94), and from its SMask or Mask stream; what it gives holds no object of the document, so that it can be kept and its streams taken again from the image (describeImage).
+ * The image's filters are judged first, and the first that cannot be decoded is given before anything else is read. Each item of a Filter, DecodeParms, Decode, colour key Mask or Matte entry is charged DESCRIPTION_ENTRY_BYTES before the entry is read; a Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items throws ResourceLimitError `render-filter-stages`, and a Decode or colour key Mask array of more than MAX_DECODE_ENTRIES numbers or a Matte of more than MAX_MATTE_ENTRIES ParseError `image-invalid`, each before its items are read.
+ * Throws ParseError `image-invalid` for a Width, Height or BitsPerComponent that is not a positive integer, and what reading the filters throws for a malformed Filter or DecodeParms; a BitsPerComponent of an unsupported depth and a Decode of another length are left for the caller to judge.
  */
-export const readImageDescription = (
+export const readImageEntries = (
   document: DocumentInternals,
-  source:
-    | { readonly kind: 'image'; readonly dictionary: PdfDictionaryEntries; readonly data: StreamBytes; readonly key: WeakKey }
-    | { readonly kind: 'inline-image'; readonly parameters: PdfDictionaryEntries; readonly data: StreamBytes },
+  dictionary: PdfDictionaryEntries,
+  data: StreamBytes,
   stencil: boolean,
-): ImageDescription => {
+  inline: boolean,
+): ImageRead => {
   const deref = derefOf(document);
-  const dictionary = source.kind === 'image' ? source.dictionary : source.parameters;
-  const key = source.kind === 'image' ? source.key : source.data;
+  const filters = filterNames(dictionary, data, deref, 'its');
+  const undecodable = undecodableFilter(filters);
+  if (undecodable !== undefined) {
+    return { kind: 'undecodable', filter: undecodable };
+  }
   const bits = deref(dictionary.get(BITS_PER_COMPONENT));
   const interpolation = deref(dictionary.get(INTERPOLATE));
   return {
-    stream: sampleStream(dictionary, source.data, key, deref),
+    kind: 'entries',
+    filters,
     stencil,
     width: positiveInteger(deref(dictionary.get(WIDTH)), 'Width'),
     height: positiveInteger(deref(dictionary.get(HEIGHT)), 'Height'),
     // ISO 32000-1:2008, Table 89: an image mask's BitsPerComponent, if present, is 1.
     bitsPerComponent: stencil && bits === undefined ? 1 : positiveInteger(bits, 'BitsPerComponent'),
-    decode: numbers(deref(dictionary.get(DECODE)), deref),
+    decode: numbers(deref(dictionary.get(DECODE)), deref, MAX_DECODE_ENTRIES, 'its Decode'),
     interpolate: interpolation?.kind === 'boolean' && interpolation.value,
-    ...(stencil ? { mask: undefined, ignoredMasks: [] } : maskOf(dictionary, deref, source.kind === 'inline-image')),
+    ...(stencil ? { mask: undefined, ignoredMasks: [] } : maskOf(dictionary, deref, inline)),
+  };
+};
+
+// A sample stream whose filters are `names`, each with the item at its position in DecodeParms (ISO 32000-1:2008, 7.3.8.2, Table 5), read as readStreamFilters reads it, each a dictionary or null as filterNames found them.
+const sampleStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, key: WeakKey, names: FilterNames, deref: Deref): SampleStream => {
+  const parameters = deref(dictionary.get(DECODE_PARMS));
+  return {
+    dictionary,
+    data,
+    key,
+    filters: names.map((name, index) => {
+      const item = parameters?.kind === 'array' ? deref(parameters.items[index]) : index === 0 ? parameters : undefined;
+      return { name, parameters: item?.kind === 'dictionary' ? item.entries : undefined };
+    }),
+  };
+};
+
+// The stream of an image's SMask or Mask entry, which readImageEntries found to be a stream in the same revision of the document's objects.
+const maskStream = (dictionary: PdfDictionaryEntries, mask: SoftMaskEntries | StencilMaskEntries, deref: Deref): SampleStream => {
+  const object = deref(dictionary.get(mask.kind === 'soft-mask' ? SMASK : MASK));
+  if (object?.kind !== 'stream') {
+    throw damaged(`${maskWords(mask.kind)} is not a stream`);
+  }
+  return sampleStream(object.dictionary, object.data, object, mask.filters, deref);
+};
+
+/**
+ * The description of an image whose dictionary or inline parameters gave `entries` in the current revision of the document's objects: its sample stream taken from `source`, the image budget keyed to `source.key`, the stream object or an inline image's data, and its SMask or Mask stream taken again from the dictionary, each filter's parameters read from DecodeParms by position, so that no array is read again.
+ */
+export const describeImage = (
+  document: DocumentInternals,
+  entries: ImageEntries,
+  source: { readonly dictionary: PdfDictionaryEntries; readonly data: StreamBytes; readonly key: WeakKey },
+): ImageDescription => {
+  const deref = derefOf(document);
+  const { mask } = entries;
+  return {
+    stream: sampleStream(source.dictionary, source.data, source.key, entries.filters, deref),
+    stencil: entries.stencil,
+    width: entries.width,
+    height: entries.height,
+    bitsPerComponent: entries.bitsPerComponent,
+    decode: entries.decode,
+    interpolate: entries.interpolate,
+    mask:
+      mask?.kind === 'soft-mask'
+        ? {
+            kind: 'soft-mask',
+            stream: maskStream(source.dictionary, mask, deref),
+            width: mask.width,
+            height: mask.height,
+            bitsPerComponent: mask.bitsPerComponent,
+            decode: mask.decode,
+            matte: mask.matte,
+          }
+        : mask?.kind === 'stencil-mask'
+          ? {
+              kind: 'stencil-mask',
+              stream: maskStream(source.dictionary, mask, deref),
+              width: mask.width,
+              height: mask.height,
+              bitsPerComponent: mask.bitsPerComponent,
+              decode: mask.decode,
+            }
+          : mask,
+    ignoredMasks: entries.ignoredMasks,
   };
 };

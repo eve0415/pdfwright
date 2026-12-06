@@ -1,6 +1,6 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { PageRender, PartCoverage } from '../page/pageRender.ts';
-import type { Point } from '../path.ts';
+import type { Bounds, Point } from '../path.ts';
 
 import { clipCoverage } from '../clip.ts';
 import { GeometryError } from '../page/pageRender.ts';
@@ -52,11 +52,12 @@ export const coveredColumns = (toDevice: Matrix, row: number): CoveredColumns | 
   return { first: Math.ceil(from - 0.5) + 0, end: Math.ceil(to - 0.5) + 0 };
 };
 
+const clamp = (value: number, size: number): number => Math.min(size, Math.max(0, value));
+
 /**
- * Calls `use` with the coverage of an image whose unit square `toDevice` maps, under the clip of the paint being drawn, or with undefined when it covers no pixel: 255 for each pixel whose centre the square covers (coveredColumns) and 0 for every other, with no averaging over the pixel's area (ISO 32000-1:2008, 10.6.4), then multiplied by the clip's rectangle's area in each pixel and by its mask, so the clip's edges stay anti-aliased while images that abut leave no seam between them.
- * It charges the band's cells twice before computing it, once for the centres tested and once for the clip multiplied in, and reserves its buffer, one byte a band pixel, with the memory until `use` returns, a throw included. A corner of the square that is not finite throws GeometryError.
+ * The pixels an image whose unit square `toDevice` maps may cover under the clip of the paint being drawn: the pixel box of the square's corners within the clip's rectangle, its mask's bounds and the target, empty when the image lies wholly off the page or under an empty clip. It charges and reserves nothing. A corner of the square that is not finite throws GeometryError.
  */
-export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (part: PartCoverage | undefined) => T): T => {
+export const imageBand = (page: PageRender, toDevice: Matrix): Bounds => {
   const [a, b, c, d, e, f] = toDevice;
   const xs = [e, a + e, a + c + e, c + e];
   const ys = [f, b + f, b + d + f, d + f];
@@ -64,14 +65,28 @@ export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (p
     throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
   }
   const { clip, target } = page;
+  // The square's box is clamped to the target before it is rounded to pixels, so that a corner far off the page, past 2^53 pixels, gives an empty band rather than bounds that are not safe integers; clamping to integers changes nothing the target keeps.
   let band = intersectBounds(
-    pixelBounds({ left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }),
+    pixelBounds({
+      left: clamp(Math.min(...xs), target.width),
+      top: clamp(Math.min(...ys), target.height),
+      right: clamp(Math.max(...xs), target.width),
+      bottom: clamp(Math.max(...ys), target.height),
+    }),
     pixelBounds(clip.rect),
   );
   if (clip.mask !== undefined) {
     band = intersectBounds(band, clip.mask.bounds);
   }
-  band = intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
+  return intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
+};
+
+/**
+ * Calls `use` with the coverage of an image whose unit square `toDevice` maps, under the clip of the paint being drawn, or with undefined when it covers no pixel: 255 for each pixel of its band (imageBand) whose centre the square covers (coveredColumns) and 0 for every other, with no averaging over the pixel's area (ISO 32000-1:2008, 10.6.4), then multiplied by the clip's rectangle's area in each pixel and by its mask, so the clip's edges stay anti-aliased while images that abut leave no seam between them.
+ * It charges the band's cells twice before computing it, once for the centres tested and once for the clip multiplied in, and reserves its buffer, one byte a band pixel, with the memory until `use` returns, a throw included. A corner of the square that is not finite throws GeometryError.
+ */
+export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (part: PartCoverage | undefined) => T): T => {
+  const band = imageBand(page, toDevice);
   const pixels = bandPixels(band);
   if (pixels === 0) {
     return use(undefined);
@@ -97,7 +112,7 @@ export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (p
     if (!covered) {
       return use(undefined);
     }
-    clipCoverage(clip, band, coverage, 'unclipped');
+    clipCoverage(page.clip, band, coverage, 'unclipped');
     return use({ band, coverage });
   });
 };

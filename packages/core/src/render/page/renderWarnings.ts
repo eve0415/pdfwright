@@ -4,7 +4,7 @@
  * - `font-not-drawn`: a font whose glyphs, or some of them, are drawn as grey boxes, since neither its program nor one from `fontProvider` gives their outlines, or a font, or a part of one, that could not be read, or whose predefined Encoding CMap is not available, so that its text is drawn from what could be read or not drawn, its subject being the font's key whichever of the renderer and the content interpreter found it;
  * - `image-not-drawn`: an image drawn as a grey placeholder because its data cannot be decoded: a JPXDecode, JBIG2Decode or CCITTFaxDecode filter or another filter that cannot be decoded, a BitsPerComponent that is not 1, 2, 4, 8 or 16, or 16 bits in a space that reads indices;
  * - `image-damaged`: an image whose data or dictionary is damaged: a Decode array or colour key that is not two finite numbers per component, an SMask or Mask of a type the specification does not allow, or a soft mask's Matte of the wrong length, which is ignored, data that ends or fails after some rows, which are drawn and the rest left undrawn, or an image that cannot be read at all, drawn as a grey placeholder, or an image that is not an image mask in a `d1` glyph procedure, which is not drawn;
- * - `image-over-limit`: an image drawn as a grey placeholder because decoding or drawing it would pass a limit that bounds one image: `maxDecodedBytes` for the filters before a DCTDecode filter, decoded whole, `maxCoefficientBytes` for a JPEG not drawn reduced far enough to be decoded at an eighth of its size, a decoder's own limits, more than 32 filters that decode (`render-filter-stages`), or `maxRenderBytes` for its buffers;
+ * - `image-over-limit`: an image drawn as a grey placeholder because decoding or drawing it would pass a limit that bounds one image: `maxDecodedBytes` for the filters before a DCTDecode filter, decoded whole, `maxCoefficientBytes` for a JPEG not drawn reduced far enough to be decoded at an eighth of its size, a decoder's own limits, more than 32 filters that decode or a Filter or DecodeParms array of more than 33 items (`render-filter-stages`), or `maxRenderBytes` for its buffers;
  * each image warning is one for each image XObject, named by its XObject resource name and reference (`image /Im1 (12 0 R)`), and one for the inline images, and the image XObjects with no object number, of each content stream, named by the stream that holds them (the page's content, a form, the glyph procedures of a Type 3 font or an annotation's appearance), and each entry of its dictionary ignored as written, and damage to its mask's data, gives an `image-damaged` of its own beside them, the mask's naming it;
  * - `transparency-approximated`: a transparency group drawn directly at its folded alpha, named by its reference; a paint under a soft mask drawn unmasked, one warning for each mask group, named by its reference, and one for the masks with no group of each content stream; or a blend mode drawn as Normal, one warning for each blend mode;
  * - `shading-approximated`: a shading or shading pattern drawn in one flat colour, named by its resource name and reference, one warning for each; the shadings or shading patterns with no object number are one warning for each content stream, which names the stream and the first one's name;
@@ -49,8 +49,8 @@ export const MAX_RENDER_WARNINGS = 256;
 // The most code points a kept warning's subject and detail hold.
 const MAX_WARNING_CHARACTERS = 256;
 
-// The first MAX_WARNING_CHARACTERS code points of `text`, rebuilt from them, since a slice of a string can keep the whole string alive.
-const cut = (text: string): string =>
+/** The first 256 code points of `text`, as a kept warning's subject and detail hold, rebuilt from them, since a slice of a string can keep the whole string alive. */
+export const cutWarningText = (text: string): string =>
   text.length <= MAX_WARNING_CHARACTERS
     ? text
     : Array.from(text.slice(0, 2 * MAX_WARNING_CHARACTERS))
@@ -58,7 +58,7 @@ const cut = (text: string): string =>
         .join('');
 
 // The key a warning is deduplicated under: its kind and its subject cut as kept.
-const keyOf = (kind: RenderWarningKind, subject: string): string => `${kind}\u0000${cut(subject)}`;
+const keyOf = (kind: RenderWarningKind, subject: string): string => `${kind}\u0000${cutWarningText(subject)}`;
 
 // A kept warning, its key, and whether it reports what the content interpreter found, which a renderer warning never displaces.
 interface Kept {
@@ -105,7 +105,7 @@ export class RenderWarnings {
         this.keys.delete(removed.key);
       }
     }
-    const kept = cut(detail);
+    const kept = cutWarningText(detail);
     const entry: Kept = { key, warning: reason === undefined ? { kind, detail: kept } : { kind, detail: kept, reason }, forwarded };
     this.keys.set(key, entry);
     this.kept.push(entry);
@@ -151,7 +151,7 @@ export class PendingWarnings {
       return;
     }
     if (this.first.size < MAX_RENDER_WARNINGS) {
-      this.first.set(key, { kind, subject: cut(subject), detail: cut(detail), reason });
+      this.first.set(key, { kind, subject: cutWarningText(subject), detail: cutWarningText(detail), reason });
     } else {
       this.past++;
     }

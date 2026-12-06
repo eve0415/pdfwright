@@ -1,5 +1,6 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { ImageDescription } from './imageDescription.ts';
 
@@ -13,7 +14,7 @@ import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
-import { readImageDescription } from './imageDescription.ts';
+import { describeImage, readImageEntries } from './imageDescription.ts';
 
 const internalsWith = (objects: ReadonlyArray<TestObject>): DocumentInternals => {
   const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
@@ -21,6 +22,20 @@ const internalsWith = (objects: ReadonlyArray<TestObject>): DocumentInternals =>
     throw new Error('the document has no internals');
   }
   return internals;
+};
+
+// The description of an image read from its dictionary or inline parameters, as drawing reads it; an image behind a filter that is not decoded has none.
+const readDescription = (
+  internals: DocumentInternals,
+  source: { readonly dictionary: PdfDictionaryEntries; readonly data: StreamBytes; readonly key: WeakKey },
+  stencil: boolean,
+  inline: boolean,
+): ImageDescription => {
+  const read = readImageEntries(internals, source.dictionary, source.data, stencil, inline);
+  if (read.kind === 'undecodable') {
+    throw new Error(`the image is behind ${read.filter}, which is not decoded`);
+  }
+  return describeImage(internals, read, source);
 };
 
 // The description of the image XObject `number` of a document of `objects`.
@@ -31,7 +46,7 @@ const describeXObject = (objects: ReadonlyArray<TestObject>, number: number, ste
     if (object?.kind !== 'stream') {
       throw new Error(`object ${String(number)} is not a stream`);
     }
-    return readImageDescription(internals, { kind: 'image', dictionary: object.dictionary, data: object.data, key: object }, stencil);
+    return readDescription(internals, { dictionary: object.dictionary, data: object.data, key: object }, stencil, false);
   });
 
 const image = (dictionary: string, number = 100): TestObject => ({ number, body: streamBody(dictionary, 'abcdef') });
@@ -47,7 +62,7 @@ const describeInline = (
   objects: ReadonlyArray<TestObject> = [],
   data = Uint8Array.of(1, 2, 3),
   stencil = false,
-): ImageDescription => inOperation(() => readImageDescription(internalsWith(objects), { kind: 'inline-image', parameters, data }, stencil));
+): ImageDescription => inOperation(() => readDescription(internalsWith(objects), { dictionary: parameters, data, key: data }, stencil, true));
 
 const filterNames = (description: ImageDescription): ReadonlyArray<string> => description.stream.filters.map(filter => filter.name);
 
@@ -55,7 +70,7 @@ const readRealWidth = (): ImageDescription => describeInline(entries({ Width: pd
 
 const readNumberFilter = (): ImageDescription => describeXObject([image('/Width 1/Height 1/BitsPerComponent 8/Filter 5')], 100);
 
-describe('readImageDescription', () => {
+describe('readImageEntries and describeImage', () => {
   it("reads an image XObject's grid, Decode and filters, keyed to its stream object", () => {
     const description = inOperation(() => {
       const internals = internalsWith([
@@ -65,7 +80,7 @@ describe('readImageDescription', () => {
       if (object?.kind !== 'stream') {
         throw new Error('object 100 is not a stream');
       }
-      const read = readImageDescription(internals, { kind: 'image', dictionary: object.dictionary, data: object.data, key: object }, false);
+      const read = readDescription(internals, { dictionary: object.dictionary, data: object.data, key: object }, false, false);
       return { read, object };
     });
     const { read, object } = description;
@@ -86,13 +101,21 @@ describe('readImageDescription', () => {
   it("expands the abbreviated filter names an inline image's parameters give (ISO 32000-1:2008, 8.9.7, Table 94), keyed to its data", () => {
     const data = Uint8Array.of(9, 8, 7);
     const read = describeInline(
-      entries({ Width: pdfInteger(1), Height: pdfInteger(3), BitsPerComponent: pdfInteger(8), Filter: names('AHx', 'A85', 'LZW', 'Fl', 'RL', 'CCF', 'DCT') }),
+      entries({ Width: pdfInteger(1), Height: pdfInteger(3), BitsPerComponent: pdfInteger(8), Filter: names('AHx', 'A85', 'LZW', 'Fl', 'RL', 'DCT') }),
       [],
       data,
     );
-    expect(filterNames(read)).toStrictEqual(['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'CCITTFaxDecode', 'DCTDecode']);
+    expect(filterNames(read)).toStrictEqual(['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'DCTDecode']);
     expect([read.width, read.height, read.bitsPerComponent]).toStrictEqual([1, 3, 8]);
     expect(read.stream.key).toBe(data);
+  });
+
+  it('gives the first filter that is not decoded, abbreviated as CCF, before reading a grid the image leaves out (ISO 32000-1:2008, 8.9.5, Table 89)', () => {
+    const parameters = entries({ Width: pdfInteger(1), Filter: names('Fl', 'CCF', 'JPXDecode') });
+    expect(inOperation(() => readImageEntries(internalsWith([]), parameters, Uint8Array.of(1), false, true))).toStrictEqual({
+      kind: 'undecodable',
+      filter: 'CCITTFaxDecode',
+    });
   });
 
   it('gives an image mask a BitsPerComponent of 1 when it has none, keeps one it gives for the caller to judge, and reads no mask for it (ISO 32000-1:2008, Table 89)', () => {

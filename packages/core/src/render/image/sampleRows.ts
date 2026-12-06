@@ -36,8 +36,8 @@ const UNDECODED_IMAGE_FILTERS: ReadonlySet<string> = new Set(['JPXDecode', 'JBIG
 const STREAM_FILTERS: ReadonlySet<string> = new Set(['FlateDecode', 'LZWDecode', 'ASCIIHexDecode', 'ASCII85Decode', 'RunLengthDecode', 'Crypt']);
 
 /** The first filter of a chain that cannot be decoded here: JPXDecode, JBIG2Decode, CCITTFaxDecode, a filter this library does not implement, or DCTDecode anywhere but last; undefined when every filter can be. */
-export const undecodableFilter = (filters: ReadonlyArray<StreamFilter>): string | undefined => {
-  for (const [index, { name }] of filters.entries()) {
+export const undecodableFilter = (filters: ReadonlyArray<string>): string | undefined => {
+  for (const [index, name] of filters.entries()) {
     if (UNDECODED_IMAGE_FILTERS.has(name) || (name !== 'DCTDecode' && !STREAM_FILTERS.has(name)) || (name === 'DCTDecode' && index !== filters.length - 1)) {
       return name;
     }
@@ -251,7 +251,7 @@ const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInt
 export const openSampleRows = (document: DocumentInternals, stream: SampleStream, options: SampleRowsOptions): SampleRows => {
   const { filters } = stream;
   const deref: Deref = value => (value?.kind === 'reference' ? document.objects.deref(value) : value);
-  const undecodable = undecodableFilter(filters);
+  const undecodable = undecodableFilter(filters.map(({ name }) => name));
   if (undecodable !== undefined) {
     return { kind: 'undecodable', filter: undecodable };
   }

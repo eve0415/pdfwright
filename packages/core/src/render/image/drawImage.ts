@@ -1,6 +1,5 @@
 import type { DrawShape, PaintEvent } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { ColourConverter, SampleRowConverter } from '../colour/renderColour.ts';
 import type { PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Srgb } from '../page/paintColour.ts';
@@ -14,18 +13,18 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { readStreamFilters } from '../../filter/decodeStream.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
+import { bandPixels } from '../path.ts';
 
 import { BoxReducer } from './boxReducer.ts';
-import { withImageCoverage } from './imageCoverage.ts';
-import { readImageDescription } from './imageDescription.ts';
+import { imageBand, withImageCoverage } from './imageCoverage.ts';
+import { describeImage } from './imageDescription.ts';
 import { maskWords, matteCodes, planOf } from './imagePlan.ts';
-import { openSampleRows, undecodableFilter } from './sampleRows.ts';
+import { openSampleRows } from './sampleRows.ts';
 import { alphaRow, colourKeyRow, rowBytes, unblendRow, unpackRow } from './samples.ts';
 
 /**
@@ -416,6 +415,7 @@ const readingBytes = (cells: number, channels: number, samples: number, packedRo
 
 /**
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
+ * An image wholly off the page or under an empty clip draws nothing and nothing of it is read (imageBand). Its dictionary is read through the call's ImageReads, once in a call for an image XObject, and its streams taken from the paint (describeImage).
  * Its coverage is computed first, the pixels whose centres the unit square mapped by `toDevice` covers under the clip (withImageCoverage, ISO 32000-1:2008, 10.6.4), so that images that abut leave no seam and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells through the inverse of `toDevice` (smoothingOf): along an axis drawn at its size or enlarged, the nearest sample, or bilinearly between the samples when the image's Interpolate is true (8.9.5.3); along a reduced axis, the cell it falls in. A mask is sampled by its image's Interpolate. The result is composited at the paint's alpha.
  * A stencil mask paints its fill colour where its decoded sample is 0, and nothing where the fill paints nothing. An SMask (11.6.5.3) gives alpha, a Matte being removed from the colours of an image of its size; a Mask stream is a stencil of its own size (8.9.6.3), and a Mask array a colour key on the raw samples (8.9.6.4); a mask of another size than its image is reduced onto a grid of its own.
  * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the same pixels at the paint's alpha, with one warning per image and cause: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn, and for each entry ignored as written and for damage to its mask's data, which its detail names, each a cause of its own. An image that is not a stencil mask is not drawn in a d1 glyph procedure, with `image-damaged` (9.6.5, Table 113). The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
@@ -430,6 +430,10 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   if (fromDevice === undefined || !toDevice.every(value => Number.isFinite(value))) {
     throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
   }
+  // An image wholly off the page or under an empty clip draws nothing, and nothing of it is read.
+  if (bandPixels(imageBand(page, toDevice)) === 0) {
+    return;
+  }
   const named = naming(page, image);
   // An entry ignored as written, and damage to its mask's data, are each their own cause of `image-damaged`, keyed apart from the image's other warnings, so that one hides no other; the subject puts the cause first, so a subject cut to its first code points keeps it. The other kinds keep one subject for each image.
   const warn = (kind: ImageWarning, why: string, reason?: string, entry?: IgnoredEntry | 'mask-data' | 'd1-glyph'): void => {
@@ -441,22 +445,29 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     warn('image-damaged', 'a d1 glyph procedure may paint an image mask but no other image (9.6.5, Table 113)', undefined, 'd1-glyph');
     return;
   }
-  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? page.document.objects.deref(value) : value);
-  // A filter that cannot be decoded is judged first, since an image behind one, such as JPXDecode, may omit what the rest of its dictionary would need (8.9.5, Table 89).
+  const source =
+    shape.kind === 'image'
+      ? { dictionary: shape.image.dictionary, data: shape.image.data, key: shape.image }
+      : { dictionary: shape.parameters, data: shape.image.data, key: shape.image.data };
+  const reading = page.images.read(
+    shape.kind === 'image' ? shape.reference : undefined,
+    source.dictionary,
+    source.data,
+    stencil,
+    shape.kind === 'inline-image',
+  );
+  if (reading.kind !== 'entries') {
+    if (reading.kind === 'undecodable') {
+      warn('image-not-drawn', `its ${reading.filter} filter is not decoded`);
+    } else {
+      warn(reading.warning, reading.why, reading.reason);
+    }
+    placeholder(page, toDevice, alpha);
+    return;
+  }
   let description: ImageDescription;
   try {
-    const undecodable = undecodableFilter(
-      readStreamFilters(shape.kind === 'image' ? shape.image : { kind: 'stream', dictionary: shape.parameters, data: shape.image.data }, deref),
-    );
-    if (undecodable !== undefined) {
-      warn('image-not-drawn', `its ${undecodable} filter is not decoded`);
-      placeholder(page, toDevice, alpha);
-      return;
-    }
-    description =
-      shape.kind === 'image'
-        ? readImageDescription(page.document, { kind: 'image', dictionary: shape.image.dictionary, data: shape.image.data, key: shape.image }, stencil)
-        : readImageDescription(page.document, { kind: 'inline-image', parameters: shape.parameters, data: shape.image.data }, stencil);
+    description = describeImage(page.document, reading, source);
   } catch (error: unknown) {
     if (!(error instanceof ParseError)) {
       throw error;
