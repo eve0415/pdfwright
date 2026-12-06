@@ -87,6 +87,7 @@ const expectedInputs = {
   shadingFunctionArraySource: '7cb2a5a5f7337908dbb864bfdb8e5ebcd0a95dfd6374fbd2ccdb758902dc67ee',
   sharedFontProgramSource: '0ae5063ab41ab0dd4bef025a638f0d78fcf363fb3f54aa051a6fa5605c3dc058',
   evictedFontProgramSource: 'f59347780744d5219d91c5f77066157e6a23974cfa33fd69aaf8e816647613b9',
+  forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -684,6 +685,21 @@ const refusedShadingBuildSource = (): Uint8Array<ArrayBuffer> =>
 // 13,108 triangles filled under a clip whose right side is at 1.5: each clips to 5 segments, so clipping the fill would hold 65,540 segments, past the 65,536 a path holds, and gives up after charging what it emitted.
 const clippedFillLimitSource = (): Uint8Array<ArrayBuffer> => renderSource('', `0 0 1.5 30 re W n 1 0 0 rg ${'0.5 0 m 3 0.5 l 0.5 1 l h '.repeat(13_108)}f`);
 
+// A page with a CropBox 10 by 6 whose content is 40 Tw operators without operands: the interpreter reports each as unreadable content, and the render forwards each warning and charges its detail's length.
+const forwardedWarningsSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/CropBox[0 0 10 6]/Resources<<>>/Contents 4 0 R>>' },
+        { number: 4, body: streamBody('', 'Tw '.repeat(40)) },
+      ],
+    },
+  ]).bytes;
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -856,6 +872,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     failedShadingFunctionSource: failedShadingFunctionSource(),
     refusedShadingBuildSource: refusedShadingBuildSource(),
     clippedFillLimitSource: clippedFillLimitSource(),
+    forwardedWarningsSource: forwardedWarningsSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -1032,6 +1049,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.shadingFunctionArray': rendered(inputs.shadingFunctionArraySource),
     'renderPage.sharedFontProgram': rendered(inputs.sharedFontProgramSource),
     'renderPage.evictedFontProgram': rendered(inputs.evictedFontProgramSource, { maxFontBytes: EVICTED_ROOM }),
+    'renderPage.forwardedWarnings': rendered(inputs.forwardedWarningsSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

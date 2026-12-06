@@ -81,6 +81,7 @@
     "renderPage.clippedKnockout": 4901,
     "renderPage.shadingFunctionArray": 10592,
     "renderPage.sharedFontProgram": 11870,
-    "renderPage.evictedFontProgram": 19574
+    "renderPage.evictedFontProgram": 19574,
+    "renderPage.forwardedWarnings": 1943
   }
 }
