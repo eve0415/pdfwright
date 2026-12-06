@@ -1297,10 +1297,12 @@ const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: bo
   let scale: JpegScale = requestedScale ?? 'full';
   // Null takes the default, as it does for the other limits.
   const requestedSteps = options.maxDecodeSteps ?? undefined;
+  // The options are validated in the order the limits list them, so that an invalid maxRowBytes is named before an invalid maxDecodedBytes.
+  const maxRowBytes = positiveInteger(options.maxRowBytes, 4 * 1024 * 1024, 'maxRowBytes');
   const maxDecodedBytes = positiveInteger(options.maxDecodedBytes, 16 * 1024 * 1024, 'maxDecodedBytes');
   const limits: Limits = {
     blockSize: scale === 'eighth' ? 1 : 8,
-    maxRowBytes: positiveInteger(options.maxRowBytes, 4 * 1024 * 1024, 'maxRowBytes'),
+    maxRowBytes,
     maxDecodedBytes,
     maxSampleBytes: rowByRow ? Number.MAX_SAFE_INTEGER : maxDecodedBytes,
     maxCoefficientBytes: positiveInteger(options.maxCoefficientBytes, 32 * 1024 * 1024, 'maxCoefficientBytes'),

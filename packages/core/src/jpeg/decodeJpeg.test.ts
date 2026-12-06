@@ -1852,6 +1852,12 @@ describe('jpeg multi-scan limits', () => {
     expect(stepsFailure(() => decodeJpeg(commented(fits + 1), options))).toBe('max-decode-steps');
   });
 
+  it('names maxRowBytes before maxDecodedBytes when both are not positive integers', () => {
+    const namesRowBytes: unknown = expect.stringMatching(/^maxRowBytes /u);
+    expect(() => decodeJpeg(BYTES, { maxDecodedBytes: -1, maxRowBytes: -1 })).toThrow(InvalidArgumentError);
+    expect(() => decodeJpeg(BYTES, { maxDecodedBytes: -1, maxRowBytes: -1 })).toThrow(expect.objectContaining({ message: namesRowBytes }));
+  });
+
   it.each(['maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)('refuses a %s that is not a positive integer', name => {
     for (const value of [0, 1.5, Number.POSITIVE_INFINITY]) {
       expect(() => decodeJpeg(BYTES, { [name]: value })).toThrow(InvalidArgumentError);
