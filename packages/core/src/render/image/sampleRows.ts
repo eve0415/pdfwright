@@ -14,7 +14,7 @@ import { decodeOwnedStream } from '../../filter/decodeStream.ts';
 import { undoPredictor, validatePredictor } from '../../filter/predictor.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
 import { decodedBytes, numberOf } from '../../font/fontValues.ts';
-import { decodeJpeg } from '../../jpeg/decodeJpeg.ts';
+import { decodeJpegRows } from '../../jpeg/decodeJpeg.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { rowBytes } from './samples.ts';
@@ -179,7 +179,8 @@ const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInt
     maxDecodedBytes: document.maxDecodedBytes,
     maxCoefficientBytes: options.maxCoefficientBytes,
   } as const;
-  const jpeg = transform === 0 || transform === 1 ? decodeJpeg(data, { ...limits, colorTransform: transform }) : decodeJpeg(data, limits);
+  // Each row is taken as it is yielded and none is kept, so the decoded samples are not held and maxDecodedBytes does not bound them: the rows hold one MCU row, reserved below, beside the coefficients a progressive frame keeps, which maxCoefficientBytes bounds.
+  const { jpeg, bandBytes, bandRows } = transform === 0 || transform === 1 ? decodeJpegRows(data, { ...limits, colorTransform: transform }) : decodeJpegRows(data, limits);
   if (jpeg.components !== options.channels) {
     throw new ParseError(
       `the JPEG has ${String(jpeg.components)} components where the image's colour space has ${String(options.channels)}`,
@@ -193,17 +194,27 @@ const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInt
   }
   const meter = currentMeter();
   const rowSize = jpeg.width * jpeg.components;
+  const { memory } = options;
   const rows = (function* (): Generator<Uint8Array> {
-    // A progressive frame, or one in several scans, decodes every scan into its coefficients before its first row, so that work is charged first: its coefficient bytes for each scan.
-    meter.charge(jpeg.coefficientBytes * jpeg.scans);
-    const decoded = jpeg.rows();
-    for (let row = 0; row < jpeg.height; row++) {
-      meter.charge(rowSize);
-      const step = decoded.next();
-      if (step.done === true) {
-        return;
+    // The row planes of one MCU row and the row being yielded are reserved while the rows are read; the caller returns the iterator when it is done, which releases them.
+    memory.reserve(bandBytes);
+    try {
+      // A progressive frame, or one in several scans, decodes every scan into its coefficients before its first row, so that work is charged first: its coefficient bytes for each scan.
+      meter.charge(jpeg.coefficientBytes * jpeg.scans);
+      const decoded = jpeg.rows();
+      for (let row = 0; row < jpeg.height; row++) {
+        // Each MCU row is decoded whole before its first output row is yielded, so its rows' bytes are charged before it is decoded.
+        if (row % bandRows === 0) {
+          meter.charge(rowSize * Math.min(bandRows, jpeg.height - row));
+        }
+        const step = decoded.next();
+        if (step.done === true) {
+          return;
+        }
+        yield step.value;
       }
-      yield step.value;
+    } finally {
+      memory.release(bandBytes);
     }
   })();
   return { kind: 'rows', width: jpeg.width, height: jpeg.height, channels: jpeg.components, bits: 8, rows };
@@ -213,7 +224,7 @@ const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInt
  * Decodes the rows of one sample stream as they are read, inside the running operation, charging first the stream's declared size to the image budget, once per operation, and its encoded bytes to the processed-bytes meter, which the stream decoding charges itself for a chain decoded whole:
  * - no filter: rows cut from the data;
  * - a lone FlateDecode, with or without a PNG or TIFF predictor (ISO 32000-1:2008, 7.4.4.4): inflated once as rows are read, each inflated chunk charged to the processed-bytes meter as it is made, and no row read past the last one asked for;
- * - DCTDecode, alone or after other filters, which are decoded whole first: through decodeJpeg, at an eighth of its size when `eighth`, with DecodeParms ColorTransform, its coefficients bounded by `maxCoefficientBytes` and its samples by the document's maxDecodedBytes, each row charged before it is made, and a frame that keeps its coefficients charged its coefficient bytes for each scan before its first row;
+ * - DCTDecode, alone or after other filters, which are decoded whole first: through decodeJpeg, at an eighth of its size when `eighth`, with DecodeParms ColorTransform, row by row, holding one MCU row, which is reserved against `memory`, and its coefficients, which `maxCoefficientBytes` bounds, with no bound on its samples, which are not held; each MCU row's output rows are charged before it is decoded, and a frame that keeps its coefficients is charged its coefficient bytes for each scan before its first row;
  * - any other chain of the stream filters: decoded whole within the document's maxDecodedBytes, charged as the stream decoding charges, then cut into rows;
  * - JPXDecode, JBIG2Decode, CCITTFaxDecode or a filter this library does not implement: `undecodable`.
  * Data that ends before the declared rows throws ParseError `image-truncated` at the first row missing; a decoder's own errors and limits propagate.

@@ -75,8 +75,8 @@ export interface RenderPageOptions {
   /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data, with a CFF program's charset and Font DICTs, and, as reading its glyphs parses or keeps them, its cmap subtable lookups, post names and refused glyphs and, for a TrueType program, 56 bytes for each unit of the component glyphs it keeps for reuse, at most 65,536 units (3,670,016 bytes); past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
   readonly maxFontBytes?: number;
   /**
-   * The most bytes the quantized DCT coefficients of one JPEG image may hold while it is decoded, by default 8,388,608 (8 MiB): a progressive JPEG, or a sequential one in several scans, keeps every coefficient of the image until its last scan. Past it the image is decoded at an eighth of its size when it is drawn reduced eightfold or more along both axes, and otherwise drawn as a grey placeholder with an `image-over-limit` warning. A positive safe integer.
-   * The bytes of an image's samples are bounded by the document's own limits rather than an option of renderPage: its declared size counts against the document's `maxImageBytes`, which ends the page past it, and a stream that is decoded whole against `maxDecodedBytes`, past which the image is drawn as a grey placeholder with an `image-over-limit` warning.
+   * The most bytes the quantized DCT coefficients of one JPEG image may hold while it is decoded, by default 41,943,040 (40 MiB): a progressive JPEG, or a sequential one in several scans, keeps every coefficient of the image until its last scan, 128 bytes for each 8 by 8 block of each component, so the default admits about 14 megapixels with 4:2:0 sampling, 7 with three components unsampled, 5.2 in CMYK and 21 in grey. The bound is checked before the coefficients are allocated; past it the image is decoded at an eighth of its size, 2 bytes a block, when it is drawn reduced eightfold or more along both axes, and otherwise drawn as a grey placeholder with an `image-over-limit` warning. A JPEG in one sequential scan keeps no coefficients. A positive safe integer.
+   * An image's samples are read row by row and never held whole, so their size is not bounded by an option: its declared size counts against the document's `maxImageBytes`, which ends the page past it.
    */
   readonly maxCoefficientBytes?: number;
 }
@@ -121,7 +121,7 @@ const ANNOTATIONS: ReadonlySet<unknown> = new Set(['view', 'printable', 'none'])
 const OUTPUT_INTENT: ReadonlySet<unknown> = new Set(['honour', 'ignore']);
 const BACKGROUND: ReadonlySet<unknown> = new Set(['paper', 'transparent']);
 // The coefficient bytes one JPEG image may hold while it is decoded, when the caller gives no maxCoefficientBytes.
-const DEFAULT_COEFFICIENT_BYTES = 8_388_608;
+const DEFAULT_COEFFICIENT_BYTES = 41_943_040;
 
 const DEFAULT_SIZE: RenderSize = { kind: 'fit', width: 1024, height: 1024 };
 
