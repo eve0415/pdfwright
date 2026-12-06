@@ -195,17 +195,17 @@ describe('the charges of images', () => {
       imageAt(1000 + index, '5 0 R', 1, Uint8Array.of(index % 2 === 0 ? 0x80 : 0x40), 10 + (index % 40) * 2, 10 + Math.floor(index / 40) * 2),
     );
     // A parse charges 128 bytes for each value and key it reads and one for each byte it scans, and a stream object's end, the line feed and `endobj` after `endstream`, 7 bytes more.
-    // Once for the page, 34,732 bytes:
+    // Once for the page, 34,748 bytes:
     // - the content stream's object, `<</Length 30999>>`: 3 values and the 32 bytes from `4 0 obj` to `stream`, 416, and its end, 7;
     // - the content stream's data, 1,000 lines of 30 bytes and 999 line feeds, 30,999;
-    // - the Separation space, object 5: 25 values and the 109 bytes from `5 0 obj` to `endobj`, 3,309, and building its tint transform, 1.
+    // - the Separation space, object 5: 25 values and the 109 bytes from `5 0 obj` to `endobj`, 3,309, and building its tint transform, 1, and the 16 values of that direct Type 2 function, which the image paint that resolves the space charges for the build, 16.
     // For each image, 3,266.5 bytes:
     // - its object: 15 values and the 111 bytes from `1000 0 obj` to `stream`, 2,031, and its end, 7;
     // - its encoded data, 1 byte, and its one row, ROW_BYTES, 8;
     // - its row converter's table of 2^1 codes at CONVERSION_BYTES each, 64, and the two tint transform evaluations that build it, each 192 bytes and 96 for each of the four outputs, 1,152;
     // - 14 cells at one byte for every 4: the 4 pixels whose centres its coverage tests, the 4 pixels the clip is multiplied into, the 2 samples of its row and the 4 pixels the final pass samples, 3.5.
-    // 34,732 + 1,000 × 3,266.5 = 3,301,232. Each image declares 1 byte of samples to the image budget.
-    expect(charged(imagesPage(images, [space]))).toStrictEqual({ processed: 3_301_232, image: 1000, warnings: 0 });
+    // 34,748 + 1,000 × 3,266.5 = 3,301,248. Each image declares 1 byte of samples to the image budget.
+    expect(charged(imagesPage(images, [space]))).toStrictEqual({ processed: 3_301_248, image: 1000, warnings: 0 });
   });
 
   it('converts the 2^n codes of one component drawn unreduced as its row converter is built', () => {

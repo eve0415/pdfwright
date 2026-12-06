@@ -411,7 +411,7 @@ const open = (
     memory: page.memory,
   });
 
-// The row converter of an image, built once: at 8 bits on codes, or at its own bits on the samples of one component drawn unreduced or of a space that reads indices. It charges each colour it converts before converting it, at CONVERSION_BYTES, beside what the resolver charges for a tint transform: the 2^n codes of one component as it is built, and each colour two or more components convert as rows are converted; and its cache of two to four components, sized to the cells it converts, one byte for every ROW_CACHE_SLOTS_PER_BYTE slots.
+// The row converter of an image, built once: at 8 bits on codes, or at its own bits on the samples of one component drawn unreduced or of a space that reads indices. It charges each colour it converts before converting it, at CONVERSION_BYTES, beside what the resolver charges for a tint transform, its build at every build and each evaluation: the 2^n codes of one component as it is built, and each colour two or more components convert as rows are converted; and its cache of two to four components, sized to the cells it converts, one byte for every ROW_CACHE_SLOTS_PER_BYTE slots.
 const makeConverter = (page: PageRender, plan: ImagePlan, space: ColourConverter, depth: number, cells: number): SampleRowConverter => {
   if (plan.channels === 1) {
     page.charge(2 ** depth * CONVERSION_BYTES);

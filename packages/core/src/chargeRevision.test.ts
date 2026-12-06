@@ -139,6 +139,7 @@ const expectedInputs = {
   nonNameFilterSource: '2a2150319d88b45581d674dd77fc6dbe02023e531a05f394b93b64ad23de76be',
   nullDecodeParmsSource: '0344794d50b69b532afea3eeaba728e4852c972890412fe05414778681309992',
   uncoveredImageSource: '88e9d4eace5be66f789479d55233f8205e52dffb04fbcc91e1952cb9ae19337b',
+  tintTransformBuildsSource: '86cde3488089d3ec77e4a4852e67b9378c2d2baa07988ae0911e7e11004617ea',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1063,6 +1064,20 @@ const uncoveredImageSource = (): Uint8Array<ArrayBuffer> =>
     imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(0x80)),
   ]);
 
+// Two images whose Separation spaces, one an image's own ColorSpace and one its soft mask's, are distinct arrays: the first image's 3 bits a sample are not drawn and the mask's codes are read as grey, so no tint is evaluated, and each space's tint transform is charged for its build, one byte for each value of each object its function reader reads, which it builds once. The image's transform is object 12, a stitching function of three references to object 11, a Type 2 function: 19 for object 12 and 10 for object 11, 29. The mask's is a direct stitching function of two references to object 11: 15 for its own values and 10 for object 11, 25.
+const tintTransformBuildsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</A 10 0 R/B 13 0 R>>', 'q 4 0 0 4 2 2 cm /A Do Q q 4 0 0 4 10 2 cm /B Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace[/Separation/SpotA/DeviceGray 12 0 R]/BitsPerComponent 3', Uint8Array.of(0x80)),
+    { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+    { number: 12, body: '<</FunctionType 3/Domain[0 1]/Functions[11 0 R 11 0 R 11 0 R]/Bounds[0.25 0.5]/Encode[0 1 0 1 0 1]>>' },
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 14 0 R', Uint8Array.of(0x40), 13),
+    imageObject(
+      '/Width 1/Height 1/ColorSpace[/Separation/SpotB/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[11 0 R 11 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>]/BitsPerComponent 8',
+      Uint8Array.of(0xc0),
+      14,
+    ),
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1564,6 +1579,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     nonNameFilterSource: nonNameFilterSource(),
     nullDecodeParmsSource: nullDecodeParmsSource(),
     uncoveredImageSource: uncoveredImageSource(),
+    tintTransformBuildsSource: tintTransformBuildsSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -1867,6 +1883,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.nonNameFilter': rendered(inputs.nonNameFilterSource),
     'renderPage.nullDecodeParms': drawn(inputs.nullDecodeParmsSource),
     'renderPage.uncoveredImage': drawn(inputs.uncoveredImageSource),
+    'renderPage.tintTransformBuilds': rendered(inputs.tintTransformBuildsSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
