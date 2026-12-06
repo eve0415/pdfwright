@@ -387,7 +387,8 @@ class CMapReader {
 export const parseCMap = (bytes: Uint8Array, maxNesting: number): ParsedCMap => {
   const reader = new CMapReader();
   try {
-    for (const { operator, operands } of readContentByteSpans(bytes, maxNesting)) {
+    // The reader keeps no name array, comparing names by their bytes, so the names a CMap shares arrays for are bounded.
+    for (const { operator, operands } of readContentByteSpans(bytes, maxNesting, 'bounded')) {
       reader.operation(operator, operands);
     }
   } catch (error) {
