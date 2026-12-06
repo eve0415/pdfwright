@@ -52,6 +52,32 @@ describe('decodeJpegRows', () => {
     expect(rowsOf(jpeg.rows())).toStrictEqual(rowsOf(decodeJpeg(GREY).rows()));
   });
 
+  it('walks a first scan of a frame of height 0 under the 65,535 lines DNL may give, not under maxDecodedBytes, which it does not bound', () => {
+    // ITU-T T.81 (1992), B.2.2 and B.2.5: a grey frame 2,048 wide with Y = 0 whose DNL gives 1,040 lines, 256 by 130 blocks restarted after each row of blocks. Each block is a DC difference of +2,047 or −2,047 in turn, its category 11 code of 4 bits, 11 magnitude bits and the 1-bit end of block, 2 bytes, so the first scan holds 130 × 512 entropy-coded bytes and 129 restart markers, 66,818 bytes, before DNL.
+    // Until DNL the walk is bounded by the default steps of the tallest frame its limits allow, 65,535 lines here; a bound taken from maxDecodedBytes of 1 would allow no line, leaving the 65,536 steps of a frame with no blocks, which the scan's bytes pass.
+    // Each row of blocks begins at the predicted DC 0, so its blocks have the DC terms 2,047 and 0 in turn, 128 + 2,047 clamped to 255 and 128, and every row is 255 eight times, then 128 eight times, 128 times over.
+    const width = 2048;
+    const lines = 1040;
+    const bytes = dcJpeg({
+      width,
+      height: lines,
+      interval: width / 8,
+      differences: Array.from({ length: (width / 8) * (lines / 8) }, (_, index) => (index % 2 === 0 ? 2047 : -2047)),
+      dnl: { frameHeight: 0, lines },
+    });
+    const expected = Uint8Array.from({ length: width }, (_, column) => (Math.floor(column / 8) % 2 === 0 ? 255 : 128));
+    const { jpeg: decoded } = decodeJpegRows(bytes, { maxDecodedBytes: 1 });
+    let rows = 0;
+    let unlike = 0;
+    for (const row of decoded.rows()) {
+      rows++;
+      if (row.length !== width || row.some((sample, column) => sample !== expected[column])) {
+        unlike++;
+      }
+    }
+    expect([decoded.sofHeight, decoded.frameHeight, rows, unlike]).toStrictEqual([0, lines, lines, 0]);
+  });
+
   it('holds no ICC profile, and refuses the APP2 segments of one as decodeJpeg does', () => {
     // A profile of two chunks written second first, which decodeJpeg joins in sequence order, read at an eighth of its size, one sample, so that decodeJpeg's bound on samples passes too.
     const eighth = { scale: 'eighth' } as const;
