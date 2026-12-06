@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest';
 // Drawn at 72 pixels per inch, each point is one pixel.
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
-// A one-page PDF 40 by 30 points: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
-const pagePdf = (resources: string, content: string, objects: ReadonlyArray<TestObject>): Uint8Array<ArrayBuffer> =>
+// A one-page PDF 40 by 30 points, or as `box` gives it: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
+const pagePdf = (resources: string, content: string, objects: ReadonlyArray<TestObject>, box = '0 0 40 30'): Uint8Array<ArrayBuffer> =>
   buildPdf([
     {
       xref: 'classic',
@@ -17,7 +17,7 @@ const pagePdf = (resources: string, content: string, objects: ReadonlyArray<Test
       objects: [
         { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
         { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
-        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<${resources}>>/Contents 4 0 R>>` },
+        { number: 3, body: `<</Type/Page/Parent 2 0 R/MediaBox[${box}]/Resources<<${resources}>>/Contents 4 0 R>>` },
         { number: 4, body: streamBody('', content) },
         ...objects,
       ],
@@ -37,8 +37,8 @@ const charged = (bytes: Uint8Array<ArrayBuffer>): Charged => {
   return { processed: budget.processedBytes.spent, warnings: warnings.map(({ kind, reason }) => (reason === undefined ? { kind } : { kind, reason })) };
 };
 
-// A page that draws image 20 one hundred times, through form 31, which draws form 30 ten times, which draws the image ten times through `matrix`, so that each draw of the image is in another form's content than the page's.
-const hundredDraws = (matrix: string, objects: ReadonlyArray<TestObject>): Uint8Array<ArrayBuffer> =>
+// A page that draws image 20 a thousand times: it draws form 31 ten times, which draws form 30 ten times, which draws the image ten times through `matrix`, so that each draw of the image is in another form's content than the page's.
+const thousandDraws = (matrix: string, objects: ReadonlyArray<TestObject>): Uint8Array<ArrayBuffer> =>
   pagePdf('/XObject<</G 31 0 R>>', '/G Do\n'.repeat(10), [
     ...objects,
     {
@@ -79,8 +79,8 @@ const nulls = (count: number): string => `[${'null '.repeat(count)}]`;
 describe('reading an image dictionary', () => {
   it('reads nothing of an image drawn wholly off the page, however long its arrays, through however many forms', () => {
     // Each draw moves the image 1,000 points left of and below the page, so that it covers no pixel and nothing of its dictionary is read: objects 21 and 22 are never parsed, and a chain of 20,000 filters charges what a chain of one does.
-    const long = charged(hundredDraws('1 0 0 1 -1000 -1000', longChain(20_000)));
-    const short = charged(hundredDraws('1 0 0 1 -1000 -1000', longChain(1)));
+    const long = charged(thousandDraws('1 0 0 1 -1000 -1000', longChain(20_000)));
+    const short = charged(thousandDraws('1 0 0 1 -1000 -1000', longChain(1)));
     expect(long).toStrictEqual(short);
     expect(long.warnings).toStrictEqual([]);
   });
@@ -93,17 +93,24 @@ describe('reading an image dictionary', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('reads the dictionary of an image drawn a hundred times once in a call, charging each DecodeParms item 16 bytes', () => {
+  it('reads the dictionary of an image drawn a thousand times once in a call, charging each DecodeParms item 16 bytes', () => {
     // The two images differ only in the key of an array of 33 nulls: DecodeParms, read and charged 33 × 16 = 528 bytes, against DecodeParmX, which nothing reads; the objects parse alike, the null for the ASCIIHexDecode filter and the 32 surplus items are taken as no parameters, and both draw alike.
-    const read = charged(hundredDraws('4 0 0 4 2 2', hexImage(`/DecodeParms${nulls(33)}`)));
-    const unread = charged(hundredDraws('4 0 0 4 2 2', hexImage(`/DecodeParmX${nulls(33)}`)));
+    const read = charged(thousandDraws('4 0 0 4 2 2', hexImage(`/DecodeParms${nulls(33)}`)));
+    const unread = charged(thousandDraws('4 0 0 4 2 2', hexImage(`/DecodeParmX${nulls(33)}`)));
     expect({ more: read.processed - unread.processed, warnings: [read.warnings, unread.warnings] }).toStrictEqual({ more: 528, warnings: [[], []] });
+  });
+
+  it('charges the items of a Decode at each paint of an image drawn a thousand times', () => {
+    // The Decode [1 0] is read at each paint, once its colour space is known to take two numbers, and its 2 items charged 32 bytes each time: 1,000 × 32 = 32,000 more than the same array under a key nothing reads.
+    const read = charged(thousandDraws('4 0 0 4 2 2', hexImage('/Decode[1 0]')));
+    const unread = charged(thousandDraws('4 0 0 4 2 2', hexImage('/DecodX[1 0]')));
+    expect({ more: read.processed - unread.processed, warnings: [read.warnings, unread.warnings] }).toStrictEqual({ more: 32_000, warnings: [[], []] });
   });
 
   it('refuses a chain of 20,000 filters with the placeholder before reading one of them', () => {
     // Drawn on the page, the image is refused as soon as object 21 is found to hold more than 33 items: the 20,000-item arrays are parsed once, each item charged 128 bytes as a value and as many as its bytes scan, /Fl 3 and <<>> 4, and none of their items is read. Against arrays of 34 items, also refused: (20,000 − 34) × (131 + 132) = 5,251,058.
-    const long = charged(hundredDraws('4 0 0 4 2 2', longChain(20_000)));
-    const short = charged(hundredDraws('4 0 0 4 2 2', longChain(34)));
+    const long = charged(thousandDraws('4 0 0 4 2 2', longChain(20_000)));
+    const short = charged(thousandDraws('4 0 0 4 2 2', longChain(34)));
     expect({ more: long.processed - short.processed, warnings: [long.warnings, short.warnings] }).toStrictEqual({
       more: 5_251_058,
       warnings: [[{ kind: 'image-over-limit', reason: 'render-filter-stages' }], [{ kind: 'image-over-limit', reason: 'render-filter-stages' }]],
@@ -125,19 +132,66 @@ const softMasked = (entries: string, maskEntries: string): ReadonlyArray<TestObj
 
 const zeros = (count: number): string => `[${'0 '.repeat(count)}]`;
 
+// Image 20 of one sample of 8 bits with no filter, in `space`, its bytes `sample`, with `entries` beside its others.
+const spaceImage = (space: string, sample: ReadonlyArray<number>, entries: string): ReadonlyArray<TestObject> => [
+  {
+    number: 20,
+    body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace${space}/BitsPerComponent 8${entries}`, latin1Text(Uint8Array.from(sample))),
+  },
+];
+
+// Image 20, an image mask of one sample of 1 bit, with `entries` beside its others.
+const stencilImage = (entries: string): ReadonlyArray<TestObject> => [
+  { number: 20, body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true${entries}`, latin1Text(Uint8Array.of(0))) },
+];
+
 describe('the arrays of an image dictionary', () => {
-  // Each case puts an array in the entry it names, against the same array under a key nothing reads, which parses alike.
+  // Each case puts an array in the entry it names, against the same array under a key nothing reads, which parses alike: an array of the length its colour space takes is read, each item charged 16 bytes first, and one item more is ignored, with one warning, without its items being read.
   it.each([
-    ['DecodeParms of 33 items', hexImage(`/DecodeParms${nulls(33)}`), hexImage(`/DecodeParmX${nulls(33)}`), 33, []],
-    ['Decode of 64 numbers', hexImage(`/Decode${zeros(64)}`), hexImage(`/DecodX${zeros(64)}`), 64, [{ kind: 'image-damaged' }]],
-    ['colour key Mask of 64 numbers', hexImage(`/Mask${zeros(64)}`), hexImage(`/MasX${zeros(64)}`), 64, [{ kind: 'image-damaged' }]],
-    ["soft mask's Decode of 64 numbers", softMasked('', `/Decode${zeros(64)}`), softMasked('', `/DecodX${zeros(64)}`), 64, [{ kind: 'image-damaged' }]],
-    ["soft mask's Matte of 32 numbers", softMasked('', `/Matte${zeros(32)}`), softMasked('', `/MattX${zeros(32)}`), 32, [{ kind: 'image-damaged' }]],
-  ] as const)('reads a %s, charging 16 bytes an item before reading them', (_, read, unread, more, warnings) => {
-    // A Decode, colour key or Matte of the wrong length for one component is ignored with a warning.
+    ['a DecodeParms of 33 items', hexImage(`/DecodeParms${nulls(33)}`), hexImage(`/DecodeParmX${nulls(33)}`), 33, []],
+    ['a DeviceGray Decode of 2 numbers', hexImage('/Decode[1 0]'), hexImage('/DecodX[1 0]'), 2, []],
+    ['a DeviceGray Decode of 3 numbers', hexImage('/Decode[1 0 0]'), hexImage('/DecodX[1 0 0]'), 0, [{ kind: 'image-damaged' }]],
+    ['a DeviceGray Decode of 65 numbers', hexImage(`/Decode${zeros(65)}`), hexImage(`/DecodX${zeros(65)}`), 0, [{ kind: 'image-damaged' }]],
+    [
+      'a DeviceRGB Decode of 6 numbers',
+      spaceImage('/DeviceRGB', [0, 0, 0], '/Decode[1 0 1 0 1 0]'),
+      spaceImage('/DeviceRGB', [0, 0, 0], '/DecodX[1 0 1 0 1 0]'),
+      6,
+      [],
+    ],
+    [
+      'a DeviceRGB Decode of 7 numbers',
+      spaceImage('/DeviceRGB', [0, 0, 0], '/Decode[1 0 1 0 1 0 1]'),
+      spaceImage('/DeviceRGB', [0, 0, 0], '/DecodX[1 0 1 0 1 0 1]'),
+      0,
+      [{ kind: 'image-damaged' }],
+    ],
+    [
+      'an Indexed Decode of 2 numbers',
+      spaceImage('[/Indexed/DeviceGray 1<00FF>]', [1], '/Decode[0 1]'),
+      spaceImage('[/Indexed/DeviceGray 1<00FF>]', [1], '/DecodX[0 1]'),
+      2,
+      [],
+    ],
+    [
+      'an Indexed Decode of 3 numbers',
+      spaceImage('[/Indexed/DeviceGray 1<00FF>]', [1], '/Decode[0 1 0]'),
+      spaceImage('[/Indexed/DeviceGray 1<00FF>]', [1], '/DecodX[0 1 0]'),
+      0,
+      [{ kind: 'image-damaged' }],
+    ],
+    ['a stencil mask Decode of 2 numbers', stencilImage('/Decode[1 0]'), stencilImage('/DecodX[1 0]'), 2, []],
+    ['a stencil mask Decode of 3 numbers', stencilImage('/Decode[1 0 0]'), stencilImage('/DecodX[1 0 0]'), 0, [{ kind: 'image-damaged' }]],
+    ['a colour key Mask of 2 numbers', hexImage('/Mask[0 0]'), hexImage('/MasX[0 0]'), 2, []],
+    ['a colour key Mask of 3 numbers', hexImage('/Mask[0 0 0]'), hexImage('/MasX[0 0 0]'), 0, [{ kind: 'image-damaged' }]],
+    ["a soft mask's Decode of 2 numbers", softMasked('', '/Decode[0 1]'), softMasked('', '/DecodX[0 1]'), 2, []],
+    ["a soft mask's Decode of 3 numbers", softMasked('', '/Decode[0 1 0]'), softMasked('', '/DecodX[0 1 0]'), 0, [{ kind: 'image-damaged' }]],
+    ["a soft mask's Matte of 1 number", softMasked('', '/Matte[0]'), softMasked('', '/MattX[0]'), 1, []],
+    ["a soft mask's Matte of 2 numbers", softMasked('', '/Matte[0 0]'), softMasked('', '/MattX[0 0]'), 0, [{ kind: 'image-damaged' }]],
+  ] as const)('charges 16 bytes for each item it reads of %s', (_, read, unread, items, warnings) => {
     const reading = drawnOnce(read);
     const baseline = drawnOnce(unread);
-    expect({ more: reading.processed - baseline.processed, warnings: reading.warnings }).toStrictEqual({ more: more * 16, warnings });
+    expect({ more: reading.processed - baseline.processed, warnings: reading.warnings }).toStrictEqual({ more: items * 16, warnings });
   });
 
   it('reads a Filter of 33 items, judging its first filter that is not decoded', () => {
@@ -147,11 +201,80 @@ describe('the arrays of an image dictionary', () => {
   it.each([
     ['DecodeParms of 34 items', hexImage(`/DecodeParms${nulls(34)}`), { kind: 'image-over-limit', reason: 'render-filter-stages' }],
     ['Filter of 34 items', plainImage(`/Filter[${'/JPXDecode'.repeat(34)}]`), { kind: 'image-over-limit', reason: 'render-filter-stages' }],
-    ['Decode of 65 numbers', hexImage(`/Decode${zeros(65)}`), { kind: 'image-damaged', reason: 'image-invalid' }],
-    ['colour key Mask of 65 numbers', hexImage(`/Mask${zeros(65)}`), { kind: 'image-damaged', reason: 'image-invalid' }],
-    ["soft mask's Decode of 65 numbers", softMasked('', `/Decode${zeros(65)}`), { kind: 'image-damaged', reason: 'image-invalid' }],
-    ["soft mask's Matte of 33 numbers", softMasked('', `/Matte${zeros(33)}`), { kind: 'image-damaged', reason: 'image-invalid' }],
   ] as const)('refuses a %s with the placeholder and one warning', (_, objects, warning) => {
     expect(drawnOnce(objects).warnings).toStrictEqual([warning]);
+  });
+});
+
+// A DeviceN space of 40 colorants, object 22, whose tint transform, object 23, gives the grey of its first colorant's tint and pops the other 39.
+const DEVICE_N_40: ReadonlyArray<TestObject> = [
+  { number: 22, body: `[/DeviceN[${Array.from({ length: 40 }, (_, index) => `/C${String(index)}`).join('')}]/DeviceGray 23 0 R]` },
+  { number: 23, body: streamBody(`/FunctionType 4/Domain[${'0 1 '.repeat(40)}]/Range[0 1]`, `{${' pop'.repeat(39)} }`) },
+];
+
+// Image 20, one sample of 8 bits in the DeviceN space of 40 colorants, its first colorant's code 51 and the others 0, with `entries` beside its others, and its soft mask, image 21 of one sample of alpha 128 with `maskEntries`, which `entries` names when it is used.
+const deviceNImage = (entries: string, maskEntries = ''): ReadonlyArray<TestObject> => [
+  {
+    number: 20,
+    body: streamBody(
+      `/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 22 0 R/BitsPerComponent 8${entries}`,
+      latin1Text(Uint8Array.of(51, ...new Uint8Array(39))),
+    ),
+  },
+  {
+    number: 21,
+    body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8${maskEntries}`, latin1Text(Uint8Array.of(128))),
+  },
+  ...DEVICE_N_40,
+];
+
+interface Drawn {
+  readonly processed: number;
+  readonly warnings: ReadonlyArray<{ readonly kind: string; readonly detail: string }>;
+  readonly rgba: ReadonlyArray<number>;
+}
+
+// A page of one pixel that draws image 20 over it on a transparent background: the processed bytes renderPage charges, its warnings and the pixel.
+const onePixel = (objects: ReadonlyArray<TestObject>): Drawn => {
+  const document = loadDocument(pagePdf('/XObject<</I 20 0 R>>', '1 0 0 1 0 0 cm /I Do', objects, '0 0 1 1'));
+  const budget = createBudget([document]);
+  const page = budget.run(() => renderPage(document, 0, { size: PPI_72, background: 'transparent' }));
+  return { processed: budget.processedBytes.spent, warnings: page.warnings.map(({ kind, detail }) => ({ kind, detail })), rgba: [...page.rgba] };
+};
+
+// The pairs of a Decode or colour key for the 40 colorants, `first` for the first and `other` for each of the rest, and `extra` after them.
+const pairs = (first: string, other: string, extra = ''): string => `[${first} ${`${other} `.repeat(39)}${extra}]`;
+
+const DECODE_IGNORED = 'image /I (20 0 R) is damaged: its Decode array is not two numbers for each colour component, so the default Decode is used';
+const KEY_IGNORED = 'image /I (20 0 R) is damaged: its colour key Mask is not two numbers for each colour component, so it is ignored';
+const MATTE_IGNORED = "image /I (20 0 R) is damaged: its soft mask's Matte is not one number for each colour component, so it is ignored";
+
+describe('the arrays of an image in a DeviceN space of 40 colorants', () => {
+  // The first colorant's code 51 is the tint 0.2, which the tint transform draws as the grey 51. Each case reads its arrays against the same arrays under keys nothing reads, which parse alike.
+  it.each([
+    // [1 0] for the first colorant takes its code 51 to the tint 1 − 0.2 = 0.8, the grey 204.
+    ['a Decode of 80 numbers', [`/Decode${pairs('1 0', '0 1')}`, ''], [`/DecodX${pairs('1 0', '0 1')}`, ''], 80, [204, 204, 204, 255], []],
+    ['a Decode of 81 numbers', [`/Decode${pairs('1 0', '0 1', '0')}`, ''], [`/DecodX${pairs('1 0', '0 1', '0')}`, ''], 0, [51, 51, 51, 255], [DECODE_IGNORED]],
+    // The ranges 51 to 51 for the first colorant and 0 to 255 for the others hold the sample, so it is masked out.
+    ['a colour key of 80 numbers', [`/Mask${pairs('51 51', '0 255')}`, ''], [`/MasX${pairs('51 51', '0 255')}`, ''], 80, [0, 0, 0, 0], []],
+    [
+      'a colour key of 81 numbers',
+      [`/Mask${pairs('51 51', '0 255', '0')}`, ''],
+      [`/MasX${pairs('51 51', '0 255', '0')}`, ''],
+      0,
+      [51, 51, 51, 255],
+      [KEY_IGNORED],
+    ],
+    // At alpha 128 the Matte 0 is removed to 0 + (51 − 0) × 255 / 128 = 101.6, the code 102 and the grey 102.
+    ['a Matte of 40 numbers', ['/SMask 21 0 R', `/Matte${zeros(40)}`], ['/SMask 21 0 R', `/MattX${zeros(40)}`], 40, [102, 102, 102, 128], []],
+    ['a Matte of 41 numbers', ['/SMask 21 0 R', `/Matte${zeros(41)}`], ['/SMask 21 0 R', `/MattX${zeros(41)}`], 0, [51, 51, 51, 128], [MATTE_IGNORED]],
+  ] as const)('reads %s by the 40 components of its space, charging 16 bytes for each item it reads', (_, read, unread, items, pixel, details) => {
+    const reading = onePixel(deviceNImage(read[0], read[1]));
+    const baseline = onePixel(deviceNImage(unread[0], unread[1]));
+    expect({ more: reading.processed - baseline.processed, rgba: reading.rgba, warnings: reading.warnings }).toStrictEqual({
+      more: items * 16,
+      rgba: pixel,
+      warnings: details.map(detail => ({ kind: 'image-damaged', detail })),
+    });
   });
 });

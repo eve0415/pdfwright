@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { ColourConverter } from '../colour/renderColour.ts';
-import type { ImageDescription, SoftMaskImage, StencilMaskImage } from './imageDescription.ts';
+import type { ImageDescription, NumberArray, SoftMaskImage, StencilMaskImage } from './imageDescription.ts';
 import type { ImagePlan, Refusal } from './imagePlan.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -37,6 +37,15 @@ const { gray, rgb, indexed } = inOperation(() => {
 
 const stream = { dictionary: new PdfDictionaryEntries(), data: new Uint8Array(0), filters: [], key: {} };
 
+// An array of `values` as describeImage gives one, recording in `reads` each time its items are read.
+const numbers = (values: ReadonlyArray<number>, reads: Array<number> = []): NumberArray => ({
+  count: values.length,
+  read: () => {
+    reads.push(values.length);
+    return values;
+  },
+});
+
 const description = (fields: Partial<ImageDescription> = {}): ImageDescription => ({
   stream,
   stencil: false,
@@ -53,6 +62,7 @@ const description = (fields: Partial<ImageDescription> = {}): ImageDescription =
 const softMask = (fields: Partial<SoftMaskImage> = {}): SoftMaskImage => ({
   kind: 'soft-mask',
   stream,
+  space: undefined,
   width: 3,
   height: 1,
   bitsPerComponent: 8,
@@ -109,7 +119,7 @@ describe('planOf', () => {
   });
 
   it('plans a stencil mask of 1 bit, with its Decode as the stencil Decode, and refuses one of 2 bits', () => {
-    const image = description({ stencil: true, bitsPerComponent: 1, decode: [1, 0] });
+    const image = description({ stencil: true, bitsPerComponent: 1, decode: numbers([1, 0]) });
     expect(plan(image, undefined)).toStrictEqual({
       result: { description: image, space: undefined, channels: 1, decode: [1, 0], stencilDecode: [1, 0], mask: undefined, colourKey: undefined },
       warnings: [],
@@ -129,22 +139,23 @@ describe('planOf', () => {
   });
 
   it('takes a Decode of two numbers for each component', () => {
-    const { result, warnings } = planned(description({ decode: [1, 0, 0.2, 0.7, 0, 1] }), rgb);
+    const { result, warnings } = planned(description({ decode: numbers([1, 0, 0.2, 0.7, 0, 1]) }), rgb);
     expect([result.channels, result.decode, warnings]).toStrictEqual([3, [1, 0, 0.2, 0.7, 0, 1], []]);
   });
 
   it.each([
     ['malformed', 'malformed' as const],
-    ['two numbers for three components', [1, 0]],
-    ['seven numbers for three components', [1, 0, 1, 0, 1, 0, 1]],
+    ['two numbers for three components', numbers([1, 0])],
+    ['seven numbers for three components', numbers([1, 0, 1, 0, 1, 0, 1])],
+    ['six items, one of them not a number', { count: 6, read: () => undefined }],
   ])('ignores a Decode that is %s, warning once, and uses the default', (_, decode) => {
     const { result, warnings } = planned(description({ decode }), rgb);
     expect([result.decode, warnings.length]).toStrictEqual([undefined, 1]);
   });
 
   it('takes a colour key of two numbers for each component and ignores one of another length, warning once', () => {
-    const fits = planned(description({ mask: { kind: 'colour-key', ranges: [0, 10, 20, 30, 40, 50] } }), rgb);
-    const short = planned(description({ mask: { kind: 'colour-key', ranges: [0, 10, 20, 30] } }), rgb);
+    const fits = planned(description({ mask: { kind: 'colour-key', ranges: numbers([0, 10, 20, 30, 40, 50]) } }), rgb);
+    const short = planned(description({ mask: { kind: 'colour-key', ranges: numbers([0, 10, 20, 30]) } }), rgb);
     expect([fits.result.colourKey, fits.warnings, short.result.colourKey, short.warnings.length]).toStrictEqual([[0, 10, 20, 30, 40, 50], [], undefined, 1]);
   });
 
@@ -154,12 +165,35 @@ describe('planOf', () => {
     ['four numbers for one component', gray, [0, 0, 5, 5]],
   ])('ignores a colour key of %s, warning once, rather than using its first pairs (ISO 32000-1:2008, 8.9.6.4)', (_, space, ranges) => {
     // A colour key is an array of exactly 2 × n integers for the n components of the image's colour space.
-    const { result, warnings } = planned(description({ mask: { kind: 'colour-key', ranges } }), space);
-    expect([result.colourKey, warnings.length]).toStrictEqual([undefined, 1]);
+    const { result, warnings } = planned(description({ mask: { kind: 'colour-key', ranges: numbers(ranges) } }), space);
+    expect([result.colourKey, warnings]).toStrictEqual([undefined, ['its colour key Mask is not two numbers for each colour component, so it is ignored']]);
+  });
+
+  it('ignores a colour key of the right count holding something other than numbers as a Mask of a type Table 89 does not allow', () => {
+    const { result, warnings } = planned(description({ mask: { kind: 'colour-key', ranges: { count: 6, read: () => undefined } } }), rgb);
+    expect([result.colourKey, warnings]).toStrictEqual([undefined, ['its Mask is neither a stream nor an array of numbers, so it is ignored']]);
+  });
+
+  it('reads the items of a Decode, colour key, mask Decode and Matte only when each has the count the colour space takes', () => {
+    // DeviceRGB takes six numbers in a Decode and a colour key, three in a Matte, and a mask's Decode takes two; each array one item past that is not read.
+    const reads: Array<number> = [];
+    const fits = description({
+      decode: numbers([0, 1, 0, 1, 0, 1], reads),
+      mask: softMask({ decode: numbers([0, 1], reads), matte: numbers([0, 0, 0], reads) }),
+    });
+    const past = description({
+      decode: numbers([0, 1, 0, 1, 0, 1, 0], reads),
+      mask: softMask({ decode: numbers([0, 1, 0], reads), matte: numbers([0, 0, 0, 0], reads) }),
+    });
+    planned(fits, rgb);
+    planned(past, rgb);
+    planned(description({ mask: { kind: 'colour-key', ranges: numbers([0, 0, 0, 0, 0, 0], reads) } }), rgb);
+    planned(description({ mask: { kind: 'colour-key', ranges: numbers([0, 0, 0, 0, 0, 0, 0], reads) } }), rgb);
+    expect(reads).toStrictEqual([6, 2, 3, 6]);
   });
 
   it("plans a soft mask through its Decode and a stencil mask as a stencil, each with the mask's own Decode or [0 1]", () => {
-    const soft = softMask({ decode: [1, 0.2] });
+    const soft = softMask({ decode: numbers([1, 0.2]) });
     const stencil = stencilMask();
     expect([planned(description({ mask: soft }), gray).result.mask, planned(description({ mask: stencil }), gray).result.mask]).toStrictEqual([
       { image: soft, decode: [1, 0.2], stencil: false, matte: undefined },
@@ -168,8 +202,10 @@ describe('planOf', () => {
   });
 
   it("keeps a soft mask's Matte of one number for each of the image's components and ignores any other, warning (ISO 32000-1:2008, 11.6.5.3, Table 146)", () => {
-    // DeviceRGB has three components: a Matte of two or four numbers, or one holding a name, is ignored.
-    const outcomes = [[0.2, 0.6, 1], [0.2, 0.6], [0.2, 0.6, 1, 0], 'malformed' as const].map(matte => planned(description({ mask: softMask({ matte }) }), rgb));
+    // DeviceRGB has three components: a Matte of two or four numbers, or one that is not an array, is ignored.
+    const outcomes = [numbers([0.2, 0.6, 1]), numbers([0.2, 0.6]), numbers([0.2, 0.6, 1, 0]), 'malformed' as const].map(matte =>
+      planned(description({ mask: softMask({ matte }) }), rgb),
+    );
     expect(outcomes.map(({ result, warnings }) => [result.mask?.matte, warnings])).toStrictEqual([
       [[0.2, 0.6, 1], []],
       ...Array.from({ length: 3 }, () => [undefined, ["its soft mask's Matte is not one number for each colour component, so it is ignored"]]),
@@ -186,7 +222,7 @@ describe('planOf', () => {
 
   it("ignores a mask's Decode that is not two numbers, warning once", () => {
     const malformed = planned(description({ mask: softMask({ decode: 'malformed' }) }), gray);
-    const long = planned(description({ mask: stencilMask({ decode: [1, 0, 1] }) }), gray);
+    const long = planned(description({ mask: stencilMask({ decode: numbers([1, 0, 1]) }) }), gray);
     expect([malformed.result.mask?.decode, malformed.warnings.length, long.result.mask?.decode, long.warnings.length]).toStrictEqual([[0, 1], 1, [0, 1], 1]);
   });
 

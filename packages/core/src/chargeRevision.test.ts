@@ -959,7 +959,7 @@ const stencilImageSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
-// An unfiltered DeviceGray image of 4 by 3 samples with a Decode array, drawn twice: its dictionary is read, and the 2 items of its Decode charged, at its first paint only, and its declared 12 bytes are charged to the image budget once.
+// An unfiltered DeviceGray image of 4 by 3 samples with a Decode array, drawn twice: its dictionary is read at its first paint only, the 2 items of its Decode are charged at each paint, and its declared 12 bytes are charged to the image budget once.
 const twiceDrawnImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 12 4 4 cm /Im Do Q q 16 0 0 12 20 14 cm /Im Do Q', [
     imageObject(

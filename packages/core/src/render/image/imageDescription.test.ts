@@ -2,7 +2,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDirectObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { ImageDescription } from './imageDescription.ts';
+import type { ImageDescription, NumbersEntry } from './imageDescription.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -64,11 +64,38 @@ const describeInline = (
   stencil = false,
 ): ImageDescription => inOperation(() => readDescription(internalsWith(objects), { dictionary: parameters, data, key: data }, stencil, true));
 
+// What a Decode, colour key or Matte entry holds, its items read inside an operation: its numbers, `not-numbers` when an item is not a finite number, or the entry itself when it is not an array or absent.
+const readNumbers = (entry: NumbersEntry): ReadonlyArray<number> | 'not-numbers' | 'malformed' | undefined =>
+  entry === undefined || entry === 'malformed' ? entry : inOperation(() => entry.read() ?? 'not-numbers');
+
+/** The numbers of a mask's arrays, each read as readNumbers reads it. */
+interface MaskNumbers {
+  readonly decode?: ReturnType<typeof readNumbers>;
+  readonly matte?: ReturnType<typeof readNumbers>;
+  readonly ranges?: ReturnType<typeof readNumbers>;
+}
+
+// The numbers of an image's mask's Decode and Matte, or of its colour key; undefined for an image with no mask.
+const maskNumbers = (description: ImageDescription): MaskNumbers | undefined => {
+  const { mask } = description;
+  if (mask?.kind === 'soft-mask') {
+    return { decode: readNumbers(mask.decode), matte: readNumbers(mask.matte) };
+  }
+  if (mask?.kind === 'stencil-mask') {
+    return { decode: readNumbers(mask.decode) };
+  }
+  return mask?.kind === 'colour-key' ? { ranges: readNumbers(mask.ranges) } : undefined;
+};
+
 const filterNames = (description: ImageDescription): ReadonlyArray<string> => description.stream.filters.map(filter => filter.name);
 
 const readRealWidth = (): ImageDescription => describeInline(entries({ Width: pdfReal(2), Height: pdfInteger(1), BitsPerComponent: pdfInteger(8) }));
 
 const readNumberFilter = (): ImageDescription => describeXObject([image('/Width 1/Height 1/BitsPerComponent 8/Filter 5')], 100);
+
+// The description of an image whose soft mask has the entry `matte`.
+const masked = (matte: string): ImageDescription =>
+  describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/SMask 101 0 R', 100), image(`/Width 2/Height 5/BitsPerComponent 8${matte}`, 101)], 100);
 
 describe('readImageEntries and describeImage', () => {
   it("reads an image XObject's grid, Decode and filters, keyed to its stream object", () => {
@@ -84,7 +111,14 @@ describe('readImageEntries and describeImage', () => {
       return { read, object };
     });
     const { read, object } = description;
-    expect({ width: read.width, height: read.height, bits: read.bitsPerComponent, stencil: read.stencil, decode: read.decode, mask: read.mask }).toStrictEqual({
+    expect({
+      width: read.width,
+      height: read.height,
+      bits: read.bitsPerComponent,
+      stencil: read.stencil,
+      decode: readNumbers(read.decode),
+      mask: read.mask,
+    }).toStrictEqual({
       width: 3,
       height: 2,
       bits: 4,
@@ -140,17 +174,17 @@ describe('readImageEntries and describeImage', () => {
       ],
       100,
     );
-    expect(read.mask).toStrictEqual(
-      expect.objectContaining({ kind: 'soft-mask', width: 2, height: 5, bitsPerComponent: 16, decode: [1, 0.2], matte: [0.3, 0.6, 0.1] }),
-    );
+    expect(read.mask).toStrictEqual(expect.objectContaining({ kind: 'soft-mask', width: 2, height: 5, bitsPerComponent: 16 }));
+    expect(maskNumbers(read)).toStrictEqual({ decode: [1, 0.2], matte: [0.3, 0.6, 0.1] });
   });
 
-  it("reads a soft mask's Matte that is not an array of numbers as malformed, for the plan to judge", () => {
-    const read = describeXObject(
-      [image('/Width 4/Height 3/BitsPerComponent 8/SMask 101 0 R', 100), image('/Width 2/Height 5/BitsPerComponent 8/Matte[0.3/Red 0.1]', 101)],
-      100,
-    );
-    expect(read.mask).toStrictEqual(expect.objectContaining({ kind: 'soft-mask', decode: undefined, matte: 'malformed' }));
+  it("gives a soft mask's Matte that is an array holding a name with its count, its items reading as no numbers, and one that is not an array as malformed, for the plan to judge", () => {
+    const named = masked('/Matte[0.3/Red 0.1]');
+    expect([named.mask?.kind === 'soft-mask' ? named.mask.matte : undefined, maskNumbers(named), maskNumbers(masked('/Matte 0.3'))]).toStrictEqual([
+      expect.objectContaining({ count: 3 }),
+      { decode: undefined, matte: 'not-numbers' },
+      { decode: undefined, matte: 'malformed' },
+    ]);
   });
 
   it('reads a Mask stream as a stencil mask of its own size, one bit a sample unless it says otherwise (ISO 32000-1:2008, 8.9.6.3)', () => {
@@ -158,17 +192,18 @@ describe('readImageEntries and describeImage', () => {
       [image('/Width 4/Height 3/BitsPerComponent 8/Mask 101 0 R', 100), image('/Width 5/Height 7/ImageMask true/Decode[1 0]', 101)],
       100,
     );
-    expect(read.mask).toStrictEqual(expect.objectContaining({ kind: 'stencil-mask', width: 5, height: 7, bitsPerComponent: 1, decode: [1, 0] }));
+    expect(read.mask).toStrictEqual(expect.objectContaining({ kind: 'stencil-mask', width: 5, height: 7, bitsPerComponent: 1 }));
+    expect(maskNumbers(read)).toStrictEqual({ decode: [1, 0] });
   });
 
   it('reads a Mask array as a colour key, following references to its numbers (ISO 32000-1:2008, 8.9.6.4)', () => {
     const read = describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/Mask[10 20 30 101 0 R 50 60]', 100), { number: 101, body: '40' }], 100);
-    expect(read.mask).toStrictEqual({ kind: 'colour-key', ranges: [10, 20, 30, 40, 50, 60] });
+    expect([read.mask?.kind, maskNumbers(read), read.ignoredMasks]).toStrictEqual(['colour-key', { ranges: [10, 20, 30, 40, 50, 60] }, []]);
   });
 
-  it('reads no mask from a Mask array that holds something other than numbers, and lists the Mask as ignored', () => {
+  it('reads a Mask array that holds something other than numbers as a colour key whose items read as no numbers, for the plan to judge', () => {
     const read = describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/Mask[10 20/Thirty 40]', 100)], 100);
-    expect([read.mask, read.ignoredMasks]).toStrictEqual([undefined, ['Mask']]);
+    expect([read.mask?.kind, maskNumbers(read), read.ignoredMasks]).toStrictEqual(['colour-key', { ranges: 'not-numbers' }, []]);
   });
 
   it.each([
@@ -207,7 +242,7 @@ describe('readImageEntries and describeImage', () => {
     const base = { Width: pdfInteger(1), Height: pdfInteger(1), BitsPerComponent: pdfInteger(8) };
     const streams = describeInline(entries({ ...base, SMask: pdfReference(101, 0), Mask: pdfReference(102, 0) }), objects);
     const key = describeInline(entries({ ...base, SMask: pdfReference(101, 0), Mask: pdfArray([pdfInteger(3), pdfInteger(9)]) }), objects);
-    expect([streams.mask, key.mask]).toStrictEqual([undefined, { kind: 'colour-key', ranges: [3, 9] }]);
+    expect([streams.mask, maskNumbers(key)]).toStrictEqual([undefined, { ranges: [3, 9] }]);
   });
 
   it.each([
@@ -215,19 +250,21 @@ describe('readImageEntries and describeImage', () => {
     // A direct null entry already reads as absent (ISO 32000-1:2008, 7.3.7); a reference to the null object reaches the reader.
     ['a reference to null', '/Decode 101 0 R', undefined],
     ['an array of numbers', '/Decode[0.25 1]', [0.25, 1]],
-    ['an array holding a name', '/Decode[0/One]', 'malformed'],
+    ['an array holding a name', '/Decode[0/One]', 'not-numbers'],
     ['not an array', '/Decode 1', 'malformed'],
   ])('reads a Decode that is %s as %s', (_, entry, decode) => {
-    expect(describeXObject([image(`/Width 1/Height 1/BitsPerComponent 8${entry}`), { number: 101, body: 'null' }], 100).decode).toStrictEqual(decode);
+    expect(readNumbers(describeXObject([image(`/Width 1/Height 1/BitsPerComponent 8${entry}`), { number: 101, body: 'null' }], 100).decode)).toStrictEqual(
+      decode,
+    );
   });
 
-  it('reads a Decode holding an exact rational as its number, and as malformed when the number is past the largest double', () => {
+  it('reads a Decode holding an exact rational as its number, and as no numbers when the number is past the largest double', () => {
     const base = { Width: pdfInteger(1), Height: pdfInteger(1), BitsPerComponent: pdfInteger(8) };
-    const decodeOf = (numerator: bigint): ImageDescription['decode'] =>
-      describeInline(entries({ ...base, Decode: pdfArray([pdfReal({ numerator, denominator: 1n }), pdfInteger(0)]) })).decode;
+    const decodeOf = (numerator: bigint): ReturnType<typeof readNumbers> =>
+      readNumbers(describeInline(entries({ ...base, Decode: pdfArray([pdfReal({ numerator, denominator: 1n }), pdfInteger(0)]) })).decode);
     // The largest double, 2^1024 − 2^971, converts exactly; 2^1024 converts to Infinity, which no Decode range can use.
     expect(decodeOf(BigInt(Number.MAX_VALUE))).toStrictEqual([Number.MAX_VALUE, 0]);
-    expect(decodeOf(2n ** 1024n)).toBe('malformed');
+    expect(decodeOf(2n ** 1024n)).toBe('not-numbers');
   });
 
   it('reads Interpolate as true only where it is the boolean true, following a reference (ISO 32000-1:2008, 8.9.5.3, Table 89)', () => {
