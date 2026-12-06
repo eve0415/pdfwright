@@ -44,7 +44,10 @@ export const planOf = (description: ImageDescription, space: ColourConverter | u
   const { bitsPerComponent } = description;
   const stencil = space === undefined;
   if (!DEPTHS.has(bitsPerComponent) || (stencil && bitsPerComponent !== 1)) {
-    return { warning: 'image-not-drawn', why: `its BitsPerComponent ${String(bitsPerComponent)} is not ${stencil ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}` };
+    return {
+      warning: 'image-not-drawn',
+      why: `its BitsPerComponent ${String(bitsPerComponent)} is not ${stencil ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
+    };
   }
   let channels = 1;
   if (space !== undefined) {
@@ -72,7 +75,10 @@ export const planOf = (description: ImageDescription, space: ColourConverter | u
     }
   } else if (given !== undefined) {
     if (!DEPTHS.has(given.bitsPerComponent) || (given.kind === 'stencil-mask' && given.bitsPerComponent !== 1)) {
-      return { warning: 'image-not-drawn', why: `its mask's BitsPerComponent ${String(given.bitsPerComponent)} is not ${given.kind === 'stencil-mask' ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}` };
+      return {
+        warning: 'image-not-drawn',
+        why: `its mask's BitsPerComponent ${String(given.bitsPerComponent)} is not ${given.kind === 'stencil-mask' ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
+      };
     }
     if (given.decode === 'malformed' || (given.decode !== undefined && given.decode.length !== 2)) {
       warn("its mask's Decode array is not two numbers, so the default Decode is used");
@@ -98,4 +104,3 @@ export const matteCodes = (matte: ReadonlyArray<number> | undefined, decode: Rea
   }
   return codes;
 };
-

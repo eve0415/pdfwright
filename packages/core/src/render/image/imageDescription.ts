@@ -160,7 +160,9 @@ const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean)
  */
 export const readImageDescription = (
   document: DocumentInternals,
-  source: { readonly kind: 'image'; readonly dictionary: PdfDictionaryEntries; readonly data: StreamBytes; readonly key: WeakKey } | { readonly kind: 'inline-image'; readonly parameters: PdfDictionaryEntries; readonly data: StreamBytes },
+  source:
+    | { readonly kind: 'image'; readonly dictionary: PdfDictionaryEntries; readonly data: StreamBytes; readonly key: WeakKey }
+    | { readonly kind: 'inline-image'; readonly parameters: PdfDictionaryEntries; readonly data: StreamBytes },
   stencil: boolean,
 ): ImageDescription => {
   const deref = derefOf(document);
@@ -178,4 +180,3 @@ export const readImageDescription = (
     mask: stencil ? undefined : maskOf(dictionary, deref, source.kind === 'inline-image'),
   };
 };
-
