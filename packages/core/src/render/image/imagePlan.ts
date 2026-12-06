@@ -7,6 +7,9 @@ const DEPTHS: ReadonlySet<number> = new Set([1, 2, 4, 8, 16]);
 /** An entry of an image's dictionary that is ignored as written, each its own cause of an `image-damaged` warning: the image's Decode array, its colour key, its SMask or Mask entry, and its mask's Decode array and Matte. */
 export type IgnoredEntry = 'decode' | 'colour-key' | 'smask' | 'mask' | 'mask-decode' | 'matte';
 
+/** The words a warning names an image's mask by: an SMask (11.6.5.3) is its soft mask, a Mask stream (8.9.6.3) its mask. */
+export const maskWords = (kind: 'soft-mask' | 'stencil-mask'): string => (kind === 'soft-mask' ? 'its soft mask' : 'its mask');
+
 /** Why an image is drawn as the placeholder before its data is read. */
 export interface Refusal {
   readonly warning: 'image-not-drawn' | 'image-damaged';
@@ -41,7 +44,7 @@ export interface ImagePlan {
 }
 
 /**
- * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, or 16-bit indices.
+ * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, 16-bit indices, or a mask behind a filter that cannot be decoded.
  * A Decode array or colour key that is not two numbers for each component, an SMask or Mask of a type Table 89 does not allow, and a Matte that is not one number for each component (11.6.5.3, Table 146) are ignored, and `warn` told why and which entry it ignored.
  */
 export const planOf = (
@@ -87,6 +90,8 @@ export const planOf = (
     } else {
       warn('its colour key Mask is not two numbers for each colour component, so it is ignored', 'colour-key');
     }
+  } else if (given?.kind === 'undecodable-mask') {
+    return { warning: 'image-not-drawn', why: `${maskWords(given.of)}'s ${given.filter} filter is not decoded` };
   } else if (given !== undefined) {
     if (!DEPTHS.has(given.bitsPerComponent) || (given.kind === 'stencil-mask' && given.bitsPerComponent !== 1)) {
       return {

@@ -190,6 +190,20 @@ describe('planOf', () => {
     expect([malformed.result.mask?.decode, malformed.warnings.length, long.result.mask?.decode, long.warnings.length]).toStrictEqual([[0, 1], 1, [0, 1], 1]);
   });
 
+  it("refuses an image whose mask's filter is not decoded, naming the mask", () => {
+    expect(
+      (
+        [
+          { kind: 'undecodable-mask', of: 'soft-mask', filter: 'JPXDecode' },
+          { kind: 'undecodable-mask', of: 'stencil-mask', filter: 'JBIG2Decode' },
+        ] as const
+      ).map(mask => plan(description({ mask }), gray).result),
+    ).toStrictEqual([
+      { warning: 'image-not-drawn', why: "its soft mask's JPXDecode filter is not decoded" },
+      { warning: 'image-not-drawn', why: "its mask's JBIG2Decode filter is not decoded" },
+    ]);
+  });
+
   it('refuses a soft mask of an unsupported depth and a stencil mask of more than 1 bit', () => {
     expect(plan(description({ mask: softMask({ bitsPerComponent: 3 }) }), gray).result).toStrictEqual(expect.objectContaining({ warning: 'image-not-drawn' }));
     expect(plan(description({ mask: stencilMask({ bitsPerComponent: 2 }) }), gray).result).toStrictEqual(

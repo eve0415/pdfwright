@@ -159,6 +159,18 @@ describe('readImageDescription', () => {
     expect([read.mask, read.ignoredMasks]).toStrictEqual([undefined, ignored]);
   });
 
+  it('reads a mask stream behind a filter that is not decoded as undecodable before its grid, which a JPXDecode SMask may leave out (ISO 32000-1:2008, Table 89)', () => {
+    const soft = describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/SMask 101 0 R', 100), image('/Filter/JPXDecode', 101)], 100);
+    const stencil = describeXObject(
+      [image('/Width 4/Height 3/BitsPerComponent 8/Mask 101 0 R', 100), image('/ImageMask true/Filter[/FlateDecode/JBIG2Decode]', 101)],
+      100,
+    );
+    expect([soft.mask, stencil.mask]).toStrictEqual([
+      { kind: 'undecodable-mask', of: 'soft-mask', filter: 'JPXDecode' },
+      { kind: 'undecodable-mask', of: 'stencil-mask', filter: 'JBIG2Decode' },
+    ]);
+  });
+
   it('reads the Mask stream of an image whose SMask is not a stream, listing the SMask as ignored', () => {
     const read = describeXObject(
       [image('/Width 4/Height 3/BitsPerComponent 8/SMask/Alpha/Mask 101 0 R', 100), image('/Width 5/Height 7/ImageMask true', 101)],

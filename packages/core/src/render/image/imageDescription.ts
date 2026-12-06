@@ -8,6 +8,8 @@ import { readStreamFilters } from '../../filter/decodeStream.ts';
 import { latin1, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
+import { undecodableFilter } from './sampleRows.ts';
+
 const WIDTH = pdfName('Width').bytes;
 const HEIGHT = pdfName('Height').bytes;
 const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
@@ -57,6 +59,13 @@ export interface ColourKeyMask {
   readonly ranges: ReadonlyArray<number>;
 }
 
+/** An SMask or Mask stream behind a filter that cannot be decoded, judged before its grid is read, since a JPXDecode stream may leave out BitsPerComponent (ISO 32000-1:2008, 8.9.5, Table 89): which mask it is, and the filter. */
+export interface UndecodableMask {
+  readonly kind: 'undecodable-mask';
+  readonly of: 'soft-mask' | 'stencil-mask';
+  readonly filter: string;
+}
+
 /** What an image is: its sample stream, grid and Decode as written, whether it is a stencil mask (ImageMask, 8.9.6.2), whether it asks for interpolation, and what masks it. */
 export interface ImageDescription extends SampleGrid {
   readonly stream: SampleStream;
@@ -65,7 +74,7 @@ export interface ImageDescription extends SampleGrid {
   /** Whether its Interpolate entry is true (ISO 32000-1:2008, 8.9.5.3, Table 89, default false; an inline image's I, Table 93): any other value, a value that is not a boolean among them, is false. */
   readonly interpolate: boolean;
   /** The SMask, which wins over Mask (ISO 32000-1:2008, 8.9.5, Table 89), else the Mask, else undefined. */
-  readonly mask: SoftMaskImage | StencilMaskImage | ColourKeyMask | undefined;
+  readonly mask: SoftMaskImage | StencilMaskImage | ColourKeyMask | UndecodableMask | undefined;
   /** The mask entries present and ignored, being of no type Table 89 allows: an SMask that is not a stream, and a Mask, read when no SMask is used, that is neither a stream nor an array of numbers. */
   readonly ignoredMasks: ReadonlyArray<'SMask' | 'Mask'>;
 }
@@ -116,8 +125,13 @@ const sampleStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, key: 
 // A value that is present: neither absent nor null, which ISO 32000-1:2008, 7.3.9 makes equivalent to absent, as a reference to no object is.
 const present = (value: PdfObject | undefined): value is PdfObject => value !== undefined && value.kind !== 'null';
 
-const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskImage => {
+const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskImage | UndecodableMask => {
   const { dictionary } = object;
+  const stream = sampleStream(dictionary, object.data, object, deref);
+  const undecodable = undecodableFilter(stream.filters);
+  if (undecodable !== undefined) {
+    return { kind: 'undecodable-mask', of: 'soft-mask', filter: undecodable };
+  }
   // ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask's ColorSpace is "Required; shall be DeviceGray". Producers omit it, so an absent one is read as DeviceGray; any other is refused rather than taking alpha from samples of another space.
   const space = deref(dictionary.get(COLOR_SPACE));
   if (present(space) && (space.kind !== 'name' || latin1(space.bytes) !== 'DeviceGray')) {
@@ -125,7 +139,7 @@ const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref):
   }
   return {
     kind: 'soft-mask',
-    stream: sampleStream(dictionary, object.data, object, deref),
+    stream,
     width: positiveInteger(deref(dictionary.get(WIDTH)), 'SMask Width'),
     height: positiveInteger(deref(dictionary.get(HEIGHT)), 'SMask Height'),
     bitsPerComponent: positiveInteger(deref(dictionary.get(BITS_PER_COMPONENT)), 'SMask BitsPerComponent'),
@@ -134,12 +148,17 @@ const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref):
   };
 };
 
-const stencilMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): StencilMaskImage => {
+const stencilMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): StencilMaskImage | UndecodableMask => {
   const { dictionary } = object;
+  const stream = sampleStream(dictionary, object.data, object, deref);
+  const undecodable = undecodableFilter(stream.filters);
+  if (undecodable !== undefined) {
+    return { kind: 'undecodable-mask', of: 'stencil-mask', filter: undecodable };
+  }
   const bits = deref(dictionary.get(BITS_PER_COMPONENT));
   return {
     kind: 'stencil-mask',
-    stream: sampleStream(dictionary, object.data, object, deref),
+    stream,
     width: positiveInteger(deref(dictionary.get(WIDTH)), 'Mask Width'),
     height: positiveInteger(deref(dictionary.get(HEIGHT)), 'Mask Height'),
     // ISO 32000-1:2008, 8.9.6.3: the mask is an image mask, whose BitsPerComponent, if present, is 1 (Table 89).

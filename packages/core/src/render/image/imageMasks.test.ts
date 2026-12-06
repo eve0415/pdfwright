@@ -228,6 +228,16 @@ describe('soft masks', () => {
     },
   );
 
+  it.each([
+    // ISO 32000-1:2008, 8.9.5, Table 89: a JPXDecode image may omit BitsPerComponent, so the mask's filter is judged before its grid is read.
+    ['a JPXDecode SMask with no BitsPerComponent', '/SMask 101 0 R', '/Width 2/Height 2/ColorSpace/DeviceGray/Filter/JPXDecode', "its soft mask's JPXDecode"],
+    ['a JBIG2Decode Mask stream with no Width', '/Mask 101 0 R', '/ImageMask true/Height 2/Filter/JBIG2Decode', "its mask's JBIG2Decode"],
+  ])('draws the placeholder for %s, as for an image whose own filter is not decoded', (_name, entry, mask, filter) => {
+    const page = drawMasked(entry, [streamObject(101, `/Type/XObject/Subtype/Image${mask}`, Uint8Array.of(1, 2, 3, 4))]);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER], [PLACEHOLDER, PLACEHOLDER]));
+    expect(page.warnings).toStrictEqual([{ kind: 'image-not-drawn', detail: `image /Im1 (100 0 R) is not drawn: ${filter} filter is not decoded` }]);
+  });
+
   it('ignores the Matte of the SMask of an Indexed image, whose samples are indices rather than colours', () => {
     // The lookup holds 10 20 30, 200 60 90 and 40 230 120. The sample is index 1 and the SMask gives it alpha 128, so the pixel is entry 1 at alpha 128.
     // Removing the Matte 0 from the index would give 0 + (1 − 0) × 255 / 128 = 1.99 → 2, entry 2.

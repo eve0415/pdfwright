@@ -24,7 +24,7 @@ import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 import { BoxReducer } from './boxReducer.ts';
 import { withImageCoverage } from './imageCoverage.ts';
 import { readImageDescription } from './imageDescription.ts';
-import { matteCodes, planOf } from './imagePlan.ts';
+import { maskWords, matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows, undecodableFilter } from './sampleRows.ts';
 import { alphaRow, colourKeyRow, rowBytes, unblendRow, unpackRow } from './samples.ts';
 
@@ -100,11 +100,8 @@ const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
   return undefined;
 };
 
-// The words a warning names a mask by: an SMask (11.6.5.3) is its soft mask, a Mask stream (8.9.6.3) its mask.
-const maskWords = (mask: MaskPlan): string => (mask.image.kind === 'soft-mask' ? 'its soft mask' : 'its mask');
-
 // What a mask's data came to, its detail naming the mask.
-const ofMask = (failure: Failure, mask: MaskPlan): Failure => ({ ...failure, why: `${maskWords(mask)}: ${failure.why}`, mask: true });
+const ofMask = (failure: Failure, mask: MaskPlan): Failure => ({ ...failure, why: `${maskWords(mask.image.kind)}: ${failure.why}`, mask: true });
 
 // Opens a mask's stream as open does, or gives what an error opening it, such as a FlateDecode stream inflated whole, came to, its detail naming the mask.
 const openMask = (page: PageRender, mask: MaskPlan, fromDevice: Matrix, eighthAllowed = true): SampleRows | Failure => {
@@ -546,7 +543,12 @@ const drawCovered = (
         return opened;
       }
       if (opened.kind === 'undecodable') {
-        return { kind: 'placeholder', warning: 'image-not-drawn', why: `${maskWords(mask)}'s ${opened.filter} filter is not decoded`, reason: undefined };
+        return {
+          kind: 'placeholder',
+          warning: 'image-not-drawn',
+          why: `${maskWords(mask.image.kind)}'s ${opened.filter} filter is not decoded`,
+          reason: undefined,
+        };
       }
       maskSource = opened;
       if (maskSource.width !== source.width || maskSource.height !== source.height) {
@@ -739,7 +741,12 @@ const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: P
     return source;
   }
   if (source.kind === 'undecodable') {
-    return { kind: 'placeholder', warning: 'image-not-drawn', why: `${maskWords(mask)}'s ${source.filter} filter is not decoded`, reason: undefined };
+    return {
+      kind: 'placeholder',
+      warning: 'image-not-drawn',
+      why: `${maskWords(mask.image.kind)}'s ${source.filter} filter is not decoded`,
+      reason: undefined,
+    };
   }
   try {
     const { grid, cells } = plane;
