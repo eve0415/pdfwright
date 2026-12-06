@@ -319,7 +319,7 @@ describe('images that cannot be drawn as written', () => {
       },
       {
         kind: 'image-damaged',
-        detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: the image data ends at row 2',
+        detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: the data ends at row 2',
         reason: 'image-truncated',
       },
     ]);

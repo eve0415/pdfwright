@@ -89,7 +89,7 @@ export interface SampleRowsOptions {
   readonly memory: RenderMemory;
 }
 
-const truncated = (row: number): ParseError => new ParseError(`the image data ends at row ${String(row)}`, 0, 'image-truncated');
+const truncated = (row: number): ParseError => new ParseError(`the data ends at row ${String(row)}`, 0, 'image-truncated');
 
 // Rows of exactly `size` bytes cut from a sequence of chunks, `count` of them at most; data that ends inside the rows throws image-truncated.
 const cutRows = function* (chunks: Iterable<Uint8Array>, size: number, count: number): Generator<Uint8Array> {

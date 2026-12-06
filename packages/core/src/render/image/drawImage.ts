@@ -73,16 +73,20 @@ const placeholder = (page: PageRender, toDevice: Matrix, alpha: number): void =>
 
 type ImageWarning = 'image-not-drawn' | 'image-damaged' | 'image-over-limit';
 
-// What reading an image came to: drawn as its data describes, the placeholder, or the rows read before damage.
+// What reading an image came to: drawn as its data describes, the placeholder, or the rows read before damage; `mask` marks what its mask's data came to, which its warning names.
 type Outcome =
   | { readonly kind: 'drawn' }
-  | { readonly kind: 'placeholder'; readonly warning: ImageWarning; readonly why: string; readonly reason: string | undefined }
-  | { readonly kind: 'partial'; readonly why: string; readonly reason: string | undefined };
+  | { readonly kind: 'placeholder'; readonly warning: ImageWarning; readonly why: string; readonly reason: string | undefined; readonly mask?: boolean }
+  | { readonly kind: 'partial'; readonly why: string; readonly reason: string | undefined; readonly mask?: boolean };
+
+type Failure = Exclude<Outcome, { readonly kind: 'drawn' }>;
+
+type Damage = Extract<Outcome, { readonly kind: 'partial' }>;
 
 const reasonOf = (error: Error): string | undefined => ('reason' in error && typeof error.reason === 'string' ? error.reason : undefined);
 
 // How one image's error changes what is drawn, or undefined when it does not: a limit that bounds one image gives the placeholder, damage the rows read before it or else the placeholder, a filter or feature that cannot be decoded the placeholder, and every other error, the image budget and the processed-bytes meter among them, propagates.
-const outcomeOf = (error: unknown, rowsRead: number): Outcome | undefined => {
+const outcomeOf = (error: unknown, rowsRead: number): Failure | undefined => {
   if (error instanceof ResourceLimitError) {
     return IMAGE_LIMITS.has(error.reason) ? { kind: 'placeholder', warning: 'image-over-limit', why: error.message, reason: error.reason } : undefined;
   }
@@ -94,6 +98,26 @@ const outcomeOf = (error: unknown, rowsRead: number): Outcome | undefined => {
     return { kind: 'placeholder', warning: error instanceof UnsupportedFeatureError ? 'image-not-drawn' : 'image-damaged', why: error.message, reason };
   }
   return undefined;
+};
+
+// The words a warning names a mask by: an SMask (11.6.5.3) is its soft mask, a Mask stream (8.9.6.3) its mask.
+const maskWords = (mask: MaskPlan): string => (mask.image.kind === 'soft-mask' ? 'its soft mask' : 'its mask');
+
+// What a mask's data came to, its detail naming the mask.
+const ofMask = (failure: Failure, mask: MaskPlan): Failure => ({ ...failure, why: `${maskWords(mask)}: ${failure.why}`, mask: true });
+
+// Opens a mask's stream as open does, or gives what an error opening it, such as a FlateDecode stream inflated whole, came to, its detail naming the mask.
+const openMask = (page: PageRender, mask: MaskPlan, fromDevice: Matrix, eighthAllowed = true): SampleRows | Failure => {
+  const { image } = mask;
+  try {
+    return open(page, image.stream, fromDevice, image.width, image.height, 1, image.bitsPerComponent, eighthAllowed);
+  } catch (error: unknown) {
+    const found = outcomeOf(error, 0);
+    if (found === undefined) {
+      throw error;
+    }
+    return ofMask(found, mask);
+  }
 };
 
 /** How one image's warnings name it: their subject, and the words for the image in their detail. */
@@ -307,7 +331,7 @@ const composite = (
 /** What reading the rows of a stream came to: the rows read, and the damage that stopped it, if any. */
 interface ReadResult {
   readonly rows: number;
-  readonly damage: Outcome | undefined;
+  readonly damage: Failure | undefined;
 }
 
 // Pulls the next row of a source, undefined when it has no more.
@@ -324,7 +348,7 @@ const readRows = (page: PageRender, rows: Iterator<Uint8Array, unknown>, last: n
       page.charge(ROW_BYTES);
       const row = next(rows);
       if (row === undefined) {
-        return { rows: index, damage: { kind: 'partial', why: `its data ends at row ${String(index)}`, reason: 'image-truncated' } };
+        return { rows: index, damage: { kind: 'partial', why: `the data ends at row ${String(index)}`, reason: 'image-truncated' } };
       }
       take(row, index);
       index++;
@@ -397,7 +421,7 @@ const readingBytes = (cells: number, channels: number, samples: number, packedRo
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
  * Its coverage is computed first, the pixels whose centres the unit square mapped by `toDevice` covers under the clip (withImageCoverage, ISO 32000-1:2008, 10.6.4), so that images that abut leave no seam and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells through the inverse of `toDevice` (smoothingOf): along an axis drawn at its size or enlarged, the nearest sample, or bilinearly between the samples when the image's Interpolate is true (8.9.5.3); along a reduced axis, the cell it falls in. A mask is sampled by its image's Interpolate. The result is composited at the paint's alpha.
  * A stencil mask paints its fill colour where its decoded sample is 0, and nothing where the fill paints nothing. An SMask (11.6.5.3) gives alpha, a Matte being removed from the colours of an image of its size; a Mask stream is a stencil of its own size (8.9.6.3), and a Mask array a colour key on the raw samples (8.9.6.4); a mask of another size than its image is reduced onto a grid of its own.
- * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the same pixels at the paint's alpha, with one warning per image and cause: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn, and for each entry ignored as written, each a cause of its own. The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
+ * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the same pixels at the paint's alpha, with one warning per image and cause: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn, and for each entry ignored as written and for damage to its mask's data, which its detail names, each a cause of its own. The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
  */
 export const drawImage = (page: PageRender, image: ImagePaint): void => {
   const { paint, shape, alpha, fill, toDevice } = image;
@@ -410,8 +434,8 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
   }
   const named = naming(page, image);
-  // An entry ignored as written is its own cause, keyed apart from the image's other warnings, so that it hides neither them nor another ignored entry; the subject puts the cause first, so a subject cut to its first code points keeps it.
-  const warn = (kind: ImageWarning, why: string, reason?: string, entry?: IgnoredEntry): void => {
+  // An entry ignored as written, and damage to its mask's data, are each their own cause, keyed apart from the image's other warnings, so that one hides no other; the subject puts the cause first, so a subject cut to its first code points keeps it.
+  const warn = (kind: ImageWarning, why: string, reason?: string, entry?: IgnoredEntry | 'mask-data'): void => {
     const subject = entry === undefined ? named.subject : `${entry}\u0000${named.subject}`;
     page.warn(kind, subject, `${named.name} ${kind === 'image-damaged' ? 'is damaged' : 'is not drawn'}: ${why}`, reason);
   };
@@ -468,7 +492,9 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     }
     let outcome: Outcome;
     try {
-      outcome = drawCovered(page, image, fromDevice, plan, part);
+      outcome = drawCovered(page, image, fromDevice, plan, part, damage => {
+        warn('image-damaged', `the rows after its damage are not drawn: ${damage.why}`, damage.reason, damage.mask === true ? 'mask-data' : undefined);
+      });
     } catch (error: unknown) {
       const found = outcomeOf(error, 0);
       if (found === undefined) {
@@ -477,16 +503,21 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
       outcome = found.kind === 'partial' ? { kind: 'placeholder', warning: 'image-damaged', why: found.why, reason: found.reason } : found;
     }
     if (outcome.kind === 'placeholder') {
-      warn(outcome.warning, outcome.why, outcome.reason);
+      warn(outcome.warning, outcome.why, outcome.reason, outcome.mask === true ? 'mask-data' : undefined);
       page.target.composite(part.band, part.coverage, [MIDDLE_GREY[0], MIDDLE_GREY[1], MIDDLE_GREY[2], alpha]);
-    } else if (outcome.kind === 'partial') {
-      warn('image-damaged', `the rows after its damage are not drawn: ${outcome.why}`, outcome.reason);
     }
   });
 };
 
-// Decodes, reduces and composites one image whose coverage is `part`, reserving every buffer it makes while it draws; returns what it came to, the placeholder for the caller to composite through the coverage.
-const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, plan: ImagePlan, part: PartCoverage): Outcome => {
+// Decodes, reduces and composites one image whose coverage is `part`, reserving every buffer it makes while it draws, and gives `damaged` the damage that left the rows after it undrawn, its own data's and its mask's each; returns whether it was drawn, or the placeholder for the caller to composite through the coverage.
+const drawCovered = (
+  page: PageRender,
+  image: ImagePaint,
+  fromDevice: Matrix,
+  plan: ImagePlan,
+  part: PartCoverage,
+  damaged: (damage: Damage) => void,
+): Exclude<Outcome, Damage> => {
   const { description, space, channels, mask } = plan;
   // A Matte is removed only beside a mask read row by row with the image (11.6.5.3), so an image whose soft mask of its size has one is not decoded at an eighth of its size, which would part their rows.
   const matted =
@@ -508,10 +539,17 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
     }
     // A mask of the image's size is read row by row with it, so that its alpha weights the colours averaged and its Matte can be removed; a mask of another size, or one a JPEG's eighth scale gives another size, is reduced onto its own grid afterwards.
     if (mask !== undefined && mask.image.width === description.width && mask.image.height === description.height) {
-      maskSource = open(page, mask.image.stream, fromDevice, mask.image.width, mask.image.height, 1, mask.image.bitsPerComponent, !matted);
-      if (maskSource.kind === 'undecodable') {
-        return { kind: 'placeholder', warning: 'image-not-drawn', why: `its mask's ${maskSource.filter} filter is not decoded`, reason: undefined };
+      const opened = openMask(page, mask, fromDevice, !matted);
+      if (opened.kind === 'partial') {
+        return { ...opened, kind: 'placeholder', warning: 'image-damaged' };
       }
+      if (opened.kind === 'placeholder') {
+        return opened;
+      }
+      if (opened.kind === 'undecodable') {
+        return { kind: 'placeholder', warning: 'image-not-drawn', why: `${maskWords(mask)}'s ${opened.filter} filter is not decoded`, reason: undefined };
+      }
+      maskSource = opened;
       if (maskSource.width !== source.width || maskSource.height !== source.height) {
         maskSource.rows.return?.(undefined);
         maskSource = undefined;
@@ -560,9 +598,9 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
         return read.damage;
       }
       if (read.rows === 0 && read.damage?.kind === 'partial') {
-        return { kind: 'placeholder', warning: 'image-damaged', why: read.damage.why, reason: read.damage.reason };
+        return { ...read.damage, kind: 'placeholder', warning: 'image-damaged' };
       }
-      let damage = read.damage;
+      const damage: Array<Damage> = read.damage?.kind === 'partial' ? [read.damage] : [];
       let maskPlane: Plane | undefined;
       if (maskGrid !== undefined && mask !== undefined) {
         maskPlane = {
@@ -572,13 +610,18 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
           smooth: smoothingOf(maskGrid, mask.image.width, mask.image.height, description.interpolate),
         };
         const maskRead = readMask(page, fromDevice, mask, maskPlane);
-        if (maskRead !== undefined && 'warning' in maskRead) {
+        if (maskRead?.kind === 'placeholder') {
           return maskRead;
         }
-        damage ??= maskRead;
+        if (maskRead !== undefined) {
+          damage.push(maskRead);
+        }
       }
       composite(page, part, fromDevice, image.alpha, colourPlane, maskPlane, space === undefined ? image.fill : undefined);
-      return damage ?? { kind: 'drawn' };
+      for (const each of damage) {
+        damaged(each);
+      }
+      return { kind: 'drawn' };
     } finally {
       page.memory.release(reserved);
     }
@@ -638,10 +681,17 @@ const readColour = (
   const packed = indices ? new Uint8Array(samples * 3) : undefined;
   const alpha = plan.colourKey !== undefined || lockStep !== undefined || space === undefined ? new Uint8Array(samples) : undefined;
   const mode = indices || ownBits ? 'indices' : 'codes';
+  // Whether the error that ended the reading came from the mask's rows, read in step with the image's.
+  const failed = { mask: false };
   const read = readRows(page, source.rows, reducer.rows.end, (row, index) => {
-    const maskRow = lockStep === undefined ? undefined : next(lockStep.rows);
-    if (lockStep !== undefined && maskRow === undefined) {
-      throw new ParseError(`the mask data ends at row ${String(index)}`, 0, 'image-truncated');
+    let maskRow: Uint8Array | undefined;
+    if (lockStep !== undefined) {
+      failed.mask = true;
+      maskRow = next(lockStep.rows);
+      if (maskRow === undefined) {
+        throw new ParseError(`the data ends at row ${String(index)}`, 0, 'image-truncated');
+      }
+      failed.mask = false;
     }
     if (index < reducer.rows.start) {
       return;
@@ -677,15 +727,20 @@ const readColour = (
   if (read.rows > 0) {
     reducer.finish();
   }
-  return read;
+  return failed.mask && read.damage !== undefined && mask !== undefined ? { rows: read.rows, damage: ofMask(read.damage, mask) } : read;
 };
 
-// Reduces a mask of another size than its image onto its own grid; returns the placeholder when its filter cannot be decoded, a limit that bounds one image stops it or damage stops it before its first row, else the damage that stopped it after some rows, if any.
-const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: Plane): Outcome | undefined => {
-  const { image } = mask;
-  const source = open(page, image.stream, fromDevice, image.width, image.height, 1, image.bitsPerComponent);
+// Reduces a mask of another size than its image onto its own grid; returns the placeholder when its filter cannot be decoded, a limit that bounds one image stops it or damage stops it before its first row, else the damage that stopped it after some rows, if any, each naming the mask.
+const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: Plane): Failure | undefined => {
+  const source = openMask(page, mask, fromDevice);
+  if (source.kind === 'partial') {
+    return { ...source, kind: 'placeholder', warning: 'image-damaged' };
+  }
+  if (source.kind === 'placeholder') {
+    return source;
+  }
   if (source.kind === 'undecodable') {
-    return { kind: 'placeholder', warning: 'image-not-drawn', why: `its mask's ${source.filter} filter is not decoded`, reason: undefined };
+    return { kind: 'placeholder', warning: 'image-not-drawn', why: `${maskWords(mask)}'s ${source.filter} filter is not decoded`, reason: undefined };
   }
   try {
     const { grid, cells } = plane;
@@ -705,11 +760,12 @@ const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: P
       reducer.add(index, zeros, alpha);
     });
     // A mask none of whose rows is read gives no alpha anywhere, so nothing of the image could be drawn: the placeholder is drawn, as for an image whose own data is damaged before its first row and as for a mask of its size read row by row with it.
-    if (read.damage?.kind === 'placeholder') {
-      return read.damage;
+    const damage = read.damage === undefined ? undefined : ofMask(read.damage, mask);
+    if (damage?.kind === 'placeholder') {
+      return damage;
     }
     reducer.finish();
-    return read.damage;
+    return damage;
   } finally {
     source.rows.return?.(undefined);
   }

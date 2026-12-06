@@ -132,8 +132,9 @@ describe('soft masks', () => {
     expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail: ROWS_NOT_DRAWN, reason: 'image-truncated' }]);
   });
 
-  // The detail of image /Im1's warning when its mask's zlib header is damaged.
-  const ZLIB_HEADER_DAMAGED: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: invalid zlib header$/u);
+  // The details of image /Im1's warning when its soft mask's data ends before its first row, and when its mask stream's does.
+  const SOFT_MASK_ENDS = 'image /Im1 (100 0 R) is damaged: its soft mask: the data ends at row 0';
+  const MASK_ENDS = 'image /Im1 (100 0 R) is damaged: its mask: the data ends at row 0';
   // The 2 by 2 image is drawn at its size, so the placeholder covers all four pixels; drawn through a mask none of whose rows is read, every pixel would be clear.
   it.each([
     // A mask of the image's size is read row by row with it: its first row needs two bytes and the data holds one.
@@ -141,33 +142,72 @@ describe('soft masks', () => {
       'an SMask of its size whose data ends inside its first row',
       '/SMask 101 0 R',
       softMask(101, '/Width 2/Height 2/BitsPerComponent 8', Uint8Array.of(200)),
-      { reason: 'image-truncated' },
+      { detail: SOFT_MASK_ENDS, reason: 'image-truncated' },
     ],
     // A mask of another size is read after the image's rows: its first row needs four bytes and the data holds three.
     [
       'an SMask of another size whose data ends inside its first row',
       '/SMask 101 0 R',
       softMask(101, '/Width 4/Height 4/BitsPerComponent 8', Uint8Array.of(200, 200, 200)),
-      { reason: 'image-truncated' },
+      { detail: SOFT_MASK_ENDS, reason: 'image-truncated' },
     ],
     // FlateDecode data whose zlib header has a compression method of 0 rather than 8 (RFC 1950, 2.2) fails as the first row is read, with an error that carries no reason.
     [
       'an SMask of another size whose FlateDecode data is damaged before its first row',
       '/SMask 101 0 R',
       softMask(101, '/Width 4/Height 4/BitsPerComponent 8/Filter/FlateDecode', Uint8Array.of(0x70, 0x01, 0, 0)),
-      { detail: ZLIB_HEADER_DAMAGED },
+      { detail: 'image /Im1 (100 0 R) is damaged: its soft mask: invalid zlib header' },
     ],
     // A stencil Mask stream of another size: its first row needs one byte and the data holds none.
     [
       'a Mask stream of another size whose data ends before its first row',
       '/Mask 101 0 R',
       streamObject(101, '/Type/XObject/Subtype/Image/ImageMask true/Width 4/Height 4', new Uint8Array(0)),
-      { reason: 'image-truncated' },
+      { detail: MASK_ENDS, reason: 'image-truncated' },
     ],
-  ] as const)('draws the placeholder for %s, as for an image whose own data is damaged before its first row', (_name, entry, mask, warning) => {
-    const page = drawMasked(entry, [mask]);
-    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER], [PLACEHOLDER, PLACEHOLDER]));
-    expect(page.warnings).toStrictEqual([expect.objectContaining({ kind: 'image-damaged', ...warning })]);
+  ] as const)(
+    'draws the placeholder for %s, as for an image whose own data is damaged before its first row, naming the mask',
+    (_name, entry, mask, warning) => {
+      const page = drawMasked(entry, [mask]);
+      expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER], [PLACEHOLDER, PLACEHOLDER]));
+      expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', ...warning }]);
+    },
+  );
+
+  it('leaves the rows after the damage of an SMask of its size transparent, naming the soft mask', () => {
+    // The SMask's data holds its row 0 only, the alphas 255 and 77, so the image's row 1 is not drawn.
+    const page = drawMasked('/SMask 101 0 R', [softMask(101, '/Width 2/Height 2/BitsPerComponent 8', Uint8Array.of(255, 77))]);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 77)], [CLEAR, CLEAR]));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'image-damaged',
+        detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: its soft mask: the data ends at row 1',
+        reason: 'image-truncated',
+      },
+    ]);
+  });
+
+  it("reports both the image's own data and its SMask of another size ending early", () => {
+    // The image's data holds its row 0 only, so its row 1 is not drawn; the 4 by 4 SMask's holds its rows 0 and 1, which reduce onto the top row of its 2 by 2 grid.
+    // Each top cell averages four samples: (200 + 100 + 100 + 0) / 4 = 100 and (60 + 20 + 40 + 0) / 4 = 30.
+    const page = drawMasked(
+      '/SMask 101 0 R',
+      [softMask(101, '/Width 4/Height 4/BitsPerComponent 8', Uint8Array.of(200, 100, 60, 20, 100, 0, 40, 0))],
+      SAMPLES.subarray(0, 6),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([withAlpha(COLOURS[0], 100), withAlpha(COLOURS[1], 30)], [CLEAR, CLEAR]));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'image-damaged',
+        detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: the data ends at row 1',
+        reason: 'image-truncated',
+      },
+      {
+        kind: 'image-damaged',
+        detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: its soft mask: the data ends at row 2',
+        reason: 'image-truncated',
+      },
+    ]);
   });
 
   it('ignores the Matte of the SMask of an Indexed image, whose samples are indices rather than colours', () => {
