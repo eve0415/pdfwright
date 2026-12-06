@@ -5,12 +5,18 @@ import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts'
 import { unreadable } from '../../content/unreadable.ts';
 import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';
 
 const ANNOTS = pdfName('Annots').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const BORDER = pdfName('Border').bytes;
 const BORDER_STYLE = pdfName('BS').bytes;
 const WIDTH = pdfName('W').bytes;
+const COLOUR = pdfName('C').bytes;
+const RECT = pdfName('Rect').bytes;
+const FLAGS = pdfName('F').bytes;
+const FIELD_TYPE = pdfName('FT').bytes;
+const PARENT = pdfName('Parent').bytes;
 
 // The most distinct subtypes a warning names; the annotations of the rest are counted.
 const MAX_NAMED_SUBTYPES = 8;
@@ -32,7 +38,8 @@ interface Tally {
 /**
  * The annotations of one page that the annotations mode and optional content show but whose normal appearance is not drawn as it stands, counted by the reason the content interpreter reports, with the subtypes of each reason.
  * ISO 32000-1:2008, 12.5.5 and Table 164 leave drawing an annotation without an appearance to the reader, so nothing is drawn for one and it is reported instead.
- * A Popup and a Link with no visible border are not counted, since they draw nothing without an appearance: a Link's border is visible when its border style dictionary BS, which makes Border ignored when present (Table 164) and is absent when null (7.3.7) or unreadable, has a width W other than 0 (1 by default, Table 166), or else when its Border array has a width other than 0, `[0 0 1]` by default (Table 164; 12.5.4: "If neither the Border nor the BS entry is present, the border shall be drawn as a solid line with a width of 1 point").
+ * A Popup and a Link with no visible border are not counted, since they draw nothing without an appearance: a Link's border is visible when its colour C is not the empty array, which Table 164 reads as "No colour; transparent", and its border style dictionary BS, which makes Border ignored when present (Table 164) and is absent when null (7.3.7) or unreadable, has a width W other than 0 (1 by default, Table 166), or else when its Border array has a width other than 0, `[0 0 1]` by default (Table 164; 12.5.4: "If neither the Border nor the BS entry is present, the border shall be drawn as a solid line with a width of 1 point").
+ * A widget whose Rect has no width or no height is not counted either, since any appearance is mapped onto that Rect (12.5.5), and neither is a signature field's widget with no appearance that is written to be invisible, its NoView flag set (12.5.3, Table 165; its Rect empty is the case above, and a Hidden annotation is shown in no annotations mode), its field type FT being Sig on the widget or inherited from a parent field (12.7.3.1, Table 220).
  */
 export class MissingAppearances {
   private readonly document: DocumentInternals;
@@ -53,6 +60,13 @@ export class MissingAppearances {
     const annotation = dictionaryOf(this.read(this.annotationsOf()[event.index]));
     const subtype = nameOf(this.read(annotation?.get(SUBTYPE)));
     if (subtype === 'Popup' || (subtype === 'Link' && annotation !== undefined && !this.borderVisible(annotation))) {
+      return;
+    }
+    if (
+      subtype === 'Widget' &&
+      annotation !== undefined &&
+      (this.emptyRect(annotation) || (event.reason === 'no-normal-appearance' && this.invisibleSignature(annotation)))
+    ) {
       return;
     }
     let tally = this.tallies.get(event.reason);
@@ -110,6 +124,10 @@ export class MissingAppearances {
   }
 
   private borderVisible(annotation: PdfDictionaryEntries): boolean {
+    const colour = this.read(annotation.get(COLOUR));
+    if (colour?.kind === 'array' && colour.items.length === 0) {
+      return false;
+    }
     // ISO 32000-1:2008, 7.3.7: a dictionary entry whose value is null "shall be treated the same as if the entry does not exist"; 7.3.10: a reference to an object that does not exist is a reference to null. A BS that cannot be read is absent too, as the content interpreter reads such an object.
     const style = this.read(annotation.get(BORDER_STYLE));
     if (style !== undefined && style.kind !== 'null') {
@@ -120,5 +138,40 @@ export class MissingAppearances {
       return true;
     }
     return (numberOf(this.read(border.items[2])) ?? 1) !== 0;
+  }
+
+  // 7.9.5: a rectangle is "a pair of diagonally opposite corners"; one whose corners share an x or a y encloses no area.
+  private emptyRect(annotation: PdfDictionaryEntries): boolean {
+    const rect = this.read(annotation.get(RECT));
+    if (rect?.kind !== 'array' || rect.items.length !== 4) {
+      return false;
+    }
+    const [x1, y1, x2, y2] = rect.items.map(item => numberOf(this.read(item)));
+    return x1 !== undefined && y1 !== undefined && x2 !== undefined && y2 !== undefined && (x1 === x2 || y1 === y2);
+  }
+
+  private invisibleSignature(annotation: PdfDictionaryEntries): boolean {
+    return annotationFlags(this.read(annotation.get(FLAGS))).noView && this.fieldType(annotation) === 'Sig';
+  }
+
+  // Table 220: FT is inheritable, so a widget without one takes its nearest parent field's; a Parent chain that returns to a field already read ends the search.
+  private fieldType(widget: PdfDictionaryEntries): string | undefined {
+    const seen = new Set<number>();
+    let field: PdfDictionaryEntries | undefined = widget;
+    while (field !== undefined) {
+      const type = this.read(field.get(FIELD_TYPE));
+      if (type !== undefined) {
+        return nameOf(type);
+      }
+      const parent = field.get(PARENT);
+      if (parent?.kind === 'reference') {
+        if (seen.has(parent.objectNumber)) {
+          return undefined;
+        }
+        seen.add(parent.objectNumber);
+      }
+      field = dictionaryOf(this.read(parent));
+    }
+    return undefined;
   }
 }

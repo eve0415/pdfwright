@@ -39,6 +39,18 @@ const APPEARANCE: TestObject = { number: 200, body: streamBody('/Type/XObject/Su
 const WIDGET = '/Subtype/Widget/FT/Tx/T(name)/Rect[10 10 20 20]/F 4/AP<</N 200 0 R>>';
 const NEED_APPEARANCES = '/AcroForm<</Fields[100 0 R]/NeedAppearances true>>';
 
+// A text field's widget with no appearance and no Rect, and the same with the appearance object 200 in a document that sets NeedAppearances.
+const FIELD = '/Subtype/Widget/FT/Tx/T(name)/F 4';
+const widget = (rect: string): Spec => ({ annotations: [`${FIELD}/Rect${rect}/AP<</N 200 0 R>>`], objects: [APPEARANCE], catalog: NEED_APPEARANCES });
+
+// A widget drawn when printable annotations are, under F 36, which sets Print and NoView, or F 4, which sets Print alone.
+const signature = (entries: string, objects: ReadonlyArray<TestObject> = [], catalog = ''): Spec => ({
+  annotations: [`/Subtype/Widget/T(sig)/Rect[10 10 90 90]${entries}`],
+  objects,
+  catalog,
+  options: { annotations: 'printable' },
+});
+
 const noAppearance = (detail: string): RenderedPage['warnings'][number] => ({ kind: 'annotation-not-drawn', detail, reason: 'no-normal-appearance' });
 
 // An annotation without an appearance for each subtype listed, in order.
@@ -202,6 +214,75 @@ describe('annotations whose normal appearance is not drawn', () => {
 
     it('gives no warning for a closed Popup', () => {
       expect(render({ annotations: ['/Subtype/Popup/Rect[10 10 90 90]/F 4/Open false'] }).warnings).toStrictEqual([]);
+    });
+
+    it.each([
+      ['an empty C, which is transparent, beside a Border of width 1', '/C[]/Border[0 0 1]', []],
+      ['a C of one component', '/C[0]', [linkWarning]],
+      ['a C of three components', '/C[0 0 1]', [linkWarning]],
+    ])('warns of a Link without an appearance by whether its border colour draws: %s', (_, entries, warnings) => {
+      expect(render({ annotations: [`${LINK}${entries}`] }).warnings).toStrictEqual(warnings);
+    });
+
+    const widgetWarning = noAppearance('1 annotation (Widget) has no normal appearance that can be drawn, and is not drawn');
+
+    it.each([
+      ['no width', '/Rect[10 10 10 20]', []],
+      ['no height', '/Rect[10 20 20 20]', []],
+      ['an area', '/Rect[10 10 20 20]', [widgetWarning]],
+    ])('warns of a widget without an appearance by whether its Rect has %s', (_, entries, warnings) => {
+      expect(render({ annotations: [`${FIELD}${entries}`] }).warnings).toStrictEqual(warnings);
+    });
+
+    it('gives no warning for a widget with an empty Rect whose appearance NeedAppearances would construct, and warns of one with an area', () => {
+      expect([render(widget('[10 10 20 10]')).warnings, render(widget('[10 10 20 20]')).warnings]).toStrictEqual([
+        [],
+        [
+          {
+            kind: 'annotation-not-drawn',
+            detail:
+              'the interactive form sets NeedAppearances, so 1 annotation (Widget) is drawn from the appearance it has, if any, rather than one constructed for its field',
+            reason: 'need-appearances',
+          },
+        ],
+      ]);
+    });
+
+    it('warns of an annotation other than a widget without an appearance whose Rect is empty', () => {
+      expect(render({ annotations: ['/Subtype/Square/Rect[10 10 10 20]/F 4'] }).warnings).toStrictEqual([
+        noAppearance('1 annotation (Square) has no normal appearance that can be drawn, and is not drawn'),
+      ]);
+    });
+
+    const SIG_PARENT: TestObject = { number: 300, body: '<</FT/Sig/T(signatures)>>' };
+
+    it.each([
+      ['FT Sig and NoView', signature('/FT/Sig/F 36'), []],
+      ['FT Sig inherited from its parent field and NoView', signature('/Parent 300 0 R/F 36', [SIG_PARENT]), []],
+      ['FT Sig, visible', signature('/FT/Sig/F 4'), [widgetWarning]],
+      ['FT Tx and NoView', signature('/FT/Tx/F 36'), [widgetWarning]],
+      ['its own FT Tx under a parent field of FT Sig, and NoView', signature('/FT/Tx/Parent 300 0 R/F 36', [SIG_PARENT]), [widgetWarning]],
+      [
+        'no FT on a Parent chain that returns to itself, and NoView',
+        signature('/Parent 301 0 R/F 36', [
+          { number: 301, body: '<</Parent 302 0 R>>' },
+          { number: 302, body: '<</Parent 301 0 R>>' },
+        ]),
+        [widgetWarning],
+      ],
+    ])('warns of a printed widget without an appearance by whether it is an invisible signature: %s', (_, spec, warnings) => {
+      expect(render(spec).warnings).toStrictEqual(warnings);
+    });
+
+    it('warns of an invisible signature widget that NeedAppearances reports, since it has an appearance', () => {
+      expect(render(signature('/FT/Sig/F 36/AP<</N 200 0 R>>', [APPEARANCE], NEED_APPEARANCES)).warnings).toStrictEqual([
+        {
+          kind: 'annotation-not-drawn',
+          detail:
+            'the interactive form sets NeedAppearances, so 1 annotation (Widget) is drawn from the appearance it has, if any, rather than one constructed for its field',
+          reason: 'need-appearances',
+        },
+      ]);
     });
   });
 
