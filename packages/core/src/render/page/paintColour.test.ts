@@ -562,6 +562,94 @@ describe('what the warnings of shadings and patterns name', () => {
   });
 });
 
+// A Separation space with no alternate space or tint transform, which cannot be read.
+const BROKEN_SEPARATION = '[/Separation/A/DeviceGray]';
+const BROKEN = 'a Separation space has no usable alternate space or tint transform';
+const unreadable = (space: string): RenderWarning => ({ kind: 'colour-space-unreadable', detail: `colour space ${space}: ${BROKEN}` });
+
+// The warning of a space refused for what it counts, named as `space`.
+const refused = (space: string): RenderWarning => ({
+  kind: 'colour-space-unreadable',
+  detail: `colour space ${space}: the colour space counts more than 16777216 bytes`,
+  reason: 'color-space-bytes',
+});
+// A form that fills with the space it lists as `name`, object 100.
+const form = (number: number, name: string): TestObject => shadingForm(number, `/${name} cs 0 sc 0 0 1 1 re f`, `/ColorSpace<</${name} 100 0 R>>`);
+
+describe('what colour warnings name', () => {
+  it('names each space refused for what it counts by its resource name and reference, so that two give two warnings and a space used again none', () => {
+    // A and B each read the function dictionary 102, which holds a string of 16 MiB and so counts more than the 16 MiB a space may: each is refused, and A painted again is not read again.
+    const page = render({
+      pages: [
+        {
+          content: '/A cs 0 sc 0 0 1 1 re f /B cs 0 sc 1 0 1 1 re f /A cs 0 sc 2 0 1 1 re f',
+          resources: '/ColorSpace<</A 100 0 R/B 101 0 R>>',
+          entries: SMALL,
+        },
+      ],
+      objects: [
+        { number: 100, body: '[/Separation/A/DeviceGray 102 0 R]' },
+        { number: 101, body: '[/Separation/B/DeviceGray 102 0 R]' },
+        { number: 102, body: `<</FunctionType 2/Domain[0 1]/C0[0]/C1[0]/N 1/Pad(${'x'.repeat(16 * 1024 * 1024)})>>` },
+      ],
+    });
+    expect([ink(page), page.warnings]).toStrictEqual([[], [refused('/A (100 0 R)'), refused('/B (101 0 R)')]]);
+  });
+
+  it('names an indirect space by the name each content stream lists it under, once for each name', () => {
+    // Object 100 is /A on the page and in form 103, and /B in form 104: the form listing it as /A resolves it again and raises the page's warning again, which is kept once.
+    const page = render({
+      pages: [
+        { content: '/A cs 0 sc 0 0 1 1 re f /Fm1 Do /Fm2 Do', resources: '/ColorSpace<</A 100 0 R>>/XObject<</Fm1 103 0 R/Fm2 104 0 R>>', entries: SMALL },
+      ],
+      objects: [{ number: 100, body: BROKEN_SEPARATION }, form(103, 'A'), form(104, 'B')],
+    });
+    expect(page.warnings).toStrictEqual([unreadable('/A (100 0 R)'), unreadable('/B (100 0 R)')]);
+  });
+
+  it('names a space with no object number by its resource name and the content stream that lists it, so that two streams give two warnings', () => {
+    const page = render({
+      pages: [{ content: '/A cs 0 sc 0 0 1 1 re f /Fm1 Do', resources: `/ColorSpace<</A${BROKEN_SEPARATION}>>/XObject<</Fm1 100 0 R>>`, entries: SMALL }],
+      objects: [shadingForm(100, '/A cs 0 sc 0 0 1 1 re f', `/ColorSpace<</A${BROKEN_SEPARATION}>>`)],
+    });
+    expect(page.warnings).toStrictEqual([
+      unreadable("/A, which has no object number, in the page's content"),
+      unreadable('/A, which has no object number, in form /Fm1 (100 0 R)'),
+    ]);
+  });
+
+  it('names a Default space that replaces a device space by its key and reference', () => {
+    // DefaultGray cannot be read, so 0.5 g paints DeviceGray's grey; both warnings name the Default space rather than DeviceGray.
+    const page = render({
+      pages: [{ content: '0.5 g 0 0 1 1 re f', resources: '/ColorSpace<</DefaultGray 100 0 R>>', entries: SMALL }],
+      objects: [{ number: 100, body: BROKEN_SEPARATION }],
+    });
+    expect(page.warnings).toStrictEqual([
+      unreadable('/DefaultGray (100 0 R)'),
+      { kind: 'default-space-unusable', detail: 'colour space /DefaultGray (100 0 R): the Default space for DeviceGray is not a colour space of 1 components' },
+    ]);
+  });
+
+  it('names a space written directly in a shading by its family, the shading then drawing nothing', () => {
+    const page = render({
+      pages: [{ content: '/S1 sh', resources: '/Shading<</S1 100 0 R>>', entries: SMALL }],
+      objects: [{ number: 100, body: `<</ShadingType 2/ColorSpace${BROKEN_SEPARATION}/Coords[0 0 4 0]/Function<</FunctionType 2/Domain[0 1]/N 1>>>>` }],
+    });
+    expect(page.warnings).toStrictEqual([unreadable('Separation')]);
+  });
+
+  it('names a space whose tint transform fails as its colours are converted, after it was resolved', () => {
+    // The calculator function pops two values from a stack holding one.
+    const page = render({
+      pages: [{ content: '/S cs 0.3 sc 0 0 1 1 re f', resources: '/ColorSpace<</S[/Separation/Spot/DeviceRGB 100 0 R]>>', entries: SMALL }],
+      objects: [{ number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]', '{pop pop 0 0 0}') }],
+    });
+    expect(
+      page.warnings.map(({ kind, detail }) => [kind, detail.startsWith("colour space /S, which has no object number, in the page's content: ")]),
+    ).toStrictEqual([['tint-transform-failed', true]]);
+  });
+});
+
 const stitching = (number: number, entries: string): TestObject => ({ number, body: `<</FunctionType 3/Domain[0 1]/Bounds[]/Encode[0 1]${entries}>>` });
 const FUNCTION_SHADING = (functionBody: string): TestObject => ({
   number: 100,

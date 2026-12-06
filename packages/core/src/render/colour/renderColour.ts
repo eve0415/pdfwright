@@ -375,7 +375,7 @@ export interface RenderColoursOptions {
 export class RenderColours {
   private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
   private readonly options: RenderColoursOptions;
-  /** What the resolver could not use, in the order it met it, each detail cut to its first 256 characters, each kind and detail once and at most 1,024 in all, so that a space met again, or read again after the kept spaces are dropped, adds nothing. */
+  /** What the resolver could not use, in the order it met it, each detail cut to its first 256 characters, each kind and detail once and at most 1,024 in all, so that a space met again, or read again after the kept spaces are dropped, adds nothing, and two spaces refused alike add one warning unless `resolve` was given a name for each. */
   readonly warnings: Array<RenderColourWarning> = [];
   private readonly warned = new Set<string>();
   private readonly converted = new ConvertedColours();
@@ -391,6 +391,8 @@ export class RenderColours {
   private readonly devices = new Map<DeviceFamily, Converter>();
   // What the kept space being built has read so far, while one is.
   private reading: Reading | undefined;
+  // The name the warnings raised while a space is resolved give it, while one is resolved with a name.
+  private naming: string | undefined;
   // The document's object revision when the kept spaces and the output intent were read.
   private revision: number;
 
@@ -407,15 +409,29 @@ export class RenderColours {
     return this.counted;
   }
 
-  /** The conversion of colours in `space`, a colour space as a paint event's `ColorSpaceUse.space` gives it, with `resources` the paint's resource dictionary, whose ColorSpace entries supply the Default spaces. */
-  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined): RenderSpace {
+  /**
+   * The conversion of colours in `space`, a colour space as a paint event's `ColorSpaceUse.space` gives it, with `resources` the paint's resource dictionary, whose ColorSpace entries supply the Default spaces.
+   * `name`, when given, is the words a warning names the space by, such as `/CS1 (12 0 R)`: every warning resolving it raises, and every warning its tint transforms raise as its colours are converted, has a detail that starts `colour space ` and the name, so that two spaces refused alike give two warnings; a Default space that replaces a device space is named instead by its key, `/DefaultCMYK`, with its reference where it has one, and the output intent by no name. A space resolved again, or met again while kept, raises nothing.
+   */
+  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, name?: string): RenderSpace {
     // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
       this.dropKept();
       this.intent = 'unread';
     }
-    return this.resolved(space, resources, { depth: 0, defaults: true }).space;
+    return this.named(name, () => this.resolved(space, resources, { depth: 0, defaults: true })).space;
+  }
+
+  // Runs `work` with `naming` as the name the warnings it raises give their space.
+  private named<T>(naming: string | undefined, work: () => T): T {
+    const outer = this.naming;
+    this.naming = naming;
+    try {
+      return work();
+    } finally {
+      this.naming = outer;
+    }
   }
 
   private dropKept(): void {
@@ -450,7 +466,15 @@ export class RenderColours {
     this.warn('colour-space-unreadable', `the colour space counts more than ${String(KEPT_BYTES)} bytes`, undefined, REFUSED_REASON);
   }
 
-  private warn(kind: RenderColourWarning['kind'], whole: string, error?: unknown, reason: string | undefined = reasonOf(error)): void {
+  private warn(
+    kind: RenderColourWarning['kind'],
+    message: string,
+    error?: unknown,
+    reason: string | undefined = reasonOf(error),
+    naming: string | undefined = this.naming,
+  ): void {
+    // The space's name comes first, so that cutting a long message leaves the name that tells two spaces apart.
+    const whole = naming === undefined ? message : `colour space ${naming}: ${message}`;
     // Rebuilt from its characters, since a slice of a string can keep the whole string alive.
     const detail = Array.from(whole.slice(0, 2 * DETAIL_CHARACTERS))
       .slice(0, DETAIL_CHARACTERS)
@@ -566,8 +590,8 @@ export class RenderColours {
     if (this.intent !== 'unread') {
       return this.intent;
     }
-    // The output intent lives as long as the resolver, so no kept space counts what reading it reads.
-    this.intent = this.within(undefined, () => this.readOutputIntent());
+    // The output intent lives as long as the resolver, so no kept space counts what reading it reads; it belongs to the document, so its warning names no space.
+    this.intent = this.named(undefined, () => this.within(undefined, () => this.readOutputIntent()));
     return this.intent;
   }
 
@@ -633,21 +657,31 @@ export class RenderColours {
       // ISO 32000-1:2008, 8.6.5.6: the Default space in the ColorSpace subdictionary of the current resources "shall be used as the colour space for the operation currently being performed"; it is resolved with no Default space of its own.
       // The ColorSpace dictionary belongs to the resources, which the space does not hold, so only the Default space read from it counts.
       const value = this.within(undefined, () => dictionaryOf(this.read(resources?.get(COLOR_SPACE)))?.get(DEFAULT_KEYS[family]));
-      // The Default space's own object is read and counted in its part, so that a Default space refused for it is ignored as one past the bound in what it reads.
-      const resolved = this.part(() => {
-        const replacement = this.uncounted(value);
-        if (replacement === undefined) {
-          return undefined;
+      // A named space's Default space is named by its key in the ColorSpace dictionary and its reference, if any.
+      const key = `/${latin1(DEFAULT_KEYS[family])}`;
+      const naming =
+        this.naming === undefined ? undefined : value?.kind === 'reference' ? `${key} (${String(value.objectNumber)} ${String(value.generation)} R)` : key;
+      const used = this.named(naming, () => {
+        // The Default space's own object is read and counted in its part, so that a Default space refused for it is ignored as one past the bound in what it reads.
+        const resolved = this.part(() => {
+          const replacement = this.uncounted(value);
+          if (replacement === undefined) {
+            return undefined;
+          }
+          this.note(replacement);
+          this.checkDepth(scope.depth + 1);
+          return this.build(replacement, resources, { depth: scope.depth + 1, defaults: false });
+        });
+        if (resolved !== undefined) {
+          if (resolved.converter?.components === DEVICE_COMPONENTS[family]) {
+            return resolved;
+          }
+          this.warn('default-space-unusable', `the Default space for ${family} is not a colour space of ${String(DEVICE_COMPONENTS[family])} components`);
         }
-        this.note(replacement);
-        this.checkDepth(scope.depth + 1);
-        return this.build(replacement, resources, { depth: scope.depth + 1, defaults: false });
+        return undefined;
       });
-      if (resolved !== undefined) {
-        if (resolved.converter?.components === DEVICE_COMPONENTS[family]) {
-          return resolved;
-        }
-        this.warn('default-space-unusable', `the Default space for ${family} is not a colour space of ${String(DEVICE_COMPONENTS[family])} components`);
+      if (used !== undefined) {
+        return used;
       }
     }
     return holdingNothing(this.device(family), this.converted);
@@ -1111,6 +1145,8 @@ export class RenderColours {
       return UNREADABLE;
     }
     const tintTransform = tint;
+    // A tint transform fails as colours are converted, after the space was resolved, so its warning keeps the name the space was resolved under.
+    const naming = this.naming;
     const inputs = colorants.length;
     const outputs = new Float64Array(alternateConverter.components);
     const tints: Array<number> = Array.from({ length: inputs }, () => 0);
@@ -1135,7 +1171,7 @@ export class RenderColours {
           meter.charge(FAILED_EVALUATION_BYTES);
           if (!failed) {
             failed = true;
-            this.warn('tint-transform-failed', detailOf(error), error);
+            this.warn('tint-transform-failed', detailOf(error), error, reasonOf(error), naming);
           }
         }
         // The outputs clipped to the alternate space's ranges, a missing one at its minimum.

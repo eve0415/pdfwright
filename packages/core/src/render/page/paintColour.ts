@@ -197,10 +197,29 @@ export class PaintColours {
     }
   }
 
-  private resolve(use: ColorSpaceUse, resources: PdfDictionaryEntries | undefined): ReturnType<RenderColours['resolve']> {
-    const space = this.colours.resolve(use.space, resources);
+  /**
+   * The space of `use` resolved, its warnings named as `spaceName` names it, those raised since forwarded.
+   * `event` is the paint that names the space, if any, whose content stream names a space that is not an indirect object.
+   */
+  private resolve(use: ColorSpaceUse, resources: PdfDictionaryEntries | undefined, event?: PaintEvent): ReturnType<RenderColours['resolve']> {
+    const space = this.colours.resolve(use.space, resources, this.spaceName(use, event));
     this.drain();
     return space;
+  }
+
+  // How a colour warning names a space: a ColorSpace resource by its name and reference, `/CS1 (12 0 R)`, or one that is not an indirect object by its name and the content stream of the paint, since streams may each list a different space under one name; a space given by its family name, or written directly in a shading, by that family name; undefined for a space with no family name to name it by.
+  private spaceName(use: ColorSpaceUse, event: PaintEvent | undefined): string | undefined {
+    if (use.resourceName !== undefined) {
+      const name = `/${latin1(use.resourceName)}`;
+      if (use.reference !== undefined) {
+        return `${name} (${referenceSubject(use.reference)})`;
+      }
+      return event === undefined
+        ? name
+        : `${name}, which has no object number, in ${holdingStream(this.document, event.context, event.resourceChain).description}`;
+    }
+    const family = use.space?.kind === 'array' ? use.space.items[0] : use.space;
+    return family?.kind === 'name' ? latin1(family.bytes) : undefined;
   }
 
   /** A colour's components converted by `space` to sRGB, the resolver's warnings forwarded. */
@@ -238,7 +257,7 @@ export class PaintColours {
 
   private useColour(use: ColorSpaceUse, painted: PaintedSpace, event: PaintEvent): Srgb | undefined {
     const { resources } = event;
-    const space = this.resolve(use, resources);
+    const space = this.resolve(use, resources, event);
     if (space.kind === 'colour') {
       return this.convert(space, use.components);
     }
@@ -266,7 +285,7 @@ export class PaintColours {
         return MIDDLE_GREY;
       }
       if (paintedUse !== undefined) {
-        const base = this.resolve(paintedUse, resources);
+        const base = this.resolve(paintedUse, resources, event);
         return base.kind === 'colour' ? this.convert(base, paintedUse.components) : undefined;
       }
       return space.underlying === undefined ? undefined : this.convert(space.underlying, use.components);
