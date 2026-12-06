@@ -1,5 +1,7 @@
 import type { Matrix } from '../../content/matrix.ts';
 import type { Rgba } from '../../testing/imagePage.ts';
+import type { Bounds } from '../path.ts';
+import type { Hairline } from './imageCoverage.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -7,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { multiply } from '../../content/matrix.ts';
 import { CLEAR, imageObject, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
 
-import { coveredColumns } from './imageCoverage.ts';
+import { coveredColumns, coverHairline, hairlineOf } from './imageCoverage.ts';
 
 // The grid tolerance of a page 60 pixels square, 10^-9 of its side, which every square here lies within.
 const TOLERANCE = 1e-9 * 60;
@@ -221,6 +223,142 @@ describe('coveredColumns', () => {
         }),
       );
     });
+  });
+});
+
+// The pixels of a page 30 pixels square that coverHairline sets for `line` within `band`, each as [column, row] in row order, and whether it reported setting any.
+const hairlinePixels = (line: Hairline, band: Bounds = { left: 0, top: 0, right: 30, bottom: 30 }) => {
+  const width = band.right - band.left;
+  const coverage = new Uint8Array(width * (band.bottom - band.top));
+  const covered = coverHairline(line, band, coverage, TOLERANCE);
+  const pixels: Array<readonly [number, number]> = [];
+  coverage.forEach((value, index) => {
+    if (value !== 0) {
+      pixels.push([band.left + (index % width), band.top + Math.floor(index / width)]);
+    }
+  });
+  return { covered, pixels };
+};
+
+// The pixels [column, row] of row `row` from column `first` to column `last`.
+const rowPixels = (row: number, first: number, last: number): Array<readonly [number, number]> =>
+  Array.from({ length: last - first + 1 }, (_, index) => [first + index, row] as const);
+
+// The pixels [column, row] of column `column` from row `first` to row `last`.
+const columnPixels = (column: number, first: number, last: number): Array<readonly [number, number]> =>
+  Array.from({ length: last - first + 1 }, (_, index) => [column, first + index] as const);
+
+describe('hairlineOf', () => {
+  it('gives the centre line along the longer pair of sides of a square less than one pixel across', () => {
+    // [20 0 0 −0.5 2 10] runs from (2, 10) 20 across and 0.5 up: its centre line starts half the short side up, at (2, 9.75). [0.25 0 0 −15 5 18] is 0.25 across and 15 up, its centre line starting at (5.125, 18).
+    // A square 0.25 by 0.5 is less than a pixel across both ways and runs along the longer side, 0.5 up; a square 0.25 by 0.25 runs along its first side.
+    expect([
+      hairlineOf([20, 0, 0, -0.5, 2, 10]),
+      hairlineOf([0.25, 0, 0, -15, 5, 18]),
+      hairlineOf([0.25, 0, 0, -0.5, 5, 6]),
+      hairlineOf([0.25, 0, 0, -0.25, 5, 6]),
+    ]).toStrictEqual([
+      { start: { x: 2, y: 9.75 }, direction: { x: 20, y: 0 } },
+      { start: { x: 5.125, y: 18 }, direction: { x: 0, y: -15 } },
+      { start: { x: 5.125, y: 6 }, direction: { x: 0, y: -0.5 } },
+      { start: { x: 5, y: 5.875 }, direction: { x: 0.25, y: 0 } },
+    ]);
+  });
+
+  it('takes a square one pixel across, or less than that by no more than 10^-9 of a pixel, as no hairline', () => {
+    // 20 long and 1, 1 − 2^-53, 1 − 5 × 10^-10 and 1 − 2 × 10^-9 across: only the last is less than one pixel across by more than the tolerance.
+    expect([1, 0.9999999999999999, 0.9999999995, 0.999999998].map(thickness => hairlineOf([20, 0, 0, -thickness, 2, 10])?.direction)).toStrictEqual([
+      undefined,
+      undefined,
+      undefined,
+      { x: 20, y: 0 },
+    ]);
+  });
+
+  it('measures a slanted square across along the device axis its sides run along least, not at right angles to them', () => {
+    // Sides (8, 6) and (−0.54, 0.72) enclose an area of 9: 0.9 apart at right angles, but 9 / 8 = 1.125 down a device column, which the centre rule covers. Sides (8, 6) and (−0.42, 0.56) enclose 7: 7 / 8 = 0.875 down a column, a hairline.
+    expect([hairlineOf([8, 6, -0.54, 0.72, 0, 0]), hairlineOf([8, 6, -0.42, 0.56, 0, 0])?.direction]).toStrictEqual([undefined, { x: 8, y: 6 }]);
+  });
+});
+
+describe('coverHairline', () => {
+  it('covers one pixel in each column a line spans, forwards or backwards', () => {
+    // The line from x 2 to 22 at y 9.75 spans the centres of columns 2 to 21, all in row 9.
+    const row = { covered: true, pixels: rowPixels(9, 2, 21) };
+    expect([
+      hairlinePixels({ start: { x: 2, y: 9.75 }, direction: { x: 20, y: 0 } }),
+      hairlinePixels({ start: { x: 22, y: 9.75 }, direction: { x: -20, y: 0 } }),
+    ]).toStrictEqual([row, row]);
+  });
+
+  it('takes the column whose centre lies on the left end and leaves the one on the right end, an end within the tolerance of a centre moved onto it', () => {
+    // The line from x 2.5 + 10^-12 to 21.5 + 10^-12, either way round: both ends move onto the centres of columns 2 and 21, so columns 2 to 20 are covered. Left where they are, the ends would cover columns 3 to 21.
+    const row = { covered: true, pixels: rowPixels(9, 2, 20) };
+    expect([
+      hairlinePixels({ start: { x: 2.500000000001, y: 9.75 }, direction: { x: 19, y: 0 } }),
+      hairlinePixels({ start: { x: 21.500000000001, y: 9.75 }, direction: { x: -19, y: 0 } }),
+    ]).toStrictEqual([row, row]);
+  });
+
+  it('takes the pixel below or to the right of a pixel edge the line runs along, within the tolerance', () => {
+    // Along y 10 or 10 − 10^-12, row 10 rather than row 9; along x 5 − 10^-12 from y 3 to 18, column 5 in rows 3 to 17.
+    expect([
+      hairlinePixels({ start: { x: 2, y: 10 }, direction: { x: 20, y: 0 } }),
+      hairlinePixels({ start: { x: 2, y: 9.999999999999 }, direction: { x: 20, y: 0 } }),
+      hairlinePixels({ start: { x: 4.999999999999, y: 3 }, direction: { x: 0, y: 15 } }),
+    ]).toStrictEqual([
+      { covered: true, pixels: rowPixels(10, 2, 21) },
+      { covered: true, pixels: rowPixels(10, 2, 21) },
+      { covered: true, pixels: columnPixels(5, 3, 17) },
+    ]);
+  });
+
+  it('covers in each column the pixel the line passes through at the column centre, for a line turned 30 degrees', () => {
+    // From (2.9, 24.82679492) by (17.320508, −10): columns 3 to 19 have their centres on the span, x 2.9 to 20.220508, and at column k's centre the line lies at y = 24.82679492 − (k − 2.4) × 10 / 17.320508.
+    // Column 3 at y 24.48, 4 at 23.90, 5 at 23.33, 6 at 22.75, 7 at 22.17, 8 at 21.59, 9 at 21.02, 10 at 20.44, 11 at 19.86, 12 at 19.28, 13 at 18.71, 14 at 18.13, 15 at 17.55, 16 at 16.97, 17 at 16.40, 18 at 15.82 and 19 at 15.24.
+    const rows = [24, 23, 23, 22, 22, 21, 21, 20, 19, 19, 18, 18, 17, 16, 16, 15, 15];
+    const pixels = rows.map((row, index) => [3 + index, row] as const).toSorted(([x0, y0], [x1, y1]) => y0 - y1 || x0 - x1);
+    expect(hairlinePixels({ start: { x: 2.9, y: 24.82679492 }, direction: { x: 17.320508, y: -10 } })).toStrictEqual({ covered: true, pixels });
+  });
+
+  it('covers one pixel in each row of a line that runs more down than across', () => {
+    // From (10.2, 3.1) by (−5, 12): rows 3 to 14 have their centres on the span, y 3.1 to 15.1, and at row k's centre the line lies at x = 10.2 − (k − 2.6) × 5 / 12.
+    // Row 3 at x 10.03, 4 at 9.62, 5 at 9.20, 6 at 8.78, 7 at 8.37, 8 at 7.95, 9 at 7.53, 10 at 7.12, 11 at 6.70, 12 at 6.28, 13 at 5.87 and 14 at 5.45.
+    const columns = [10, 9, 9, 8, 8, 7, 7, 7, 6, 6, 5, 5];
+    expect(hairlinePixels({ start: { x: 10.2, y: 3.1 }, direction: { x: -5, y: 12 } })).toStrictEqual({
+      covered: true,
+      pixels: columns.map((column, index) => [column, 3 + index] as const),
+    });
+  });
+
+  it('covers one pixel in each column of a line at 45 degrees', () => {
+    // From (2.9, 24.9) by (13.6, −13.6): the span holds the centres of the 13 columns 3 to 15, at y 27.3 − k, and of the 14 rows 11 to 24; one pixel a row would cover 14.
+    const pixels = Array.from({ length: 13 }, (_, index) => [15 - index, 12 + index] as const);
+    expect(hairlinePixels({ start: { x: 2.9, y: 24.9 }, direction: { x: 13.6, y: -13.6 } })).toStrictEqual({ covered: true, pixels });
+  });
+
+  it('covers the pixel holding the midpoint of a line whose span holds no column centre', () => {
+    // From x 5.6 to 6.2 the midpoint is (5.9, 4.75), in column 5; from 5.75 to 6.25 it is (6, 4.75), on the edge between columns 5 and 6, and column 6 takes it; at y 5 the midpoint lies on the edge between rows 4 and 5, and row 5 takes it.
+    expect([
+      hairlinePixels({ start: { x: 5.6, y: 4.75 }, direction: { x: 0.6, y: 0 } }),
+      hairlinePixels({ start: { x: 5.75, y: 4.75 }, direction: { x: 0.5, y: 0 } }),
+      hairlinePixels({ start: { x: 5.6, y: 5 }, direction: { x: 0.6, y: 0 } }),
+    ]).toStrictEqual([
+      { covered: true, pixels: [[5, 4]] },
+      { covered: true, pixels: [[6, 4]] },
+      { covered: true, pixels: [[5, 5]] },
+    ]);
+  });
+
+  it('covers only the pixels of its band', () => {
+    // The line from x 2 to 22 in row 9: a band of columns 5 to 9 keeps columns 5 to 9, and a band of rows 10 to 29 nothing.
+    const line: Hairline = { start: { x: 2, y: 9.75 }, direction: { x: 20, y: 0 } };
+    expect([hairlinePixels(line, { left: 5, top: 0, right: 10, bottom: 30 }), hairlinePixels(line, { left: 0, top: 10, right: 30, bottom: 30 })]).toStrictEqual(
+      [
+        { covered: true, pixels: rowPixels(9, 5, 9) },
+        { covered: false, pixels: [] },
+      ],
+    );
   });
 });
 

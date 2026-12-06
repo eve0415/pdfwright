@@ -99,8 +99,86 @@ export const imageBand = (page: PageRender, toDevice: Matrix): Bounds => {
   return intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
 };
 
+/** The centre line of an image's square less than one device pixel across: it runs from `start` by `direction`, along the square's longer side, through the middle of its shorter one. */
+export interface Hairline {
+  readonly start: Point;
+  readonly direction: Point;
+}
+
 /**
- * Calls `use` with the coverage of an image whose unit square `toDevice` maps, under the clip of the paint being drawn, or with undefined when it covers no pixel: 255 for each pixel of its band (imageBand) whose centre the square covers (coveredColumns) and 0 for every other, with no averaging over the pixel's area (ISO 32000-1:2008, 10.6.4), then multiplied by the clip's rectangle's area in each pixel and by its mask, so the clip's edges stay anti-aliased while images that abut leave no seam between them.
+ * The centre line of the square `toDevice` maps when the square is less than one device pixel across, or undefined when it is not, so that it is covered by the centre rule (coveredColumns). The square is measured across each pair of its sides along the device axis that pair runs along least, its area over the larger component of the side, since that is how far the centre line of a device column, or row, crosses it: a square less than one pixel across there can leave its pixel centres uncovered along its length, so that the centre rule draws a broken line or nothing. A square within GRID_TOLERANCE of one pixel across counts as one pixel across. When both pairs of sides are less than a pixel apart, the line runs along the longer.
+ */
+export const hairlineOf = ([a, b, c, d, e, f]: Matrix): Hairline | undefined => {
+  const area = Math.abs(a * d - b * c);
+  const alongU = Math.max(Math.abs(a), Math.abs(b));
+  const alongV = Math.max(Math.abs(c), Math.abs(d));
+  const thinAcrossU = area < alongU * (1 - GRID_TOLERANCE);
+  const thinAcrossV = area < alongV * (1 - GRID_TOLERANCE);
+  if (thinAcrossU && (!thinAcrossV || alongU >= alongV)) {
+    return { start: { x: e + c * 0.5, y: f + d * 0.5 }, direction: { x: a, y: b } };
+  }
+  if (thinAcrossV) {
+    return { start: { x: e + a * 0.5, y: f + b * 0.5 }, direction: { x: c, y: d } };
+  }
+  return undefined;
+};
+
+// Sets each pixel of `band` whose centre the square `toDevice` maps covers (coveredColumns) to 255 in `coverage`, and returns whether it set any.
+const coverCentres = (toDevice: Matrix, band: Bounds, coverage: Uint8Array, tolerance: number): boolean => {
+  const width = band.right - band.left;
+  let covered = false;
+  for (let y = band.top; y < band.bottom; y++) {
+    const columns = coveredColumns(toDevice, y, tolerance);
+    if (columns === undefined) {
+      continue;
+    }
+    const first = Math.max(band.left, columns.first);
+    const end = Math.min(band.right, columns.end);
+    if (first < end) {
+      const row = (y - band.top) * width - band.left;
+      coverage.fill(255, row + first, row + end);
+      covered = true;
+    }
+  }
+  return covered;
+};
+
+/**
+ * Sets each pixel of `band` that a hairline covers to 255 in `coverage`, and returns whether it set any. The line covers one pixel in each device column it spans, or each device row where it runs more down than across: the columns whose centres lie on its span by the centre rule, a centre at its left or top end in and one at its right or bottom end out, an end within `tolerance` of a centre moved onto it; in each, the pixel its centre line passes through at the column's centre, the one below or to the right where it passes along a pixel edge within `tolerance`. A line whose span holds no centre covers the pixel holding its midpoint.
+ */
+export const coverHairline = (line: Hairline, band: Bounds, coverage: Uint8Array, tolerance: number): boolean => {
+  const { start, direction } = line;
+  const across = Math.abs(direction.x) >= Math.abs(direction.y);
+  // The line's coordinate along its long device axis, and across it.
+  const [along, alongStep, side, sideStep] = across ? [start.x, direction.x, start.y, direction.y] : [start.y, direction.y, start.x, direction.x];
+  const [low, high] = across ? [band.left, band.right] : [band.top, band.bottom];
+  const width = band.right - band.left;
+  let covered = false;
+  const cover = (major: number, minorCoordinate: number): void => {
+    const minor = Math.floor(gridLine(minorCoordinate, tolerance) ?? minorCoordinate);
+    const [x, y] = across ? [major, minor] : [minor, major];
+    if (x >= band.left && x < band.right && y >= band.top && y < band.bottom) {
+      coverage[(y - band.top) * width + x - band.left] = 255;
+      covered = true;
+    }
+  };
+  const from = onCentre(Math.min(along, along + alongStep), tolerance);
+  const to = onCentre(Math.max(along, along + alongStep), tolerance);
+  // Column k's centre is k + 0.5, so the columns with from ≤ k + 0.5 < to are those from ⌈from − 0.5⌉ up to, not including, ⌈to − 0.5⌉.
+  const first = Math.ceil(from - 0.5);
+  const end = Math.ceil(to - 0.5);
+  if (first === end) {
+    cover(Math.floor(along + alongStep * 0.5), side + sideStep * 0.5);
+    return covered;
+  }
+  for (let k = Math.max(low, first); k < Math.min(high, end); k++) {
+    cover(k, side + ((k + 0.5 - along) / alongStep) * sideStep);
+  }
+  return covered;
+};
+
+/**
+ * Calls `use` with the coverage of an image whose unit square `toDevice` maps, under the clip of the paint being drawn, or with undefined when it covers no pixel: 255 for each pixel of its band (imageBand) whose centre the square covers (coveredColumns) and 0 for every other, with no averaging over the pixel's area (ISO 32000-1:2008, 10.6.4), or for a square less than one device pixel across, which that rule would leave broken or undrawn, 255 for each pixel its centre line covers one pixel wide (hairlineOf, coverHairline), a deliberate departure from 10.6.4 that draws a hairline image as a line; then multiplied by the clip's rectangle's area in each pixel and by its mask, so the clip's edges stay anti-aliased while images that abut leave no seam between them.
  * It charges the band's cells twice before computing it, once for the centres tested and once for the clip multiplied in, and reserves its buffer, one byte a band pixel, with the memory until `use` returns, a throw included. A corner of the square that is not finite throws GeometryError.
  */
 export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (part: PartCoverage | undefined) => T): T => {
@@ -112,22 +190,9 @@ export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (p
   page.charges.cells(2 * pixels);
   return page.memory.withBytes(pixels, () => {
     const coverage = new Uint8Array(pixels);
-    const width = band.right - band.left;
     const tolerance = gridTolerance(page);
-    let covered = false;
-    for (let y = band.top; y < band.bottom; y++) {
-      const columns = coveredColumns(toDevice, y, tolerance);
-      if (columns === undefined) {
-        continue;
-      }
-      const first = Math.max(band.left, columns.first);
-      const end = Math.min(band.right, columns.end);
-      if (first < end) {
-        const row = (y - band.top) * width - band.left;
-        coverage.fill(255, row + first, row + end);
-        covered = true;
-      }
-    }
+    const line = hairlineOf(toDevice);
+    const covered = line === undefined ? coverCentres(toDevice, band, coverage, tolerance) : coverHairline(line, band, coverage, tolerance);
     if (!covered) {
       return use(undefined);
     }

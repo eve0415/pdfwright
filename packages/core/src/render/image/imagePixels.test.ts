@@ -773,3 +773,104 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     });
   });
 });
+
+// The page `width` by `height` with `colour` at each pixel [column, row] of `painted` and clear elsewhere.
+const paintedAt = (width: number, height: number, painted: ReadonlyArray<readonly [number, number]>, colour: (x: number, y: number) => Rgba): Array<number> => {
+  const at = new Set(painted.map(([x, y]) => y * width + x));
+  return rgbaRows(...Array.from({ length: height }, (_, y) => Array.from({ length: width }, (_, x) => (at.has(y * width + x) ? colour(x, y) : CLEAR))));
+};
+
+// The pixels [column, row] from (`x`, `y`) on, `count` of them, each one column right and `down` rows lower than the one before.
+const stepped = (x: number, y: number, count: number, across: number, down: number): Array<readonly [number, number]> =>
+  Array.from({ length: count }, (_, index) => [x + across * index, y + down * index] as const);
+
+// ISO 32000-1:2008, 10.6.4 paints the pixels whose centres lie inside an image's square, which leaves a square less than one device pixel across broken or undrawn; such a square is drawn instead as its centre line, one pixel wide: one pixel in each column it spans, or each row where it runs more down than across, the columns chosen by the centre rule on its ends, and in each the pixel its centre line passes through at the column's centre, the lower or right one on a pixel edge. A line spanning no centre covers the pixel holding its midpoint.
+describe('images less than a pixel across', () => {
+  // Each square, drawn as a 1 by 1 grey image of 77 and as a 1 by 1 stencil mask whose sample 0 paints the fill 0 0 1, and the pixels [column, row] it paints.
+  const HAIRLINES: ReadonlyArray<{
+    readonly name: string;
+    readonly width: number;
+    readonly height: number;
+    readonly matrix: string;
+    readonly painted: ReadonlyArray<readonly [number, number]>;
+  }> = [
+    // Device y 9.6 to 10 and x 2 to 22: row 9, its centre line at 9.8, in columns 2 to 21. Flipped and mirrored, the same square.
+    { name: 'a horizontal line', width: 24, height: 20, matrix: '20 0 0 0.4 2 10', painted: stepped(2, 9, 20, 1, 0) },
+    { name: 'a horizontal line flipped', width: 24, height: 20, matrix: '20 0 0 -0.4 2 10.4', painted: stepped(2, 9, 20, 1, 0) },
+    { name: 'a horizontal line mirrored', width: 24, height: 20, matrix: '-20 0 0 0.4 22 10', painted: stepped(2, 9, 20, 1, 0) },
+    // Device x 5 to 5.3 and y 3 to 18: column 5 in rows 3 to 17.
+    { name: 'a vertical line', width: 10, height: 20, matrix: '0.3 0 0 15 5 2', painted: stepped(5, 3, 15, 0, 1) },
+    // Device x 11.6 to 12 and y 8 to 28: column 11 in rows 8 to 27.
+    { name: 'a line turned a quarter turn', width: 30, height: 30, matrix: '0 20 -0.4 0 12 2', painted: stepped(11, 8, 20, 0, 1) },
+    // The centre line runs from (2.9, 24.82679492) by (17.320508, −10), and lies at y 24.48, 23.90, 23.33, 22.75, 22.17, 21.59, 21.02, 20.44, 19.86, 19.28, 18.71, 18.13, 17.55, 16.97, 16.40, 15.82 and 15.24 at the centres of columns 3 to 19.
+    {
+      name: 'a line turned 30 degrees',
+      width: 30,
+      height: 30,
+      matrix: '17.320508 10 -0.2 0.34641016 3 5',
+      painted: [24, 23, 23, 22, 22, 21, 21, 20, 19, 19, 18, 18, 17, 16, 16, 15, 15].map((row, index) => [3 + index, row] as const),
+    },
+    // The centre line runs from (2.9, 24.9) by (13.6, −13.6): one pixel in each of the 13 columns 3 to 15 whose centres it spans, at y 27.3 − k, where one pixel in each row it spans would be 14.
+    { name: 'a line turned 45 degrees', width: 30, height: 30, matrix: '13.6 13.6 -0.2 0.2 3 5', painted: stepped(3, 24, 13, 1, -1) },
+    // Device y 9.8 to 10.2: the centre line runs along the edge between rows 9 and 10, and row 10 takes it. Device x 4.8 to 5.2: column 5 takes it.
+    { name: 'a horizontal line centred on a pixel edge', width: 24, height: 20, matrix: '20 0 0 0.4 2 9.8', painted: stepped(2, 10, 20, 1, 0) },
+    { name: 'a vertical line centred on a pixel edge', width: 10, height: 20, matrix: '0.4 0 0 15 4.8 2', painted: stepped(5, 3, 15, 0, 1) },
+    // Device x 2.5 to 21.5: the centre of column 2 lies on the left end and is in, that of column 21 on the right end and is out.
+    { name: 'a line whose ends lie on column centres', width: 24, height: 20, matrix: '19 0 0 0.4 2.5 10', painted: stepped(2, 9, 19, 1, 0) },
+    // Device x 5.1 to 5.4 and y 4.6 to 4.9, spanning no centre: the pixel holding its midpoint. Device x 5.35 to 5.65 and y 5.35 to 5.65, holding the centre of column 5, row 5.
+    { name: 'a dot 0.3 by 0.3', width: 12, height: 10, matrix: '0.3 0 0 0.3 5.1 5.1', painted: [[5, 4]] },
+    { name: 'a dot 0.3 by 0.3 round a pixel centre', width: 12, height: 10, matrix: '0.3 0 0 0.3 5.35 4.35', painted: [[5, 5]] },
+    // Device y 8.5 to 9.5, one pixel thick: the centre rule paints row 8, whose centre lies on the top side, where a centre line, at 9, would paint row 9. The same holds 1 − 2^-53 and 1 − 5 × 10^-10 thick, within the tolerance of one pixel; 1 − 2 × 10^-9 thick is a hairline, its centre line at 9.000000001, in row 9.
+    { name: 'a band one pixel thick', width: 24, height: 20, matrix: '20 0 0 1 2 10.5', painted: stepped(2, 8, 20, 1, 0) },
+    { name: 'a band 1 − 2^-53 thick', width: 24, height: 20, matrix: '20 0 0 0.9999999999999999 2 10.5', painted: stepped(2, 8, 20, 1, 0) },
+    { name: 'a band 1 − 5 × 10^-10 thick', width: 24, height: 20, matrix: '20 0 0 0.9999999995 2 10.5', painted: stepped(2, 8, 20, 1, 0) },
+    { name: 'a band 1 − 2 × 10^-9 thick', width: 24, height: 20, matrix: '20 0 0 0.999999998 2 10.5', painted: stepped(2, 9, 20, 1, 0) },
+  ];
+
+  it.each(HAIRLINES)('draws $name as an image and as a stencil mask', ({ width, height, matrix, painted }) => {
+    const image = drawn(width, height, `q ${matrix} cm /Im1 Do Q`, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(77));
+    const mask = drawn(width, height, `0 0 1 rg q ${matrix} cm /Im1 Do Q`, '/Width 1/Height 1/ImageMask true/BitsPerComponent 1', Uint8Array.of(0));
+    expect([[...image.rgba], [...mask.rgba]]).toStrictEqual([
+      paintedAt(width, height, painted, () => grey(77)),
+      paintedAt(width, height, painted, () => [0, 0, 255, 255]),
+    ]);
+  });
+
+  it('samples a line along its length, each pixel taking the mean of the samples across it', () => {
+    // A 20 by 2 grey image whose sample at column i is 10 + 10i in the top row and 5 + 10i in the bottom: the two rows are reduced onto the line's one cell, 7.5 + 10i, rounded half up to 8 + 10i, and column k takes sample column k − 2, or 21 − k mirrored.
+    // A 2 by 15 image whose samples in row r are 10 + 10r and 5 + 10r, drawn 0.3 wide from x 5: row y takes sample row y − 3, 8 + 10 (y − 3).
+    // The 20 by 2 image turned a quarter turn, its columns running up the page from device y 28: row y takes sample column 27 − y.
+    // A 19 by 1 image of 10 + 10i whose ends lie on the centres of columns 2 and 21: column k takes sample k − 2.
+    const wide = '/Width 20/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8';
+    const pair = Uint8Array.from([...Array.from({ length: 20 }, (_, index) => 10 + 10 * index), ...Array.from({ length: 20 }, (_, index) => 5 + 10 * index)]);
+    const tall = Uint8Array.from(Array.from({ length: 15 }, (_, index) => [10 + 10 * index, 5 + 10 * index]).flat());
+    expect([
+      [...drawn(24, 20, '20 0 0 0.4 2 10 cm /Im1 Do', wide, pair).rgba],
+      [...drawn(24, 20, '-20 0 0 0.4 22 10 cm /Im1 Do', wide, pair).rgba],
+      [...drawn(10, 20, '0.3 0 0 15 5 2 cm /Im1 Do', '/Width 2/Height 15/ColorSpace/DeviceGray/BitsPerComponent 8', tall).rgba],
+      [...drawn(30, 30, '0 20 -0.4 0 12 2 cm /Im1 Do', wide, pair).rgba],
+      [
+        ...drawn(
+          24,
+          20,
+          '19 0 0 0.4 2.5 10 cm /Im1 Do',
+          '/Width 19/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
+          Uint8Array.from({ length: 19 }, (_, index) => 10 + 10 * index),
+        ).rgba,
+      ],
+    ]).toStrictEqual([
+      paintedAt(24, 20, stepped(2, 9, 20, 1, 0), x => grey(8 + 10 * (x - 2))),
+      paintedAt(24, 20, stepped(2, 9, 20, 1, 0), x => grey(8 + 10 * (21 - x))),
+      paintedAt(10, 20, stepped(5, 3, 15, 0, 1), (_, y) => grey(8 + 10 * (y - 3))),
+      paintedAt(30, 30, stepped(11, 8, 20, 0, 1), (_, y) => grey(8 + 10 * (27 - y))),
+      paintedAt(24, 20, stepped(2, 9, 19, 1, 0), x => grey(10 + 10 * (x - 2))),
+    ]);
+  });
+
+  it('samples a stencil mask along a line, painting where its sample is 0', () => {
+    // A 20 by 1 mask of the bits 01011010 11000011 0011 drawn from x 2 to 22 at device y 9.6 to 10: the samples 0, 2, 5, 7, 10 to 13, 16 and 17 are 0 and paint columns 2, 4, 7, 9, 12 to 15, 18 and 19 of row 9.
+    const page = drawn(24, 20, '0 0 1 rg 20 0 0 0.4 2 10 cm /Im1 Do', '/Width 20/Height 1/ImageMask true/BitsPerComponent 1', Uint8Array.of(0x5a, 0xc3, 0x30));
+    const painted = [2, 4, 7, 9, 12, 13, 14, 15, 18, 19].map(x => [x, 9] as const);
+    expect([...page.rgba]).toStrictEqual(paintedAt(24, 20, painted, () => [0, 0, 255, 255]));
+  });
+});

@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { magick, runChecked, runText } from '../../../../../scripts/readerOracle.ts';
 import { defaultCmykProfile } from '../colour/defaultCmykProfile.ts';
 
-// Every page here is drawn at 144 pixels per inch, two pixels to the point, so that an image placed on a half-point grid starts on a pixel boundary in every renderer.
+// Every page here is drawn at 144 pixels per inch, two pixels to the point, so that an image placed on a half-point grid starts on a pixel boundary in every renderer, unless its test names another resolution.
 const PPI = 144;
 
 type Engine = 'gs' | 'mutool' | 'pdftoppm';
@@ -31,6 +31,8 @@ interface EngineOptions {
   readonly cmykProfile?: Uint8Array;
   /** Ghostscript converts device colours through the first output intent; Poppler and MuPDF read none. */
   readonly outputIntent?: boolean;
+  /** The resolution in pixels per inch, PPI unless given. */
+  readonly ppi?: number;
 }
 
 // A binary PPM with 8-bit samples; Ghostscript writes a comment line after the magic number, and exactly one whitespace byte follows the maxval.
@@ -49,6 +51,7 @@ const parsePpm = (bytes: Uint8Array): RgbImage => {
 
 // Page 1 of `pdf`, with each renderer's anti-aliasing on, overprint simulation off and the CropBox as the image. Ghostscript's ppmraw device writes the same samples as png16m without a PNG to decode. Only the exit code is read: MuPDF warns on standard error on every run that it has no ICC support.
 const renderWith = async (engine: Engine, pdf: Uint8Array, options: EngineOptions = {}): Promise<RgbImage> => {
+  const ppi = String(options.ppi ?? PPI);
   await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-image-'));
   const input = path.join(directory.path, 'page.pdf');
   const output = path.join(directory.path, 'page.ppm');
@@ -64,7 +67,7 @@ const renderWith = async (engine: Engine, pdf: Uint8Array, options: EngineOption
       '-dBATCH',
       '-dNOPAUSE',
       '-sDEVICE=ppmraw',
-      `-r${String(PPI)}`,
+      `-r${ppi}`,
       '-dGraphicsAlphaBits=4',
       '-dTextAlphaBits=4',
       '-dOverprint=/disable',
@@ -78,11 +81,11 @@ const renderWith = async (engine: Engine, pdf: Uint8Array, options: EngineOption
       input,
     ]);
   } else if (engine === 'mutool') {
-    await runChecked('mutool', ['draw', '-q', '-r', String(PPI), '-b', 'CropBox', '-c', 'rgb', '-O', '0', '-A', '8', '-F', 'pnm', '-o', output, input, '1']);
+    await runChecked('mutool', ['draw', '-q', '-r', ppi, '-b', 'CropBox', '-c', 'rgb', '-O', '0', '-A', '8', '-F', 'pnm', '-o', output, input, '1']);
   } else {
     await runChecked('pdftoppm', [
       '-r',
-      String(PPI),
+      ppi,
       '-f',
       '1',
       '-l',
@@ -97,9 +100,9 @@ const renderWith = async (engine: Engine, pdf: Uint8Array, options: EngineOption
   return parsePpm(new Uint8Array(await readFile(output)));
 };
 
-// The page as renderPage draws it on paper at 144 pixels per inch, its alpha dropped after checking that every pixel is opaque and that no image was left undrawn.
-const rendered = (pdf: Uint8Array): RgbImage => {
-  const page = renderPage(loadDocument(pdf), 0, { size: { kind: 'resolution', pixelsPerInch: PPI } });
+// The page as renderPage draws it on paper at `ppi` pixels per inch, its alpha dropped after checking that every pixel is opaque and that no image was left undrawn.
+const rendered = (pdf: Uint8Array, ppi = PPI): RgbImage => {
+  const page = renderPage(loadDocument(pdf), 0, { size: { kind: 'resolution', pixelsPerInch: ppi } });
   if (page.warnings.length > 0) {
     throw new Error(`renderPage warned: ${JSON.stringify(page.warnings)}`);
   }
@@ -761,6 +764,60 @@ describe('images enlarged by the nearest sample', () => {
     // 0 levels: device RGB samples reach the page unconverted and each of these pixels takes its sample's colour.
     expect(beyond(measured, 0)).toStrictEqual([]);
   });
+});
+
+// The pixels of `image` that differ from white paper, as indices in row order.
+const paintedPixels = (image: RgbImage): Array<number> =>
+  Array.from({ length: image.width * image.height }, (_, pixel) => pixel).filter(pixel => [0, 1, 2].some(channel => image.rgb[pixel * 3 + channel] !== 255));
+
+// How many pixels one of two images paints and the other does not.
+const paintedApart = (left: RgbImage, right: RgbImage): number => {
+  const [ours, theirs] = [new Set(paintedPixels(left)), new Set(paintedPixels(right))];
+  return [...ours].filter(pixel => !theirs.has(pixel)).length + [...theirs].filter(pixel => !ours.has(pixel)).length;
+};
+
+describe('images less than a pixel across', () => {
+  // ISO 32000-1:2008, 10.6.4 paints only the pixels whose centres lie inside an image's square, which leaves a square less than one device pixel across broken or undrawn; renderPage draws it instead as its centre line, one pixel wide. Each square here lies inside one device row or column, touching no pixel edge and holding no pixel centre across, so the centre rule paints nothing of it, and its ends lie where the renderers' rules for the ends of a line pick the same pixels, so every renderer paints the same pixels at 72 pixels per inch: the columns or rows whose centres the line spans, in the row or column it lies in, or for the dot the one pixel holding it.
+  // Elsewhere the renderers differ, and these tests do not compare there: along a line Ghostscript paints the pixels whose centres it spans, MuPDF every pixel it overlaps and Poppler those from the one holding its start to the one holding its end; a line centred on a pixel edge is painted two pixels wide by all three; and a slanted line is painted broken by the centre rule in Ghostscript and MuPDF, a line at 45 degrees not at all in Ghostscript, and as a thicker set of pixels in Poppler. MuPDF and Poppler interpolate the samples along a line, so the samples are compared with Ghostscript alone, which takes the nearest.
+  // A grey image of 20 samples 0, 10, … 190 along the line, or of 1 sample of 100 for the dot, and a stencil mask of as many samples, each 0, painting the fill 0 0 1, on a page 30 by 30 points.
+  const ramp = Uint8Array.from({ length: 20 }, (_, index) => 10 * index);
+  const cases = [
+    // Device y 19.55 to 19.95 and x 2.3 to 21.7: row 19, columns 2 to 21.
+    { name: 'a horizontal line', matrix: '19.4 0 0 0.4 2.3 10.05', size: [20, 1], painted: 20 },
+    // Device x 5.55 to 5.95 and y 8.3 to 27.7: column 5, rows 8 to 27.
+    { name: 'a vertical line', matrix: '0.4 0 0 19.4 5.55 2.3', size: [1, 20], painted: 20 },
+    // Device x 11.55 to 11.95 and y 8.3 to 27.7: column 11, rows 8 to 27.
+    { name: 'a line turned a quarter turn', matrix: '0 19.4 -0.4 0 11.95 2.3', size: [20, 1], painted: 20 },
+    // Device x 5.6 to 5.9 and y 24.1 to 24.4: the pixel in column 5, row 24.
+    { name: 'a dot 0.3 by 0.3', matrix: '0.3 0 0 0.3 5.6 5.6', size: [1, 1], painted: 1 },
+  ] as const;
+
+  it.each(cases)(
+    'paints $name, as an image and as a stencil mask, at the pixels every renderer paints and with the samples Ghostscript paints',
+    async ({ name, matrix, size: [width, height], painted }) => {
+      const dimensions = `/Width ${String(width)}/Height ${String(height)}`;
+      const image: FreeImage = { dictionary: `${dimensions}/ColorSpace/DeviceGray/BitsPerComponent 8`, data: width * height === 1 ? Uint8Array.of(100) : ramp };
+      const mask: FreeImage = { dictionary: `${dimensions}/ImageMask true/BitsPerComponent 1`, data: new Uint8Array(Math.ceil(width / 8) * height) };
+      const measured: Record<string, number> = {};
+      for (const [kind, drawn, fill] of [
+        ['image', image, ''],
+        ['mask', mask, '0 0 1 rg '],
+      ] as const) {
+        const pdf = freePage(30, 30, `${fill}q ${matrix} cm /I0 Do Q`, [drawn]);
+        const ours = rendered(pdf, 72);
+        const engines = await renderEach(pdf, { ppi: 72 });
+        measured[`${kind}, painted`] = paintedPixels(ours).length;
+        for (const engine of ENGINES) {
+          measured[`${kind}, ${engine} apart`] = paintedApart(ours, engines[engine]);
+        }
+        measured[`${kind}, gs levels`] = largestDifference(ours, engines.gs, [wholePage(ours)]);
+      }
+      report(`hairline: ${name}`, measured);
+      expect({ image: measured['image, painted'], mask: measured['mask, painted'] }).toStrictEqual({ image: painted, mask: painted });
+      // 0: every renderer paints these pixels and leaves the rest of the page white, and Ghostscript paints each from one sample, as renderPage does.
+      expect(beyond(Object.fromEntries(Object.entries(measured).filter(([key]) => !key.endsWith('painted'))), 0)).toStrictEqual([]);
+    },
+  );
 });
 
 // A PPM or PGM header and samples for ImageMagick to read from standard input.
