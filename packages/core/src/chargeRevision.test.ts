@@ -99,6 +99,7 @@ const expectedInputs = {
   d1ColourImageSource: 'fa910bba35cd305a91334829130efc4a4e2db5f36c6f279cbf9e10683853f79a',
   cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
+  eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   offPageImageArraysSource: '24dfe69d724d58cb72026ee0628d5ea51c6d334c96e4e7786e985f577338e1a6',
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
@@ -877,6 +878,22 @@ const reducedSubsampledJpegSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// A grey baseline JPEG of 16 by 16 samples drawn onto 2 by 2 pixels, decoded at an eighth of its size, with a Flate SMask of its declared size, object 11, whose 16 by 16 rows part from the image's 2 by 2: the mask is reduced onto a grid of its own, read from the one opening that charges its encoded bytes.
+const eighthJpegSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 2 0 0 2 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/SMask 11 0 R',
+      dcJpeg({ width: 16, height: 16, differences: [20, -35, 50, -12] }),
+    ),
+    {
+      number: 11,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8',
+        Uint8Array.from({ length: 256 }, (_, index) => (index * 71 + 40) % 256),
+      ),
+    },
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1296,6 +1313,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     d1ColourImageSource: d1ColourImageSource(),
     cutJpegSource: cutJpegSource(),
     reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
+    eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
     parentChainSource: parentChainSource(),
     offPageImageArraysSource: offPageImageArraysSource(),
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
@@ -1502,6 +1520,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.d1ColourImage': rendered(inputs.d1ColourImageSource),
     'renderPage.cutJpeg': rendered(inputs.cutJpegSource),
     'renderPage.reducedSubsampledJpeg': drawn(inputs.reducedSubsampledJpegSource),
+    'renderPage.eighthJpegSoftMask': drawn(inputs.eighthJpegSoftMaskSource),
     'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
     'renderPage.offPageImageArrays': drawn(inputs.offPageImageArraysSource),
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
