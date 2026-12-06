@@ -228,6 +228,32 @@ describe('readImageDescription', () => {
     expect(() => describeXObject(objects, 100)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
   });
 
+  it.each([
+    ['DeviceRGB', '/ColorSpace/DeviceRGB'],
+    ['DeviceCMYK', '/ColorSpace/DeviceCMYK'],
+    ['DeviceGray inside an array', '/ColorSpace[/DeviceGray]'],
+    ['the inline abbreviation G', '/ColorSpace/G'],
+  ])('throws ParseError image-invalid naming the ColorSpace for an SMask in %s (ISO 32000-1:2008, 11.6.5.3, Table 145)', (_, space) => {
+    const objects = [image('/Width 1/Height 1/BitsPerComponent 8/SMask 101 0 R', 100), image(`/Width 1/Height 1/BitsPerComponent 8${space}`, 101)];
+    expect(() => describeXObject(objects, 100)).toThrow(ParseError);
+    const namesColorSpace: unknown = expect.stringContaining('ColorSpace');
+    expect(() => describeXObject(objects, 100)).toThrow(expect.objectContaining({ reason: 'image-invalid', message: namesColorSpace }));
+  });
+
+  it.each([
+    ['no ColorSpace', ''],
+    ['DeviceGray', '/ColorSpace/DeviceGray'],
+    ['a null ColorSpace', '/ColorSpace null'],
+    ['a reference to the name DeviceGray', '/ColorSpace 102 0 R'],
+  ])('reads an SMask with %s as grey', (_, space) => {
+    const objects = [
+      image('/Width 1/Height 1/BitsPerComponent 8/SMask 101 0 R', 100),
+      image(`/Width 3/Height 2/BitsPerComponent 8${space}`, 101),
+      { number: 102, body: '/DeviceGray' },
+    ];
+    expect(describeXObject(objects, 100).mask).toStrictEqual(expect.objectContaining({ kind: 'soft-mask', width: 3, height: 2 }));
+  });
+
   it('throws ParseError image-invalid for an inline image Width that is a real', () => {
     expect(readRealWidth).toThrow(ParseError);
     expect(readRealWidth).toThrow(expect.objectContaining({ reason: 'image-invalid' }));

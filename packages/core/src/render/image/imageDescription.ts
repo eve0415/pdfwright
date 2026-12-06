@@ -5,7 +5,7 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 
 import { ParseError } from '../../error/parseError.ts';
 import { readStreamFilters } from '../../filter/decodeStream.ts';
-import { numberOf } from '../../font/fontValues.ts';
+import { latin1, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 const WIDTH = pdfName('Width').bytes;
@@ -15,6 +15,7 @@ const DECODE = pdfName('Decode').bytes;
 const SMASK = pdfName('SMask').bytes;
 const MASK = pdfName('Mask').bytes;
 const MATTE = pdfName('Matte').bytes;
+const COLOR_SPACE = pdfName('ColorSpace').bytes;
 const INTERPOLATE = pdfName('Interpolate').bytes;
 
 /** A stream of samples: its dictionary, its encoded data, its filters with their parameters (abbreviated filter names expanded, ISO 32000-1:2008, 8.9.7, Table 93), and the object that keys its image budget charge. */
@@ -112,8 +113,16 @@ const sampleStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, key: 
   key,
 });
 
+// A value that is present: neither absent nor null, which ISO 32000-1:2008, 7.3.9 makes equivalent to absent, as a reference to no object is.
+const present = (value: PdfObject | undefined): value is PdfObject => value !== undefined && value.kind !== 'null';
+
 const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskImage => {
   const { dictionary } = object;
+  // ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask's ColorSpace is "Required; shall be DeviceGray". Producers omit it, so an absent one is read as DeviceGray; any other is refused rather than taking alpha from samples of another space.
+  const space = deref(dictionary.get(COLOR_SPACE));
+  if (present(space) && (space.kind !== 'name' || latin1(space.bytes) !== 'DeviceGray')) {
+    throw damaged("its soft mask's ColorSpace is not DeviceGray (11.6.5.3)");
+  }
   return {
     kind: 'soft-mask',
     stream: sampleStream(dictionary, object.data, object, deref),
@@ -138,9 +147,6 @@ const stencilMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Dere
     decode: numbers(deref(dictionary.get(DECODE)), deref),
   };
 };
-
-// A value that is present: neither absent nor null, which ISO 32000-1:2008, 7.3.9 makes equivalent to absent, as a reference to no object is.
-const present = (value: PdfObject | undefined): value is PdfObject => value !== undefined && value.kind !== 'null';
 
 const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean): Pick<ImageDescription, 'mask' | 'ignoredMasks'> => {
   // ISO 32000-1:2008, Table 89: an image with both SMask and Mask uses SMask; an inline image has neither an SMask nor a Mask stream, being unable to refer to an object.

@@ -210,6 +210,24 @@ describe('soft masks', () => {
     ]);
   });
 
+  it.each(['/DeviceRGB', '[/DeviceGray]'])(
+    'draws the placeholder for an SMask whose ColorSpace is %s, not DeviceGray (ISO 32000-1:2008, 11.6.5.3, Table 145)',
+    space => {
+      // Taking alpha from the samples of a 2 by 2 mask of three components would draw the image through its first four bytes.
+      const page = drawMasked('/SMask 101 0 R', [
+        streamObject(
+          101,
+          `/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace${space}/BitsPerComponent 8`,
+          Uint8Array.of(255, 77, 0, 200, 9, 9, 9, 9, 9, 9, 9, 9),
+        ),
+      ]);
+      expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER], [PLACEHOLDER, PLACEHOLDER]));
+      expect(page.warnings).toStrictEqual([
+        { kind: 'image-damaged', detail: "image /Im1 (100 0 R) is damaged: its soft mask's ColorSpace is not DeviceGray (11.6.5.3)", reason: 'image-invalid' },
+      ]);
+    },
+  );
+
   it('ignores the Matte of the SMask of an Indexed image, whose samples are indices rather than colours', () => {
     // The lookup holds 10 20 30, 200 60 90 and 40 230 120. The sample is index 1 and the SMask gives it alpha 128, so the pixel is entry 1 at alpha 128.
     // Removing the Matte 0 from the index would give 0 + (1 − 0) × 255 / 128 = 1.99 → 2, entry 2.
