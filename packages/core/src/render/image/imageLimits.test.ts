@@ -9,7 +9,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
-import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, dht, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPageObserved } from '../renderPage.ts';
 
@@ -87,6 +87,85 @@ describe('the coefficients of one JPEG', () => {
       expect([...page.rgba]).toStrictEqual(filled(2, 2, PLACEHOLDER));
       expect(page.warnings).toStrictEqual([overLimit('max-coefficient-bytes')]);
     });
+  });
+});
+
+// Image /Im1 with the entries `dictionary` beside Type and Subtype and the data `data`, drawn by `content` on a page of `width` by `height` points, its document loaded with `load`.
+const drawOne = (width: number, height: number, content: string, dictionary: string, data: Uint8Array, load: LoadOptions = {}) =>
+  renderImagePage({ width, height, content, objects: [imageObject(100, dictionary, data)], load });
+
+// ITU-T T.81 (1992), G.1.1.1: a progressive grey frame of 8 by 8 samples (SOF2) of its first `count` scans of a DC first scan and then, for each AC coefficient in turn, a first scan at Al 7 and its seven refinements, 505 scans in all. Each scan codes its one data unit with the one bit 0, which the tables give the symbol 0: a DC difference of 0, or an end of band, so every sample is 128.
+const progression = (count: number): Uint8Array => {
+  const scans = [
+    sos([[1, 0x00]], [0, 0, 0]),
+    ...Array.from({ length: 63 }, (_, index) =>
+      Array.from({ length: 8 }, (__, step) => sos([[1, 0x00]], [index + 1, index + 1, step === 0 ? 7 : (8 - step) * 16 + 7 - step])),
+    ).flat(),
+  ];
+  const frame = sof({ height: 8, width: 8, components: [[1, 0x11, 0]], marker: 0xc2 });
+  return jpeg([Q_EIGHT, dht(0x00, [1], [0]), AC_EOB, frame, ...scans.slice(0, count).flatMap(scan => [scan, entropyBytes('0')])], []);
+};
+
+const GREY_8 = '/Width 8/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode';
+
+describe("the limits of one JPEG's decoding", () => {
+  // Each limit here bounds one image, so past it the image is drawn as the placeholder with image-over-limit naming the limit, and the page is drawn on rather than ended.
+  it("draws a JPEG behind ASCIIHexDecode whose JPEG bytes are at the document's maxDecodedBytes, and the placeholder one byte under them", () => {
+    // The filters before DCTDecode are decoded whole, within maxDecodedBytes, before the JPEG is read, so the limit holds the JPEG's own bytes; the page's content, 22 bytes, stays under either limit.
+    const hex = new TextEncoder().encode(`${[...BASELINE].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`);
+    const draw = (maxDecodedBytes: number) =>
+      drawOne(4, 4, '4 0 0 4 0 0 cm /Im1 Do', '/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/ASCIIHexDecode/DCTDecode]', hex, {
+        maxDecodedBytes,
+      });
+    const at = draw(BASELINE.length);
+    const under = draw(BASELINE.length - 1);
+    expect([
+      { rgba: [...at.rgba], warnings: at.warnings },
+      { rgba: [...under.rgba], warnings: under.warnings },
+    ]).toStrictEqual([
+      { rgba: QUARTERS, warnings: [] },
+      { rgba: filled(4, 4, PLACEHOLDER), warnings: [overLimit('max-decoded-bytes')] },
+    ]);
+  });
+
+  it('draws the placeholder for a JPEG whose MCU row passes the decoder’s 4 MiB maxRowBytes', () => {
+    // A DeviceCMYK frame 65,535 samples wide whose four components each sample 4 by 4 data units an MCU (ITU-T T.81 (1992), A.1.1), drawn at its size so that it is decoded at full scale: ceil(65,535 / 32) = 2,048 MCUs across, each of 4 × 16 data units of 64 bytes, and an output row of 65,535 × 4 bytes, 8,388,608 + 262,140 = 8,650,748 bytes, past 4,194,304. The limit is checked as its first scan, of the first component alone, is read, before any of its data.
+    const frame = sof({ height: 8, width: 65_535, components: [1, 2, 3, 4].map(id => [id, 0x44, 0]) });
+    const page = drawOne(
+      2,
+      2,
+      '65535 0 0 8 0 0 cm /Im1 Do',
+      '/Width 65535/Height 8/ColorSpace/DeviceCMYK/BitsPerComponent 8/Filter/DCTDecode',
+      jpeg([Q_EIGHT, DC_CATEGORIES, AC_EOB, frame, sos([[1, 0x00]])], []),
+    );
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: filled(2, 2, PLACEHOLDER), warnings: [overLimit('max-row-bytes')] });
+  });
+
+  it('draws the placeholder for a JPEG whose entropy-coded bytes pass its decoding steps', () => {
+    // One data unit of 8 by 8 samples gives a sequential frame 16 × 64 + 65,536 = 66,560 steps by default; its 70,000 entropy-coded bytes are walked a step each as its scan is read.
+    const page = drawOne(
+      2,
+      2,
+      '2 0 0 2 0 0 cm /Im1 Do',
+      GREY_8,
+      jpeg(
+        [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 8, width: 8, components: [[1, 0x11, 0]] }), sos([[1, 0x00]])],
+        Array.from({ length: 70_000 }, () => 0),
+      ),
+    );
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: filled(2, 2, PLACEHOLDER), warnings: [overLimit('max-decode-steps')] });
+  });
+
+  it('draws a progressive JPEG of 500 scans, and the placeholder for one of 501', () => {
+    const at = drawOne(2, 2, '2 0 0 2 0 0 cm /Im1 Do', GREY_8, progression(500));
+    const past = drawOne(2, 2, '2 0 0 2 0 0 cm /Im1 Do', GREY_8, progression(501));
+    expect([
+      { rgba: [...at.rgba], warnings: at.warnings },
+      { rgba: [...past.rgba], warnings: past.warnings },
+    ]).toStrictEqual([
+      { rgba: filled(2, 2, grey(128)), warnings: [] },
+      { rgba: filled(2, 2, PLACEHOLDER), warnings: [overLimit('max-scans')] },
+    ]);
   });
 });
 
