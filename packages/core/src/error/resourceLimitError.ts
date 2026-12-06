@@ -91,6 +91,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `reference-depth` — References followed when describing a compared value.
  * - `render-dash-steps` — Entries in a dash array or dash steps across a stroke, at most 65,536.
  * - `render-filter-stages` — Filters one stream's data passes through when it is decoded as a sequence of chunks, at most 32, or items in an image's Filter or DecodeParms array as renderPage reads it, at most 33.
+ * - `render-image-weights` — Weights the box filter of one image or mask drawn by renderPage counts along its axes, each a count of samples times cells times 255, at most 2^53 − 1 so that it stays exact.
  * - `render-path-segments` — Line and close segments in a flattened path or stroke outline, at most 65,536.
  * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
@@ -190,6 +191,7 @@ export type ResourceLimitReason =
   | 'reference-depth'
   | 'render-dash-steps'
   | 'render-filter-stages'
+  | 'render-image-weights'
   | 'render-path-segments'
   | 'repeated-values'
   | 'sampled-function-entries'

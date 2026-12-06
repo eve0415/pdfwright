@@ -546,7 +546,7 @@ const drawCovered = (
         kind: 'placeholder',
         warning: 'image-over-limit',
         why: `its ${String(source.width)} by ${String(source.height)} samples on a grid of ${String(grid.columns)} by ${String(grid.rows)} cells pass the weights box filtering counts exactly`,
-        reason: undefined,
+        reason: 'render-image-weights',
       };
     }
     // A mask of the image's size is read row by row with it, so that its alpha weights the colours averaged and its Matte can be removed; a mask of another size, or one a JPEG's eighth scale gives another size, is reduced onto its own grid afterwards.
@@ -575,7 +575,12 @@ const drawCovered = (
     const lockStep = maskSource?.kind === 'rows' ? maskSource : undefined;
     const maskGrid = mask === undefined || lockStep !== undefined ? undefined : gridOf(fromDevice, part.band, mask.image.width, mask.image.height);
     if (maskGrid !== undefined && mask !== undefined && !exact(maskGrid, mask.image.width, mask.image.height)) {
-      return { kind: 'placeholder', warning: 'image-over-limit', why: `its mask's samples pass the weights box filtering counts exactly`, reason: undefined };
+      return {
+        kind: 'placeholder',
+        warning: 'image-over-limit',
+        why: `${maskWords(mask.image.kind)}'s samples pass the weights box filtering counts exactly`,
+        reason: 'render-image-weights',
+      };
     }
     const { window } = grid;
     const cells = window.columns.end - window.columns.start;

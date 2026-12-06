@@ -253,7 +253,38 @@ describe('the weights box filtering counts', () => {
     const page = drawTall(5_943_261);
     expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER]));
     const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is not drawn: .* pass the weights box filtering counts exactly$/u);
-    expect(page.warnings).toStrictEqual([{ kind: 'image-over-limit', detail }]);
+    expect(page.warnings).toStrictEqual([{ kind: 'image-over-limit', detail, reason: 'render-image-weights' }]);
+  });
+
+  // 2^31 by 3 samples of 1 bit, held in 3 rows of 2^28 bytes that the image never reads, drawn 10^5 times its unit square: along its width min(2^31, ⌈1 / 10^-5⌉) = 100,000 cells, whose weights 2^31 × 100,000 × 255 ≈ 5.5 × 10^16 pass 2^53 − 1, and the product of both axes too.
+  const WIDE = '/Width 2147483648/Height 3/ColorSpace/DeviceGray/BitsPerComponent 1';
+
+  it('draws the placeholder with render-image-weights for an image of 2^31 by 3 samples drawn at 10^5 times its size', () => {
+    const page = renderImagePage({
+      width: 2,
+      height: 2,
+      content: '100000 0 0 100000 -50000 -50000 cm /Im1 Do',
+      objects: [imageObject(100, WIDE, Uint8Array.of(0))],
+    });
+    expect([...page.rgba]).toStrictEqual(filled(2, 2, PLACEHOLDER));
+    expect(page.warnings).toStrictEqual([overLimit('render-image-weights')]);
+  });
+
+  it('draws the placeholder with render-image-weights for an image whose soft mask of another size is such a grid', () => {
+    const page = renderImagePage({
+      width: 2,
+      height: 2,
+      content: '100000 0 0 100000 -50000 -50000 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(90)),
+        imageObject(101, WIDE, Uint8Array.of(0)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(filled(2, 2, PLACEHOLDER));
+    const detail: unknown = expect.stringMatching(
+      /^image \/Im1 \(100 0 R\) is not drawn: its soft mask's samples pass the weights box filtering counts exactly$/u,
+    );
+    expect(page.warnings).toStrictEqual([{ kind: 'image-over-limit', detail, reason: 'render-image-weights' }]);
   });
 });
 
