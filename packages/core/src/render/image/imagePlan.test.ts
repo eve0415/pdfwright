@@ -240,6 +240,39 @@ describe('planOf', () => {
     ]);
   });
 
+  it.each([
+    ['a depth of 3', description({ bitsPerComponent: 3, decode: 'malformed' }), gray, 'its BitsPerComponent 3 is not 1, 2, 4, 8 or 16', []],
+    [
+      '16-bit indices',
+      description({ bitsPerComponent: 16, decode: 'malformed' }),
+      indexed,
+      'its 16-bit samples are indices into a lookup, which takes at most 8 bits (8.6.6.3)',
+      [],
+    ],
+    [
+      'a mask whose filter is not decoded',
+      description({ decode: 'malformed', mask: { kind: 'undecodable-mask', of: 'soft-mask', filter: 'JPXDecode' } }),
+      gray,
+      "its soft mask's JPXDecode filter is not decoded",
+      [],
+    ],
+    [
+      'a soft mask of a depth of 3',
+      description({ decode: 'malformed', mask: softMask({ bitsPerComponent: 3, decode: 'malformed', matte: 'malformed' }) }),
+      gray,
+      "its mask's BitsPerComponent 3 is not 1, 2, 4, 8 or 16",
+      [
+        "its mask's Decode array is not two numbers, so the default Decode is used",
+        "its soft mask's Matte is not one number for each colour component, so it is ignored",
+      ],
+    ],
+  ] as const)('warns of each entry ignored as written before refusing %s', (_name, image, space, why, maskWarnings) => {
+    expect(plan(image, space)).toStrictEqual({
+      result: { warning: 'image-not-drawn', why },
+      warnings: ['its Decode array is not two numbers for each colour component, so the default Decode is used', ...maskWarnings],
+    });
+  });
+
   it('refuses a soft mask of an unsupported depth and a stencil mask of more than 1 bit', () => {
     expect(plan(description({ mask: softMask({ bitsPerComponent: 3 }) }), gray).result).toStrictEqual(expect.objectContaining({ warning: 'image-not-drawn' }));
     expect(plan(description({ mask: stencilMask({ bitsPerComponent: 2 }) }), gray).result).toStrictEqual(

@@ -521,18 +521,20 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     space = resolved;
   }
   // ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask's ColorSpace shall be DeviceGray. Another space of one component is read as grey, its codes through the mask's own Decode and never converted, with a warning; any other gives no alpha to take, so the image draws the placeholder.
+  // The entries ignored as written are warned of before either placeholder.
   const maskSpace = description.mask?.kind === 'soft-mask' ? description.mask.space : undefined;
-  if (maskSpace !== undefined) {
-    if (!oneComponent(page.paints.givenSpaceOf(paint, maskSpace), maskSpace)) {
-      warn('image-damaged', "its soft mask's ColorSpace is not DeviceGray or another space of one colour component (11.6.5.3)", 'image-invalid');
-      placeholder(page, toDevice, alpha);
-      return;
-    }
+  const maskGrey = maskSpace === undefined || oneComponent(page.paints.givenSpaceOf(paint, maskSpace), maskSpace);
+  if (maskSpace !== undefined && maskGrey) {
     warn('image-damaged', "its soft mask's ColorSpace is not DeviceGray, so its samples are read as grey (11.6.5.3)", undefined, 'mask-space');
   }
   const plan = planOf(description, space, (why, entry) => {
     warn('image-damaged', why, undefined, entry);
   });
+  if (!maskGrey) {
+    warn('image-damaged', "its soft mask's ColorSpace is not DeviceGray or another space of one colour component (11.6.5.3)", 'image-invalid');
+    placeholder(page, toDevice, alpha);
+    return;
+  }
   if ('warning' in plan) {
     warn(plan.warning, plan.why);
     placeholder(page, toDevice, alpha);

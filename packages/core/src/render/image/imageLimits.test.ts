@@ -491,6 +491,9 @@ describe('the buffers of one image', () => {
   });
 });
 
+// The warning of image /Im1, object 100, drawn as the placeholder because of `why`.
+const notDrawn = (why: string) => ({ kind: 'image-not-drawn', detail: `image /Im1 (100 0 R) is not drawn: ${why}` });
+
 describe('images that cannot be drawn as written', () => {
   it('ignores a Decode array that is not two numbers for each component, with a warning, and draws the image', () => {
     // Decode [1 0 1] would invert the samples if its first pair were used.
@@ -542,6 +545,104 @@ describe('images that cannot be drawn as written', () => {
     expect(page.warnings).toStrictEqual([
       { kind: 'image-not-drawn', detail: 'image /Im1 (100 0 R) is not drawn: its BitsPerComponent 3 is not 1, 2, 4, 8 or 16' },
     ]);
+  });
+
+  // The warning for a Decode array of three numbers on a grey image, ignored as written.
+  const DECODE_IGNORED = {
+    kind: 'image-damaged',
+    detail: 'image /Im1 (100 0 R) is damaged: its Decode array is not two numbers for each colour component, so the default Decode is used',
+  };
+  it.each([
+    ['a BitsPerComponent of 3', '/ColorSpace/DeviceGray/BitsPerComponent 3', [DECODE_IGNORED, notDrawn('its BitsPerComponent 3 is not 1, 2, 4, 8 or 16')]],
+    [
+      '16-bit samples in an Indexed space',
+      '/ColorSpace[/Indexed/DeviceRGB 1<FF000000FF00>]/BitsPerComponent 16',
+      [DECODE_IGNORED, notDrawn('its 16-bit samples are indices into a lookup, which takes at most 8 bits (8.6.6.3)')],
+    ],
+    // A mask's filter is judged before the rest of its dictionary is read, so of its entries none is warned of.
+    [
+      'an SMask behind JPXDecode',
+      '/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R',
+      [DECODE_IGNORED, notDrawn("its soft mask's JPXDecode filter is not decoded")],
+      '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode',
+    ],
+    [
+      'an SMask of a BitsPerComponent of 3 whose Decode and Matte are ignored as written',
+      '/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R',
+      [
+        DECODE_IGNORED,
+        { kind: 'image-damaged', detail: "image /Im1 (100 0 R) is damaged: its mask's Decode array is not two numbers, so the default Decode is used" },
+        {
+          kind: 'image-damaged',
+          detail: "image /Im1 (100 0 R) is damaged: its soft mask's Matte is not one number for each colour component, so it is ignored",
+        },
+        notDrawn("its mask's BitsPerComponent 3 is not 1, 2, 4, 8 or 16"),
+      ],
+      '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 3/Decode[0 1 0]/Matte[0 0]',
+    ],
+    [
+      'an SMask in DeviceRGB',
+      '/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R',
+      [
+        DECODE_IGNORED,
+        {
+          kind: 'image-damaged',
+          detail: "image /Im1 (100 0 R) is damaged: its soft mask's ColorSpace is not DeviceGray or another space of one colour component (11.6.5.3)",
+          reason: 'image-invalid',
+        },
+      ],
+      '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8',
+    ],
+    // The image's filters are judged before the rest of its dictionary is read, and a dictionary that cannot be read gives no entry to warn of.
+    ['a JPXDecode filter', '/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', [notDrawn('its JPXDecode filter is not decoded')]],
+    [
+      'a Filter array of 34 filters',
+      `/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[${'/RunLengthDecode'.repeat(34)}]`,
+      [
+        {
+          kind: 'image-over-limit',
+          detail:
+            'image /Im1 (100 0 R) is not drawn: its Filter array has 34 entries, more than the 33 a chain of 32 filters that decode and the identity Crypt filter takes',
+          reason: 'render-filter-stages',
+        },
+      ],
+    ],
+    [
+      'an SMask of Width 0',
+      '/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R',
+      [{ kind: 'image-damaged', detail: 'image /Im1 (100 0 R) is damaged: the image SMask Width is not a positive integer', reason: 'image-invalid' }],
+      '/Width 0/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
+    ],
+    // Data that ends before its first row is found after the entries are read.
+    [
+      'data that ends before its first row',
+      '/ColorSpace/DeviceGray/BitsPerComponent 8',
+      [DECODE_IGNORED, { kind: 'image-damaged', detail: 'image /Im1 (100 0 R) is damaged: the data ends at row 0', reason: 'image-truncated' }],
+      undefined,
+      new Uint8Array(0),
+    ],
+  ] as const)(
+    'draws the placeholder for %s with the warning of a Decode array ignored as written, where its entries are read',
+    (_name, entries, warnings, mask?: string, data: Uint8Array = Uint8Array.of(0, 0, 0, 0)) => {
+      const page = renderImagePage({
+        width: 2,
+        height: 1,
+        content: '2 0 0 1 0 0 cm /Im1 Do',
+        objects: [
+          imageObject(100, `/Width 2/Height 1${entries}/Decode[1 0 1]`, data),
+          ...(mask === undefined ? [] : [streamObject(101, `/Type/XObject/Subtype/Image${mask}`, Uint8Array.of(0, 0, 0, 0, 0, 0))]),
+        ],
+      });
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: rgbaRows([PLACEHOLDER, PLACEHOLDER]), warnings });
+    },
+  );
+
+  it('draws the placeholder for an inline image with no colour space with no warning of its Decode array, whose components it cannot count', () => {
+    const page = renderImagePage({ width: 2, height: 1, content: '2 0 0 1 0 0 cm BI /W 2 /H 1 /BPC 8 /D [1 0 1] /F /AHx ID 0aff> EI' });
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows([PLACEHOLDER, PLACEHOLDER]),
+      warnings: [{ kind: 'image-damaged', detail: "an inline image in the page's content is damaged: it has no colour space" }],
+    });
   });
 
   it('draws the placeholder for an inline image with no colour space', () => {

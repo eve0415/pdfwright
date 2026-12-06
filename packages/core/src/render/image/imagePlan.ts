@@ -51,7 +51,7 @@ export interface ImagePlan {
 }
 
 /**
- * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, 16-bit indices, or a mask behind a filter that cannot be decoded.
+ * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, the image's or its mask's, 16-bit indices, or a mask behind a filter that cannot be decoded, each entry ignored as written being warned of first.
  * A Decode array or colour key that is not two numbers for each component, a stencil mask, a mask image and an image that reads indices having one, an SMask or Mask of a type Table 89 does not allow, and a Matte that is not one number for each component (11.6.5.3, Table 146) are ignored, and `warn` told why and which entry it ignored. The items of such an array are read, each charged first, only when it has as many as its colour space takes, so that the work of reading them is bounded by the space's components, which the colour resolver bounds.
  */
 export const planOf = (
@@ -61,19 +61,8 @@ export const planOf = (
 ): ImagePlan | Refusal => {
   const { bitsPerComponent } = description;
   const stencil = space === undefined;
-  if (!DEPTHS.has(bitsPerComponent) || (stencil && bitsPerComponent !== 1)) {
-    return {
-      warning: 'image-not-drawn',
-      why: `its BitsPerComponent ${String(bitsPerComponent)} is not ${stencil ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
-    };
-  }
-  let channels = 1;
-  if (space !== undefined) {
-    if (space.readsIndices && bitsPerComponent === 16) {
-      return { warning: 'image-not-drawn', why: 'its 16-bit samples are indices into a lookup, which takes at most 8 bits (8.6.6.3)' };
-    }
-    channels = space.components;
-  }
+  const channels = space?.components ?? 1;
+  // Every entry ignored as written is warned of before any refusal, so that the placeholder comes with the warnings of the entries it would have ignored.
   let decode: ReadonlyArray<number> | undefined;
   const decodeNumbers = numbersOf(description.decode, channels * 2);
   if (typeof decodeNumbers === 'string') {
@@ -87,8 +76,9 @@ export const planOf = (
       entry === 'SMask' ? 'smask' : 'mask',
     );
   }
-  let mask: MaskPlan | undefined;
   let colourKey: ReadonlyArray<number> | undefined;
+  let maskDecode: ReadonlyArray<number> | undefined;
+  let matte: ReadonlyArray<number> | undefined;
   const given = description.mask;
   if (given?.kind === 'colour-key') {
     const ranges = numbersOf(given.ranges, channels * 2);
@@ -99,32 +89,41 @@ export const planOf = (
     } else {
       colourKey = ranges;
     }
-  } else if (given?.kind === 'undecodable-mask') {
-    return { warning: 'image-not-drawn', why: `${maskWords(given.of)}'s ${given.filter} filter is not decoded` };
-  } else if (given !== undefined) {
-    if (!DEPTHS.has(given.bitsPerComponent) || (given.kind === 'stencil-mask' && given.bitsPerComponent !== 1)) {
-      return {
-        warning: 'image-not-drawn',
-        why: `its mask's BitsPerComponent ${String(given.bitsPerComponent)} is not ${given.kind === 'stencil-mask' ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
-      };
-    }
-    const maskDecode = numbersOf(given.decode, 2);
-    if (typeof maskDecode === 'string') {
+  } else if (given !== undefined && given.kind !== 'undecodable-mask') {
+    const maskNumbers = numbersOf(given.decode, 2);
+    if (typeof maskNumbers === 'string') {
       warn("its mask's Decode array is not two numbers, so the default Decode is used", 'mask-decode');
+    } else {
+      maskDecode = maskNumbers;
     }
-    let matte: ReadonlyArray<number> | undefined;
     const matteNumbers = given.kind === 'soft-mask' ? numbersOf(given.matte, channels) : undefined;
     if (typeof matteNumbers === 'string') {
       warn("its soft mask's Matte is not one number for each colour component, so it is ignored", 'matte');
     } else {
       matte = matteNumbers;
     }
-    mask = {
-      image: given,
-      decode: decodePair(typeof maskDecode === 'string' ? undefined : maskDecode),
-      stencil: given.kind === 'stencil-mask',
-      matte,
+  }
+  if (!DEPTHS.has(bitsPerComponent) || (stencil && bitsPerComponent !== 1)) {
+    return {
+      warning: 'image-not-drawn',
+      why: `its BitsPerComponent ${String(bitsPerComponent)} is not ${stencil ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
     };
+  }
+  if (space?.readsIndices === true && bitsPerComponent === 16) {
+    return { warning: 'image-not-drawn', why: 'its 16-bit samples are indices into a lookup, which takes at most 8 bits (8.6.6.3)' };
+  }
+  if (given?.kind === 'undecodable-mask') {
+    return { warning: 'image-not-drawn', why: `${maskWords(given.of)}'s ${given.filter} filter is not decoded` };
+  }
+  let mask: MaskPlan | undefined;
+  if (given !== undefined && given.kind !== 'colour-key') {
+    if (!DEPTHS.has(given.bitsPerComponent) || (given.kind === 'stencil-mask' && given.bitsPerComponent !== 1)) {
+      return {
+        warning: 'image-not-drawn',
+        why: `its mask's BitsPerComponent ${String(given.bitsPerComponent)} is not ${given.kind === 'stencil-mask' ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
+      };
+    }
+    mask = { image: given, decode: decodePair(maskDecode), stencil: given.kind === 'stencil-mask', matte };
   }
   return { description, space, channels, decode, stencilDecode: decodePair(stencil ? decode : undefined), mask, colourKey };
 };
