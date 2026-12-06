@@ -72,6 +72,10 @@ const LEGEND: ReadonlyMap<string, string> = new Map([
   ['127,127,255,255', 'h'],
   // A quarter: floor(255 × 0.25 + 0.5) = 64.
   ['191,191,255,255', 'q'],
+  // Two quarters united: 64 + 64 − floor(64 × 64 / 255 + 0.5) = 112.
+  ['143,143,255,255', 'u'],
+  // Two halves united: 128 + 128 − floor(128 × 128 / 255 + 0.5) = 192.
+  ['63,63,255,255', 'v'],
 ]);
 
 // The page as rows of symbols, each pixel written as the symbol of its colour or as its four bytes.
@@ -96,6 +100,9 @@ const clip = (b: number, a: number, after = ''): string =>
 
 const A3 = ' 1 0 0 1 10.5 4.5 Tm (A) Tj';
 
+// `clip` with A1 shown twice at one place.
+const twiceA1 = (b: number, a: number): string => clip(b, a).replace('(A) Tj', '(A) Tj 1 0 0 1 0.5 0.5 Tm (A) Tj');
+
 const PICTURE = [
   '................',
   '......BBB.......',
@@ -113,6 +120,18 @@ describe('a text clip past the segments one path holds', () => {
     expect([drawn(rendered(`${clip(4, 16_379)} ${BLUE_PAGE}`)), drawn(rendered(`${clip(3, 16_380)} ${BLUE_PAGE}`))]).toStrictEqual([
       { warnings: [], rows: PICTURE },
       { warnings: [APPROXIMATED], rows: PICTURE },
+    ]);
+  });
+
+  // A1 twice, 4 Bs and 16,378 As stacked, and A2 flatten to 8 + 12 + 65,512 + 4 = 65,536 segments: as one path the two copies of A1 wind twice inside and cover each pixel as one copy does. With 3 Bs and 16,379 As, 8 + 9 + 65,516 + 4 = 65,537, each copy is united on its own, so a pixel each covers by half is covered 192 and a corner 112, more than the area they cover.
+  it('unites glyphs that overlap inside a pixel as independent coverages', () => {
+    const rows = [...PICTURE];
+    rows[5] = 'uvvu......qhhq..';
+    rows[6] = 'vBBv......hBBh..';
+    rows[7] = 'uvvu......qhhq..';
+    expect([drawn(rendered(`${twiceA1(4, 16_378)} ${BLUE_PAGE}`)), drawn(rendered(`${twiceA1(3, 16_379)} ${BLUE_PAGE}`))]).toStrictEqual([
+      { warnings: [], rows: PICTURE },
+      { warnings: [APPROXIMATED], rows },
     ]);
   });
 
