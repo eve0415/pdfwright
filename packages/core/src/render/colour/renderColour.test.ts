@@ -1250,6 +1250,30 @@ describe('spaces past the bound', () => {
     ]);
   });
 
+  it('takes what a refused Alternate read out of the count of the space around it, so that the Indexed space holding it is not refused and paints its lookup', () => {
+    // The outer ICCBased space, N 1 with no usable profile, converts through its Alternate, an Indexed space over an ICCBased base of N 3, also with no usable profile, whose own Alternate counts more than 16 MiB and is refused: the base converts as DeviceRGB, and entry 0 of the lookup, ff 00 00, paints red.
+    // Were the refused Alternate's bytes left in the count, the Indexed space would pass the bound as well and be refused, and the outer space would convert 0 as DeviceGray, black.
+    expect(
+      paintedWith({
+        pages: [{ content: '/P cs 0 sc 0 0 1 1 re f', resources: '/ColorSpace<</P[/ICCBased 110 0 R]>>' }],
+        objects: [
+          { number: 110, body: streamBody('/N 1/Alternate 111 0 R', '0000') },
+          { number: 111, body: '[/Indexed 100 0 R 0 102 0 R]' },
+          { number: 100, body: '[/ICCBased 103 0 R]' },
+          { number: 103, body: streamBody('/N 3/Alternate 101 0 R', '0000') },
+          { number: 101, body: blackSeparation(cap + 1) },
+          { number: 102, body: streamBody('', '\u00ff\u0000\u0000') },
+        ],
+      }),
+    ).toStrictEqual([
+      [[255, 0, 0]],
+      [
+        ['icc-profile-unusable', 'truncated'],
+        ['colour-space-unreadable', 'color-space-bytes'],
+      ],
+    ]);
+  });
+
   it('refuses a Default space past the bound alone, so that the device space ignores it', () => {
     // DefaultGray is a Separation space whose sampled tint transform, all zeros, paints black: counted at 16 MiB it is used, and a byte more it is refused and 0.5 g paints sRGB grey.
     expect([defaultGrayOf(cap - tint), defaultGrayOf(cap - tint + 1)]).toStrictEqual([
