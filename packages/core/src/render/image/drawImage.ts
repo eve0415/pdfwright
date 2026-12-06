@@ -1,6 +1,7 @@
 import type { DrawShape, PaintEvent } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
-import type { ColourConverter, SampleRowConverter } from '../colour/renderColour.ts';
+import type { PdfObject } from '../../object/pdfObject.ts';
+import type { ColourConverter, RenderSpace, SampleRowConverter } from '../colour/renderColour.ts';
 import type { PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Srgb } from '../page/paintColour.ts';
 import type { Bounds, Point } from '../path.ts';
@@ -13,6 +14,7 @@ import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { latin1 } from '../../font/fontValues.ts';
 import { rowCacheSlots } from '../colour/renderColour.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { GeometryError } from '../page/pageRender.ts';
@@ -413,6 +415,15 @@ const makeConverter = (page: PageRender, plan: ImagePlan, space: ColourConverter
 const readingBytes = (cells: number, channels: number, samples: number, packedRow: number): number =>
   BoxReducer.bytes(cells, channels) + samples * (channels + 8) + 2 * packedRow;
 
+// Whether a soft mask's ColorSpace `space`, resolved as `resolved`, has one component whose samples are values rather than indices into a lookup; a Separation space whose colorant is None, which paints nothing, has one as every Separation space does (ISO 32000-1:2008, 8.6.6.4).
+const oneComponent = (resolved: RenderSpace, space: PdfObject): boolean => {
+  if (resolved.kind === 'colour') {
+    return resolved.components === 1 && !resolved.readsIndices;
+  }
+  const family = space.kind === 'array' ? space.items[0] : undefined;
+  return resolved.kind === 'none' && family?.kind === 'name' && latin1(family.bytes) === 'Separation';
+};
+
 /**
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
  * An image wholly off the page or under an empty clip draws nothing and nothing of it is read (imageBand). Its dictionary is read through the call's ImageReads, once in a call for an image XObject, and its streams taken from the paint (describeImage).
@@ -436,7 +447,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   }
   const named = naming(page, image);
   // An entry ignored as written, and damage to its mask's data, are each their own cause of `image-damaged`, keyed apart from the image's other warnings, so that one hides no other; the subject puts the cause first, so a subject cut to its first code points keeps it. The other kinds keep one subject for each image.
-  const warn = (kind: ImageWarning, why: string, reason?: string, entry?: IgnoredEntry | 'mask-data' | 'd1-glyph'): void => {
+  const warn = (kind: ImageWarning, why: string, reason?: string, entry?: IgnoredEntry | 'mask-data' | 'mask-space' | 'd1-glyph'): void => {
     const subject = entry === undefined || kind !== 'image-damaged' ? named.subject : `${entry}\u0000${named.subject}`;
     page.warn(kind, subject, `${named.name} ${kind === 'image-damaged' ? 'is damaged' : 'is not drawn'}: ${why}`, reason);
   };
@@ -490,6 +501,16 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
       return;
     }
     space = resolved;
+  }
+  // ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask's ColorSpace shall be DeviceGray. Another space of one component is read as grey, its codes through the mask's own Decode and never converted, with a warning; any other gives no alpha to take, so the image draws the placeholder.
+  const maskSpace = description.mask?.kind === 'soft-mask' ? description.mask.space : undefined;
+  if (maskSpace !== undefined) {
+    if (!oneComponent(page.paints.givenSpaceOf(paint, maskSpace), maskSpace)) {
+      warn('image-damaged', "its soft mask's ColorSpace is not DeviceGray or another space of one colour component (11.6.5.3)", 'image-invalid');
+      placeholder(page, toDevice, alpha);
+      return;
+    }
+    warn('image-damaged', "its soft mask's ColorSpace is not DeviceGray, so its samples are read as grey (11.6.5.3)", undefined, 'mask-space');
   }
   const plan = planOf(description, space, (why, entry) => {
     warn('image-damaged', why, undefined, entry);

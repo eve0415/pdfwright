@@ -58,19 +58,23 @@ export interface SampleGrid {
   readonly bitsPerComponent: number;
 }
 
-/** A soft mask (ISO 32000-1:2008, 11.6.5.3) as its dictionary is read: a DeviceGray grid of its own size and depth whose samples are alpha, its filters' names, and its own Decode and Matte. */
+/** A soft mask (ISO 32000-1:2008, 11.6.5.3) as its dictionary is read: a grid of its own size and depth whose samples are alpha, its filters' names, whether its ColorSpace is DeviceGray, and its own Decode and Matte. */
 export interface SoftMaskEntries extends SampleGrid {
   readonly kind: 'soft-mask';
   readonly filters: FilterNames;
+  /** `grey` for a ColorSpace that is absent, the name DeviceGray or the array [/DeviceGray]; `other` for any other, which the caller resolves to judge it. */
+  readonly space: 'grey' | 'other';
   /** Its Decode array as written, checked against one component later; undefined when absent. */
   readonly decode: ReadonlyArray<number> | 'malformed' | undefined;
   /** The Matte entry as written, the colour, in the parent image's colour space, the parent's samples were blended with (11.6.5.3, Table 146), checked against its components later; undefined when absent. */
   readonly matte: ReadonlyArray<number> | 'malformed' | undefined;
 }
 
-/** A soft mask image with its sample stream. */
-export interface SoftMaskImage extends Omit<SoftMaskEntries, 'filters'> {
+/** A soft mask image with its sample stream, and its ColorSpace when it is not DeviceGray. */
+export interface SoftMaskImage extends Omit<SoftMaskEntries, 'filters' | 'space'> {
   readonly stream: SampleStream;
+  /** Its ColorSpace when it is neither absent nor DeviceGray, for the caller to resolve; undefined otherwise. */
+  readonly space: PdfObject | undefined;
 }
 
 /** An explicit mask (ISO 32000-1:2008, 8.9.6.3) as its dictionary is read: a stencil mask of its own size, one bit a sample, painted where its decoded sample is 0, and its filters' names. */
@@ -203,6 +207,15 @@ const FILTER_NAMES: ReadonlyMap<string, string> = new Map(
 // A value that is present: neither absent nor null, which ISO 32000-1:2008, 7.3.9 makes equivalent to absent, as a reference to no object is.
 const present = (value: PdfObject | undefined): value is PdfObject => value !== undefined && value.kind !== 'null';
 
+// ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask's ColorSpace is "Required; shall be DeviceGray". Producers omit it, so an absent one is read as DeviceGray, as is DeviceGray written as an array of its name alone.
+const isGrey = (space: PdfObject | undefined, deref: Deref): boolean => {
+  if (!present(space)) {
+    return true;
+  }
+  const name = space.kind === 'array' && space.items.length === 1 ? deref(space.items[0]) : space;
+  return name?.kind === 'name' && latin1(name.bytes) === 'DeviceGray';
+};
+
 const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskEntries | UndecodableMask => {
   const { dictionary } = object;
   const whose = `${maskWords('soft-mask')}'s`;
@@ -211,14 +224,10 @@ const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref):
   if (undecodable !== undefined) {
     return { kind: 'undecodable-mask', of: 'soft-mask', filter: undecodable };
   }
-  // ISO 32000-1:2008, 11.6.5.3, Table 145: a soft mask's ColorSpace is "Required; shall be DeviceGray". Producers omit it, so an absent one is read as DeviceGray; any other is refused rather than taking alpha from samples of another space.
-  const space = deref(dictionary.get(COLOR_SPACE));
-  if (present(space) && (space.kind !== 'name' || latin1(space.bytes) !== 'DeviceGray')) {
-    throw damaged("its soft mask's ColorSpace is not DeviceGray (11.6.5.3)");
-  }
   return {
     kind: 'soft-mask',
     filters,
+    space: isGrey(deref(dictionary.get(COLOR_SPACE)), deref) ? 'grey' : 'other',
     width: positiveInteger(deref(dictionary.get(WIDTH)), 'SMask Width'),
     height: positiveInteger(deref(dictionary.get(HEIGHT)), 'SMask Height'),
     bitsPerComponent: positiveInteger(deref(dictionary.get(BITS_PER_COMPONENT)), 'SMask BitsPerComponent'),
@@ -328,6 +337,21 @@ const maskStream = (dictionary: PdfDictionaryEntries, mask: SoftMaskEntries | St
   return sampleStream(object.dictionary, object.data, object, mask.filters, deref);
 };
 
+// The soft mask an image's dictionary gave `mask`, with its stream and, when it is not DeviceGray, its ColorSpace.
+const softMaskImage = (dictionary: PdfDictionaryEntries, mask: SoftMaskEntries, deref: Deref): SoftMaskImage => {
+  const stream = maskStream(dictionary, mask, deref);
+  return {
+    kind: 'soft-mask',
+    stream,
+    space: mask.space === 'grey' ? undefined : deref(stream.dictionary.get(COLOR_SPACE)),
+    width: mask.width,
+    height: mask.height,
+    bitsPerComponent: mask.bitsPerComponent,
+    decode: mask.decode,
+    matte: mask.matte,
+  };
+};
+
 /**
  * The description of an image whose dictionary or inline parameters gave `entries` in the current revision of the document's objects: its sample stream taken from `source`, the image budget keyed to `source.key`, the stream object or an inline image's data, and its SMask or Mask stream taken again from the dictionary, each filter's parameters read from DecodeParms by position, so that no array is read again.
  */
@@ -348,15 +372,7 @@ export const describeImage = (
     interpolate: entries.interpolate,
     mask:
       mask?.kind === 'soft-mask'
-        ? {
-            kind: 'soft-mask',
-            stream: maskStream(source.dictionary, mask, deref),
-            width: mask.width,
-            height: mask.height,
-            bitsPerComponent: mask.bitsPerComponent,
-            decode: mask.decode,
-            matte: mask.matte,
-          }
+        ? softMaskImage(source.dictionary, mask, deref)
         : mask?.kind === 'stencil-mask'
           ? {
               kind: 'stencil-mask',

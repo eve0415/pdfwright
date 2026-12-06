@@ -250,6 +250,11 @@ export class PaintColours {
     return use === undefined ? undefined : this.resolve(use, event.resources, event);
   }
 
+  /** `space`, a colour space an object the paint draws gives directly, such as an image's soft mask, resolved against the paint's resources as `spaceOf` resolves a space given by its family, its warnings forwarded. */
+  givenSpaceOf(event: PaintEvent, space: PdfObject): RenderSpace {
+    return this.resolve({ space, resourceName: undefined, components: [], pattern: undefined }, event.resources, event);
+  }
+
   /** A colour's components converted by `space` to sRGB, the resolver's warnings forwarded. */
   convert(space: ColourConverter, components: ReadonlyArray<number>): Srgb {
     const packed = space.toSrgb(components);

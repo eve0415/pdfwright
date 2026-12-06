@@ -4,6 +4,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import { describe, expect, it } from 'vitest';
 
 import { decodeJpeg } from '../../jpeg/decodeJpeg.ts';
+import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
 import { CLEAR, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 import { dcJpeg } from '../../testing/jpegFixture.ts';
 
@@ -37,6 +38,10 @@ const softMask = (number: number, entries: string, data: Uint8Array): TestObject
 
 // The detail of image /Im1's warning when its data or its mask's is damaged and the rows after the damage are not drawn.
 const ROWS_NOT_DRAWN: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: the rows after its damage are not drawn: /u);
+
+// Image 101, a 2 by 2 soft mask in `space` whose four samples are 255, 77, 0 and 200.
+const maskIn = (space: string): TestObject =>
+  streamObject(101, `/Type/XObject/Subtype/Image/Width 2/Height 2${space}/BitsPerComponent 8`, Uint8Array.of(255, 77, 0, 200));
 
 describe('soft masks', () => {
   it('takes each sample alpha from an SMask of the image size (ISO 32000-1:2008, 11.6.5.3)', () => {
@@ -267,23 +272,81 @@ describe('soft masks', () => {
     ]);
   });
 
-  it.each(['/DeviceRGB', '[/DeviceGray]'])(
-    'draws the placeholder for an SMask whose ColorSpace is %s, not DeviceGray (ISO 32000-1:2008, 11.6.5.3, Table 145)',
-    space => {
-      // Taking alpha from the samples of a 2 by 2 mask of three components would draw the image through its first four bytes.
-      const page = drawMasked('/SMask 101 0 R', [
-        streamObject(
-          101,
-          `/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace${space}/BitsPerComponent 8`,
-          Uint8Array.of(255, 77, 0, 200, 9, 9, 9, 9, 9, 9, 9, 9),
-        ),
-      ]);
-      expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER], [PLACEHOLDER, PLACEHOLDER]));
-      expect(page.warnings).toStrictEqual([
-        { kind: 'image-damaged', detail: "image /Im1 (100 0 R) is damaged: its soft mask's ColorSpace is not DeviceGray (11.6.5.3)", reason: 'image-invalid' },
-      ]);
-    },
-  );
+  // ISO 32000-1:2008, 11.6.5.3, Table 145: an SMask's ColorSpace shall be DeviceGray. The 2 by 2 mask's four samples 255, 77, 0 and 200, read as grey codes through its own Decode, give the image those alphas.
+  const READ_AS_GREY = rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 77)], [CLEAR, withAlpha(COLOURS[3], 200)]);
+  const GREY_PROFILE = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] });
+  const READ_AS_GREY_WARNING = {
+    kind: 'image-damaged',
+    detail: "image /Im1 (100 0 R) is damaged: its soft mask's ColorSpace is not DeviceGray, so its samples are read as grey (11.6.5.3)",
+  };
+
+  it.each([
+    ['no ColorSpace', ''],
+    ['DeviceGray written as an array of its name', '/ColorSpace[/DeviceGray]'],
+  ])('takes alpha from an SMask with %s, with no warning', (_name, space) => {
+    const page = drawMasked('/SMask 101 0 R', [maskIn(space)]);
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: READ_AS_GREY, warnings: [] });
+  });
+
+  it.each([
+    ['CalGray', '/ColorSpace[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]'],
+    ['ICCBased with N 1', '/ColorSpace[/ICCBased 102 0 R]'],
+    ['Separation', '/ColorSpace[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]'],
+    ['Separation of the colorant None', '/ColorSpace[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
+    ['DeviceN of one colorant', '/ColorSpace[/DeviceN[/Spot]/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
+  ])('reads the samples of an SMask whose ColorSpace is %s, a space of one component, as grey codes with one warning', (_name, space) => {
+    // Converted through the space, the samples would give other alphas: CalGray of gamma 2.2 makes 77 about 18, and the Separation's sRGB red has no grey.
+    const page = drawMasked('/SMask 101 0 R', [maskIn(space), streamObject(102, '/N 1', GREY_PROFILE)]);
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: READ_AS_GREY, warnings: [READ_AS_GREY_WARNING] });
+  });
+
+  it("keeps the warning of damage to the image's own data beside that of its soft mask's ColorSpace", () => {
+    // The image's data holds its row 0 only, so its row 1 is not drawn; each warning has a subject of its own, so neither hides the other.
+    const page = drawMasked('/SMask 101 0 R', [maskIn('/ColorSpace[/CalGray<</WhitePoint[0.9505 1 1.089]>>]')], SAMPLES.subarray(0, 6));
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 77)], [CLEAR, CLEAR]),
+      warnings: [
+        READ_AS_GREY_WARNING,
+        {
+          kind: 'image-damaged',
+          detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: the data ends at row 1',
+          reason: 'image-truncated',
+        },
+      ],
+    });
+  });
+
+  // The placeholder's warning, for a soft mask whose samples give no alpha to take.
+  const NO_ALPHA = {
+    kind: 'image-damaged',
+    detail: "image /Im1 (100 0 R) is damaged: its soft mask's ColorSpace is not DeviceGray or another space of one colour component (11.6.5.3)",
+    reason: 'image-invalid',
+  };
+
+  it.each([
+    ['DeviceRGB', '/ColorSpace/DeviceRGB', []],
+    ['Lab, of three components', '/ColorSpace[/Lab<</WhitePoint[0.9505 1 1.089]>>]', []],
+    ['DeviceN of two colorants', '/ColorSpace[/DeviceN[/A/B]/DeviceGray 103 0 R]', []],
+    // An Indexed space has one component, but its samples are indices into a lookup rather than values.
+    ['Indexed', '/ColorSpace[/Indexed/DeviceGray 1<00FF>]', []],
+    ['Pattern', '/ColorSpace/Pattern', []],
+    // The resolver warns of a space it cannot read, before the image's warning.
+    [
+      'a Separation space with no colorant name',
+      '/ColorSpace[/Separation]',
+      [{ kind: 'colour-space-unreadable', detail: 'colour space Separation: a Separation space has no colorant names' }],
+    ],
+  ] as const)('draws the placeholder for an SMask whose ColorSpace is %s', (_name, space, before) => {
+    // Taking alpha from the samples of a 2 by 2 mask of three components would draw the image through its first four bytes.
+    const page = drawMasked('/SMask 101 0 R', [
+      streamObject(101, `/Type/XObject/Subtype/Image/Width 2/Height 2${space}/BitsPerComponent 8`, Uint8Array.of(255, 77, 0, 200, 9, 9, 9, 9, 9, 9, 9, 9)),
+      streamObject(103, '/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', new TextEncoder().encode('{pop}')),
+    ]);
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows([PLACEHOLDER, PLACEHOLDER], [PLACEHOLDER, PLACEHOLDER]),
+      warnings: [...before, NO_ALPHA],
+    });
+  });
 
   it.each([
     // ISO 32000-1:2008, 8.9.5, Table 89: a JPXDecode image may omit BitsPerComponent, so the mask's filter is judged before its grid is read.
