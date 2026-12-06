@@ -245,6 +245,24 @@ describe('the charges of images', () => {
     });
   });
 
+  it('opens once a soft mask with a Matte that is read in step with its image or is not a JPEG', () => {
+    // A grey baseline JPEG mask of 16 by 16 samples with a Matte beside an unfiltered image of 16 by 16, both drawn over 2 by 2 pixels: opened at full scale for its Matte, its rows are the image's, and it is read in step with them.
+    const jpegMask = dcJpeg({ width: 16, height: 16, differences: [20, -35, 50, -12] });
+    const inStep = (extra: number): Charged => sameSizeMaskPage('', rawSamples(13), '/Filter/DCTDecode/Matte[0.5]', jpegMask, extra);
+    // An unfiltered mask with a Matte beside a grey baseline JPEG of 32 by 32 samples declared 16 by 16: the image is decoded at full scale for the Matte, its 32 by 32 rows part from the mask's 16 by 16, and the mask, at the one scale it has, is reduced onto a grid of its own.
+    const jpegImage = dcJpeg({ width: 32, height: 32, differences: Array.from({ length: 16 }, (_, index) => ((index * 37) % 61) - 30) });
+    const apart = (extra: number): Charged => sameSizeMaskPage('/Filter/DCTDecode', jpegImage, '/Matte[0.5]', rawSamples(7), extra);
+    const [inStepShort, inStepLong, apartShort, apartLong] = [inStep(0), inStep(40), apart(0), apart(40)];
+    // 40 bytes more past the JPEG mask's EOI marker, a Length of 197 against 157, and past the unfiltered mask's last row, a Length of 296 against 256, are charged at the one opening of each: 40 and 40.
+    expect({
+      warnings: [inStepShort, inStepLong, apartShort, apartLong].map(({ warnings }) => warnings),
+      more: [inStepLong.processed - inStepShort.processed, apartLong.processed - apartShort.processed],
+    }).toStrictEqual({
+      warnings: [0, 0, 0, 0],
+      more: [40, 40],
+    });
+  });
+
   it('charges each row a TIFF predictor undoes before undoing it', () => {
     // Predictor 2 of one sample a row predicts nothing from the left, so the data is the same as with Predictor 1, and so is every byte of the object.
     const unpredicted = predicted(1, [0x20, 0x90, 0xe0]);
