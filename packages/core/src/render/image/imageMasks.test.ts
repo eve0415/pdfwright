@@ -605,6 +605,11 @@ describe('mask entries ignored as written', () => {
     expect(page.warnings).toStrictEqual([warning]);
   });
 
+  it('draws the image without an SMask that is a number and a Mask that is a name, with a warning of each', () => {
+    const page = drawMasked('/SMask 5/Mask/Foo', []);
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: UNMASKED, warnings: [SMASK_IGNORED, MASK_IGNORED] });
+  });
+
   it('draws through the Mask stream of an image whose SMask is not a stream, with a warning', () => {
     // The stencil's bits 0 1 over 1 0 paint the top left and bottom right samples (8.9.6.3).
     const page = drawMasked('/SMask 5/Mask 101 0 R', [
