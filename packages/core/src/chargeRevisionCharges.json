@@ -110,6 +110,8 @@
     "renderPage.twiceDrawnImageBytes": 12,
     "renderPage.deviceNImage": 8031,
     "renderPage.largeRowCache": 186128,
+    "renderPage.damagedHexImage": 12122,
+    "renderPage.damagedFlateImage": 169959,
     "renderPage.repeatedGlyph": 7994,
     "renderPage.textClipGlyphs": 13794,
     "renderPage.textClipMask": 7725,

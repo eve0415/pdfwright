@@ -109,6 +109,8 @@ const expectedInputs = {
   stencilImageSource: '4dbec21cc712205b25a0cb6ef50de5010d10e443efab50736e2c75dec1522217',
   twiceDrawnImageSource: '99402e3a16a05a75f96ca2171fc8466c7ae962d1ab834854418066a175fec018',
   deviceNImageSource: '9516128fc70692af0732b0d1d4b0a35fb38c6b84504a43dc0c5f97e7b9dc5164',
+  damagedHexImageSource: '30097f3ec975b8c075a146857794115dd6cd7b66a0bdb0af04b19ca5375e7db0',
+  damagedFlateImageSource: '69032793a754b10fa8e4f0ea6298b968199f17c8d1b5bdb164540ca11baac635',
   largeRowCacheSource: '06f6b89f08812cc1655b9d14c3eb06e980807648ad726f1cf76fb5250cbeeb1a',
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
@@ -1001,6 +1003,47 @@ const hexImageSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// An ASCIIHexDecode DeviceGray image of 40 by 6 samples whose data holds 3 rows and then a character that is not a hexadecimal digit: the 120 bytes decoded before it are charged and yielded as the decoding fails, so its first 3 rows are drawn.
+const damagedHexImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 40 0 0 24 0 3 cm /Im Do Q', [
+    imageObject(
+      '/Width 40/Height 6/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode',
+      latin1Bytes(`${Uint8Array.from({ length: 120 }, (_, index) => (index * 53 + 19) % 256).toHex()}zz>`),
+    ),
+  ]);
+
+// A stored deflate block (RFC 1951, 3.2.4), final or not, that declares `length` bytes and holds `data`.
+const storedBlock = (final: boolean, length: number, data: Uint8Array): Array<number> => [
+  final ? 1 : 0,
+  length & 255,
+  length >> 8,
+  ~length & 255,
+  (~length >> 8) & 255,
+  ...data,
+];
+
+// A FlateDecode DeviceGray image of 1,000 by 80 samples whose zlib data holds a stored block of 40,000 bytes and then one that declares 40,000 and is cut after 30,000: the inflate fails holding a full chunk of 65,536 bytes and 4,464 more not yet yielded, which are charged and yielded before the damage is reported, so its first 70 rows are drawn.
+const damagedFlateImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 40 0 0 30 0 0 cm /Im Do Q', [
+    imageObject(
+      '/Width 1000/Height 80/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
+      Uint8Array.from([
+        0x78,
+        0x01,
+        ...storedBlock(
+          false,
+          40_000,
+          Uint8Array.from({ length: 40_000 }, (_, index) => (index * 53 + 19) % 256),
+        ),
+        ...storedBlock(
+          true,
+          40_000,
+          Uint8Array.from({ length: 30_000 }, (_, index) => (index * 31 + 19) % 256),
+        ),
+      ]),
+    ),
+  ]);
+
 // A RunLengthDecode DeviceGray image of 256 by 512 samples, 1,024 runs of 128 repeated bytes (ISO 32000-1:2008, 7.4.5) that decode to 131,072 bytes, drawn over 10 by 30 points under a clip of its top point: its rows are read only down to those the clip reaches, so only the first 64 KiB chunk of its data is decoded and charged.
 const streamedImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 0 29 10 1 re W n 10 0 0 30 0 0 cm /Im Do Q', [
@@ -1422,6 +1465,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     twiceDrawnImageSource: twiceDrawnImageSource(),
     deviceNImageSource: deviceNImageSource(),
     largeRowCacheSource: largeRowCacheSource(),
+    damagedHexImageSource: damagedHexImageSource(),
+    damagedFlateImageSource: damagedFlateImageSource(),
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
@@ -1638,6 +1683,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.twiceDrawnImageBytes': drawnImageBytes(inputs.twiceDrawnImageSource),
     'renderPage.deviceNImage': drawn(inputs.deviceNImageSource),
     'renderPage.largeRowCache': drawn(inputs.largeRowCacheSource),
+    'renderPage.damagedHexImage': rendered(inputs.damagedHexImageSource),
+    'renderPage.damagedFlateImage': rendered(inputs.damagedFlateImageSource),
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
     'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
