@@ -95,6 +95,29 @@ const extraReading = (order: ReadonlyArray<number>): number => {
 // The image numbers 1 to `last`.
 const firstImages = (last: number): Array<number> => Array.from({ length: last }, (_, index) => index + 1);
 
+// The processed bytes of a page that draws image 20 once, with a DecodeParms of 33 nulls under `key`, shows text in a missing font, whose provider changes object 40, which nothing draws, and draws the image three times more.
+const changedMidCall = (key: string): number => {
+  const document = loadDocument(
+    pagePdf('/XObject<</I 20 0 R>>/Font<</F 30 0 R>>', `q 4 0 0 4 0 0 cm /I Do Q BT /F 4 Tf 30 20 Td (A) Tj ET${' q 4 0 0 4 4 0 cm /I Do Q'.repeat(3)}`, [
+      ...hexImage(`/${key}${nulls(33)}`),
+      { number: 30, body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]>>' },
+      { number: 40, body: '1' },
+    ]),
+  );
+  const budget = createBudget([document]);
+  const changed = { kind: 'reference', objectNumber: 40, generation: 0 } as const;
+  budget.run(() =>
+    renderPage(document, 0, {
+      size: PPI_72,
+      fontProvider: () => {
+        document.set(changed, { kind: 'integer', value: 2 });
+        return undefined;
+      },
+    }),
+  );
+  return budget.processedBytes.spent;
+};
+
 describe('reading an image dictionary', () => {
   it('reads nothing of an image drawn wholly off the page, however long its arrays, through however many forms', () => {
     // Each draw moves the image 1,000 points left of and below the page, so that it covers no pixel and nothing of its dictionary is read: objects 21 and 22 are never parsed, and a chain of 20,000 filters charges what a chain of one does.
@@ -163,6 +186,24 @@ describe('reading an image dictionary', () => {
       rgba: [...row, ...row, ...row, ...row],
       warnings: [{ kind: 'font-not-drawn', detail: 'Missing: not-embedded: the font embeds no program; fontProvider gave no program' }],
     });
+  });
+
+  it.each([
+    ['refused as damaged, its Width 0', '/Width 0/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode', 'image-damaged'],
+    ['behind a filter that is not decoded', '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'image-not-drawn'],
+  ])('reads once in a call the dictionary of an image %s, however many times it is drawn', (_, entries, kind) => {
+    // The DecodeParms of 33 nulls is charged 528 bytes at each reading, against the same array under DecodeParmX, which nothing reads: once for the thousand draws.
+    const image = (key: string): ReadonlyArray<TestObject> => [
+      { number: 20, body: streamBody(`/Type/XObject/Subtype/Image${entries}/${key}${nulls(33)}`, '80>') },
+    ];
+    const read = charged(thousandDraws('4 0 0 4 2 2', image('DecodeParms')));
+    const unread = charged(thousandDraws('4 0 0 4 2 2', image('DecodeParmX')));
+    expect({ more: read.processed - unread.processed, warnings: read.warnings.map(warning => warning.kind) }).toStrictEqual({ more: 528, warnings: [kind] });
+  });
+
+  it('keeps the readings made after the objects change during the call', () => {
+    // Image 20 is drawn once; the missing font's provider then changes object 40, which nothing draws, and the image is drawn three times more: its dictionary is read again at the first of them, and kept for the other two, so its DecodeParms of 33 nulls is charged 2 × 528 bytes more than the same array under DecodeParmX, which nothing reads.
+    expect(changedMidCall('DecodeParms') - changedMidCall('DecodeParmX')).toBe(1056);
   });
 
   it('refuses a chain of 20,000 filters with the placeholder before reading one of them', () => {
