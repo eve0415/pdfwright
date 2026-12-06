@@ -35,6 +35,9 @@ const orange = (alpha: number): Rgba => (alpha === 0 ? CLEAR : [200, 100, 50, al
 const softMask = (number: number, entries: string, data: Uint8Array): TestObject =>
   streamObject(number, `/Type/XObject/Subtype/Image/ColorSpace/DeviceGray${entries}`, data);
 
+// The detail of image /Im1's warning when its data or its mask's is damaged and the rows after the damage are not drawn.
+const ROWS_NOT_DRAWN: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: the rows after its damage are not drawn: /u);
+
 describe('soft masks', () => {
   it('takes each sample alpha from an SMask of the image size (ISO 32000-1:2008, 11.6.5.3)', () => {
     // A sample of alpha 0 adds nothing, so its pixel stays clear.
@@ -110,6 +113,53 @@ describe('soft masks', () => {
         [4, 52, 235, 255],
       ]),
     );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('multiplies the alpha an SMask of another size gives by the alpha of the rows an image read before its data ends', () => {
+    // A 1 by 4 grey image drawn into one pixel, so one cell takes all four rows; its data holds only row 0, 77, so the cell has a quarter of its weight, alpha 255 / 4 = 63.75 → 64, and colour 77.
+    // The 1 by 1 SMask of 204 is reduced onto a grid of its own, and the pixel's alpha is 64 × 204 / 255 = 51.2 → 51; the mask's alpha alone would be 204.
+    const page = renderImagePage({
+      width: 1,
+      height: 1,
+      content: '1 0 0 1 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 1/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(77)),
+        softMask(101, '/Width 1/Height 1/BitsPerComponent 8', Uint8Array.of(204)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([[77, 77, 77, 51]]));
+    expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail: ROWS_NOT_DRAWN, reason: 'image-truncated' }]);
+  });
+
+  it('draws nothing through an SMask of another size whose data ends before its first row, warning of the damage', () => {
+    // A 1 by 1 grey image of 77 drawn 2 by 1 under a 2 by 1 SMask whose data holds one of the two bytes of its row: no row of the mask is read, so its grid gives alpha 0 everywhere and the image's colours are drawn through it transparent.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(77)),
+        softMask(101, '/Width 2/Height 1/BitsPerComponent 8', Uint8Array.of(200)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, CLEAR]));
+    expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail: ROWS_NOT_DRAWN, reason: 'image-truncated' }]);
+  });
+
+  it('ignores the Matte of the SMask of an Indexed image, whose samples are indices rather than colours', () => {
+    // The lookup holds 10 20 30, 200 60 90 and 40 230 120. The sample is index 1 and the SMask gives it alpha 128, so the pixel is entry 1 at alpha 128.
+    // Removing the Matte 0 from the index would give 0 + (1 − 0) × 255 / 128 = 1.99 → 2, entry 2.
+    const page = renderImagePage({
+      width: 1,
+      height: 1,
+      content: '1 0 0 1 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 1/Height 1/ColorSpace[/Indexed/DeviceRGB 2<0a141ec83c5a28e678>]/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(1)),
+        softMask(101, '/Width 1/Height 1/BitsPerComponent 8/Matte[0]', Uint8Array.of(128)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([[200, 60, 90, 128]]));
     expect(page.warnings).toStrictEqual([]);
   });
 

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { CLEAR, grey, imageObject, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -438,5 +439,33 @@ describe('warnings', () => {
   it('warns once for the inline images of each content stream, naming the form that holds them', () => {
     const page = render(`${INLINE} /Fm1 Do ${INLINE} /Fm1 Do`);
     expect(page.warnings).toStrictEqual([inlineWarning("the page's content"), inlineWarning('form /Fm1 (103 0 R)')]);
+  });
+});
+
+// A grey image /Im1 of `height` rows whose data holds only its first row, the sample 77, with no filter, drawn by `content` on a page 1 point wide and `pages` tall at 72 pixels per inch on a transparent background.
+const drawFirstRow = (height: number, pages: number, content: string) =>
+  renderImagePage({
+    width: 1,
+    height: pages,
+    content,
+    objects: [imageObject(100, `/Width 1/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8`, Uint8Array.of(77))],
+  });
+
+describe('data that ends after its first row', () => {
+  const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: the rows after its damage are not drawn: /u);
+  const DAMAGED = { kind: 'image-damaged', detail, reason: 'image-truncated' };
+
+  it('draws the one row read and leaves the row after it undrawn, rather than the placeholder', () => {
+    // A 1 by 2 image drawn at its size: row 0 is read and drawn, and the data ends at row 1, which stays transparent.
+    const page = drawFirstRow(2, 2, '1 0 0 2 0 0 cm /Im1 Do');
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(77)], [CLEAR]));
+    expect(page.warnings).toStrictEqual([DAMAGED]);
+  });
+
+  it('spreads the one row read over the whole cell of a reduced image', () => {
+    // A 1 by 4 image drawn into one pixel, so one cell takes all four rows: the data ends at row 1, so the cell holds one row of four, alpha 255 / 4 = 63.75 → 64, in the colour of that row.
+    const page = drawFirstRow(4, 1, '1 0 0 1 0 0 cm /Im1 Do');
+    expect([...page.rgba]).toStrictEqual(rgbaRows([[77, 77, 77, 64]]));
+    expect(page.warnings).toStrictEqual([DAMAGED]);
   });
 });
