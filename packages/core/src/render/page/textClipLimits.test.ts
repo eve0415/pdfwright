@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
@@ -26,8 +28,7 @@ interface Call {
 }
 
 // One call under `maxRenderBytes`, with the processed bytes it was charged.
-const call = (content: string, maxRenderBytes: number): Call => {
-  const loaded = document(content);
+const call = (content: string, maxRenderBytes: number, loaded = document(content)): Call => {
   const budget = createBudget([loaded]);
   let page: RenderedPage | undefined;
   budget.run(() => {
@@ -136,12 +137,15 @@ describe('the guard band copies of a text clip', () => {
   });
 });
 
-// One A at 40 points from (1, 8) at a horizontal scaling of `scaling` percent, clipped to and then filled with one pixel, by default under the 608 bytes its glyph's path holds while the union of the glyphs' boxes is measured.
-const refused = (scaling: string, maxRenderBytes = GLYPH_PATH): Call =>
+// The bytes a text clip holds for each glyph's shape, from its lookup as the union of the glyphs' boxes is measured until its glyph's path is made again to be flattened.
+const KEPT_SHAPE = 136;
+
+// One A at 40 points from (1, 8) at a horizontal scaling of `scaling` percent, clipped to and then filled with one pixel, by default under the 136 + 608 = 744 bytes its glyph's shape and path hold while the union of the glyphs' boxes is measured.
+const refused = (scaling: string, maxRenderBytes = KEPT_SHAPE + GLYPH_PATH): Call =>
   call(`BT /F1 40 Tf ${scaling} Tz 7 Tr 1 8 Td (A) Tj ET 0 0 1 rg 1 5 1 1 re f`, maxRenderBytes);
 
 describe('the charge of a text clip whose mask does not fit', () => {
-  // A mask of 16 by 40 pixels at a scaling of 100 and of 24 by 40 at 150 from the same corner is refused under 608 bytes; the cells of the mask are charged at 4 to the byte before it is reserved, so the second page is charged (960 − 640) / 4 = 80 bytes more.
+  // A mask of 16 by 40 pixels at a scaling of 100 and of 24 by 40 at 150 from the same corner is refused under 744 bytes; the cells of the mask are charged at 4 to the byte before it is reserved, so the second page is charged (960 − 640) / 4 = 80 bytes more.
   // The paints, the text and the number of characters read are the same, so every other charge of the two pages is the same.
   it('charges the cells of the mask before the reservation that fails, a quarter byte each', () => {
     const small = refused('100');
@@ -150,10 +154,55 @@ describe('the charge of a text clip whose mask does not fit', () => {
     expect(large.spent - small.spent).toBe(80);
   });
 
-  // One byte under the glyph's path, the clip is refused as the union of the glyphs' boxes is measured, before the mask's cells are charged, so the two pages are charged the same.
-  it("refuses the clip before its mask's cells are charged one byte under its glyph's path", () => {
-    const small = refused('100', GLYPH_PATH - 1);
-    const large = refused('150', GLYPH_PATH - 1);
+  // One byte under the glyph's shape and path, the clip is refused as the union of the glyphs' boxes is measured, before the mask's cells are charged, so the two pages are charged the same.
+  it("refuses the clip before its mask's cells are charged one byte under its glyph's shape and path", () => {
+    const small = refused('100', KEPT_SHAPE + GLYPH_PATH - 1);
+    const large = refused('150', KEPT_SHAPE + GLYPH_PATH - 1);
     expect([warned(small), warned(large), large.spent - small.spent]).toStrictEqual([[FONT, SKIPPED], [FONT, SKIPPED], 0]);
+  });
+});
+
+// An embedded TrueType program whose A is one contour of a box 300 by 200 units, kept as an outline of 5 verbs, a move, three lines and a close, one byte each, and 4 points, 16 bytes each: 69 bytes.
+const BOX_OUTLINE = syntheticTrueType({
+  name: 'Box',
+  unitsPerEm: 1000,
+  glyphs: [{ advance: 500 }, { advance: 300, box: [0, 0, 300, 200] }],
+  characters: [[0x41, 1]],
+});
+
+// The page of `document` with that program as F1 in place of Helvetica.
+const outlineDocument = (content: string) =>
+  loadDocument(
+    textPdfBytes({
+      pages: [{ content, resources: '/Font<</F1 100 0 R>>', entries: '/CropBox[0 0 40 40]' }],
+      objects: [
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/TrueType/BaseFont/Box/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[300]/FontDescriptor 101 0 R>>',
+        },
+        { number: 101, body: '<</Type/FontDescriptor/FontName/Box/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
+        { number: 102, body: streamBody('', latin1Text(BOX_OUTLINE)) },
+      ],
+    }),
+  );
+
+// The bytes a text clip holds for an outline it keeps beyond its arrays, and the arrays of the A, 69 bytes.
+const KEPT_OUTLINE = 512 + 69;
+
+// One A at 100 points from (1, 1) at a horizontal scaling of `scaling` percent, clipped to and then filled with one pixel.
+const outlineClip = (scaling: string, maxRenderBytes: number): Call => {
+  const content = `BT /F1 100 Tf ${scaling} Tz 7 Tr 1 1 Td (A) Tj ET 0 0 1 rg 1 1 1 1 re f`;
+  return call(content, maxRenderBytes, outlineDocument(content));
+};
+
+describe('the bytes a text clip holds for the outlines it keeps', () => {
+  // While the union of the glyphs' boxes is measured the clip holds the A's shape, its outline and its device path, 136 + 581 + 608 = 1,325 bytes.
+  // A mask of 36 by 20 pixels at a scaling of 120 and of 39 by 20 at 130 does not fit beside the shape and the outline, so at 1,325 bytes the cells of each mask are charged before its reservation fails, and the second page is charged (780 − 720) / 4 = 15 bytes more; one byte under, the clip is refused as it is measured, and the two pages are charged the same.
+  it('holds the outline of a glyph while its mask is built, beside its shape and its device path', () => {
+    const measured = KEPT_SHAPE + KEPT_OUTLINE + GLYPH_PATH;
+    const pages = [measured, measured - 1].flatMap(bound => [outlineClip('120', bound), outlineClip('130', bound)]);
+    expect(pages.map(warned)).toStrictEqual([[SKIPPED], [SKIPPED], [SKIPPED], [SKIPPED]]);
+    const [narrowAt, wideAt, narrowUnder, wideUnder] = pages.map(({ spent }) => spent);
+    expect([(wideAt ?? 0) - (narrowAt ?? 0), (wideUnder ?? 0) - (narrowUnder ?? 0)]).toStrictEqual([15, 0]);
   });
 });

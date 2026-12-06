@@ -1,14 +1,16 @@
 import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { Clip, Mask } from '../clip.ts';
+import type { GlyphPath } from '../glyph/glyphPath.ts';
 import type { Bounds, DevicePath, FlatSubpath, PathSubpath } from '../path.ts';
 import type { CoverageMode } from '../scan.ts';
-import type { TextDrawer } from './drawText.ts';
+import type { GlyphShape, TextDrawer } from './drawText.ts';
 import type { FillSurface, FlatPart } from './pageRender.ts';
 
 import { multiply } from '../../content/matrix.ts';
 import { intersectMask, rectangle } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
+import { pathBytes } from '../glyph/glyphPath.ts';
 import { guardBandPath } from '../guardBand.ts';
 import { HeldTally, MAX_PATH_SEGMENTS, PathSegments, bandPixels, checkPoint, intersectBounds, pathBounds, pixelBounds, subpathBytes } from '../path.ts';
 
@@ -32,6 +34,12 @@ interface ChainRecord {
 const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
+
+// The bytes a text clip holds for each glyph's shape while its mask is built: the shape object, its box array and its slot in the array of shapes, about 130 bytes in V8 for a box and 58 for an outline.
+const KEPT_SHAPE_BYTES = 136;
+
+// The bytes a glyph outline kept by a text clip holds beyond its arrays' contents, as GlyphOutlineCache counts one: the path object and its two typed arrays with their buffers.
+const KEPT_OUTLINE_BYTES = 512;
 
 const checkSubpaths = (subpaths: ReadonlyArray<PathSubpath>): void => {
   for (const { start, segments } of subpaths) {
@@ -67,7 +75,7 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
  * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once; a text clip node none of whose glyphs has an outline is its parent's clip.
  * A text clip node scans its glyphs as one nonzero path, each glyph outline, or the box of a glyph drawn as a box as shapePath traces it, a subpath of that path, in the coverage mode coverageModeOf decides for the whole path; the glyphs flattened together are held to MAX_PATH_SEGMENTS, past which the node fails with `render-path-segments`.
  * It charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is flattened, the coverage mode test of the whole path, and the pixels of its mask as cells, beside what flattening each glyph and scanning the path charge.
- * While a node is built, the paths it makes are taken from the render memory before they are made and given back once its mask is built, a throw included: a path node's mapped subpaths, given back once flattened, unless it is flattened straight from the path's arrays as rawFlatPart flattens it, the guard band's copies, given back once flattened, and its flat path; a text clip node's glyph paths, each given back once flattened, and the flat paths of all its glyphs.
+ * While a node is built, the paths it makes are taken from the render memory before they are made and given back once its mask is built, a throw included: a path node's mapped subpaths, given back once flattened, unless it is flattened straight from the path's arrays as rawFlatPart flattens it, the guard band's copies, given back once flattened, and its flat path; a text clip node's glyph shapes, each looked up once for both the measure and the scan and given back once its glyph's path is made to be flattened, the outlines they keep, each counted once however many glyphs share it, its glyph paths, each given back once flattened, and the flat paths of all its glyphs.
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released, the record dropping the mask with them, when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
  * Each node found under a failed node is remembered as failed too, so that a later walk up a chain stops at the first such node: every node is walked a bounded number of times however deep the chain under a failed node grows.
@@ -253,9 +261,15 @@ export class ClipChain {
   }
 
   // ISO 32000-1:2008, 9.3.6: the glyph outlines of a text object in render modes 4 to 7 "shall be combined into a single path, treating the individual outlines as subpaths of that path and applying the nonzero winding number rule", and added to the clip at ET.
+  // Each glyph's shape is looked up once and kept until its glyph's path is made to be flattened, so that the mask is measured from the shapes it scans, whatever a later lookup would give once the font programs held have changed; each kept shape is taken through `held` at KEPT_SHAPE_BYTES, given back once its glyph's device path is made for flattening, and each distinct outline it keeps at its arrays' bytes and KEPT_OUTLINE_BYTES, given back once the mask is built.
   private glyphNode(node: Extract<DrawClip, { readonly kind: 'glyphs' }>, parent: Clip, held: HeldTally): BuiltNode {
     this.text.refresh();
-    const measured = this.measureGlyphs(node, parent, held);
+    const shapes: Array<GlyphShape | undefined> = [];
+    const kept = new HeldTally(held);
+    const measured = this.measureGlyphs(node, parent, held, shape => {
+      kept.reserve(KEPT_SHAPE_BYTES);
+      shapes.push(shape);
+    });
     if (measured === 'unclipped') {
       return { clip: parent, bytes: 0 };
     }
@@ -271,8 +285,15 @@ export class ClipChain {
       const segments = new PathSegments();
       const flat: Array<FlatSubpath> = [];
       const glyphHeld = new HeldTally(held);
-      for (const glyph of node.glyphs) {
-        const path = this.glyphPath(glyph, glyphHeld);
+      for (let index = 0; index < shapes.length; index++) {
+        const glyph = node.glyphs[index];
+        const shape = shapes[index];
+        if (glyph === undefined || shape === undefined) {
+          break;
+        }
+        const path = this.glyphPath(glyph, shape, glyphHeld);
+        shapes[index] = undefined;
+        kept.release(KEPT_SHAPE_BYTES);
         const { subpaths } = chargedFlatten(charges, guardBandPath(path, guard, glyphHeld), held);
         glyphHeld.releaseAll();
         for (const subpath of subpaths) {
@@ -284,21 +305,29 @@ export class ClipChain {
     });
   }
 
-  // The first pass over a text clip's glyphs: `unclipped` when no glyph has an outline and `nothing` when the outlines enclose no area or the mask would cover no pixel (ISO 32000-1:2008, 9.3.6), else the mask's box and the coverage mode of the whole path, so that the unflattened subpaths kept to decide it are released before the glyphs are flattened.
+  // The first pass over a text clip's glyphs, which looks each glyph's shape up and gives it to `keep`: `unclipped` when no glyph has an outline and `nothing` when the outlines enclose no area or the mask would cover no pixel (ISO 32000-1:2008, 9.3.6), else the mask's box and the coverage mode of the whole path, so that the unflattened subpaths kept to decide it are released before the glyphs are flattened.
   private measureGlyphs(
     node: Extract<DrawClip, { readonly kind: 'glyphs' }>,
     parent: Clip,
     held: HeldTally,
+    keep: (shape: GlyphShape) => void,
   ): 'unclipped' | 'nothing' | { readonly box: Bounds; readonly mode: CoverageMode } {
     let union: Bounds | undefined;
     let outlined = false;
     // The subpaths whose coverage mode is decided, kept while they hold at most MAX_PATH_SEGMENTS segments with a closing line each: coverageModeOf decides any path of more than 1,024 overlapping without reading it, and overlapping is right for any path.
     let decided: Array<PathSubpath> | undefined = [];
     const decidedHeld = new HeldTally(held);
+    const outlines = new Set<GlyphPath>();
     let recorded = 0;
     for (const glyph of node.glyphs) {
+      const shape = this.text.shape(glyph);
+      keep(shape);
+      if (shape.kind === 'outline' && !outlines.has(shape.path)) {
+        held.reserve(pathBytes(shape.path) + KEPT_OUTLINE_BYTES);
+        outlines.add(shape.path);
+      }
       const glyphHeld = new HeldTally(decidedHeld);
-      const { subpaths } = this.glyphPath(glyph, glyphHeld);
+      const { subpaths } = this.glyphPath(glyph, shape, glyphHeld);
       checkSubpaths(subpaths);
       outlined ||= subpaths.length > 0;
       for (const subpath of subpaths) {
@@ -341,10 +370,9 @@ export class ClipChain {
     return { box, mode };
   }
 
-  // A glyph's device path, made once as the union of the glyphs' boxes is measured and again as the glyph is flattened, so that the unflattened outlines are not all held at once; an outline's points are charged before each of the two mappings, and the path is taken through `held` at subpathBytes once made.
+  // A glyph's device path, mapped from its kept shape once as the union of the glyphs' boxes is measured and again as the glyph is flattened, so that the unflattened device paths are not all held at once; an outline's points are charged before each of the two mappings, and the path is taken through `held` at subpathBytes once made.
   // A box is traced counterclockwise in glyph space, as the outer contour of a CFF glyph is, whatever the sign of its width, so that boxes add to each other in the nonzero path.
-  private glyphPath(glyph: DrawGlyph, held: HeldTally): DevicePath {
-    const shape = this.text.shape(glyph);
+  private glyphPath(glyph: DrawGlyph, shape: GlyphShape, held: HeldTally): DevicePath {
     if (shape.kind === 'outline') {
       chargeOutlinePoints(shape.path);
     }

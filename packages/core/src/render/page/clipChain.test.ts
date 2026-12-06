@@ -523,6 +523,57 @@ describe('text clips as one path, past their limits', () => {
   });
 });
 
+// OUTLINES padded with a table no reader looks at, so that it counts more than OUTLINES as a font program.
+const PADDED = syntheticTrueType({
+  name: 'Padded',
+  unitsPerEm: 1000,
+  glyphs: [{ advance: 500 }, { advance: 300, box: [0, 0, 300, 200] }],
+  characters: [[0x41, 1]],
+  extraTables: [['zzzz', Array.from({ length: 4000 }, () => 0)]],
+});
+
+// `content` on a 10 by 6 page at one pixel a point, y up, under `maxFontBytes`: F1 embeds OUTLINES, and F2 embeds no program, so that fontProvider gives PADDED for it. Widths gives each A 600, so that a glyph drawn as a box, x 0 to 6 and y −2 to 8 at 10 points, stands apart from its outline, x 0 to 3 and y 0 to 2.
+const providedBeside = (content: string, maxFontBytes: number): RenderedPage =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content, resources: '/Font<</F1 100 0 R/F2 103 0 R>>', entries: '/CropBox[0 0 10 6]' }],
+        objects: [
+          {
+            number: 100,
+            body: '<</Type/Font/Subtype/TrueType/BaseFont/Outlines/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 101 0 R>>',
+          },
+          { number: 101, body: '<</Type/FontDescriptor/FontName/Outlines/Flags 32/Ascent 800/Descent -200/FontFile2 102 0 R>>' },
+          { number: 102, body: streamBody('/Filter/ASCIIHexDecode', hexOf(OUTLINES)) },
+          {
+            number: 103,
+            body: '<</Type/Font/Subtype/TrueType/BaseFont/Missing/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[600]/FontDescriptor 104 0 R>>',
+          },
+          { number: 104, body: '<</Type/FontDescriptor/FontName/Missing/Flags 32/Ascent 800/Descent -200>>' },
+        ],
+      }),
+    ),
+    0,
+    { size: PPI_72, maxFontBytes, fontProvider: () => PADDED },
+  );
+
+describe('text clips over font programs that do not fit together', () => {
+  // A program is counted at 1,024 bytes and its length, beside the parts read from it, which these programs keep under 1,024 bytes. Under the tight bound PADDED fits, but OUTLINES does not beside it: looking up F2's A pins PADDED and drops OUTLINES, and a second lookup of F1's A would draw it as a box.
+  // F1's A covers x 1 to 4 and F2's, 6 further on, x 7 to 10, both y 1 to 3, rows 3 and 4; F1's box would cover x 1 to 7.
+  it('scans each glyph as the shape its mask was measured from, after a later glyph drops the program of an earlier one', () => {
+    const clip = `BT 7 Tr /F1 10 Tf 1 1 Td (A) Tj /F2 10 Tf (A) Tj ET 0 0 1 rg 0 0 10 6 re f`;
+    const ample = 2 * (1024 + PADDED.length + 1024 + OUTLINES.length);
+    const tight = 1024 + PADDED.length + 1024;
+    const empty = Array.from({ length: 10 }, () => PAPER);
+    const row = [PAPER, blue(255), blue(255), blue(255), PAPER, PAPER, PAPER, blue(255), blue(255), blue(255)];
+    const expected = { warnings: [], rows: [empty, empty, empty, row, row, empty] };
+    expect([ample, tight].map(bound => providedBeside(clip, bound)).map(page => ({ warnings: page.warnings, rows: pixelRows(page) }))).toStrictEqual([
+      expected,
+      expected,
+    ]);
+  });
+});
+
 describe('the rectangle reading of a path clip', () => {
   // A path whose top side is a curve bulging to y 7.5 is not the rectangle its end points outline, x 0 to 10 and y 0 to 3: the clip reaches the top row, user y 5 to 6, at x 5.
   it('clips to a path with a curved side by its curve', () => {
