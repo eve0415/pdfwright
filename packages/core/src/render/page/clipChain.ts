@@ -79,6 +79,10 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
   return left < right && top < bottom ? { left, top, right, bottom } : undefined;
 };
 
+/** The detail of the `clip-approximated` warning for the `ordinal`th text clip of the page built glyph by glyph, which holds `glyphs` glyphs: 222 characters beside the two numbers, so that two safe integers, of at most 16 digits each, give at most 254, within the 256 a warning keeps. */
+export const clipApproximatedDetail = (ordinal: number, glyphs: number): string =>
+  `text clip number ${String(ordinal)} built glyph by glyph on the page: its ${String(glyphs)} glyphs flatten to more than ${String(MAX_PATH_SEGMENTS)} segments together, so glyphs sharing a pixel can leave a seam or cover it more than their area, and opposite windings do not cancel`;
+
 /**
  * The clip of each paint, built from the interpreter's chain of clip nodes (ISO 32000-1:2008, 8.5.4) and kept per node while the node is in the current chain.
  * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once; a text clip node none of whose glyphs has an outline is its parent's clip.
@@ -347,11 +351,10 @@ export class ClipChain {
     if (outcome.united && !this.approximated.has(node)) {
       this.approximated.add(node);
       this.approximations++;
-      const ordinal = String(this.approximations);
       this.warn(
         'clip-approximated',
-        `text-clip:${ordinal}`,
-        `a text clip of ${String(node.glyphs.length)} glyphs whose outlines flatten to more than ${String(MAX_PATH_SEGMENTS)} segments together, number ${ordinal} of such clips on the page, is built glyph by glyph, each glyph's coverage united into the clip, so glyphs that meet inside a pixel can leave a seam, glyphs that overlap inside a pixel cover it more than their area does, and glyphs of opposite winding do not cancel`,
+        `text-clip:${String(this.approximations)}`,
+        clipApproximatedDetail(this.approximations, node.glyphs.length),
         'render-path-segments',
       );
     }

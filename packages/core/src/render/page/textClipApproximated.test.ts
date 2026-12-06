@@ -8,6 +8,8 @@ import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
 
+import { clipApproximatedDetail } from './clipChain.ts';
+
 // C's contour runs between (0, 0) and (300, 0) in 12,000 quadratic arches whose off-curve point is (150, 600), each arch drawn back over the one before, so the glyph encloses no area; at 10 points an arch is 3 pixels wide and 3 high, and flattening it to a tenth of a pixel gives 6 segments, 72,000 in all.
 const ARCHES = Array.from({ length: 12_000 }, (_, index): ReadonlyArray<readonly [number, number, boolean]> => [
   [index % 2 === 0 ? 0 : 300, 0, true],
@@ -147,15 +149,29 @@ describe('a text clip past the segments one path holds', () => {
   // The clip is built once for both fills under it and reported once; a second clip past the limit, after Q has restored the clip, is reported again.
   it('reports each clip built glyph by glyph once, however many paints it clips', () => {
     const page = rendered(`q ${clip(3, 16_380)} 0 0 1 rg 0 0 8 8 re f 8 0 8 8 re f Q q ${clip(3, 16_380, A3)} ${BLUE_PAGE} Q`);
-    const first: unknown = expect.stringMatching(
-      /^a text clip of 16385 glyphs whose outlines flatten to more than 65536 segments together, number 1 of such clips on the page, /u,
-    );
-    const second: unknown = expect.stringMatching(
-      /^a text clip of 16386 glyphs whose outlines flatten to more than 65536 segments together, number 2 of such clips on the page, /u,
-    );
     expect(page.warnings).toStrictEqual([
-      { ...APPROXIMATED, detail: first },
-      { ...APPROXIMATED, detail: second },
+      {
+        ...APPROXIMATED,
+        detail:
+          'text clip number 1 built glyph by glyph on the page: its 16385 glyphs flatten to more than 65536 segments together, so glyphs sharing a pixel can leave a seam or cover it more than their area, and opposite windings do not cancel',
+      },
+      {
+        ...APPROXIMATED,
+        detail:
+          'text clip number 2 built glyph by glyph on the page: its 16386 glyphs flatten to more than 65536 segments together, so glyphs sharing a pixel can leave a seam or cover it more than their area, and opposite windings do not cancel',
+      },
+    ]);
+  });
+});
+
+describe('the detail of a text clip built glyph by glyph', () => {
+  // A warning keeps the first 256 characters of its detail. Each number is written in full, and a safe integer has at most 16 digits.
+  it('fits whole within the 256 characters a warning keeps for the largest clip number and glyph count', () => {
+    const largest = clipApproximatedDetail(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+    expect([clipApproximatedDetail(131_072, 28_771), largest, largest.length]).toStrictEqual([
+      'text clip number 131072 built glyph by glyph on the page: its 28771 glyphs flatten to more than 65536 segments together, so glyphs sharing a pixel can leave a seam or cover it more than their area, and opposite windings do not cancel',
+      'text clip number 9007199254740991 built glyph by glyph on the page: its 9007199254740991 glyphs flatten to more than 65536 segments together, so glyphs sharing a pixel can leave a seam or cover it more than their area, and opposite windings do not cancel',
+      254,
     ]);
   });
 
