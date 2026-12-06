@@ -98,7 +98,7 @@ describe('warnings forwarded while the page is interpreted', () => {
     // Five images give the renderer five warnings, an unknown operator gives none, and 300 missing XObjects, each drawn twice, give 300 subjects.
     const images = [0, 1, 2, 3, 4].map(index => ({
       number: 110 + index,
-      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'A'),
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'A'),
     }));
     const draws = Array.from({ length: 300 }, (_, index) => `/X${String(index)} Do`).join(' ');
     const content = `${images.map((_, index) => `/Im${String(index)} Do`).join(' ')} ${'x '.repeat(20_000)}${draws} ${draws}`;

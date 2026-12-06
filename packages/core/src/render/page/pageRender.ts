@@ -5,12 +5,13 @@ import type { KnockoutPart } from '../composite.ts';
 import type { Bounds, DevicePath, FlatPath, GeometryWork, HeldRecords } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode } from '../scan.ts';
+import type { PaintColours } from './paintColour.ts';
 import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
 import { clipCoverage } from '../clip.ts';
-import { compositeBand, compositeKnockout } from '../composite.ts';
+import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
@@ -27,6 +28,8 @@ export interface CompositeTarget {
   composite(band: Bounds, coverage: Uint8Array, colour: readonly [red: number, green: number, blue: number, alpha: number]): void;
   /** Composites the fill and the stroke of one painting operator as one object, a knockout of the two over the backdrop (compositeKnockout), each band lying inside the target. */
   knockout(fill: KnockoutPart, stroke: KnockoutPart): void;
+  /** Composites per-pixel colours, four bytes a pixel of `band` (sRGB and the pixel's own alpha), through `coverage` at the paint's `alpha` from 0 to 255 (compositeColours), the band lying inside the target. */
+  compositeColours(band: Bounds, coverage: Uint8Array, colours: Uint8Array, alpha: number): void;
 }
 
 /** The page's RGBA buffer as a compositing target, Normal source-over (ISO 32000-1:2008, 11.3.6) row by row, and a fill and stroke as one knockout object (11.7.4.4). */
@@ -38,6 +41,9 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
   },
   knockout: (fill, stroke) => {
     compositeKnockout(rgba, width, fill, stroke);
+  },
+  compositeColours: (band, coverage, colours, alpha) => {
+    compositeColours(rgba, width, band, coverage, colours, alpha);
   },
 });
 
@@ -53,6 +59,14 @@ export interface PageRender {
   readonly charge: (bytes: number) => void;
   readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
   readonly fillPath: (path: DevicePath, colour: readonly [red: number, green: number, blue: number], alpha: number) => void;
+  /** The call's paint colours, which resolve a paint's colour spaces with their warnings named and forwarded. */
+  readonly paints: PaintColours;
+  /** The call's drawing charges, at the rates the fills pay. */
+  readonly charges: RenderCharges;
+  /** Calls `use` with the coverage of a device-space path under the clip of the paint being drawn, by the path's fill rule, computed and charged as a fill's is (withCoverage), or with undefined when it covers no pixel; a RangeError the geometry modules throw for its coordinates becomes a GeometryError. */
+  readonly withCoverage: <T>(path: DevicePath, use: (part: PartCoverage | undefined) => T) => T;
+  /** The most bytes the coefficients of one JPEG may hold while it is decoded: the `maxCoefficientBytes` option. */
+  readonly maxCoefficientBytes: number;
 }
 
 /** Carries a RangeError a render geometry module threw for one object's arguments, so that the object can be skipped while a RangeError from anywhere else still ends the call. */

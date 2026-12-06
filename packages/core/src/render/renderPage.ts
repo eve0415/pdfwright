@@ -74,6 +74,11 @@ export interface RenderPageOptions {
   readonly maxGlyphs?: number;
   /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data, with a CFF program's charset and Font DICTs, and, as reading its glyphs parses or keeps them, its cmap subtable lookups, post names and refused glyphs and, for a TrueType program, 56 bytes for each unit of the component glyphs it keeps for reuse, at most 65,536 units (3,670,016 bytes); past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
   readonly maxFontBytes?: number;
+  /**
+   * The most bytes the quantized DCT coefficients of one JPEG image may hold while it is decoded, by default 8,388,608 (8 MiB): a progressive JPEG, or a sequential one in several scans, keeps every coefficient of the image until its last scan. Past it the image is decoded at an eighth of its size when it is drawn reduced eightfold or more along both axes, and otherwise drawn as a grey placeholder with an `image-over-limit` warning. A positive safe integer.
+   * The bytes of an image's samples are bounded by the document's own limits rather than an option of renderPage: its declared size counts against the document's `maxImageBytes`, which ends the page past it, and a stream that is decoded whole against `maxDecodedBytes`, past which the image is drawn as a grey placeholder with an `image-over-limit` warning.
+   */
+  readonly maxCoefficientBytes?: number;
 }
 
 /** A rendered page: `width` by `height` pixels of 8-bit sRGB with straight alpha, four bytes a pixel, rows top to bottom, and what was drawn otherwise than the page describes. */
@@ -115,6 +120,9 @@ const OPTIONAL_CONTENT: ReadonlySet<unknown> = new Set(['default', 'ignore']);
 const ANNOTATIONS: ReadonlySet<unknown> = new Set(['view', 'printable', 'none']);
 const OUTPUT_INTENT: ReadonlySet<unknown> = new Set(['honour', 'ignore']);
 const BACKGROUND: ReadonlySet<unknown> = new Set(['paper', 'transparent']);
+// The coefficient bytes one JPEG image may hold while it is decoded, when the caller gives no maxCoefficientBytes.
+const DEFAULT_COEFFICIENT_BYTES = 8_388_608;
+
 const DEFAULT_SIZE: RenderSize = { kind: 'fit', width: 1024, height: 1024 };
 
 // An option refused, named by its path below the options, or the options themselves.
@@ -223,6 +231,7 @@ interface Checked {
   readonly maxPixels: number | undefined;
   readonly maxRenderBytes: number | undefined;
   readonly maxFontBytes: number | undefined;
+  readonly maxCoefficientBytes: number;
   readonly content: ContentLimits;
 }
 
@@ -281,6 +290,7 @@ const checked = (options: RenderPageOptions): Checked => {
     maxPixels: count('maxPixels', options.maxPixels),
     maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
+    maxCoefficientBytes: options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
     content: contentLimits(options),
     defaultCmykProfile: undefined,
   };
@@ -385,7 +395,18 @@ const render = (
   const text = new TextDrawer(parts, settings.fontProvider, warn, settings.maxFontBytes);
   const chain = new ClipChain(surface, root, device.matrix, text, warn);
   const paints = new PaintColours(colours, parts, warn);
-  const drawer = new PageDrawer({ surface, device: device.matrix, root, chain, paints, text, colours, document: parts, warn });
+  const drawer = new PageDrawer({
+    surface,
+    device: device.matrix,
+    root,
+    chain,
+    paints,
+    text,
+    colours,
+    document: parts,
+    warn,
+    maxCoefficientBytes: settings.maxCoefficientBytes,
+  });
   const missing = new MissingAppearances(parts, pageIndex);
   const pending = new PendingWarnings();
   try {

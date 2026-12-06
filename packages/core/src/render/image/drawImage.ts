@@ -1,46 +1,615 @@
 import type { DrawShape, PaintEvent } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
-import type { PageRender } from '../page/pageRender.ts';
-import type { PathSegment, Point } from '../path.ts';
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { ColourConverter, SampleRowConverter } from '../colour/renderColour.ts';
+import type { PageRender, PartCoverage } from '../page/pageRender.ts';
+import type { Srgb } from '../page/paintColour.ts';
+import type { Bounds, DevicePath, PathSegment, Point } from '../path.ts';
+import type { CellGrid, Span } from './boxReducer.ts';
+import type { ImageDescription, SampleStream } from './imageDescription.ts';
+import type { ImagePlan, MaskPlan } from './imagePlan.ts';
+import type { SampleRows } from './sampleRows.ts';
 
+import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { readStreamFilters } from '../../filter/decodeStream.ts';
+import { inverse } from '../inverseMatrix.ts';
+import { GeometryError } from '../page/pageRender.ts';
 import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 
+import { BoxReducer } from './boxReducer.ts';
+import { readImageDescription } from './imageDescription.ts';
+import { matteCodes, planOf } from './imagePlan.ts';
+import { openSampleRows, undecodableFilter } from './sampleRows.ts';
+import { alphaRow, colourKeyRow, rowBytes, unblendRow, unpackRow } from './samples.ts';
+
 /**
- * An image a paint draws: the paint event, its image or inline image shape, the matrix from the image's unit square to device space (the CTM followed by the device matrix, ISO 32000-1:2008, 8.9.4), and the paint's fill alpha folded with the enclosing groups' from 0 to 255.
+ * An image a paint draws: the paint event, its image or inline image shape, the matrix from the image's unit square to device space (the CTM followed by the device matrix, ISO 32000-1:2008, 8.9.4), the paint's fill alpha folded with the enclosing groups' from 0 to 255, and for a stencil mask the fill colour it paints in sRGB (8.9.6.2), a pattern's flat colour included, undefined where the fill paints nothing and for every image that is not a stencil mask.
  */
 export interface ImagePaint {
   readonly paint: PaintEvent;
   readonly shape: Extract<DrawShape, { readonly kind: 'image' | 'inline-image' }>;
   readonly toDevice: Matrix;
   readonly alpha: number;
+  readonly fill: Srgb | undefined;
 }
+
+// The limits that bound one image's decoding and buffers: past one, the image is drawn as the placeholder with `image-over-limit`.
+const IMAGE_LIMITS: ReadonlySet<string> = new Set([
+  'max-decoded-bytes',
+  'max-coefficient-bytes',
+  'max-row-bytes',
+  'max-decode-steps',
+  'max-scans',
+  'max-output-bytes',
+  'max-render-bytes',
+]);
+
+// The bytes the direct-mapped cache of a row converter of two to four components holds: two arrays of 65,536 four-byte slots.
+const ROW_CACHE_BYTES = 524_288;
+
+/** The processed bytes building a row converter for two to four components is charged, for the 512 KiB cache it allocates and fills. */
+export const ROW_CACHE_CHARGE = 16_384;
 
 const corner = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
+const unitSquare = (toDevice: Matrix): DevicePath => {
+  const edge = (x: number, y: number): PathSegment => ({ kind: 'line', end: corner(toDevice, x, y) });
+  return { subpaths: [{ start: corner(toDevice, 0, 0), segments: [edge(1, 0), edge(1, 1), edge(0, 1)], closed: true }], fillRule: 'nonzero' };
+};
+
+type ImageWarning = 'image-not-drawn' | 'image-damaged' | 'image-over-limit';
+
+// What reading an image came to: drawn as its data describes, the placeholder, or the rows read before damage.
+type Outcome =
+  | { readonly kind: 'drawn' }
+  | { readonly kind: 'placeholder'; readonly warning: ImageWarning; readonly why: string; readonly reason: string | undefined }
+  | { readonly kind: 'partial'; readonly why: string; readonly reason: string | undefined };
+
+const reasonOf = (error: Error): string | undefined => ('reason' in error && typeof error.reason === 'string' ? error.reason : undefined);
+
+// How one image's error changes what is drawn, or undefined when it does not: a limit that bounds one image gives the placeholder, damage the rows read before it or else the placeholder, a filter or feature that cannot be decoded the placeholder, and every other error, the image budget and the processed-bytes meter among them, propagates.
+const outcomeOf = (error: unknown, rowsRead: number): Outcome | undefined => {
+  if (error instanceof ResourceLimitError) {
+    return IMAGE_LIMITS.has(error.reason) ? { kind: 'placeholder', warning: 'image-over-limit', why: error.message, reason: error.reason } : undefined;
+  }
+  if (error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof InvalidArgumentError) {
+    const reason = reasonOf(error);
+    if (rowsRead > 0) {
+      return { kind: 'partial', why: error.message, reason };
+    }
+    return { kind: 'placeholder', warning: error instanceof UnsupportedFeatureError ? 'image-not-drawn' : 'image-damaged', why: error.message, reason };
+  }
+  return undefined;
+};
+
+/** How one image's warnings name it: their subject, and the words for the image in their detail. */
+interface ImageNaming {
+  readonly subject: string;
+  readonly name: string;
+}
+
+// An image XObject is named by its reference; inline images and image XObjects with no object number by the content stream that holds them, one subject for each stream.
+const naming = (page: PageRender, image: ImagePaint): ImageNaming => {
+  const { paint, shape } = image;
+  if (shape.kind === 'image' && shape.reference !== undefined) {
+    return { subject: referenceSubject(shape.reference), name: `image ${namedReference(page.document, paint.resources, 'XObject', shape.reference)}` };
+  }
+  const stream = paintStream(page.document, paint);
+  return { subject: `${shape.kind}:${stream.key}`, name: `${shape.kind === 'image' ? 'an image with no object number' : 'an inline image'} in ${stream.description}` };
+};
+
+// The cells along one axis of `samples` samples: about one a device pixel, where `step` is the most the unit square coordinate changes from one device pixel to the next, and never more than the samples, so a reduced image keeps about one cell a device pixel and an enlarged one its samples.
+const cellsFor = (samples: number, step: number): number => Math.min(samples, Math.max(1, Math.ceil(1 / step)));
+
+// The cells of `cells` that bilinear sampling reads for coordinates from `from` to `to`: the cell before the first sample position and the one after the last.
+const windowSpan = (from: number, to: number, cells: number): Span => {
+  const start = Math.min(cells - 1, Math.max(0, Math.floor(from * cells - 0.5)));
+  const end = Math.max(start + 1, Math.min(cells, Math.floor(to * cells - 0.5) + 2));
+  return { start, end };
+};
+
+// The grid of a stream of `width` by `height` samples over the unit square, and the window of its cells the pixel centres of `band` read.
+// Cells per axis are taken from the inverse matrix, so that the window holds at most about two cells for each device pixel of the band at any rotation or skew.
+const gridOf = (fromDevice: Matrix, band: Bounds, width: number, height: number): CellGrid => {
+  const [ia, ib, ic, id] = fromDevice;
+  const columns = cellsFor(width, Math.max(Math.abs(ia), Math.abs(ic)));
+  const rows = cellsFor(height, Math.max(Math.abs(ib), Math.abs(id)));
+  let low = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+  let high = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
+  for (const [x, y] of [
+    [band.left, band.top],
+    [band.right, band.top],
+    [band.left, band.bottom],
+    [band.right, band.bottom],
+  ] as const) {
+    const point = corner(fromDevice, x, y);
+    low = [Math.min(low[0] ?? 0, point.x), Math.min(low[1] ?? 0, point.y)];
+    high = [Math.max(high[0] ?? 0, point.x), Math.max(high[1] ?? 0, point.y)];
+  }
+  // Row 0 of an image is at the top of the unit square, v = 1 (ISO 32000-1:2008, 8.9.4).
+  return {
+    columns,
+    rows,
+    window: { columns: windowSpan(low[0] ?? 0, high[0] ?? 0, columns), rows: windowSpan(1 - (high[1] ?? 0), 1 - (low[1] ?? 0), rows) },
+  };
+};
+
+const windowCells = ({ window }: CellGrid): number => (window.columns.end - window.columns.start) * (window.rows.end - window.rows.start);
+
+// Whether the counts of box filtering on `grid` stay exact integers: a cell's weight is samples × cells × 255 along each axis.
+const exact = (grid: CellGrid, width: number, height: number): boolean =>
+  Number.isSafeInteger(width * grid.columns * height * grid.rows * 255) || (Number.isSafeInteger(width * grid.columns * 255) && Number.isSafeInteger(height * grid.rows * 255));
+
+/** A reduced plane: `channels` bytes a cell of the grid's window, rows top to bottom. */
+interface Plane {
+  readonly grid: CellGrid;
+  readonly cells: Uint8Array;
+  readonly channels: number;
+}
+
+// The unit square coordinate of a pixel centre as a position among a plane's window cells, clamped at the window's edges: cell centres lie at (k + 0.5) / cells.
+const position = (coordinate: number, cells: number, span: Span): number => Math.min(span.end - span.start - 1, Math.max(0, coordinate * cells - 0.5 - span.start));
+
+// Writes into `out` from `at` the colour plane bilinearly sampled at (u, v), its colours weighted by its alpha, and returns the alpha, from 0 to 255 as a real number.
+const sampleColour = (plane: Plane, u: number, v: number, out: Uint8Array, at: number): number => {
+  const { grid, cells } = plane;
+  const { window } = grid;
+  const columns = window.columns.end - window.columns.start;
+  const gx = position(u, grid.columns, window.columns);
+  const gy = position(1 - v, grid.rows, window.rows);
+  const x0 = Math.floor(gx);
+  const y0 = Math.floor(gy);
+  const x1 = Math.min(x0 + 1, columns - 1);
+  const y1 = Math.min(y0 + 1, window.rows.end - window.rows.start - 1);
+  const fx = gx - x0;
+  const fy = gy - y0;
+  let alpha = 0;
+  let red = 0;
+  let green = 0;
+  let blue = 0;
+  const take = (x: number, y: number, weight: number): void => {
+    const offset = (y * columns + x) * 4;
+    const weighted = weight * (cells[offset + 3] ?? 0);
+    alpha += weighted;
+    red += weighted * (cells[offset] ?? 0);
+    green += weighted * (cells[offset + 1] ?? 0);
+    blue += weighted * (cells[offset + 2] ?? 0);
+  };
+  take(x0, y0, (1 - fx) * (1 - fy));
+  take(x1, y0, fx * (1 - fy));
+  take(x0, y1, (1 - fx) * fy);
+  take(x1, y1, fx * fy);
+  if (alpha > 0) {
+    out[at] = Math.floor(red / alpha + 0.5);
+    out[at + 1] = Math.floor(green / alpha + 0.5);
+    out[at + 2] = Math.floor(blue / alpha + 0.5);
+  }
+  return alpha;
+};
+
+// The alpha plane bilinearly sampled at (u, v), from 0 to 255 as a real number.
+const sampleAlpha = (plane: Plane, u: number, v: number): number => {
+  const { grid, cells } = plane;
+  const { window } = grid;
+  const columns = window.columns.end - window.columns.start;
+  const gx = position(u, grid.columns, window.columns);
+  const gy = position(1 - v, grid.rows, window.rows);
+  const x0 = Math.floor(gx);
+  const y0 = Math.floor(gy);
+  const x1 = Math.min(x0 + 1, columns - 1);
+  const y1 = Math.min(y0 + 1, window.rows.end - window.rows.start - 1);
+  const fx = gx - x0;
+  const fy = gy - y0;
+  const at = (x: number, y: number): number => cells[y * columns + x] ?? 0;
+  return (1 - fx) * (1 - fy) * at(x0, y0) + fx * (1 - fy) * at(x1, y0) + (1 - fx) * fy * at(x0, y1) + fx * fy * at(x1, y1);
+};
+
+// Samples the planes at each pixel centre of the coverage band through the inverse of the image matrix and composites each row at the paint's alpha through the coverage, charging the band's pixels first as cells; a stencil mask's colour is `fill`.
+const composite = (page: PageRender, part: PartCoverage, fromDevice: Matrix, alpha: number, colour: Plane, mask: Plane | undefined, fill: Srgb | undefined): void => {
+  const { band, coverage } = part;
+  const width = band.right - band.left;
+  page.charges.cells(width * (band.bottom - band.top));
+  page.memory.withBytes(width * 4, () => {
+    const colours = new Uint8Array(width * 4);
+    const [a, b, c, d, e, f] = fromDevice;
+    for (let y = band.top; y < band.bottom; y++) {
+      const centreY = y + 0.5;
+      const start = (y - band.top) * width;
+      for (let x = band.left; x < band.right; x++) {
+        const at = (x - band.left) * 4;
+        if ((coverage[start + x - band.left] ?? 0) === 0) {
+          colours[at + 3] = 0;
+          continue;
+        }
+        const centreX = x + 0.5;
+        const u = a * centreX + c * centreY + e;
+        const v = b * centreX + d * centreY + f;
+        let opacity = sampleColour(colour, u, v, colours, at);
+        if (mask !== undefined) {
+          opacity = (opacity * sampleAlpha(mask, u, v)) / 255;
+        }
+        if (fill !== undefined) {
+          [colours[at], colours[at + 1], colours[at + 2]] = fill;
+        }
+        colours[at + 3] = Math.min(255, Math.floor(opacity + 0.5));
+      }
+      page.target.compositeColours({ left: band.left, top: y, right: band.right, bottom: y + 1 }, coverage.subarray(start, start + width), colours, alpha);
+    }
+  });
+};
+
+/** What reading the rows of a stream came to: the rows read, and the damage that stopped it, if any. */
+interface ReadResult {
+  readonly rows: number;
+  readonly damage: Outcome | undefined;
+}
+
+// Pulls the next row of a source, undefined when it has no more.
+const next = (rows: Iterator<Uint8Array, unknown>): Uint8Array | undefined => {
+  const step = rows.next();
+  return step.done === true ? undefined : step.value;
+};
+
+// Feeds rows through `take` until `last`, the row after the last one the window reads; damage or a limit that bounds one image ends the reading with what it read, any other error propagates.
+const readRows = (rows: Iterator<Uint8Array, unknown>, last: number, take: (row: Uint8Array, index: number) => void): ReadResult => {
+  let index = 0;
+  try {
+    while (index < last) {
+      const row = next(rows);
+      if (row === undefined) {
+        return { rows: index, damage: { kind: 'partial', why: `its data ends at row ${String(index)}`, reason: 'image-truncated' } };
+      }
+      take(row, index);
+      index++;
+    }
+  } catch (error: unknown) {
+    const damage = outcomeOf(error, index);
+    if (damage === undefined) {
+      throw error;
+    }
+    return { rows: index, damage };
+  }
+  return { rows: index, damage: undefined };
+};
+
+const isJpeg = (stream: SampleStream): boolean => stream.filters.at(-1)?.name === 'DCTDecode';
+
+// Whether a JPEG stream is decoded at an eighth of its size: when it is drawn reduced eightfold or more along both axes.
+const eighthOf = (stream: SampleStream, fromDevice: Matrix, width: number, height: number): boolean => {
+  if (!isJpeg(stream)) {
+    return false;
+  }
+  const [ia, ib, ic, id] = fromDevice;
+  return cellsFor(width, Math.max(Math.abs(ia), Math.abs(ic))) * 8 <= width && cellsFor(height, Math.max(Math.abs(ib), Math.abs(id))) * 8 <= height;
+};
+
+const open = (page: PageRender, stream: SampleStream, fromDevice: Matrix, width: number, height: number, channels: number, bits: number): SampleRows =>
+  openSampleRows(page.document, stream, {
+    width,
+    height,
+    channels,
+    bits,
+    maxCoefficientBytes: page.maxCoefficientBytes,
+    eighth: eighthOf(stream, fromDevice, width, height),
+    declared: rowBytes(width, channels, bits) * height,
+    memory: page.memory,
+  });
+
+// The row converter of an image, built once: at 8 bits on codes, or at its own bits on the samples of one component drawn unreduced or of a space that reads indices; it charges first what the resolver does not: one byte for each of the 2^n codes it converts for one component, ROW_CACHE_CHARGE for the cache of two to four.
+const makeConverter = (page: PageRender, plan: ImagePlan, space: ColourConverter, depth: number): SampleRowConverter => {
+  if (plan.channels === 1) {
+    page.charge(2 ** depth);
+  } else if (plan.channels <= 4 && !space.readsIndices) {
+    page.charge(ROW_CACHE_CHARGE);
+  }
+  const converter = space.rows(plan.decode, depth);
+  page.paints.drain();
+  return (samples, output, pixels) => {
+    converter(samples, output, pixels);
+    page.paints.drain();
+  };
+};
+
+// The bytes reading one stream onto a window `cells` wide holds beside its plane: its reducer, a row of the samples it reads as codes, sRGB and alpha, and the row being cut and the row yielded.
+const readingBytes = (cells: number, channels: number, samples: number, packedRow: number): number => BoxReducer.bytes(cells, channels) + samples * (channels + 8) + 2 * packedRow;
+
 /**
- * Draws an image as a placeholder, since images are not decoded: its unit square mapped by `toDevice`, filled by the nonzero rule in sRGB 128 128 128 at the paint's alpha, with one `image-not-drawn` warning for each image XObject, whose subject is its reference and whose detail names it by its XObject resource name and reference, and one for the inline images of each content stream, which have no identity of their own, whose subject and detail are the stream that holds them.
- * No image data is read or charged beyond what the interpreter read, and a stencil mask's fill colour (8.9.6.2) is not resolved, so a fill colour that cannot be read, or a pattern, warns of nothing and the placeholder is drawn all the same.
+ * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
+ * Its coverage, the unit square mapped by `toDevice` under the clip, is computed first, so that its edges are anti-aliased and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells bilinearly through the inverse of `toDevice`, and the result is composited at the paint's alpha.
+ * A stencil mask paints its fill colour where its decoded sample is 0, and nothing where the fill paints nothing. An SMask (11.6.5.3) gives alpha, a Matte being removed from the colours of an image of its size; a Mask stream is a stencil of its own size (8.9.6.3), and a Mask array a colour key on the raw samples (8.9.6.4); a mask of another size than its image is reduced onto a grid of its own.
+ * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the unit square at the paint's alpha, with one warning per image: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn. The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
  */
 export const drawImage = (page: PageRender, image: ImagePaint): void => {
-  const { shape, toDevice } = image;
-  const { paint } = image;
-  if (shape.kind === 'image' && shape.reference !== undefined) {
-    const name = namedReference(page.document, paint.resources, 'XObject', shape.reference);
-    page.warn('image-not-drawn', referenceSubject(shape.reference), `images are not decoded, so image ${name} is drawn as a grey placeholder`);
-  } else {
-    const stream = paintStream(page.document, paint);
-    const what = shape.kind === 'image' ? 'images with no object number' : 'inline images';
-    page.warn(
-      'image-not-drawn',
-      `${shape.kind}:${stream.key}`,
-      `images are not decoded, so the ${what} in ${stream.description} are drawn as grey placeholders`,
-    );
+  const { paint, shape, alpha, fill, toDevice } = image;
+  const stencil = paint.kind === 'image-mask' || paint.kind === 'inline-image-mask';
+  if (alpha === 0 || (stencil && fill === undefined)) {
+    return;
   }
-  const edge = (x: number, y: number): PathSegment => ({ kind: 'line', end: corner(toDevice, x, y) });
-  page.fillPath(
-    { subpaths: [{ start: corner(toDevice, 0, 0), segments: [edge(1, 0), edge(1, 1), edge(0, 1)], closed: true }], fillRule: 'nonzero' },
-    MIDDLE_GREY,
-    image.alpha,
-  );
+  const fromDevice = inverse(toDevice);
+  if (fromDevice === undefined || !toDevice.every(value => Number.isFinite(value))) {
+    throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
+  }
+  const named = naming(page, image);
+  const warn = (kind: ImageWarning, why: string, reason?: string): void => {
+    page.warn(kind, named.subject, `${named.name} ${kind === 'image-damaged' ? 'is damaged' : 'is not drawn'}: ${why}`, reason);
+  };
+  const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? page.document.objects.deref(value) : value);
+  // A filter that cannot be decoded is judged first, since an image behind one, such as JPXDecode, may omit what the rest of its dictionary would need (8.9.5, Table 89).
+  let description: ImageDescription;
+  try {
+    const undecodable = undecodableFilter(readStreamFilters(shape.kind === 'image' ? shape.image : { kind: 'stream', dictionary: shape.parameters, data: shape.image.data }, deref));
+    if (undecodable !== undefined) {
+      warn('image-not-drawn', `its ${undecodable} filter is not decoded`);
+      page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
+      return;
+    }
+    description =
+      shape.kind === 'image'
+        ? readImageDescription(page.document, { kind: 'image', dictionary: shape.image.dictionary, data: shape.image.data, key: shape.image }, stencil)
+        : readImageDescription(page.document, { kind: 'inline-image', parameters: shape.parameters, data: shape.image.data }, stencil);
+  } catch (error: unknown) {
+    if (!(error instanceof ParseError)) {
+      throw error;
+    }
+    warn('image-damaged', error.message, error.reason);
+    page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
+    return;
+  }
+  // The colour space is resolved outside the image's own limits: a limit met reading it, such as a profile past maxDecodedBytes, ends the page as it does for any paint.
+  let space: ColourConverter | undefined;
+  if (!stencil) {
+    const resolved = page.paints.spaceOf(paint, 0);
+    if (resolved === undefined) {
+      warn('image-damaged', 'it has no colour space');
+      page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
+      return;
+    }
+    // A space that cannot be read is warned of by the resolver; a None Separation paints nothing (8.6.6.4), nor does a Pattern space, which no image may use.
+    if (resolved.kind !== 'colour') {
+      return;
+    }
+    space = resolved;
+  }
+  const plan = planOf(description, space, why => {
+    warn('image-damaged', why);
+  });
+  if ('warning' in plan) {
+    warn(plan.warning, plan.why);
+    page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
+    return;
+  }
+  page.withCoverage(unitSquare(toDevice), part => {
+    if (part === undefined) {
+      return;
+    }
+    let outcome: Outcome;
+    try {
+      outcome = drawCovered(page, image, fromDevice, plan, part);
+    } catch (error: unknown) {
+      const found = outcomeOf(error, 0);
+      if (found === undefined) {
+        throw error;
+      }
+      outcome = found.kind === 'partial' ? { kind: 'placeholder', warning: 'image-damaged', why: found.why, reason: found.reason } : found;
+    }
+    if (outcome.kind === 'placeholder') {
+      warn(outcome.warning, outcome.why, outcome.reason);
+      page.target.composite(part.band, part.coverage, [MIDDLE_GREY[0], MIDDLE_GREY[1], MIDDLE_GREY[2], alpha]);
+    } else if (outcome.kind === 'partial') {
+      warn('image-damaged', `the rows after its damage are not drawn: ${outcome.why}`, outcome.reason);
+    }
+  });
+};
+
+// Decodes, reduces and composites one image whose coverage is `part`, reserving every buffer it makes while it draws; returns what it came to, the placeholder for the caller to composite through the coverage.
+const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, plan: ImagePlan, part: PartCoverage): Outcome => {
+  const { description, space, channels, mask } = plan;
+  const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent);
+  if (source.kind === 'undecodable') {
+    return { kind: 'placeholder', warning: 'image-not-drawn', why: `its ${source.filter} filter is not decoded`, reason: undefined };
+  }
+  let maskSource: SampleRows | undefined;
+  try {
+    const grid = gridOf(fromDevice, part.band, source.width, source.height);
+    if (!exact(grid, source.width, source.height)) {
+      return { kind: 'placeholder', warning: 'image-over-limit', why: `its ${String(source.width)} by ${String(source.height)} samples on a grid of ${String(grid.columns)} by ${String(grid.rows)} cells pass the weights box filtering counts exactly`, reason: undefined };
+    }
+    // A mask of the image's size is read row by row with it, so that its alpha weights the colours averaged and its Matte can be removed; a mask of another size, or one a JPEG's eighth scale gives another size, is reduced onto its own grid afterwards.
+    if (mask !== undefined && mask.image.width === description.width && mask.image.height === description.height) {
+      maskSource = open(page, mask.image.stream, fromDevice, mask.image.width, mask.image.height, 1, mask.image.bitsPerComponent);
+      if (maskSource.kind === 'undecodable') {
+        return { kind: 'placeholder', warning: 'image-not-drawn', why: `its mask's ${maskSource.filter} filter is not decoded`, reason: undefined };
+      }
+      if (maskSource.width !== source.width || maskSource.height !== source.height) {
+        maskSource.rows.return?.(undefined);
+        maskSource = undefined;
+      }
+    }
+    const lockStep = maskSource?.kind === 'rows' ? maskSource : undefined;
+    const maskGrid = mask === undefined || lockStep !== undefined ? undefined : gridOf(fromDevice, part.band, mask.image.width, mask.image.height);
+    if (maskGrid !== undefined && mask !== undefined && !exact(maskGrid, mask.image.width, mask.image.height)) {
+      return { kind: 'placeholder', warning: 'image-over-limit', why: `its mask's samples pass the weights box filtering counts exactly`, reason: undefined };
+    }
+    const { window } = grid;
+    const cells = window.columns.end - window.columns.start;
+    const indices = space?.readsIndices === true;
+    const reduced = grid.columns < source.width || grid.rows < source.height;
+    const matte = mask?.image.kind === 'soft-mask' && lockStep !== undefined && !indices && space !== undefined ? matteCodes(mask.image.matte, plan.decode ?? space.ranges, channels) : undefined;
+    // One component of 1, 2 or 4 bits drawn at its size or enlarged converts its 2^n codes rather than 256, its cells being its samples.
+    const ownBits = space !== undefined && !indices && channels === 1 && source.bits < 8 && !reduced && matte === undefined;
+    const reducerChannels = space === undefined ? 1 : indices ? 3 : channels;
+    // The samples the window's columns overlap, as BoxReducer reads them.
+    const samples = Math.ceil((window.columns.end * source.width) / grid.columns) - Math.floor((window.columns.start * source.width) / grid.columns);
+    const packedRow = rowBytes(source.width, source.channels, source.bits);
+    const cacheBytes = space !== undefined && !indices && channels >= 2 && channels <= 4 ? ROW_CACHE_BYTES : 0;
+    let reserved = windowCells(grid) * 4 + readingBytes(cells, reducerChannels, samples, packedRow) + cacheBytes + cells * 4;
+    if (lockStep !== undefined) {
+      reserved += samples + 2 * rowBytes(lockStep.width, 1, lockStep.bits);
+    }
+    if (maskGrid !== undefined && mask !== undefined) {
+      const maskCells = maskGrid.window.columns.end - maskGrid.window.columns.start;
+      reserved += windowCells(maskGrid) + readingBytes(maskCells, 1, mask.image.width, rowBytes(mask.image.width, 1, mask.image.bitsPerComponent));
+    }
+    page.memory.reserve(reserved);
+    try {
+      const colourPlane: Plane = { grid, cells: new Uint8Array(windowCells(grid) * 4), channels: 4 };
+      const read = readColour(page, plan, source, lockStep, colourPlane, { indices, ownBits, matte, reducerChannels });
+      source.rows.return?.(undefined);
+      lockStep?.rows.return?.(undefined);
+      if (read.damage?.kind === 'placeholder') {
+        return read.damage;
+      }
+      if (read.rows === 0 && read.damage?.kind === 'partial') {
+        return { kind: 'placeholder', warning: 'image-damaged', why: read.damage.why, reason: read.damage.reason };
+      }
+      let damage = read.damage;
+      let maskPlane: Plane | undefined;
+      if (maskGrid !== undefined && mask !== undefined) {
+        maskPlane = { grid: maskGrid, cells: new Uint8Array(windowCells(maskGrid)), channels: 1 };
+        const maskRead = readMask(page, fromDevice, mask, maskPlane);
+        if (maskRead !== undefined && 'warning' in maskRead) {
+          return maskRead;
+        }
+        damage ??= maskRead;
+      }
+      composite(page, part, fromDevice, image.alpha, colourPlane, maskPlane, space === undefined ? image.fill : undefined);
+      return damage ?? { kind: 'drawn' };
+    } finally {
+      page.memory.release(reserved);
+    }
+  } finally {
+    source.rows.return?.(undefined);
+    if (maskSource?.kind === 'rows') {
+      maskSource.rows.return?.(undefined);
+    }
+  }
+};
+
+/** How the samples of one image become cells. */
+interface ColourReading {
+  readonly indices: boolean;
+  readonly ownBits: boolean;
+  readonly matte: ReadonlyArray<number> | undefined;
+  readonly reducerChannels: number;
+}
+
+// Reads the image's rows into its colour plane, with a mask of its size read row by row beside them: each row unpacked to codes or indices, masked by its colour key or its mask's alpha, its Matte removed, and an image that reads indices converted to sRGB, then reduced; each finished row of cells converted to sRGB. Charges each row's samples as cells before reducing them.
+const readColour = (
+  page: PageRender,
+  plan: ImagePlan,
+  source: Extract<SampleRows, { readonly kind: 'rows' }>,
+  lockStep: Extract<SampleRows, { readonly kind: 'rows' }> | undefined,
+  plane: Plane,
+  reading: ColourReading,
+): ReadResult => {
+  const { space, channels, mask } = plan;
+  const { indices, ownBits, matte, reducerChannels } = reading;
+  const { grid, cells } = plane;
+  const { window } = grid;
+  const width = window.columns.end - window.columns.start;
+  const converter = space === undefined ? undefined : makeConverter(page, plan, space, indices || ownBits ? source.bits : 8);
+  const conversion = new Uint8Array(width * 4);
+  const reducer = new BoxReducer(source.width, source.height, grid, reducerChannels, (row, codes, alpha) => {
+    const offset = (row - window.rows.start) * width * 4;
+    const out = cells.subarray(offset, offset + width * 4);
+    if (converter !== undefined && !indices) {
+      page.charge(width);
+      converter(codes, conversion, width);
+      out.set(conversion);
+    } else if (indices) {
+      for (let cell = 0; cell < width; cell++) {
+        out[cell * 4] = codes[cell * 3] ?? 0;
+        out[cell * 4 + 1] = codes[cell * 3 + 1] ?? 0;
+        out[cell * 4 + 2] = codes[cell * 3 + 2] ?? 0;
+      }
+    }
+    for (let cell = 0; cell < width; cell++) {
+      out[cell * 4 + 3] = alpha[cell] ?? 0;
+    }
+  });
+  const { columns } = reducer;
+  const samples = columns.end - columns.start;
+  const codes = new Uint8Array(samples * channels);
+  const srgb = indices ? new Uint8Array(samples * 4) : undefined;
+  const packed = indices ? new Uint8Array(samples * 3) : undefined;
+  const alpha = plan.colourKey !== undefined || lockStep !== undefined || space === undefined ? new Uint8Array(samples) : undefined;
+  const mode = indices || ownBits ? 'indices' : 'codes';
+  const read = readRows(source.rows, reducer.rows.end, (row, index) => {
+    const maskRow = lockStep === undefined ? undefined : next(lockStep.rows);
+    if (lockStep !== undefined && maskRow === undefined) {
+      throw new ParseError(`the mask data ends at row ${String(index)}`, 0, 'image-truncated');
+    }
+    if (index < reducer.rows.start) {
+      return;
+    }
+    page.charges.cells(samples * channels);
+    if (space === undefined && alpha !== undefined) {
+      alphaRow(row, columns, 1, plan.stencilDecode, true, alpha);
+      reducer.add(index, codes, alpha);
+      return;
+    }
+    unpackRow(row, columns, channels, source.bits, mode, codes);
+    if (plan.colourKey !== undefined && alpha !== undefined) {
+      colourKeyRow(row, columns, channels, source.bits, plan.colourKey, alpha);
+    }
+    if (maskRow !== undefined && mask !== undefined && alpha !== undefined) {
+      alphaRow(maskRow, columns, mask.image.bitsPerComponent, mask.decode, mask.stencil, alpha);
+    }
+    if (matte !== undefined && alpha !== undefined) {
+      unblendRow(codes, alpha, channels, matte);
+    }
+    if (srgb !== undefined && packed !== undefined && converter !== undefined) {
+      converter(codes, srgb, samples);
+      for (let sample = 0; sample < samples; sample++) {
+        packed[sample * 3] = srgb[sample * 4] ?? 0;
+        packed[sample * 3 + 1] = srgb[sample * 4 + 1] ?? 0;
+        packed[sample * 3 + 2] = srgb[sample * 4 + 2] ?? 0;
+      }
+      reducer.add(index, packed, alpha);
+      return;
+    }
+    reducer.add(index, codes, alpha);
+  });
+  if (read.rows > 0) {
+    reducer.finish();
+  }
+  return read;
+};
+
+// Reduces a mask of another size than its image onto its own grid; returns the placeholder when its filter cannot be decoded, else the damage that stopped it, if any.
+const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: Plane): Outcome | undefined => {
+  const { image } = mask;
+  const source = open(page, image.stream, fromDevice, image.width, image.height, 1, image.bitsPerComponent);
+  if (source.kind === 'undecodable') {
+    return { kind: 'placeholder', warning: 'image-not-drawn', why: `its mask's ${source.filter} filter is not decoded`, reason: undefined };
+  }
+  try {
+    const { grid, cells } = plane;
+    const width = grid.window.columns.end - grid.window.columns.start;
+    const reducer = new BoxReducer(source.width, source.height, grid, 1, (row, _codes, alpha) => {
+      cells.set(alpha, (row - grid.window.rows.start) * width);
+    });
+    const samples = reducer.columns.end - reducer.columns.start;
+    const zeros = new Uint8Array(samples);
+    const alpha = new Uint8Array(samples);
+    const read = readRows(source.rows, reducer.rows.end, (row, index) => {
+      if (index < reducer.rows.start) {
+        return;
+      }
+      page.charges.cells(samples);
+      alphaRow(row, reducer.columns, source.bits, mask.decode, mask.stencil, alpha);
+      reducer.add(index, zeros, alpha);
+    });
+    reducer.finish();
+    if (read.damage?.kind === 'placeholder') {
+      return read.damage.warning === 'image-over-limit' ? read.damage : { kind: 'partial', why: read.damage.why, reason: read.damage.reason };
+    }
+    return read.damage;
+  } finally {
+    source.rows.return?.(undefined);
+  }
 };
