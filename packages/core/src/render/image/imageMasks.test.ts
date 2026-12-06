@@ -152,6 +152,19 @@ describe('soft masks', () => {
       { detail: SOFT_MASK_ENDS, reason: 'image-truncated' },
     ],
     // FlateDecode data whose zlib header has a compression method of 0 rather than 8 (RFC 1950, 2.2) fails as the first row is read, with an error that carries no reason.
+    // DCTDecode data is opened by reading its JPEG headers, before any row, and data that does not start with the SOI marker fails there (ITU-T T.81, B.2.1).
+    [
+      'an SMask of its size whose DCTDecode data has no start of image',
+      '/SMask 101 0 R',
+      softMask(101, '/Width 2/Height 2/BitsPerComponent 8/Filter/DCTDecode', Uint8Array.of(0, 0, 0, 0)),
+      { detail: 'image /Im1 (100 0 R) is damaged: its soft mask: invalid JPEG: missing start of image', reason: 'image-invalid' },
+    ],
+    [
+      'an SMask of its size whose FlateDecode data is damaged before its first row',
+      '/SMask 101 0 R',
+      softMask(101, '/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode', Uint8Array.of(0x70, 0x01, 0, 0)),
+      { detail: 'image /Im1 (100 0 R) is damaged: its soft mask: invalid zlib header' },
+    ],
     [
       'an SMask of another size whose FlateDecode data is damaged before its first row',
       '/SMask 101 0 R',
