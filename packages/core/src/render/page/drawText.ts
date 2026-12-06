@@ -27,6 +27,11 @@ const FONT_DESCRIPTOR = pdfName('FontDescriptor').bytes;
 const FLAGS = pdfName('Flags').bytes;
 const CID_SYSTEM_INFO = pdfName('CIDSystemInfo').bytes;
 const ORDERING = pdfName('Ordering').bytes;
+const ENCODING = pdfName('Encoding').bytes;
+const DIFFERENCES = pdfName('Differences').bytes;
+
+// The most fonts whose entries a TextDrawer keeps at once.
+const MAX_KEPT_FONTS = 1024;
 
 /**
  * Why a font's own program cannot be drawn, as `MissingFont.reason` gives it to `fontProvider`:
@@ -152,7 +157,9 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * Past that bound, the program the document embeds that was used least recently is dropped and read again, charged again to the processed-bytes meter as its first read was, when a glyph needs it, so the meter bounds the reads; a program from fontProvider is never dropped, since it cannot be read again without calling the provider again, and is counted once however many fonts it is given for (the same Uint8Array).
  * A program that alone counts more than the bound is not drawn and not held, whether the document embeds it or fontProvider gives it: the glyphs of its font are drawn as boxes with one `font-not-drawn` warning per font whose detail says what the program counts and the bound it passes. An embedded program is decoded under the smaller of the document's `maxDecodedBytes` and the bound, and one whose decoded data passes the bound is not held either, the detail saying so; one passing `maxDecodedBytes` is a decode limit, which ends the page. fontProvider is not asked for a font whose own program does not fit, and a provider's program that does not fit leaves its font drawn as its own program allows. The same holds for a program, or a part parsed from it, that fits alone but not beside the provider's programs already held; a component glyph that does not fit is not kept for reuse, and is read again, charged again, where it is placed again.
  * While a program is decoded and parsed, the programs already held stay until it is counted, unless its stream states its decoded length (Length1 of a FontFile2 stream, else DL), for which room is made first. A stated length is a claim the decode does not check, and a CFF program in FontFile3 rarely states one, so the call holds at most the bound plus one program being read, of at most the smaller of `maxDecodedBytes` and the bound (or the provider's program), with its parse, and as much again while the decode grows and copies its output.
- * Other bounds and lifetimes: the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one; the map and the cache are replaced, and the store's programs from the document dropped, when the document's object revision changes during the call, since font keys and stream references name objects of one revision. What fontProvider gave for each font key, a program kept in the store, the note of a program not used, whose bytes are not kept, or nothing, is kept for the whole call, a revision change included, so that the provider is called once per font. Everything is dropped when the call returns.
+ * Other bounds and lifetimes: the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts, about 1.5 KiB a font and at most about 6.6 KiB for a font whose Differences array names all 256 codes, so at most about 6.6 MiB.
+ * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, and drawn if it fits the store then, though it did not before; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call, so the provider is not asked again and its program is not charged again. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
+ * The map and the cache are replaced, and the store's programs from the document dropped, when the document's object revision changes during the call, since font keys and stream references name objects of one revision. What fontProvider gave for each font key, a program kept in the store, the note of a program not used, whose bytes are not kept, or nothing, is kept for the whole call, a revision change included, so that the provider is called once per font: about 31 bytes a font beside a note's characters, which the count of fonts does not bound. Everything is dropped when the call returns.
  */
 export class TextDrawer {
   private readonly document: DocumentInternals;
@@ -217,10 +224,38 @@ export class TextDrawer {
     };
   }
 
+  /** The keys of the fonts whose entries are kept, least recently used first: at most 1,024. */
+  get keptFonts(): ReadonlyArray<string> {
+    return [...this.fonts.keys()];
+  }
+
+  /** The bytes the kept font programs count for. */
+  get programBytes(): number {
+    return this.programs.size;
+  }
+
+  // The entries of the font's Differences array (ISO 32000-1:2008, Table 114), which finding a CFF program's glyphs walks when the font's entry is made.
+  private differences(font: FontModel): number {
+    const encoding = this.read(font.dictionary.get(ENCODING));
+    const array = encoding?.kind === 'dictionary' ? this.read(encoding.entries.get(DIFFERENCES)) : undefined;
+    return array?.kind === 'array' ? array.items.length : 0;
+  }
+
   private entry(font: FontModel): FontEntry {
     const known = this.fonts.get(font.key);
     if (known !== undefined) {
+      // A hit moves the entry to the end of the map's order, which is the order of use.
+      this.fonts.delete(font.key);
+      this.fonts.set(font.key, known);
       return known;
+    }
+    if (this.fonts.size >= MAX_KEPT_FONTS) {
+      // An entry made in place of another may be one made before, so its walk of the Differences array is charged 1 for each entry, as the font's first read charges each entry.
+      currentMeter().charge(this.differences(font));
+      const oldest = this.fonts.keys().next();
+      if (oldest.done !== true) {
+        this.fonts.delete(oldest.value);
+      }
     }
     const own = fontOutlines(this.document, font, this.cache, this.work, undefined, this.programs);
     let entry: FontEntry = { outlines: own, note: '' };
