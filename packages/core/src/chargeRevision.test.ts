@@ -73,6 +73,7 @@ const expectedInputs = {
   providedFontSource: 'fae13bae3c4dbc39c03064181331309d9ab2faad6cab140f7c3a2b8f66c90294',
   tintSource: '09bacf40d6684c1a8d5912d1a1e00378d5529fd1b3829fab965e1fc60015a0ff',
   shadingSource: '0045f661863b7f6b88d0ff239b54b055fe553137e14d70b662a626c3128a6648',
+  repeatedShadingSource: 'd2893fcb33c5b9349dc95bc72b47d0c02477e687d1b73fe221d5301784b47387',
   strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
   dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
   segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
@@ -726,6 +727,13 @@ const forwardedWarningsSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]).bytes;
 
+// An axial shading painted three times with sh, whose Function, a calculator program, is built and evaluated at the first paint, and each later paint charges its evaluation again without running it.
+const repeatedShadingSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Shading<</Sh 10 0 R>>', 'q 3 4 30 20 re W n /Sh sh /Sh sh /Sh sh Q', [
+    { number: 10, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 40 0]/Function 11 0 R>>' },
+    { number: 11, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{0.5 mul 0.25 add}') },
+  ]);
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -884,6 +892,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     providedFontSource: providedFontSource(),
     tintSource: tintSource(),
     shadingSource: shadingSource(),
+    repeatedShadingSource: repeatedShadingSource(),
     strokeSource: strokeSource(),
     clippedKnockoutSource: clippedKnockoutSource(),
     shadingFunctionArraySource: shadingFunctionArraySource(),
@@ -1064,6 +1073,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.providedFont': rendered(inputs.providedFontSource, { fontProvider: () => inputs.trueTypeProgram }),
     'renderPage.tintTransforms': rendered(inputs.tintSource),
     'renderPage.shading': rendered(inputs.shadingSource),
+    'renderPage.repeatedShading': rendered(inputs.repeatedShadingSource),
     'renderPage.stroke': rendered(inputs.strokeSource),
     'renderPage.dashedStroke': rendered(inputs.dashedStrokeSource),
     'renderPage.segmentLimit': rendered(inputs.segmentLimitSource),
