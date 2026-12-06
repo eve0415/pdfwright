@@ -433,6 +433,32 @@ describe('warnings', () => {
     const page = render(`${INLINE} /Fm1 Do ${INLINE} /Fm1 Do`);
     expect(page.warnings).toStrictEqual([inlineWarning("the page's content"), inlineWarning('form /Fm1 (103 0 R)')]);
   });
+
+  it('warns of each entry an inline image ignores as written when the stream that holds it has a name longer than a warning keeps', () => {
+    // The direct Type 3 font /F followed by 126 x's is keyed by its name in hex, 254 characters, so the subject naming its glyph procedures passes the 256 code points a warning keeps; its d0 glyph draws a grey inline image whose Decode has 4 numbers and whose colour key Mask has 4, each ignored, and then drawn as the placeholder, since 3 data bytes are missing.
+    const name = `F${'x'.repeat(126)}`;
+    const font =
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 101 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>';
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `BT /${name} 2 Tf (a) Tj ET`, resources: `/Font<</${name} ${font}>>`, entries: '/CropBox[0 0 2 2]' }],
+        objects: [
+          { number: 101, body: streamBody('', '1000 0 d0 q 1000 0 0 1000 0 0 cm BI /W 2 /H 2 /CS /G /BPC 8 /F /AHx /D [0 1 0 1] /Mask [0 0 0 0] ID 80> EI Q') },
+        ],
+      }),
+    );
+    // A detail is cut to its first 256 code points.
+    const damaged = (why: string): RenderWarning => ({
+      kind: 'image-damaged',
+      detail: `an inline image in the glyph procedures of font /${name} is damaged: ${why}`.slice(0, 256),
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([
+      damaged('its Decode array is not two numbers for each colour component, so the default Decode is used'),
+      damaged('its colour key Mask is not two numbers for each colour component, so it is ignored'),
+      { ...damaged('the data ends at row 0'), reason: 'image-truncated' },
+    ]);
+  });
 });
 
 // A grey image /Im1 of `height` rows whose data holds only its first row, the sample 77, with no filter, drawn by `content` on a page 1 point wide and `pages` tall at 72 pixels per inch on a transparent background.
