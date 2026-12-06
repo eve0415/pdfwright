@@ -1,6 +1,6 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { StreamFilter } from '../../filter/decodeStream.ts';
-import type { PdfDictionaryEntries } from '../../object/pdfObject.ts';
+import type { PdfDictionaryEntries, PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { StreamBytes } from '../../object/streamBytes.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { SampleStream } from './imageDescription.ts';
@@ -93,8 +93,10 @@ const cutRows = function* (chunks: Iterable<Uint8Array>, size: number, count: nu
   throw truncated(made);
 };
 
-const integer = (parameters: PdfDictionaryEntries | undefined, key: Uint8Array, name: string, fallback: number): number => {
-  const value = parameters?.get(key);
+type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
+
+const integer = (parameters: PdfDictionaryEntries | undefined, key: Uint8Array, name: string, fallback: number, deref: Deref): number => {
+  const value = deref(parameters?.get(key));
   if (value === undefined || value.kind === 'null') {
     return fallback;
   }
@@ -106,22 +108,22 @@ const integer = (parameters: PdfDictionaryEntries | undefined, key: Uint8Array, 
 };
 
 // ISO 32000-1:2008, 7.4.4.4: a PNG predictor (10 to 15) adds a tag byte to each row and predicts from the row above, TIFF predictor 2 from the sample to the left; each row is undone as it arrives.
-const unpredicted = function* (chunks: Iterable<Uint8Array>, parameters: PdfDictionaryEntries | undefined, memory: RenderMemory): Generator<Uint8Array> {
-  const predictor = integer(parameters, PREDICTOR, 'Predictor', 1);
+const unpredicted = function* (chunks: Iterable<Uint8Array>, parameters: PdfDictionaryEntries | undefined, memory: RenderMemory, deref: Deref): Generator<Uint8Array> {
+  const predictor = integer(parameters, PREDICTOR, 'Predictor', 1, deref);
   if (predictor === 1) {
     yield* chunks;
     return;
   }
   const settings = {
     predictor,
-    colors: integer(parameters, COLORS, 'Colors', 1),
-    bitsPerComponent: integer(parameters, BITS_PER_COMPONENT, 'BitsPerComponent', 8),
-    columns: integer(parameters, COLUMNS, 'Columns', 1),
+    colors: integer(parameters, COLORS, 'Colors', 1, deref),
+    bitsPerComponent: integer(parameters, BITS_PER_COMPONENT, 'BitsPerComponent', 8, deref),
+    columns: integer(parameters, COLUMNS, 'Columns', 1, deref),
   };
   validatePredictor(settings);
   const decodedRow = rowBytes(settings.columns, settings.colors, settings.bitsPerComponent);
   // The predictor's rows are sized by its own Columns, Colors and BitsPerComponent rather than the image's: the row being cut, the pair of the row above and the tagged row, and the undone copy, reserved while the rows are read.
-  const held = decodedRow * 5 + 2;
+  const held = decodedRow * 5 + 3;
   memory.reserve(held);
   try {
     if (predictor === 2) {
@@ -130,12 +132,12 @@ const unpredicted = function* (chunks: Iterable<Uint8Array>, parameters: PdfDict
       }
       return;
     }
-    // The row above the first is zeros (7.4.4.4); each pair is the row above and the tagged row.
-    const pair = new Uint8Array(decodedRow * 2 + 1);
+    // Each row is undone after the row above it, given as a first record tagged None (7.4.4.4, Table 8 and the PNG filter types), whose own row above is zeros, so that its bytes come back unchanged; the row above the first is zeros.
+    const pair = new Uint8Array(decodedRow * 2 + 2);
     for (const row of cutRows(chunks, decodedRow + 1, Number.POSITIVE_INFINITY)) {
-      pair.set(row, decodedRow);
+      pair.set(row, decodedRow + 1);
       const decoded = undoPredictor(pair, settings, undefined).subarray(decodedRow);
-      pair.set(decoded, 0);
+      pair.set(decoded, 1);
       yield decoded;
     }
   } finally {
@@ -154,8 +156,8 @@ const endless = function* (rows: Generator<Uint8Array>): Generator<Uint8Array> {
   }
 };
 
-const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions): SampleRows => {
-  const transform = integer(filter.parameters, COLOR_TRANSFORM, 'ColorTransform', -1);
+const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInternals, options: SampleRowsOptions, deref: Deref): SampleRows => {
+  const transform = integer(filter.parameters, COLOR_TRANSFORM, 'ColorTransform', -1, deref);
   if (transform !== -1 && transform !== 0 && transform !== 1) {
     throw new ParseError('the DCTDecode ColorTransform is not 0 or 1', 0, 'stream-filter');
   }
@@ -171,7 +173,7 @@ const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInt
     // A progressive frame, or one in several scans, decodes every scan into its coefficients before its first row, so that work is charged first: its coefficient bytes for each scan.
     meter.charge(jpeg.coefficientBytes * jpeg.scans);
     const decoded = jpeg.rows();
-    for (;;) {
+    for (let row = 0; row < jpeg.height; row++) {
       meter.charge(rowSize);
       const step = decoded.next();
       if (step.done === true) {
@@ -194,6 +196,7 @@ const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInt
  */
 export const openSampleRows = (document: DocumentInternals, stream: SampleStream, options: SampleRowsOptions): SampleRows => {
   const { filters } = stream;
+  const deref: Deref = value => (value?.kind === 'reference' ? document.objects.deref(value) : value);
   const undecodable = undecodableFilter(filters);
   if (undecodable !== undefined) {
     return { kind: 'undecodable', filter: undecodable };
@@ -207,17 +210,17 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
     const meter = currentMeter();
     if (dct === 0) {
       chargeImageRead({ image: stream.key, declared: options.declared, encoded: stream.data });
-      return jpegRows(stream.data, filter, document, options);
+      return jpegRows(stream.data, filter, document, options, deref);
     }
     // The stream decoding charges the encoded bytes and each filter's output, so only the declared size is charged here.
     chargeImage(stream.key, options.declared);
     const { data } = decodeOwnedStream(
       { kind: 'stream', dictionary: stream.dictionary, data: stream.data },
-      { maxDecodedBytes: document.maxDecodedBytes, meter, warn: () => undefined, deref: value => (value?.kind === 'reference' ? document.objects.deref(value) : value) },
+      { maxDecodedBytes: document.maxDecodedBytes, meter, warn: () => undefined, deref },
       true,
       undefined,
     );
-    return jpegRows(data, filter, document, options);
+    return jpegRows(data, filter, document, options, deref);
   }
   const { width, height, channels, bits } = options;
   const size = rowBytes(width, channels, bits);
@@ -228,7 +231,7 @@ export const openSampleRows = (document: DocumentInternals, stream: SampleStream
   }
   if (filters.length === 1 && first?.name === 'FlateDecode') {
     const chunks = inflateStreamChunksOnce(stream.data, { maxOutputBytes: Number.MAX_SAFE_INTEGER, meter: currentMeter() });
-    return { ...shape, rows: cutRows(endless(unpredicted(chunks, first.parameters, options.memory)), size, height) };
+    return { ...shape, rows: cutRows(endless(unpredicted(chunks, first.parameters, options.memory, deref)), size, height) };
   }
   if (filters.length === 0) {
     return { ...shape, rows: cutRows(imageByteRows(stream.data, size), size, height) };
