@@ -260,9 +260,9 @@ describe('planOf', () => {
       'a soft mask of a depth of 3',
       description({ decode: 'malformed', mask: softMask({ bitsPerComponent: 3, decode: 'malformed', matte: 'malformed' }) }),
       gray,
-      "its mask's BitsPerComponent 3 is not 1, 2, 4, 8 or 16",
+      "its soft mask's BitsPerComponent 3 is not 1, 2, 4, 8 or 16",
       [
-        "its mask's Decode array is not two numbers, so the default Decode is used",
+        "its soft mask's Decode array is not two numbers, so the default Decode is used",
         "its soft mask's Matte is not one number for each colour component, so it is ignored",
       ],
     ],
@@ -271,6 +271,23 @@ describe('planOf', () => {
       result: { warning: 'image-not-drawn', why },
       warnings: ['its Decode array is not two numbers for each colour component, so the default Decode is used', ...maskWarnings],
     });
+  });
+
+  it.each([
+    [
+      'an SMask as its soft mask',
+      softMask({ bitsPerComponent: 3, decode: 'malformed' }),
+      "its soft mask's Decode array is not two numbers, so the default Decode is used",
+      "its soft mask's BitsPerComponent 3 is not 1, 2, 4, 8 or 16",
+    ],
+    [
+      'a Mask stream as its mask',
+      stencilMask({ bitsPerComponent: 2, decode: 'malformed' }),
+      "its mask's Decode array is not two numbers, so the default Decode is used",
+      "its mask's BitsPerComponent 2 is not 1, as a stencil mask needs",
+    ],
+  ] as const)('names %s in the warnings of its Decode and its BitsPerComponent', (_name, mask, decodeWarning, why) => {
+    expect(plan(description({ mask }), gray)).toStrictEqual({ result: { warning: 'image-not-drawn', why }, warnings: [decodeWarning] });
   });
 
   it('refuses a soft mask of an unsupported depth and a stencil mask of more than 1 bit', () => {

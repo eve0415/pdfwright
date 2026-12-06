@@ -92,7 +92,7 @@ export const planOf = (
   } else if (given !== undefined && given.kind !== 'undecodable-mask') {
     const maskNumbers = numbersOf(given.decode, 2);
     if (typeof maskNumbers === 'string') {
-      warn("its mask's Decode array is not two numbers, so the default Decode is used", 'mask-decode');
+      warn(`${maskWords(given.kind)}'s Decode array is not two numbers, so the default Decode is used`, 'mask-decode');
     } else {
       maskDecode = maskNumbers;
     }
@@ -120,7 +120,7 @@ export const planOf = (
     if (!DEPTHS.has(given.bitsPerComponent) || (given.kind === 'stencil-mask' && given.bitsPerComponent !== 1)) {
       return {
         warning: 'image-not-drawn',
-        why: `its mask's BitsPerComponent ${String(given.bitsPerComponent)} is not ${given.kind === 'stencil-mask' ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
+        why: `${maskWords(given.kind)}'s BitsPerComponent ${String(given.bitsPerComponent)} is not ${given.kind === 'stencil-mask' ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
       };
     }
     mask = { image: given, decode: decodePair(maskDecode), stencil: given.kind === 'stencil-mask', matte };

@@ -571,12 +571,12 @@ describe('images that cannot be drawn as written', () => {
       '/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R',
       [
         DECODE_IGNORED,
-        { kind: 'image-damaged', detail: "image /Im1 (100 0 R) is damaged: its mask's Decode array is not two numbers, so the default Decode is used" },
+        { kind: 'image-damaged', detail: "image /Im1 (100 0 R) is damaged: its soft mask's Decode array is not two numbers, so the default Decode is used" },
         {
           kind: 'image-damaged',
           detail: "image /Im1 (100 0 R) is damaged: its soft mask's Matte is not one number for each colour component, so it is ignored",
         },
-        notDrawn("its mask's BitsPerComponent 3 is not 1, 2, 4, 8 or 16"),
+        notDrawn("its soft mask's BitsPerComponent 3 is not 1, 2, 4, 8 or 16"),
       ],
       '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 3/Decode[0 1 0]/Matte[0 0]',
     ],
