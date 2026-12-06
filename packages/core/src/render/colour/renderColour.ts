@@ -358,6 +358,12 @@ const retained = (view: Uint8Array): number => view.buffer.byteLength;
 const PROFILE_FACTOR = 2;
 const profileBytes = (profile: IccProfile): number => PROFILE_FACTOR * retained(profile.bytes);
 
+/** How the warnings a resolved space raises name it: `name` gives the words for the space, and `stream`, if given, those for the content stream whose resources it is resolved against; each is called only when a warning needs it. */
+export interface SpaceNaming {
+  readonly name: () => string;
+  readonly stream?: (() => string) | undefined;
+}
+
 /** How a `RenderColours` treats the document's output intent and which CMYK profile it falls back to. */
 export interface RenderColoursOptions {
   /** `honour` (the default) reads the document's output intent; `ignore` reads none, for DeviceGray, DeviceRGB and DeviceCMYK alike. */
@@ -393,6 +399,8 @@ export class RenderColours {
   private reading: Reading | undefined;
   // What gives the name the warnings raised while a space is resolved give it, while one is resolved with a name.
   private naming: (() => string) | undefined;
+  // What names the content stream whose resources the space being resolved is resolved against, while one is resolved with a name for it.
+  private stream: (() => string) | undefined;
   // The document's object revision when the kept spaces and the output intent were read.
   private revision: number;
 
@@ -411,16 +419,22 @@ export class RenderColours {
 
   /**
    * The conversion of colours in `space`, a colour space as a paint event's `ColorSpaceUse.space` gives it, with `resources` the paint's resource dictionary, whose ColorSpace entries supply the Default spaces.
-   * `name`, when given, gives the words a warning names the space by, such as `/CS1 (12 0 R)`: every warning resolving it raises, and every warning its tint transforms raise as its colours are converted, has a detail that starts `colour space ` and the name, so that two spaces refused alike give two warnings; a Default space that replaces a device space is named instead by its key, `/DefaultCMYK`, with its reference where it has one, and the output intent by no name. `name` is called only when a warning is raised, and when a Separation or DeviceN space is built, whose tint transform keeps the name as a string. A space resolved again, or met again while kept, raises nothing.
+   * `naming`, when given, gives the words a warning names the space by, such as `/CS1 (12 0 R)`: every warning resolving it raises, and every warning its tint transforms raise as its colours are converted, has a detail that starts `colour space ` and the name, so that two spaces refused alike give two warnings; a Default space that replaces a device space is named instead by its key, `/DefaultCMYK`, with its reference where it has one, or else with the content stream whose resources list it, as `stream` names it, `/DefaultCMYK, which has no object number, in form /Fm1 (103 0 R)`, so that Default spaces of two streams give two warnings; and the output intent by no name. Each function is called only when a warning is raised, and `name` when a Separation or DeviceN space is built, whose tint transform keeps the name as a string. A space resolved again, or met again while kept, raises nothing.
    */
-  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, name?: () => string): RenderSpace {
+  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, naming?: SpaceNaming): RenderSpace {
     // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
       this.dropKept();
       this.intent = 'unread';
     }
-    return this.named(name, () => this.resolved(space, resources, { depth: 0, defaults: true })).space;
+    const outer = this.stream;
+    this.stream = naming?.stream;
+    try {
+      return this.named(naming?.name, () => this.resolved(space, resources, { depth: 0, defaults: true })).space;
+    } finally {
+      this.stream = outer;
+    }
   }
 
   // Runs `work` with `naming` as the name the warnings it raises give their space.
@@ -660,10 +674,18 @@ export class RenderColours {
       // ISO 32000-1:2008, 8.6.5.6: the Default space in the ColorSpace subdictionary of the current resources "shall be used as the colour space for the operation currently being performed"; it is resolved with no Default space of its own.
       // The ColorSpace dictionary belongs to the resources, which the space does not hold, so only the Default space read from it counts.
       const value = this.within(undefined, () => dictionaryOf(this.read(resources?.get(COLOR_SPACE)))?.get(DEFAULT_KEYS[family]));
-      // A named space's Default space is named by its key in the ColorSpace dictionary and its reference, if any.
+      // A named space's Default space is named by its key in the ColorSpace dictionary and its reference, or one that is not an indirect object by its key and the content stream whose resources list it, since streams may each list a different Default space.
       const key = `/${latin1(DEFAULT_KEYS[family])}`;
-      const label = value?.kind === 'reference' ? `${key} (${String(value.objectNumber)} ${String(value.generation)} R)` : key;
-      const naming = this.naming === undefined ? undefined : () => label;
+      const { stream } = this;
+      const referenced = value?.kind === 'reference' ? `${key} (${String(value.objectNumber)} ${String(value.generation)} R)` : undefined;
+      const naming =
+        this.naming === undefined
+          ? undefined
+          : referenced !== undefined
+            ? () => referenced
+            : stream === undefined
+              ? () => key
+              : () => `${key}, which has no object number, in ${stream()}`;
       const used = this.named(naming, () => {
         // The Default space's own object is read and counted in its part, so that a Default space refused for it is ignored as one past the bound in what it reads.
         const resolved = this.part(() => {

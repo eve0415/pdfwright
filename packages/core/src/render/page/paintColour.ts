@@ -201,10 +201,15 @@ export class PaintColours {
 
   /**
    * The space of `use` resolved, its warnings named as `spaceName` names it, those raised since forwarded.
-   * `event` is the paint that names the space, if any, whose content stream names a space that is not an indirect object.
+   * `event` is the paint that names the space, if any, whose content stream names a space, or a Default space replacing it, that is not an indirect object.
    */
   private resolve(use: ColorSpaceUse, resources: PdfDictionaryEntries | undefined, event?: PaintEvent): ReturnType<RenderColours['resolve']> {
-    const space = this.colours.resolve(use.space, resources, this.spaceName(use, event));
+    const name = this.spaceName(use, event);
+    const space = this.colours.resolve(
+      use.space,
+      resources,
+      name === undefined ? undefined : { name, stream: event === undefined ? undefined : () => this.holding(event).description },
+    );
     this.drain();
     return space;
   }
@@ -312,7 +317,7 @@ export class PaintColours {
       this.warn('shading-approximated', subject, `${object} is drawn in one flat colour`);
       const shading = dictionary?.get(SHADING);
       const shadingUse = painted.kind === 'listed' ? paintedUse : this.shadingSpace(shading);
-      return shadingUse === undefined ? undefined : this.shadingColour(shading, shadingUse, resources, true);
+      return shadingUse === undefined ? undefined : this.shadingColour(shading, shadingUse, resources, true, undefined, event);
     }
     return undefined;
   }
@@ -328,7 +333,7 @@ export class PaintColours {
 
   /**
    * The one colour a shading is drawn in, in its ColorSpace `use` resolved against `resources`, or undefined when the space paints nothing: for types 1 to 3 its Function at the middle of its Domain (for type 1 the centre of the Domain rectangle, [0 1 0 1] by default; for types 2 and 3 (t0 + t1) / 2 of [0 1] by default), each evaluation charged as the content interpreter charges a function's; for types 4 to 7 the Background of a shading pattern when it has one (ISO 32000-1:2008, 8.7.4.5.1, Table 78: Background applies only to a shading pattern), else sRGB 128 128 128.
-   * `reference` is the indirect object the shading was read from, if any, under which its functions are kept.
+   * `reference` is the indirect object the shading was read from, if any, under which its functions are kept; `event` is the paint, if any, whose content stream names a Default space that is not an indirect object in a warning.
    * A shading that cannot be read throws ParseError.
    */
   shadingColour(
@@ -337,6 +342,7 @@ export class PaintColours {
     resources: PdfDictionaryEntries | undefined,
     pattern: boolean,
     reference: PdfReference | undefined = shading?.kind === 'reference' ? shading : undefined,
+    event?: PaintEvent,
   ): Srgb | undefined {
     const object = this.read(shading);
     const dictionary = object?.kind === 'stream' ? object.dictionary : dictionaryOf(object);
@@ -344,7 +350,7 @@ export class PaintColours {
       throw new ParseError('the shading is not a dictionary or stream', 0);
     }
     const type = numberOf(this.read(dictionary.get(SHADING_TYPE)));
-    const space = this.resolve(use, resources);
+    const space = this.resolve(use, resources, event);
     if (space.kind !== 'colour') {
       return undefined;
     }

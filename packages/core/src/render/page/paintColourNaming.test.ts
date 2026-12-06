@@ -42,8 +42,8 @@ const RED = Array.from({ length: 12 }, () => '255,0,0,255');
 const UNUSABLE_PROFILE: TestObject = { number: 103, body: streamBody('/N 3/Alternate/DeviceRGB', 'not a profile') };
 
 // The processed bytes the glyph page charges, with the page's Font entry `font` and LARGE_FONTS among its objects.
-const spent = (font: string): number => {
-  const document = loadDocument(glyphPage('/CS0 cs 1 0 0 sc', '/ColorSpace<</CS0/DeviceRGB>>', font, [LARGE_FONTS]));
+const spent = (font: string, paint = '/CS0 cs 1 0 0 sc', resources = '/ColorSpace<</CS0/DeviceRGB>>'): number => {
+  const document = loadDocument(glyphPage(paint, resources, font, [LARGE_FONTS]));
   const budget = createBudget([document]);
   budget.run(() => renderPage(document, 0, { size: PPI_72 }));
   return budget.processedBytes.spent;
@@ -103,5 +103,80 @@ describe('the name of a colour space in a Type 3 glyph', () => {
         },
       ],
     });
+  });
+});
+
+// A form, object `number`, that fills the 4 by 3 page in the colour `paint` sets, with `colorSpaces` as its ColorSpace resources and `patterns` as its Pattern resources.
+const form = (number: number, paint: string, colorSpaces: string, patterns = ''): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[0 0 4 3]/Resources<</ColorSpace<<${colorSpaces}>>/Pattern<<${patterns}>>>>`, `${paint} 0 0 4 3 re f`),
+});
+
+// A page that draws `drawn` of the forms Fm1, object 100, and Fm2, object 101.
+const formsPage = (drawn: string, first: TestObject, second: TestObject, objects: ReadonlyArray<TestObject> = []): RenderedPage =>
+  render(
+    textPdfBytes({
+      pages: [{ content: drawn, resources: '/XObject<</Fm1 100 0 R/Fm2 101 0 R>>', entries: '/CropBox[0 0 4 3]' }],
+      objects: [first, second, ...objects],
+    }),
+  );
+
+const unusableDefault = (subject: string) => ({
+  kind: 'default-space-unusable',
+  detail: `colour space ${subject}: the Default space for DeviceRGB is not a colour space of 3 components`,
+});
+
+describe('the name of a Default space', () => {
+  it('names a Default space with no object number by the stream whose resources list it, so that those of two forms give two warnings', () => {
+    const page = formsPage('/Fm1 Do /Fm2 Do', form(100, '1 0 0 rg', '/DefaultRGB/DeviceGray'), form(101, '1 0 0 rg', '/DefaultRGB/DeviceCMYK'));
+    expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({
+      pixels: RED,
+      warnings: [
+        unusableDefault('/DefaultRGB, which has no object number, in form /Fm1 (100 0 R)'),
+        unusableDefault('/DefaultRGB, which has no object number, in form /Fm2 (101 0 R)'),
+      ],
+    });
+  });
+
+  it('gives one warning for a Default space with no object number in a form drawn twice', () => {
+    expect(formsPage('/Fm1 Do /Fm1 Do', form(100, '1 0 0 rg', '/DefaultRGB/DeviceGray'), form(101, '', '')).warnings).toStrictEqual([
+      unusableDefault('/DefaultRGB, which has no object number, in form /Fm1 (100 0 R)'),
+    ]);
+  });
+
+  it('gives one warning for one indirect Default space that two forms list', () => {
+    const page = formsPage('/Fm1 Do /Fm2 Do', form(100, '1 0 0 rg', '/DefaultRGB 102 0 R'), form(101, '1 0 0 rg', '/DefaultRGB 102 0 R'), [
+      { number: 102, body: '/DeviceGray' },
+    ]);
+    expect(page.warnings).toStrictEqual([unusableDefault('/DefaultRGB (102 0 R)')]);
+  });
+
+  it('names the Default space of the shading of a shading pattern with no object number by the stream whose resources list it', () => {
+    const pattern =
+      '/P0<</PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 1 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>>>';
+    const page = formsPage(
+      '/Fm1 Do /Fm2 Do',
+      form(100, '/Pattern cs /P0 scn', '/DefaultRGB/DeviceGray', pattern),
+      form(101, '/Pattern cs /P0 scn', '/DefaultRGB/DeviceCMYK', pattern),
+    );
+    expect(page.warnings.filter(({ kind }) => kind === 'default-space-unusable')).toStrictEqual([
+      unusableDefault('/DefaultRGB, which has no object number, in form /Fm1 (100 0 R)'),
+      unusableDefault('/DefaultRGB, which has no object number, in form /Fm2 (101 0 R)'),
+    ]);
+  });
+
+  it('names a Default space with no object number in a Type 3 glyph by the font alone when the Font resources of the page cannot be read', () => {
+    const page = render(glyphPage('1 0 0 rg', '/ColorSpace<</DefaultRGB/DeviceGray>>', UNREADABLE_FONTS, [BROKEN]));
+    expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({
+      pixels: RED,
+      warnings: [unusableDefault('/DefaultRGB, which has no object number, in the glyph procedures of font 100 0 R')],
+    });
+  });
+
+  // The Default space is usable, so no warning names it, and the Font resources are not read.
+  it('charges the same for a page whose device colour is replaced by a Default space with no object number, whether or not its Font resources list 2,000 fonts', () => {
+    const paint = '1 0 0 rg';
+    const resources = '/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>';
+    expect(spent('/Font 102 0 R', paint, resources)).toBe(spent('', paint, resources));
   });
 });
