@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { decodeJpeg } from '../../jpeg/decodeJpeg.ts';
 import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
 import { CLEAR, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
-import { dcJpeg } from '../../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcJpeg, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an image covers whole holds the colour drawn with the alpha drawn: source alpha 255 × 255 × a / 255 over nothing composites to alpha a and the colour itself.
 
@@ -381,6 +381,139 @@ describe('soft masks', () => {
       streamObject(102, '/Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 2', Uint8Array.of(0xc0, 0xc0)),
     ]);
     expect([...page.rgba]).toStrictEqual(rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 77)], [CLEAR, withAlpha(COLOURS[3], 200)]));
+  });
+});
+
+// The warning of damage beside the placeholder, and of damage after which the rows are not drawn.
+const plain = (why: string) => ({ kind: 'image-damaged', detail: `image /Im1 (100 0 R) is damaged: ${why}`, reason: 'image-truncated' });
+const rowsAfter = (why: string) => plain(`the rows after its damage are not drawn: ${why}`);
+
+describe('damage to both an image and its mask', () => {
+  // A 2 by 4 grey image drawn at its size beside a 2 by 4 SMask, read row by row in step, each image row before the mask's; each stream's data holds its first `rows` rows.
+  const GREYS = [10, 20, 30, 40, 50, 60, 70, 80];
+  const ALPHAS = [255, 200, 150, 100, 90, 60, 30, 250];
+  const IMAGE = '/Width 2/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8';
+  const drawCut = (imageRows: number, maskRows: number, clip = '') =>
+    renderImagePage({
+      width: 2,
+      height: 4,
+      content: `${clip}2 0 0 4 0 0 cm /Im1 Do`,
+      objects: [
+        imageObject(100, `${IMAGE}/SMask 101 0 R`, Uint8Array.from(GREYS.slice(0, imageRows * 2))),
+        softMask(101, '/Width 2/Height 4/BitsPerComponent 8', Uint8Array.from(ALPHAS.slice(0, maskRows * 2))),
+      ],
+    });
+  const FIRST: ReadonlyArray<Rgba> = [
+    [10, 10, 10, 255],
+    [20, 20, 20, 200],
+  ];
+  const SECOND: ReadonlyArray<Rgba> = [
+    [30, 30, 30, 150],
+    [40, 40, 40, 100],
+  ];
+  const NONE: ReadonlyArray<Rgba> = [CLEAR, CLEAR];
+  const GREY: ReadonlyArray<Rgba> = [PLACEHOLDER, PLACEHOLDER];
+
+  it.each([
+    ['row 0', 'row 0', 0, 0, rgbaRows(GREY, GREY, GREY, GREY), [plain('the data ends at row 0'), plain('its soft mask: the data ends at row 0')]],
+    ['row 0', 'row 2', 0, 2, rgbaRows(GREY, GREY, GREY, GREY), [plain('the data ends at row 0'), plain('its soft mask: the data ends at row 2')]],
+    ['row 2', 'row 0', 2, 0, rgbaRows(GREY, GREY, GREY, GREY), [plain('its soft mask: the data ends at row 0'), plain('the data ends at row 2')]],
+    // At row 2 the image's row is read first, so its damage is found first.
+    ['row 2', 'row 2', 2, 2, rgbaRows(FIRST, SECOND, NONE, NONE), [rowsAfter('the data ends at row 2'), rowsAfter('its soft mask: the data ends at row 2')]],
+    ['row 2', 'row 1', 2, 1, rgbaRows(FIRST, NONE, NONE, NONE), [rowsAfter('its soft mask: the data ends at row 1'), rowsAfter('the data ends at row 2')]],
+    ['row 2', 'row 3', 2, 3, rgbaRows(FIRST, SECOND, NONE, NONE), [rowsAfter('the data ends at row 2'), rowsAfter('its soft mask: the data ends at row 3')]],
+    ['row 0', 'no row', 0, 4, rgbaRows(GREY, GREY, GREY, GREY), [plain('the data ends at row 0')]],
+    ['row 2', 'no row', 2, 4, rgbaRows(FIRST, SECOND, NONE, NONE), [rowsAfter('the data ends at row 2')]],
+  ] as const)(
+    'draws the rows before the first damage and reports each damage, for an image whose data ends at %s and an SMask of its size whose data ends at %s',
+    (_image, _mask, imageRows, maskRows, rgba, warnings) => {
+      const page = drawCut(imageRows, maskRows);
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba, warnings });
+    },
+  );
+
+  it.each([
+    [1, [plain('the data ends at row 0'), plain('its soft mask: the data ends at row 1')]],
+    [2, [plain('the data ends at row 0')]],
+  ] as const)(
+    "reads the mask on after the image's damage only to the row after the last one its covered pixels reach, finding the damage of a mask whose data holds %i rows",
+    (maskRows, warnings) => {
+      // The clip leaves the image's top row of pixels, whose centres fall in sample row 0: the rows read are row 0 and the one after it (windowSpan), so a mask whose data ends at row 1 is found damaged and one whose data ends at row 2 is not.
+      const page = drawCut(0, maskRows, '0 3 2 1 re W n ');
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: rgbaRows(GREY, NONE, NONE, NONE), warnings });
+    },
+  );
+
+  it("reports the damage of a Mask stream of the image's size beside the image's own, naming the mask", () => {
+    const page = renderImagePage({
+      width: 2,
+      height: 4,
+      content: '2 0 0 4 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, `${IMAGE}/Mask 101 0 R`, new Uint8Array(0)),
+        streamObject(101, '/Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 4', new Uint8Array(0)),
+      ],
+    });
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows(GREY, GREY, GREY, GREY),
+      warnings: [plain('the data ends at row 0'), plain('its mask: the data ends at row 0')],
+    });
+  });
+
+  it.each([
+    // The 4 by 4 SMask is read after the image's rows, on a grid of its own, whether or not any row of the image was read.
+    ['its data ends at row 0 and its mask at row 0', 0, 0, [plain('the data ends at row 0'), plain('its soft mask: the data ends at row 0')]],
+    ['its data ends at row 0 and its mask at row 2', 0, 2, [plain('the data ends at row 0'), plain('its soft mask: the data ends at row 2')]],
+    ['its data ends at row 1 and its mask at row 0', 1, 0, [plain('the data ends at row 1'), plain('its soft mask: the data ends at row 0')]],
+  ] as const)('draws the placeholder and reports each damage for an image with an SMask of another size when %s', (_name, imageRows, maskRows, warnings) => {
+    const page = drawMasked(
+      '/SMask 101 0 R',
+      [softMask(101, '/Width 4/Height 4/BitsPerComponent 8', new Uint8Array(maskRows * 4).fill(200))],
+      SAMPLES.subarray(0, imageRows * 6),
+    );
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: rgbaRows(GREY, GREY), warnings });
+  });
+
+  it("reports the image's damage before its first row beside a limit its SMask of another size meets as it is opened", () => {
+    // The 8 by 8 JPEG mask's 70,000 entropy-coded bytes pass its 16 × 64 + 65,536 = 66,560 decoding steps as it is opened, after the image's rows.
+    const mask = jpeg(
+      [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 8, width: 8, components: [[1, 0x11, 0]] }), sos([[1, 0x00]])],
+      Array.from({ length: 70_000 }, () => 0),
+    );
+    const page = drawMasked('/SMask 101 0 R', [softMask(101, '/Width 8/Height 8/BitsPerComponent 8/Filter/DCTDecode', mask)], new Uint8Array(0));
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows(GREY, GREY),
+      warnings: [
+        plain('the data ends at row 0'),
+        {
+          kind: 'image-over-limit',
+          detail: 'image /Im1 (100 0 R) is not drawn: its soft mask: JPEG decoding exceeds maxDecodeSteps',
+          reason: 'max-decode-steps',
+        },
+      ],
+    });
+  });
+
+  // JPEG data that does not start with the SOI marker fails as its headers are read, when the stream is opened (ITU-T T.81, B.2.1). The other stream's data is empty, damage of its own were it read.
+  const NO_SOI = Uint8Array.of(0, 0, 0, 0);
+  const EMPTY = new Uint8Array(0);
+  it.each([
+    ['the image', '/Filter/DCTDecode', NO_SOI, '', EMPTY, 'invalid JPEG: missing start of image'],
+    ['its SMask of its size', '', EMPTY, '/Filter/DCTDecode', NO_SOI, 'its soft mask: invalid JPEG: missing start of image'],
+  ] as const)('draws the placeholder without reading the other stream when %s cannot be opened', (_name, imageFilter, imageData, maskFilter, maskData, why) => {
+    const page = renderImagePage({
+      width: 2,
+      height: 4,
+      content: '2 0 0 4 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, `${IMAGE}${imageFilter}/SMask 101 0 R`, imageData),
+        softMask(101, `/Width 2/Height 4/BitsPerComponent 8${maskFilter}`, maskData),
+      ],
+    });
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows(GREY, GREY, GREY, GREY),
+      warnings: [{ kind: 'image-damaged', detail: `image /Im1 (100 0 R) is damaged: ${why}`, reason: 'image-invalid' }],
+    });
   });
 });
 

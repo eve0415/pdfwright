@@ -94,6 +94,7 @@ const expectedInputs = {
   softMaskSource: 'b2b9d72d65dbdd9fce651695f09d0e26dea210d8b31491bd22daedb456a740cc',
   smallSoftMaskSource: 'ef524bf1a0c36860c88d73451537532cb60835acf385a3f857a2c19b0837c527',
   damagedSoftMaskSource: 'a3dfe97f05ab9f74f2e931b2016d11a0f1afc0ad746a10a8443fe8f0718a8e2e',
+  damagedImageSoftMaskSource: 'e95fb0467a61bd6c1bbff2e2118b939c507a03a9b445cf535e01cf23e41712c2',
   undecodableSoftMaskSource: '8139cc9c46f8822ff52868769e6a1c26ae459732807095b6ef468d82adb02be8',
   rgbSoftMaskSource: '076af157efda919d43e23f5121a03e931a90c1d96994723c40988b28db5695cd',
   d1ColourImageSource: 'fa910bba35cd305a91334829130efc4a4e2db5f36c6f279cbf9e10683853f79a',
@@ -1104,6 +1105,25 @@ const damagedSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// The image of softMaskSource, unfiltered and its data cut after its first row, with an unfiltered SMask of its size whose data is cut after its third: after the image's damage the mask is read on, each row charged, up to its third row, where its own damage is found.
+const damagedImageSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
+    {
+      number: 10,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R',
+        latin1Text(Uint8Array.from({ length: 18 }, (_, index) => (index * 29 + 3) % 256)),
+      ),
+    },
+    {
+      number: 11,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8',
+        latin1Text(Uint8Array.from({ length: 18 }, (_, index) => (index * 71 + 40) % 256)),
+      ),
+    },
+  ]);
+
 // The image of softMaskSource with an SMask, object 11, whose `entries` refuse it before any stream is read: an image drawn as the placeholder charges no row of its own or of its mask.
 const refusedSoftMaskSource = (entries: string, data: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
@@ -1506,6 +1526,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     softMaskSource: softMaskSource(6, 4),
     smallSoftMaskSource: softMaskSource(3, 2),
     damagedSoftMaskSource: damagedSoftMaskSource(),
+    damagedImageSoftMaskSource: damagedImageSoftMaskSource(),
     undecodableSoftMaskSource: refusedSoftMaskSource(
       '/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode',
       Uint8Array.of(0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20),
@@ -1733,6 +1754,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.softMaskImageBytes': drawnImageBytes(inputs.softMaskSource),
     'renderPage.smallSoftMask': drawn(inputs.smallSoftMaskSource),
     'renderPage.damagedSoftMask': rendered(inputs.damagedSoftMaskSource),
+    'renderPage.damagedImageSoftMask': rendered(inputs.damagedImageSoftMaskSource),
     'renderPage.undecodableSoftMask': rendered(inputs.undecodableSoftMaskSource),
     'renderPage.rgbSoftMask': rendered(inputs.rgbSoftMaskSource),
     'renderPage.d1ColourImage': rendered(inputs.d1ColourImageSource),

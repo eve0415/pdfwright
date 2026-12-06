@@ -93,6 +93,7 @@
     "renderPage.softMaskImageBytes": 96,
     "renderPage.smallSoftMask": 6843,
     "renderPage.damagedSoftMask": 6667,
+    "renderPage.damagedImageSoftMask": 5554,
     "renderPage.undecodableSoftMask": 5678,
     "renderPage.rgbSoftMask": 5389,
     "renderPage.d1ColourImage": 9088,
