@@ -92,6 +92,7 @@
     "renderPage.softMaskImageBytes": 96,
     "renderPage.smallSoftMask": 6811,
     "renderPage.damagedSoftMask": 6635,
+    "renderPage.cutJpeg": 11972,
     "renderPage.parentChain": 9317,
     "renderPage.repeatedGlyph": 7994,
     "renderPage.textClipGlyphs": 13794,

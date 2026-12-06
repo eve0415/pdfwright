@@ -33,7 +33,7 @@ import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?i
 
 import expected from './chargeRevisionCharges.json';
 import { imageJpeg } from './document/encodedImageFixture.ts';
-import { AC_EOB, DC_CATEGORIES, dcBits, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 
@@ -93,6 +93,7 @@ const expectedInputs = {
   softMaskSource: 'b2b9d72d65dbdd9fce651695f09d0e26dea210d8b31491bd22daedb456a740cc',
   smallSoftMaskSource: 'ef524bf1a0c36860c88d73451537532cb60835acf385a3f857a2c19b0837c527',
   damagedSoftMaskSource: 'a3dfe97f05ab9f74f2e931b2016d11a0f1afc0ad746a10a8443fe8f0718a8e2e',
+  cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
@@ -825,6 +826,15 @@ const chainedJpegSource = (): Uint8Array<ArrayBuffer> =>
     imageObject('/Width 8/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/ASCIIHexDecode/DCTDecode]', latin1Bytes(`${imageJpeg(1).toHex()}>`)),
   ]);
 
+// A grey baseline JPEG of 16 by 24 samples, three MCU rows of two 8 by 8 blocks, whose data is cut after 6 of its 8 entropy-coded bytes, inside MCU row 2: MCU rows 0 and 1 are charged, decoded and drawn, and row 2 is charged before its decoding fails.
+const cutJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 24 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
+      dcJpeg({ width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] }).subarray(0, 155),
+    ),
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1187,6 +1197,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     softMaskSource: softMaskSource(6, 4),
     smallSoftMaskSource: softMaskSource(3, 2),
     damagedSoftMaskSource: damagedSoftMaskSource(),
+    cutJpegSource: cutJpegSource(),
     parentChainSource: parentChainSource(),
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
@@ -1386,6 +1397,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.softMaskImageBytes': drawnImageBytes(inputs.softMaskSource),
     'renderPage.smallSoftMask': drawn(inputs.smallSoftMaskSource),
     'renderPage.damagedSoftMask': rendered(inputs.damagedSoftMaskSource),
+    'renderPage.cutJpeg': rendered(inputs.cutJpegSource),
     'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),

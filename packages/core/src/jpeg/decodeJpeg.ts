@@ -197,6 +197,8 @@ interface ParserState {
   readonly scanned: Array<boolean>;
   /** Whether a marker segment has been read since the last scan's entropy-coded data. */
   segmentAfterScan: boolean;
+  /** Whether the data ended inside the first scan's entropy-coded data, which ends the image there. */
+  endedAtData: boolean;
   steps: WorkBudget;
   /** The steps of marker segments, fill bytes and tables, every step but the entropy-coded bytes, which `steps` also counts. */
   segmentSteps: WorkBudget;
@@ -222,6 +224,8 @@ interface Limits {
   readonly maxCoefficientBytes: number;
   readonly maxScans: number;
   readonly maxDecodeSteps: number | undefined;
+  /** Whether data that ends inside a scan's entropy-coded data ends the scan there, for decodeJpegRows, whose caller draws the rows decoded before the end. */
+  readonly endsAtData: boolean;
 }
 
 // Fixed constants and evaluation order make IDCT rounding repeatable across runtimes.
@@ -549,15 +553,17 @@ const progressiveHeader = (data: ByteView, bounds: SegmentBounds, state: ParserS
 };
 
 interface ScanExtent {
-  /** The offset of the marker that ends the entropy-coded data. */
+  /** The offset of the marker that ends the entropy-coded data, or of the end of the data when `marker` is undefined. */
   readonly end: number;
-  readonly marker: number;
+  /** The marker that ends the entropy-coded data, undefined when the data ends first. */
+  readonly marker: number | undefined;
   readonly restarts: number;
   readonly invalidSkippedOffset: number | undefined;
 }
 
 // The walk stops one byte past the steps left, so entropy-coded data longer than the budget is refused without being read to its end.
-const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterval: number, maxSkippedRestarts?: number): ScanExtent => {
+// With `endsAtData`, data that ends inside the entropy-coded data, or on a 0xFF byte whose marker code is missing, ends the scan there instead of being refused.
+const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterval: number, endsAtData: boolean, maxSkippedRestarts?: number): ScanExtent => {
   const stop = Math.min(data.length, start + (steps.limit - steps.used) + 1);
   // ITU-T T.81 (1992), B.1.1.2, B.1.1.5 and B.2.1: FF00 is entropy data, RSTm separates intervals and may follow fill bytes, and any other marker ends the scan.
   let restarts = 0;
@@ -642,6 +648,9 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
     if (markerPosition === stop && stop < data.length && byteAt(data, markerPosition) === 0xff) {
       break;
     }
+    if (endsAtData && markerPosition >= data.length) {
+      return { end: position, marker: undefined, restarts, invalidSkippedOffset };
+    }
     marker ??= byte(data, markerPosition);
     if (marker === 0 || (marker >= 0xd0 && marker <= 0xd7)) {
       if (maxSkippedRestarts !== undefined && invalidSkippedOffset === undefined) {
@@ -657,7 +666,10 @@ const scanEnd = (data: ByteView, start: number, steps: WorkBudget, restartInterv
     }
     return { end: position, marker, restarts, invalidSkippedOffset };
   }
-  // The bytes walked are charged first, so data past the steps left is refused as work rather than reported as truncated.
+  // The bytes walked are charged first, so data past the steps left is refused as work rather than reported as truncated; data that ends within them ends the scan when `endsAtData`, and its bytes are charged as a scan's are.
+  if (endsAtData && stop === data.length) {
+    return { end: stop, marker: undefined, restarts, invalidSkippedOffset };
+  }
   steps.charge(stop - start);
   return invalid(data.length, 'missing end of image', 'image-truncated');
 };
@@ -1119,10 +1131,16 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
   if (blockSize === 1 && progressive !== undefined && progressive.spectralStart > 0) {
     maxSkippedRestarts = restartInterval === 0 ? 0 : Math.floor((scanBlocks(frame, components) - 1) / restartInterval);
   }
-  const { end, marker, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, restartInterval, maxSkippedRestarts);
+  const { end, marker, restarts, invalidSkippedOffset } = scanEnd(data, start, state.steps, restartInterval, limits.endsAtData, maxSkippedRestarts);
   state.steps.charge(end - start);
   let next = end;
-  if (marker === 0xdc) {
+  if (marker === undefined) {
+    // Only a sequential frame whose first scan codes every component of a frame of known height gives rows as its scan is decoded; any other frame needs data past this scan before its first row.
+    if (!first || sequential === undefined || sequential.length !== count || frame.height === 0) {
+      return invalid(data.length, 'missing end of image', 'image-truncated');
+    }
+    state.endedAtData = true;
+  } else if (marker === 0xdc) {
     next = defineNumberOfLines({ state, data, end, frame, limits });
   } else if (frame.height === 0) {
     // ITU-T T.81 (1992), B.2.2 and B.2.5: DNL is mandatory when Y = 0.
@@ -1283,6 +1301,7 @@ const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: bo
     maxCoefficientBytes: positiveInteger(options.maxCoefficientBytes, 32 * 1024 * 1024, 'maxCoefficientBytes'),
     maxScans: positiveInteger(options.maxScans, 500, 'maxScans'),
     maxDecodeSteps: requestedSteps === undefined ? undefined : positiveInteger(requestedSteps, 0, 'maxDecodeSteps'),
+    endsAtData: rowByRow,
   };
   const requestedTransform: unknown = options.colorTransform;
   if (requestedTransform !== undefined && requestedTransform !== 0 && requestedTransform !== 1) {
@@ -1309,6 +1328,7 @@ const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: bo
     scans: [],
     scanned: [],
     segmentAfterScan: false,
+    endedAtData: false,
     steps: decodeSteps(limits.maxDecodeSteps ?? BASE_DECODE_STEPS, 0),
     segmentSteps: decodeSteps(limits.maxDecodeSteps ?? BASE_DECODE_STEPS, 0),
   };
@@ -1338,6 +1358,9 @@ const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: bo
     chargeSegments(state, 1);
     if (current.marker === 0xda) {
       position = indexScan({ state, data, bounds, limits });
+      if (state.endedAtData) {
+        return finishImage({ state, data, position: data.length, limits, scale, colorTransform: requestedTransform });
+      }
       continue;
     }
     const before = state.frame;
@@ -1374,8 +1397,9 @@ export interface RowByRowJpeg {
 }
 
 /**
- * Reads a JPEG as decodeJpeg does, with the same options, limits and errors, for a caller that takes each row `rows` yields as it is yielded and keeps none of them: its output samples are not bounded by `maxDecodedBytes`, since such a caller holds one MCU row at a time, `bandBytes`, which `maxRowBytes` bounds, beside the coefficient buffer of a progressive frame or a sequential frame in several scans, which `maxCoefficientBytes` bounds. `maxDecodedBytes` still bounds the ICC profile reassembled from APP2 segments.
+ * Reads a JPEG as decodeJpeg does, with the same options and limits, and the same errors but for data cut short (below), for a caller that takes each row `rows` yields as it is yielded and keeps none of them: its output samples are not bounded by `maxDecodedBytes`, since such a caller holds one MCU row at a time, `bandBytes`, which `maxRowBytes` bounds, beside the coefficient buffer of a progressive frame or a sequential frame in several scans, which `maxCoefficientBytes` bounds. `maxDecodedBytes` still bounds the ICC profile reassembled from APP2 segments.
  * A frame of height 0 takes its height from DNL within the 65535-line format limit alone.
+ * Data that ends inside the entropy-coded data of a sequential frame in one scan, short of its EOI marker, ends the scan there instead of being refused: `rows` yields the rows of every MCU row decoded before the end and then throws ParseError `image-truncated`, or every row when the data holds the whole scan. A progressive frame, or one in several scans, cut short is refused as decodeJpeg refuses it.
  */
 export const decodeJpegRows = (input: StreamBytes, options: DecodeJpegOptions = {}): RowByRowJpeg => {
   const jpeg = decodeWith(input, options, true);

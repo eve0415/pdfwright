@@ -155,6 +155,22 @@ describe('filters that are not decoded', () => {
   });
 });
 
+// A 16 by 24 grey JPEG of three MCU rows of two flat 8 by 8 blocks, greys 148 and 113, 163 and 151, 160 and 190; its entropy-coded data starts at offset 149, and its first 6 bytes hold MCU rows 0 and 1 whole but not row 2.
+const CUT_JPEG = dcJpeg({ width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] });
+
+const drawJpeg = (data: Uint8Array) =>
+  renderImagePage({
+    width: 16,
+    height: 24,
+    content: '16 0 0 24 0 0 cm /Im1 Do',
+    objects: [imageObject(100, '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', data)],
+  });
+
+// Eight rows of the 16 by 24 page: 8 pixels of each of an MCU row's two greys.
+const band = (left: number, right: number): Array<Array<Rgba>> =>
+  Array.from({ length: 8 }, () => [...Array.from({ length: 8 }, () => grey(left)), ...Array.from({ length: 8 }, () => grey(right))]);
+const CLEAR_BAND = Array.from({ length: 8 }, () => Array.from({ length: 16 }, () => CLEAR));
+
 describe('damaged data', () => {
   it.each([
     ['no filter', '', SAMPLES.subarray(0, 15)],
@@ -188,6 +204,21 @@ describe('damaged data', () => {
     const page = drawRows(filter, data);
     expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.slice(0, 2).map(pixelsOf), [CLEAR, CLEAR], [CLEAR, CLEAR]));
     expect(page.warnings).toStrictEqual([damagedWarning('partial')]);
+  });
+
+  describe('DCTDecode', () => {
+    it('draws the whole MCU rows a JPEG decodes before its data ends short of its EOI marker, and leaves the rest undrawn', () => {
+      expect([...drawJpeg(CUT_JPEG).rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+      const page = drawJpeg(CUT_JPEG.subarray(0, 155));
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...CLEAR_BAND));
+      expect(page.warnings).toStrictEqual([damagedWarning('partial', 'image-truncated')]);
+    });
+
+    it('draws the placeholder for a JPEG cut inside its headers', () => {
+      const page = drawJpeg(CUT_JPEG.subarray(0, 30));
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...Array.from({ length: 24 }, () => Array.from({ length: 16 }, () => PLACEHOLDER))));
+      expect(page.warnings).toStrictEqual([damagedWarning('placeholder', 'image-truncated')]);
+    });
   });
 
   it('draws the placeholder for data that ends before its first row', () => {

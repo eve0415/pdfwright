@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { dcJpeg } from '../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../testing/jpegFixture.ts';
 
 import { decodeJpeg, decodeJpegRows } from './decodeJpeg.ts';
 
@@ -46,5 +47,134 @@ describe('decodeJpegRows', () => {
     expect(decodeJpegRows(SAMPLED)).toMatchObject({ bandBytes: 2 * 6 * 64 + 72, bandRows: 16 });
     // At eighth scale a block is one sample: 2 × 6 bytes and one output row of 3 × 3 bytes, over 2 rows.
     expect(decodeJpegRows(SAMPLED, { scale: 'eighth' })).toMatchObject({ bandBytes: 2 * 6 + 9, bandRows: 2 });
+  });
+});
+
+// A 16 by 24 grey JPEG in one sequential scan, three MCU rows of two 8 by 8 blocks, whose greys are 148 and 113, 163 and 151, 160 and 190. Its eight entropy-coded bytes begin at offset 149 and EOI follows them at 157; the blocks' codes end after 10, 21, 32, 41, 50 and 60 bits, so the data's first 3 bytes hold MCU row 0 whole, its first 5 the first block of row 1 too, and its first 6 rows 0 and 1 whole.
+const CUT_DIFFERENCES = [20, -35, 50, -12, 9, 30];
+const WHOLE = dcJpeg({ width: 16, height: 24, differences: CUT_DIFFERENCES });
+const ENTROPY_START = 149;
+
+/** The rows an iteration yields before it throws, and what it throws, undefined when it ends. */
+interface RowsRead {
+  readonly rows: Array<Array<number>>;
+  readonly error: unknown;
+}
+
+const rowsBeforeError = (rows: Iterable<Uint8Array>): RowsRead => {
+  const read: Array<Array<number>> = [];
+  try {
+    for (const row of rows) {
+      read.push([...row]);
+    }
+  } catch (error: unknown) {
+    return { rows: read, error };
+  }
+  return { rows: read, error: undefined };
+};
+
+// A sequential scan of one component of one 8 by 8 block holding a DC difference, whose AC coefficients end at once.
+const oneBlockScan = (id: number, difference: number): Array<number> => [...sos([[id, 0x00]]), ...entropyBytes(`${dcBits(difference)}0`)];
+
+// One output row of the 16 by 24 image: 8 samples of each of its MCU row's two greys.
+const greyRow = (left: number, right: number): Array<number> => [...Array.from({ length: 8 }, () => left), ...Array.from({ length: 8 }, () => right)];
+const WHOLE_ROWS = [
+  ...Array.from({ length: 8 }, () => greyRow(148, 113)),
+  ...Array.from({ length: 8 }, () => greyRow(163, 151)),
+  ...Array.from({ length: 8 }, () => greyRow(160, 190)),
+];
+
+describe('decodeJpegRows on data that ends before its EOI marker', () => {
+  it('decodes the uncut image to the greys its DC terms give', () => {
+    expect(WHOLE.subarray(ENTROPY_START - 2, ENTROPY_START)).toStrictEqual(Uint8Array.of(0x3f, 0));
+    expect(WHOLE.subarray(ENTROPY_START + 8)).toStrictEqual(Uint8Array.of(0xff, 0xd9));
+    expect(rowsOf(decodeJpegRows(WHOLE).jpeg.rows())).toStrictEqual(WHOLE_ROWS);
+  });
+
+  it.each([
+    ['inside the second MCU row, before its first block ends', 3, 8],
+    ['inside the second MCU row, after its first block, which is not yielded', 5, 8],
+    ['inside the third MCU row', 6, 16],
+  ] as const)('yields the whole MCU rows before data cut %s, then throws image-truncated', (_where, kept, rows) => {
+    const cut = WHOLE.subarray(0, ENTROPY_START + kept);
+    const { jpeg } = decodeJpegRows(cut);
+    expect(jpeg.height).toBe(24);
+    const read = rowsBeforeError(jpeg.rows());
+    expect(read.rows).toStrictEqual(WHOLE_ROWS.slice(0, rows));
+    expect(read.error).toBeInstanceOf(ParseError);
+    expect(read.error).toMatchObject({ reason: 'image-truncated', offset: ENTROPY_START + kept });
+  });
+
+  it('leaves decodeJpeg refusing the cut data before any row, as missing its end of image', () => {
+    const cut = WHOLE.subarray(0, ENTROPY_START + 6);
+    expect(() => decodeJpeg(cut)).toThrow(ParseError);
+    expect(() => decodeJpeg(cut)).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: ENTROPY_START + 6 }));
+  });
+
+  it.each([
+    ['with no EOI marker', 8],
+    ['ending on the first byte of its EOI marker', 9],
+  ] as const)('yields every row of data whose entropy-coded data is whole %s, with no error', (_where, kept) => {
+    const { jpeg } = decodeJpegRows(WHOLE.subarray(0, ENTROPY_START + kept));
+    expect(rowsBeforeError(jpeg.rows())).toStrictEqual({ rows: WHOLE_ROWS, error: undefined });
+  });
+
+  it('yields the rows before data that ends on the 0xFF of a stuffed byte, then throws image-truncated', () => {
+    // A difference of 2047 codes as 1011 followed by eleven 1 bits (ITU-T T.81 (1992), F.1.2.1.1), which puts a 0xFF byte, stuffed with 0x00, at offset 152 after the 21 bits of MCU row 0.
+    const stuffed = dcJpeg({ width: 16, height: 24, differences: [20, -35, 2047, -2047, 9, 30] });
+    expect(stuffed.subarray(ENTROPY_START + 3, ENTROPY_START + 5)).toStrictEqual(Uint8Array.of(0xff, 0));
+    const read = rowsBeforeError(decodeJpegRows(stuffed.subarray(0, ENTROPY_START + 4)).jpeg.rows());
+    expect(read.rows).toStrictEqual(WHOLE_ROWS.slice(0, 8));
+    expect(read.error).toBeInstanceOf(ParseError);
+    expect(read.error).toMatchObject({ reason: 'image-truncated' });
+  });
+
+  it('yields the rows of the restart intervals before data cut inside a later interval, then throws image-truncated', () => {
+    // A restart interval of two MCUs, one MCU row: MCU row 0 in offsets 155 to 157, RST0, row 1 in 160 to 162, RST1, row 2 in 165 to 167. Each restart resets the DC prediction to 0 (ITU-T T.81 (1992), F.2.1.3.1), so the rows' greys are 148 and 113, 178 and 166, 137 and 167.
+    const restarted = dcJpeg({ width: 16, height: 24, differences: CUT_DIFFERENCES, interval: 2 });
+    expect([restarted[158], restarted[159], restarted[163], restarted[164]]).toStrictEqual([0xff, 0xd0, 0xff, 0xd1]);
+    const restartedRows = [
+      ...Array.from({ length: 8 }, () => greyRow(148, 113)),
+      ...Array.from({ length: 8 }, () => greyRow(178, 166)),
+      ...Array.from({ length: 8 }, () => greyRow(137, 167)),
+    ];
+    expect(rowsOf(decodeJpegRows(restarted).jpeg.rows())).toStrictEqual(restartedRows);
+    const read = rowsBeforeError(decodeJpegRows(restarted.subarray(0, 166)).jpeg.rows());
+    expect(read.rows).toStrictEqual(restartedRows.slice(0, 16));
+    expect(read.error).toBeInstanceOf(ParseError);
+    expect(read.error).toMatchObject({ reason: 'image-truncated', offset: 166 });
+  });
+
+  it('throws image-truncated before any row for data cut inside its headers', () => {
+    // Offset 30 lies inside the quantisation table, the first segment after SOI.
+    expect(() => decodeJpegRows(WHOLE.subarray(0, 30))).toThrow(ParseError);
+    expect(() => decodeJpegRows(WHOLE.subarray(0, 30))).toThrow(expect.objectContaining({ reason: 'image-truncated' }));
+  });
+
+  it('throws image-truncated before any row for a progressive frame cut inside its scan, whose rows come only after its last scan', () => {
+    // The same blocks in one progressive DC first scan: each block is its DC difference's code alone (ITU-T T.81 (1992), G.1.2.1).
+    const bits = CUT_DIFFERENCES.map(difference => dcBits(difference)).join('');
+    const progressive = jpeg(
+      [Q_EIGHT, DC_CATEGORIES, sof({ height: 24, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0x00]], [0, 0, 0])],
+      entropyBytes(bits),
+    );
+    expect(rowsOf(decodeJpegRows(progressive).jpeg.rows())).toStrictEqual(WHOLE_ROWS);
+    const cut = progressive.subarray(0, progressive.length - 4);
+    expect(() => decodeJpegRows(cut)).toThrow(ParseError);
+    expect(() => decodeJpegRows(cut)).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: cut.length }));
+  });
+
+  it('throws image-truncated before any row for a sequential frame in several scans cut inside its last scan', () => {
+    // Three components of one 8 by 8 block, each in a scan of its own; the last scan's two entropy-coded bytes are cut to one.
+    const components = [1, 2, 3].map(id => [id, 0x11, 0]);
+    const whole = jpeg(
+      [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 8, width: 8, components }), oneBlockScan(1, 20), oneBlockScan(2, -35), oneBlockScan(3, 50)],
+      [],
+    );
+    expect(decodeJpegRows(whole).jpeg.scans).toBe(3);
+    expect(whole.subarray(-2)).toStrictEqual(Uint8Array.of(0xff, 0xd9));
+    const cut = whole.subarray(0, whole.length - 3);
+    expect(() => decodeJpegRows(cut)).toThrow(ParseError);
+    expect(() => decodeJpegRows(cut)).toThrow(expect.objectContaining({ reason: 'image-truncated', offset: cut.length }));
   });
 });
