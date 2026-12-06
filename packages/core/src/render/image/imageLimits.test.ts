@@ -88,6 +88,39 @@ describe('the coefficients of one JPEG', () => {
       expect(page.warnings).toStrictEqual([overLimit('max-coefficient-bytes')]);
     });
   });
+
+  describe('drawn reduced eightfold onto a grid that is not square', () => {
+    // 32 by 16 grey samples, 4 by 2 data units in one DC first scan, whose differences make them 131, 126, 136, 137 over 130, 142, 140, 146; 128 coefficient bytes for each of the 8 data units at full scale, 2 at an eighth.
+    const WIDE = jpeg(
+      [Q_EIGHT, DC_CATEGORIES, sof({ height: 16, width: 32, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0x00]], [0, 0, 0])],
+      entropyBytes([3, -5, 10, 1, -7, 12, -2, 6].map(dcBits).join('')),
+    );
+    // Drawn into 4 by 2 pixels: min(32, ceil(1 / (1 / 4))) = 4 cells across and min(16, ceil(1 / (1 / 2))) = 2 down, and 4 × 8 ≤ 32 and 2 × 8 ≤ 16, so it is decoded at an eighth, each axis by its own cells; the cells of either axis taken for the other, 2 across and 4 down, would put 4 × 8 > 16 down and decode it at full scale.
+    const drawWide = (maxCoefficientBytes: number) =>
+      renderImagePage({
+        width: 4,
+        height: 2,
+        content: '4 0 0 2 0 0 cm /Im1 Do',
+        objects: [imageObject(100, '/Width 32/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', WIDE)],
+        render: { maxCoefficientBytes },
+      });
+
+    it('decodes at an eighth of its size with maxCoefficientBytes at its 16 coefficient bytes there', () => {
+      const page = drawWide(16);
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+        rgba: rgbaRows([grey(131), grey(126), grey(136), grey(137)], [grey(130), grey(142), grey(140), grey(146)]),
+        warnings: [],
+      });
+    });
+
+    it('draws the placeholder one byte under them', () => {
+      const page = drawWide(15);
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+        rgba: filled(4, 2, PLACEHOLDER),
+        warnings: [overLimit('max-coefficient-bytes')],
+      });
+    });
+  });
 });
 
 // Image /Im1 with the entries `dictionary` beside Type and Subtype and the data `data`, drawn by `content` on a page of `width` by `height` points, its document loaded with `load`.
