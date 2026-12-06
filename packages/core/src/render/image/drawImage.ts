@@ -431,9 +431,9 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
   }
   const named = naming(page, image);
-  // An entry ignored as written, and damage to its mask's data, are each their own cause, keyed apart from the image's other warnings, so that one hides no other; the subject puts the cause first, so a subject cut to its first code points keeps it.
+  // An entry ignored as written, and damage to its mask's data, are each their own cause of `image-damaged`, keyed apart from the image's other warnings, so that one hides no other; the subject puts the cause first, so a subject cut to its first code points keeps it. The other kinds keep one subject for each image.
   const warn = (kind: ImageWarning, why: string, reason?: string, entry?: IgnoredEntry | 'mask-data' | 'd1-glyph'): void => {
-    const subject = entry === undefined ? named.subject : `${entry}\u0000${named.subject}`;
+    const subject = entry === undefined || kind !== 'image-damaged' ? named.subject : `${entry}\u0000${named.subject}`;
     page.warn(kind, subject, `${named.name} ${kind === 'image-damaged' ? 'is damaged' : 'is not drawn'}: ${why}`, reason);
   };
   // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph description "shall not include an image; however, an image mask is acceptable", so an image that is not a stencil mask, in a d1 glyph procedure or a form or glyph procedure it runs, is not drawn, as Ghostscript 10.05.1 and Poppler 25.03 draw nothing for it.
