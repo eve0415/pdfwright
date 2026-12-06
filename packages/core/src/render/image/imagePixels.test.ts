@@ -334,6 +334,21 @@ describe('resampling', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it('blends the first pixel a page cuts from an enlarged image with the cell before it when the image asks for interpolation', () => {
+    // 4 samples, 0 100 200 250, drawn 16 pixels wide from x −5 on a page 11 pixels wide with Interpolate true: pixel centre X + 0.5 lies at u = (X + 5.5) / 16, which is 4u − 0.5 = (X + 3.5) / 4 in cells, clamped above at 3.
+    // Pixel 0 lies at 0.875, between the centre of cell 0, left of the page, and that of cell 1: 0.125 × 0 + 0.875 × 100 = 87.5 → 88. Taking cell 1 as the first cell the page reads would clamp it to 100.
+    // Pixels 1 to 8 lie at 1.125 to 2.875 in steps of 0.25: 112.5 → 113, 137.5 → 138, 162.5 → 163, 187.5 → 188, 206.25 → 206, 218.75 → 219, 231.25 → 231 and 243.75 → 244; pixels 9 and 10 lie past 3, clamped to 250.
+    const page = drawn(
+      11,
+      1,
+      '16 0 0 1 -5 0 cm /Im1 Do',
+      '/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true',
+      Uint8Array.of(0, 100, 200, 250),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([88, 113, 138, 163, 188, 206, 219, 231, 244, 250, 250].map(value => grey(value))));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('draws the top rows of an image a page cuts at the bottom, row 0 being at v = 1', () => {
     // 1 by 8 samples drawn 1 by 8 pixels from y −6 to 2 on a page 2 pixels tall, which shows v from 0.75 to 1 (ISO 32000-1:2008, 8.9.4): sample rows 0 and 1, each pixel centre on one cell.
     // The rows are 10 60 35 200 90 240 5 150; the bottom rows of the image, 5 and 150 among them, lie below the page.
@@ -372,6 +387,15 @@ describe('resampling', () => {
     // 0 2 -2 0 2 0 cm sends (u, v) to (2 − 2v, 2u), so device pixel (X, Y) samples u = (2 − Y) / 2 and v = (2 − X) / 2, and the samples A B over C D (row 0 at v = 1) land as B D over A C.
     const page = drawn(2, 2, '0 2 -2 0 2 0 cm /Im1 Do', '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(20, 90, 160, 230));
     expect([...page.rgba]).toStrictEqual(rgbaRows([grey(90), grey(230)], [grey(20), grey(160)]));
+  });
+
+  it('puts as many cells across a turned image as the device rows its columns span', () => {
+    // 0 3 -4 0 4 0 cm sends (u, v) to (4 − 4v, 3u), so device row r, its centres at page y 2.5 − r, samples u = (2.5 − r) / 3: u changes by 1 / 3 from one device row to the next and not at all along a row, and v by 1 / 4 along a row.
+    // The 8 samples across are reduced onto min(8, ⌈3⌉) = 3 cells of 8 / 3 samples. The samples are 0 0 240 0 0 0 0 0: cell 0 holds two thirds of sample 2, 240 × (2 / 3) / (8 / 3) = 60, cell 1 its last third, 30, and cell 2 nothing, 0.
+    // Rows 0, 1 and 2 lie at u 5 / 6, 1 / 2 and 1 / 6, in cells 2, 1 and 0, across all four columns. Sizing the cells across by how fast v changes, 1 / 4, would make 4 cells of two samples, 0, 120, 0 and 0, and draw row 2, at u 1 / 6, as 0.
+    const page = drawn(4, 3, '0 3 -4 0 4 0 cm /Im1 Do', '/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(0, 0, 240, 0, 0, 0, 0, 0));
+    expect([...page.rgba]).toStrictEqual(rgbaRows(...[0, 30, 60].map(value => Array.from({ length: 4 }, () => grey(value)))));
+    expect(page.warnings).toStrictEqual([]);
   });
 
   it('samples a skewed image at each pixel centre and paints the pixels whose centres lie inside the parallelogram', () => {
