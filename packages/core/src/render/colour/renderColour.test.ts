@@ -31,7 +31,7 @@ import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
-import { RenderColours } from './renderColour.ts';
+import { RenderColours, rowCacheSlots } from './renderColour.ts';
 
 // LittleCMS 2.16 values below come from `transicc -i <profile> -o tests/fixtures/icc/sRGB2014.icc -t 1 -b -n` (relative colorimetric with black point compensation), CMYK entered in percent and RGB and gray from 0 to 255, each rounded to the nearest level.
 // CMYK 30 60 10 5 through each candidate profile, and the formula of ISO 32000-1:2008, 10.3.5 (R = 1 − min(1, C + K) and so on), differ by more than two levels in some channel between any two of them.
@@ -1694,6 +1694,48 @@ describe('sample rows', () => {
       [255, 0, 0, 7],
       [51, 102, 204, 7],
     ]);
+  });
+
+  describe('row cache slots', () => {
+    it.each([
+      [undefined, 65_536],
+      [0, 64],
+      [32, 64],
+      [33, 128],
+      [64, 128],
+      [65, 256],
+      [32_767, 65_536],
+      [32_768, 65_536],
+      [1e9, 65_536],
+    ])('keeps a cache of the power of two at least twice %s pixels, from 64 to 65,536 slots: %s', (pixels, slots) => {
+      expect(rowCacheSlots(pixels)).toBe(slots);
+    });
+
+    it('converts alike through the smallest and the largest cache, calling beforeConversion before each colour it converts and not for a colour its cache holds', () => {
+      const space = converter('1 0 0 rg 0 0 1 1 re f');
+      // 200 distinct colours, each twice in a row, so that a cache of 64 slots must convert some again on the second pass while one of 65,536 need not.
+      const colours = Array.from({ length: 200 }, (_, index) => [index, (index * 7) % 256, 255 - index]);
+      const samples = Uint8Array.from([...colours, ...colours].flat());
+      const run = (pixels: number | undefined) => {
+        let conversions = 0;
+        const output = new Uint8Array((samples.length / 3) * 4);
+        space.rows(undefined, 8, pixels)(samples, output, samples.length / 3, () => {
+          conversions++;
+        });
+        return { output: [...output], conversions };
+      };
+      const small = run(1);
+      const large = run(undefined);
+      expect(small.output).toStrictEqual(large.output);
+      expect(large.conversions).toBeLessThan(small.conversions);
+      expect(small.conversions).toBeLessThanOrEqual(400);
+      const repeated = Uint8Array.from([10, 20, 30, 10, 20, 30, 10, 20, 30]);
+      let once = 0;
+      space.rows(undefined, 8, 1)(repeated, new Uint8Array(12), 3, () => {
+        once++;
+      });
+      expect(once).toBe(1);
+    });
   });
 
   describe('readsIndices', () => {

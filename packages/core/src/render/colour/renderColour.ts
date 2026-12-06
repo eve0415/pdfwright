@@ -70,8 +70,8 @@ export interface ColourConverter {
   readonly ranges: ReadonlyArray<number>;
   /** A colour's components, in their ranges, as 8-bit sRGB packed into one number: red × 65,536 + green × 256 + blue. */
   readonly toSrgb: (components: ReadonlyArray<number>) => number;
-  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise; like the space, it converts with what the space was resolved from. */
-  readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number) => SampleRowConverter;
+  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise; like the space, it converts with what the space was resolved from. For two to four components it keeps a direct-mapped cache of rowCacheSlots(pixels) colours, eight bytes each, `pixels` being about how many pixels the caller converts, 65,536 slots (512 KiB) when it is undefined. */
+  readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number, pixels?: number) => SampleRowConverter;
   /** Whether `rows` reads image samples as indices into an Indexed lookup, its default Decode being 0 to 2^n − 1 (ISO 32000-1:2008, 8.9.5.2, Table 90), rather than as component values in the components' ranges; it holds for an Indexed space however it is reached, named directly, as a Default space or as the Alternate of an ICCBased space whose profile is unusable. */
   readonly readsIndices: boolean;
 }
@@ -105,8 +105,22 @@ const MEMO_KEY_CHARACTERS = 32_768;
 // The resolved spaces one resolver keeps, and the bytes their conversions hold in all, before it drops them all.
 const KEPT_SPACES = 256;
 const KEPT_BYTES = 16 * 1024 * 1024;
-// The slots of the direct-mapped cache of a row converter for two to four components: 65,536 keys and 65,536 colours, 512 KiB.
+// The most slots of the direct-mapped cache of a row converter for two to four components: 65,536 keys and 65,536 colours, 512 KiB.
 const ROW_CACHE_SLOTS = 65_536;
+// The fewest slots of such a cache.
+const MIN_ROW_CACHE_SLOTS = 64;
+
+/** The slots of the direct-mapped cache a row converter of two to four components keeps for a caller converting about `pixels` pixels: the power of two at least twice `pixels`, from 64 to 65,536, or 65,536 when `pixels` is undefined; each slot holds eight bytes. */
+export const rowCacheSlots = (pixels: number | undefined): number => {
+  if (pixels === undefined || !(pixels * 2 < ROW_CACHE_SLOTS)) {
+    return ROW_CACHE_SLOTS;
+  }
+  let slots = MIN_ROW_CACHE_SLOTS;
+  while (slots < pixels * 2) {
+    slots *= 2;
+  }
+  return slots;
+};
 // The warnings one resolver records, each kind and detail once.
 const MAX_WARNINGS = 1024;
 // ISO 32000-1:2008, C.2, Table C.1: the longest name a conforming reader need accept, which every colour space family is within, so a longer name is no family and is not kept under its name.
@@ -216,7 +230,12 @@ const writePixel = (output: Uint8Array | Uint8ClampedArray, offset: number, valu
   output[offset + 2] = value & 0xff;
 };
 
-const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undefined, bitsPerComponent: number): SampleRowConverter => {
+const rowConverter = (
+  converter: Converter,
+  given: ReadonlyArray<number> | undefined,
+  bitsPerComponent: number,
+  pixels: number | undefined,
+): SampleRowConverter => {
   const { components } = converter;
   const valid = [1, 2, 4, 8].includes(bitsPerComponent);
   const decode = given ?? (valid ? converter.defaultDecode?.(bitsPerComponent) : undefined) ?? converter.ranges;
@@ -269,9 +288,11 @@ const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undef
       }
     };
   }
-  // Two to four components: a direct-mapped cache of ROW_CACHE_SLOTS colours by their samples, kept with the converter and dropped with it; a colour in it is the one converting again gives.
-  const keys = new Uint32Array(ROW_CACHE_SLOTS);
-  const colours = new Int32Array(ROW_CACHE_SLOTS).fill(-1);
+  // Two to four components: a direct-mapped cache of rowCacheSlots(pixels) colours by their samples, kept with the converter and dropped with it; a colour in it is the one converting again gives.
+  const slots = rowCacheSlots(pixels);
+  const shift = 32 - Math.clz32(slots - 1);
+  const keys = new Uint32Array(slots);
+  const colours = new Int32Array(slots).fill(-1);
   return (samples, output, pixels, beforeConversion) => {
     check(samples, output, pixels);
     for (let pixel = 0; pixel < pixels; pixel++) {
@@ -280,7 +301,7 @@ const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undef
       for (let component = 0; component < components; component++) {
         key = key * 256 + (samples[start + component] ?? 0);
       }
-      const slot = Math.imul(key, 0x9e_37_79_b1) >>> 16;
+      const slot = Math.imul(key, 0x9e_37_79_b1) >>> (32 - shift);
       let value = colours[slot] ?? -1;
       if (value < 0 || keys[slot] !== key) {
         beforeConversion?.();
@@ -298,7 +319,7 @@ const colourSpace = (converter: Converter, converted: ConvertedColours): ColourC
   components: converter.components,
   ranges: converter.ranges,
   toSrgb: converted.memoised(converter),
-  rows: (decode, bitsPerComponent) => rowConverter(converter, decode, bitsPerComponent),
+  rows: (decode, bitsPerComponent, pixels) => rowConverter(converter, decode, bitsPerComponent, pixels),
   readsIndices: converter.defaultDecode !== undefined,
 });
 
