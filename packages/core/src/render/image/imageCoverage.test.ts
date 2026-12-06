@@ -41,19 +41,24 @@ describe('coveredColumns', () => {
   });
 });
 
-// Two DeviceRGB images of one sample each: A, object 100, is 20 40 160 and B, object 101, is 200 120 40.
+// DeviceRGB images of one sample each: A, object 100, is 20 40 160, B, object 101, 200 120 40, C, object 102, 60 190 90, and D, object 103, 230 220 30.
 const PAIR = [
   imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.of(20, 40, 160)),
   imageObject(101, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.of(200, 120, 40)),
+  imageObject(102, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.of(60, 190, 90)),
+  imageObject(103, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.of(230, 220, 30)),
 ];
-const RESOURCES = '/XObject<</A 100 0 R/B 101 0 R>>/ExtGState<</Half<</ca 0.5>>>>';
+const RESOURCES = '/XObject<</A 100 0 R/B 101 0 R/C 102 0 R/D 103 0 R>>/ExtGState<</Half<</ca 0.5>>>>';
 
 // At ca 0.5, alpha round(127.5) = 128, an image painted once over the transparent background leaves its colour at alpha 128; painted twice, or at a partial coverage, a pixel's alpha differs.
-const A: Rgba = [20, 40, 160, 128];
-const B: Rgba = [200, 120, 40, 128];
+const PAINTED: ReadonlyMap<string, Rgba> = new Map([
+  ['A', [20, 40, 160, 128]],
+  ['B', [200, 120, 40, 128]],
+  ['C', [60, 190, 90, 128]],
+  ['D', [230, 220, 30, 128]],
+]);
 
-const letters = (...rows: ReadonlyArray<string>): Array<number> =>
-  rgbaRows(...rows.map(row => Array.from(row, letter => (letter === 'A' ? A : letter === 'B' ? B : CLEAR))));
+const letters = (...rows: ReadonlyArray<string>): Array<number> => rgbaRows(...rows.map(row => Array.from(row, letter => PAINTED.get(letter) ?? CLEAR)));
 
 describe('images that abut', () => {
   it('leave no seam where they meet at a fractional position on a pixel centre', () => {
@@ -114,5 +119,20 @@ describe('images that abut', () => {
       objects: PAIR,
     });
     expect([...page.rgba]).toStrictEqual(letters('..........', '..........', '.....BBB..', '...AAABB..', '....AA....', '..........', '..........'));
+  });
+
+  it('leave no seam in a grid of two by two images turned by a rotation that is not a quarter turn, meeting at a pixel centre', () => {
+    // Each image is 2 1 -1 2 cm, A from (4.5, 0.5), B moved by (2, 1), C by (-1, 2) and D by (1, 3), on a page 10 by 8: together a parallelogram of area 20, every centre inside it painted by one image.
+    // The four meet at the page point (5.5, 3.5), device (5.5, 4.5), the centre of row 4, column 5: A's top corner and D's bottom corner, which the row's centre line touches without crossing, C's right corner, which lies on C's right sides, and B's left corner, so B paints it.
+    const page = renderImagePage({
+      width: 10,
+      height: 8,
+      content: '/Half gs q 2 1 -1 2 4.5 0.5 cm /A Do Q q 2 1 -1 2 6.5 1.5 cm /B Do Q q 2 1 -1 2 3.5 2.5 cm /C Do Q q 2 1 -1 2 5.5 3.5 cm /D Do Q',
+      resources: RESOURCES,
+      objects: PAIR,
+    });
+    expect([...page.rgba]).toStrictEqual(
+      letters('..........', '..........', '....DDD...', '..CCCDD...', '...CCBBB..', '...AAABB..', '....AA....', '..........'),
+    );
   });
 });
