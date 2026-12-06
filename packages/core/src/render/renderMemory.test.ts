@@ -88,3 +88,17 @@ it.each([-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER 
   expect(() => memory.withBytes(bytes, () => 0)).toThrow(RangeError);
   expect(memory.usedBytes).toBe(4);
 });
+
+it('keeps the most bytes reserved at once, through releases and a refusal', () => {
+  const memory = new RenderMemory({ maxRenderBytes: 100 });
+  memory.reserve(30);
+  memory.reserve(40);
+  memory.release(30);
+  memory.reserve(50);
+  expect(() => {
+    memory.reserve(11);
+  }).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+  memory.release(90);
+  // The peak is the 90 bytes of 40 and 50 held together, not the 70 before nor the 101 refused.
+  expect([memory.usedBytes, memory.peakBytes]).toStrictEqual([0, 90]);
+});

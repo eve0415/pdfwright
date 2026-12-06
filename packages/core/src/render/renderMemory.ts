@@ -18,6 +18,7 @@ export class RenderMemory {
   private readonly maxPixels: number;
   private readonly maxRenderBytes: number;
   private used = 0;
+  private peak = 0;
 
   constructor({ maxPixels = 2_097_152, maxRenderBytes = 33_554_432 }: RenderLimits = {}) {
     if (!Number.isSafeInteger(maxPixels) || maxPixels < 0 || !Number.isSafeInteger(maxRenderBytes) || maxRenderBytes < 0) {
@@ -30,6 +31,11 @@ export class RenderMemory {
   /** Bytes reserved and not yet released, by callbacks and by reservations alike. */
   get usedBytes(): number {
     return this.used;
+  }
+
+  /** The most bytes reserved at once so far. */
+  get peakBytes(): number {
+    return this.peak;
   }
 
   checkPixels(pixels: number): void {
@@ -45,6 +51,7 @@ export class RenderMemory {
       throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
     }
     this.used += bytes;
+    this.peak = Math.max(this.peak, this.used);
   }
 
   /** Gives back bytes an earlier reservation counted. */
