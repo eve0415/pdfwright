@@ -1,13 +1,13 @@
 import type { RenderMemory } from '../renderMemory.ts';
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { createBudget, deflateZlib, loadDocument } from '@pdfwright/core';
+import { createBudget, deflateZlib, loadDocument, ResourceLimitError } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
 
 import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
-import { dcJpeg } from '../../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcJpeg, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPageObserved } from '../renderPage.ts';
 
@@ -131,6 +131,35 @@ const predicted = (predictor: number, rows: ReadonlyArray<number>): Charged =>
         `/Width 1/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor ${String(predictor)}/Columns 1>>`,
         deflateZlib(Uint8Array.from(rows), { level: 0 }),
         '1 0 0 3 10 10',
+      ),
+    ]),
+  );
+
+// What a page charges that draws a grey JPEG of 16 by 16 samples at its size whose frame marker is `marker`, SOF0 or SOF2, and whose one scan codes the spectral selection and approximation `spectral`, its entropy-coded data the four bytes 0xCC.
+const undecodedJpegPage = (marker: number, spectral: ReadonlyArray<number>): Charged =>
+  charged(
+    imagesPage([
+      placed(
+        1000,
+        '/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
+        jpeg(
+          [Q_EIGHT, DC_CATEGORIES, AC_EOB, sof({ height: 16, width: 16, components: [[1, 0x11, 0]], marker }), sos([[1, 0x00]], spectral)],
+          [0xcc, 0xcc, 0xcc, 0xcc],
+        ),
+        '16 0 0 16 10 10',
+      ),
+    ]),
+  );
+
+// What a page charges that draws a DeviceGray image of 4 by 2 samples behind ASCIIHexDecode at its size, its 16 hexadecimal digits followed by `end`.
+const hexPage = (end: string): Charged =>
+  charged(
+    imagesPage([
+      placed(
+        1000,
+        '/Width 4/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode',
+        new TextEncoder().encode(`10C02870A0F03858${end}`),
+        '4 0 0 2 10 10',
       ),
     ]),
   );
@@ -293,6 +322,51 @@ describe('the charges of images', () => {
     });
   });
 
+  it('charges the first row a PNG predictor undoes before undoing it, when undoing it fails', () => {
+    // A DeviceGray image of 1 by 3 samples behind FlateDecode with Predictor 12 of one column, whose first row is tagged 7, which is no PNG filter type, stored uncompressed: with Colors 0, which ISO 32000-1:2008, 7.4.4.4, Table 8 does not allow, the parameters are refused before anything is inflated; with Colors 1 the first row is inflated and undone, and its tag fails it. Either image is drawn as the placeholder with one warning, and the two objects are the same length.
+    const rows = [7, 0x20, 2, 0x70, 2, 0x50];
+    const page = (colors: number): Charged =>
+      charged(
+        imagesPage([
+          placed(
+            1000,
+            `/Width 1/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 12/Colors ${String(colors)}/Columns 1>>`,
+            deflateZlib(Uint8Array.from(rows), { level: 0 }),
+            '1 0 0 3 10 10',
+          ),
+        ]),
+      );
+    const refused = page(0);
+    const failed = page(1);
+    // Against the refused parameters, the failed row charges the 6 bytes inflated, PREDICTOR_ROW_BYTES 8, and the output of the pair of tagged rows of 1 sample it is undone in, 4 - 2 = 2, before its tag fails: 16.
+    expect({ warnings: [refused.warnings, failed.warnings], more: [failed.processed - refused.processed, failed.image - refused.image] }).toStrictEqual({
+      warnings: [1, 1],
+      more: [16, 0],
+    });
+  });
+
+  it('charges a progressive frame its coefficient bytes for each scan before its scans are decoded, when decoding them fails', () => {
+    // A grey JPEG of 16 by 16 samples, 2 by 2 data units, whose entropy-coded bytes 0xCC begin with the code 1100, which its DC table of the 12 codes 0000 to 1011 does not hold (ITU-T T.81 (1992), Annex C), so decoding fails at its first data unit; reading its headers decodes none.
+    // As a sequential frame (SOF0) in one scan, the rows of its first MCU row are charged and then decoded. As a progressive frame (SOF2) in one DC first scan, its coefficient bytes for its one scan are charged first, 4 data units of 128 bytes, then the rows of its first MCU row, and its scan is decoded when its first row is asked for.
+    const sequential = undecodedJpegPage(0xc0, [0, 63, 0]);
+    const progressive = undecodedJpegPage(0xc2, [0, 0, 0]);
+    // The two files are the same length, and either image is drawn as the placeholder with one warning: the progressive frame charges its 512 coefficient bytes more.
+    expect({
+      warnings: [sequential.warnings, progressive.warnings],
+      more: [progressive.processed - sequential.processed, progressive.image - sequential.image],
+    }).toStrictEqual({ warnings: [1, 1], more: [512, 0] });
+  });
+
+  it('charges the bytes a stage decoded before its damage as it charges those of data that ends well, when they hold every row', () => {
+    // A DeviceGray image of 4 by 2 samples behind ASCIIHexDecode: its 16 digits followed by `>`, the end of its data, or by `z`, which hexadecimal data may not hold (ISO 32000-1:2008, 7.4.2). Both objects are the same length, and the 8 bytes decoded before either hold both rows, which are all the image reads, so no row reaches the damage and both images are drawn with no warning.
+    const ended = hexPage('>');
+    const damaged = hexPage('z');
+    expect({ warnings: [ended.warnings, damaged.warnings], more: [damaged.processed - ended.processed, damaged.image - ended.image] }).toStrictEqual({
+      warnings: [0, 0],
+      more: [0, 0],
+    });
+  });
+
   it('charges an image painted at fill alpha 0 nothing for its data and gives no warning for it, whatever its filter', () => {
     const oneBit = imageAt(1000, '/DeviceGray', 1, Uint8Array.of(0x80), 10, 10);
     const eightBit = imageAt(1000, '/DeviceGray', 8, Uint8Array.of(0xc8, 0x37), 10, 10);
@@ -365,6 +439,70 @@ describe('the render memory of an image with a soft mask of its size', () => {
       rgba: rgbaRows(...Array.from({ length: 2 }, () => Array.from({ length: 64 }, () => PLACEHOLDER))),
       warnings: [expect.objectContaining({ kind: 'image-over-limit', reason: 'max-render-bytes' })],
     });
+  });
+});
+
+// The charges renderPage makes for the first page of `bytes` after the first that passes `from` bytes, in order: a call refused under a budget of `cap` processed bytes has spent the total through the charge that passed `cap`, so a call under a budget of that total passes it and is refused at the next charge, until a call is drawn.
+const chargesAfter = (bytes: Uint8Array<ArrayBuffer>, from: number): Array<number> => {
+  const totals: Array<number> = [];
+  for (let cap = from; ;) {
+    const document = loadDocument(bytes);
+    const budget = createBudget([document], { maxProcessedBytes: cap });
+    try {
+      budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+      return totals.slice(1).map((total, index) => total - (totals[index] ?? 0));
+    } catch (error: unknown) {
+      if (!(error instanceof ResourceLimitError && error.reason === 'max-processed-bytes')) {
+        throw error;
+      }
+    }
+    cap = budget.processedBytes.spent;
+    totals.push(cap);
+  }
+};
+
+// The charges of the page that draws image 1000, of 3 by 1 samples of 8 bits in the colour space `space` holding `data`, at its size over 3 by 1 points, with `objects` beside it, from 2,000 bytes before the page's last: these hold the image's conversions.
+const conversionCharges = (space: string, data: Uint8Array, objects: ReadonlyArray<TestObject>): Array<number> => {
+  const bytes = imagesPage([placed(1000, `/Width 3/Height 1/ColorSpace${space}/BitsPerComponent 8`, data, '3 0 0 1 10 10')], objects);
+  return chargesAfter(bytes, charged(bytes).processed - 2000);
+};
+
+// The run of `length` charges from the charge before the first of `charge`.
+const runBefore = (charges: ReadonlyArray<number>, charge: number, length: number): Array<number> => {
+  const first = charges.indexOf(charge);
+  return charges.slice(first - 1, first - 1 + length);
+};
+
+// A Type 4 tint transform of `inputs` inputs into DeviceGray, object 11, whose program `program` is evaluated for each colour converted. An evaluation charges EVALUATION_BYTES, 192, 3 for each byte of the program, 8 for each arithmetic operator, and 16 for each pair of its Domain and Range (7.10.5).
+const calculator = (inputs: number, program: string): TestObject => ({
+  number: 11,
+  body: streamBody(`/FunctionType 4/Domain[${Array.from({ length: inputs }, () => '0 1').join(' ')}]/Range[0 1]`, program),
+});
+
+describe('the charges of converting the colours of an image, before each conversion', () => {
+  it('charges a colour that misses the row cache of a converter of two components CONVERSION_BYTES before converting it', () => {
+    // { add 2 div }: 192 + 13 × 3 + 2 × 8 + 3 × 16 = 295. Each of the 3 colours misses the cache once, so each conversion is 32 then its evaluation.
+    const charges = conversionCharges('[/DeviceN[/A/B]/DeviceGray 11 0 R]', Uint8Array.of(10, 200, 90, 30, 250, 140), [calculator(2, '{ add 2 div }')]);
+    expect(runBefore(charges, 295, 6)).toStrictEqual([32, 295, 32, 295, 32, 295]);
+  });
+
+  it('charges each colour a converter of more than four components converts CONVERSION_BYTES before converting it', () => {
+    // { add add add add 5 div }: 192 + 25 × 3 + 5 × 8 + 6 × 16 = 403. A converter of five components keeps no cache, so each of the 3 colours is 32 then its evaluation.
+    const charges = conversionCharges(
+      '[/DeviceN[/A/B/C/D/E]/DeviceGray 11 0 R]',
+      Uint8Array.of(10, 200, 30, 90, 250, 140, 20, 60, 180, 0, 75, 255, 5, 120, 33),
+      [calculator(5, '{ add add add add 5 div }')],
+    );
+    expect(runBefore(charges, 403, 6)).toStrictEqual([32, 403, 32, 403, 32, 403]);
+  });
+
+  it('charges the 2^n codes of a converter of one component before converting them as it is built', () => {
+    // A Separation image of 3 by 1 samples of 1 bit: its converter converts its 2 codes as it is built, 2 × 32 = 64 before them, each code an evaluation of { 0.5 mul }, 192 + 11 × 3 + 8 + 2 × 16 = 265.
+    const bytes = imagesPage(
+      [placed(1000, '/Width 3/Height 1/ColorSpace[/Separation/Spot/DeviceGray 11 0 R]/BitsPerComponent 1', Uint8Array.of(0xa0), '3 0 0 1 10 10')],
+      [calculator(1, '{ 0.5 mul }')],
+    );
+    expect(runBefore(chargesAfter(bytes, charged(bytes).processed - 2000), 265, 3)).toStrictEqual([64, 265, 265]);
   });
 });
 

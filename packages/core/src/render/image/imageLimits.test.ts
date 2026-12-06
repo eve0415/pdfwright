@@ -5,13 +5,14 @@ import type { RenderPageOptions } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, dht, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { renderPageObserved } from '../renderPage.ts';
+import { renderPage, renderPageObserved } from '../renderPage.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an opaque image covers whole holds the image's colour as drawn.
 
@@ -289,6 +290,26 @@ describe('the render byte gauge', () => {
     const page = draw(3067);
     expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, CLEAR, RED]));
     expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
+  });
+
+  // The processed bytes the page charges a budget under `maxRenderBytes`, and the count of its warnings.
+  const processed = (maxRenderBytes: number) => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: 'q 4 0 0 1 0 0 cm /Im1 Do Q 1 0 0 rg 5 0 1 1 re f', resources: '/XObject<</Im1 100 0 R>>', entries: '/CropBox[0 0 6 1]' }],
+        objects: [imageObject(100, '/Width 256/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', SAMPLES)],
+      }),
+    );
+    const budget = createBudget([document]);
+    const { warnings } = budget.run(() => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, maxRenderBytes }));
+    return { processed: budget.processedBytes.spent, warnings: warnings.length };
+  };
+
+  it('charges the pixels it composites into before reserving its composite row, as much where the row is refused as where it is drawn', () => {
+    // One byte under the peak, the composite row is the reservation refused, after the 4 pixels of the band are charged as cells; the placeholder composited over the same pixels charges nothing.
+    const drawn = processed(3068);
+    expect(processed(3067)).toStrictEqual({ processed: drawn.processed, warnings: 1 });
+    expect(drawn.warnings).toBe(0);
   });
 });
 
