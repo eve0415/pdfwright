@@ -189,6 +189,19 @@ const lzwEncode = (data: Uint8Array, earlyChange: 0 | 1, clearWhenFull = true): 
   return Uint8Array.from(bytes);
 };
 
+// LZWDecode codes written as given, each 9 bits wide from the high-order bit (ISO 32000-1:2008, 7.4.4.2), the last byte padded with zeros.
+const nineBitCodes = (codes: ReadonlyArray<number>): Uint8Array => {
+  const bits = codes.map(code => code.toString(2).padStart(9, '0')).join('');
+  const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '0');
+  return Uint8Array.from({ length: padded.length / 8 }, (_, index) => Number.parseInt(padded.slice(index * 8, index * 8 + 8), 2));
+};
+
+// The decode parameters of `predictor` with Colors 0, which ISO 32000-1:2008, 7.4.4.3, Table 8 does not allow.
+const colorsZero = (predictor: number): Parameters => [
+  ['Predictor', pdfInteger(predictor)],
+  ['Colors', pdfInteger(0)],
+];
+
 // A test-side RunLengthDecode encoder (ISO 32000-1:2008, 7.4.5): repeats of 2 to 128 bytes as 257 - count and the byte, everything else in literal runs of at most 128, and 128 at the end.
 const runLengthEncode = (data: Uint8Array): Uint8Array => {
   const output: Array<number> = [];
@@ -486,6 +499,18 @@ describe('streamedChunks', () => {
       );
     });
 
+    it('decodes an ASCII85Decode group of 2^32 − 1 and refuses one of 2^32 at the character that completes it (ISO 32000-1:2008, 7.4.3)', () => {
+      // s8W-! is 82 × 85^4 + 23 × 85^3 + 54 × 85^2 + 12 × 85 + 0 = 4,294,967,295, the bytes FF FF FF FF; s8W-" is one more, and its fifth character is at offset 4.
+      const largest = streamOf(latin1Bytes('s8W-!~>'), [{ name: 'A85' }]);
+      const past = streamOf(latin1Bytes('s8W-"~>'), [{ name: 'A85' }]);
+      expect(decodeStreamed(largest)).toStrictEqual({ bytes: Uint8Array.of(0xff, 0xff, 0xff, 0xff), error: undefined, charged: 4, warnings: [] });
+      const refused = decodeStreamed(past);
+      expect(refused.bytes).toStrictEqual(new Uint8Array());
+      expect(refused.error).toBeInstanceOf(ParseError);
+      expect(refused.error).toStrictEqual(expect.objectContaining({ offset: 4 }));
+      expect(failure(refused.error)).toStrictEqual(failure(decodeWhole(past).error));
+    });
+
     it('decodes RunLengthDecode literal and repeated runs and stops at 128', () => {
       expect(decodeStreamed(streamOf(Uint8Array.of(1, 7, 8, 254, 9, 128, 0, 5), [{ name: 'RL' }])).bytes).toStrictEqual(Uint8Array.of(7, 8, 9, 9, 9));
     });
@@ -601,6 +626,24 @@ describe('streamedChunks', () => {
       // A PNG predictor's parameters are refused before the data is inflated, so nothing is charged.
       expect(colors.charged).toBe(0);
     });
+
+    it('refuses Predictor 10 for its parameters before the data is inflated, and Predictor 9 only after it, as decodeStream checks a PNG predictor first (ISO 32000-1:2008, 7.4.4.4, Table 10)', () => {
+      const data = deflateZlib(Uint8Array.of(1, 2));
+      // A zlib header whose check bits are wrong (RFC 1950, 2.2): 0x7801 is a multiple of 31, 0x7802 is not.
+      const damaged = Uint8Array.of(0x78, 0x02, 0x03, 0x00);
+      const tenDamagedStream = streamOf(damaged, [{ name: 'Fl', parameters: colorsZero(10) }]);
+      const ten = decodeStreamed(streamOf(data, [{ name: 'Fl', parameters: colorsZero(10) }]));
+      const nine = decodeStreamed(streamOf(data, [{ name: 'Fl', parameters: colorsZero(9) }]));
+      const tenDamaged = decodeStreamed(tenDamagedStream);
+      const damagedAlone = decodeStreamed(streamOf(damaged, [{ name: 'Fl' }]));
+      // Predictor 10 is refused with nothing inflated or charged; Predictor 9 is refused once the two inflated bytes are charged.
+      expect([failure(ten.error), ten.charged]).toStrictEqual([{ type: 'ParseError', reason: 'stream-filter', offset: 0 }, 0]);
+      expect([failure(nine.error), nine.charged]).toStrictEqual([{ type: 'ParseError', reason: 'stream-filter', offset: 0 }, 2]);
+      // The damaged header fails on its own with an error of the inflater, which the refusal of Predictor 10 comes before.
+      expect(failure(damagedAlone.error)).not.toStrictEqual(failure(ten.error));
+      expect([failure(tenDamaged.error), tenDamaged.charged]).toStrictEqual([failure(ten.error), 0]);
+      expect(failure(decodeWhole(tenDamagedStream).error)).toStrictEqual(failure(ten.error));
+    });
   });
 
   describe('damage', () => {
@@ -638,6 +681,22 @@ describe('streamedChunks', () => {
       expect(result.bytes).toStrictEqual(Uint8Array.of(65, 66));
       expect(result.error).toBeInstanceOf(ParseError);
       expect(result.error).toStrictEqual(expect.objectContaining({ offset: 4 }));
+    });
+
+    it('refuses a first LZWDecode code, or a first after a clear-table code, that names the entry it would define, and decodes such a code after another (ISO 32000-1:2008, 7.4.4.2)', () => {
+      // The code one past the table stands for the previous entry followed by its own first byte, so with no previous code it names nothing.
+      const first = streamOf(nineBitCodes([258, 65, 257]), [{ name: 'LZW' }]);
+      const afterClear = streamOf(nineBitCodes([256, 66, 256, 258, 257]), [{ name: 'LZW' }]);
+      // 65, then 258 as 65 followed by 65.
+      const repeated = streamOf(nineBitCodes([256, 65, 258, 257]), [{ name: 'LZW' }]);
+      // 258 ends in the second byte; after the clear-table code it is the fourth code, ending in the fifth byte, after 66 is written.
+      const refusedFirst = decodeStreamed(first);
+      const refusedAfterClear = decodeStreamed(afterClear);
+      expect([refusedFirst.bytes, refusedAfterClear.bytes]).toStrictEqual([new Uint8Array(), Uint8Array.of(66)]);
+      expect(refusedFirst.error).toBeInstanceOf(ParseError);
+      expect(refusedAfterClear.error).toBeInstanceOf(ParseError);
+      expect([refusedFirst.error, refusedAfterClear.error]).toStrictEqual([expect.objectContaining({ offset: 1 }), expect.objectContaining({ offset: 4 })]);
+      expect(decodeStreamed(repeated)).toStrictEqual({ bytes: Uint8Array.of(65, 65, 65), error: undefined, charged: 3, warnings: [] });
     });
 
     it('yields what a FlateDecode stage after another inflated before the data ends, then throws what decodeStream throws', () => {
@@ -812,6 +871,18 @@ describe('streamedChunks', () => {
       const short = decodeStreamed(stream, { memory: new RenderMemory({ maxRenderBytes: peak - 1 }) });
       expect(short.error).toBeInstanceOf(ResourceLimitError);
       expect(short.error).toStrictEqual(expect.objectContaining({ reason: 'max-render-bytes' }));
+    });
+
+    it('throws a refused reservation at once, without yielding or charging the undone row the predictor holds', () => {
+      // One byte short of the peak, the row above cannot be kept once the first row of 1,000 bytes is undone and written; that row is still in the predictor's partial chunk. The FlateDecode stage has yielded the two tagged rows of 1,001 bytes, charged as they were made.
+      const data = sampleData(2000, 41);
+      const stream = streamOf(deflateZlib(pngEncode(data, png, 1)), [{ name: 'Fl', parameters: predictorParameters(png) }]);
+      const short = decodeStreamed(stream, { memory: new RenderMemory({ maxRenderBytes: FLATE + STAGE + 2001 - 1 }) });
+      expect([short.bytes, failure(short.error), short.charged]).toStrictEqual([
+        new Uint8Array(),
+        { type: 'ResourceLimitError', reason: 'max-render-bytes' },
+        2002,
+      ]);
     });
 
     it('decodes the part of a PNG row of 20,000,000 columns that arrives, as decodeStream does, holding only 256 bytes of it', () => {
