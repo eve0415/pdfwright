@@ -458,6 +458,20 @@ describe('openSampleRows', () => {
       );
       expect(tight.usedBytes).toBe(0);
     });
+    it.each([
+      ['Predictor 15/Colors 1000000000/Columns 99999999', 'PNG rows of 99,999,999,000,000,000 bytes'],
+      ['Predictor 2/Colors 1000000000/Columns 99999999', 'TIFF rows of as many'],
+      ['Predictor 15/Colors 10000000/Columns 100000000/BitsPerComponent 16', 'rows of 2,000,000,000,000,000 bytes, five of them 10^16'],
+    ])('refuses a predictor of %s, %s, which pass 2^53 held, with ResourceLimitError max-render-bytes before reserving', parameters => {
+      const dictionary = `/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</${parameters}>>`;
+      const { internals, streams } = load([{ dictionary, data: flate([2, 0, 0, 2, 0, 0]) }]);
+      const memory = new RenderMemory();
+      const first = (): Array<Array<number>> =>
+        measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 2, channels: 1, bits: 8 }, { memory }))), 1)).result;
+      expect(first).toThrow(ResourceLimitError);
+      expect(first).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+      expect(memory.usedBytes).toBe(0);
+    });
   });
 
   describe('other chains of stream filters, streamed', () => {

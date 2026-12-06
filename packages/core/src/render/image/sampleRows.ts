@@ -153,6 +153,10 @@ const unpredicted = function* (
   const decodedRow = rowBytes(settings.columns, settings.colors, settings.bitsPerComponent);
   // The predictor's rows are sized by its own Columns, Colors and BitsPerComponent rather than the image's: the row being cut, the pair of the row above and the tagged row, and the undone copy, reserved while the rows are read.
   const held = decodedRow * 5 + 3;
+  // Rows whose bytes pass 2^53 pass any reservation, and are refused as one that does not fit.
+  if (!Number.isSafeInteger(held)) {
+    throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
+  }
   memory.reserve(held);
   try {
     const meter = currentMeter();

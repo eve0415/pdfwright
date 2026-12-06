@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
 import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
 import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -282,6 +283,26 @@ describe('the filters of one image', () => {
     const page = drawBehindRunLength(33);
     expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER]));
     expect(page.warnings).toStrictEqual([overLimit('render-filter-stages')]);
+  });
+});
+
+describe('the rows of a lone FlateDecode predictor', () => {
+  it('draws the placeholder for an image whose predictor rows, sized by their Colors and Columns, pass 2^53 bytes held, then the rest of the page', () => {
+    // Rows of 10^9 × 99,999,999 bytes, five of them held, pass 2^53 − 1 whatever maxRenderBytes is.
+    const page = renderImagePage({
+      width: 3,
+      height: 2,
+      content: 'q 2 0 0 2 0 0 cm /Im1 Do Q 1 0 0 rg 2 0 1 2 re f',
+      objects: [
+        imageObject(
+          100,
+          '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 1000000000/Columns 99999999>>',
+          deflateZlib(Uint8Array.of(2, 0, 0, 2, 0, 0)),
+        ),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, [255, 0, 0, 255]], [PLACEHOLDER, PLACEHOLDER, [255, 0, 0, 255]]));
+    expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
   });
 });
 
