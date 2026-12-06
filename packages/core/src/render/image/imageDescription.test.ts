@@ -166,6 +166,15 @@ describe('readImageDescription', () => {
     expect(describeXObject([image(`/Width 1/Height 1/BitsPerComponent 8${entry}`), { number: 101, body: 'null' }], 100).decode).toStrictEqual(decode);
   });
 
+  it('reads a Decode holding an exact rational as its number, and as malformed when the number is past the largest double', () => {
+    const base = { Width: pdfInteger(1), Height: pdfInteger(1), BitsPerComponent: pdfInteger(8) };
+    const decodeOf = (numerator: bigint): ImageDescription['decode'] =>
+      describeInline(entries({ ...base, Decode: pdfArray([pdfReal({ numerator, denominator: 1n }), pdfInteger(0)]) })).decode;
+    // The largest double, 2^1024 − 2^971, converts exactly; 2^1024 converts to Infinity, which no Decode range can use.
+    expect(decodeOf(BigInt(Number.MAX_VALUE))).toStrictEqual([Number.MAX_VALUE, 0]);
+    expect(decodeOf(2n ** 1024n)).toBe('malformed');
+  });
+
   it('accepts a Width, Height and BitsPerComponent of 1', () => {
     const read = describeXObject([image('/Width 1/Height 1/BitsPerComponent 1')], 100);
     expect([read.width, read.height, read.bitsPerComponent]).toStrictEqual([1, 1, 1]);

@@ -1,5 +1,6 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { LoadOptions } from '../../document/loadDocument.ts';
+import type { StreamFilter } from '../../filter/decodeStream.ts';
 import type { SampleStream } from './imageDescription.ts';
 import type { SampleRows, SampleRowsOptions } from './sampleRows.ts';
 
@@ -19,7 +20,7 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 
 import { readImageDescription } from './imageDescription.ts';
-import { openSampleRows } from './sampleRows.ts';
+import { openSampleRows, undecodableFilter } from './sampleRows.ts';
 
 const UNLIMITED = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
 
@@ -166,10 +167,12 @@ const dcBits = (difference: number): string => {
 };
 
 /**
- * A baseline greyscale JPEG whose data units hold only a DC coefficient quantised by 8, so each data unit is the uniform value 128 plus its DC, predicted from the unit before it in raster order (ITU-T T.81 (1992), F.1.2.1).
- * Its tables: a quantisation table of 8 then ones (B.2.4.1), DC categories 0 to 11 as the four-bit codes 0000 to 1011, and the AC end-of-block symbol as the one-bit code 0 (B.2.4.2), which ends each data unit.
+ * A baseline JPEG whose data units hold only a DC coefficient quantised by 8, so each data unit is the uniform value 128 plus its DC, predicted from the unit of the same component before it (ITU-T T.81 (1992), F.1.2.1).
+ * Its `components` are numbered from 1, each sampled once per MCU and interleaved in one scan, so the differences come in MCU order, one data unit of each component in turn (A.2.3); one component is greyscale in raster order.
+ * Its tables, which every component shares: a quantisation table of 8 then ones (B.2.4.1), DC categories 0 to 11 as the four-bit codes 0000 to 1011, and the AC end-of-block symbol as the one-bit code 0 (B.2.4.2), which ends each data unit.
  */
-const dcJpeg = (width: number, height: number, differences: ReadonlyArray<number>): Uint8Array => {
+const dcJpeg = (width: number, height: number, differences: ReadonlyArray<number>, components = 1): Uint8Array => {
+  const ids = Array.from({ length: components }, (_, index) => index + 1);
   const bits = differences.map(difference => `${dcBits(difference)}0`).join('');
   // B.1.1.5 and F.1.2.3: the entropy-coded bits are padded with ones, and a 0xFF byte is followed by a stuffed 0x00.
   const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '1');
@@ -182,8 +185,8 @@ const dcJpeg = (width: number, height: number, differences: ReadonlyArray<number
     ...segment(0xdb, [0, 8, ...Array.from({ length: 63 }, () => 1)]),
     ...segment(0xc4, [0x00, 0, 0, 0, 12, ...Array.from({ length: 12 }, () => 0), ...Array.from({ length: 12 }, (_, index) => index)]),
     ...segment(0xc4, [0x10, 1, ...Array.from({ length: 15 }, () => 0), 0]),
-    ...segment(0xc0, [8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0]),
-    ...segment(0xda, [1, 1, 0x00, 0, 63, 0]),
+    ...segment(0xc0, [8, height >> 8, height & 255, width >> 8, width & 255, components, ...ids.flatMap(id => [id, 0x11, 0])]),
+    ...segment(0xda, [components, ...ids.flatMap(id => [id, 0x00]), 0, 63, 0]),
     ...entropy,
     0xff,
     0xd9,
@@ -196,8 +199,25 @@ const JPEG_ROW_TOP = [...Array.from({ length: 8 }, () => 131), ...Array.from({ l
 const JPEG_ROW_BOTTOM = [...Array.from({ length: 8 }, () => 137), ...Array.from({ length: 8 }, () => 135), 139];
 const JPEG_ROWS = [...Array.from({ length: 8 }, () => JPEG_ROW_TOP), JPEG_ROW_BOTTOM];
 const JPEG_GRID = { width: 17, height: 9, channels: 1, bits: 8 } as const;
+// One 8 by 8 MCU of three components whose DC differences 3, -5 and 10 make them 131, 123 and 138.
+const THREE_COMPONENT_JPEG = dcJpeg(8, 8, [3, -5, 10], 3);
 
 const hex = (bytes: Uint8Array): Uint8Array => new TextEncoder().encode(`${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`);
+
+// A chain of filters with no decode parameters.
+const chain = (...names: ReadonlyArray<string>): ReadonlyArray<StreamFilter> => names.map(name => ({ name, parameters: undefined }));
+
+describe('undecodableFilter', () => {
+  it.each([
+    [['DCTDecode'], undefined],
+    [['ASCIIHexDecode', 'DCTDecode'], undefined],
+    [['DCTDecode', 'FlateDecode'], 'DCTDecode'],
+    [['ASCIIHexDecode', 'DCTDecode', 'FlateDecode'], 'DCTDecode'],
+  ])('judges DCTDecode decodable only as the last filter of %j, naming %s', (names, expected) => {
+    // The JPEG decoder reads its data whole and decodes it to samples, so no filter can follow it.
+    expect(undecodableFilter(chain(...names))).toBe(expected);
+  });
+});
 
 describe('openSampleRows', () => {
   describe('without a filter', () => {
@@ -304,6 +324,14 @@ describe('openSampleRows', () => {
       expect(short.result.rows).toStrictEqual([SAMPLES.slice(0, 4), SAMPLES.slice(4, 8)]);
       expect(short.result.error).toBeInstanceOf(ParseError);
       expect(short.result.error).toStrictEqual(expect.objectContaining({ reason: 'image-truncated' }));
+    });
+
+    it('yields the declared rows and ends when the inflated data holds a whole row more in the same chunk', () => {
+      // 4 by 2 grey samples over 12 inflated bytes, which arrive as one chunk: rows 12 250 7 99 and 0 31 64 200, then the iterator ends without cutting 141 18 3 77; the meter is charged the encoded bytes and all 12 inflated ones, the image budget the declared 4 × 2.
+      const encoded = flate(SAMPLES);
+      const { internals, streams } = load([{ dictionary: '/Width 4/Height 2/BitsPerComponent 8/Filter/FlateDecode', data: encoded }]);
+      const run = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 2, channels: 1, bits: 8 })))));
+      expect(run).toStrictEqual({ result: [SAMPLES.slice(0, 4), SAMPLES.slice(4, 8)], processed: encoded.length + 12, images: 8 });
     });
 
     it('undoes TIFF Predictor 2 on 8-bit RGB samples, each component predicted from the same component of the sample to its left (ISO 32000-1:2008, 7.4.4.4)', () => {
@@ -506,6 +534,18 @@ describe('openSampleRows', () => {
       };
       expect(open).toThrow(ParseError);
       expect(open).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    });
+
+    it("throws ParseError image-invalid for a JPEG with more components than the colour space's, and reads the same JPEG in a space of its three", () => {
+      const dictionary = '/Width 8/Height 8/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform 0>>';
+      const { internals, streams } = load([{ dictionary, data: THREE_COMPONENT_JPEG }]);
+      const open = (channels: number): Measured<Array<Array<number>>> =>
+        measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 8, height: 8, channels, bits: 8 }))), 8));
+      expect(() => open(1)).toThrow(ParseError);
+      expect(() => open(1)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+      // ColorTransform 0 keeps the components as stored: 128 + 3, 128 − 5 and 128 + 10 for every sample.
+      const row = Array.from({ length: 8 }, () => [131, 123, 138]).flat();
+      expect(open(3).result).toStrictEqual(Array.from({ length: 8 }, () => row));
     });
   });
 

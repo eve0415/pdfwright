@@ -146,6 +146,16 @@ describe('planOf', () => {
     expect([fits.result.colourKey, fits.warnings, short.result.colourKey, short.warnings.length]).toStrictEqual([[0, 10, 20, 30, 40, 50], [], undefined, 1]);
   });
 
+  it.each([
+    ['seven numbers for three components', rgb, [0, 10, 20, 30, 40, 50, 60]],
+    ['eight numbers for three components', rgb, [0, 10, 20, 30, 40, 50, 60, 70]],
+    ['four numbers for one component', gray, [0, 0, 5, 5]],
+  ])('ignores a colour key of %s, warning once, rather than using its first pairs (ISO 32000-1:2008, 8.9.6.4)', (_, space, ranges) => {
+    // A colour key is an array of exactly 2 × n integers for the n components of the image's colour space.
+    const { result, warnings } = planned(description({ mask: { kind: 'colour-key', ranges } }), space);
+    expect([result.colourKey, warnings.length]).toStrictEqual([undefined, 1]);
+  });
+
   it("plans a soft mask through its Decode and a stencil mask as a stencil, each with the mask's own Decode or [0 1]", () => {
     const soft = softMask({ decode: [1, 0.2] });
     const stencil = stencilMask();
