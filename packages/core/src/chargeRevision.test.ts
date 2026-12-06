@@ -104,6 +104,7 @@ const expectedInputs = {
   keptParentsSource: '6e4a6973ad4106cfdc3b5c0b5add0af1bfdd67de20dc9cf794e34898e04837b9',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   offPageImageArraysSource: '24dfe69d724d58cb72026ee0628d5ea51c6d334c96e4e7786e985f577338e1a6',
+  offPageImageSource: 'afb051e1571c79e6cbc652900fc032b46367ad0291ade72fff4aa43a42418086',
   matteJpegSource: '90515d54bfe15f87b670adfc252a1c0fb29f0d1a5a3623b31f87a1131025fae4',
   clippedImageRowsSource: '47ec7be86c7511a6c7df010edbdb58f3ba906e5fc11c094ca4a928171464e350',
   reducedOneBitImageSource: 'e6d5a3397f476b8d0197fe9ac98a6953a975195579a8a64fd26fbe939ce6f7bf',
@@ -1119,6 +1120,12 @@ const d1ColourImageSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// A page that draws image 10, an unfiltered DeviceGray image of 2 by 1 samples with a Decode array, wholly off the page below and left of its corner: the image XObject is resolved from the page's resources and parsed, and nothing of its dictionary or its data is read.
+const offPageImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 2 0 0 2 -12 -12 cm /Im Do Q', [
+    imageObject('/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[1 0]', Uint8Array.of(0x40, 0xc0)),
+  ]);
+
 // A page that draws image 20, one DeviceGray sample behind an indirect Filter array of 20,000 FlateDecode filters, object 21, and a DecodeParms array of as many empty dictionaries, object 22, a thousand times wholly off the page: each draw moves it 1,000 points left of and below the page, in form 30, which form 31 draws ten times, which the page draws ten times. Nothing of the image's dictionary is read, so objects 21 and 22 are never parsed.
 const offPageImageArraysSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</G 31 0 R>>', '/G Do\n'.repeat(10), [
@@ -1505,6 +1512,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     parentCycleSource: parentCycleSource(),
     keptParentsSource: keptParentsSource(),
     offPageImageArraysSource: offPageImageArraysSource(),
+    offPageImageSource: offPageImageSource(),
     matteJpegSource: matteJpegSource(),
     clippedImageRowsSource: clippedImageRowsSource(),
     reducedOneBitImageSource: reducedOneBitImageSource(),
@@ -1724,6 +1732,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.parentCycle': rendered(inputs.parentCycleSource, { annotations: 'printable' }),
     'renderPage.keptParents': drawn(inputs.keptParentsSource, { annotations: 'printable' }),
     'renderPage.offPageImageArrays': drawn(inputs.offPageImageArraysSource),
+    'renderPage.offPageImage': drawn(inputs.offPageImageSource),
     'renderPage.matteJpeg': drawn(inputs.matteJpegSource),
     'renderPage.clippedImageRows': drawn(inputs.clippedImageRowsSource),
     'renderPage.reducedOneBitImage': drawn(inputs.reducedOneBitImageSource),
