@@ -74,12 +74,6 @@ const symbols = new Map([
   ['.', [255, 255, 255, 255]],
   // Coverage 255: 255 - 127 = 128.
   ['G', [128, 128, 128, 255]],
-  // Coverage 191, three quarters of a pixel: 255 - 127 × 191 / 255 = 159.88, which is 160.
-  ['g', [160, 160, 160, 255]],
-  // Coverage 64, a quarter of a pixel: 255 - 127 × 64 / 255 = 223.13, which is 223.
-  ['h', [223, 223, 223, 255]],
-  // Coverage 128, half a pixel: 255 - 127 × 128 / 255 = 191.25, which is 191.
-  ['H', [191, 191, 191, 255]],
   ['#', [0, 0, 0, 255]],
   ['M', [39, 39, 39, 255]],
   // Red over black with alpha 77: 255 × 77 / 255 = 77 in red, 0 in green and blue.
@@ -141,11 +135,11 @@ describe('placeholder geometry', () => {
       );
     });
 
-    it('covers each pixel of a skewed parallelogram by its area inside a clip that cuts it', () => {
-      // 3 0 1 2 1 1 sends (x, y) to (1 + 3x + y, 1 + 2y): the corners (1, 1), (4, 1), (5, 3) and (2, 3), with sides that move one unit right for each two up.
-      // The left side is x = 1 + (y - 1) / 2 and the right side x = 4 + (y - 1) / 2, so the page row y 1 to 2 (device row 4) has the left side crossing column 1 from 1 to 1.5 and the right side crossing column 4 from 4 to 4.5.
-      // Device row 4: column 1 has x from the left side to 2, three quarters on average, and column 4 a quarter; columns 2 and 3 are whole.
-      // Device row 3, the page row y 2 to 3: the sides run from 1.5 to 2 and from 4.5 to 5, so column 1 has a quarter and column 4 three quarters.
+    it('paints the pixels of a skewed parallelogram whose centres it covers, inside a clip that cuts it', () => {
+      // ISO 32000-1:2008, 10.6.4: only the pixels whose centres lie within the image's region are painted, with no averaging over the pixel's area.
+      // 3 0 1 2 1 1 sends (x, y) to (1 + 3x + y, 1 + 2y): the corners (1, 1), (4, 1), (5, 3) and (2, 3), with sides x = 1 + (y - 1) / 2 and x = 4 + (y - 1) / 2.
+      // Device row 4 has its centres at page y 1.5, where the sides are at x 1.25 and 4.25: the centres x 1.5, 2.5 and 3.5 of columns 1 to 3 lie inside.
+      // Device row 3 has its centres at page y 2.5, where the sides are at x 1.75 and 4.75: columns 2 to 4.
       // The clip is x 2 to 5, which removes column 1.
       const page = render(`q 2 0 3 6 re W n 3 0 1 2 1 1 cm ${draw} Q`);
       expect([...page.rgba]).toStrictEqual(
@@ -154,28 +148,27 @@ describe('placeholder geometry', () => {
           '........',
           '........',
           '........',
-          '..GGg...',
-          '..GGh...',
+          '..GGG...',
+          '..GG....',
           '........',
         ),
       );
     });
 
-    it('covers each pixel of a rectangle turned an eighth of a turn, inside a clip that cuts it', () => {
+    it('paints the centres on a left or top side of a rectangle turned an eighth of a turn, and not those on a right or bottom side', () => {
       // 2 2 -1 1 3 1 sends (x, y) to (3 + 2x - y, 1 + 2x + y): the corners (3, 1), (5, 3), (4, 4) and (2, 2), a rectangle of area 4 whose sides run along y = x - 2, x + y = 8, y = x and x + y = 4.
-      // Each page pixel (column cx, page row cy) is covered by half where a side runs corner to corner: (2, 2) below y = x, (4, 2) above y = x - 2, (2, 1) above x + y = 4, (3, 1) above y = x - 2, (3, 3) below y = x and (4, 3) below x + y = 8.
-      // (3, 2) is whole, and (4, 1) and (2, 3) are empty: 0.5 × 6 + 1 = 4, the area.
+      // The pixel centres (cx + 0.5, cy + 0.5) of the page: (3.5, 2.5) lies inside, and six lie on a side. On the device grid, whose rows run downwards, y = x and x + y = 4 are the rectangle's left sides and y = x - 2 and x + y = 8 its right sides.
+      // So (2.5, 1.5) on x + y = 4, (2.5, 2.5) on y = x and (3.5, 3.5) on y = x are painted, and (3.5, 1.5) on y = x - 2, (4.5, 2.5) on y = x - 2 and (4.5, 3.5) on x + y = 8 are not: 4 pixels, the area.
       // Device rows are 5 - cy, so cy 3, 2 and 1 are rows 2, 3 and 4.
-      // The clip is x 0 to 4, which removes column 4.
-      const page = render(`q 0 0 4 6 re W n 2 2 -1 1 3 1 cm ${draw} Q`);
+      const page = render(`2 2 -1 1 3 1 cm ${draw}`);
       expect([...page.rgba]).toStrictEqual(
         grid(
           //
           '........',
           '........',
-          '...H....',
-          '..HG....',
-          '..HH....',
+          '...G....',
+          '..GG....',
+          '..G.....',
           '........',
         ),
       );

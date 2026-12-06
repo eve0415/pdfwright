@@ -128,14 +128,13 @@ describe('the charges of images', () => {
     // - the content stream's object, `<</Length 30999>>`: 3 values and the 32 bytes from `4 0 obj` to `stream`, 416, and its end, 7;
     // - the content stream's data, 1,000 lines of 30 bytes and 999 line feeds, 30,999;
     // - the Separation space, object 5: 25 values and the 109 bytes from `5 0 obj` to `endobj`, 3,309, and building its tint transform, 1.
-    // For each image, 3,339.5 bytes:
+    // For each image, 3,266.5 bytes:
     // - its object: 15 values and the 111 bytes from `1000 0 obj` to `stream`, 2,031, and its end, 7;
     // - its encoded data, 1 byte, and its one row, ROW_BYTES, 8;
     // - its row converter's table of 2^1 codes at CONVERSION_BYTES each, 64, and the two tint transform evaluations that build it, each 192 bytes and 96 for each of the four outputs, 1,152;
-    // - the coverage of its unit square: 4 segments flattened at 16 bytes each, 64, and 9 steps of the coverage mode test, 9;
-    // - 14 cells at one byte for every 4: the 4 pixels of its coverage, the 4 cells the scan converter sweeps, the 2 samples of its row and the 4 pixels the final pass samples, 3.5.
-    // 34,732 + 1,000 × 3,339.5 = 3,374,232. Each image declares 1 byte of samples to the image budget.
-    expect(charged(imagesPage(images, [space]))).toStrictEqual({ processed: 3_374_232, image: 1000, warnings: 0 });
+    // - 14 cells at one byte for every 4: the 4 pixels whose centres its coverage tests, the 4 pixels the clip is multiplied into, the 2 samples of its row and the 4 pixels the final pass samples, 3.5.
+    // 34,732 + 1,000 × 3,266.5 = 3,301,232. Each image declares 1 byte of samples to the image budget.
+    expect(charged(imagesPage(images, [space]))).toStrictEqual({ processed: 3_301_232, image: 1000, warnings: 0 });
   });
 
   it('converts the 2^n codes of one component drawn unreduced as its row converter is built', () => {
@@ -164,7 +163,7 @@ describe('the charges of images', () => {
     // - its object scans one byte less, /DeviceRGB against /DeviceGray, and its Length of 99 has as many digits as 33: -1;
     // - its encoded data is 99 bytes against 33: +66, which its declared samples add to the image budget too;
     // - its row converter charges its cache of rowCacheSlots(33 cells) = 128 slots, the power of two from 64 at least 2 × 33, at ROW_CACHE_SLOTS_PER_BYTE 64 slots a byte, 2, and its one colour at CONVERSION_BYTES, 32, where the DeviceGray converter charges its 2^8 codes at 32 each, 8,192: 34 - 8,192 = -8,158;
-    // - its row's 33 samples are charged as 33 × 3 cells against 33 × 1. The page charges its cells in whole bytes at one for every 4, carrying the rest: the DeviceGray page's 66 pixels of coverage, 66 cells the scan converter sweeps, 33 samples and 66 pixels the final pass samples, 231 cells, are charged 57 bytes, and the DeviceRGB page's 297 cells 74: +17.
+    // - its row's 33 samples are charged as 33 × 3 cells against 33 × 1. The page charges its cells in whole bytes at one for every 4, carrying the rest: the DeviceGray page's 66 pixels whose centres its coverage tests, 66 pixels the clip is multiplied into, 33 samples and 66 pixels the final pass samples, 231 cells, are charged 57 bytes, and the DeviceRGB page's 297 cells 74: +17.
     // -1 + 66 - 8,158 + 17 = -8,076.
     expect({ warnings: [gray.warnings, rgb.warnings], more: [rgb.processed - gray.processed, rgb.image - gray.image] }).toStrictEqual({
       warnings: [0, 0],
@@ -177,7 +176,7 @@ describe('the charges of images', () => {
     const one = maskedPage(1, 0x80);
     const five = maskedPage(5, 0xa8);
     // Over 2 points the mask has min(1, 2) = 1 column of cells for 1 sample, or min(5, 2) = 2 columns for 5 samples, and the window of either covers every cell, so its one row reads 1 sample or ceil(2 × 5 / 2) - 0 = 5, which it is charged as cells.
-    // Everything else, the objects' lengths, the data and the declared size of one byte, is the same. The page charges its cells in whole bytes at one for every 4, carrying the rest: 4 pixels of coverage, 4 cells the scan converter sweeps, 2 rows of 2 image samples and 4 pixels the final pass samples, with the 1-sample mask's 1 cell 17 cells, charged 4 bytes, and with the 5-sample mask's 5 cells 21, charged 5.
+    // Everything else, the objects' lengths, the data and the declared size of one byte, is the same. The page charges its cells in whole bytes at one for every 4, carrying the rest: 4 pixels whose centres the coverage tests, 4 pixels the clip is multiplied into, 2 rows of 2 image samples and 4 pixels the final pass samples, with the 1-sample mask's 1 cell 17 cells, charged 4 bytes, and with the 5-sample mask's 5 cells 21, charged 5.
     expect({ warnings: [one.warnings, five.warnings], more: [five.processed - one.processed, five.image - one.image] }).toStrictEqual({
       warnings: [0, 0],
       more: [1, 0],

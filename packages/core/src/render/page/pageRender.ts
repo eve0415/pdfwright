@@ -48,7 +48,7 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
 });
 
 /**
- * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, a fill of a device-space path at an sRGB colour and an alpha from 0 to 255 through the guard band, the coverage mode the path's winding allows, and the clip and the charges a fill pays.
+ * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, and the charges a fill pays.
  */
 export interface PageRender {
   readonly target: CompositeTarget;
@@ -58,13 +58,10 @@ export interface PageRender {
   readonly document: DocumentInternals;
   readonly charge: (bytes: number) => void;
   readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
-  readonly fillPath: (path: DevicePath, colour: readonly [red: number, green: number, blue: number], alpha: number) => void;
   /** The call's paint colours, which resolve a paint's colour spaces with their warnings named and forwarded. */
   readonly paints: PaintColours;
   /** The call's drawing charges, at the rates the fills pay. */
   readonly charges: RenderCharges;
-  /** Calls `use` with the coverage of a device-space path under the clip of the paint being drawn, by the path's fill rule, computed and charged as a fill's is (withCoverage), or with undefined when it covers no pixel; a RangeError the geometry modules throw for its coordinates becomes a GeometryError. */
-  readonly withCoverage: <T>(path: DevicePath, use: (part: PartCoverage | undefined) => T) => T;
   /** The most bytes the coefficients of one JPEG may hold while it is decoded: the `maxCoefficientBytes` option. */
   readonly maxCoefficientBytes: number;
 }

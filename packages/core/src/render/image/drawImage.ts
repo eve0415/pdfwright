@@ -4,7 +4,7 @@ import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
 import type { ColourConverter, SampleRowConverter } from '../colour/renderColour.ts';
 import type { PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Srgb } from '../page/paintColour.ts';
-import type { Bounds, DevicePath, PathSegment, Point } from '../path.ts';
+import type { Bounds, Point } from '../path.ts';
 import type { CellGrid, Span } from './boxReducer.ts';
 import type { ImageDescription, SampleStream } from './imageDescription.ts';
 import type { ImagePlan, MaskPlan } from './imagePlan.ts';
@@ -22,6 +22,7 @@ import { MIDDLE_GREY, paintStream } from '../page/paintColour.ts';
 import { namedReference, referenceSubject } from '../page/warningSubject.ts';
 
 import { BoxReducer } from './boxReducer.ts';
+import { withImageCoverage } from './imageCoverage.ts';
 import { readImageDescription } from './imageDescription.ts';
 import { matteCodes, planOf } from './imagePlan.ts';
 import { openSampleRows, undecodableFilter } from './sampleRows.ts';
@@ -61,9 +62,13 @@ export const ROW_BYTES = 8;
 
 const corner = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
-const unitSquare = (toDevice: Matrix): DevicePath => {
-  const edge = (x: number, y: number): PathSegment => ({ kind: 'line', end: corner(toDevice, x, y) });
-  return { subpaths: [{ start: corner(toDevice, 0, 0), segments: [edge(1, 0), edge(1, 1), edge(0, 1)], closed: true }], fillRule: 'nonzero' };
+// Draws the grey placeholder over the pixels the image covers, at the paint's alpha.
+const placeholder = (page: PageRender, toDevice: Matrix, alpha: number): void => {
+  withImageCoverage(page, toDevice, part => {
+    if (part !== undefined) {
+      page.target.composite(part.band, part.coverage, [MIDDLE_GREY[0], MIDDLE_GREY[1], MIDDLE_GREY[2], alpha]);
+    }
+  });
 };
 
 type ImageWarning = 'image-not-drawn' | 'image-damaged' | 'image-over-limit';
@@ -354,9 +359,9 @@ const readingBytes = (cells: number, channels: number, samples: number, packedRo
 
 /**
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
- * Its coverage, the unit square mapped by `toDevice` under the clip, is computed first, so that its edges are anti-aliased and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells bilinearly through the inverse of `toDevice`, and the result is composited at the paint's alpha.
+ * Its coverage is computed first, the pixels whose centres the unit square mapped by `toDevice` covers under the clip (withImageCoverage, ISO 32000-1:2008, 10.6.4), so that images that abut leave no seam and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells bilinearly through the inverse of `toDevice`, and the result is composited at the paint's alpha.
  * A stencil mask paints its fill colour where its decoded sample is 0, and nothing where the fill paints nothing. An SMask (11.6.5.3) gives alpha, a Matte being removed from the colours of an image of its size; a Mask stream is a stencil of its own size (8.9.6.3), and a Mask array a colour key on the raw samples (8.9.6.4); a mask of another size than its image is reduced onto a grid of its own.
- * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the unit square at the paint's alpha, with one warning per image: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn. The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
+ * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the same pixels at the paint's alpha, with one warning per image: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn. The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
  */
 export const drawImage = (page: PageRender, image: ImagePaint): void => {
   const { paint, shape, alpha, fill, toDevice } = image;
@@ -381,7 +386,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     );
     if (undecodable !== undefined) {
       warn('image-not-drawn', `its ${undecodable} filter is not decoded`);
-      page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
+      placeholder(page, toDevice, alpha);
       return;
     }
     description =
@@ -393,7 +398,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
       throw error;
     }
     warn('image-damaged', error.message, error.reason);
-    page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
+    placeholder(page, toDevice, alpha);
     return;
   }
   // The colour space is resolved outside the image's own limits: a limit met reading it, such as a profile past maxDecodedBytes, ends the page as it does for any paint.
@@ -402,7 +407,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     const resolved = page.paints.spaceOf(paint, 0);
     if (resolved === undefined) {
       warn('image-damaged', 'it has no colour space');
-      page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
+      placeholder(page, toDevice, alpha);
       return;
     }
     // A space that cannot be read is warned of by the resolver; a None Separation paints nothing (8.6.6.4), nor does a Pattern space, which no image may use.
@@ -416,10 +421,10 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   });
   if ('warning' in plan) {
     warn(plan.warning, plan.why);
-    page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
+    placeholder(page, toDevice, alpha);
     return;
   }
-  page.withCoverage(unitSquare(toDevice), part => {
+  withImageCoverage(page, toDevice, part => {
     if (part === undefined) {
       return;
     }

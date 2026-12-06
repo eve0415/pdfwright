@@ -21,7 +21,7 @@ import { inverse } from '../inverseMatrix.ts';
 
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
-import { GeometryError, fillDevicePath, geometry, withCoverage } from './pageRender.ts';
+import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
 import { namedReference, referenceSubject, resourceName } from './warningSubject.ts';
 
@@ -128,12 +128,8 @@ export class PageDrawer {
         currentMeter().charge(bytes);
       },
       warn,
-      fillPath: (path, colour, alpha) => {
-        fillDevicePath(surface, path, undefined, this.clip, colour, alpha);
-      },
       paints,
       charges: surface.charges,
-      withCoverage: (path, use) => geometry(() => withCoverage(surface, path, undefined, this.clip, use)),
       maxCoefficientBytes,
     };
   }

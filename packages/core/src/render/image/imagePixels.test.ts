@@ -316,7 +316,7 @@ describe('resampling', () => {
     // The inverse matrix steps u by 1 / 2.5 = 0.4 a device pixel, so the grid has min(8, ceil(1 / 0.4)) = 3 cells across. In units of 1 / 24 of the square, sample s covers [3s, 3s + 3) and cell k covers [8k, 8k + 8).
     // The samples are 10 50 30 200 90 241 0 120. Cell 0 takes 3, 3 and 2 units of samples 0 to 2: (30 + 150 + 60) / 8 = 30. Cell 1 takes 1, 3, 3 and 1 of samples 2 to 5: (30 + 600 + 270 + 241) / 8 = 142.6 → 143. Cell 2 takes 2, 3 and 3 of samples 5 to 7: (482 + 0 + 360) / 8 = 105.25 → 105.
     // Pixel centres lie at u 0.2, 0.6 and 1.0, which is 3u − 0.5 = 0.1, 1.3 and 2.5 in cells, the last clamped to 2: 0.9 × 30 + 0.1 × 143 = 41.3 → 41, 0.7 × 143 + 0.3 × 105 = 131.6 → 132, and 105.
-    // The unit square ends halfway across the third pixel, which it covers by half, alpha 128. Two cells of four samples each would give 72.5 at the first pixel.
+    // The unit square ends at x 2.5, on the third pixel's centre, which lies on its right side and so outside it (ISO 32000-1:2008, 10.6.4): that pixel is not painted. Two cells of four samples each would give 72.5 at the first pixel.
     const page = drawn(
       3,
       1,
@@ -324,7 +324,7 @@ describe('resampling', () => {
       '/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
       Uint8Array.of(10, 50, 30, 200, 90, 241, 0, 120),
     );
-    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(41), grey(132), [105, 105, 105, 128]]));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(41), grey(132), CLEAR]));
     expect(page.warnings).toStrictEqual([]);
   });
 
@@ -370,16 +370,14 @@ describe('resampling', () => {
     expect([...page.rgba]).toStrictEqual(rgbaRows([grey(90), grey(230)], [grey(20), grey(160)]));
   });
 
-  it('samples a skewed image at each pixel centre and covers each pixel by its area inside the parallelogram', () => {
-    // 2 0 1 2 1 0 cm sends (u, v) to (1 + 2u + v, 2v): the corners (1, 0), (3, 0), (4, 2) and (2, 2), whose left side x = 1 + y / 2 covers three quarters of column 1 in the page row y 0 to 1 (device row 1), coverage 191, and a quarter in the row above, 64; the right side x = 3 + y / 2 covers column 3 by a quarter and three quarters.
+  it('samples a skewed image at each pixel centre and paints the pixels whose centres lie inside the parallelogram', () => {
+    // 2 0 1 2 1 0 cm sends (u, v) to (1 + 2u + v, 2v): the corners (1, 0), (3, 0), (4, 2) and (2, 2), with sides x = 1 + y / 2 and x = 3 + y / 2.
+    // ISO 32000-1:2008, 10.6.4 paints only the pixels whose centres lie inside, at the full alpha: device row 0, its centres at page y 1.5, between x 1.75 and 3.75, holds columns 2 and 3; device row 1, at page y 0.5, between x 1.25 and 3.25, holds columns 1 and 2.
     // The inverse is v = 1 − Y / 2 and u = X / 2 + Y / 4 − 1, and the samples 40 and 220 are cells whose centres lie at u 0.25 and 0.75.
-    // Device row 1 (Y 1.5): column 1 has u 0.125, clamped to cell 0, 40; column 2 u 0.625, a quarter of the way from 40 to 220 past the middle, 40 × 0.25 + 220 × 0.75 = 175; column 3 u 1.125, clamped to 220.
-    // Device row 0 (Y 0.5): u is −0.125, 0.375 and 0.875, which gives 40, 40 × 0.75 + 220 × 0.25 = 85 and 220.
-    // On the transparent background a pixel holds the colour sampled and the coverage as its alpha.
+    // Device row 0 (Y 0.5): column 2 has u 0.375, 40 × 0.75 + 220 × 0.25 = 85, and column 3 u 0.875, clamped to 220.
+    // Device row 1 (Y 1.5): column 1 has u 0.125, clamped to 40, and column 2 u 0.625, 40 × 0.25 + 220 × 0.75 = 175.
     const page = drawn(4, 2, '2 0 1 2 1 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(40, 220));
-    expect([...page.rgba]).toStrictEqual(
-      rgbaRows([CLEAR, [40, 40, 40, 64], grey(85), [220, 220, 220, 191]], [CLEAR, [40, 40, 40, 191], grey(175), [220, 220, 220, 64]]),
-    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, CLEAR, grey(85), grey(220)], [CLEAR, grey(40), grey(175), CLEAR]));
     expect(page.warnings).toStrictEqual([]);
   });
 
