@@ -32,7 +32,7 @@ interface Tally {
 /**
  * The annotations of one page that the annotations mode and optional content show but whose normal appearance is not drawn as it stands, counted by the reason the content interpreter reports, with the subtypes of each reason.
  * ISO 32000-1:2008, 12.5.5 and Table 164 leave drawing an annotation without an appearance to the reader, so nothing is drawn for one and it is reported instead.
- * A Popup and a Link with no visible border are not counted, since they draw nothing without an appearance: a Link's border is visible when its border style dictionary BS, which makes Border ignored when present (Table 164), has a width W other than 0 (1 by default, Table 166), or else when its Border array has a width other than 0, `[0 0 1]` by default (Table 164; 12.5.4: "If neither the Border nor the BS entry is present, the border shall be drawn as a solid line with a width of 1 point").
+ * A Popup and a Link with no visible border are not counted, since they draw nothing without an appearance: a Link's border is visible when its border style dictionary BS, which makes Border ignored when present (Table 164) and is absent when null (7.3.7) or unreadable, has a width W other than 0 (1 by default, Table 166), or else when its Border array has a width other than 0, `[0 0 1]` by default (Table 164; 12.5.4: "If neither the Border nor the BS entry is present, the border shall be drawn as a solid line with a width of 1 point").
  */
 export class MissingAppearances {
   private readonly document: DocumentInternals;
@@ -110,9 +110,10 @@ export class MissingAppearances {
   }
 
   private borderVisible(annotation: PdfDictionaryEntries): boolean {
-    const style = annotation.get(BORDER_STYLE);
-    if (style !== undefined) {
-      return (numberOf(this.read(dictionaryOf(this.read(style))?.get(WIDTH))) ?? 1) !== 0;
+    // ISO 32000-1:2008, 7.3.7: a dictionary entry whose value is null "shall be treated the same as if the entry does not exist"; 7.3.10: a reference to an object that does not exist is a reference to null. A BS that cannot be read is absent too, as the content interpreter reads such an object.
+    const style = this.read(annotation.get(BORDER_STYLE));
+    if (style !== undefined && style.kind !== 'null') {
+      return (numberOf(this.read(dictionaryOf(style)?.get(WIDTH))) ?? 1) !== 0;
     }
     const border = this.read(annotation.get(BORDER));
     if (border?.kind !== 'array') {

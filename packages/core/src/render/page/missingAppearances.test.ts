@@ -166,6 +166,16 @@ describe('annotations whose normal appearance is not drawn', () => {
       expect(render({ annotations: [`${LINK}${entries}`], objects: [UNPARSABLE] }).warnings).toStrictEqual([linkWarning]);
     });
 
+    // Each BS would make the Border of width 0 ignored, and give the border its default width 1, if it were present.
+    it.each([
+      ['a BS of null', '/BS null', []],
+      ['a BS referring to null', '/BS 301 0 R', [{ number: 301, body: 'null' }]],
+      ['a BS referring to no object', '/BS 302 0 R', []],
+      ['a BS that cannot be read', '/BS 300 0 R', [UNPARSABLE]],
+    ])('gives no warning for a Link with a Border of width 0 and %s, which is absent', (_, entries, objects) => {
+      expect(render({ annotations: [`${LINK}${entries}/Border[0 0 0]`], objects }).warnings).toStrictEqual([]);
+    });
+
     it('names an annotation whose Subtype cannot be read as one with no Subtype, beside the content-unreadable the content interpreter raises for it', () => {
       expect(render({ annotations: ['/Subtype 300 0 R/Rect[10 10 90 90]'], objects: [UNPARSABLE] }).warnings).toStrictEqual([
         { kind: 'content-unreadable', detail: 'an object cannot be read: a dictionary key must be a name' },
