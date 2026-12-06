@@ -500,7 +500,7 @@ describe('reduced images', () => {
 });
 
 describe('enlarged images', () => {
-  // Blocks of 4 by 4 equal samples drawn 3 pixels to a sample across and 2.5 down, so each block covers 12 by 10 pixels. Bilinear sampling between sample centres blends a block with its neighbour only within half a sample, 1.5 and 1.25 pixels, of its edge, and the centre of the second pixel in from an edge lies 1.5 pixels in, so every pixel but the outermost of a block is the block's colour in a renderer that interpolates, as renderPage does, and in one that takes the nearest sample, as Ghostscript does.
+  // Blocks of 4 by 4 equal samples drawn 3 pixels to a sample across and 2.5 down, so each block covers 12 by 10 pixels. Bilinear sampling between sample centres blends a block with its neighbour only within half a sample, 1.5 and 1.25 pixels, of its edge, and the centre of the second pixel in from an edge lies 1.5 pixels in, so every pixel but the outermost of a block is the block's colour in a renderer that interpolates, as MuPDF does at some scales, and in one that takes the nearest sample, as renderPage and Ghostscript do.
   const fixture = blockImage('enlarged 3 by 2.5', 6, 4, 4, { x: 3, y: 2.5 });
 
   it('draws each block of 4 by 4 equal samples as its colour inside its outermost pixels, within 1 level of every renderer', async () => {
@@ -519,6 +519,247 @@ describe('enlarged images', () => {
     // 1 level: every renderer draws the block's stored colour there, measured 0 in each.
     expect(beyond(measured, 1)).toStrictEqual([]);
     expect(flipped).toBeGreaterThan(1);
+  });
+});
+
+/** An image XObject drawn on a free page: its dictionary entries other than Type, Subtype, Filter and Length, and its samples, which are stored behind FlateDecode. */
+interface FreeImage {
+  readonly dictionary: string;
+  readonly data: Uint8Array;
+}
+
+// A page `width` by `height` points whose content `content` draws `images` as /I0, /I1 and so on.
+const freePage = (width: number, height: number, content: string, images: ReadonlyArray<FreeImage>): Uint8Array =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${String(width)} ${String(height)}]/Contents 4 0 R/Resources<</XObject<<${images.map((_, index) => `/I${String(index)} ${String(10 + index)} 0 R`).join('')}>>>>>>`,
+        },
+        { number: 4, body: streamBody('', content) },
+        ...images.map((image, index) => ({
+          number: 10 + index,
+          body: streamBody(`/Type/XObject/Subtype/Image${image.dictionary}/Filter/FlateDecode`, latin1Text(deflateZlib(image.data))),
+        })),
+      ],
+    },
+  ]).bytes;
+
+// A DeviceRGB image of one sample.
+const flat = (red: number, green: number, blue: number): FreeImage => ({
+  dictionary: '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8',
+  data: Uint8Array.of(red, green, blue),
+});
+
+// Nine colours of unequal channels, each far from the others.
+const COLOURS: ReadonlyArray<FreeImage> = [
+  flat(20, 40, 160),
+  flat(200, 120, 40),
+  flat(60, 190, 90),
+  flat(230, 220, 30),
+  flat(130, 20, 170),
+  flat(10, 150, 210),
+  flat(240, 90, 120),
+  flat(90, 60, 20),
+  flat(170, 230, 200),
+];
+
+// The whole page as one rect.
+const wholePage = (image: RgbImage): PixelRect => ({ left: 0, top: 0, right: image.width, bottom: image.height });
+
+// The pixels wholly inside the device rectangle from `left` to `right` and `top` to `bottom`, `margin` more pixels in from each side.
+const insideRect = (left: number, top: number, right: number, bottom: number, margin: number): PixelRect => ({
+  left: Math.ceil(left) + margin,
+  top: Math.ceil(top) + margin,
+  right: Math.floor(right) - margin,
+  bottom: Math.floor(bottom) - margin,
+});
+
+// The unit square coordinates of the device point (x, y) of a page 11 points tall at 144 pixels per inch, the page point (x / 2, 11 − y / 2), under the image matrix `m`.
+const unitOf = ([a, b, c, d, e, f]: readonly [number, number, number, number, number, number], x: number, y: number): readonly [number, number] => {
+  const [px, py] = [x / 2 - e, 11 - y / 2 - f];
+  const det = a * d - b * c;
+  return [(d * px - c * py) / det, (a * py - b * px) / det];
+};
+
+// Whether module (x, y) of the 21 by 21 pattern lies in one of its three 7 by 7 finder squares, and if so whether it is white there: the ring one module in from the square's edge.
+const finder = (x: number, y: number): boolean | undefined => {
+  for (const [fx, fy] of [
+    [0, 0],
+    [14, 0],
+    [0, 14],
+  ] as const) {
+    const [dx, dy] = [x - fx, y - fy];
+    if (dx >= 0 && dx < 7 && dy >= 0 && dy < 7) {
+      const ring = Math.min(dx, dy, 6 - dx, 6 - dy);
+      return ring === 1;
+    }
+  }
+  return undefined;
+};
+
+// Module (x, y) of the 21 by 21 pattern: its finder squares, and a fixed sequence of 1-bit samples elsewhere, 1 for white.
+const patternModule = (x: number, y: number): number => {
+  const white = finder(x, y) ?? (x * 7 + y * 13 + ((x * y) % 5)) % 3 === 0;
+  return white ? 1 : 0;
+};
+
+// A 1-bit DeviceGray image of `width` by `height` samples.
+const oneBit = (width: number, height: number, data: Uint8Array): FreeImage => ({
+  dictionary: `/Width ${String(width)}/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 1`,
+  data,
+});
+
+describe('images that abut at fractional device positions', () => {
+  // ISO 32000-1:2008, 10.6.4 paints only the pixels whose centres lie inside an image's region, with no averaging over the pixel's area, so where images meet, every pixel is painted by exactly one of them, with no seam. Ghostscript follows that rule, and its pixels are compared everywhere, edges included. MuPDF and Poppler also paint a pixel that an image's edge crosses short of its centre (at an edge 10.4 pixels across, pixel 10), so which image paints such a pixel differs, and they are compared over the pixels 1 pixel or more inside each image, where every renderer paints the image's own colour.
+  // Every page is drawn at 144 pixels per inch, two pixels to the point. The images are of one DeviceRGB sample each, so no resampling enters.
+  const cases: ReadonlyArray<{ readonly name: string; readonly pdf: Uint8Array; readonly inside: ReadonlyArray<PixelRect> }> = [
+    // Two images meeting 10.5 pixels across, on column 10's centre, which the second takes.
+    {
+      name: 'two images meeting on a pixel centre',
+      pdf: freePage(10, 2, 'q 5.25 0 0 2 0 0 cm /I0 Do Q q 4.75 0 0 2 5.25 0 cm /I1 Do Q', COLOURS.slice(0, 2)),
+      inside: [insideRect(0, 0, 10.5, 4, 1), insideRect(10.5, 0, 20, 4, 1)],
+    },
+    // Two images meeting 10.4 pixels across, the second drawn first, so that a renderer painting column 10 with the first, whose edge crosses it short of its centre, shows it.
+    {
+      name: 'two images meeting short of a pixel centre',
+      pdf: freePage(10, 2, 'q 4.8 0 0 2 5.2 0 cm /I1 Do Q q 5.2 0 0 2 0 0 cm /I0 Do Q', COLOURS.slice(0, 2)),
+      inside: [insideRect(0, 0, 10.4, 4, 1), insideRect(10.4, 0, 20, 4, 1)],
+    },
+    // Four strips 5.15 points tall of one colour stacked from y 0, on a page 4 by 21 points: their boundaries lie 10.3, 20.6 and 30.9 pixels up and the top 41.2, so device row 0, centre 0.5 pixels down, is not painted.
+    {
+      name: 'four strips 5.15 points tall stacked',
+      pdf: freePage(4, 21, [0, 5.15, 10.3, 15.45].map(y => `q 4 0 0 5.15 0 ${String(y)} cm /I0 Do Q`).join(' '), COLOURS.slice(0, 1)),
+      inside: [insideRect(0, 0.8, 8, 42, 1)],
+    },
+    // A grid of three by three images of 3.3 by 2.7 points from (0.4, 0.6), each its own colour, on a page 11 by 9 points.
+    {
+      name: 'a grid of three by three images',
+      pdf: freePage(
+        11,
+        9,
+        [0, 1, 2].flatMap(i => [0, 1, 2].map(j => `q 3.3 0 0 2.7 ${String(0.4 + 3.3 * i)} ${String(0.6 + 2.7 * j)} cm /I${String(i * 3 + j)} Do Q`)).join(' '),
+        COLOURS,
+      ),
+      inside: [0, 1, 2].flatMap(i =>
+        [0, 1, 2].map(j => insideRect(2 * (0.4 + 3.3 * i), 18 - 2 * (0.6 + 2.7 * (j + 1)), 2 * (0.4 + 3.3 * (i + 1)), 18 - 2 * (0.6 + 2.7 * j), 1)),
+      ),
+    },
+  ];
+
+  it.each(cases)('paints $name as Ghostscript does on every pixel, and as MuPDF and Poppler do inside each image', async ({ name, pdf, inside }) => {
+    const ours = rendered(pdf);
+    const engines = await renderEach(pdf);
+    const measured = {
+      gs: largestDifference(ours, engines.gs, [wholePage(ours)]),
+      gsInside: largestDifference(ours, engines.gs, inside),
+      mutool: largestDifference(ours, engines.mutool, inside),
+      pdftoppm: largestDifference(ours, engines.pdftoppm, inside),
+    };
+    report(`abutting: ${name}`, measured);
+    // 0 levels: DeviceRGB samples reach an sRGB page unconverted in every renderer, and each paints a pixel wholly or not at all.
+    expect(beyond(measured, 0)).toStrictEqual([]);
+  });
+
+  it('paints two images turned by a rotation that is not a quarter turn as Ghostscript does on every pixel, and as MuPDF and Poppler do 1 pixel or more inside each', async () => {
+    // 4 2 -2 4 sends the unit square's sides along (4, 2) and (-2, 4) points, (8, 4) and (-4, 8) pixels; the second image is the first moved by (4, 2) points, so they share a side.
+    const matrices = [
+      [4, 2, -2, 4, 3.1, 1.3],
+      [4, 2, -2, 4, 7.1, 3.3],
+    ] as const;
+    const pdf = freePage(13, 11, matrices.map((m, index) => `q ${m.join(' ')} cm /I${String(index)} Do Q`).join(' '), COLOURS.slice(0, 2));
+    const ours = rendered(pdf);
+    const engines = await renderEach(pdf);
+    // The pixels the 3 by 3 block around which lies inside one image: each corner of the block maps into that image's unit square. A device point (x, y) is the page point (x / 2, 11 − y / 2).
+    const inside: Array<PixelRect> = [];
+    for (let y = 0; y < ours.height; y++) {
+      for (let x = 0; x < ours.width; x++) {
+        const corners = [
+          [x - 1, y - 1],
+          [x + 2, y - 1],
+          [x - 1, y + 2],
+          [x + 2, y + 2],
+        ] as const;
+        if (matrices.some(m => corners.every(([cx, cy]) => unitOf(m, cx, cy).every(value => value >= 0 && value <= 1)))) {
+          inside.push({ left: x, top: y, right: x + 1, bottom: y + 1 });
+        }
+      }
+    }
+    const measured = {
+      pixelsInside: inside.length,
+      gs: largestDifference(ours, engines.gs, inside),
+      mutool: largestDifference(ours, engines.mutool, inside),
+      pdftoppm: largestDifference(ours, engines.pdftoppm, inside),
+      gsWholePage: largestDifference(ours, engines.gs, [wholePage(ours)]),
+    };
+    report('abutting, rotated', measured);
+    expect(measured.pixelsInside).toBeGreaterThan(40);
+    // 0 levels: Ghostscript applies the centre rule to a rotated image as well, and inside each image every renderer paints its own colour.
+    expect(beyond({ gs: measured.gs, mutool: measured.mutool, pdftoppm: measured.pdftoppm, gsWholePage: measured.gsWholePage }, 0)).toStrictEqual([]);
+  });
+});
+
+describe('images enlarged by the nearest sample', () => {
+  // ISO 32000-1:2008, 8.9.5.3 and Table 89: Interpolate is false by default, so each pixel takes the sample its centre falls in. Every renderer does so at ten times, where Poppler, which draws an image over one more pixel across and down than it covers, still moves module edges by up to 1 pixel; Ghostscript and MuPDF are compared on every pixel, Poppler POPPLER_MARGIN pixels in from each module's edges.
+  // A row of three 1-bit samples, black, white and black, and a 21 by 21 pattern of 1-bit modules laid out like a QR code: three 7 by 7 finder squares and modules from a fixed sequence elsewhere.
+  const cases = [
+    { name: 'three 1-bit samples at ten times', size: [3, 1], image: oneBit(3, 1, Uint8Array.of(0x40)) },
+    { name: 'a 21 by 21 1-bit pattern at ten times', size: [21, 21], image: oneBit(21, 21, pack(21, 21, 1, 1, patternModule)) },
+  ] as const;
+
+  it.each(cases)(
+    'draws $name in its two colours as Ghostscript and MuPDF do on every pixel, and as Poppler does inside each module',
+    async ({ name, size, image }) => {
+      // The image covers 10 pixels a sample, 5 points, from (2, 2) points, so its edges lie on pixel boundaries.
+      const [w, h] = [size[0] * 5, size[1] * 5];
+      const pdf = freePage(w + 4, h + 4, `q ${String(w)} 0 0 ${String(h)} 2 2 cm /I0 Do Q`, [image]);
+      const ours = rendered(pdf);
+      const engines = await renderEach(pdf);
+      const area = { left: 4, top: 4, right: 4 + size[0] * 10, bottom: 4 + size[1] * 10 };
+      const grey = new Set<number>();
+      for (let y = area.top; y < area.bottom; y++) {
+        for (let x = area.left; x < area.right; x++) {
+          const value = ours.rgb[(y * ours.width + x) * 3] ?? 0;
+          if (value !== 0 && value !== 255) {
+            grey.add(value);
+          }
+        }
+      }
+      const measured = {
+        greyLevels: grey.size,
+        gs: largestDifference(ours, engines.gs, [wholePage(ours)]),
+        mutool: largestDifference(ours, engines.mutool, [wholePage(ours)]),
+        pdftoppm: largestDifference(ours, engines.pdftoppm, blockRects(area, 10, 10, POPPLER_MARGIN)),
+      };
+      report(`nearest: ${name}`, measured);
+      // 0 levels: a 1-bit sample is black or white, and every renderer paints each pixel from one sample.
+      expect(beyond(measured, 0)).toStrictEqual([]);
+    },
+  );
+
+  it('draws an 8-bit image enlarged 4.6 by 3.3 times as Ghostscript and MuPDF do 1 pixel or more inside each sample, where interpolation would blend neighbours', async () => {
+    // 6 by 4 samples of unequal channels, each 4.6 pixels across and 3.3 down: bilinear sampling would blend each sample with its neighbour within half a sample, 2.3 and 1.65 pixels, of its edges, so the pixels 1 pixel inside a sample show whether a renderer takes the nearest sample.
+    const image: FreeImage = {
+      dictionary: '/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8',
+      data: pack(6, 4, 3, 8, (x, y, c) => blockColour(x, y, c)),
+    };
+    const pdf = freePage(18, 11, 'q 13.8 0 0 6.6 2 2 cm /I0 Do Q', [image]);
+    const ours = rendered(pdf);
+    const engines = await renderEach(pdf);
+    // Sample (sx, sy) covers device x from 4 + 4.6 sx and y from 4.8 + 3.3 sy, the page being 22 pixels tall and the image's top 8.6 points up, 4.8 pixels down.
+    const inside = Array.from({ length: 24 }, (_, index) => {
+      const [sx, sy] = [index % 6, Math.floor(index / 6)];
+      return insideRect(4 + 4.6 * sx, 4.8 + 3.3 * sy, 4 + 4.6 * (sx + 1), 4.8 + 3.3 * (sy + 1), 1);
+    });
+    const measured = { gs: largestDifference(ours, engines.gs, inside), mutool: largestDifference(ours, engines.mutool, inside) };
+    report('nearest: 8-bit at 4.6 by 3.3', measured);
+    // 0 levels: device RGB samples reach the page unconverted and each of these pixels takes its sample's colour.
+    expect(beyond(measured, 0)).toStrictEqual([]);
   });
 });
 
