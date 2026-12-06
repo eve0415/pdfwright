@@ -89,6 +89,7 @@ const expectedInputs = {
   jpegScansSource: 'cbdcd438e931c5f7a8ff199d6001816e4559f5720a75e0ed553969cb65001e21',
   chainedJpegSource: '8deab366c2240ef75cb9686c1c0b84564e0eda40cbccc2532d748d341871080e',
   hexImageSource: 'db931ad21813feffd5de2df6dfecc54028ebef37301c443f88e618d37f58904c',
+  streamedImageSource: '6fc512b36d782aceb61c5e6cc3f50f010829beb434361b60aade004f92008379',
   softMaskSource: 'b2b9d72d65dbdd9fce651695f09d0e26dea210d8b31491bd22daedb456a740cc',
   smallSoftMaskSource: 'ef524bf1a0c36860c88d73451537532cb60835acf385a3f857a2c19b0837c527',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
@@ -832,6 +833,15 @@ const hexImageSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// A RunLengthDecode DeviceGray image of 256 by 512 samples, 1,024 runs of 128 repeated bytes (ISO 32000-1:2008, 7.4.5) that decode to 131,072 bytes, drawn over 10 by 30 points under a clip of its top point: its rows are read only down to those the clip reaches, so only the first 64 KiB chunk of its data is decoded and charged.
+const streamedImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 0 29 10 1 re W n 10 0 0 30 0 0 cm /Im Do Q', [
+    imageObject(
+      '/Width 256/Height 512/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/RunLengthDecode',
+      Uint8Array.from({ length: 2049 }, (_, index) => (index === 2048 ? 128 : index % 2 === 0 ? 129 : (index * 37) % 256)),
+    ),
+  ]);
+
 // A Flate DeviceRGB image of 6 by 4 samples with a Flate SMask, object 11, of `maskWidth` by `maskHeight` samples: one of the image's size is read row by row beside it, and one of another size is read and reduced onto a grid of its own, charged its rows and samples.
 const softMaskSource = (maskWidth: number, maskHeight: number): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
@@ -1153,6 +1163,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     jpegScansSource: jpegScansSource(),
     chainedJpegSource: chainedJpegSource(),
     hexImageSource: hexImageSource(),
+    streamedImageSource: streamedImageSource(),
     softMaskSource: softMaskSource(6, 4),
     smallSoftMaskSource: softMaskSource(3, 2),
     parentChainSource: parentChainSource(),
@@ -1349,6 +1360,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.chainedJpegImageBytes': drawnImageBytes(inputs.chainedJpegSource),
     'renderPage.hexImage': drawn(inputs.hexImageSource),
     'renderPage.hexImageBytes': drawnImageBytes(inputs.hexImageSource),
+    'renderPage.streamedImage': drawn(inputs.streamedImageSource),
     'renderPage.softMask': drawn(inputs.softMaskSource),
     'renderPage.softMaskImageBytes': drawnImageBytes(inputs.softMaskSource),
     'renderPage.smallSoftMask': drawn(inputs.smallSoftMaskSource),

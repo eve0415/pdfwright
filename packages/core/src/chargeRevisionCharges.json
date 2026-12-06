@@ -87,6 +87,7 @@
     "renderPage.chainedJpegImageBytes": 64,
     "renderPage.hexImage": 11299,
     "renderPage.hexImageBytes": 15,
+    "renderPage.streamedImage": 81856,
     "renderPage.softMask": 6904,
     "renderPage.softMaskImageBytes": 96,
     "renderPage.smallSoftMask": 6884,
