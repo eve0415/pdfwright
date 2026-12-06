@@ -24,7 +24,7 @@ interface DashPosition {
 
 const MAX_DASH_STEPS = 65_536;
 
-/** The bytes the record of a dash run holds beside its points: the run and its array of points, about 72 bytes in V8. */
+/** The bytes the record of a dash run holds beside its points: the run and its array of points, made at its final length, about 72 bytes in V8. */
 export const DASH_RUN_BYTES = 96;
 const even = (value: number): boolean => value === 2 * Math.floor(value / 2);
 
@@ -133,7 +133,8 @@ export class DashPattern {
     let dotAtSeam = false;
     const finish = (endsAtSeam: boolean): void => {
       if (points !== undefined) {
-        const run = { points, closed: false };
+        // The run keeps its points in an array of their own number, so that it holds none of the spare slots of the array they were gathered in.
+        const run = { points: points.slice(), closed: false };
         runs.push(run);
         if (startsAtSeam) {
           seamStart = run;

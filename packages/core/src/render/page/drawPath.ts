@@ -85,21 +85,33 @@ const walkRaw = ({ verbs, points }: RawPath, visit: RawVisitor): void => {
 /** The bytes the subpaths mapRawPath makes of a recorded path hold, counted from its verbs and points before any is made: SUBPATH_POINT_BYTES a point and SUBPATH_RECORD_BYTES a verb. */
 export const rawPathBytes = ({ verbs, points }: RawPath): number => (points.length / 2) * SUBPATH_POINT_BYTES + verbs.length * SUBPATH_RECORD_BYTES;
 
-/** The subpaths of a recorded path, lines and cubics as the content built them, each closed where h, s, b or b* closed it, with every point and control point mapped by `matrix` (ISO 32000-1:2008, 8.3.4) as it is read from the path's typed arrays. */
+/**
+ * The subpaths of a recorded path, lines and cubics as the content built them, each closed where h, s, b or b* closed it, with every point and control point mapped by `matrix` (ISO 32000-1:2008, 8.3.4) as it is read from the path's typed arrays.
+ * The array of subpaths and each subpath's array of segments are made at their final length, one per move and one per line or curve, so that none holds the spare slots an array grown one element at a time keeps.
+ */
 export const mapRawPath = (path: RawPath, [a, b, c, d, e, f]: Matrix): ReadonlyArray<PathSubpath> => {
-  const subpaths: Array<PathSubpath> = [];
+  let moves = 0;
+  for (const verb of path.verbs) {
+    if (verb === PATH_MOVE) {
+      moves++;
+    }
+  }
+  const subpaths = Array.from<PathSubpath>({ length: moves });
   const map = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
+  let subpath = 0;
   let segments: Array<PathSegment> = [];
+  let segment = 0;
   walkRaw(path, {
-    subpath: (x, y, { closed }) => {
-      segments = [];
-      subpaths.push({ start: map(x, y), segments, closed });
+    subpath: (x, y, shape) => {
+      segments = Array.from<PathSegment>({ length: shape.segments });
+      segment = 0;
+      subpaths[subpath++] = { start: map(x, y), segments, closed: shape.closed };
     },
     line: (x, y) => {
-      segments.push({ kind: 'line', end: map(x, y) });
+      segments[segment++] = { kind: 'line', end: map(x, y) };
     },
     cubic: (x1, y1, x2, y2, x3, y3) => {
-      segments.push({ kind: 'cubic', first: map(x1, y1), second: map(x2, y2), end: map(x3, y3) });
+      segments[segment++] = { kind: 'cubic', first: map(x1, y1), second: map(x2, y2), end: map(x3, y3) };
     },
   });
   return subpaths;
@@ -609,10 +621,10 @@ const rawFillPart = (surface: FillSurface, path: RawPath, matrix: Matrix, rule: 
 
 /**
  * Paints a recorded path (ISO 32000-1:2008, 8.5.3) with its user-space points mapped by the path's matrix and then `device`: filled by its rule (8.5.3.3), stroked with the line parameters (8.5.3.2), or both as one object, as paintSources paints them.
- * checkRecordedSegments refuses a path of too many segments before any point is mapped, unless nothing would be drawn.
+ * checkRecordedSegments refuses a path of too many segments from its verbs, before any point is read, unless nothing would be drawn, so that a path the interpreter gives without its points past `maxDrawnPathSegments` is refused as it would be with them.
  * The path's points are read from its typed arrays as each part needs them: the fill as rawFillPart makes it, and the stroke's control box and flattened path straight from the arrays, so that no subpath records of the stroke are made.
  * What one paint takes from the memory beside its coverage buffers, each record taken before it is made, is then, for a path of p points and n verbs: the fill's mapped subpaths, SUBPATH_POINT_BYTES × p + SUBPATH_RECORD_BYTES × n, given back once flattened, unless rawFillPart flattens it straight from the arrays; the guard band's copies, given back once flattened; FLAT_SUBPATH_BYTES for each flattened subpath and outline contour and HELD_SEGMENT_BYTES for each point it keeps, held until the part is scanned; the stroke's flattened centre line, given back once its outline is made, and STROKE_LINE_BYTES for each segment, and the dash runs, of the subpath being stroked; and CROSSING_BYTES for each edge an overlapping scan keeps.
- * Measured on V8, what is taken is at least what is held, within about a quarter more. Beside a full-page rectangle on a page of 2,041,050 pixels, whose coverage takes 2 MiB, a fill of one subpath of 65,530 cubics inside the page takes 16 MiB at its peak and one mostly beyond the page 27 MiB, a fill of 5,040 subpaths of 12 lines 16 MiB, and a fill and stroke of 32,760 cubics 21 MiB, each within the default 32 MiB, so that a path the segment limit admits is drawn unless its subpaths are mostly of one segment each.
+ * Measured on Node 26, at the peak of a page of 1238 × 1650 pixels, what is taken is at least what is held, by 1.02 to 2.33 times over fills, strokes and dashed strokes of up to 65,530 segments, apart from about 0.15 MiB that does not grow with the path: a fill of 65,000 subpaths of one line each, mostly beyond the page, holds 30.09 MiB when 31.85 MiB is taken, each subpath's mapped records about 296 bytes against 304 taken and its guard band copy about 670 against 775, and a dashed stroke that passes 65,536 dash steps holds 7.90 MiB when 9 MiB is taken. Beside a full-page rectangle on a page of 2,041,050 pixels, whose coverage takes 2 MiB, a fill of one subpath of 65,530 cubics inside the page takes 16 MiB at its peak and one mostly beyond the page 27 MiB, a fill of 5,040 subpaths of 12 lines 16 MiB, and a fill and stroke of 32,760 cubics 21 MiB, each within the default 32 MiB, so that a path the segment limit admits is drawn unless its subpaths are mostly of one segment each.
  */
 export const paintRawPath = (
   surface: FillSurface,

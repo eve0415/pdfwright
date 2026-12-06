@@ -153,7 +153,7 @@ const subpathInside = ({ start, segments }: PathSubpath, box: Bounds): boolean =
   inside(start, box) &&
   segments.every(segment => inside(segment.end, box) && (segment.kind === 'line' || (inside(segment.first, box) && inside(segment.second, box))));
 
-// A subpath's guard band copy, each segment it makes taken through `held` before it is kept: a line and its projected end point, or the slot of a kept cubic.
+// A subpath's guard band copy, each segment it makes taken through `held` before it is kept: a line and its projected end point, or the slot of a kept cubic. The segments are kept in an array of their own number, so that the copy holds none of the spare slots of the array they were gathered in.
 const guardSubpath = (subpath: PathSubpath, box: Bounds, held: HeldRecords | undefined): PathSubpath => {
   if (subpathInside(subpath, box)) {
     return subpath;
@@ -171,7 +171,7 @@ const guardSubpath = (subpath: PathSubpath, box: Bounds, held: HeldRecords | und
       output.push(segment);
     },
   );
-  return { start: head, segments: output, closed };
+  return { start: head, segments: output.slice(), closed };
 };
 
 // A flat subpath projected onto the box as a subpath of its lines would be, taken through `held` at FLAT_SUBPATH_BYTES and each point it keeps at HELD_SEGMENT_BYTES before it is kept.
