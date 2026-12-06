@@ -214,6 +214,16 @@ describe('damaged data', () => {
       expect(page.warnings).toStrictEqual([damagedWarning('partial', 'image-truncated')]);
     });
 
+    it('draws a JPEG in one sequential scan whose data ends after its last MCU row, short of only its EOI marker, whole and with no warning', () => {
+      // The eight entropy-coded bytes end at offset 157, where the 2-byte EOI marker begins: every MCU row is in the data, so none is missing.
+      const page = drawJpeg(CUT_JPEG.subarray(0, 157));
+      expect({ length: CUT_JPEG.length, rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+        length: 159,
+        rgba: rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)),
+        warnings: [],
+      });
+    });
+
     it('draws the placeholder for a progressive JPEG cut inside its scan, since its rows come only after its last scan', () => {
       // The same blocks in one progressive DC first scan, each block its DC difference's code alone (ITU-T T.81 (1992), G.1.2.1).
       const bits = [20, -35, 50, -12, 9, 30].map(difference => dcBits(difference)).join('');
