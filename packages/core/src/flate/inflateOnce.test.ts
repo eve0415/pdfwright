@@ -166,5 +166,25 @@ describe('inflateStreamChunksOnce', () => {
         expect.objectContaining({ reason: 'max-output-bytes' }),
       );
     });
+
+    it('yields nothing of output that passes it, salvaging bytes only before damage', () => {
+      // 100 bytes inflate into a chunk that is not yet full when the 100th passes a limit of 99, so flushing that chunk before the ResourceLimitError would yield 99 bytes first.
+      const hundred = seededBytes(100, 13);
+      const small = deflateZlib(hundred);
+      expect(concat(collect(inflateStreamChunksOnce(small, { maxOutputBytes: 100, meter: undefined })))).toStrictEqual(hundred);
+      const meter = processedBytesBudget(LARGE);
+      const yielded: Array<Uint8Array> = [];
+      let failure: unknown;
+      try {
+        for (const chunk of inflateStreamChunksOnce(small, { maxOutputBytes: 99, meter })) {
+          yielded.push(chunk);
+        }
+      } catch (error: unknown) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(ResourceLimitError);
+      expect(failure).toMatchObject({ reason: 'max-output-bytes' });
+      expect([yielded.length, meter.used]).toStrictEqual([0, 0]);
+    });
   });
 });
