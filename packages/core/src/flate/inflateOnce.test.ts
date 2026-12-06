@@ -83,6 +83,35 @@ describe('inflateStreamChunksOnce', () => {
     });
   });
 
+  // RFC 1950, 2.2 and RFC 1951, 3.2.4: the zlib header 0x78 0x01, then a stored block of 100 bytes that is not final and a final stored block whose LEN of 65,535 is followed by only 65,500 bytes, so that appending them crosses the end of the first 64 KiB chunk before the missing bytes are reported.
+  describe('a stored block cut short after the end of a chunk', () => {
+    const first = seededBytes(100, 3);
+    const second = seededBytes(65_500, 9);
+    const cut = concat([Uint8Array.of(0x78, 0x01, 0x00, 100, 0, 0x9b, 0xff), first, Uint8Array.of(0x01, 0xff, 0xff, 0, 0), second]);
+
+    it('charges the full chunk and the rest it salvages, each before it is yielded, and then throws the ParseError where the data ends', () => {
+      const meter = processedBytesBudget(LARGE);
+      const yielded: Array<Uint8Array> = [];
+      const used: Array<number> = [];
+      let failure: unknown;
+      try {
+        for (const chunk of inflateStreamChunksOnce(cut, { maxOutputBytes: LARGE, meter })) {
+          yielded.push(chunk);
+          used.push(meter.used);
+        }
+      } catch (error: unknown) {
+        failure = error;
+      }
+      // 100 + 65,500 = 65,600 bytes are inflated: one full chunk of 65,536 and a rest of 64, charged 65,536 before the first is yielded and 65,600 before the second.
+      // The data after the 2-byte header ends at 5 + 100 + 5 + 65,500 = 65,610, where the second block's next byte is read.
+      expect(failure).toBeInstanceOf(ParseError);
+      expect(failure).toMatchObject({ offset: 65_610 });
+      expect(yielded.map(chunk => chunk.byteLength)).toStrictEqual([65_536, 64]);
+      expect(used).toStrictEqual([65_536, 65_600]);
+      expect(concat(yielded)).toStrictEqual(concat([first, second]));
+    });
+  });
+
   describe('trailer warnings', () => {
     const wrong = Uint8Array.from(compressed);
     wrong[trailer + 3] = (wrong[trailer + 3] ?? 0) ^ 1;
