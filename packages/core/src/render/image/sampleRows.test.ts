@@ -1,0 +1,489 @@
+import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { LoadOptions } from '../../document/loadDocument.ts';
+import type { SampleStream } from './imageDescription.ts';
+import type { SampleRows, SampleRowsOptions } from './sampleRows.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { internalsOf } from '../../document/documentInternals.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { operationBudgets, withBudgets } from '../../document/operation.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
+import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
+import { decodedBytes } from '../../font/fontValues.ts';
+import { pdfReference } from '../../object/pdfObject.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { RenderMemory } from '../renderMemory.ts';
+
+import { readImageDescription } from './imageDescription.ts';
+import { openSampleRows } from './sampleRows.ts';
+
+const UNLIMITED = { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER };
+
+interface TestImage {
+  /** The image dictionary's entries other than Length, as PDF syntax. */
+  readonly dictionary: string;
+  readonly data: Uint8Array;
+}
+
+interface Loaded {
+  readonly internals: DocumentInternals;
+  /** The sample streams of the images, objects 100, 101 and so on, read as drawing reads them. */
+  readonly streams: ReadonlyArray<SampleStream>;
+}
+
+// A document whose objects from 100 are the images, and their sample streams, read outside the operations the tests measure so that parsing them is not counted there.
+const load = (images: ReadonlyArray<TestImage>, options?: LoadOptions): Loaded => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content: '' }],
+      objects: images.map((image, index) => ({ number: 100 + index, body: streamBody(image.dictionary, latin1Text(image.data)) })),
+    }),
+    options,
+  );
+  const internals = internalsOf(document);
+  if (internals === undefined) {
+    throw new Error('the document has no internals');
+  }
+  const streams = withBudgets(operationBudgets(UNLIMITED), () =>
+    images.map((_, index) => {
+      const object = internals.objects.deref(pdfReference(100 + index, 0));
+      if (object?.kind !== 'stream') {
+        throw new Error(`object ${String(100 + index)} is not a stream`);
+      }
+      return readImageDescription(internals, { kind: 'image', dictionary: object.dictionary, data: object.data, key: object }, false).stream;
+    }),
+  );
+  return { internals, streams };
+};
+
+const optionsOf = (
+  grid: { readonly width: number; readonly height: number; readonly channels: number; readonly bits: number },
+  overrides: Partial<SampleRowsOptions> = {},
+): SampleRowsOptions => ({
+  ...grid,
+  maxCoefficientBytes: 1 << 30,
+  eighth: false,
+  declared: Math.ceil((grid.width * grid.channels * grid.bits) / 8) * grid.height,
+  memory: new RenderMemory(),
+  ...overrides,
+});
+
+interface Measured<T> {
+  readonly result: T;
+  /** What the operation's processed-bytes meter and image budget were charged. */
+  readonly processed: number;
+  readonly images: number;
+}
+
+// Runs `run` as one operation and reports what it charged.
+const measured = <T>(run: () => T): Measured<T> => {
+  const budgets = operationBudgets(UNLIMITED);
+  const result = withBudgets(budgets, run);
+  return { result, processed: budgets.meter.used, images: budgets.images.used };
+};
+
+const at = (streams: ReadonlyArray<SampleStream>, index: number): SampleStream => {
+  const stream = streams[index];
+  if (stream === undefined) {
+    throw new Error(`there is no image ${String(index)}`);
+  }
+  return stream;
+};
+
+const rowsOf = (opened: SampleRows): Iterator<Uint8Array, unknown> => {
+  if (opened.kind !== 'rows') {
+    throw new Error(`the stream is undecodable through ${opened.filter}`);
+  }
+  return opened.rows;
+};
+
+// The first `count` rows, each copied as it is yielded, without asking for the step after them.
+const take = (rows: Iterator<Uint8Array, unknown>, count: number): Array<Array<number>> =>
+  Array.from({ length: count }, () => {
+    const step = rows.next();
+    if (step.done === true) {
+      throw new Error('the rows ended early');
+    }
+    return [...step.value];
+  });
+
+// Every row until the iterator ends, each copied as it is yielded.
+const drain = (rows: Iterator<Uint8Array, unknown>): Array<Array<number>> => {
+  const result: Array<Array<number>> = [];
+  for (let step = rows.next(); step.done !== true; step = rows.next()) {
+    result.push([...step.value]);
+  }
+  return result;
+};
+
+/** The rows yielded before an error, and the error. */
+interface Interrupted {
+  readonly rows: Array<Array<number>>;
+  readonly error: unknown;
+}
+
+const rowsUntilError = (rows: Iterator<Uint8Array, unknown>): Interrupted => {
+  const result: Array<Array<number>> = [];
+  try {
+    for (let step = rows.next(); step.done !== true; step = rows.next()) {
+      result.push([...step.value]);
+    }
+  } catch (error: unknown) {
+    return { rows: result, error };
+  }
+  throw new Error('the rows ended without an error');
+};
+
+const flate = (bytes: ReadonlyArray<number>): Uint8Array => deflateZlib(Uint8Array.from(bytes));
+
+// ISO 32000-1:2008, 7.4.4.2: LZW codes packed from the most significant bit, here a clear-table code, one 9-bit literal code per byte and the end-of-data code. Fewer than 250 literals keep every code 9 bits wide under either EarlyChange.
+const lzwLiterals = (bytes: ReadonlyArray<number>): Uint8Array => {
+  const codes = [256, ...bytes, 257];
+  const bits = codes.map(code => code.toString(2).padStart(9, '0')).join('');
+  const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '0');
+  return Uint8Array.from({ length: padded.length / 8 }, (_, index) => Number.parseInt(padded.slice(index * 8, index * 8 + 8), 2));
+};
+
+// ITU-T T.81 (1992), B.1.1.4: a marker, then a two-byte length that counts itself, then the parameters.
+const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
+  0xff,
+  marker,
+  (payload.length + 2) >> 8,
+  (payload.length + 2) & 255,
+  ...payload,
+];
+
+// ITU-T T.81 (1992), F.1.2.1.1: a DC difference is its category's code, here four bits, followed by the category's count of magnitude bits, negative values in ones' complement.
+const dcBits = (difference: number): string => {
+  const magnitude = Math.abs(difference);
+  const category = magnitude === 0 ? 0 : magnitude.toString(2).length;
+  const value = difference >= 0 ? difference : difference + 2 ** category - 1;
+  return category.toString(2).padStart(4, '0') + (category === 0 ? '' : value.toString(2).padStart(category, '0'));
+};
+
+/**
+ * A baseline greyscale JPEG whose data units hold only a DC coefficient quantised by 8, so each data unit is the uniform value 128 plus its DC, predicted from the unit before it in raster order (ITU-T T.81 (1992), F.1.2.1).
+ * Its tables: a quantisation table of 8 then ones (B.2.4.1), DC categories 0 to 11 as the four-bit codes 0000 to 1011, and the AC end-of-block symbol as the one-bit code 0 (B.2.4.2), which ends each data unit.
+ */
+const dcJpeg = (width: number, height: number, differences: ReadonlyArray<number>): Uint8Array => {
+  const bits = differences.map(difference => `${dcBits(difference)}0`).join('');
+  // B.1.1.5 and F.1.2.3: the entropy-coded bits are padded with ones, and a 0xFF byte is followed by a stuffed 0x00.
+  const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '1');
+  const entropy = Array.from({ length: padded.length / 8 }, (_, index) => Number.parseInt(padded.slice(index * 8, index * 8 + 8), 2)).flatMap(value =>
+    value === 0xff ? [0xff, 0] : [value],
+  );
+  return Uint8Array.from([
+    0xff,
+    0xd8,
+    ...segment(0xdb, [0, 8, ...Array.from({ length: 63 }, () => 1)]),
+    ...segment(0xc4, [0x00, 0, 0, 0, 12, ...Array.from({ length: 12 }, () => 0), ...Array.from({ length: 12 }, (_, index) => index)]),
+    ...segment(0xc4, [0x10, 1, ...Array.from({ length: 15 }, () => 0), 0]),
+    ...segment(0xc0, [8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0]),
+    ...segment(0xda, [1, 1, 0x00, 0, 63, 0]),
+    ...entropy,
+    0xff,
+    0xd9,
+  ]);
+};
+
+// 17 by 9 samples are three by two data units: the DC differences 3, -5, 10, 1, -2 and 4 make the units 131, 126, 136 over 137, 135, 139.
+const JPEG = dcJpeg(17, 9, [3, -5, 10, 1, -2, 4]);
+const JPEG_ROW_TOP = [...Array.from({ length: 8 }, () => 131), ...Array.from({ length: 8 }, () => 126), 136];
+const JPEG_ROW_BOTTOM = [...Array.from({ length: 8 }, () => 137), ...Array.from({ length: 8 }, () => 135), 139];
+const JPEG_ROWS = [...Array.from({ length: 8 }, () => JPEG_ROW_TOP), JPEG_ROW_BOTTOM];
+const JPEG_GRID = { width: 17, height: 9, channels: 1, bits: 8 } as const;
+
+const hex = (bytes: Uint8Array): Uint8Array => new TextEncoder().encode(`${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}>`);
+
+describe('openSampleRows', () => {
+  describe('without a filter', () => {
+    it('cuts the declared rows from the data, charging the declared size to the image budget and every encoded byte to the meter', () => {
+      // Two bytes past the declared six are read with the stream but are not a row.
+      const { internals, streams } = load([{ dictionary: '/Width 3/Height 2/BitsPerComponent 8', data: Uint8Array.of(10, 20, 30, 40, 50, 60, 70, 80) }]);
+      const run = measured(() => {
+        const opened = openSampleRows(internals, at(streams, 0), optionsOf({ width: 3, height: 2, channels: 1, bits: 8 }));
+        return { shape: opened.kind === 'rows' ? [opened.width, opened.height, opened.channels, opened.bits] : opened, rows: drain(rowsOf(opened)) };
+      });
+      expect(run).toStrictEqual({
+        result: {
+          shape: [3, 2, 1, 8],
+          rows: [
+            [10, 20, 30],
+            [40, 50, 60],
+          ],
+        },
+        processed: 8,
+        images: 6,
+      });
+    });
+
+    it('cuts rows of packed samples, each starting on a byte', () => {
+      // 10 one-bit samples take two bytes a row.
+      const { internals, streams } = load([
+        { dictionary: '/Width 10/Height 2/BitsPerComponent 1', data: Uint8Array.of(0b1011_0010, 0b0100_0000, 0b0001_1111, 0b1100_0000) },
+      ]);
+      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 10, height: 2, channels: 1, bits: 1 })))));
+      expect(rows.result).toStrictEqual([
+        [0b1011_0010, 0b0100_0000],
+        [0b0001_1111, 0b1100_0000],
+      ]);
+    });
+
+    it('yields the rows the data holds and then throws image-truncated at the first missing row, and none for data that just holds every row', () => {
+      const data = Uint8Array.of(10, 20, 30, 40, 50, 60, 70, 80, 90);
+      const { internals, streams } = load([
+        { dictionary: '/Width 3/Height 3/BitsPerComponent 8', data },
+        { dictionary: '/Width 3/Height 3/BitsPerComponent 8', data: data.subarray(0, 8) },
+      ]);
+      const grid = { width: 3, height: 3, channels: 1, bits: 8 } as const;
+      const full = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid)))));
+      const short = measured(() => rowsUntilError(rowsOf(openSampleRows(internals, at(streams, 1), optionsOf(grid)))));
+      expect(full.result).toStrictEqual([
+        [10, 20, 30],
+        [40, 50, 60],
+        [70, 80, 90],
+      ]);
+      expect(short.result.rows).toStrictEqual([
+        [10, 20, 30],
+        [40, 50, 60],
+      ]);
+      expect(short.result.error).toBeInstanceOf(ParseError);
+      expect(short.result.error).toStrictEqual(expect.objectContaining({ reason: 'image-truncated' }));
+    });
+  });
+
+  describe('a lone FlateDecode', () => {
+    const SAMPLES = [12, 250, 7, 99, 0, 31, 64, 200, 3, 77, 141, 18];
+
+    it('yields the inflated rows, charging the encoded bytes and each inflated byte, as decoding the stream whole charges, and the declared size to the image budget', () => {
+      // 4 by 3 grey samples; decoding the same stream whole charges its encoded bytes and its inflated output (ISO 32000-1:2008, 7.3.8.2), the same total the rows charge.
+      const encoded = flate(SAMPLES);
+      const { internals, streams } = load([{ dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/FlateDecode', data: encoded }]);
+      const stream = at(streams, 0);
+      const rows = measured(() => take(rowsOf(openSampleRows(internals, stream, optionsOf({ width: 4, height: 3, channels: 1, bits: 8 }))), 3));
+      const whole = measured(() => decodedBytes(internals, { kind: 'stream', dictionary: stream.dictionary, data: stream.data }));
+      expect(rows).toStrictEqual({
+        result: [SAMPLES.slice(0, 4), SAMPLES.slice(4, 8), SAMPLES.slice(8)],
+        processed: encoded.length + SAMPLES.length,
+        images: 12,
+      });
+      expect(whole.processed).toBe(rows.processed);
+    });
+
+    it('charges each inflated chunk as the rows reach it, so reading the first row of a long stream does not charge the rest', () => {
+      // Three rows of 40,000 samples inflate to more than one chunk.
+      const samples = Array.from({ length: 120_000 }, (_, index) => (index * 7) % 251);
+      const encoded = flate(samples);
+      const firstChunk = inflateStreamChunksOnce(encoded, { maxOutputBytes: Number.MAX_SAFE_INTEGER, meter: undefined }).next().value?.byteLength ?? 0;
+      expect(firstChunk).toBeGreaterThanOrEqual(40_000);
+      expect(firstChunk).toBeLessThan(120_000);
+      const { internals, streams } = load([{ dictionary: '/Width 40000/Height 3/BitsPerComponent 8/Filter/FlateDecode', data: encoded }]);
+      const grid = { width: 40_000, height: 3, channels: 1, bits: 8 } as const;
+      const first = measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid))), 1));
+      const all = measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid))), 3));
+      expect([first.result, first.processed]).toStrictEqual([[samples.slice(0, 40_000)], encoded.length + firstChunk]);
+      expect([all.result, all.processed]).toStrictEqual([
+        [samples.slice(0, 40_000), samples.slice(40_000, 80_000), samples.slice(80_000)],
+        encoded.length + 120_000,
+      ]);
+    });
+
+    it('throws image-truncated at the first missing row after yielding the earlier rows, and not for data that just holds every row', () => {
+      const { internals, streams } = load([
+        { dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/FlateDecode', data: flate(SAMPLES) },
+        { dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/FlateDecode', data: flate(SAMPLES.slice(0, 11)) },
+      ]);
+      const grid = { width: 4, height: 3, channels: 1, bits: 8 } as const;
+      const full = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid)))));
+      const short = measured(() => rowsUntilError(rowsOf(openSampleRows(internals, at(streams, 1), optionsOf(grid)))));
+      expect(full.result).toStrictEqual([SAMPLES.slice(0, 4), SAMPLES.slice(4, 8), SAMPLES.slice(8)]);
+      expect(short.result.rows).toStrictEqual([SAMPLES.slice(0, 4), SAMPLES.slice(4, 8)]);
+      expect(short.result.error).toBeInstanceOf(ParseError);
+      expect(short.result.error).toStrictEqual(expect.objectContaining({ reason: 'image-truncated' }));
+    });
+
+    it('undoes TIFF Predictor 2 on 8-bit RGB samples, each component predicted from the same component of the sample to its left (ISO 32000-1:2008, 7.4.4.4)', () => {
+      // Rows 10 20 30, 15 25 35 and 200 100 50, 190 120 40, encoded as their differences modulo 256.
+      const encoded = flate([10, 20, 30, 5, 5, 5, 200, 100, 50, 246, 20, 246]);
+      const { internals, streams } = load([
+        { dictionary: '/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 3/Columns 2>>', data: encoded },
+      ]);
+      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 2, channels: 3, bits: 8 })))));
+      expect(rows.result).toStrictEqual([
+        [10, 20, 30, 15, 25, 35],
+        [200, 100, 50, 190, 120, 40],
+      ]);
+    });
+
+    it('undoes TIFF Predictor 2 on packed 4-bit samples, modulo 16', () => {
+      // Samples 3, 12, 7 are encoded as 3, 9 and 11, which is 7 - 12 modulo 16.
+      const { internals, streams } = load([
+        {
+          dictionary: '/Width 3/Height 1/BitsPerComponent 4/Filter/FlateDecode/DecodeParms<</Predictor 2/BitsPerComponent 4/Columns 3>>',
+          data: flate([0x39, 0xb0]),
+        },
+      ]);
+      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 3, height: 1, channels: 1, bits: 4 })))));
+      expect(rows.result).toStrictEqual([[0x3c, 0x70]]);
+    });
+
+    it("reserves five predictor rows and three bytes while the rows are read, refused past the memory's room and released when the iterator is returned", () => {
+      // A predictor row of 2 RGB samples is 6 bytes, so 5 × 6 + 3 = 33 bytes are held.
+      const dictionary = '/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 3/Columns 2>>';
+      const { internals, streams } = load([{ dictionary, data: flate([10, 20, 30, 5, 5, 5, 200, 100, 50, 246, 20, 246]) }]);
+      const grid = { width: 2, height: 2, channels: 3, bits: 8 } as const;
+      const memory = new RenderMemory({ maxRenderBytes: 33 });
+      const held = measured(() => {
+        const rows = rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { memory })));
+        const first = take(rows, 1);
+        const during = memory.usedBytes;
+        rows.return?.(undefined);
+        return { first, during, after: memory.usedBytes };
+      });
+      expect(held.result).toStrictEqual({ first: [[10, 20, 30, 15, 25, 35]], during: 33, after: 0 });
+      const tight = new RenderMemory({ maxRenderBytes: 32 });
+      expect(() => measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(grid, { memory: tight }))), 1))).toThrow(
+        expect.objectContaining({ reason: 'max-render-bytes' }),
+      );
+      expect(tight.usedBytes).toBe(0);
+    });
+  });
+
+  describe('other chains of stream filters', () => {
+    it('decodes an LZWDecode stream whole within maxDecodedBytes, at the limit, charging the encoded and decoded bytes and the declared size', () => {
+      const samples = [5, 250, 17, 130, 66, 201, 9, 44, 180, 33, 91, 222];
+      const encoded = lzwLiterals(samples);
+      const { internals, streams } = load([{ dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/LZWDecode', data: encoded }], { maxDecodedBytes: 12 });
+      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 3, channels: 1, bits: 8 })))));
+      expect(rows).toStrictEqual({
+        result: [samples.slice(0, 4), samples.slice(4, 8), samples.slice(8)],
+        processed: encoded.length + 12,
+        images: 12,
+      });
+    });
+
+    it('throws ResourceLimitError max-decoded-bytes for an LZWDecode stream one byte past maxDecodedBytes', () => {
+      const { internals, streams } = load(
+        [{ dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/LZWDecode', data: lzwLiterals([5, 250, 17, 130, 66, 201, 9, 44, 180, 33, 91, 222]) }],
+        {
+          maxDecodedBytes: 11,
+        },
+      );
+      const open = (): void => {
+        measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 3, channels: 1, bits: 8 })))));
+      };
+      expect(open).toThrow(ResourceLimitError);
+      expect(open).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    });
+
+    it('throws image-truncated at the first missing row of a chain decoded whole', () => {
+      const { internals, streams } = load([
+        { dictionary: '/Width 4/Height 3/BitsPerComponent 8/Filter/ASCIIHexDecode', data: hex(Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9)) },
+      ]);
+      const short = measured(() => rowsUntilError(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 4, height: 3, channels: 1, bits: 8 })))));
+      expect(short.result.rows).toStrictEqual([
+        [1, 2, 3, 4],
+        [5, 6, 7, 8],
+      ]);
+      expect(short.result.error).toBeInstanceOf(ParseError);
+      expect(short.result.error).toStrictEqual(expect.objectContaining({ reason: 'image-truncated' }));
+    });
+  });
+
+  describe('DCTDecode', () => {
+    it('yields the full-scale rows, charging the encoded bytes, then the width of each row before it is made', () => {
+      const { internals, streams } = load([{ dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode', data: JPEG }]);
+      const run = measured(() => {
+        const opened = openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID));
+        return { shape: opened.kind === 'rows' ? [opened.width, opened.height, opened.channels, opened.bits] : opened, rows: take(rowsOf(opened), 9) };
+      });
+      // A sequential frame in one scan keeps no coefficients, so nothing is charged for them.
+      expect(run).toStrictEqual({ result: { shape: [17, 9, 1, 8], rows: JPEG_ROWS }, processed: JPEG.length + 9 * 17, images: 17 * 9 });
+    });
+
+    it('yields an eighth of the size, rounded up, from the DC terms when eighth is set', () => {
+      const { internals, streams } = load([{ dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode', data: JPEG }]);
+      const run = measured(() => {
+        const opened = openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID, { eighth: true }));
+        return { shape: opened.kind === 'rows' ? [opened.width, opened.height, opened.channels, opened.bits] : opened, rows: take(rowsOf(opened), 2) };
+      });
+      expect(run).toStrictEqual({
+        result: {
+          shape: [3, 2, 1, 8],
+          rows: [
+            [131, 126, 136],
+            [137, 135, 139],
+          ],
+        },
+        processed: JPEG.length + 2 * 3,
+        images: 17 * 9,
+      });
+    });
+
+    it('decodes the filters before DCTDecode whole first, charging the encoded bytes and their output as the stream decoding does', () => {
+      const encoded = hex(JPEG);
+      const { internals, streams } = load([{ dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter[/AHx/DCTDecode]', data: encoded }]);
+      const run = measured(() => take(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf(JPEG_GRID))), 9));
+      expect(run).toStrictEqual({ result: JPEG_ROWS, processed: encoded.length + JPEG.length + 9 * 17, images: 17 * 9 });
+    });
+
+    it('throws ParseError stream-filter for a ColorTransform other than 0 or 1 (ISO 32000-1:2008, 7.4.8, Table 13)', () => {
+      const { internals, streams } = load([
+        { dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform 2>>', data: JPEG },
+        { dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode/DecodeParms<</ColorTransform 1>>', data: JPEG },
+      ]);
+      const open = (index: number): Measured<Array<Array<number>>> =>
+        measured(() => take(rowsOf(openSampleRows(internals, at(streams, index), optionsOf(JPEG_GRID))), 9));
+      expect(() => open(0)).toThrow(ParseError);
+      expect(() => open(0)).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+      // ColorTransform is ignored for one component.
+      expect(open(1).result).toStrictEqual(JPEG_ROWS);
+    });
+
+    it("throws ParseError image-invalid for a JPEG whose components are not the colour space's", () => {
+      const { internals, streams } = load([{ dictionary: '/Width 17/Height 9/BitsPerComponent 8/Filter/DCTDecode', data: JPEG }]);
+      const open = (): void => {
+        measured(() => openSampleRows(internals, at(streams, 0), optionsOf({ ...JPEG_GRID, channels: 3 })));
+      };
+      expect(open).toThrow(ParseError);
+      expect(open).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+    });
+  });
+
+  describe('undecodable filters', () => {
+    it.each([
+      ['/JPXDecode', 'JPXDecode'],
+      ['/JBIG2Decode', 'JBIG2Decode'],
+      ['/CCF', 'CCITTFaxDecode'],
+      ['/CCITTFaxDecode', 'CCITTFaxDecode'],
+      ['/Unknown', 'Unknown'],
+      ['[/Unknown/JPXDecode]', 'Unknown'],
+      ['[/FlateDecode/JPXDecode]', 'JPXDecode'],
+      ['[/DCTDecode/FlateDecode]', 'DCTDecode'],
+    ])('names the first filter of %s that is not decoded, %s, and charges nothing', (filter, name) => {
+      const { internals, streams } = load([{ dictionary: `/Width 2/Height 2/BitsPerComponent 8/Filter${filter}`, data: Uint8Array.of(1, 2, 3, 4) }]);
+      const run = measured(() => openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 2, channels: 1, bits: 8 })));
+      expect(run).toStrictEqual({ result: { kind: 'undecodable', filter: name }, processed: 0, images: 0 });
+    });
+  });
+
+  describe('the image budget', () => {
+    it('is charged the declared size once per stream object in an operation, while the meter is charged each read', () => {
+      const data = Uint8Array.of(10, 20, 30, 40, 50, 60);
+      const { internals, streams } = load([
+        { dictionary: '/Width 3/Height 2/BitsPerComponent 8', data },
+        { dictionary: '/Width 3/Height 2/BitsPerComponent 8', data },
+      ]);
+      const grid = { width: 3, height: 2, channels: 1, bits: 8 } as const;
+      const read = (stream: SampleStream): Array<Array<number>> => drain(rowsOf(openSampleRows(internals, stream, optionsOf(grid))));
+      const sameTwice = measured(() => [read(at(streams, 0)), read(at(streams, 0))]);
+      const twoObjects = measured(() => [read(at(streams, 0)), read(at(streams, 1))]);
+      expect([sameTwice.processed, sameTwice.images]).toStrictEqual([12, 6]);
+      expect([twoObjects.processed, twoObjects.images]).toStrictEqual([12, 12]);
+    });
+  });
+});

@@ -1,0 +1,197 @@
+import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { PdfDirectObject } from '../../object/pdfObject.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { ImageDescription } from './imageDescription.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { internalsOf } from '../../document/documentInternals.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { PdfDictionaryEntries, pdfArray, pdfInteger, pdfName, pdfReal, pdfReference } from '../../object/pdfObject.ts';
+import { inOperation } from '../../testing/inOperation.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+
+import { readImageDescription } from './imageDescription.ts';
+
+const internalsWith = (objects: ReadonlyArray<TestObject>): DocumentInternals => {
+  const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+  if (internals === undefined) {
+    throw new Error('the document has no internals');
+  }
+  return internals;
+};
+
+// The description of the image XObject `number` of a document of `objects`.
+const describeXObject = (objects: ReadonlyArray<TestObject>, number: number, stencil = false): ImageDescription =>
+  inOperation(() => {
+    const internals = internalsWith(objects);
+    const object = internals.objects.deref(pdfReference(number, 0));
+    if (object?.kind !== 'stream') {
+      throw new Error(`object ${String(number)} is not a stream`);
+    }
+    return readImageDescription(internals, { kind: 'image', dictionary: object.dictionary, data: object.data, key: object }, stencil);
+  });
+
+const image = (dictionary: string, number = 100): TestObject => ({ number, body: streamBody(dictionary, 'abcdef') });
+
+const entries = (values: Record<string, PdfDirectObject>): PdfDictionaryEntries =>
+  new PdfDictionaryEntries(Object.entries(values).map(([key, value]) => [pdfName(key).bytes, value]));
+
+const names = (...values: ReadonlyArray<string>): PdfDirectObject => pdfArray(values.map(value => pdfName(value)));
+
+// The description of an inline image whose parameters arrive with their keys expanded, in a document of `objects`.
+const describeInline = (
+  parameters: PdfDictionaryEntries,
+  objects: ReadonlyArray<TestObject> = [],
+  data = Uint8Array.of(1, 2, 3),
+  stencil = false,
+): ImageDescription => inOperation(() => readImageDescription(internalsWith(objects), { kind: 'inline-image', parameters, data }, stencil));
+
+const filterNames = (description: ImageDescription): ReadonlyArray<string> => description.stream.filters.map(filter => filter.name);
+
+const readRealWidth = (): ImageDescription => describeInline(entries({ Width: pdfReal(2), Height: pdfInteger(1), BitsPerComponent: pdfInteger(8) }));
+
+const readNumberFilter = (): ImageDescription => describeXObject([image('/Width 1/Height 1/BitsPerComponent 8/Filter 5')], 100);
+
+describe('readImageDescription', () => {
+  it("reads an image XObject's grid, Decode and filters, keyed to its stream object", () => {
+    const description = inOperation(() => {
+      const internals = internalsWith([
+        image('/Width 3/Height 2/BitsPerComponent 4/Decode[1 0]/Filter[/ASCIIHexDecode/FlateDecode]/DecodeParms[null<</Predictor 2/Columns 3>>]'),
+      ]);
+      const object = internals.objects.deref(pdfReference(100, 0));
+      if (object?.kind !== 'stream') {
+        throw new Error('object 100 is not a stream');
+      }
+      const read = readImageDescription(internals, { kind: 'image', dictionary: object.dictionary, data: object.data, key: object }, false);
+      return { read, object };
+    });
+    const { read, object } = description;
+    expect({ width: read.width, height: read.height, bits: read.bitsPerComponent, stencil: read.stencil, decode: read.decode, mask: read.mask }).toStrictEqual({
+      width: 3,
+      height: 2,
+      bits: 4,
+      stencil: false,
+      decode: [1, 0],
+      mask: undefined,
+    });
+    expect(filterNames(read)).toStrictEqual(['ASCIIHexDecode', 'FlateDecode']);
+    expect(read.stream.filters.map(filter => filter.parameters?.get(pdfName('Predictor').bytes))).toStrictEqual([undefined, pdfInteger(2)]);
+    expect([read.stream.key, read.stream.data, read.stream.dictionary]).toStrictEqual([object, object.data, object.dictionary]);
+    expect(read.stream.key).toBe(object);
+  });
+
+  it("expands the abbreviated filter names an inline image's parameters give (ISO 32000-1:2008, 8.9.7, Table 93), keyed to its data", () => {
+    const data = Uint8Array.of(9, 8, 7);
+    const read = describeInline(
+      entries({ Width: pdfInteger(1), Height: pdfInteger(3), BitsPerComponent: pdfInteger(8), Filter: names('AHx', 'A85', 'LZW', 'Fl', 'RL', 'CCF', 'DCT') }),
+      [],
+      data,
+    );
+    expect(filterNames(read)).toStrictEqual(['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'CCITTFaxDecode', 'DCTDecode']);
+    expect([read.width, read.height, read.bitsPerComponent]).toStrictEqual([1, 3, 8]);
+    expect(read.stream.key).toBe(data);
+  });
+
+  it('gives an image mask a BitsPerComponent of 1 when it has none, keeps one it gives for the caller to judge, and reads no mask for it (ISO 32000-1:2008, Table 89)', () => {
+    const objects = [
+      image('/Width 2/Height 2/ImageMask true/Mask[0 0]', 100),
+      image('/Width 2/Height 2/ImageMask true/BitsPerComponent 2', 101),
+      image('/Width 2/Height 2/Mask[0 0]', 102),
+    ];
+    const defaulted = describeXObject(objects, 100, true);
+    const given = describeXObject(objects, 101, true);
+    expect([defaulted.stencil, defaulted.bitsPerComponent, defaulted.mask]).toStrictEqual([true, 1, undefined]);
+    expect([given.stencil, given.bitsPerComponent]).toStrictEqual([true, 2]);
+    // An image that is not a stencil mask has no default depth.
+    expect(() => describeXObject(objects, 102)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+  });
+
+  it('reads an SMask, with its own grid, Decode and Matte, over a Mask', () => {
+    const read = describeXObject(
+      [
+        image('/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 101 0 R/Mask[0 0 0 0 0 0]', 100),
+        image('/Width 2/Height 5/ColorSpace/DeviceGray/BitsPerComponent 16/Decode[1 0.2]/Matte[0.3 0.6 0.1]', 101),
+      ],
+      100,
+    );
+    expect(read.mask).toStrictEqual(
+      expect.objectContaining({ kind: 'soft-mask', width: 2, height: 5, bitsPerComponent: 16, decode: [1, 0.2], matte: [0.3, 0.6, 0.1] }),
+    );
+  });
+
+  it('reads no Matte from a soft mask whose Matte is not an array of numbers', () => {
+    const read = describeXObject(
+      [image('/Width 4/Height 3/BitsPerComponent 8/SMask 101 0 R', 100), image('/Width 2/Height 5/BitsPerComponent 8/Matte[0.3/Red 0.1]', 101)],
+      100,
+    );
+    expect(read.mask).toStrictEqual(expect.objectContaining({ kind: 'soft-mask', decode: undefined, matte: undefined }));
+  });
+
+  it('reads a Mask stream as a stencil mask of its own size, one bit a sample unless it says otherwise (ISO 32000-1:2008, 8.9.6.3)', () => {
+    const read = describeXObject(
+      [image('/Width 4/Height 3/BitsPerComponent 8/Mask 101 0 R', 100), image('/Width 5/Height 7/ImageMask true/Decode[1 0]', 101)],
+      100,
+    );
+    expect(read.mask).toStrictEqual(expect.objectContaining({ kind: 'stencil-mask', width: 5, height: 7, bitsPerComponent: 1, decode: [1, 0] }));
+  });
+
+  it('reads a Mask array as a colour key, following references to its numbers (ISO 32000-1:2008, 8.9.6.4)', () => {
+    const read = describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/Mask[10 20 30 101 0 R 50 60]', 100), { number: 101, body: '40' }], 100);
+    expect(read.mask).toStrictEqual({ kind: 'colour-key', ranges: [10, 20, 30, 40, 50, 60] });
+  });
+
+  it('reads no mask from a Mask array that holds something other than numbers', () => {
+    expect(describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/Mask[10 20/Thirty 40]', 100)], 100).mask).toBeUndefined();
+  });
+
+  it('reads no SMask or Mask stream for an inline image, which cannot refer to an object, but reads its colour key', () => {
+    const objects = [image('/Width 2/Height 5/BitsPerComponent 8', 101), image('/Width 2/Height 5/ImageMask true', 102)];
+    const base = { Width: pdfInteger(1), Height: pdfInteger(1), BitsPerComponent: pdfInteger(8) };
+    const streams = describeInline(entries({ ...base, SMask: pdfReference(101, 0), Mask: pdfReference(102, 0) }), objects);
+    const key = describeInline(entries({ ...base, SMask: pdfReference(101, 0), Mask: pdfArray([pdfInteger(3), pdfInteger(9)]) }), objects);
+    expect([streams.mask, key.mask]).toStrictEqual([undefined, { kind: 'colour-key', ranges: [3, 9] }]);
+  });
+
+  it.each([
+    ['absent', '', undefined],
+    // A direct null entry already reads as absent (ISO 32000-1:2008, 7.3.7); a reference to the null object reaches the reader.
+    ['a reference to null', '/Decode 101 0 R', undefined],
+    ['an array of numbers', '/Decode[0.25 1]', [0.25, 1]],
+    ['an array holding a name', '/Decode[0/One]', 'malformed'],
+    ['not an array', '/Decode 1', 'malformed'],
+  ])('reads a Decode that is %s as %s', (_, entry, decode) => {
+    expect(describeXObject([image(`/Width 1/Height 1/BitsPerComponent 8${entry}`), { number: 101, body: 'null' }], 100).decode).toStrictEqual(decode);
+  });
+
+  it('accepts a Width, Height and BitsPerComponent of 1', () => {
+    const read = describeXObject([image('/Width 1/Height 1/BitsPerComponent 1')], 100);
+    expect([read.width, read.height, read.bitsPerComponent]).toStrictEqual([1, 1, 1]);
+  });
+
+  it.each([
+    ['a Width of 0', '/Width 0/Height 1/BitsPerComponent 8'],
+    ['a Width of 2.5', '/Width 2.5/Height 1/BitsPerComponent 8'],
+    ['no Width', '/Height 1/BitsPerComponent 8'],
+    ['a Height of -1', '/Width 1/Height -1/BitsPerComponent 8'],
+    ['a BitsPerComponent of 0', '/Width 1/Height 1/BitsPerComponent 0'],
+    ['an SMask Width of 0', '/Width 1/Height 1/BitsPerComponent 8/SMask 101 0 R'],
+    ['a Mask stream Height of 0', '/Width 1/Height 1/BitsPerComponent 8/Mask 102 0 R'],
+  ])('throws ParseError image-invalid for %s', (_, dictionary) => {
+    const objects = [image(dictionary, 100), image('/Width 0/Height 1/BitsPerComponent 8', 101), image('/Width 1/Height 0/ImageMask true', 102)];
+    expect(() => describeXObject(objects, 100)).toThrow(ParseError);
+    expect(() => describeXObject(objects, 100)).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+  });
+
+  it('throws ParseError image-invalid for an inline image Width that is a real', () => {
+    expect(readRealWidth).toThrow(ParseError);
+    expect(readRealWidth).toThrow(expect.objectContaining({ reason: 'image-invalid' }));
+  });
+
+  it('throws ParseError stream-filter for a Filter that is not a name', () => {
+    expect(readNumberFilter).toThrow(ParseError);
+    expect(readNumberFilter).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
+  });
+});
