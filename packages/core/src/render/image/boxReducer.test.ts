@@ -140,6 +140,48 @@ describe('BoxReducer', () => {
     expect(emitted).toStrictEqual([{ row: 2, codes: [48, 50], alpha: [255, 255] }]);
   });
 
+  it("reads the sample that partly covers the window's first cell when the window starts inside a sample, across", () => {
+    // Nine samples onto five cells, of which the window keeps cells 2 and 3: in units where a sample is 5 long and a cell 9, the window spans 18 to 36, which starts inside sample 3 (15 to 20) and ends inside sample 7 (35 to 40), so it reads samples 3 to 7, floor(2 × 9 / 5) = 3 up to ceil(4 × 9 / 5) = 8.
+    const grid: CellGrid = { columns: 5, rows: 1, window: { columns: { start: 2, end: 4 }, rows: { start: 0, end: 1 } } };
+    const emitted: Array<CellRow> = [];
+    const reducer = new BoxReducer(9, 1, grid, 1, (row, codes, alpha) => {
+      emitted.push({ row, codes: [...codes], alpha: [...alpha] });
+    });
+    expect([reducer.columns, reducer.rows]).toStrictEqual([
+      { start: 3, end: 8 },
+      { start: 0, end: 1 },
+    ]);
+    // Samples 3 to 7 are 30, 90, 160, 220 and 60. Cell 2 (18 to 27) takes 2 units of sample 3, 5 of sample 4 and 2 of sample 5: (2 × 30 + 5 × 90 + 2 × 160) / 9 = 830 / 9 = 92.2.
+    // Cell 3 (27 to 36) takes 3 units of sample 5, 5 of sample 6 and 1 of sample 7: (3 × 160 + 5 × 220 + 60) / 9 = 1,640 / 9 = 182.2. Without sample 3, cell 2 would be (5 × 90 + 2 × 160) / 7 = 110 at alpha 255 × 7 / 9 = 198.
+    reducer.add(0, Uint8Array.of(30, 90, 160, 220, 60), undefined);
+    reducer.finish();
+    expect(emitted).toStrictEqual([{ row: 0, codes: [92, 182], alpha: [255, 255] }]);
+  });
+
+  it("reads the sample row that partly covers the window's last cell row when the window ends inside a sample row, down", () => {
+    // Nine sample rows onto five cell rows, of which the window keeps rows 1 and 2: in units where a sample row is 5 long and a cell row 9, the window spans 9 to 27, which starts inside sample row 1 (5 to 10) and ends inside sample row 5 (25 to 30), so it reads sample rows 1 to 5, floor(9 / 5) = 1 up to ceil(3 × 9 / 5) = 6.
+    const grid: CellGrid = { columns: 1, rows: 5, window: { columns: { start: 0, end: 1 }, rows: { start: 1, end: 3 } } };
+    const emitted: Array<CellRow> = [];
+    const reducer = new BoxReducer(1, 9, grid, 1, (row, codes, alpha) => {
+      emitted.push({ row, codes: [...codes], alpha: [...alpha] });
+    });
+    expect([reducer.columns, reducer.rows]).toStrictEqual([
+      { start: 0, end: 1 },
+      { start: 1, end: 6 },
+    ]);
+    // Every row is given, in order; rows 1 to 5 are 20, 70, 130, 180 and 240, and the rows outside the window are 250 and 10.
+    for (const [row, code] of [250, 20, 70, 130, 180, 240, 10, 10, 10].entries()) {
+      reducer.add(row, Uint8Array.of(code), undefined);
+    }
+    reducer.finish();
+    // Cell row 1 (9 to 18) takes 1 unit of row 1, 5 of row 2 and 3 of row 3: (20 + 5 × 70 + 3 × 130) / 9 = 760 / 9 = 84.4.
+    // Cell row 2 (18 to 27) takes 2 units of row 3, 5 of row 4 and 2 of row 5: (2 × 130 + 5 × 180 + 2 × 240) / 9 = 1,640 / 9 = 182.2. Without row 5, cell row 2 would be (2 × 130 + 5 × 180) / 7 = 165.7 at alpha 255 × 7 / 9 = 198.
+    expect(emitted).toStrictEqual([
+      { row: 1, codes: [84], alpha: [255] },
+      { row: 2, codes: [182], alpha: [255] },
+    ]);
+  });
+
   it('gives the bytes of three rows of cells of channels + 1 doubles and one row of codes and alpha bytes', () => {
     // 3 × 5 × 4 × 8 + 5 × 4 and 3 × 1 × 2 × 8 + 1 × 2.
     expect([BoxReducer.bytes(5, 3), BoxReducer.bytes(1, 1)]).toStrictEqual([500, 50]);

@@ -312,6 +312,44 @@ describe('resampling', () => {
     expect([...page.rgba]).toStrictEqual(rgbaRows([grey(51), grey(191)]));
   });
 
+  it('reduces 8 samples drawn 2.5 pixels wide onto ceil(2.5) = 3 cells, not 2', () => {
+    // The inverse matrix steps u by 1 / 2.5 = 0.4 a device pixel, so the grid has min(8, ceil(1 / 0.4)) = 3 cells across. In units of 1 / 24 of the square, sample s covers [3s, 3s + 3) and cell k covers [8k, 8k + 8).
+    // The samples are 10 50 30 200 90 241 0 120. Cell 0 takes 3, 3 and 2 units of samples 0 to 2: (30 + 150 + 60) / 8 = 30. Cell 1 takes 1, 3, 3 and 1 of samples 2 to 5: (30 + 600 + 270 + 241) / 8 = 142.6 → 143. Cell 2 takes 2, 3 and 3 of samples 5 to 7: (482 + 0 + 360) / 8 = 105.25 → 105.
+    // Pixel centres lie at u 0.2, 0.6 and 1.0, which is 3u − 0.5 = 0.1, 1.3 and 2.5 in cells, the last clamped to 2: 0.9 × 30 + 0.1 × 143 = 41.3 → 41, 0.7 × 143 + 0.3 × 105 = 131.6 → 132, and 105.
+    // The unit square ends halfway across the third pixel, which it covers by half, alpha 128. Two cells of four samples each would give 72.5 at the first pixel.
+    const page = drawn(
+      3,
+      1,
+      '2.5 0 0 1 0 0 cm /Im1 Do',
+      '/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.of(10, 50, 30, 200, 90, 241, 0, 120),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(41), grey(132), [105, 105, 105, 128]]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('blends the last pixel a page cuts from an enlarged image with the cell after it', () => {
+    // 2 samples, 20 and 220, drawn 8 pixels wide on a page 3 pixels wide: pixel centre X + 0.5 lies at u = (X + 0.5) / 8, which is 2u − 0.5 in cells, clamped below at 0.
+    // Pixels 0 and 1 lie at −0.375 and −0.125, clamped to cell 0, 20. Pixel 2 lies at 0.125: 0.875 × 20 + 0.125 × 220 = 45, so it reads cell 1, which lies past the last pixel centre the page shows.
+    const page = drawn(3, 1, '8 0 0 1 0 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(20, 220));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(20), grey(20), grey(45)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the top rows of an image a page cuts at the bottom, row 0 being at v = 1', () => {
+    // 1 by 8 samples drawn 1 by 8 pixels from y −6 to 2 on a page 2 pixels tall, which shows v from 0.75 to 1 (ISO 32000-1:2008, 8.9.4): sample rows 0 and 1, each pixel centre on one cell.
+    // The rows are 10 60 35 200 90 240 5 150; the bottom rows of the image, 5 and 150 among them, lie below the page.
+    const page = drawn(
+      1,
+      2,
+      '1 0 0 8 0 -6 cm /Im1 Do',
+      '/Width 1/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.of(10, 60, 35, 200, 90, 240, 5, 150),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(10)], [grey(60)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('enlarges 2 by 2 samples bilinearly between the cell centres, clamped at the edges, with row 0 at the top', () => {
     // Pixel k along an axis lies at (k + 0.5) / 4 of the square, which is k / 2 − 0.25 in cells, clamped to 0 to 1: the weights of cells 0 and 1 are 1 0, 0.75 0.25, 0.25 0.75 and 0 1.
     // The samples are 10 210 over 90 30. Pixel (1, 1) is 0.75 × 0.75 × 10 + 0.25 × 0.75 × 210 + 0.75 × 0.25 × 90 + 0.25 × 0.25 × 30 = 63.75 → 64; pixel (2, 1) is 131.25 → 131 and pixel (2, 2) 73.75 → 74.
