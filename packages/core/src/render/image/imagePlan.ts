@@ -4,8 +4,8 @@ import type { ImageDescription, SoftMaskImage, StencilMaskImage } from './imageD
 // ISO 32000-1:2008, 8.9.5, Table 89: the depths a sample may have.
 const DEPTHS: ReadonlySet<number> = new Set([1, 2, 4, 8, 16]);
 
-/** An entry of an image's dictionary that is ignored as written, each its own cause of an `image-damaged` warning: the image's Decode array, its colour key, and its mask's Decode array. */
-export type IgnoredEntry = 'decode' | 'colour-key' | 'mask-decode';
+/** An entry of an image's dictionary that is ignored as written, each its own cause of an `image-damaged` warning: the image's Decode array, its colour key, its SMask or Mask entry, and its mask's Decode array and Matte. */
+export type IgnoredEntry = 'decode' | 'colour-key' | 'smask' | 'mask' | 'mask-decode' | 'matte';
 
 /** Why an image is drawn as the placeholder before its data is read. */
 export interface Refusal {
@@ -20,11 +20,12 @@ const decodePair = (decode: ImageDescription['decode'], fallback: readonly [numb
   return [decode[0] ?? fallback[0], decode[1] ?? fallback[1]];
 };
 
-/** A mask drawn with an image: its stream and grid, and how its samples give alpha. */
+/** A mask drawn with an image: its stream and grid, how its samples give alpha, and a soft mask's Matte, one number for each of the image's components, undefined when it has none or it is ignored. */
 export interface MaskPlan {
   readonly image: SoftMaskImage | StencilMaskImage;
   readonly decode: readonly [number, number];
   readonly stencil: boolean;
+  readonly matte: ReadonlyArray<number> | undefined;
 }
 
 /** One image ready to decode: its description, how its samples become cells and colours, and its mask. */
@@ -41,7 +42,7 @@ export interface ImagePlan {
 
 /**
  * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, or 16-bit indices.
- * A Decode array or colour key that is not two numbers for each component is ignored, and `warn` told why and which entry it ignored.
+ * A Decode array or colour key that is not two numbers for each component, an SMask or Mask of a type Table 89 does not allow, and a Matte that is not one number for each component (11.6.5.3, Table 146) are ignored, and `warn` told why and which entry it ignored.
  */
 export const planOf = (
   description: ImageDescription,
@@ -71,6 +72,12 @@ export const planOf = (
       decode = description.decode;
     }
   }
+  for (const entry of description.ignoredMasks) {
+    warn(
+      entry === 'SMask' ? 'its SMask is not a stream, so it is ignored' : 'its Mask is neither a stream nor an array of numbers, so it is ignored',
+      entry === 'SMask' ? 'smask' : 'mask',
+    );
+  }
   let mask: MaskPlan | undefined;
   let colourKey: ReadonlyArray<number> | undefined;
   const given = description.mask;
@@ -90,7 +97,15 @@ export const planOf = (
     if (given.decode === 'malformed' || (given.decode !== undefined && given.decode.length !== 2)) {
       warn("its mask's Decode array is not two numbers, so the default Decode is used", 'mask-decode');
     }
-    mask = { image: given, decode: decodePair(given.decode, [0, 1]), stencil: given.kind === 'stencil-mask' };
+    let matte: ReadonlyArray<number> | undefined;
+    if (given.kind === 'soft-mask' && given.matte !== undefined) {
+      if (given.matte === 'malformed' || given.matte.length !== channels) {
+        warn("its soft mask's Matte is not one number for each colour component, so it is ignored", 'matte');
+      } else {
+        matte = given.matte;
+      }
+    }
+    mask = { image: given, decode: decodePair(given.decode, [0, 1]), stencil: given.kind === 'stencil-mask', matte };
   }
   return { description, space, channels, decode, stencilDecode: decodePair(description.decode, [0, 1]), mask, colourKey };
 };

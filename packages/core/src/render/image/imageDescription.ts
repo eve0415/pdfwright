@@ -39,8 +39,8 @@ export interface SoftMaskImage extends SampleGrid {
   readonly stream: SampleStream;
   /** Its Decode array as written, checked against one component later; undefined when absent. */
   readonly decode: ReadonlyArray<number> | 'malformed' | undefined;
-  /** The Matte entry: the colour, in the parent image's colour space, the parent's samples were blended with; undefined when absent or not an array of numbers. */
-  readonly matte: ReadonlyArray<number> | undefined;
+  /** The Matte entry as written, the colour, in the parent image's colour space, the parent's samples were blended with (11.6.5.3, Table 146), checked against its components later; undefined when absent. */
+  readonly matte: ReadonlyArray<number> | 'malformed' | undefined;
 }
 
 /** An explicit mask (ISO 32000-1:2008, 8.9.6.3): a stencil mask of its own size, one bit a sample, painted where its decoded sample is 0. */
@@ -65,6 +65,8 @@ export interface ImageDescription extends SampleGrid {
   readonly interpolate: boolean;
   /** The SMask, which wins over Mask (ISO 32000-1:2008, 8.9.5, Table 89), else the Mask, else undefined. */
   readonly mask: SoftMaskImage | StencilMaskImage | ColourKeyMask | undefined;
+  /** The mask entries present and ignored, being of no type Table 89 allows: an SMask that is not a stream, and a Mask, read when no SMask is used, that is neither a stream nor an array of numbers. */
+  readonly ignoredMasks: ReadonlyArray<'SMask' | 'Mask'>;
 }
 
 type Deref = (value: PdfDirectObject | undefined) => PdfObject | undefined;
@@ -110,12 +112,8 @@ const sampleStream = (dictionary: PdfDictionaryEntries, data: StreamBytes, key: 
   key,
 });
 
-const softMask = (object: PdfObject | undefined, deref: Deref): SoftMaskImage | undefined => {
-  if (object?.kind !== 'stream') {
-    return undefined;
-  }
+const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskImage => {
   const { dictionary } = object;
-  const matte = numbers(deref(dictionary.get(MATTE)), deref);
   return {
     kind: 'soft-mask',
     stream: sampleStream(dictionary, object.data, object, deref),
@@ -123,7 +121,7 @@ const softMask = (object: PdfObject | undefined, deref: Deref): SoftMaskImage | 
     height: positiveInteger(deref(dictionary.get(HEIGHT)), 'SMask Height'),
     bitsPerComponent: positiveInteger(deref(dictionary.get(BITS_PER_COMPONENT)), 'SMask BitsPerComponent'),
     decode: numbers(deref(dictionary.get(DECODE)), deref),
-    matte: matte === 'malformed' ? undefined : matte,
+    matte: numbers(deref(dictionary.get(MATTE)), deref),
   };
 };
 
@@ -141,20 +139,31 @@ const stencilMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Dere
   };
 };
 
-const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean): ImageDescription['mask'] => {
+// A value that is present: neither absent nor null, which ISO 32000-1:2008, 7.3.9 makes equivalent to absent, as a reference to no object is.
+const present = (value: PdfObject | undefined): value is PdfObject => value !== undefined && value.kind !== 'null';
+
+const maskOf = (dictionary: PdfDictionaryEntries, deref: Deref, inline: boolean): Pick<ImageDescription, 'mask' | 'ignoredMasks'> => {
   // ISO 32000-1:2008, Table 89: an image with both SMask and Mask uses SMask; an inline image has neither an SMask nor a Mask stream, being unable to refer to an object.
+  // An SMask that is not a stream, the type Table 89 requires, is ignored as if absent, and the Mask is then read.
+  const ignoredMasks: Array<'SMask' | 'Mask'> = [];
   if (!inline) {
-    const smask = softMask(deref(dictionary.get(SMASK)), deref);
-    if (smask !== undefined) {
-      return smask;
+    const smask = deref(dictionary.get(SMASK));
+    if (smask?.kind === 'stream') {
+      return { mask: softMask(smask, deref), ignoredMasks };
+    }
+    if (present(smask)) {
+      ignoredMasks.push('SMask');
     }
   }
   const mask = deref(dictionary.get(MASK));
-  if (mask?.kind === 'stream' && !inline) {
-    return stencilMask(mask, deref);
+  if (mask?.kind === 'stream') {
+    return { mask: inline ? undefined : stencilMask(mask, deref), ignoredMasks };
   }
   const ranges = numbers(mask, deref);
-  return ranges === undefined || ranges === 'malformed' ? undefined : { kind: 'colour-key', ranges };
+  if (ranges === 'malformed') {
+    ignoredMasks.push('Mask');
+  }
+  return { mask: ranges === undefined || ranges === 'malformed' ? undefined : { kind: 'colour-key', ranges }, ignoredMasks };
 };
 
 /**
@@ -182,6 +191,6 @@ export const readImageDescription = (
     bitsPerComponent: stencil && bits === undefined ? 1 : positiveInteger(bits, 'BitsPerComponent'),
     decode: numbers(deref(dictionary.get(DECODE)), deref),
     interpolate: interpolation?.kind === 'boolean' && interpolation.value,
-    mask: stencil ? undefined : maskOf(dictionary, deref, source.kind === 'inline-image'),
+    ...(stencil ? { mask: undefined, ignoredMasks: [] } : maskOf(dictionary, deref, source.kind === 'inline-image')),
   };
 };

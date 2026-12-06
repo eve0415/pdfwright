@@ -122,12 +122,12 @@ describe('readImageDescription', () => {
     );
   });
 
-  it('reads no Matte from a soft mask whose Matte is not an array of numbers', () => {
+  it("reads a soft mask's Matte that is not an array of numbers as malformed, for the plan to judge", () => {
     const read = describeXObject(
       [image('/Width 4/Height 3/BitsPerComponent 8/SMask 101 0 R', 100), image('/Width 2/Height 5/BitsPerComponent 8/Matte[0.3/Red 0.1]', 101)],
       100,
     );
-    expect(read.mask).toStrictEqual(expect.objectContaining({ kind: 'soft-mask', decode: undefined, matte: undefined }));
+    expect(read.mask).toStrictEqual(expect.objectContaining({ kind: 'soft-mask', decode: undefined, matte: 'malformed' }));
   });
 
   it('reads a Mask stream as a stencil mask of its own size, one bit a sample unless it says otherwise (ISO 32000-1:2008, 8.9.6.3)', () => {
@@ -143,8 +143,28 @@ describe('readImageDescription', () => {
     expect(read.mask).toStrictEqual({ kind: 'colour-key', ranges: [10, 20, 30, 40, 50, 60] });
   });
 
-  it('reads no mask from a Mask array that holds something other than numbers', () => {
-    expect(describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/Mask[10 20/Thirty 40]', 100)], 100).mask).toBeUndefined();
+  it('reads no mask from a Mask array that holds something other than numbers, and lists the Mask as ignored', () => {
+    const read = describeXObject([image('/Width 4/Height 3/BitsPerComponent 8/Mask[10 20/Thirty 40]', 100)], 100);
+    expect([read.mask, read.ignoredMasks]).toStrictEqual([undefined, ['Mask']]);
+  });
+
+  it.each([
+    // ISO 32000-1:2008, 7.3.9: a null entry, and a reference to an object that does not exist, are absent.
+    ['null entries', '/SMask null/Mask null', []],
+    ['references to no object', '/SMask 900 0 R/Mask 901 0 R', []],
+    ['an SMask that is a number and a Mask that is a name', '/SMask 5/Mask/None', ['SMask', 'Mask']],
+    ['an SMask that is a dictionary and a Mask that is a number', '/SMask<</Width 1/Height 1/BitsPerComponent 8>>/Mask 5', ['SMask', 'Mask']],
+  ] as const)('lists as ignored the SMask and Mask entries of a type Table 89 does not allow: %s', (_name, masks, ignored) => {
+    const read = describeXObject([image(`/Width 4/Height 3/BitsPerComponent 8${masks}`, 100)], 100);
+    expect([read.mask, read.ignoredMasks]).toStrictEqual([undefined, ignored]);
+  });
+
+  it('reads the Mask stream of an image whose SMask is not a stream, listing the SMask as ignored', () => {
+    const read = describeXObject(
+      [image('/Width 4/Height 3/BitsPerComponent 8/SMask/Alpha/Mask 101 0 R', 100), image('/Width 5/Height 7/ImageMask true', 101)],
+      100,
+    );
+    expect([read.mask?.kind, read.ignoredMasks]).toStrictEqual(['stencil-mask', ['SMask']]);
   });
 
   it('reads no SMask or Mask stream for an inline image, which cannot refer to an object, but reads its colour key', () => {

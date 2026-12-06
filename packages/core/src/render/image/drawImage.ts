@@ -520,8 +520,7 @@ const drawCovered = (
 ): Exclude<Outcome, Damage> => {
   const { description, space, channels, mask } = plan;
   // A Matte is removed only beside a mask read row by row with the image (11.6.5.3), so an image whose soft mask of its size has one is not decoded at an eighth of its size, which would part their rows.
-  const matted =
-    mask?.image.kind === 'soft-mask' && mask.image.matte !== undefined && mask.image.width === description.width && mask.image.height === description.height;
+  const matted = mask?.matte !== undefined && mask.image.width === description.width && mask.image.height === description.height;
   const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent, !matted);
   if (source.kind === 'undecodable') {
     return { kind: 'placeholder', warning: 'image-not-drawn', why: `its ${source.filter} filter is not decoded`, reason: undefined };
@@ -565,8 +564,8 @@ const drawCovered = (
     const indices = space?.readsIndices === true;
     const reduced = grid.columns < source.width || grid.rows < source.height;
     const matte =
-      mask?.image.kind === 'soft-mask' && lockStep !== undefined && !indices && space !== undefined
-        ? matteCodes(mask.image.matte, plan.decode ?? space.ranges, channels)
+      mask?.matte !== undefined && lockStep !== undefined && !indices && space !== undefined
+        ? matteCodes(mask.matte, plan.decode ?? space.ranges, channels)
         : undefined;
     // One component of 1, 2 or 4 bits drawn at its size or enlarged converts its 2^n codes rather than 256, its cells being its samples.
     const ownBits = space !== undefined && !indices && channels === 1 && source.bits < 8 && !reduced && matte === undefined;

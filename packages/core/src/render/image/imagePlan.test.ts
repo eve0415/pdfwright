@@ -46,6 +46,7 @@ const description = (fields: Partial<ImageDescription> = {}): ImageDescription =
   decode: undefined,
   interpolate: false,
   mask: undefined,
+  ignoredMasks: [],
   ...fields,
 });
 
@@ -161,8 +162,25 @@ describe('planOf', () => {
     const soft = softMask({ decode: [1, 0.2] });
     const stencil = stencilMask();
     expect([planned(description({ mask: soft }), gray).result.mask, planned(description({ mask: stencil }), gray).result.mask]).toStrictEqual([
-      { image: soft, decode: [1, 0.2], stencil: false },
-      { image: stencil, decode: [0, 1], stencil: true },
+      { image: soft, decode: [1, 0.2], stencil: false, matte: undefined },
+      { image: stencil, decode: [0, 1], stencil: true, matte: undefined },
+    ]);
+  });
+
+  it("keeps a soft mask's Matte of one number for each of the image's components and ignores any other, warning (ISO 32000-1:2008, 11.6.5.3, Table 146)", () => {
+    // DeviceRGB has three components: a Matte of two or four numbers, or one holding a name, is ignored.
+    const outcomes = [[0.2, 0.6, 1], [0.2, 0.6], [0.2, 0.6, 1, 0], 'malformed' as const].map(matte => planned(description({ mask: softMask({ matte }) }), rgb));
+    expect(outcomes.map(({ result, warnings }) => [result.mask?.matte, warnings])).toStrictEqual([
+      [[0.2, 0.6, 1], []],
+      ...Array.from({ length: 3 }, () => [undefined, ["its soft mask's Matte is not one number for each colour component, so it is ignored"]]),
+    ]);
+  });
+
+  it('ignores an SMask and a Mask of a type Table 89 does not allow, warning for each', () => {
+    const { result, warnings } = planned(description({ ignoredMasks: ['SMask', 'Mask'] }), rgb);
+    expect([result.mask, warnings]).toStrictEqual([
+      undefined,
+      ['its SMask is not a stream, so it is ignored', 'its Mask is neither a stream nor an array of numbers, so it is ignored'],
     ]);
   });
 

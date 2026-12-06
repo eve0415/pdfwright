@@ -298,6 +298,51 @@ describe('colour key masks', () => {
   });
 });
 
+describe('mask entries ignored as written', () => {
+  // Every sample of the 2 by 2 image drawn opaque, as with no mask.
+  const UNMASKED = rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 255)], [withAlpha(COLOURS[2], 255), withAlpha(COLOURS[3], 255)]);
+  const SMASK_IGNORED = { kind: 'image-damaged', detail: 'image /Im1 (100 0 R) is damaged: its SMask is not a stream, so it is ignored' };
+  const MASK_IGNORED = {
+    kind: 'image-damaged',
+    detail: 'image /Im1 (100 0 R) is damaged: its Mask is neither a stream nor an array of numbers, so it is ignored',
+  };
+
+  it.each([
+    // ISO 32000-1:2008, 8.9.5, Table 89: Mask is a stream or an array, SMask a stream.
+    ['a colour key holding a name', '/Mask[/a 1 0 255 0 255]', MASK_IGNORED],
+    ['a Mask that is a number', '/Mask 5', MASK_IGNORED],
+    ['an SMask that is a number', '/SMask 5', SMASK_IGNORED],
+    ['an SMask that is a name', '/SMask/None', SMASK_IGNORED],
+    [
+      'an SMask that is a dictionary and not a stream',
+      '/SMask<</Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8>>',
+      SMASK_IGNORED,
+    ],
+  ] as const)('draws the image without %s, with a warning', (_name, entry, warning) => {
+    const page = drawMasked(entry, []);
+    expect([...page.rgba]).toStrictEqual(UNMASKED);
+    expect(page.warnings).toStrictEqual([warning]);
+  });
+
+  it('draws through the Mask stream of an image whose SMask is not a stream, with a warning', () => {
+    // The stencil's bits 0 1 over 1 0 paint the top left and bottom right samples (8.9.6.3).
+    const page = drawMasked('/SMask 5/Mask 101 0 R', [
+      streamObject(101, '/Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 2', Uint8Array.of(0x40, 0x80)),
+    ]);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([withAlpha(COLOURS[0], 255), CLEAR], [CLEAR, withAlpha(COLOURS[3], 255)]));
+    expect(page.warnings).toStrictEqual([SMASK_IGNORED]);
+  });
+
+  it("draws through a soft mask whose Matte is not one number for each of the image's components, its colours left as stored, with a warning", () => {
+    // The DeviceRGB image has three components and the Matte two (11.6.5.3, Table 146), so the stored colours are drawn at the mask's alphas; removing a Matte of 0.2 and 0.6 would change them.
+    const page = drawMasked('/SMask 101 0 R', [softMask(101, '/Width 2/Height 2/BitsPerComponent 8/Matte[0.2 0.6]', Uint8Array.of(255, 77, 0, 200))]);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 77)], [CLEAR, withAlpha(COLOURS[3], 200)]));
+    expect(page.warnings).toStrictEqual([
+      { kind: 'image-damaged', detail: "image /Im1 (100 0 R) is damaged: its soft mask's Matte is not one number for each colour component, so it is ignored" },
+    ]);
+  });
+});
+
 describe('a JPEG with a Matte drawn reduced eightfold', () => {
   // A 64 by 64 DC-only grey JPEG of 8 by 8 flat blocks, each a different grey, and a soft mask of its size whose alpha is flat over each block and not symmetric about the middle.
   const differences = Array.from({ length: 64 }, (_, index) => ((index * 29) % 23) - 11);
