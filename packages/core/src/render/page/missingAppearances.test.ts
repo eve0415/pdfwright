@@ -285,15 +285,42 @@ describe('annotations whose normal appearance is not drawn', () => {
       expect(render(spec).warnings).toStrictEqual(warnings);
     });
 
+    const needAppearancesWarning = {
+      kind: 'annotation-not-drawn',
+      detail:
+        'the interactive form sets NeedAppearances, so 1 annotation (Widget) is drawn from the appearance it has, if any, rather than one constructed for its field',
+      reason: 'need-appearances',
+    };
+
     it('warns of an invisible signature widget that NeedAppearances reports, since it has an appearance', () => {
-      expect(render(signature('/FT/Sig/F 36/AP<</N 200 0 R>>', [APPEARANCE], NEED_APPEARANCES)).warnings).toStrictEqual([
+      expect(render(signature('/FT/Sig/F 36/AP<</N 200 0 R>>', [APPEARANCE], NEED_APPEARANCES)).warnings).toStrictEqual([needAppearancesWarning]);
+    });
+
+    // The appearance subdictionaries hold object 200 under the state On, which AS selects or does not.
+    it.each([
+      ['FT Sig and NoView, with no AP', signature('/FT/Sig/F 36', [], NEED_APPEARANCES), []],
+      [
+        'FT Sig and NoView, with an N whose states AS does not select',
+        signature('/FT/Sig/F 36/AS/Off/AP<</N<</On 200 0 R>>>>', [APPEARANCE], NEED_APPEARANCES),
+        [],
+      ],
+      [
+        'FT Sig and NoView, with the state AS selects',
+        signature('/FT/Sig/F 36/AS/On/AP<</N<</On 200 0 R>>>>', [APPEARANCE], NEED_APPEARANCES),
+        [needAppearancesWarning],
+      ],
+      [
+        'FT Sig and NoView, with an appearance but a Rect of three numbers',
         {
-          kind: 'annotation-not-drawn',
-          detail:
-            'the interactive form sets NeedAppearances, so 1 annotation (Widget) is drawn from the appearance it has, if any, rather than one constructed for its field',
-          reason: 'need-appearances',
+          ...signature('/FT/Sig/F 36/AP<</N 200 0 R>>', [APPEARANCE], NEED_APPEARANCES),
+          annotations: ['/Subtype/Widget/T(sig)/Rect[10 10 90]/FT/Sig/F 36/AP<</N 200 0 R>>'],
         },
-      ]);
+        [],
+      ],
+      ['FT Sig, visible, with no AP', signature('/FT/Sig/F 4', [], NEED_APPEARANCES), [needAppearancesWarning]],
+      ['FT Tx and NoView, with no AP', signature('/FT/Tx/F 36', [], NEED_APPEARANCES), [needAppearancesWarning]],
+    ])('warns of a widget that NeedAppearances reports by whether it is an invisible signature with no appearance to draw: %s', (_, spec, warnings) => {
+      expect(render(spec).warnings).toStrictEqual(warnings);
     });
   });
 
