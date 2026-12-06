@@ -1062,6 +1062,35 @@ const defaultGrayOf = (samples: number) => {
   });
   return [paints.map(shown), warnings.map(warning => [warning.kind, warning.reason])];
 };
+// [/Separation/S/DeviceGray<<…>>(…)] with a string of `length` bytes, whose tint transform, an exponential function from 0 to 0, paints black. Reading it counts 3,052 + length bytes: 160 for the array, 170, 161 and 170 for its names, 2,135 for the function's dictionary, and 256 and a byte for each byte of the string.
+const blackSeparation = (length: number): string => `[/Separation/S/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[0]/N 1>>(${'x'.repeat(length)})]`;
+const BLACK_SEPARATION = 3052;
+// The colours a page paints and the kind and reason of each warning.
+const paintedWith = (input: TextPdf) => {
+  const { paints, warnings } = paintsOf(input);
+  return [paints.map(shown), warnings.map(warning => [warning.kind, warning.reason])];
+};
+
+// What 0.5 g paints, and the warnings, when DefaultGray, object 100 or given directly, is `blackSeparation(length)`.
+const overriddenGrayOf = (length: number, indirect: boolean) =>
+  paintedWith({
+    pages: [
+      {
+        content: '0.5 g 0 0 1 1 re f',
+        resources: indirect ? '/ColorSpace<</DefaultGray 100 0 R>>' : `/ColorSpace<</DefaultGray${blackSeparation(length)}>>`,
+      },
+    ],
+    objects: indirect ? [{ number: 100, body: blackSeparation(length) }] : [],
+  });
+// What 0.5 paints, and the warnings, in an ICCBased space whose profile, 4 bytes, is unusable and whose Alternate, object 101, is `blackSeparation(length)`.
+const alternateOf = (length: number) =>
+  paintedWith({
+    pages: [{ content: '/P cs 0.5 sc 0 0 1 1 re f', resources: '/ColorSpace<</P[/ICCBased 100 0 R]>>' }],
+    objects: [
+      { number: 100, body: streamBody('/N 1/Alternate 101 0 R', '0000') },
+      { number: 101, body: blackSeparation(length) },
+    ],
+  });
 const REFUSED: RenderColourWarning = {
   kind: 'colour-space-unreadable',
   detail: 'the colour space counts more than 16777216 bytes',
@@ -1189,6 +1218,36 @@ describe('spaces past the bound', () => {
   it('counts a space read through a reference to a name at the name object it read', () => {
     // Object 12 is the name DeviceRGB, counted at 160 bytes and a byte for each of its 9 bytes; the same name given directly reads no object.
     expect([keptAfterNaming(pdfReference(12, 0)), keptAfterNaming(pdfName('DeviceRGB'))]).toStrictEqual([169, 0]);
+  });
+
+  it('ignores a Default space, indirect or direct, whose own object takes what reading it counts past the bound, so that the device space converts', () => {
+    const ignored = [
+      [[128, 128, 128]],
+      [
+        ['colour-space-unreadable', 'color-space-bytes'],
+        ['default-space-unusable', undefined],
+      ],
+    ];
+    expect([
+      overriddenGrayOf(cap - BLACK_SEPARATION, true),
+      overriddenGrayOf(cap - BLACK_SEPARATION + 1, true),
+      overriddenGrayOf(cap - BLACK_SEPARATION + 1, false),
+    ]).toStrictEqual([[[[0, 0, 0]], []], ignored, ignored]);
+  });
+
+  it('converts an ICCBased space whose profile cannot be used through the device space when reading its Alternate takes what it counts past the bound', () => {
+    // The space [/ICCBased 100 0 R] counts ICC_SPACE bytes, its profile stream's dictionary of N, Alternate and Length 1,040 bytes and its 4 bytes of data, which are no profile, before its Alternate, object 101, is read.
+    const before = ICC_SPACE + 352 + 3 * 64 + (1 + 9 + 6) + 3 * 160 + 4;
+    expect([alternateOf(cap - before - BLACK_SEPARATION), alternateOf(cap - before - BLACK_SEPARATION + 1)]).toStrictEqual([
+      [[[0, 0, 0]], [['icc-profile-unusable', 'truncated']]],
+      [
+        [[128, 128, 128]],
+        [
+          ['icc-profile-unusable', 'truncated'],
+          ['colour-space-unreadable', 'color-space-bytes'],
+        ],
+      ],
+    ]);
   });
 
   it('refuses a Default space past the bound alone, so that the device space ignores it', () => {

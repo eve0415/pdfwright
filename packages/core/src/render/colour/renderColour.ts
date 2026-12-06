@@ -633,12 +633,17 @@ export class RenderColours {
       // ISO 32000-1:2008, 8.6.5.6: the Default space in the ColorSpace subdictionary of the current resources "shall be used as the colour space for the operation currently being performed"; it is resolved with no Default space of its own.
       // The ColorSpace dictionary belongs to the resources, which the space does not hold, so only the Default space read from it counts.
       const value = this.within(undefined, () => dictionaryOf(this.read(resources?.get(COLOR_SPACE)))?.get(DEFAULT_KEYS[family]));
-      const replacement = this.read(value);
-      if (replacement !== undefined && value?.kind !== 'reference') {
+      // The Default space's own object is read and counted in its part, so that a Default space refused for it is ignored as one past the bound in what it reads.
+      const resolved = this.part(() => {
+        const replacement = this.uncounted(value);
+        if (replacement === undefined) {
+          return undefined;
+        }
         this.note(replacement);
-      }
-      if (replacement !== undefined) {
-        const resolved = this.resolved(replacement, resources, { depth: scope.depth + 1, defaults: false });
+        this.checkDepth(scope.depth + 1);
+        return this.build(replacement, resources, { depth: scope.depth + 1, defaults: false });
+      });
+      if (resolved !== undefined) {
         if (resolved.converter?.components === DEVICE_COMPONENTS[family]) {
           return resolved;
         }
@@ -649,31 +654,13 @@ export class RenderColours {
   }
 
   private resolved(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, scope: Scope): Resolved {
-    if (scope.depth > MAX_SPACE_DEPTH) {
-      throw new ResourceLimitError('color-space-depth', `colour spaces nest deeper than ${String(MAX_SPACE_DEPTH)} levels`);
-    }
-    // Spaces where Default spaces apply are kept, a name by its family, unless longer than any name need be, and any other space by its object; the others are parts of a kept space, whose reading counts what they read. A part counts each object it reads once for itself, though another part read it too: parts nested in one another each build arrays of their own from what they read, such as the tints of each DeviceN space in a chain naming one array of colorants.
+    this.checkDepth(scope.depth);
+    // Spaces where Default spaces apply are kept, a name by its family, unless longer than any name need be, and any other space by its object; the others are parts of a kept space, whose reading counts what they read.
     if (!scope.defaults) {
-      const outer = this.reading;
-      const part: Reading = { objects: new Set(), bytes: 0, chain: outer?.chain ?? { bytes: 0 } };
-      let built: Resolved | undefined;
-      try {
-        built = this.within(part, () => {
-          const value = this.read(space);
-          return value === undefined ? undefined : this.build(value, resources, scope);
-        });
-      } catch (error: unknown) {
-        if (!(error instanceof PastKeptBytesError)) {
-          throw error;
-        }
-        // A part refused holds nothing, so what it read leaves the count of the space it belongs to.
-        part.chain.bytes -= part.bytes;
-        this.refuse();
-        return UNREADABLE;
-      }
-      if (outer !== undefined) {
-        outer.bytes += part.bytes;
-      }
+      const built = this.part(() => {
+        const value = this.read(space);
+        return value === undefined ? undefined : this.build(value, resources, scope);
+      });
       if (built === undefined) {
         this.warn('colour-space-unreadable', 'the colour space is missing');
         return UNREADABLE;
@@ -719,6 +706,34 @@ export class RenderColours {
     // The one accounting point: a kept space counts what its parts name, and at least what it read, so that a buffer no part names is counted all the same.
     const fresh = this.freshProfiles(built);
     return this.keep(keyed.key, resources, { ...built, bytes: Math.max(built.bytes, reading.bytes - fresh.bytes) });
+  }
+
+  // Throws for a space nested at `depth`, past MAX_SPACE_DEPTH.
+  private checkDepth(depth: number): void {
+    if (depth > MAX_SPACE_DEPTH) {
+      throw new ResourceLimitError('color-space-depth', `colour spaces nest deeper than ${String(MAX_SPACE_DEPTH)} levels`);
+    }
+  }
+
+  // Reads and builds, through `work`, a part of the kept space being built, in a reading of its own, which counts each object the part reads once for itself, though another part read it too: parts nested in one another each build arrays of their own from what they read, such as the tints of each DeviceN space in a chain naming one array of colorants. What the part read is added to the reading around it once it is built; a part refused because what has been read or built passes KEPT_BYTES holds nothing, so what it read leaves the count of the space it belongs to, and it is unreadable. Undefined when `work` finds nothing to read.
+  private part(work: () => Resolved | undefined): Resolved | undefined {
+    const outer = this.reading;
+    const part: Reading = { objects: new Set(), bytes: 0, chain: outer?.chain ?? { bytes: 0 } };
+    let built: Resolved | undefined;
+    try {
+      built = this.within(part, work);
+    } catch (error: unknown) {
+      if (!(error instanceof PastKeptBytesError)) {
+        throw error;
+      }
+      part.chain.bytes -= part.bytes;
+      this.refuse();
+      return UNREADABLE;
+    }
+    if (outer !== undefined) {
+      outer.bytes += part.bytes;
+    }
+    return built;
   }
 
   // Keeps `resolved` under `key`, unless there is none, dropping every kept space first when either bound would be passed, and refuses it instead when it alone, with the profiles it would keep, counts more than KEPT_BYTES.
@@ -876,12 +891,17 @@ export class RenderColours {
       }
       this.warn('icc-profile-unusable', detailOf(error), error);
     }
-    const alternate = this.read(dictionary.get(ALTERNATE));
-    if (alternate !== undefined) {
-      const resolved = this.resolved(alternate, resources, { depth: scope.depth + 1, defaults: false });
-      if (resolved.converter?.components === components) {
-        return resolved;
+    // The Alternate's own object is read and counted in its part, so that an Alternate refused for it is ignored as one past the bound in what it reads.
+    const alternate = this.part(() => {
+      const object = this.read(dictionary.get(ALTERNATE));
+      if (object === undefined) {
+        return undefined;
       }
+      this.checkDepth(scope.depth + 1);
+      return this.build(object, resources, { depth: scope.depth + 1, defaults: false });
+    });
+    if (alternate?.converter?.components === components) {
+      return alternate;
     }
     return holdingNothing(this.device(deviceOf(components)), this.converted);
   }
