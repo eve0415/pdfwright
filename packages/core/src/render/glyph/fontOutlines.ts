@@ -2,7 +2,7 @@ import type { Matrix } from '../../content/matrix.ts';
 import type { ResourceLimitReason } from '../../error/resourceLimitError.ts';
 import type { FontGlyph, FontModel } from '../../font/fontModel.ts';
 import type { FontSource, PdfStream } from '../../font/fontValues.ts';
-import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { CffOutlines } from './cffOutlines.ts';
 import type { GlyphOutlineCache } from './glyphOutlineCache.ts';
 import type { GlyphPath, OutlineWork } from './glyphPath.ts';
@@ -273,13 +273,36 @@ const type0Refusal = (data: Uint8Array): Program | undefined => {
   }
 };
 
+// What locating a font's program and selecting a TrueType glyph read from its font descriptor (ISO 32000-1:2008, Table 122 and Table 123): the symbolic and nonsymbolic Flags, and the FontFile, FontFile2 and FontFile3 entries, each only when it is a reference, since a stream is always an indirect object (7.3.8.1) and so a direct entry is never one.
+// A font's outlines keep these rather than the descriptor dictionary, which can be of any size and which the document's cache of parsed objects may drop.
+interface DescriptorEntries {
+  readonly symbolic: boolean;
+  readonly nonsymbolic: boolean;
+  readonly fontFile: PdfReference | undefined;
+  readonly fontFile2: PdfReference | undefined;
+  readonly fontFile3: PdfReference | undefined;
+}
+
+const referenceOf = (value: PdfDirectObject | undefined): PdfReference | undefined => (value?.kind === 'reference' ? value : undefined);
+
+const descriptorEntries = (source: FontSource, font: FontModel): DescriptorEntries => {
+  const { dictionary, symbolic, nonsymbolic } = readDescriptor(source, font.descendant?.dictionary ?? font.dictionary);
+  return {
+    symbolic,
+    nonsymbolic,
+    fontFile: referenceOf(dictionary?.get(FONT_FILE)),
+    fontFile2: referenceOf(dictionary?.get(FONT_FILE_2)),
+    fontFile3: referenceOf(dictionary?.get(FONT_FILE_3)),
+  };
+};
+
 // Where a font's program is: the stream chosen, with its FontFile3 Subtype and the key a FontPrograms store keeps it under, or a program that cannot be drawn, found without decoding any stream.
 type ProgramLocation = { readonly kind: 'stream'; readonly key: string; readonly stream: PdfStream; readonly subtype: string } | Program;
 
 // ISO 32000-1:2008, Table 122 and Table 126: FontFile holds a Type 1 program, FontFile2 a TrueType program, and FontFile3 a program its Subtype names, Type1C and CIDFontType0C bare CFF and OpenType (PDF 1.6) an OpenType font.
 // The first of FontFile3 and FontFile2 that is a stream is read, FontFile only when neither is; an entry looked at whose object cannot be read, or a FontFile3 Subtype that cannot be read, makes the program one that cannot be read, `damaged`.
-// The key names the entry and the stream's reference under the document's object revision, so that every descriptor naming one stream shares it; a stream that is not named by a reference is keyed by the font alone.
-const locateProgram = (source: FontSource, descriptor: ReturnType<typeof readDescriptor>, fontKey: string): ProgramLocation => {
+// The key names the entry and the stream's reference under the document's object revision, so that every descriptor naming one stream shares it.
+const locateProgram = (source: FontSource, descriptor: DescriptorEntries): ProgramLocation => {
   const damage: Array<string> = [];
   const read = (value: PdfDirectObject | undefined): PdfObject | undefined => {
     try {
@@ -292,14 +315,13 @@ const locateProgram = (source: FontSource, descriptor: ReturnType<typeof readDes
       return undefined;
     }
   };
-  const stream = (key: Uint8Array): { readonly entry: PdfDirectObject | undefined; readonly stream: PdfStream } | undefined => {
-    const entry = descriptor.dictionary?.get(key);
-    const value = read(entry);
-    return value?.kind === 'stream' ? { entry, stream: value } : undefined;
+  const stream = (entry: PdfReference | undefined): { readonly entry: PdfReference; readonly stream: PdfStream } | undefined => {
+    const value = entry === undefined ? undefined : read(entry);
+    return entry !== undefined && value?.kind === 'stream' ? { entry, stream: value } : undefined;
   };
-  const fontFile3 = stream(FONT_FILE_3);
-  const chosen = fontFile3 ?? stream(FONT_FILE_2);
-  const type1 = chosen === undefined && stream(FONT_FILE) !== undefined;
+  const fontFile3 = stream(descriptor.fontFile3);
+  const chosen = fontFile3 ?? stream(descriptor.fontFile2);
+  const type1 = chosen === undefined && stream(descriptor.fontFile) !== undefined;
   const subtype = fontFile3 === undefined ? 'FontFile2' : nameOf(read(fontFile3.stream.dictionary.get(SUBTYPE)));
   const [first] = damage;
   if (first !== undefined) {
@@ -312,8 +334,12 @@ const locateProgram = (source: FontSource, descriptor: ReturnType<typeof readDes
     return none('unsupported-program', `the FontFile3 Subtype ${subtype ?? '(none)'} is not read`);
   }
   const entry = fontFile3 === undefined ? 'FontFile2' : 'FontFile3';
-  const where = chosen.entry?.kind === 'reference' ? `${String(chosen.entry.objectNumber)} ${String(chosen.entry.generation)}` : `font ${fontKey}`;
-  return { kind: 'stream', key: `${String(source.objects.objectRevision)} ${entry} ${where}`, stream: chosen.stream, subtype };
+  return {
+    kind: 'stream',
+    key: `${String(source.objects.objectRevision)} ${entry} ${String(chosen.entry.objectNumber)} ${String(chosen.entry.generation)}`,
+    stream: chosen.stream,
+    subtype,
+  };
 };
 
 // A program decoded from its stream, with the data it was read from.
@@ -468,6 +494,7 @@ const toGlyphSpace = ([a, b, c, d, e, f]: Matrix): Matrix => [a * 1000, b * 1000
  * `replacement`, when given, is read in place of the program the descriptor embeds, as if the descriptor embedded it. For a simple font, an sfnt is read as a FontFile2 or FontFile3 OpenType program is, by its `CFF ` or glyf outlines, and anything else as a bare CFF program, FontFile3 Type1C, each through the selection above. For a Type 0 font only a CID-keyed CFF program is used, bare or in an sfnt, its charset mapping each CID to a glyph whatever the descendant's Subtype; any other program gives `unsupported-program`, or `cff2` for CFF2 outlines, for every glyph, since a CIDFontType2's CIDToGIDMap names glyphs of the program it was made for. A Type 3 font ignores it.
  * Results are kept in `cache` under the font's key whichever program gave them; a program that cannot be drawn as a whole keeps nothing there, so a replacement read after it can share the cache.
  * The program is kept in `programs`, a FontPrograms store, shared by every font that reads it: a program the descriptor embeds is keyed by its stream's reference under the document's object revision and read, through `decodedData` under the smaller of `maxDecodedBytes` and the bytes the store holds, when it is first needed and again, charged again, whenever the store has dropped it to make room for another; `replacement` is kept under the Uint8Array itself, pinned, so that it is never dropped and a Uint8Array given for several fonts is read and counted once; since it keeps the whole buffer it lies in alive, its data is counted as that buffer's length, once for all the programs pinned under views of one buffer. The fonts sharing a program share the cmap subtable lookups, post names and refused glyphs parsed from it, and the component glyphs a TrueType program keeps for reuse, which are counted as they are parsed or kept; a font keeps none of them itself, so a dropped program frees them. `programs` is a store of the returned value's own by default.
+ * Of the font descriptor, read once when the returned value is made, it keeps the symbolic and nonsymbolic Flags and the references of FontFile, FontFile2 and FontFile3, not the dictionary, so that what a font keeps does not grow with its descriptor.
  * A program the descriptor embeds whose stream states its decoded length, Length1 for FontFile2 or else DL, as a direct positive integer no greater than that limit, has the store make room for that length and PROGRAM_BYTES before it is decoded, dropping unpinned programs least recently used first, and nothing when the length does not fit beside the pinned programs; a length that understates leaves the rest to be dropped once the program is counted, and one that overstates drops programs that are then read again when needed, charged again.
  * A program, or a part of it parsed on demand, that does not fit the store beside its pinned programs gives `not-kept` for the program and for every glyph that needs it, and is not kept; so does a program decoding past the bytes the store holds when that is less than `maxDecodedBytes`. What cannot be drawn or kept is also remembered by the returned value, so that it is not read again for the font. A component glyph of a TrueType program is kept for reuse only once the store counts REUSED_UNIT_BYTES for each unit it counts against MAX_REUSED_POINTS, dropping other programs to make room; one that does not fit beside the pinned programs is not kept, and its glyph is drawn all the same, the component read again, charged again, wherever it is placed again.
  * Each glyph's result is kept in `cache` under the font's key. Each outline read rather than taken from the cache adds its cost to `work`, as OutlineWork describes, and what it adds is charged to the running operation's processed-bytes meter at OUTLINE_POINT_BYTES per point and OUTLINE_COMPONENT_BYTES per component record, also when the read throws or is refused; a result taken from the cache charges nothing.
@@ -485,7 +512,7 @@ export const fontOutlines = (
   if (font.subtype === 'Type3') {
     return { outline: () => ({ kind: 'type3' }), program: () => ({ kind: 'drawable' }) };
   }
-  const descriptor = readDescriptor(source, font.descendant?.dictionary ?? font.dictionary);
+  const descriptor = descriptorEntries(source, font);
   // A program that cannot be drawn or kept, remembered for this font alone; the store key of the program the descriptor embeds, once located.
   let own: KeptProgram | undefined;
   let key: string | undefined;
@@ -540,7 +567,7 @@ export const fontOutlines = (
     if (known !== undefined) {
       return known;
     }
-    const location = locateProgram(source, descriptor, font.key);
+    const location = locateProgram(source, descriptor);
     if (location.kind !== 'stream') {
       return remember(location, undefined);
     }
