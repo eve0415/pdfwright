@@ -536,7 +536,7 @@ const trueTypeTextSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 const compositeGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf 8 6 Td (C) Tj ET', trueTypeFontObjects(program));
 
-// A and B in render mode 7, which adds them to the clip: 2 clip glyphs in 1 clip node, each outline's points charged as the union of their boxes is measured and again as each is scanned into the mask in the overlapping mode, the mask's pixels charged as cells, then a fill of the page within them.
+// A and B in render mode 7, which adds them to the clip: 2 clip glyphs in 1 clip node, each outline's points charged as the union of their boxes is measured and again as it is flattened, the two outlines scanned into the mask together as one nonzero path, the mask's pixels charged as cells, then a fill of the page within them.
 const textClipSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 24 Tf 7 Tr 3 5 Td (AB) Tj ET 0 0 1 rg 0 0 40 30 re f', trueTypeFontObjects(program));
 
@@ -544,7 +544,7 @@ const textClipSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
 const repeatedGlyphSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', '0 0 1 rg BT /F1 20 Tf -10 Tc 2 6 Td (AAAAAAAA) Tj ET', trueTypeFontObjects(program));
 
-// C, the composite of 7 points, shown six times on itself in render mode 7: each copy's points are charged as the union of the boxes is measured and again as it is scanned into the mask, which is small; then a fill of a corner within the clip.
+// C, the composite of 7 points, shown six times on itself in render mode 7: each copy's points are charged as the union of the boxes is measured and again as it is flattened, and the copies are scanned together as one nonzero path into the mask, which is small; then a fill of a corner within the clip.
 const textClipGlyphsSource = (program: Uint8Array): Uint8Array<ArrayBuffer> =>
   renderSource('/Font<</F1 10 0 R>>', 'BT /F1 8 Tf 7 Tr -4.8 Tc 3 5 Td (CCCCCC) Tj ET 0 0 1 rg 0 0 5 5 re f', trueTypeFontObjects(program));
 
