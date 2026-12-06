@@ -65,6 +65,28 @@ describe('soft masks', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it("maps the Matte onto codes through the image's Decode, not its colour space's ranges, before removing it", () => {
+    // ISO 32000-1:2008, 8.9.5.2 and 11.6.5.3: a grey image with Decode [1 0] maps code c onto 1 − c / 255, so its Matte 0.2 is the code 255 × (0.2 − 1) / (0 − 1) = 204.
+    // Sample 0, code 100 at alpha 255, keeps its code: grey 255 − 100 = 155. Sample 1, code 150 at alpha 102, is 204 + (150 − 204) × 255 / 102 = 69, grey 255 − 69 = 186.
+    // Through DeviceGray's range [0 1] the Matte would be the code 51, and sample 1 51 + 99 × 2.5 = 298.5, clamped to 255, grey 0.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[1 0]/SMask 101 0 R', Uint8Array.of(100, 150)),
+        softMask(101, '/Width 2/Height 1/BitsPerComponent 8/Matte[0.2]', Uint8Array.of(255, 102)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([
+        [155, 155, 155, 255],
+        [186, 186, 186, 102],
+      ]),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('rounds the alpha of a 16-bit SMask to the nearest level rather than taking its high byte', () => {
     // s / 65535 × 255 rounded: 0x0081 is 0.502, alpha 1, where its high byte is 0; 0xFF00 is 254.008, alpha 254, where its high byte is 255; 0x4CCD is 76.502, alpha 77, where its high byte is 76.
     const page = drawMasked('/SMask 101 0 R', [
@@ -218,6 +240,28 @@ describe('soft masks', () => {
       {
         kind: 'image-damaged',
         detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: its soft mask: the data ends at row 2',
+        reason: 'image-truncated',
+      },
+    ]);
+  });
+
+  it('keeps the alpha of the rows an SMask of another size read before its data ends, in a cell short of its weight', () => {
+    // A 1 by 1 RGB image drawn into one pixel under a 1 by 4 SMask whose data holds its row 0 only, 255: the mask's four rows reduce onto one cell, which has a quarter of its weight, alpha 255 / 4 = 63.75 → 64.
+    // Dropping the cell the damage left short would leave the pixel clear.
+    const page = renderImagePage({
+      width: 1,
+      height: 1,
+      content: '1 0 0 1 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(200, 100, 50)),
+        softMask(101, '/Width 1/Height 4/BitsPerComponent 8', Uint8Array.of(255)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([orange(64)]));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'image-damaged',
+        detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: its soft mask: the data ends at row 1',
         reason: 'image-truncated',
       },
     ]);
