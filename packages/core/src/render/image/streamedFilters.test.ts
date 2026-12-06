@@ -1,0 +1,1006 @@
+import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { StreamBytes } from '../../object/streamBytes.ts';
+import type { LoadWarning } from '../../parse/loadWarning.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { encodeAscii85 } from '../../colorConvert/inlineAscii85.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { processedBytesBudget } from '../../error/workBudget.ts';
+import { decodeStream, readStreamFilters } from '../../filter/decodeStream.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
+import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { latin1Bytes } from '../../testing/pdfBuilder.ts';
+import { atCuts, cutPositions } from '../../testing/streamCuts.ts';
+import { RenderMemory } from '../renderMemory.ts';
+
+import { streamedChunks } from './streamedFilters.ts';
+
+type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
+
+// Resolves 20 0 R to a PNG Up predictor dictionary of four columns whose Predictor is 21 0 R, and 21 0 R to the integer 12; any other reference names no object.
+const objects = new Map<string, PdfObject>([
+  [
+    '20 0',
+    pdfDictionary(
+      new PdfDictionaryEntries([
+        [pdfName('Predictor').bytes, pdfReference(21, 0)],
+        [pdfName('Columns').bytes, pdfInteger(4)],
+      ]),
+    ),
+  ],
+  ['21 0', pdfInteger(12)],
+]);
+const deref = (value: PdfDirectObject | undefined): PdfObject | undefined =>
+  value?.kind === 'reference' ? objects.get(`${String(value.objectNumber)} ${String(value.generation)}`) : value;
+
+type Parameters = ReadonlyArray<readonly [string, PdfDirectObject]>;
+
+interface Link {
+  readonly name: string;
+  readonly parameters?: Parameters | PdfDirectObject | undefined;
+}
+
+const parametersObject = (parameters: Parameters | PdfDirectObject | undefined): PdfDirectObject => {
+  if (parameters === undefined) {
+    return { kind: 'null' };
+  }
+  if ('kind' in parameters) {
+    return parameters;
+  }
+  return pdfDictionary(new PdfDictionaryEntries(parameters.map(([key, value]) => [pdfName(key).bytes, value])));
+};
+
+const streamOf = (data: StreamBytes, links: ReadonlyArray<Link>): PdfStream => ({
+  kind: 'stream',
+  dictionary: new PdfDictionaryEntries([
+    [pdfName('Filter').bytes, pdfArray(links.map(({ name }) => pdfName(name)))],
+    [pdfName('DecodeParms').bytes, pdfArray(links.map(({ parameters }) => parametersObject(parameters)))],
+  ]),
+  data,
+});
+
+const concat = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
+  const output = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, at);
+    at += chunk.length;
+  }
+  return output;
+};
+
+interface Decoded {
+  readonly bytes: Uint8Array;
+  readonly error: unknown;
+  readonly charged: number;
+  readonly warnings: ReadonlyArray<LoadWarning>;
+}
+
+// decodeStream on the whole stream, without a limit on its output, what it charged and the warnings it reported.
+const decodeWhole = (stream: PdfStream): Decoded => {
+  const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+  const warnings: Array<LoadWarning> = [];
+  const warn = (warning: LoadWarning): void => {
+    warnings.push(warning);
+  };
+  try {
+    const bytes = decodeStream(stream, { maxDecodedBytes: Number.MAX_SAFE_INTEGER, meter, warn, deref });
+    return { bytes, error: undefined, charged: meter.used, warnings };
+  } catch (error: unknown) {
+    return { bytes: new Uint8Array(), error, charged: meter.used, warnings };
+  }
+};
+
+// Every chunk streamedChunks yields, copied as it arrives, the error it ends with, what it charged and the warnings it reported.
+const decodeStreamed = (stream: PdfStream, options: { readonly memory?: RenderMemory; readonly limit?: number } = {}): Decoded => {
+  const meter = processedBytesBudget(options.limit ?? Number.MAX_SAFE_INTEGER);
+  const chunks: Array<Uint8Array> = [];
+  const warnings: Array<LoadWarning> = [];
+  const warn = (warning: LoadWarning): void => {
+    warnings.push(warning);
+  };
+  try {
+    for (const chunk of streamedChunks(stream.data, readStreamFilters(stream, deref), { meter, memory: options.memory ?? new RenderMemory(), deref, warn })) {
+      chunks.push(Uint8Array.from(chunk));
+    }
+    return { bytes: concat(chunks), error: undefined, charged: meter.used, warnings };
+  } catch (error: unknown) {
+    return { bytes: concat(chunks), error, charged: meter.used, warnings };
+  }
+};
+
+interface Failure {
+  readonly type: string;
+  readonly reason: string | undefined;
+  readonly offset?: number;
+}
+
+// The class and the distinguishing fields of an error: reason, and offset for a ParseError; undefined for no error.
+const failure = (error: unknown): Failure | undefined => {
+  if (error === undefined) {
+    return undefined;
+  }
+  if (error instanceof ParseError) {
+    return { type: 'ParseError', reason: error.reason, offset: error.offset };
+  }
+  if (error instanceof ResourceLimitError || error instanceof UnsupportedFeatureError) {
+    return { type: error.name, reason: error.reason };
+  }
+  return { type: error instanceof Error ? error.name : typeof error, reason: error instanceof Error ? error.message : undefined };
+};
+
+// A test-side LZW encoder (ISO 32000-1:2008, 7.4.4.2), codes packed from the high-order bit. The decoder adds the entry for each code when it reads the next one, so a code's width follows the decoder's table, one entry behind the encoder's; when the table is full the encoder either clears it or goes on without adding entries.
+const lzwEncode = (data: Uint8Array, earlyChange: 0 | 1, clearWhenFull = true): Uint8Array => {
+  const bytes: Array<number> = [];
+  let accumulator = 0;
+  let bits = 0;
+  let table = new Map<string, number>();
+  let next = 258;
+  const width = (size: number): number => {
+    let result = 9;
+    while (result < 12 && size + earlyChange >= 2 ** result) {
+      result++;
+    }
+    return result;
+  };
+  const emit = (code: number): void => {
+    const length = width(next - 1);
+    accumulator = accumulator * 2 ** length + code;
+    bits += length;
+    while (bits >= 8) {
+      bits -= 8;
+      bytes.push(Math.floor(accumulator / 2 ** bits));
+      accumulator %= 2 ** bits;
+    }
+  };
+  const reset = (): void => {
+    table = new Map(Array.from({ length: 256 }, (_, byte) => [String.fromCodePoint(byte), byte]));
+    next = 258;
+  };
+  reset();
+  emit(256);
+  let current = '';
+  for (const byte of data) {
+    const extended = current + String.fromCodePoint(byte);
+    if (table.has(extended)) {
+      current = extended;
+      continue;
+    }
+    emit(table.get(current) ?? 0);
+    if (next < 4096) {
+      table.set(extended, next++);
+    } else if (clearWhenFull) {
+      emit(256);
+      reset();
+    }
+    current = String.fromCodePoint(byte);
+  }
+  if (current !== '') {
+    emit(table.get(current) ?? 0);
+  }
+  emit(257);
+  if (bits > 0) {
+    bytes.push(accumulator * 2 ** (8 - bits));
+  }
+  return Uint8Array.from(bytes);
+};
+
+// A test-side RunLengthDecode encoder (ISO 32000-1:2008, 7.4.5): repeats of 2 to 128 bytes as 257 - count and the byte, everything else in literal runs of at most 128, and 128 at the end.
+const runLengthEncode = (data: Uint8Array): Uint8Array => {
+  const output: Array<number> = [];
+  let at = 0;
+  while (at < data.length) {
+    let repeat = 1;
+    while (repeat < 128 && data[at + repeat] === data[at]) {
+      repeat++;
+    }
+    if (repeat >= 2) {
+      output.push(257 - repeat, data[at] ?? 0);
+      at += repeat;
+      continue;
+    }
+    let end = at + 1;
+    while (end < data.length && end - at < 128 && data[end] !== data[end + 1]) {
+      end++;
+    }
+    output.push(end - at - 1, ...data.subarray(at, end));
+    at = end;
+  }
+  output.push(128);
+  return Uint8Array.from(output);
+};
+
+// A test-side ASCIIHexDecode encoder (ISO 32000-1:2008, 7.4.2): two hexadecimal digits a byte, white space after every `spacing` digits, and > at the end.
+const asciiHexEncode = (data: Uint8Array, spacing = 7): Uint8Array => {
+  let text = '';
+  let digits = 0;
+  for (const byte of data) {
+    for (const digit of byte.toString(16).padStart(2, '0')) {
+      text += digit;
+      digits++;
+      if (digits % spacing === 0) {
+        text += digits % 2 === 0 ? '\n' : ' ';
+      }
+    }
+  }
+  return latin1Bytes(`${text}>`);
+};
+
+// Two hexadecimal digits a byte with no white space, and `tail` after them.
+const hex = (bytes: Uint8Array, tail = '>'): Uint8Array => latin1Bytes(`${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}${tail}`);
+
+interface Predictor {
+  readonly predictor: number;
+  readonly colors: number;
+  readonly bits: number;
+  readonly columns: number;
+}
+
+const predictorParameters = ({ predictor, colors, bits, columns }: Predictor): Parameters => [
+  ['Predictor', pdfInteger(predictor)],
+  ['Colors', pdfInteger(colors)],
+  ['BitsPerComponent', pdfInteger(bits)],
+  ['Columns', pdfInteger(columns)],
+];
+
+const predictorRowBytes = ({ colors, bits, columns }: Predictor): number => Math.ceil((colors * bits * columns) / 8);
+
+// PNG Third Edition, 9.4: the Paeth predictor.
+const paethOf = (left: number, above: number, upperLeft: number): number => {
+  const estimate = left + above - upperLeft;
+  const toLeft = Math.abs(estimate - left);
+  const toAbove = Math.abs(estimate - above);
+  const toUpperLeft = Math.abs(estimate - upperLeft);
+  if (toLeft <= toAbove && toLeft <= toUpperLeft) {
+    return left;
+  }
+  return toAbove <= toUpperLeft ? above : upperLeft;
+};
+
+// A test-side PNG predictor encoder (ISO 32000-1:2008, 7.4.4.4): each row, the last one possibly partial, tagged by turns with the types 0 to 4 starting at `firstTag`, holding each byte less its prediction from the original bytes.
+const pngEncode = (data: Uint8Array, predictor: Predictor, firstTag = 0): Uint8Array => {
+  const size = predictorRowBytes(predictor);
+  const bytesPerPixel = Math.max(1, Math.ceil((predictor.colors * predictor.bits) / 8));
+  const output: Array<number> = [];
+  for (let start = 0, row = 0; start < data.length; start += size, row++) {
+    const tag = (firstTag + row) % 5;
+    output.push(tag);
+    for (let index = 0; index < size && start + index < data.length; index++) {
+      const left = index >= bytesPerPixel ? (data[start + index - bytesPerPixel] ?? 0) : 0;
+      const above = row > 0 ? (data[start - size + index] ?? 0) : 0;
+      const upperLeft = row > 0 && index >= bytesPerPixel ? (data[start - size + index - bytesPerPixel] ?? 0) : 0;
+      const prediction = [0, left, above, Math.floor((left + above) / 2), paethOf(left, above, upperLeft)][tag] ?? 0;
+      output.push((256 + (data[start + index] ?? 0) - prediction) % 256);
+    }
+  }
+  return Uint8Array.from(output);
+};
+
+const componentOf = (row: Uint8Array, index: number, bits: number): number => {
+  if (bits === 16) {
+    return (row[index * 2] ?? 0) * 256 + (row[index * 2 + 1] ?? 0);
+  }
+  const bit = index * bits;
+  return Math.floor((row[Math.floor(bit / 8)] ?? 0) / 2 ** (8 - bits - (bit % 8))) % 2 ** bits;
+};
+
+const setComponent = (row: Uint8Array, index: number, bits: number, value: number): void => {
+  if (bits === 16) {
+    row[index * 2] = Math.floor(value / 256);
+    row[index * 2 + 1] = value % 256;
+    return;
+  }
+  const bit = index * bits;
+  const shift = 8 - bits - (bit % 8);
+  const byte = Math.floor(bit / 8);
+  const current = row[byte] ?? 0;
+  row[byte] = current - (Math.floor(current / 2 ** shift) % 2 ** bits) * 2 ** shift + value * 2 ** shift;
+};
+
+// A test-side TIFF Predictor 2 encoder (ISO 32000-1:2008, 7.4.4.4, NOTE 1): each component of a whole row less the same component of the sample to its left; a trailing partial row is left as it is.
+const tiffEncode = (data: Uint8Array, predictor: Predictor): Uint8Array => {
+  const size = predictorRowBytes(predictor);
+  const output = Uint8Array.from(data);
+  const { colors, bits, columns } = predictor;
+  for (let start = 0; start + size <= data.length; start += size) {
+    const original = data.subarray(start, start + size);
+    const row = output.subarray(start, start + size);
+    for (let index = colors; index < colors * columns; index++) {
+      setComponent(row, index, bits, (2 ** bits + componentOf(original, index, bits) - componentOf(original, index - colors, bits)) % 2 ** bits);
+    }
+  }
+  return output;
+};
+
+/** One filter of a generated chain, with its encoder. */
+interface Spec {
+  readonly link: Link;
+  readonly encode: (data: Uint8Array) => Uint8Array;
+}
+
+const predictorArbitrary: fc.Arbitrary<Predictor | undefined> = fc.option(
+  fc.record({
+    predictor: fc.constantFrom(2, 10, 11, 12, 13, 14, 15),
+    colors: fc.integer({ min: 1, max: 4 }),
+    bits: fc.constantFrom(1, 2, 4, 8, 16),
+    columns: fc.integer({ min: 1, max: 9 }),
+  }),
+  { nil: undefined },
+);
+
+const predict = (data: Uint8Array, predictor: Predictor | undefined, firstTag: number): Uint8Array => {
+  if (predictor === undefined) {
+    return data;
+  }
+  return predictor.predictor === 2 ? tiffEncode(data, predictor) : pngEncode(data, predictor, firstTag);
+};
+
+const specArbitrary: fc.Arbitrary<Spec> = fc.oneof(
+  fc.record({ predictor: predictorArbitrary, tag: fc.nat(4), name: fc.constantFrom('FlateDecode', 'Fl') }).map(({ predictor, tag, name }): Spec => ({
+    link: { name, parameters: predictor === undefined ? undefined : predictorParameters(predictor) },
+    encode: data => deflateZlib(predict(data, predictor, tag)),
+  })),
+  fc
+    .record({ predictor: predictorArbitrary, tag: fc.nat(4), early: fc.constantFrom<0 | 1>(0, 1), clear: fc.boolean() })
+    .map(({ predictor, tag, early, clear }): Spec => ({
+      link: { name: 'LZWDecode', parameters: [['EarlyChange', pdfInteger(early)], ...(predictor === undefined ? [] : predictorParameters(predictor))] },
+      encode: data => lzwEncode(predict(data, predictor, tag), early, clear),
+    })),
+  fc.constant<Spec>({ link: { name: 'RunLengthDecode' }, encode: runLengthEncode }),
+  fc.integer({ min: 1, max: 9 }).map((spacing): Spec => ({ link: { name: 'AHx' }, encode: data => asciiHexEncode(data, spacing) })),
+  fc.constant<Spec>({ link: { name: 'ASCII85Decode' }, encode: encodeAscii85 }),
+);
+
+// A chain of one to four filters, possibly after the identity Crypt filter, and its data encoded from the last filter to the first.
+const chainArbitrary = fc.record({
+  data: fc.uint8Array({ maxLength: 1500 }),
+  specs: fc.array(specArbitrary, { minLength: 1, maxLength: 4 }),
+  crypt: fc.boolean(),
+});
+
+const encodeChain = (data: Uint8Array, specs: ReadonlyArray<Spec>): Uint8Array => specs.toReversed().reduce((bytes, spec) => spec.encode(bytes), data);
+
+const linksOf = (specs: ReadonlyArray<Spec>, crypt: boolean): ReadonlyArray<Link> => [...(crypt ? [{ name: 'Crypt' }] : []), ...specs.map(({ link }) => link)];
+
+// Bytes that compress and repeat in places and not in others, from the MINSTD linear congruential generator, whose products stay below 2^53.
+const sampleData = (length: number, seed: number): Uint8Array => {
+  const data = new Uint8Array(length);
+  let state = seed;
+  for (let index = 0; index < length; index++) {
+    state = (state * 48_271) % 2_147_483_647;
+    data[index] = Math.floor(index / 997) % 3 === 0 ? (index >> 5) % 7 : Math.floor(state / 65_536) % 256;
+  }
+  return data;
+};
+
+// A chain of `count` RunLengthDecode filters: 128 alone is no data, so any number of them decodes it to nothing.
+const runs = (count: number): ReadonlyArray<Link> => Array.from({ length: count }, () => ({ name: 'RL' }));
+
+describe('streamedChunks', () => {
+  describe('properties', () => {
+    it('yields what decodeStream gives, charged what it charges less the encoded length, for chains of up to four filters', () => {
+      fc.assert(
+        fc.property(chainArbitrary, cutPositions, ({ data, specs, crypt }, cuts) => {
+          const encoded = encodeChain(data, specs);
+          const stream = streamOf(atCuts(encoded, cuts), linksOf(specs, crypt));
+          const whole = decodeWhole(stream);
+          const streamed = decodeStreamed(stream);
+          expect(whole.error).toBeUndefined();
+          expect(whole.bytes).toStrictEqual(data);
+          expect(streamed.error).toBeUndefined();
+          expect(streamed.bytes).toStrictEqual(data);
+          expect(streamed.charged).toBe(whole.charged - encoded.length);
+        }),
+      );
+    });
+
+    it('throws the error class, reason and offset decodeStream throws for damaged data, and yields its bytes when it throws none', () => {
+      fc.assert(
+        fc.property(chainArbitrary, fc.nat(), fc.option(fc.nat(255), { nil: undefined }), ({ data, specs, crypt }, position, replacement) => {
+          const encoded = encodeChain(data, specs);
+          const at = position % (encoded.length + 1);
+          // Either the data is cut at `at`, or the byte there is replaced.
+          const damaged = replacement === undefined ? encoded.subarray(0, at) : Uint8Array.from(encoded, (byte, index) => (index === at ? replacement : byte));
+          const stream = streamOf(damaged, linksOf(specs, crypt));
+          const whole = decodeWhole(stream);
+          const streamed = decodeStreamed(stream);
+          // decodeStream gives no bytes when it throws, so the bytes are compared only when it does not.
+          const compared = whole.error === undefined;
+          expect({ failure: failure(streamed.error), bytes: compared ? streamed.bytes : undefined, warnings: streamed.warnings }).toStrictEqual({
+            failure: failure(whole.error),
+            bytes: compared ? whole.bytes : undefined,
+            warnings: whole.warnings,
+          });
+        }),
+      );
+    });
+  });
+
+  describe('chunk boundaries', () => {
+    const data = sampleData(200_003, 7);
+    const chains: ReadonlyArray<readonly [string, ReadonlyArray<Link>, Uint8Array]> = [
+      ['ASCIIHexDecode then FlateDecode', [{ name: 'AHx' }, { name: 'Fl' }], asciiHexEncode(deflateZlib(data), 3)],
+      ['ASCII85Decode then LZWDecode', [{ name: 'A85' }, { name: 'LZW' }], encodeAscii85(lzwEncode(data, 1))],
+      [
+        'RunLengthDecode then FlateDecode with a PNG predictor of 7-byte rows',
+        [
+          { name: 'RL' },
+          {
+            name: 'Fl',
+            parameters: predictorParameters({ predictor: 15, colors: 7, bits: 8, columns: 1 }),
+          },
+        ],
+        runLengthEncode(deflateZlib(pngEncode(data, { predictor: 15, colors: 7, bits: 8, columns: 1 }, 1))),
+      ],
+      ['FlateDecode then ASCIIHexDecode', [{ name: 'Fl' }, { name: 'AHx' }], deflateZlib(asciiHexEncode(data, 5))],
+      [
+        'LZWDecode with EarlyChange 0 and TIFF Predictor 2 then ASCII85Decode',
+        [
+          { name: 'LZW', parameters: [['EarlyChange', pdfInteger(0)], ...predictorParameters({ predictor: 2, colors: 3, bits: 16, columns: 11 })] },
+          { name: 'A85' },
+        ],
+        lzwEncode(tiffEncode(encodeAscii85(data), { predictor: 2, colors: 3, bits: 16, columns: 11 }), 0),
+      ],
+      ['FlateDecode then FlateDecode', [{ name: 'Fl' }, { name: 'Fl' }], deflateZlib(deflateZlib(data, { level: 0 }))],
+    ];
+
+    it.each(chains)('decodes %s across 64 KiB chunks as decodeStream does', (_, links, encoded) => {
+      const stream = streamOf(encoded, links);
+      const whole = decodeWhole(stream);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.error).toBeUndefined();
+      expect(streamed.bytes).toStrictEqual(data);
+      expect(whole.bytes).toStrictEqual(data);
+      expect(streamed.charged).toBe(whole.charged - encoded.length);
+    });
+
+    it.each(chains)('throws for %s cut or changed three quarters in what decodeStream throws', (_, links, encoded) => {
+      const at = Math.floor((encoded.length * 3) / 4);
+      for (const damaged of [encoded.subarray(0, at), Uint8Array.from(encoded, (byte, index) => (index === at ? byte ^ 0x5a : byte))]) {
+        const stream = streamOf(damaged, links);
+        const whole = decodeWhole(stream);
+        const streamed = decodeStreamed(stream);
+        const compared = whole.error === undefined;
+        expect({ failure: failure(streamed.error), bytes: compared ? streamed.bytes : undefined, warnings: streamed.warnings }).toStrictEqual({
+          failure: failure(whole.error),
+          bytes: compared ? whole.bytes : undefined,
+          warnings: whole.warnings,
+        });
+      }
+    });
+  });
+
+  describe('each filter', () => {
+    it('decodes ASCIIHexDecode, skipping white space, stopping at > and padding an odd final digit with 0', () => {
+      expect(decodeStreamed(streamOf(latin1Bytes('41 4\n2 4>43'), [{ name: 'ASCIIHexDecode' }])).bytes).toStrictEqual(Uint8Array.of(0x41, 0x42, 0x40));
+    });
+
+    it('decodes ASCII85Decode with z, a final partial group and data after ~>', () => {
+      // "9jqo^" is "Man ", and "/c" a final group of one byte, "."
+      expect(decodeStreamed(streamOf(latin1Bytes('9jqo^ z/c~>!!'), [{ name: 'A85' }])).bytes).toStrictEqual(
+        Uint8Array.of(0x4d, 0x61, 0x6e, 0x20, 0, 0, 0, 0, 0x2e),
+      );
+    });
+
+    it('decodes RunLengthDecode literal and repeated runs and stops at 128', () => {
+      expect(decodeStreamed(streamOf(Uint8Array.of(1, 7, 8, 254, 9, 128, 0, 5), [{ name: 'RL' }])).bytes).toStrictEqual(Uint8Array.of(7, 8, 9, 9, 9));
+    });
+
+    it('decodes a FlateDecode stage after another whose fixed block copies back into the stored block before it', () => {
+      // RFC 1951, 3.2.4 to 3.2.6: a zlib header, a stored block of "abcdef", then a final fixed block of symbol 260 (length 6), distance code 4 with extra bit 1 (distance 6) and end of block 256, packed from the least significant bit, with no trailer.
+      const fixed = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+      const packed = Array.from({ length: Math.ceil(fixed.length / 8) }, (_, byte) =>
+        fixed.slice(byte * 8, byte * 8 + 8).reduce((value, bit, index) => value + bit * 2 ** index, 0),
+      );
+      const zlib = Uint8Array.of(0x78, 0x01, 0x00, 6, 0, 0xf9, 0xff, ...latin1Bytes('abcdef'), ...packed);
+      const stream = streamOf(asciiHexEncode(zlib), [{ name: 'AHx' }, { name: 'Fl' }]);
+      expect(decodeStreamed(stream).bytes).toStrictEqual(latin1Bytes('abcdefabcdef'));
+      expect(decodeWhole(stream).bytes).toStrictEqual(latin1Bytes('abcdefabcdef'));
+    });
+
+    it('decodes LZWDecode with either EarlyChange through a full table of 4,096 entries', () => {
+      const data = sampleData(30_000, 3);
+      for (const early of [0, 1] as const) {
+        for (const clear of [true, false]) {
+          const stream = streamOf(lzwEncode(data, early, clear), [{ name: 'LZW', parameters: [['EarlyChange', pdfInteger(early)]] }]);
+          expect(decodeStreamed(stream).bytes).toStrictEqual(data);
+        }
+      }
+    });
+
+    it('fails on LZWDecode data read with the other EarlyChange as decodeStream does, after the codes before the widths part', () => {
+      const data = sampleData(5000, 5);
+      const stream = streamOf(lzwEncode(data, 1), [{ name: 'LZW', parameters: [['EarlyChange', pdfInteger(0)]] }]);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.error).toBeInstanceOf(ParseError);
+      expect(failure(streamed.error)).toStrictEqual(failure(decodeWhole(stream).error));
+      // The two settings agree on every code read while the table is more than one entry short of 512, each of which gives at least one byte.
+      expect(streamed.bytes.subarray(0, 250)).toStrictEqual(data.subarray(0, 250));
+    });
+
+    it('passes data through the identity Crypt filter and decodes the filters after it', () => {
+      const stream = streamOf(deflateZlib(Uint8Array.of(1, 2, 3)), [{ name: 'Crypt', parameters: [['Name', pdfName('Identity')]] }, { name: 'Fl' }]);
+      expect(decodeStreamed(stream).bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
+    });
+
+    it('yields the data unchanged with no filter', () => {
+      const data = Uint8Array.of(5, 6, 7, 8);
+      expect(decodeStreamed(streamOf(atCuts(data, [1]), [])).bytes).toStrictEqual(data);
+    });
+  });
+
+  describe('predictors', () => {
+    // PNG Up rows of four columns (a tag byte, then the difference from the row above) and the bytes they decode to.
+    const upRows = [2, 1, 0, 16, 0, 2, 0, 0, 58, 0];
+    const upDecoded = [1, 0, 16, 0, 1, 0, 74, 0];
+
+    it('undoes a PNG predictor row by row from the row above, its parameters read through deref', () => {
+      expect(decodeStreamed(streamOf(deflateZlib(Uint8Array.from(upRows)), [{ name: 'Fl', parameters: pdfReference(20, 0) }])).bytes).toStrictEqual(
+        Uint8Array.from(upDecoded),
+      );
+    });
+
+    it('undoes a partial last PNG row as far as it goes, and yields nothing for a last row of only its tag', () => {
+      expect(decodeStreamed(streamOf(deflateZlib(Uint8Array.of(...upRows, 2, 5, 1)), [{ name: 'Fl', parameters: pdfReference(20, 0) }])).bytes).toStrictEqual(
+        Uint8Array.of(...upDecoded, 6, 1),
+      );
+      expect(decodeStreamed(streamOf(deflateZlib(Uint8Array.of(...upRows, 1)), [{ name: 'Fl', parameters: pdfReference(20, 0) }])).bytes).toStrictEqual(
+        Uint8Array.from(upDecoded),
+      );
+    });
+
+    it('undoes each PNG type with each bit depth as decodeStream does', () => {
+      const data = sampleData(1000, 11);
+      for (const bits of [1, 2, 4, 8, 16]) {
+        const predictor = { predictor: 10, colors: 3, bits, columns: 13 };
+        const stream = streamOf(deflateZlib(pngEncode(data, predictor, 0)), [{ name: 'Fl', parameters: predictorParameters(predictor) }]);
+        expect(decodeStreamed(stream).bytes).toStrictEqual(data);
+        expect(decodeWhole(stream).bytes).toStrictEqual(data);
+      }
+    });
+
+    it('undoes TIFF Predictor 2 for each bit depth and passes a trailing partial row through', () => {
+      const data = sampleData(1001, 13);
+      for (const bits of [1, 2, 4, 8, 16]) {
+        const predictor = { predictor: 2, colors: 3, bits, columns: 7 };
+        const encoded = tiffEncode(data, predictor);
+        const stream = streamOf(lzwEncode(encoded, 1), [{ name: 'LZW', parameters: predictorParameters(predictor) }]);
+        expect(decodeStreamed(stream).bytes).toStrictEqual(data);
+        expect(decodeStreamed(stream).bytes.subarray(1001 - (1001 % predictorRowBytes(predictor)))).toStrictEqual(
+          encoded.subarray(1001 - (1001 % predictorRowBytes(predictor))),
+        );
+      }
+    });
+
+    it('refuses predictor 3 with UnsupportedFeatureError stream-filter after the data decodes, and Colors 0 with a PNG predictor with ParseError stream-filter', () => {
+      const data = deflateZlib(Uint8Array.of(1, 2));
+      const three = streamOf(data, [{ name: 'Fl', parameters: [['Predictor', pdfInteger(3)]] }]);
+      const refused = decodeStreamed(three);
+      expect(refused.error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(refused.error).toStrictEqual(expect.objectContaining({ reason: 'stream-filter' }));
+      // The two inflated bytes are charged before the refusal, as decodeStream charges them.
+      expect(refused.charged).toBe(2);
+      expect(decodeWhole(three).charged - data.length).toBe(2);
+      const colors = decodeStreamed(
+        streamOf(data, [
+          {
+            name: 'Fl',
+            parameters: [
+              ['Predictor', pdfInteger(12)],
+              ['Colors', pdfInteger(0)],
+            ],
+          },
+        ]),
+      );
+      expect(colors.error).toBeInstanceOf(ParseError);
+      expect(colors.error).toStrictEqual(expect.objectContaining({ reason: 'stream-filter' }));
+      // A PNG predictor's parameters are refused before the data is inflated, so nothing is charged.
+      expect(colors.charged).toBe(0);
+    });
+  });
+
+  describe('damage', () => {
+    it('yields the ASCIIHexDecode bytes before a character that is not a digit, then throws at its offset', () => {
+      const result = decodeStreamed(streamOf(latin1Bytes('414243G44>'), [{ name: 'AHx' }]));
+      expect(result.bytes).toStrictEqual(latin1Bytes('ABC'));
+      expect(result.error).toBeInstanceOf(ParseError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ offset: 6 }));
+    });
+
+    it('yields the ASCII85Decode groups before a character outside ! to u, then throws at its offset', () => {
+      const result = decodeStreamed(streamOf(latin1Bytes('9jqo^9j{o^~>'), [{ name: 'A85' }]));
+      expect(result.bytes).toStrictEqual(latin1Bytes('Man '));
+      expect(result.error).toBeInstanceOf(ParseError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ offset: 7 }));
+    });
+
+    it('gives a final ASCII85Decode group of one character the length of the whole input as its offset, data after ~> included', () => {
+      const result = decodeStreamed(streamOf(latin1Bytes('9jqo^!~>abc'), [{ name: 'A85' }]));
+      expect(result.bytes).toStrictEqual(latin1Bytes('Man '));
+      expect(result.error).toBeInstanceOf(ParseError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ offset: 11 }));
+    });
+
+    it('yields the RunLengthDecode runs before a literal run the data ends inside, then throws at its length byte', () => {
+      const result = decodeStreamed(streamOf(Uint8Array.of(254, 9, 3, 1, 2, 3), [{ name: 'RL' }]));
+      expect(result.bytes).toStrictEqual(Uint8Array.of(9, 9, 9));
+      expect(result.error).toBeInstanceOf(ParseError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ offset: 2 }));
+    });
+
+    it('yields the LZWDecode bytes before a code not in the table, then throws at the byte that completes it', () => {
+      // Codes 256, 65, 66, then 300 at 9 bits each: the fourth code ends in the fifth byte.
+      const result = decodeStreamed(streamOf(Uint8Array.of(0x80, 0x10, 0x48, 0x52, 0xc0, 0x00), [{ name: 'LZW' }]));
+      expect(result.bytes).toStrictEqual(Uint8Array.of(65, 66));
+      expect(result.error).toBeInstanceOf(ParseError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ offset: 4 }));
+    });
+
+    it('yields what a FlateDecode stage after another inflated before the data ends, then throws what decodeStream throws', () => {
+      const data = sampleData(150_000, 17);
+      const compressed = deflateZlib(data);
+      const stream = streamOf(asciiHexEncode(compressed.subarray(0, Math.floor(compressed.length / 2))), [{ name: 'AHx' }, { name: 'Fl' }]);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.bytes.length).toBeGreaterThan(65_536);
+      expect(streamed.bytes).toStrictEqual(data.subarray(0, streamed.bytes.length));
+      expect(failure(streamed.error)).toStrictEqual(failure(decodeWhole(stream).error));
+    });
+
+    it('yields the PNG rows before a row whose tag is above 4, then throws at that row', () => {
+      const result = decodeStreamed(
+        streamOf(deflateZlib(Uint8Array.of(0, 1, 2, 5, 3, 4)), [
+          {
+            name: 'Fl',
+            parameters: [
+              ['Predictor', pdfInteger(10)],
+              ['Columns', pdfInteger(2)],
+            ],
+          },
+        ]),
+      );
+      expect(result.bytes).toStrictEqual(Uint8Array.of(1, 2));
+      expect(result.error).toBeInstanceOf(ParseError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ offset: 3 }));
+    });
+
+    it('throws the error of the earlier filter after more than a chunk of its output when the later one fails on its first bytes', () => {
+      // The inflater refuses the zlib header 00 00 in the first chunk, and the hexadecimal text holds a bad character after more than 64 KiB of output.
+      const text = asciiHexEncode(concat([Uint8Array.of(0, 0), sampleData(100_000, 37)]));
+      const damaged = concat([text.subarray(0, -1), latin1Bytes('G>')]);
+      const stream = streamOf(damaged, [{ name: 'AHx' }, { name: 'Fl' }]);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.error).toBeInstanceOf(ParseError);
+      expect(streamed.error).toStrictEqual(expect.objectContaining({ offset: damaged.length - 2 }));
+      expect(failure(streamed.error)).toStrictEqual(failure(decodeWhole(stream).error));
+    });
+
+    it('throws the error of the earlier filter when a later one fails first in the output, as decodeStream does', () => {
+      // The inflated data ends early, and the hexadecimal text holds a bad character after it.
+      const compressed = deflateZlib(sampleData(10_000, 19));
+      const text = latin1Bytes(`${[...compressed.subarray(0, 100)].map(byte => byte.toString(16).padStart(2, '0')).join('')}ZZ>`);
+      const stream = streamOf(text, [{ name: 'AHx' }, { name: 'Fl' }]);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.error).toBeInstanceOf(ParseError);
+      expect(streamed.error).toStrictEqual(expect.objectContaining({ offset: 200 }));
+      expect(failure(streamed.error)).toStrictEqual(failure(decodeWhole(stream).error));
+    });
+
+    it('throws the error of the earlier filter before a later filter refused for its parameters', () => {
+      const stream = streamOf(latin1Bytes('41Z>'), [{ name: 'AHx' }, { name: 'LZW', parameters: [['EarlyChange', pdfName('One')]] }]);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.error).toBeInstanceOf(ParseError);
+      expect(streamed.error).toStrictEqual(expect.objectContaining({ offset: 2 }));
+    });
+
+    it('throws an error of an earlier filter that lies after the end of data of a later one', () => {
+      const stream = streamOf(latin1Bytes(`${[...deflateZlib(Uint8Array.of(1, 2, 3))].map(byte => byte.toString(16).padStart(2, '0')).join('')}00G>`), [
+        { name: 'AHx' },
+        { name: 'Fl' },
+      ]);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
+      expect(streamed.error).toBeInstanceOf(ParseError);
+      expect(failure(streamed.error)).toStrictEqual(failure(decodeWhole(stream).error));
+    });
+  });
+
+  describe('refused filters', () => {
+    it.each(['DCTDecode', 'JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode', 'BrotliDecode'])('throws UnsupportedFeatureError stream-filter for %s', name => {
+      const result = decodeStreamed(streamOf(Uint8Array.of(1, 2), [{ name }]));
+      expect(result.error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ reason: 'stream-filter' }));
+    });
+
+    it('throws ParseError stream-filter for a Crypt filter after the first', () => {
+      const result = decodeStreamed(streamOf(latin1Bytes('41>'), [{ name: 'AHx' }, { name: 'Crypt' }]));
+      expect(result.error).toBeInstanceOf(ParseError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ reason: 'stream-filter' }));
+    });
+
+    it('throws UnsupportedFeatureError crypt-filter for a Crypt filter that needs decryption', () => {
+      const result = decodeStreamed(streamOf(Uint8Array.of(1), [{ name: 'Crypt', parameters: [['Name', pdfName('StdCF')]] }]));
+      expect(result.error).toBeInstanceOf(UnsupportedFeatureError);
+      expect(result.error).toStrictEqual(expect.objectContaining({ reason: 'crypt-filter' }));
+    });
+  });
+
+  describe('charges', () => {
+    // RunLengthDecode output that inflates, followed by data after its end, with a PNG predictor: three decoded outputs and the predictor's.
+    const data = sampleData(5000, 23);
+    const predictor = { predictor: 11, colors: 2, bits: 8, columns: 9 };
+    const encoded = encodeAscii85(Uint8Array.of(...runLengthEncode(deflateZlib(pngEncode(data, predictor))), 0, 0, 0));
+    const stream = streamOf(encoded, [{ name: 'A85' }, { name: 'RL' }, { name: 'Fl', parameters: predictorParameters(predictor) }]);
+
+    it('charges each stage output and predictor output, decodeStream charges less the encoded length', () => {
+      const whole = decodeWhole(stream);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.bytes).toStrictEqual(data);
+      expect(streamed.charged).toBe(whole.charged - encoded.length);
+    });
+
+    it('charges each chunk of a single stage before it is yielded', () => {
+      const data = sampleData(150_000, 47);
+      const hexStream = streamOf(asciiHexEncode(data), [{ name: 'AHx' }]);
+      const meter = processedBytesBudget(Number.MAX_SAFE_INTEGER);
+      const charged: Array<readonly [number, number]> = [];
+      let yielded = 0;
+      for (const chunk of streamedChunks(hexStream.data, readStreamFilters(hexStream, deref), {
+        meter,
+        memory: new RenderMemory(),
+        deref,
+        warn: () => {
+          expect.unreachable();
+        },
+      })) {
+        yielded += chunk.byteLength;
+        charged.push([yielded, meter.used]);
+      }
+      // 150,000 bytes come as two full chunks of 65,536 and the rest.
+      expect(charged).toStrictEqual([
+        [65_536, 65_536],
+        [131_072, 131_072],
+        [150_000, 150_000],
+      ]);
+    });
+
+    it('decodes within a meter of exactly that charge and throws ResourceLimitError max-processed-bytes one byte below it', () => {
+      const charge = decodeWhole(stream).charged - encoded.length;
+      expect(decodeStreamed(stream, { limit: charge }).bytes).toStrictEqual(data);
+      const below = decodeStreamed(stream, { limit: charge - 1 });
+      expect(below.error).toBeInstanceOf(ResourceLimitError);
+      expect(below.error).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+  });
+
+  describe('memory', () => {
+    // What each stage reserves, by hand: 128 KiB of chunks for every stage; RunLengthDecode a literal run of 128 bytes; LZWDecode 4,096 table entries of 6 bytes and a 4 KiB entry; FlateDecode a 32 KiB window, two 64 KiB Huffman tables and a 256-byte one.
+    const STAGE = 131_072;
+    const FLATE = STAGE + 32_768 + 131_072 + 256;
+    const png = { predictor: 12, colors: 1, bits: 8, columns: 1000 };
+
+    it.each([
+      ['ASCIIHexDecode', [{ name: 'AHx' }], latin1Bytes('41>'), STAGE],
+      ['ASCII85Decode', [{ name: 'A85' }], latin1Bytes('9jqo^~>'), STAGE],
+      ['RunLengthDecode', [{ name: 'RL' }], Uint8Array.of(0, 7, 128), STAGE + 128],
+      ['LZWDecode', [{ name: 'LZW' }], lzwEncode(Uint8Array.of(1, 2, 3), 1), STAGE + 28_672],
+      ['FlateDecode on the stream data', [{ name: 'Fl' }], deflateZlib(Uint8Array.of(1, 2, 3)), FLATE],
+      ['FlateDecode after ASCIIHexDecode', [{ name: 'AHx' }, { name: 'Fl' }], asciiHexEncode(deflateZlib(Uint8Array.of(1, 2, 3))), STAGE + FLATE],
+    ] as const)('reserves for %s what its stages hold, and throws ResourceLimitError max-render-bytes one byte short', (_, links, encoded, reserved) => {
+      const stream = streamOf(encoded, links);
+      const memory = new RenderMemory({ maxRenderBytes: reserved });
+      const fits = decodeStreamed(stream, { memory });
+      expect(fits.error).toBeUndefined();
+      expect(fits.bytes).toStrictEqual(decodeWhole(stream).bytes);
+      expect(memory.peakBytes).toBe(reserved);
+      const short = decodeStreamed(stream, { memory: new RenderMemory({ maxRenderBytes: reserved - 1 }) });
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toStrictEqual(expect.objectContaining({ reason: 'max-render-bytes' }));
+    });
+
+    it('grows a PNG tagged row as its bytes arrive and keeps the row above from the end of the first whole row', () => {
+      // Two rows of 1,000 bytes: the tagged row grows to 256, 512 and 1,001 bytes, each time while the smaller one is copied (512 + 1,001 at most), and then the row above takes 1,000: 2,001 at the peak.
+      const data = sampleData(2000, 41);
+      const stream = streamOf(deflateZlib(pngEncode(data, png, 1)), [{ name: 'Fl', parameters: predictorParameters(png) }]);
+      const peak = FLATE + STAGE + 2001;
+      const memory = new RenderMemory({ maxRenderBytes: peak });
+      expect(decodeStreamed(stream, { memory }).bytes).toStrictEqual(data);
+      expect(memory.peakBytes).toBe(peak);
+      const short = decodeStreamed(stream, { memory: new RenderMemory({ maxRenderBytes: peak - 1 }) });
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toStrictEqual(expect.objectContaining({ reason: 'max-render-bytes' }));
+    });
+
+    it('decodes the part of a PNG row of 20,000,000 columns that arrives, as decodeStream does, holding only 256 bytes of it', () => {
+      const wide = { predictor: 12, colors: 1, bits: 8, columns: 20_000_000 };
+      const stream = streamOf(deflateZlib(Uint8Array.of(0, 1, 2, 3)), [{ name: 'Fl', parameters: predictorParameters(wide) }]);
+      const memory = new RenderMemory({ maxRenderBytes: FLATE + STAGE + 256 });
+      expect(decodeStreamed(stream, { memory }).bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
+      expect(decodeWhole(stream).bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
+      const short = decodeStreamed(stream, { memory: new RenderMemory({ maxRenderBytes: FLATE + STAGE + 255 }) });
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toStrictEqual(expect.objectContaining({ reason: 'max-render-bytes' }));
+    });
+
+    it('decodes the partial PNG row of a predictor whose row length is too long to count, as decodeStream does', () => {
+      const huge = { predictor: 12, colors: 2_147_483_647, bits: 16, columns: 2_147_483_647 };
+      const stream = streamOf(deflateZlib(Uint8Array.of(0, 1)), [{ name: 'Fl', parameters: predictorParameters(huge) }]);
+      expect(decodeStreamed(stream).bytes).toStrictEqual(Uint8Array.of(1));
+      expect(decodeWhole(stream).bytes).toStrictEqual(Uint8Array.of(1));
+    });
+
+    it('grows a TIFF Predictor 2 row of 300 bytes from 256, holding both while it copies', () => {
+      const tiff = { predictor: 2, colors: 3, bits: 8, columns: 100 };
+      const data = sampleData(300, 43);
+      const stream = streamOf(deflateZlib(tiffEncode(data, tiff)), [{ name: 'Fl', parameters: predictorParameters(tiff) }]);
+      const peak = FLATE + STAGE + 256 + 300;
+      const memory = new RenderMemory({ maxRenderBytes: peak });
+      expect(decodeStreamed(stream, { memory }).bytes).toStrictEqual(data);
+      expect(memory.peakBytes).toBe(peak);
+      const short = decodeStreamed(stream, { memory: new RenderMemory({ maxRenderBytes: peak - 1 }) });
+      expect(short.error).toBeInstanceOf(ResourceLimitError);
+      expect(short.error).toStrictEqual(expect.objectContaining({ reason: 'max-render-bytes' }));
+    });
+
+    it('holds the reservations while the rows are read and releases them when the generator is returned early, from a stage before another', () => {
+      const rows = { predictor: 12, colors: 1, bits: 8, columns: 100 };
+      const data = sampleData(200_000, 29);
+      const stream = streamOf(deflateZlib(pngEncode(asciiHexEncode(data), rows, 2)), [{ name: 'Fl', parameters: predictorParameters(rows) }, { name: 'AHx' }]);
+      const memory = new RenderMemory();
+      const chunks = streamedChunks(stream.data, readStreamFilters(stream, deref), {
+        meter: processedBytesBudget(Number.MAX_SAFE_INTEGER),
+        memory,
+        deref,
+        warn: () => {
+          expect.unreachable();
+        },
+      });
+      const first = chunks.next();
+      expect(first.done).toBe(false);
+      expect(first.value).toStrictEqual(data.subarray(0, 65_536));
+      // The inflater, the predictor with its tagged row of 101 bytes and the row above of 100, and the ASCIIHexDecode stage.
+      expect(memory.usedBytes).toBe(FLATE + STAGE + 201 + STAGE);
+      chunks.return(undefined);
+      expect(memory.usedBytes).toBe(0);
+    });
+
+    it('releases the reservations once the rows are read to their end, and after an error', () => {
+      const memory = new RenderMemory();
+      const encoded = deflateZlib(pngEncode(sampleData(5000, 31), png));
+      expect(decodeStreamed(streamOf(encoded, [{ name: 'Fl', parameters: predictorParameters(png) }]), { memory }).error).toBeUndefined();
+      expect(memory.usedBytes).toBe(0);
+      const cut = decodeStreamed(streamOf(asciiHexEncode(encoded.subarray(0, 2000)), [{ name: 'AHx' }, { name: 'Fl', parameters: predictorParameters(png) }]), {
+        memory,
+      });
+      expect(cut.error).toBeInstanceOf(ParseError);
+      expect(memory.usedBytes).toBe(0);
+    });
+  });
+
+  describe('filter stages', () => {
+    it('decodes 32 filters, the identity Crypt filter not counted, and throws ResourceLimitError render-filter-stages for 33 before reading anything', () => {
+      expect(decodeStreamed(streamOf(Uint8Array.of(128), runs(32))).error).toBeUndefined();
+      expect(decodeStreamed(streamOf(Uint8Array.of(128), [{ name: 'Crypt' }, ...runs(32)])).error).toBeUndefined();
+      const over = decodeStreamed(streamOf(Uint8Array.of(128), runs(33)));
+      expect(over.error).toBeInstanceOf(ResourceLimitError);
+      expect(over.error).toStrictEqual(expect.objectContaining({ reason: 'render-filter-stages' }));
+      expect(over.charged).toBe(0);
+      expect(decodeWhole(streamOf(Uint8Array.of(128), runs(33))).error).toBeUndefined();
+    });
+
+    it('decodes 32 FlateDecode filters each with a PNG predictor, 64 stages one inside another, within the default render gauge', () => {
+      const rows = { predictor: 12, colors: 1, bits: 8, columns: 3 };
+      const data = Uint8Array.of(1, 2, 3, 4, 5, 6, 7);
+      const encoded = Array.from({ length: 32 }).reduce<Uint8Array>(bytes => deflateZlib(pngEncode(bytes, rows, 2)), data);
+      const stream = streamOf(
+        encoded,
+        Array.from({ length: 32 }, () => ({ name: 'Fl', parameters: predictorParameters(rows) })),
+      );
+      const memory = new RenderMemory();
+      const streamed = decodeStreamed(stream, { memory });
+      expect(streamed.error).toBeUndefined();
+      expect(streamed.bytes).toStrictEqual(data);
+      expect(decodeWhole(stream).bytes).toStrictEqual(data);
+      expect(memory.usedBytes).toBe(0);
+    });
+  });
+
+  describe('warnings', () => {
+    const compressed = deflateZlib(Uint8Array.of(1, 2, 3));
+    const trailer = compressed.length - 4;
+    const wrong = Uint8Array.from(compressed, (byte, index) => (index === compressed.length - 1 ? byte ^ 1 : byte));
+    const cases: ReadonlyArray<readonly [string, Uint8Array, ReadonlyArray<LoadWarning>]> = [
+      ['no warning', compressed, []],
+      [
+        'a trailer cut to two bytes',
+        compressed.subarray(0, -2),
+        [{ code: 'flate-truncated-trailer', detail: `FlateDecode data: truncated-trailer at byte ${String(trailer)}` }],
+      ],
+      ['a wrong checksum', wrong, [{ code: 'flate-checksum-mismatch', detail: `FlateDecode data: checksum-mismatch at byte ${String(trailer)}` }]],
+      [
+        'a wrong checksum and a byte after it',
+        concat([wrong, Uint8Array.of(0)]),
+        [
+          { code: 'flate-checksum-mismatch', detail: `FlateDecode data: checksum-mismatch at byte ${String(trailer)}` },
+          { code: 'flate-trailing-data', detail: `FlateDecode data: trailing-data at byte ${String(trailer + 4)}` },
+        ],
+      ],
+    ];
+
+    it.each(cases)('reports the FlateDecode warnings of %s on the stream data and after another filter, as decodeStream does', (_, zlib, expected) => {
+      for (const stream of [streamOf(zlib, [{ name: 'Fl' }]), streamOf(hex(zlib), [{ name: 'AHx' }, { name: 'Fl' }])]) {
+        const streamed = decodeStreamed(stream);
+        expect(streamed.bytes).toStrictEqual(Uint8Array.of(1, 2, 3));
+        expect(streamed.warnings).toStrictEqual(expected);
+        expect(decodeWhole(stream).warnings).toStrictEqual(expected);
+      }
+    });
+
+    it('reports the warnings of two FlateDecode filters in chain order', () => {
+      // The second filter's data has a wrong checksum and the first's a byte after its trailer.
+      const inner = wrong;
+      const outer = concat([deflateZlib(inner), Uint8Array.of(7)]);
+      const stream = streamOf(outer, [{ name: 'Fl' }, { name: 'Fl' }]);
+      const expected = [
+        { code: 'flate-trailing-data', detail: `FlateDecode data: trailing-data at byte ${String(outer.length - 1)}` },
+        { code: 'flate-checksum-mismatch', detail: `FlateDecode data: checksum-mismatch at byte ${String(trailer)}` },
+      ];
+      expect(decodeStreamed(stream).warnings).toStrictEqual(expected);
+      expect(decodeWhole(stream).warnings).toStrictEqual(expected);
+    });
+
+    it('reports no warning of a FlateDecode filter whose input fails after the trailer, as decodeStream does', () => {
+      const stream = streamOf(hex(concat([compressed, Uint8Array.of(0)]), 'G>'), [{ name: 'AHx' }, { name: 'Fl' }]);
+      const streamed = decodeStreamed(stream);
+      expect(streamed.error).toBeInstanceOf(ParseError);
+      expect(streamed.error).toStrictEqual(expect.objectContaining({ offset: 2 * compressed.length + 2 }));
+      expect(streamed.warnings).toStrictEqual([]);
+      expect(decodeWhole(stream).warnings).toStrictEqual([]);
+    });
+  });
+
+  describe('properties of the FlateDecode reader after another filter', () => {
+    it('yields the bytes and throws the error inflate.ts gives on the stream data, for whole, cut and changed zlib data', () => {
+      fc.assert(
+        fc.property(
+          fc.uint8Array({ maxLength: 3000 }),
+          fc.constantFrom<0 | 1 | 6>(0, 1, 6),
+          fc.nat(),
+          fc.option(fc.nat(255), { nil: undefined }),
+          (data, level, position, replacement) => {
+            const zlib = deflateZlib(data, { level });
+            const at = position % (zlib.length + 1);
+            const damaged =
+              position % 3 === 0
+                ? zlib
+                : replacement === undefined
+                  ? zlib.subarray(0, at)
+                  : Uint8Array.from(zlib, (byte, index) => (index === at ? replacement : byte));
+            const direct = decodeStreamed(streamOf(damaged, [{ name: 'Fl' }]));
+            const chained = decodeStreamed(streamOf(hex(damaged), [{ name: 'AHx' }, { name: 'Fl' }]));
+            expect({ bytes: chained.bytes, failure: failure(chained.error), warnings: chained.warnings }).toStrictEqual({
+              bytes: direct.bytes,
+              failure: failure(direct.error),
+              warnings: direct.warnings,
+            });
+          },
+        ),
+      );
+    });
+  });
+
+  describe('charges with no filter that decodes', () => {
+    it('charges nothing for segmented data, where decodeStream charges the data and a copy that joins it', () => {
+      const data = atCuts(Uint8Array.of(5, 6, 7, 8), [1, 2]);
+      for (const links of [[], [{ name: 'Crypt' }]]) {
+        const streamed = decodeStreamed(streamOf(data, links));
+        expect(streamed.bytes).toStrictEqual(Uint8Array.of(5, 6, 7, 8));
+        expect(streamed.charged).toBe(0);
+        expect(decodeWhole(streamOf(data, links)).charged).toBe(8);
+      }
+    });
+  });
+});
