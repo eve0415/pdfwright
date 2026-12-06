@@ -297,6 +297,34 @@ describe('glyph placement', () => {
     expect([...page.rgba]).toStrictEqual(grid('.........', '.BB..RRR.', '.BB..RRR.', '.........'));
   });
 
+  it('draws no image other than an image mask in a d1 glyph procedure, with a warning, and an image mask in the colour of the text', () => {
+    // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph description "shall not include an image; however, an image mask is acceptable".
+    // Each glyph procedure runs under (x, y) → (0.004x, 0.004y), so its unit square scaled by 1000 covers 4 by 4 pixels, glyph a at x 0 and glyph b at x 4.
+    // Glyph a's green RGB image is not drawn; glyph b's one-sample image mask, whose sample 0 paints (8.9.6.2), is drawn in the red fill.
+    const document = pageDocument({
+      content: '1 0 0 rg BT /T 4 Tf (ab) Tj ET',
+      fonts: '/T 100 0 R',
+      box: '0 0 8 4',
+      objects: [
+        {
+          number: 100,
+          body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 101 0 R/b 102 0 R>>/Encoding<</Type/Encoding/Differences[97/a/b]>>/FirstChar 97/LastChar 98/Widths[1000 1000]>>',
+        },
+        { number: 101, body: streamBody('', '1000 0 0 0 1000 1000 d1 q 1000 0 0 1000 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 /F /AHx ID 00FF00> EI Q') },
+        { number: 102, body: streamBody('', '1000 0 0 0 1000 1000 d1 q 1000 0 0 1000 0 0 cm BI /W 1 /H 1 /IM true /F /AHx ID 00> EI Q') },
+      ],
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect([...page.rgba]).toStrictEqual(grid('....RRRR', '....RRRR', '....RRRR', '....RRRR'));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'image-damaged',
+        detail:
+          'an inline image in the glyph procedures of font /T (100 0 R) is damaged: a d1 glyph procedure may paint an image mask but no other image (9.6.5, Table 113)',
+      },
+    ]);
+  });
+
   it('strokes in a d1 glyph procedure in the fill colour at the fill alpha, and in a d0 glyph procedure in the stroke colour at the stroke alpha', () => {
     // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph is painted in the text's fill, red at ca 0.6, 153 of 255, which Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 also use for its strokes; a d0 glyph's stroke is in the blue stroke colour at CA 0.3, 77 of 255.
     // A glyph procedure runs under (x, y) → (0.02x + 1, 0.02y + 1): each 200 unit line at y 75 with width 50 covers x 1 to 5 and y 2 to 3, row 1; the d1 glyph's width 300 moves the d0 glyph to x 7.
