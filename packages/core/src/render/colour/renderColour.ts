@@ -391,8 +391,8 @@ export class RenderColours {
   private readonly devices = new Map<DeviceFamily, Converter>();
   // What the kept space being built has read so far, while one is.
   private reading: Reading | undefined;
-  // The name the warnings raised while a space is resolved give it, while one is resolved with a name.
-  private naming: string | undefined;
+  // What gives the name the warnings raised while a space is resolved give it, while one is resolved with a name.
+  private naming: (() => string) | undefined;
   // The document's object revision when the kept spaces and the output intent were read.
   private revision: number;
 
@@ -411,9 +411,9 @@ export class RenderColours {
 
   /**
    * The conversion of colours in `space`, a colour space as a paint event's `ColorSpaceUse.space` gives it, with `resources` the paint's resource dictionary, whose ColorSpace entries supply the Default spaces.
-   * `name`, when given, is the words a warning names the space by, such as `/CS1 (12 0 R)`: every warning resolving it raises, and every warning its tint transforms raise as its colours are converted, has a detail that starts `colour space ` and the name, so that two spaces refused alike give two warnings; a Default space that replaces a device space is named instead by its key, `/DefaultCMYK`, with its reference where it has one, and the output intent by no name. A space resolved again, or met again while kept, raises nothing.
+   * `name`, when given, gives the words a warning names the space by, such as `/CS1 (12 0 R)`: every warning resolving it raises, and every warning its tint transforms raise as its colours are converted, has a detail that starts `colour space ` and the name, so that two spaces refused alike give two warnings; a Default space that replaces a device space is named instead by its key, `/DefaultCMYK`, with its reference where it has one, and the output intent by no name. `name` is called only when a warning is raised, and when a Separation or DeviceN space is built, whose tint transform keeps the name as a string. A space resolved again, or met again while kept, raises nothing.
    */
-  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, name?: string): RenderSpace {
+  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, name?: () => string): RenderSpace {
     // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
@@ -424,7 +424,7 @@ export class RenderColours {
   }
 
   // Runs `work` with `naming` as the name the warnings it raises give their space.
-  private named<T>(naming: string | undefined, work: () => T): T {
+  private named<T>(naming: (() => string) | undefined, work: () => T): T {
     const outer = this.naming;
     this.naming = naming;
     try {
@@ -471,16 +471,19 @@ export class RenderColours {
     message: string,
     error?: unknown,
     reason: string | undefined = reasonOf(error),
-    naming: string | undefined = this.naming,
+    naming: (() => string) | undefined = this.naming,
   ): void {
+    if (this.warnings.length >= MAX_WARNINGS) {
+      return;
+    }
     // The space's name comes first, so that cutting a long message leaves the name that tells two spaces apart.
-    const whole = naming === undefined ? message : `colour space ${naming}: ${message}`;
+    const whole = naming === undefined ? message : `colour space ${naming()}: ${message}`;
     // Rebuilt from its characters, since a slice of a string can keep the whole string alive.
     const detail = Array.from(whole.slice(0, 2 * DETAIL_CHARACTERS))
       .slice(0, DETAIL_CHARACTERS)
       .join('');
     const key = `${kind} ${detail}`;
-    if (this.warnings.length >= MAX_WARNINGS || this.warned.has(key)) {
+    if (this.warned.has(key)) {
       return;
     }
     this.warned.add(key);
@@ -659,8 +662,8 @@ export class RenderColours {
       const value = this.within(undefined, () => dictionaryOf(this.read(resources?.get(COLOR_SPACE)))?.get(DEFAULT_KEYS[family]));
       // A named space's Default space is named by its key in the ColorSpace dictionary and its reference, if any.
       const key = `/${latin1(DEFAULT_KEYS[family])}`;
-      const naming =
-        this.naming === undefined ? undefined : value?.kind === 'reference' ? `${key} (${String(value.objectNumber)} ${String(value.generation)} R)` : key;
+      const label = value?.kind === 'reference' ? `${key} (${String(value.objectNumber)} ${String(value.generation)} R)` : key;
+      const naming = this.naming === undefined ? undefined : () => label;
       const used = this.named(naming, () => {
         // The Default space's own object is read and counted in its part, so that a Default space refused for it is ignored as one past the bound in what it reads.
         const resolved = this.part(() => {
@@ -1145,8 +1148,9 @@ export class RenderColours {
       return UNREADABLE;
     }
     const tintTransform = tint;
-    // A tint transform fails as colours are converted, after the space was resolved, so its warning keeps the name the space was resolved under.
-    const naming = this.naming;
+    // A tint transform fails as colours are converted, after the space was resolved, so its warning keeps the name the space was resolved under, as a string, so that the kept space holds nothing the name was read from.
+    const label = this.naming?.();
+    const naming = label === undefined ? undefined : () => label;
     const inputs = colorants.length;
     const outputs = new Float64Array(alternateConverter.components);
     const tints: Array<number> = Array.from({ length: inputs }, () => 0);

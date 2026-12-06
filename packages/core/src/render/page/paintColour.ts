@@ -5,8 +5,10 @@ import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.t
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, RenderColours } from '../colour/renderColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
+import type { HoldingStream } from './warningSubject.ts';
 
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
+import { unreadable } from '../../content/unreadable.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
@@ -207,19 +209,34 @@ export class PaintColours {
     return space;
   }
 
-  // How a colour warning names a space: a ColorSpace resource by its name and reference, `/CS1 (12 0 R)`, or one that is not an indirect object by its name and the content stream of the paint, since streams may each list a different space under one name; a space given by its family name, or written directly in a shading, by that family name; undefined for a space with no family name to name it by.
-  private spaceName(use: ColorSpaceUse, event: PaintEvent | undefined): string | undefined {
+  // How a colour warning names a space, given as a function that the resolver calls only when it needs the name: a ColorSpace resource by its name and reference, `/CS1 (12 0 R)`, or one that is not an indirect object by its name and the content stream of the paint, since streams may each list a different space under one name; a space given by its family name, or written directly in a shading, by that family name; undefined for a space with no family name to name it by.
+  private spaceName(use: ColorSpaceUse, event: PaintEvent | undefined): (() => string) | undefined {
     if (use.resourceName !== undefined) {
       const name = `/${latin1(use.resourceName)}`;
-      if (use.reference !== undefined) {
-        return `${name} (${referenceSubject(use.reference)})`;
+      const { reference } = use;
+      if (reference !== undefined) {
+        return () => `${name} (${referenceSubject(reference)})`;
       }
-      return event === undefined
-        ? name
-        : `${name}, which has no object number, in ${holdingStream(this.document, event.context, event.resourceChain).description}`;
+      return event === undefined ? () => name : () => `${name}, which has no object number, in ${this.holding(event).description}`;
     }
     const family = use.space?.kind === 'array' ? use.space.items[0] : use.space;
-    return family?.kind === 'name' ? latin1(family.bytes) : undefined;
+    if (family?.kind !== 'name') {
+      return undefined;
+    }
+    const name = latin1(family.bytes);
+    return () => name;
+  }
+
+  // The content stream that holds a paint, as `holdingStream` names it, or with the form, pattern or font that drew it named by its reference alone when the resources that would give its name cannot be read.
+  private holding(event: PaintEvent): HoldingStream {
+    try {
+      return holdingStream(this.document, event.context, event.resourceChain);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return holdingStream(this.document, event.context, []);
+    }
   }
 
   /** A colour's components converted by `space` to sRGB, the resolver's warnings forwarded. */
@@ -273,7 +290,7 @@ export class PaintColours {
       if (pattern.reference !== undefined) {
         return { subject: referenceSubject(pattern.reference), object: `the ${kind} /${latin1(pattern.name)} (${referenceSubject(pattern.reference)})` };
       }
-      const stream = holdingStream(this.document, event.context, event.resourceChain);
+      const stream = this.holding(event);
       return { subject: `pattern:${stream.key}`, object: `the ${kind} /${latin1(pattern.name)}, which has no object number, in ${stream.description}` };
     };
     const paintedUse = painted.kind === 'listed' ? painted.use : undefined;
