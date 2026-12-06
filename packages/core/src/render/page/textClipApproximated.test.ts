@@ -193,3 +193,27 @@ describe('the bytes a text clip built glyph by glyph holds', () => {
     });
   });
 });
+
+// The same page with the covering A shown after the 16,384 stacked As, so that it passes the limit last and is united after them. Measuring holds the most, the A's outline, 512 + 69, and 16,385 shapes, 136 each, and as many device paths, 608 each: 12,191,021 bytes. Each stacked A's flat path is given back once it is united, so the covering A then needs only the mask, the outline, its own flat path, its coverage buffer and the overlapping scan's 10,892 bytes, 2,892,081; held to the end of the batch, the stacked As' flat paths would bring it to 12,853,553.
+const MEASURING_PEAK = 581 + 16_385 * 136 + 16_385 * 608;
+
+const coveringLast = (maxRenderBytes: number): RenderedPage =>
+  rendered(`BT /F1 10 Tf 7 Tr 1 0 0 1 6 5 Tm -3 Tc (${'A'.repeat(16_384)}) Tj 0 Tc 200 0 0 300 0 0 Tm (A) Tj ET 0 0 1 rg 1 1 1 1 re f`, {
+    width: 600,
+    height: 600,
+    scale: 2,
+    maxRenderBytes,
+  });
+
+describe('the bytes a text clip built glyph by glyph holds when its largest glyph comes last', () => {
+  it('builds the clip at the bytes measuring its glyphs holds, each glyph united before the last given back, and refuses it one byte under', () => {
+    const at = coveringLast(MEASURING_PEAK);
+    const under = coveringLast(MEASURING_PEAK - 1);
+    const blue = [...at.rgba.subarray((1197 * 1200 + 3) * 4, (1197 * 1200 + 3) * 4 + 4)];
+    expect({ warnings: at.warnings.map(({ kind, reason }) => ({ kind, reason })), blue }).toStrictEqual({ warnings: [APPROXIMATED], blue: [0, 0, 255, 255] });
+    expect({ warnings: under.warnings.map(({ kind, reason }) => ({ kind, reason })), paper: under.rgba.every(value => value === 255) }).toStrictEqual({
+      warnings: [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }],
+      paper: true,
+    });
+  });
+});
