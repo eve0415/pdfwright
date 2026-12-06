@@ -306,7 +306,8 @@ export class ClipChain {
     const built = this.mask(box, parent, mask => {
       // One scan takes the whole path while the flattened glyphs together hold at most the segments one flattened path can hold; past them, each glyph is united into the mask on its own.
       let segments = 0;
-      const pending: Array<FlatGlyph> = [];
+      // The glyphs flattened and not yet scanned; one united is cleared from the batch before its bytes are given back, so that no glyph given back is still held while the glyphs after it are united.
+      const pending: Array<FlatGlyph | undefined> = [];
       const glyphHeld = new HeldTally(held);
       for (let index = 0; index < shapes.length; index++) {
         const glyph = node.glyphs[index];
@@ -328,15 +329,19 @@ export class ClipChain {
           outcome.united = segments > MAX_PATH_SEGMENTS;
         }
         if (outcome.united) {
-          for (const flat of pending) {
-            this.unite({ fillRule: 'nonzero', subpaths: flat.subpaths }, mask);
-            flat.held.releaseAll();
+          for (let at = 0; at < pending.length; at++) {
+            const flat = pending[at];
+            if (flat !== undefined) {
+              this.unite({ fillRule: 'nonzero', subpaths: flat.subpaths }, mask);
+              pending[at] = undefined;
+              flat.held.releaseAll();
+            }
           }
           pending.length = 0;
         }
       }
       if (!outcome.united) {
-        chargedScan(this.surface, { fillRule: 'nonzero', subpaths: pending.flatMap(flat => flat.subpaths) }, mask.bounds, mask.coverage, mode);
+        chargedScan(this.surface, { fillRule: 'nonzero', subpaths: pending.flatMap(flat => flat?.subpaths ?? []) }, mask.bounds, mask.coverage, mode);
       }
     });
     if (outcome.united && !this.approximated.has(node)) {
