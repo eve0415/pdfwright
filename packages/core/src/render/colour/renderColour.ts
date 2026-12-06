@@ -53,10 +53,10 @@ export interface RenderColourWarning {
 
 /**
  * Converts the 8-bit samples of `pixels` pixels, each as many bytes as the space has components, to sRGB: the red, green and blue of pixel p go to bytes 4p to 4p + 2 of `output`, and byte 4p + 3 is left as it is.
- * Its own loop allocates nothing per pixel; a colour it has not converted yet goes through the space's conversion, which may.
+ * Its own loop allocates nothing per pixel; a colour it has not converted yet goes through the space's conversion, which may, and `beforeConversion`, when given, is called before each such conversion, so that a caller can charge it first: never for one component, whose 2^n colours are converted when the converter is built, on each miss of the cache for two to four components, and for every pixel past four.
  * It converts with the objects the space was resolved from at the document's revision then, so after an edit to the document a caller resolves the space again rather than keep it.
  */
-export type SampleRowConverter = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number) => void;
+export type SampleRowConverter = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number, beforeConversion?: () => void) => void;
 
 /**
  * A colour space whose colours convert to sRGB.
@@ -261,9 +261,10 @@ const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undef
     return converter.convert(scratch);
   };
   if (components > 4) {
-    return (samples, output, pixels) => {
+    return (samples, output, pixels, beforeConversion) => {
       check(samples, output, pixels);
       for (let pixel = 0; pixel < pixels; pixel++) {
+        beforeConversion?.();
         writePixel(output, pixel * 4, convertPixel(samples, pixel * components));
       }
     };
@@ -271,7 +272,7 @@ const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undef
   // Two to four components: a direct-mapped cache of ROW_CACHE_SLOTS colours by their samples, kept with the converter and dropped with it; a colour in it is the one converting again gives.
   const keys = new Uint32Array(ROW_CACHE_SLOTS);
   const colours = new Int32Array(ROW_CACHE_SLOTS).fill(-1);
-  return (samples, output, pixels) => {
+  return (samples, output, pixels, beforeConversion) => {
     check(samples, output, pixels);
     for (let pixel = 0; pixel < pixels; pixel++) {
       const start = pixel * components;
@@ -282,6 +283,7 @@ const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undef
       const slot = Math.imul(key, 0x9e_37_79_b1) >>> 16;
       let value = colours[slot] ?? -1;
       if (value < 0 || keys[slot] !== key) {
+        beforeConversion?.();
         value = convertPixel(samples, start);
         keys[slot] = key;
         colours[slot] = value;
