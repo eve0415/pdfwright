@@ -1,3 +1,4 @@
+import type { RenderMemory } from '../renderMemory.ts';
 import type { TestObject } from '@pdfwright/core/testing';
 
 import { createBudget, deflateZlib, loadDocument } from '@pdfwright/core';
@@ -7,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 
 import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 import { dcJpeg } from '../../testing/jpegFixture.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPageObserved } from '../renderPage.ts';
 
 // Drawn at 72 pixels per inch, each point is one pixel.
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -361,6 +364,64 @@ describe('the render memory of an image with a soft mask of its size', () => {
     expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
       rgba: rgbaRows(...Array.from({ length: 2 }, () => Array.from({ length: 64 }, () => PLACEHOLDER))),
       warnings: [expect.objectContaining({ kind: 'image-over-limit', reason: 'max-render-bytes' })],
+    });
+  });
+});
+
+// A DeviceGray image of 64 by 2 samples of 8 bits, sample (x, y) as `level` gives it, with a soft mask of 32 by 1 samples of 1 bit, another size than the image, whose bits are those of OTHER_MASK, drawn unreduced over a page of 64 by 2 points under `maxRenderBytes`, with the render memory of the call.
+const OTHER_MASK = [0xb4, 0x1e, 0xc9, 0x6a];
+const otherMaskBit = (x: number): number => ((OTHER_MASK[Math.floor(x / 16)] ?? 0) >> (7 - (Math.floor(x / 2) % 8))) & 1;
+const drawOtherMask = (maxRenderBytes: number) => {
+  const memories: Array<RenderMemory> = [];
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [{ content: '64 0 0 2 0 0 cm /Im1 Do', resources: '/XObject<</Im1 100 0 R>>', entries: '/CropBox[0 0 64 2]' }],
+      objects: [
+        imageObject(
+          100,
+          '/Width 64/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R',
+          Uint8Array.from({ length: 128 }, (_, index) => level(index % 64, Math.floor(index / 64))),
+        ),
+        streamObject(101, '/Type/XObject/Subtype/Image/Width 32/Height 1/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.from(OTHER_MASK)),
+      ],
+    }),
+  );
+  const page = renderPageObserved(document, 0, { size: PPI_72, background: 'transparent', maxRenderBytes }, memory => {
+    memories.push(memory);
+  });
+  expect(memories).toHaveLength(1);
+  return { rgba: [...page.rgba], warnings: page.warnings, peak: memories[0]?.peakBytes, used: memories[0]?.usedBytes };
+};
+
+describe('the render memory of an image with a soft mask of another size', () => {
+  // What drawImage.ts holds at once while it composites the image, one reservation a line. The image's grid is 64 by 2 cells, its window all 128 of them, and it reads all 64 samples of a row; the mask's grid has min(32, ceil(1 / (1 / 64))) = 32 columns and min(1, ceil(1 / (1 / 2))) = 1 row of cells, its window all 32 of them.
+  // The coverage of the unit square, one byte for each of the 128 pixels of its band: 128.
+  // The colour plane, 4 bytes for each of the 128 window cells: 512.
+  // The image's reading: BoxReducer.bytes(64 cells, 1 channel), 3 × 64 × 2 × 8 + 64 × 2 = 3,200, its 64 samples as codes, sRGB and alpha, 64 × 9 = 576, and its row being cut and the row yielded, 2 × 64 = 128: 3,904.
+  // The conversion row, 64 cells × 4: 256.
+  // The mask's plane, one byte for each of its 32 window cells: 32.
+  // The mask's reading: BoxReducer.bytes(32 cells, 1 channel), 3 × 32 × 2 × 8 + 32 × 2 = 1,600, its 32 samples, 32 × 9 = 288, and its row being cut and the row yielded, 2 × 4 bytes of 1-bit samples: 1,896.
+  // The composite row, 64 pixels × 4: 256.
+  // 128 + 512 + 3,904 + 256 + 32 + 1,896 + 256 = 6,984.
+  const PEAK = 6984;
+
+  it('draws the image with maxRenderBytes at the bytes it holds, the mask grid among them, and holds none after the call', () => {
+    // The mask enlarges each of its samples over two columns, by the nearest sample: a pixel is drawn in its sample's grey where the mask bit for its column is 1 and left undrawn where it is 0 (ISO 32000-1:2008, 11.6.5.3).
+    expect(drawOtherMask(PEAK)).toStrictEqual({
+      rgba: rgbaRows(...Array.from({ length: 2 }, (_, y) => Array.from({ length: 64 }, (__, x) => (otherMaskBit(x) === 1 ? grey(level(x, y)) : CLEAR)))),
+      warnings: [],
+      peak: PEAK,
+      used: 0,
+    });
+  });
+
+  it('draws the placeholder with image-over-limit for max-render-bytes one byte under them, and holds none after the call', () => {
+    const ANY_PEAK: unknown = expect.any(Number);
+    expect(drawOtherMask(PEAK - 1)).toStrictEqual({
+      rgba: rgbaRows(...Array.from({ length: 2 }, () => Array.from({ length: 64 }, () => PLACEHOLDER))),
+      warnings: [expect.objectContaining({ kind: 'image-over-limit', reason: 'max-render-bytes' })],
+      peak: ANY_PEAK,
+      used: 0,
     });
   });
 });
