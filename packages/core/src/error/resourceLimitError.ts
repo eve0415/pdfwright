@@ -9,7 +9,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `calculator-tokens` — Tokens in calculator function source.
  * - `carrier-walk-steps` — Steps spent walking resource carriers.
  * - `clip-glyphs` — Glyphs one page adds to clips for drawing, at most 262,144.
- * - `clip-paths` — Clipping paths one page keeps at once for drawing, at most 65,536.
+ * - `clip-paths` — Clipping paths one page keeps at once for drawing, at most 8,192 in `renderPage`, or the bytes their paths and text clip glyphs hold at once, at most 4.5 MiB in `renderPage`.
  * - `cmap-chain-entries` — Entries accumulated across a resolved usecmap chain.
  * - `cmap-entries` — Definitions and array destinations read from one CMap.
  * - `cmap-variation-entries` — Selector records, ranges and mappings in a TrueType format 14 cmap.
