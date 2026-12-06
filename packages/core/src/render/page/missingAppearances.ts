@@ -2,6 +2,7 @@ import type { MissingAppearanceEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 
+import { unreadable } from '../../content/unreadable.ts';
 import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
@@ -84,8 +85,19 @@ export class MissingAppearances {
     });
   }
 
+  // An object read only for a warning: one that cannot be read is undefined, as the content interpreter reads it, and a limit the read passes ends the page.
   private read(value: PdfObject | undefined): PdfObject | undefined {
-    return value?.kind === 'reference' ? this.document.objects.deref(value) : value;
+    if (value?.kind !== 'reference') {
+      return value;
+    }
+    try {
+      return this.document.objects.deref(value);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return undefined;
+    }
   }
 
   private annotationsOf(): ReadonlyArray<PdfObject> {

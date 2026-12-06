@@ -4,6 +4,7 @@ import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -14,10 +15,11 @@ interface Spec {
   readonly catalog?: string;
   readonly objects?: ReadonlyArray<TestObject>;
   readonly options?: RenderPageOptions;
+  readonly maxNesting?: number;
 }
 
 // The page box is 100 by 100 points, drawn at one pixel a point.
-const render = ({ annotations, catalog = '', objects = [], options = {} }: Spec): RenderedPage =>
+const render = ({ annotations, catalog = '', objects = [], options = {}, maxNesting }: Spec): RenderedPage =>
   renderPage(
     loadDocument(
       textPdfBytes({
@@ -25,6 +27,7 @@ const render = ({ annotations, catalog = '', objects = [], options = {} }: Spec)
         objects: [...annotations.map((entries, index) => ({ number: 100 + index, body: `<</Type/Annot${entries}>>` })), ...objects],
         catalog,
       }),
+      maxNesting === undefined ? {} : { maxNesting },
     ),
     0,
     { size: { kind: 'resolution', pixelsPerInch: 72 }, ...options },
@@ -149,6 +152,38 @@ describe('annotations whose normal appearance is not drawn', () => {
       ['a BS of width 0.5', '/BS<</W 0.5>>', [linkWarning]],
     ])('warns of a Link without an appearance by whether its border is visible: %s', (_, entries, warnings) => {
       expect(render({ annotations: [`${LINK}${entries}`] }).warnings).toStrictEqual(warnings);
+    });
+
+    // Object 300 does not parse, so the entry that refers to it cannot be read.
+    const UNPARSABLE: TestObject = { number: 300, body: '<</W 1' };
+
+    it.each([
+      ['its BS', '/BS 300 0 R'],
+      ['the width in its BS', '/BS<</W 300 0 R>>'],
+      ['its Border', '/Border 300 0 R'],
+      ['the width in its Border', '/Border[0 0 300 0 R]'],
+    ])('warns of a Link without an appearance as one with a border when %s cannot be read', (_, entries) => {
+      expect(render({ annotations: [`${LINK}${entries}`], objects: [UNPARSABLE] }).warnings).toStrictEqual([linkWarning]);
+    });
+
+    it('names an annotation whose Subtype cannot be read as one with no Subtype, beside the content-unreadable the content interpreter raises for it', () => {
+      expect(render({ annotations: ['/Subtype 300 0 R/Rect[10 10 90 90]'], objects: [UNPARSABLE] }).warnings).toStrictEqual([
+        { kind: 'content-unreadable', detail: 'an object cannot be read: a dictionary key must be a name' },
+        noAppearance('1 annotation (no Subtype) has no normal appearance that can be drawn, and is not drawn'),
+      ]);
+    });
+
+    // A Link whose BS holds arrays nested `depth` deep, in a document read with maxNesting 4: 3 deep nests 4 deep and is read, 4 deep nests 5 deep, past the limit.
+    const nested = (depth: number): Spec => ({
+      annotations: [`${LINK}/BS 300 0 R`],
+      objects: [{ number: 300, body: `<</W 1/X ${'['.repeat(depth)}${']'.repeat(depth)}>>` }],
+      maxNesting: 4,
+    });
+
+    it("ends the page when reading a Link's BS passes a limit of the document", () => {
+      expect(render(nested(3)).warnings).toStrictEqual([linkWarning]);
+      expect(() => render(nested(4))).toThrow(ResourceLimitError);
+      expect(() => render(nested(4))).toThrow(expect.objectContaining({ reason: 'max-nesting' }));
     });
 
     it('gives no warning for a closed Popup', () => {
