@@ -1,9 +1,11 @@
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { createBudget, loadDocument } from '@pdfwright/core';
+import { createBudget, deflateZlib, loadDocument } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
+
+import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 
 // Drawn at 72 pixels per inch, each point is one pixel.
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -49,6 +51,12 @@ const imageAt = (number: number, space: string, bits: number, data: Uint8Array, 
   line: `q 2 0 0 2 ${String(x)} ${String(y)} cm /I${String(number)} Do Q`,
 });
 
+// Image `number` with the entries `dictionary` beside Type and Subtype, holding `data`, and the line of content that draws it through the matrix `matrix`.
+const placed = (number: number, dictionary: string, data: Uint8Array, matrix: string): PlacedImage => ({
+  object: { number, body: streamBody(`/Type/XObject/Subtype/Image${dictionary}`, latin1Text(data)) },
+  line: `q ${matrix} cm /I${String(number)} Do Q`,
+});
+
 // A page that draws `images`, each listed in the page's XObject resources as /I and its object number, with `objects` beside them.
 const imagesPage = (images: ReadonlyArray<PlacedImage>, objects: ReadonlyArray<TestObject> = []): Uint8Array<ArrayBuffer> =>
   pagePdf(
@@ -59,6 +67,53 @@ const imagesPage = (images: ReadonlyArray<PlacedImage>, objects: ReadonlyArray<T
 
 // What a page charges that draws one DeviceGray image of 2 by 1 samples of `bits` bits holding `data`, unreduced over 2 by 2 points.
 const grayPage = (bits: number, data: Uint8Array): Charged => charged(imagesPage([imageAt(1000, '/DeviceGray', bits, data, 10, 10)]));
+
+// What a page charges that draws one image of 33 by 1 samples of 8 bits in the device space `space`, each sample the components `sample`, unreduced over 33 by 2 points, so that its window holds 33 cells.
+const uniformPage = (space: string, sample: ReadonlyArray<number>): Charged =>
+  charged(
+    imagesPage([
+      placed(
+        1000,
+        `/Width 33/Height 1/ColorSpace/${space}/BitsPerComponent 8`,
+        Uint8Array.from(Array.from({ length: 33 }, () => sample).flat()),
+        '33 0 0 2 10 10',
+      ),
+    ]),
+  );
+
+// What a page charges that draws a DeviceGray image of 2 by 2 samples of 8 bits unreduced over 2 by 2 points, with a soft mask of 1 bit, object 1001, of `width` by 1 samples holding the byte `data`.
+const maskedPage = (width: number, data: number): Charged =>
+  charged(
+    imagesPage(
+      [placed(1000, '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 1001 0 R', Uint8Array.of(0x20, 0x60, 0xa0, 0xe0), '2 0 0 2 10 10')],
+      [
+        {
+          number: 1001,
+          body: streamBody(
+            `/Type/XObject/Subtype/Image/Width ${String(width)}/Height 1/ColorSpace/DeviceGray/BitsPerComponent 1`,
+            latin1Text(Uint8Array.of(data)),
+          ),
+        },
+      ],
+    ),
+  );
+
+// What a page charges that draws a DeviceGray image of 1 by 3 samples of 8 bits, 0x20, 0x90 and 0xE0 top to bottom, whose data `rows` is behind FlateDecode with Predictor `predictor` of one column (ISO 32000-1:2008, 7.4.4.4, Table 8), stored uncompressed so that its encoded length is the data's plus 11.
+const predicted = (predictor: number, rows: ReadonlyArray<number>): Charged =>
+  charged(
+    imagesPage([
+      placed(
+        1000,
+        `/Width 1/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor ${String(predictor)}/Columns 1>>`,
+        deflateZlib(Uint8Array.from(rows), { level: 0 }),
+        '1 0 0 3 10 10',
+      ),
+    ]),
+  );
+
+// What a page charges that draws `image` under an ExtGState whose ca is `alpha` (ISO 32000-1:2008, 11.6.4.4), the nonstroking alpha, which applies to images.
+const alphaPage = (image: PlacedImage, alpha: number): Charged =>
+  charged(pagePdf(`/XObject<</I1000 1000 0 R>>/ExtGState<</G0<</ca ${String(alpha)}>>>>`, `/G0 gs ${image.line}`, [image.object]));
 
 describe('the charges of images', () => {
   it('charges 1,000 Separation images the sum of what each image charges and what the page charges once', () => {
@@ -98,6 +153,135 @@ describe('the charges of images', () => {
         [14 * 32, 0],
         [254 * 32 + 1, 1],
       ],
+    });
+  });
+
+  it('charges a three-component image its row cache, each colour its cache misses and three cells for each sample read, where one component converts its 2^8 codes', () => {
+    // Every sample one colour, so that the one colour misses the cache once.
+    const gray = uniformPage('DeviceGray', [0x5a]);
+    const rgb = uniformPage('DeviceRGB', [0xd2, 0x41, 0x1e]);
+    // The DeviceRGB image against the DeviceGray one:
+    // - its object scans one byte less, /DeviceRGB against /DeviceGray, and its Length of 99 has as many digits as 33: -1;
+    // - its encoded data is 99 bytes against 33: +66, which its declared samples add to the image budget too;
+    // - its row converter charges its cache of rowCacheSlots(33 cells) = 128 slots, the power of two from 64 at least 2 × 33, at ROW_CACHE_SLOTS_PER_BYTE 64 slots a byte, 2, and its one colour at CONVERSION_BYTES, 32, where the DeviceGray converter charges its 2^8 codes at 32 each, 8,192: 34 - 8,192 = -8,158;
+    // - its row's 33 samples are charged as 33 × 3 cells against 33 × 1. The page charges its cells in whole bytes at one for every 4, carrying the rest: the DeviceGray page's 66 pixels of coverage, 66 cells the scan converter sweeps, 33 samples and 66 pixels the final pass samples, 231 cells, are charged 57 bytes, and the DeviceRGB page's 297 cells 74: +17.
+    // -1 + 66 - 8,158 + 17 = -8,076.
+    expect({ warnings: [gray.warnings, rgb.warnings], more: [rgb.processed - gray.processed, rgb.image - gray.image] }).toStrictEqual({
+      warnings: [0, 0],
+      more: [-8076, 66],
+    });
+  });
+
+  it('charges each row of a soft mask of another size than its image a cell for each mask sample the window reads', () => {
+    // Masks of 1 by 1 and 5 by 1 samples, one byte of data each.
+    const one = maskedPage(1, 0x80);
+    const five = maskedPage(5, 0xa8);
+    // Over 2 points the mask has min(1, 2) = 1 column of cells for 1 sample, or min(5, 2) = 2 columns for 5 samples, and the window of either covers every cell, so its one row reads 1 sample or ceil(2 × 5 / 2) - 0 = 5, which it is charged as cells.
+    // Everything else, the objects' lengths, the data and the declared size of one byte, is the same. The page charges its cells in whole bytes at one for every 4, carrying the rest: 4 pixels of coverage, 4 cells the scan converter sweeps, 2 rows of 2 image samples and 4 pixels the final pass samples, with the 1-sample mask's 1 cell 17 cells, charged 4 bytes, and with the 5-sample mask's 5 cells 21, charged 5.
+    expect({ warnings: [one.warnings, five.warnings], more: [five.processed - one.processed, five.image - one.image] }).toStrictEqual({
+      warnings: [0, 0],
+      more: [1, 0],
+    });
+  });
+
+  it('charges each row a TIFF predictor undoes before undoing it', () => {
+    // Predictor 2 of one sample a row predicts nothing from the left, so the data is the same as with Predictor 1, and so is every byte of the object.
+    const unpredicted = predicted(1, [0x20, 0x90, 0xe0]);
+    const tiff = predicted(2, [0x20, 0x90, 0xe0]);
+    // Each of its 3 rows is charged PREDICTOR_ROW_BYTES, 8, and undoing it charges its 1 byte of output: 3 × (8 + 1) = 27.
+    expect({ warnings: tiff.warnings, more: [tiff.processed - unpredicted.processed, tiff.image - unpredicted.image] }).toStrictEqual({
+      warnings: 0,
+      more: [27, 0],
+    });
+  });
+
+  it('charges each row a PNG predictor undoes before undoing it', () => {
+    // Predictor 12, PNG Up on every row: each row is a tag byte 2 and its sample less the one above, 0x20, 0x90 - 0x20 = 0x70 and 0xE0 - 0x90 = 0x50.
+    const unpredicted = predicted(1, [0x20, 0x90, 0xe0]);
+    const png = predicted(12, [2, 0x20, 2, 0x70, 2, 0x50]);
+    // Against Predictor 1:
+    // - its object scans one byte more, 12 against 1, and its Length of 6 + 11 = 17 has as many digits as 14: +1;
+    // - its encoded data is 3 bytes longer: +3, and inflating it charges its 3 tag bytes of output more: +3;
+    // - each of its 3 rows is charged PREDICTOR_ROW_BYTES, 8: +24;
+    // - each row is undone as the second record of a pair of 2 tagged rows of 1 sample, 4 bytes, whose output of 4 - 2 = 2 bytes is charged: +6.
+    // 1 + 3 + 3 + 24 + 6 = 37; the declared samples are 3 bytes either way.
+    expect({ warnings: png.warnings, more: [png.processed - unpredicted.processed, png.image - unpredicted.image] }).toStrictEqual({
+      warnings: 0,
+      more: [37, 0],
+    });
+  });
+
+  it('charges an image painted at fill alpha 0 nothing for its data and gives no warning for it, whatever its filter', () => {
+    const oneBit = imageAt(1000, '/DeviceGray', 1, Uint8Array.of(0x80), 10, 10);
+    const eightBit = imageAt(1000, '/DeviceGray', 8, Uint8Array.of(0xc8, 0x37), 10, 10);
+    const jpx = placed(1000, '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', Uint8Array.of(0, 0, 0, 0x0c), '2 0 0 2 10 10');
+    // At alpha 1 the 8-bit image charges 254 × 32 + 1 more than the 1-bit one and declares one sample byte more, as above, and the JPXDecode image is drawn as the placeholder with one warning.
+    // At alpha 0 neither data nor samples are read: the two objects scan the same bytes, so they charge the same and declare nothing, and the JPXDecode image is not warned of.
+    const opaqueOne = alphaPage(oneBit, 1);
+    const opaqueEight = alphaPage(eightBit, 1);
+    const clearOne = alphaPage(oneBit, 0);
+    const clearEight = alphaPage(eightBit, 0);
+    const opaque = [opaqueOne, opaqueEight, alphaPage(jpx, 1)];
+    const clear = [clearOne, clearEight, alphaPage(jpx, 0)];
+    expect({
+      warnings: [...opaque, ...clear].map(({ warnings }) => warnings),
+      image: clear.map(({ image }) => image),
+      more: [opaqueEight.processed - opaqueOne.processed, clearEight.processed - clearOne.processed],
+    }).toStrictEqual({
+      warnings: [0, 0, 1, 0, 0, 0],
+      image: [0, 0, 0],
+      more: [254 * 32 + 1, 0],
+    });
+  });
+});
+
+// A DeviceGray image of 64 by 2 samples of 8 bits, sample (x, y) 0x10 + 3x + 0x30y, with a soft mask of its size of 1 bit whose rows are the bytes of MASK, 8 a row, drawn unreduced over a page of 64 by 2 points under `maxRenderBytes`, wide enough that the image's buffers hold more than computing its coverage does.
+const level = (x: number, y: number): number => 0x10 + 3 * x + 0x30 * y;
+const MASK = [0xf0, 0xcc, 0xaa, 0x0f, 0xff, 0x00, 0x81, 0x3c, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe];
+const maskBit = (x: number, y: number): number => ((MASK[y * 8 + Math.floor(x / 8)] ?? 0) >> (7 - (x % 8))) & 1;
+const drawMasked = (maxRenderBytes: number) =>
+  renderImagePage({
+    width: 64,
+    height: 2,
+    content: '64 0 0 2 0 0 cm /Im1 Do',
+    objects: [
+      imageObject(
+        100,
+        '/Width 64/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R',
+        Uint8Array.from({ length: 128 }, (_, index) => level(index % 64, Math.floor(index / 64))),
+      ),
+      streamObject(101, '/Type/XObject/Subtype/Image/Width 64/Height 2/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.from(MASK)),
+    ],
+    render: { maxRenderBytes },
+  });
+
+describe('the render memory of an image with a soft mask of its size', () => {
+  // What drawImage.ts holds at once while it composites the image, one reservation a line. The grid has min(64, ceil(1 / (1 / 64))) = 64 columns and min(2, ceil(1 / (1 / 2))) = 2 rows of cells, and the window, from the cell before the first pixel centre to the one after the last, clamped, is all 128 cells; it overlaps all 64 samples of a row.
+  // The coverage of the unit square holds one byte for each of the 128 pixels of its band: 128.
+  // The colour plane holds 4 bytes for each of the 128 window cells: 512.
+  // BoxReducer.bytes(64 cells, 1 channel) is 3 × 64 × (1 + 1) × 8 + 64 × (1 + 1): 3,200.
+  // The samples the window reads, as codes, sRGB and alpha, take 64 × (1 + 8): 576.
+  // The image's row being cut and the row yielded take 2 × 64: 128.
+  // The conversion row takes 64 cells × 4: 256.
+  // The mask read row by row beside the image takes the alpha of the 64 samples the window reads, 64, and its row being cut and the row yielded, 2 × 8 bytes of 1-bit samples: 80.
+  // The composite row takes 64 pixels × 4: 256.
+  // 128 + 512 + 3,200 + 576 + 128 + 256 + 80 + 256 = 5,136.
+  const PEAK = 5136;
+
+  it('draws the image with maxRenderBytes at the bytes it holds, the mask rows among them', () => {
+    // Each pixel centre falls on its own cell, drawn in its sample's grey where its mask bit is 1 and left undrawn where it is 0 (ISO 32000-1:2008, 11.6.5.3).
+    const page = drawMasked(PEAK);
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows(...Array.from({ length: 2 }, (_, y) => Array.from({ length: 64 }, (__, x) => (maskBit(x, y) === 1 ? grey(level(x, y)) : CLEAR)))),
+      warnings: [],
+    });
+  });
+
+  it('draws the placeholder with image-over-limit for max-render-bytes one byte under them', () => {
+    const page = drawMasked(PEAK - 1);
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows(...Array.from({ length: 2 }, () => Array.from({ length: 64 }, () => PLACEHOLDER))),
+      warnings: [expect.objectContaining({ kind: 'image-over-limit', reason: 'max-render-bytes' })],
     });
   });
 });
