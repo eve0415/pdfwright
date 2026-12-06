@@ -97,12 +97,16 @@ const RENDER_CLIP_PATHS = 8192;
 const RENDER_KEPT_CONTENT_BYTES = 4_194_304;
 
 /** The limits a render gives the content interpretation beside the document's own. */
-export type RenderInterpretation = Pick<InterpretOptions, 'maxClipPaths' | 'maxClipPathBytes' | 'maxDrawnClipSegments' | 'maxKeptContentBytes'>;
+export type RenderInterpretation = Pick<
+  InterpretOptions,
+  'maxClipPaths' | 'maxClipPathBytes' | 'maxDrawnClipSegments' | 'maxDrawnPathSegments' | 'maxKeptContentBytes'
+>;
 
 const RENDER_INTERPRETATION = {
   maxClipPaths: RENDER_CLIP_PATHS,
   maxClipPathBytes: RENDER_CLIP_PATH_BYTES,
   maxDrawnClipSegments: MAX_PATH_SEGMENTS,
+  maxDrawnPathSegments: MAX_PATH_SEGMENTS,
   maxKeptContentBytes: RENDER_KEPT_CONTENT_BYTES,
 } as const satisfies RenderInterpretation;
 

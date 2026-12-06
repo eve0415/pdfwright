@@ -1,4 +1,4 @@
-import type { RenderedPage, RenderPageOptions } from './renderPage.ts';
+import type { RenderedPage, RenderInterpretation, RenderPageOptions } from './renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -10,12 +10,12 @@ import { renderPageInterpreted } from './renderPage.ts';
 
 const SMALL: RenderPageOptions = { size: { kind: 'fit', width: 64, height: 64 } };
 
-// The interpretation limits of the two renders compared: the same clip bound, and with or without a bound on the points a painted path keeps; built apart from the call, so that a limit the render's own type does not list yet reaches the interpretation through it.
-const WITHOUT = { maxDrawnClipSegments: MAX_PATH_SEGMENTS };
-const WITH = { maxDrawnClipSegments: MAX_PATH_SEGMENTS, maxDrawnPathSegments: MAX_PATH_SEGMENTS };
+// The interpretation limits of the two renders compared: the same clip bound, and with or without a bound on the points a painted path keeps.
+const WITHOUT = { maxDrawnClipSegments: MAX_PATH_SEGMENTS } as const satisfies RenderInterpretation;
+const WITH = { maxDrawnClipSegments: MAX_PATH_SEGMENTS, maxDrawnPathSegments: MAX_PATH_SEGMENTS } as const satisfies RenderInterpretation;
 
 // A red square, then a blue path of a move, `lines` lines zigzagging across the page and a closing line, painted by `operator`, then a green square, on a freshly loaded document.
-const rendered = (lines: number, operator: string, interpretation: typeof WITHOUT): RenderedPage => {
+const rendered = (lines: number, operator: string, interpretation: RenderInterpretation): RenderedPage => {
   const zigzag = Array.from({ length: lines }, (_, index) => `${String((index % 2) * 600)} ${String((index * 7) % 790)} l`).join(' ');
   const content = `1 0 0 rg 10 10 200 200 re f 0 0 1 rg 0 0 1 RG 5 w 0 0 m ${zigzag} h ${operator} 0 1 0 rg 300 300 200 200 re f`;
   return renderPageInterpreted(loadDocument(textPdfBytes({ pages: [{ content }] })), 0, SMALL, () => undefined, interpretation);
