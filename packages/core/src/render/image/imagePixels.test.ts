@@ -700,6 +700,12 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     ]);
   });
 
+  it('keeps a pixel centre 0.05 of a pixel before a boundary between samples in the sample before it', () => {
+    // Two samples, 0 and 255, drawn 201.1 wide on a page 202 by 1: the boundary between them lies at x 100.55, 0.05 of a pixel past column 100's centre and far outside the page's tolerance of 2.02 × 10^-7, so column 100 is the first sample's; columns 101 to 200, their centres up to 200.5, are the second's, and column 201, its centre 201.5 past the image's right edge at 201.1, is clear.
+    const page = drawn(202, 1, '201.1 0 0 1 0 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(0, 255));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([...Array.from({ length: 101 }, () => grey(0)), ...Array.from({ length: 100 }, () => grey(255)), CLEAR]));
+  });
+
   it('takes the side of a quarter turn for an inverse matrix a rounding away from it', () => {
     // 5 0 0 7 3.5 3.5 cm then T 1 −1 T 1 0 cm draws a 7 by 5 image through [5T 7 −5 7T 8.5 3.5]: for T = 0 a quarter turn, sample column c running up the page from y 3.5 + c and sample row r leftwards from x 8.5 − r, half a pixel off the grid on a page 12 by 12.
     // Device row Y's centre lies at page y 11.5 − Y, on the boundary at u = (8 − Y) / 7, and column X's at x X + 0.5, on the boundary at 1 − v = X − 3, so every centre in columns 3 to 7 and rows 1 to 7 lies on a corner of four samples and takes the one below it and to its right: column X takes sample row X − 3 and row Y sample column 7 − Y.
@@ -719,6 +725,40 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
         ],
       })),
     ).toStrictEqual(turned.map(t => ({ t, rgba: expected })));
+  });
+
+  it('gives a pixel centre on the boundary between two samples to the sample on its device right, or below it where the boundary runs along device x, whichever way the axis runs', () => {
+    // Two samples, 0 then 255, stretched over 5 pixels along the axis that holds them and 1 pixel across, so that the boundary between them lies on the centre of the middle pixel; the pixels are listed left to right, or top to bottom on a page 1 wide.
+    // The columns are u, sample column 0 at u 0; the rows are 1 − v, sample row 0 at v 1. An axis running right or down puts sample 1 after the boundary, giving 0 0 255 255 255; one running left or up puts sample 0 there, giving 255 255 0 0 0.
+    const across = [0, 0, 255, 255, 255];
+    const back = [255, 255, 0, 0, 0];
+    const cases = [
+      { axis: 'columns running right', width: 5, height: 1, matrix: '5 0 0 1 0 0', image: '/Width 2/Height 1', samples: across },
+      { axis: 'columns running left', width: 5, height: 1, matrix: '-5 0 0 1 5 0', image: '/Width 2/Height 1', samples: back },
+      { axis: 'columns running down', width: 1, height: 5, matrix: '0 -5 1 0 0 5', image: '/Width 2/Height 1', samples: across },
+      { axis: 'columns running up', width: 1, height: 5, matrix: '0 5 -1 0 1 0', image: '/Width 2/Height 1', samples: back },
+      { axis: 'rows running right', width: 5, height: 1, matrix: '0 1 -5 0 5 0', image: '/Width 1/Height 2', samples: across },
+      { axis: 'rows running left', width: 5, height: 1, matrix: '0 1 5 0 0 0', image: '/Width 1/Height 2', samples: back },
+      { axis: 'rows running down', width: 1, height: 5, matrix: '1 0 0 5 0 0', image: '/Width 1/Height 2', samples: across },
+      { axis: 'rows running up', width: 1, height: 5, matrix: '1 0 0 -5 0 5', image: '/Width 1/Height 2', samples: back },
+    ];
+    const drawnAlong = cases.map(({ axis, width, height, matrix, image }) => ({
+      axis,
+      rgba: [...drawn(width, height, `${matrix} cm /Im1 Do`, `${image}/ColorSpace/DeviceGray/BitsPerComponent 8`, Uint8Array.of(0, 255)).rgba],
+    }));
+    expect(drawnAlong).toStrictEqual(
+      cases.map(({ axis, width, samples }) => ({
+        axis,
+        rgba: width === 5 ? rgbaRows(samples.map(value => grey(value))) : rgbaRows(...samples.map(value => [grey(value)])),
+      })),
+    );
+  });
+
+  it('takes the side of a quarter turn for an axis turned from it by exactly the grid tolerance', () => {
+    // 0 −4 1 −10^-9 0 4.5 cm on a page 1 by 5 sends the unit square to device [0 4 1 10^-9 0 0.5]: u runs down from row 0's centre to row 4's, and v across the one column, falling 10^-9 of a pixel over it.
+    // Its inverse has u changing by 0.25 for each device pixel down and by −2.5 × 10^-10, exactly 10^-9 of that, for each pixel right, which counts as no change: u runs down, so row 2, whose centre lies on the boundary between the samples 0 and 255, takes the one below it. Taking the side from the change along x, u falling to the right, would give row 2 the sample above it.
+    const page = drawn(1, 5, '0 -4 1 -0.000000001 0 4.5 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(0, 255));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(0)], [grey(0)], [grey(255)], [grey(255)], [CLEAR]));
   });
 
   describe('properties', () => {
