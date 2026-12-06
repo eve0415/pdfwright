@@ -308,14 +308,23 @@ const eighthOf = (stream: SampleStream, fromDevice: Matrix, width: number, heigh
   return cellsFor(width, Math.max(Math.abs(ia), Math.abs(ic))) * 8 <= width && cellsFor(height, Math.max(Math.abs(ib), Math.abs(id))) * 8 <= height;
 };
 
-const open = (page: PageRender, stream: SampleStream, fromDevice: Matrix, width: number, height: number, channels: number, bits: number): SampleRows =>
+const open = (
+  page: PageRender,
+  stream: SampleStream,
+  fromDevice: Matrix,
+  width: number,
+  height: number,
+  channels: number,
+  bits: number,
+  eighth = true,
+): SampleRows =>
   openSampleRows(page.document, stream, {
     width,
     height,
     channels,
     bits,
     maxCoefficientBytes: page.maxCoefficientBytes,
-    eighth: eighthOf(stream, fromDevice, width, height),
+    eighth: eighth && eighthOf(stream, fromDevice, width, height),
     declared: rowBytes(width, channels, bits) * height,
     memory: page.memory,
   });
@@ -435,7 +444,10 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
 // Decodes, reduces and composites one image whose coverage is `part`, reserving every buffer it makes while it draws; returns what it came to, the placeholder for the caller to composite through the coverage.
 const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, plan: ImagePlan, part: PartCoverage): Outcome => {
   const { description, space, channels, mask } = plan;
-  const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent);
+  // A Matte is removed only beside a mask read row by row with the image (11.6.5.3), so an image whose soft mask of its size has one is not decoded at an eighth of its size, which would part their rows.
+  const matted =
+    mask?.image.kind === 'soft-mask' && mask.image.matte !== undefined && mask.image.width === description.width && mask.image.height === description.height;
+  const source = open(page, description.stream, fromDevice, description.width, description.height, channels, description.bitsPerComponent, !matted);
   if (source.kind === 'undecodable') {
     return { kind: 'placeholder', warning: 'image-not-drawn', why: `its ${source.filter} filter is not decoded`, reason: undefined };
   }
@@ -452,7 +464,7 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
     }
     // A mask of the image's size is read row by row with it, so that its alpha weights the colours averaged and its Matte can be removed; a mask of another size, or one a JPEG's eighth scale gives another size, is reduced onto its own grid afterwards.
     if (mask !== undefined && mask.image.width === description.width && mask.image.height === description.height) {
-      maskSource = open(page, mask.image.stream, fromDevice, mask.image.width, mask.image.height, 1, mask.image.bitsPerComponent);
+      maskSource = open(page, mask.image.stream, fromDevice, mask.image.width, mask.image.height, 1, mask.image.bitsPerComponent, !matted);
       if (maskSource.kind === 'undecodable') {
         return { kind: 'placeholder', warning: 'image-not-drawn', why: `its mask's ${maskSource.filter} filter is not decoded`, reason: undefined };
       }

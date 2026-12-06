@@ -3,7 +3,9 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { decodeJpeg } from '../../jpeg/decodeJpeg.ts';
 import { CLEAR, imageObject, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
+import { dcJpeg } from '../../testing/jpegFixture.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an image covers whole holds the colour drawn with the alpha drawn: source alpha 255 × 255 × a / 255 over nothing composites to alpha a and the colour itself.
 
@@ -180,5 +182,40 @@ describe('colour key masks', () => {
     expect(page.warnings).toStrictEqual([
       { kind: 'image-damaged', detail: 'image /Im1 (100 0 R) is damaged: its colour key Mask is not two numbers for each colour component, so it is ignored' },
     ]);
+  });
+});
+
+describe('a JPEG with a Matte drawn reduced eightfold', () => {
+  // A 64 by 64 DC-only grey JPEG of 8 by 8 flat blocks, each a different grey, and a soft mask of its size whose alpha is flat over each block and not symmetric about the middle.
+  const differences = Array.from({ length: 64 }, (_, index) => ((index * 29) % 23) - 11);
+  const JPEG = dcJpeg({ width: 64, height: 64, differences });
+  const samples = Uint8Array.from([...decodeJpeg(JPEG).rows()].flatMap(row => [...row]));
+  const alpha = Uint8Array.from({ length: 64 * 64 }, (_, index) => 40 + (((Math.floor(index / 512) * 8 + Math.floor((index % 64) / 8)) * 53) % 216));
+  const SMASK = streamObject(101, '/Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8/Matte[0.3]', alpha);
+  const draw = (filter: string, data: Uint8Array, mask: string) =>
+    renderImagePage({
+      width: 8,
+      height: 8,
+      content: '8 0 0 8 0 0 cm /Im1 Do',
+      objects: [imageObject(100, `/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8${filter}${mask}`, data), SMASK],
+    });
+
+  it('removes the Matte as the same samples behind FlateDecode do, rather than decoding the JPEG at an eighth of its size apart from its mask', () => {
+    // An eighth-scale decode gives 8 by 8 samples where the mask has 64 by 64, so their rows could not be read together and the Matte, which ISO 32000-1:2008, 11.6.5.3 removes sample by sample beside the mask, would stay blended in.
+    const jpeg = draw('/Filter/DCTDecode', JPEG, '/SMask 101 0 R');
+    const flate = draw('', samples, '/SMask 101 0 R');
+    expect([...jpeg.rgba]).toStrictEqual([...flate.rgba]);
+    expect(jpeg.warnings).toStrictEqual([]);
+    // The Matte changes what is drawn, so the comparison is not of two renders that ignore it.
+    const unmatted = renderImagePage({
+      width: 8,
+      height: 8,
+      content: '8 0 0 8 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 102 0 R', samples),
+        streamObject(102, '/Type/XObject/Subtype/Image/Width 64/Height 64/ColorSpace/DeviceGray/BitsPerComponent 8', alpha),
+      ],
+    });
+    expect([...jpeg.rgba]).not.toStrictEqual([...unmatted.rgba]);
   });
 });
