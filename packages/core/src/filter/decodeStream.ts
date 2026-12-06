@@ -146,17 +146,18 @@ const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<Stream
   });
 };
 
+/** Reads the stream's filter names and parameter dictionaries as readStreamFilters does, each parameter dictionary being the stream's own rather than a copy. */
+export const readStreamFilterChain = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> =>
+  resolveFilterChain(stream, deref).map(link => {
+    const step = filterStep(link);
+    if (step instanceof ParseError) {
+      throw step;
+    }
+    return step;
+  });
+
 /** Reads the stream's filter names and parameter dictionaries, without following values that a decoder would use. */
-export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> =>
-  copyFilters(
-    resolveFilterChain(stream, deref).map(link => {
-      const step = filterStep(link);
-      if (step instanceof ParseError) {
-        throw step;
-      }
-      return step;
-    }),
-  );
+export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> => copyFilters(readStreamFilterChain(stream, deref));
 
 type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
 
