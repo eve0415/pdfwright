@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
-import { CLEAR, grey, imageObject, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
+import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -460,5 +460,55 @@ describe('data that ends after its first row', () => {
     const page = drawFirstRow(4, 1, '1 0 0 1 0 0 cm /Im1 Do');
     expect([...page.rgba]).toStrictEqual(rgbaRows([[77, 77, 77, 64]]));
     expect(page.warnings).toStrictEqual([DAMAGED]);
+  });
+});
+
+// A calculator function that pops one value more than its inputs (ISO 32000-1:2008, 7.10.5), so that every evaluation fails with calculator-stack-underflow and the colour takes the minimum of each DeviceRGB component, black, with one tint-transform-failed warning.
+const failing = (inputs: number) =>
+  streamObject(
+    101,
+    `/FunctionType 4/Domain[${Array.from({ length: inputs }, () => '0 1').join(' ')}]/Range[0 1 0 1 0 1]`,
+    new TextEncoder().encode(`{${' pop'.repeat(inputs + 1)} 0 0 0}`),
+  );
+const BLACK = [0, 0, 0, 255] as const;
+const kinds = (page: { readonly warnings: ReadonlyArray<{ readonly kind: string; readonly reason?: string }> }) =>
+  page.warnings.map(({ kind, reason }) => [kind, reason]);
+
+describe("the order of an image's warnings and its colour space's", () => {
+  it('reports a tint transform that fails as the converter of one component is built before the damage that leaves no row of the image read', () => {
+    // The converter of a Separation image of 8 bits converts the 256 codes as it is built, before the first row is read; the data holds no row, so the image is drawn as the placeholder.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 2/Height 1/ColorSpace[/Separation/Spot/DeviceRGB 101 0 R]/BitsPerComponent 8', new Uint8Array(0)), failing(1)],
+    });
+    expect({ rgba: [...page.rgba], warnings: kinds(page) }).toStrictEqual({
+      rgba: rgbaRows([PLACEHOLDER, PLACEHOLDER]),
+      warnings: [
+        ['tint-transform-failed', 'calculator-stack-underflow'],
+        ['image-damaged', 'image-truncated'],
+      ],
+    });
+  });
+
+  it("reports a tint transform that fails on a row's colours before the damage after that row", () => {
+    // A DeviceN image of two colorants converts each colour of its rows as they are read; the data holds row 0 of 2, so row 0 is drawn black and row 1 is left undrawn.
+    const page = renderImagePage({
+      width: 2,
+      height: 2,
+      content: '2 0 0 2 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 2/Height 2/ColorSpace[/DeviceN[/A/B]/DeviceRGB 101 0 R]/BitsPerComponent 8', Uint8Array.of(40, 90, 200, 10)),
+        failing(2),
+      ],
+    });
+    expect({ rgba: [...page.rgba], warnings: kinds(page) }).toStrictEqual({
+      rgba: rgbaRows([BLACK, BLACK], [CLEAR, CLEAR]),
+      warnings: [
+        ['tint-transform-failed', 'calculator-stack-underflow'],
+        ['image-damaged', 'image-truncated'],
+      ],
+    });
   });
 });
