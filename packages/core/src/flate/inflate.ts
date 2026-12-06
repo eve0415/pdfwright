@@ -430,7 +430,12 @@ const checkChunkTrailer = (data: StreamBytes, reader: BitReader | SpanBitReader,
   }
 };
 
-const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Array<FlateWarning>): Generator<Uint8Array<ArrayBuffer>> {
+const decodeChunks = function* (
+  data: StreamBytes,
+  limit: number,
+  warnings?: Array<FlateWarning>,
+  output: ChunkedInflateOutput = new ChunkedInflateOutput(limit),
+): Generator<Uint8Array<ArrayBuffer>> {
   const input = isUint8Array(data) ? data : zlibSpans(data);
   let reader: BitReader | SpanBitReader;
   if (!isUint8Array(input)) {
@@ -447,7 +452,6 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
     }
   };
   checkInput();
-  const output = new ChunkedInflateOutput(limit);
   let checksum = 1;
   let last = 0;
   while (last === 0) {
@@ -523,9 +527,27 @@ const decodeChunksOnce = function* (
   onWarning: ((warning: FlateWarning) => void) | undefined,
 ): Generator<Uint8Array<ArrayBuffer>, void, undefined> {
   const warnings: Array<FlateWarning> = [];
-  for (const chunk of decodeChunks(data, limit, warnings)) {
-    meter?.charge(chunk.byteLength);
-    yield chunk;
+  const output = new ChunkedInflateOutput(limit);
+  try {
+    for (const chunk of decodeChunks(data, limit, warnings, output)) {
+      meter?.charge(chunk.byteLength);
+      yield chunk;
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof ParseError)) {
+      throw error;
+    }
+    // What was inflated before the damage, in the chunk not yet full, is yielded before the error is thrown.
+    for (let chunk = output.take(); chunk !== undefined; chunk = output.take()) {
+      meter?.charge(chunk.byteLength);
+      yield chunk;
+    }
+    const rest = output.finish();
+    if (rest.length > 0) {
+      meter?.charge(rest.byteLength);
+      yield rest;
+    }
+    throw error;
   }
   for (const warning of warnings) {
     onWarning?.(warning);
@@ -534,7 +556,7 @@ const decodeChunksOnce = function* (
 
 /**
  * Inflates borrowed encoded stream data in one pass, where `inflateStreamChunks` inflates it twice to report the trailer warnings before the first chunk.
- * Each chunk of at most 64 KiB is yielded as it is produced, so the chunks before damage reach the caller before the ParseError for it is thrown, and each is charged to `meter` by its byteLength before it is yielded.
+ * Each chunk of at most 64 KiB is yielded as it is produced, and before a ParseError for damage is thrown every byte inflated before it is yielded, the chunk not yet full included, so that a caller reading rows gets each row the damage left whole; each chunk is charged to `meter` by its byteLength before it is yielded.
  * The trailer warnings (RFC 1950, 2.2) go to `onWarning` after the last chunk, and none is reported for a stream that throws.
  * At most `maxOutputBytes` bytes are yielded in total, and output past it throws ResourceLimitError with reason `max-output-bytes`, as `inflateStreamChunks` does; `maxOutputBytes` is validated when called, before iteration starts.
  */

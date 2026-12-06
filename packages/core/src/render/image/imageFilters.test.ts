@@ -159,6 +159,14 @@ describe('damaged data', () => {
     expect(page.warnings).toStrictEqual([damagedWarning('partial', 'image-truncated')]);
   });
 
+  it('draws the two rows a FlateDecode stream inflates before it breaks off inside its first block, short of a whole 64 KiB chunk', () => {
+    // A zlib header and one stored block declaring the 24 bytes of the four rows (RFC 1951, 3.2.4), cut after 13 of them: the two whole rows inflated before the damage are drawn, the third row's single byte is not.
+    const data = Uint8Array.from([0x78, 0x01, 0x01, 24, 0, 255 - 24, 255, ...SAMPLES.subarray(0, 13)]);
+    const page = drawRows('/Filter/FlateDecode', data);
+    expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.slice(0, 2).map(pixelsOf), [CLEAR, CLEAR], [CLEAR, CLEAR]));
+    expect(page.warnings).toStrictEqual([damagedWarning('partial')]);
+  });
+
   it('draws the placeholder for data that ends before its first row', () => {
     const page = drawRows('/Filter/FlateDecode', deflateZlib(SAMPLES.subarray(0, 5)));
     expect([...page.rgba]).toStrictEqual(rgbaRows(...ROWS.map(() => [PLACEHOLDER, PLACEHOLDER])));

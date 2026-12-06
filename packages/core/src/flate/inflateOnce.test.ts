@@ -56,7 +56,7 @@ describe('inflateStreamChunksOnce', () => {
     const THIRD_HEADER = 2 + 5 + 65_535 + 5 + 65_535;
     damaged[THIRD_HEADER] = 0x06;
 
-    it('yields the chunks before the damage and then throws the ParseError for it', () => {
+    it('yields every byte inflated before the damage, the chunk not yet full included, and then throws the ParseError for it', () => {
       const yielded: Array<Uint8Array> = [];
       let failure: unknown;
       try {
@@ -68,7 +68,7 @@ describe('inflateStreamChunksOnce', () => {
       }
       expect(failure).toBeInstanceOf(ParseError);
       expect(failure).toMatchObject({ offset: 131_081 });
-      expect(yielded.map(chunk => chunk.byteLength)).toStrictEqual([65_536]);
+      expect(yielded.map(chunk => chunk.byteLength)).toStrictEqual([65_536, 65_534]);
       expect(concat(yielded)).toStrictEqual(data.subarray(0, concat(yielded).length));
     });
 
