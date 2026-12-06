@@ -57,6 +57,18 @@ export const cutWarningText = (text: string): string =>
         .slice(0, MAX_WARNING_CHARACTERS)
         .join('');
 
+/** The bytes of a name a warning quotes (quotedName). */
+export const MAX_QUOTED_NAME_BYTES: number = MAX_WARNING_CHARACTERS;
+
+/** The first 256 bytes of a name written as `bytes`, as Latin-1 characters, as a kept warning's subject and detail quote it: each byte is one code point, so a detail that quotes it is cut to the same text as one that quotes the whole name, and quoting a name of any length decodes at most 256 bytes. */
+export const quotedName = (bytes: Uint8Array): string => {
+  let text = '';
+  for (const byte of bytes.subarray(0, MAX_QUOTED_NAME_BYTES)) {
+    text += String.fromCodePoint(byte);
+  }
+  return text;
+};
+
 // The key a warning is deduplicated under: its kind and its subject cut as kept.
 const keyOf = (kind: RenderWarningKind, subject: string): string => `${kind}\u0000${cutWarningText(subject)}`;
 

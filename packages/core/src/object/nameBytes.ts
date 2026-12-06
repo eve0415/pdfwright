@@ -6,3 +6,16 @@ export const assertNameBytes = (bytes: Uint8Array): void => {
     throw new InvalidArgumentError('a name must have at most 127 bytes and no null byte');
   }
 };
+
+/** Whether a name written as `bytes` is `text`, a name of ASCII characters: their lengths are compared first and then their bytes, so that comparing a name of any length with `text` takes at most as many steps as `text` has characters. */
+export const nameIs = (bytes: Uint8Array, text: string): boolean => {
+  if (bytes.length !== text.length) {
+    return false;
+  }
+  for (const [index, byte] of bytes.entries()) {
+    if (byte !== text.charCodeAt(index)) {
+      return false;
+    }
+  }
+  return true;
+};

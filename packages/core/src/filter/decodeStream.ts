@@ -12,6 +12,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { InflateOutput, inflateStreamInto } from '../flate/inflate.ts';
 import { cloneDictionary } from '../object/cloneObject.ts';
+import { nameIs } from '../object/nameBytes.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { contiguousStreamBytes, copyContiguousStreamBytes, readStreamBytes, streamSpans } from '../object/streamBytes.ts';
 
@@ -40,8 +41,11 @@ type PdfStream = Extract<PdfObject, { kind: 'stream' }>;
 
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
-// ISO 32000-1:2008, Table 94 gives the abbreviations for inline images; readers accept them in stream dictionaries too.
-const NAMES: ReadonlyMap<string, string> = new Map([
+// ISO 32000-1:2008, 7.4.1, Table 6: the standard filters, each written as its name; and Table 94: the abbreviations for inline images, which readers accept in stream dictionaries too. Each spelling with the filter it names.
+const FILTER_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
+  ...['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'CCITTFaxDecode', 'JBIG2Decode', 'DCTDecode', 'JPXDecode', 'Crypt'].map(
+    name => [name, name] as const,
+  ),
   ['AHx', 'ASCIIHexDecode'],
   ['A85', 'ASCII85Decode'],
   ['LZW', 'LZWDecode'],
@@ -49,7 +53,18 @@ const NAMES: ReadonlyMap<string, string> = new Map([
   ['RL', 'RunLengthDecode'],
   ['CCF', 'CCITTFaxDecode'],
   ['DCT', 'DCTDecode'],
-]);
+];
+
+/** The bytes of the longest spelling of a filter Table 6 or Table 94 gives, RunLengthDecode: a filter name longer than this names no filter this library knows. */
+export const LONGEST_FILTER_NAME = 15;
+
+/** The filter Table 6 names for a filter name written as `bytes`, abbreviations of Table 94 expanded, or undefined for any other name: compared by length and then byte by byte, without decoding the name, so that a name of any length is judged in at most LONGEST_FILTER_NAME steps a spelling. */
+export const knownFilterName = (bytes: Uint8Array): string | undefined => {
+  if (bytes.length > LONGEST_FILTER_NAME) {
+    return undefined;
+  }
+  return FILTER_SPELLINGS.find(([spelling]) => nameIs(bytes, spelling))?.[1];
+};
 
 const latin1 = (bytes: Uint8Array): string => {
   let text = '';
@@ -95,13 +110,12 @@ export interface StreamFilter {
   readonly parameters: PdfDictionaryEntries | undefined;
 }
 
-// The filter and its parameters, or the error that refuses them. Decoding also checks the filter's position.
-const filterStep = ({ filter, parameters }: FilterLink, index?: number): StreamFilter | ParseError => {
+// The filter and its parameters, or the error that refuses them, a name no filter has spelled by `spell`. Decoding also checks the filter's position.
+const filterStep = ({ filter, parameters }: FilterLink, index?: number, spell: (bytes: Uint8Array) => string = latin1): StreamFilter | ParseError => {
   if (filter?.kind !== 'name') {
     return new ParseError('a stream filter is not a name', 0, 'stream-filter');
   }
-  const written = latin1(filter.bytes);
-  const name = NAMES.get(written) ?? written;
+  const name = knownFilterName(filter.bytes) ?? spell(filter.bytes);
   // ISO 32000-1:2008, 7.4.10: "The Crypt filter shall be the first filter in the Filter array entry."
   if (name === 'Crypt' && index !== undefined && index !== 0) {
     return new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter');
@@ -146,10 +160,10 @@ const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<Stream
   });
 };
 
-/** Reads the stream's filter names and parameter dictionaries as readStreamFilters does, each parameter dictionary being the stream's own rather than a copy. */
-export const readStreamFilterChain = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> =>
+/** Reads the stream's filter names and parameter dictionaries as readStreamFilters does, each parameter dictionary being the stream's own rather than a copy, and a name that names no filter spelled by `spell`. */
+export const readStreamFilterChain = (stream: PdfStream, deref: Deref, spell: (bytes: Uint8Array) => string): ReadonlyArray<StreamFilter> =>
   resolveFilterChain(stream, deref).map(link => {
-    const step = filterStep(link);
+    const step = filterStep(link, undefined, spell);
     if (step instanceof ParseError) {
       throw step;
     }
@@ -157,7 +171,7 @@ export const readStreamFilterChain = (stream: PdfStream, deref: Deref): Readonly
   });
 
 /** Reads the stream's filter names and parameter dictionaries, without following values that a decoder would use. */
-export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> => copyFilters(readStreamFilterChain(stream, deref));
+export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> => copyFilters(readStreamFilterChain(stream, deref, latin1));
 
 type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
 
@@ -181,7 +195,7 @@ const cryptFilter = (name: PdfObject | undefined): 'identity' | 'other' | 'not-a
   if (name.kind !== 'name') {
     return 'not-a-name';
   }
-  return latin1(name.bytes) === 'Identity' ? 'identity' : 'other';
+  return nameIs(name.bytes, 'Identity') ? 'identity' : 'other';
 };
 
 // ISO 32000-1:2008, 7.3.9: a null value is the same as omitting the entry, and 7.3.10 reads a reference to a nonexistent object as null.

@@ -336,3 +336,57 @@ describe('the arrays of an image in a DeviceN space of 40 colorants', () => {
     });
   });
 });
+
+// A name of `length` bytes, each A.
+const longName = (length: number): string => `/${'A'.repeat(length)}`;
+
+// The processed bytes of a page that draws images 1 to 1,025, objects 99 + n, each with `entries` beside its others, in turn and then again, beside `objects`: as the call keeps 1,024 readings, each of the 2,050 draws reads its image's dictionary.
+const cycled = (entries: string, objects: ReadonlyArray<TestObject>): Charged => {
+  const images = Array.from({ length: 1025 }, (_, index) => ({
+    number: 100 + index,
+    body: streamBody(`/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8${entries}`, 'x'),
+  }));
+  const resources = `/XObject<<${images.map(({ number }) => `/I${String(number - 99)} ${String(number)} 0 R`).join('')}>>`;
+  const draws = [...firstImages(1025), ...firstImages(1025)].map(image => `/I${String(image)} Do`).join('\n');
+  return charged(pagePdf(resources, `q 4 0 0 4 2 2 cm\n${draws}\nQ`, [...objects, ...images]));
+};
+
+// Object 20, a name of `length` bytes, and object 21, an array of 33 references to it.
+const nameChain = (length: number): ReadonlyArray<TestObject> => [
+  { number: 20, body: longName(length) },
+  { number: 21, body: `[${'20 0 R '.repeat(33)}]` },
+];
+
+describe('the names of an image dictionary', () => {
+  // A name parses at one byte a byte, so each length adds its bytes over 15 once. Read as a filter, a name of up to 15 bytes, the length of RunLengthDecode, is within its item's 16 bytes; a longer one names no filter and is charged the bytes of it the warning quotes, at most 256: 33 × 16 = 528, 33 × 256 = 8,448.
+  it.each([
+    [16, 1 + 528],
+    [256, 241 + 8448],
+    [257, 242 + 8448],
+    [65_000, 64_985 + 8448],
+  ])('charges each of 33 Filter items naming a name of %i bytes by the bytes of it spelled, at most 256', (length, more) => {
+    const image = plainImage('/Filter 21 0 R');
+    const filters = (name: number): ReadonlyArray<TestObject> => [
+      ...image,
+      { number: 21, body: `[${'22 0 R '.repeat(33)}]` },
+      { number: 22, body: longName(name) },
+    ];
+    const reading = drawnOnce(filters(length));
+    const baseline = drawnOnce(filters(15));
+    expect({ more: reading.processed - baseline.processed, warnings: reading.warnings }).toStrictEqual({ more, warnings: [{ kind: 'image-not-drawn' }] });
+  });
+
+  it('charges 1,025 images cycled twice, each with 33 Filter items naming one name of 65,000 bytes, 8,448 bytes at each reading', () => {
+    // Against a name of 15 bytes: 64,985 more bytes parsed once, and 2,050 readings of 33 × 256 = 8,448 bytes, 17,318,400.
+    const long = cycled('/Filter 21 0 R', nameChain(65_000));
+    const short = cycled('/Filter 21 0 R', nameChain(15));
+    expect({ more: long.processed - short.processed, warnings: long.warnings.length }).toStrictEqual({ more: 17_383_385, warnings: short.warnings.length });
+  });
+
+  it('charges 1,025 images cycled twice, each with a Filter naming one name of 65,000 bytes, 256 bytes at each reading', () => {
+    // Against a name of 15 bytes: 64,985 more bytes parsed once, and 2,050 readings of 256 bytes, 524,800.
+    const long = cycled('/Filter 20 0 R', [{ number: 20, body: longName(65_000) }]);
+    const short = cycled('/Filter 20 0 R', [{ number: 20, body: longName(15) }]);
+    expect({ more: long.processed - short.processed, warnings: long.warnings.length }).toStrictEqual({ more: 589_785, warnings: short.warnings.length });
+  });
+});

@@ -6,9 +6,11 @@ import type { StreamBytes } from '../../object/streamBytes.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
-import { readStreamFilterChain } from '../../filter/decodeStream.ts';
-import { latin1, numberOf } from '../../font/fontValues.ts';
+import { LONGEST_FILTER_NAME, readStreamFilterChain } from '../../filter/decodeStream.ts';
+import { numberOf } from '../../font/fontValues.ts';
+import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
+import { MAX_QUOTED_NAME_BYTES, quotedName } from '../page/renderWarnings.ts';
 
 import { maskWords } from './imagePlan.ts';
 import { undecodableFilter } from './sampleRows.ts';
@@ -26,7 +28,7 @@ const INTERPOLATE = pdfName('Interpolate').bytes;
 const FILTER = pdfName('Filter').bytes;
 const DECODE_PARMS = pdfName('DecodeParms').bytes;
 
-/** The processed bytes each item of an image's or its mask's Filter and DecodeParms entries is charged before the entry is read, a value that is not an array counting as one item and an absent or null one as none, and each item of a Decode, colour key Mask or Matte array before its items are read (NumberArray). */
+/** The processed bytes each item of an image's or its mask's Filter and DecodeParms entries is charged before the entry is read, a value that is not an array counting as one item and an absent or null one as none, and each item of a Decode, colour key Mask or Matte array before its items are read (NumberArray). A Filter item's charge covers comparing a name of up to LONGEST_FILTER_NAME bytes with the filters' names, and spelling it when it names none; a longer name names none and is charged the bytes of it that are spelled, at most 256, before they are read (filterNames). */
 export const DESCRIPTION_ENTRY_BYTES = 16;
 
 /** The most items a sample stream's Filter or DecodeParms array may hold: MAX_FILTER_STAGES filters that decode and the identity Crypt filter, which comes first (ISO 32000-1:2008, 7.4.10), so that one more is never a chain that decodes. */
@@ -188,7 +190,15 @@ const numbersEntry = (value: PdfObject | undefined, deref: Deref): NumbersEntry 
   };
 };
 
-// The names of a stream's filters, read as readStreamFilters reads them, without copying a DecodeParms dictionary. A Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items is refused with ResourceLimitError `render-filter-stages` before either is read, and their items are charged first. `whose` names the stream for the refusal, as `its`.
+// A filter name that names no filter, as an image's warning quotes it: a name of up to LONGEST_FILTER_NAME bytes whole, within its item's DESCRIPTION_ENTRY_BYTES, and a longer one by its first 256 bytes, which are charged before they are read, so that the work of a Filter item is bounded and charged whatever the length of its name.
+const spellFilter = (bytes: Uint8Array): string => {
+  if (bytes.length > LONGEST_FILTER_NAME) {
+    currentMeter().charge(Math.min(bytes.length, MAX_QUOTED_NAME_BYTES));
+  }
+  return quotedName(bytes);
+};
+
+// The names of a stream's filters, read as readStreamFilters reads them, without copying a DecodeParms dictionary, a name that names no filter spelled as spellFilter spells it. A Filter or DecodeParms array of more than MAX_FILTER_ENTRIES items is refused with ResourceLimitError `render-filter-stages` before either is read, and their items are charged first. `whose` names the stream for the refusal, as `its`.
 const filterNames = (dictionary: PdfDictionaryEntries, data: StreamBytes, deref: Deref, whose: string): FilterNames => {
   const filters = itemCount(deref(dictionary.get(FILTER)));
   const parameters = itemCount(deref(dictionary.get(DECODE_PARMS)));
@@ -204,15 +214,8 @@ const filterNames = (dictionary: PdfDictionaryEntries, data: StreamBytes, deref:
     }
   }
   chargeItems(filters + parameters);
-  return readStreamFilterChain({ kind: 'stream', dictionary, data }, deref).map(filter => FILTER_NAMES.get(filter.name) ?? filter.name);
+  return readStreamFilterChain({ kind: 'stream', dictionary, data }, deref, spellFilter).map(filter => filter.name);
 };
-
-// The names of the filters an image may name, ISO 32000-1:2008, 7.4.1, Table 6, each held once, so that a name kept is not a string of its own built from the name's bytes.
-const FILTER_NAMES: ReadonlyMap<string, string> = new Map(
-  ['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'CCITTFaxDecode', 'JBIG2Decode', 'DCTDecode', 'JPXDecode', 'Crypt'].map(
-    name => [name, name],
-  ),
-);
 
 // A value that is present: neither absent nor null, which ISO 32000-1:2008, 7.3.9 makes equivalent to absent, as a reference to no object is.
 const present = (value: PdfObject | undefined): value is PdfObject => value !== undefined && value.kind !== 'null';
@@ -223,7 +226,7 @@ const isGrey = (space: PdfObject | undefined, deref: Deref): boolean => {
     return true;
   }
   const name = space.kind === 'array' && space.items.length === 1 ? deref(space.items[0]) : space;
-  return name?.kind === 'name' && latin1(name.bytes) === 'DeviceGray';
+  return name?.kind === 'name' && nameIs(name.bytes, 'DeviceGray');
 };
 
 const softMask = (object: Extract<PdfObject, { kind: 'stream' }>, deref: Deref): SoftMaskEntries | UndecodableMask => {
