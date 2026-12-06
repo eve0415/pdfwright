@@ -64,7 +64,7 @@ export interface RenderPageOptions {
   readonly maxPixels?: number;
   /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning. */
   readonly maxRenderBytes?: number;
-  /** The most bytes the call may process, capped by the document's own limit; beside the content and objects read and the drawing work, each warning of the content interpreter that a render warning reports is charged one byte for each UTF-16 code unit of its detail. */
+  /** The most bytes the call may process, capped by the document's own limit; beside the content and objects read and the drawing work, each warning of the content interpreter of a kind a render warning reports, repeats included, is charged one byte for each UTF-16 code unit of its detail. */
   readonly maxProcessedBytes?: number;
   /** The content operations the page may execute, counting those of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, by default 10,000,000 as for `walkPaints`; past it ResourceLimitError `max-operations` ends the page. Lowering it bounds the time spent on content that draws little or nothing, such as operators the renderer ignores, which the processed-bytes meter charges only their bytes. */
   readonly maxOperations?: number;
@@ -309,7 +309,7 @@ const operatorSubject = (detail: string): string => {
   return operator === undefined ? detail : `operator:${operator}`;
 };
 
-// Charges reading a forwarded warning to the running operation's meter before the renderer reads it: one byte for each UTF-16 code unit of its detail, which finding its subject and key reads whole, so that a page of many such warnings is charged the work of reading them beside the content that raised them.
+// Charges reading a forwarded warning to the running operation's meter before the renderer reads it: one byte for each UTF-16 code unit of its detail, which finding its subject and key reads whole, for every warning forwarded, a repeat of a kept key and one past the kept keys included, so that a page of many such warnings is charged the work of reading them beside the content that raised them.
 const chargeRead = (detail: string): void => {
   currentMeter().charge(detail.length);
 };
