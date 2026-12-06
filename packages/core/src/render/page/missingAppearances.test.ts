@@ -5,9 +5,12 @@ import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
-import { textPdfBytes } from '../../testing/textPdf.ts';
+import { textPdf, textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
+
+import { MissingAppearances } from './missingAppearances.ts';
 
 interface Spec {
   // The annotation dictionaries' entries, each numbered from 100 and listed in Annots in this order.
@@ -389,6 +392,40 @@ describe('annotations whose normal appearance is not drawn', () => {
         render({ annotations: [square], options: { annotations: 'printable' } }).warnings,
         render({ annotations: [SQUARE], options: { annotations: 'none' } }).warnings,
       ]).toStrictEqual([[], []]);
+    });
+  });
+});
+
+// Parent fields numbered from `first`, each the parent of the one before, the last holding `last` and no Parent.
+const chain = (first: number, length: number, last: string): Array<TestObject> =>
+  Array.from({ length }, (_, index) => ({
+    number: first + index,
+    body: index === length - 1 ? `<<${last}>>` : `<</Parent ${String(first + index + 1)} 0 R>>`,
+  }));
+
+describe('the field types of widgets that share parent fields', () => {
+  // Parent fields 400 to 409, each the parent of the one before, 409 of FT Sig; and 500 to 504, none with an FT. Widgets 0 and 2 enter the first chain at 400 and widget 1 at 405, widget 3 the second at 500 and widget 4 at 502; each widget is NoView and has no appearance.
+  const parents = [400, 405, 400, 500, 502];
+  const document = textPdf({
+    pages: [{ content: '', entries: `/Annots[${parents.map((_, index) => `${String(100 + index)} 0 R`).join(' ')}]` }],
+    objects: [
+      ...parents.map((parent, index) => ({ number: 100 + index, body: `<</Type/Annot/Subtype/Widget/Rect[10 10 90 90]/F 36/Parent ${String(parent)} 0 R>>` })),
+      ...chain(400, 10, '/FT/Sig'),
+      ...chain(500, 5, '/T(none)'),
+    ],
+  });
+
+  // The first chain is read once, 10 parents, by widget 0, and the second, 5 parents, by widget 3; every other widget enters at a parent already read. Read from scratch for each widget they would be 10 + 5 + 10 + 5 + 3 = 33.
+  it('reads each parent field once, its field type found or not, and reports only the widgets that are not invisible signatures', () => {
+    const appearances = new MissingAppearances(document, 0);
+    inOperation(() => {
+      for (const index of parents.keys()) {
+        appearances.add({ index, printable: true, hidden: false, contested: false, reason: 'no-normal-appearance', sequence: index });
+      }
+    });
+    expect({ read: appearances.parentsRead, warnings: appearances.warnings() }).toStrictEqual({
+      read: 15,
+      warnings: [{ reason: 'no-normal-appearance', detail: '2 annotations (Widget) have no normal appearance that can be drawn, and are not drawn' }],
     });
   });
 });

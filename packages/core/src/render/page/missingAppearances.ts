@@ -7,6 +7,8 @@ import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';
 
+import { referenceSubject } from './warningSubject.ts';
+
 const ANNOTS = pdfName('Annots').bytes;
 const SUBTYPE = pdfName('Subtype').bytes;
 const BORDER = pdfName('Border').bytes;
@@ -49,10 +51,18 @@ export class MissingAppearances {
   private readonly pageIndex: number;
   private annotations: ReadonlyArray<PdfObject> | undefined;
   private readonly tallies = new Map<Reason, Tally>();
+  private parentReads = 0;
+  // The field type of each parent field read, by its reference, undefined for one with none.
+  private readonly fieldTypes = new Map<string, string | undefined>();
 
   constructor(document: DocumentInternals, pageIndex: number) {
     this.document = document;
     this.pageIndex = pageIndex;
+  }
+
+  /** The parent fields read to find the field types of widgets, each read once in a render however many widgets share it. */
+  get parentsRead(): number {
+    return this.parentReads;
   }
 
   /** Counts the annotation an interpreter event reports, unless optional content hides it or it would draw nothing without an appearance. */
@@ -176,23 +186,39 @@ export class MissingAppearances {
   }
 
   // Table 220: FT is inheritable, so a widget without one takes its nearest parent field's; an FT of null, or referring to null or to no object, is absent (7.3.7, 7.3.10), as is one that cannot be read. A Parent chain that returns to a field already read ends the search.
+  // The type found, or none, is kept for each parent field read through a reference on the way, so that widgets sharing ancestors read each of them once in a render.
   private fieldType(widget: PdfDictionaryEntries): string | undefined {
+    const walked: Array<string> = [];
     const seen = new Set<number>();
+    let type: string | undefined;
     let field: PdfDictionaryEntries | undefined = widget;
     while (field !== undefined) {
-      const type = this.read(field.get(FIELD_TYPE));
-      if (type !== undefined && type.kind !== 'null') {
-        return nameOf(type);
+      const own = this.read(field.get(FIELD_TYPE));
+      if (own !== undefined && own.kind !== 'null') {
+        type = nameOf(own);
+        break;
       }
       const parent = field.get(PARENT);
       if (parent?.kind === 'reference') {
+        const key = referenceSubject(parent);
+        if (this.fieldTypes.has(key)) {
+          type = this.fieldTypes.get(key);
+          break;
+        }
         if (seen.has(parent.objectNumber)) {
-          return undefined;
+          break;
         }
         seen.add(parent.objectNumber);
+        walked.push(key);
+      }
+      if (parent !== undefined) {
+        this.parentReads++;
       }
       field = dictionaryOf(this.read(parent));
     }
-    return undefined;
+    for (const key of walked) {
+      this.fieldTypes.set(key, type);
+    }
+    return type;
   }
 }
