@@ -68,8 +68,4 @@ describe('the content limits a render takes', () => {
   it('draws a page of 6 glyphs at maxGlyphs 6, counting the form at each draw, and ends it at 5 with ResourceLimitError max-glyphs', () => {
     expect([outcome(glyphs, { maxGlyphs: 6 }), outcome(glyphs, { maxGlyphs: 5 })]).toStrictEqual([SQUARE, 'max-glyphs']);
   });
-
-  it.each(['maxOperations', 'maxContentBytes', 'maxGlyphs'])('reads a %s of null as absent, as the inspection entries do', name => {
-    expect(outcome(glyphs, { [name]: null })).toStrictEqual(SQUARE);
-  });
 });

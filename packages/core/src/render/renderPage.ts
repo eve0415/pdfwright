@@ -226,13 +226,10 @@ interface Checked {
   readonly content: ContentLimits;
 }
 
-// The limits of the content interpretation a caller gave, each absent where the option is absent or null, as the inspection entries read them, so that the interpretation's default applies.
+// The limits of the content interpretation a caller gave, each absent where the option is absent, so that the interpretation's default applies.
 type ContentLimits = Pick<InterpretOptions, 'maxOperations' | 'maxContentBytes' | 'maxGlyphs'>;
 
-const contentLimit = (options: RenderPageOptions, name: keyof ContentLimits): number | undefined => {
-  const given: unknown = options[name];
-  return given === null ? undefined : count(name, given);
-};
+const contentLimit = (options: RenderPageOptions, name: keyof ContentLimits): number | undefined => count(name, options[name]);
 
 // ContentLimits as contentLimits builds it, one limit at a time.
 type GivenContentLimits = { -readonly [Name in keyof ContentLimits]: ContentLimits[Name] };
@@ -428,7 +425,7 @@ const render = (
 /**
  * Renders page `pageIndex` of `document` to 8-bit sRGB pixels with straight alpha, rows top to bottom, inside one document operation: the page box chosen by `box`, rotated by the page's Rotate and scaled by its UserUnit (ISO 32000-1:2008, 14.11.2, Table 30), at the size `size` gives, with the content interpreted as the page's content streams and the chosen annotations' appearances describe it.
  * Paths, text and clips are drawn with anti-aliasing; transparency groups, soft masks, blend modes, shadings and patterns are approximated, images are drawn as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
- * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, its `argument` naming the page index or the option, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning.
+ * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, its `argument` naming the page index or the option, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning.
  */
 export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage =>
   renderPageObserved(document, pageIndex, options, () => undefined);
@@ -453,11 +450,8 @@ export const renderPageInterpreted = (
   if (typeof given !== 'object' || given === null || Array.isArray(given)) {
     throw refused('options', given, 'an object');
   }
-  // An absent or null maxProcessedBytes takes the document's limit, as processedBytesCap reads it.
-  const maxProcessedBytes: unknown = options.maxProcessedBytes;
-  if (maxProcessedBytes !== null) {
-    count('maxProcessedBytes', maxProcessedBytes);
-  }
+  // An absent maxProcessedBytes takes the document's limit, as processedBytesCap reads it; every limit option refuses null, which is not an absent limit.
+  count('maxProcessedBytes', options.maxProcessedBytes);
   try {
     return withCappedDocumentOperation(document, processedBytesCap('renderPage', options), () => {
       const parts = internalsOf(document);

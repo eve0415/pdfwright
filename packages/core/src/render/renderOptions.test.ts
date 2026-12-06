@@ -178,9 +178,12 @@ describe('renderPage option domains', () => {
     },
   );
 
-  it.each(['maxPixels', 'maxRenderBytes'])('refuses a %s of null, which is not an absent limit', name => {
-    expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));
-  });
+  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxFontBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs'])(
+    'refuses a %s of null, which is not an absent limit, naming it',
+    name => {
+      expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));
+    },
+  );
 
   it('refuses options that are not an object, an array among them, naming them', () => {
     const given = [null, 5, 'size', true, () => undefined, Symbol('options'), [], [PPI_72]];
@@ -189,10 +192,6 @@ describe('renderPage option domains', () => {
 
   it('refuses options that are not an object before the document is read', () => {
     expect(refusals([[], null], value => draw(value, {}))).toStrictEqual(refusedWith(2, 'render-options', 'options'));
-  });
-
-  it('accepts a null maxProcessedBytes as an absent limit', () => {
-    expect(pixelsOf({ size: PPI_72, maxProcessedBytes: null })).toStrictEqual(RED_SQUARE);
   });
 
   it('refuses a document this library did not load, naming it', () => {
