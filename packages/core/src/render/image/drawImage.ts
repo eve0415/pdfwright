@@ -627,7 +627,7 @@ const readColour = (
   return read;
 };
 
-// Reduces a mask of another size than its image onto its own grid; returns the placeholder when its filter cannot be decoded, else the damage that stopped it, if any.
+// Reduces a mask of another size than its image onto its own grid; returns the placeholder when its filter cannot be decoded, a limit that bounds one image stops it or damage stops it before its first row, else the damage that stopped it after some rows, if any.
 const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: Plane): Outcome | undefined => {
   const { image } = mask;
   const source = open(page, image.stream, fromDevice, image.width, image.height, 1, image.bitsPerComponent);
@@ -651,10 +651,11 @@ const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: P
       alphaRow(row, reducer.columns, source.bits, mask.decode, mask.stencil, alpha);
       reducer.add(index, zeros, alpha);
     });
-    reducer.finish();
+    // A mask none of whose rows is read gives no alpha anywhere, so nothing of the image could be drawn: the placeholder is drawn, as for an image whose own data is damaged before its first row and as for a mask of its size read row by row with it.
     if (read.damage?.kind === 'placeholder') {
-      return read.damage.warning === 'image-over-limit' ? read.damage : { kind: 'partial', why: read.damage.why, reason: read.damage.reason };
+      return read.damage;
     }
+    reducer.finish();
     return read.damage;
   } finally {
     source.rows.return?.(undefined);

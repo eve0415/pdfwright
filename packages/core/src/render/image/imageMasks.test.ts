@@ -4,7 +4,7 @@ import type { TestObject } from '../../testing/pdfBuilder.ts';
 import { describe, expect, it } from 'vitest';
 
 import { decodeJpeg } from '../../jpeg/decodeJpeg.ts';
-import { CLEAR, imageObject, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
+import { CLEAR, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 import { dcJpeg } from '../../testing/jpegFixture.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an image covers whole holds the colour drawn with the alpha drawn: source alpha 255 × 255 × a / 255 over nothing composites to alpha a and the colour itself.
@@ -132,19 +132,42 @@ describe('soft masks', () => {
     expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail: ROWS_NOT_DRAWN, reason: 'image-truncated' }]);
   });
 
-  it('draws nothing through an SMask of another size whose data ends before its first row, warning of the damage', () => {
-    // A 1 by 1 grey image of 77 drawn 2 by 1 under a 2 by 1 SMask whose data holds one of the two bytes of its row: no row of the mask is read, so its grid gives alpha 0 everywhere and the image's colours are drawn through it transparent.
-    const page = renderImagePage({
-      width: 2,
-      height: 1,
-      content: '2 0 0 1 0 0 cm /Im1 Do',
-      objects: [
-        imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(77)),
-        softMask(101, '/Width 2/Height 1/BitsPerComponent 8', Uint8Array.of(200)),
-      ],
-    });
-    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, CLEAR]));
-    expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail: ROWS_NOT_DRAWN, reason: 'image-truncated' }]);
+  // The detail of image /Im1's warning when its mask's zlib header is damaged.
+  const ZLIB_HEADER_DAMAGED: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: invalid zlib header$/u);
+  // The 2 by 2 image is drawn at its size, so the placeholder covers all four pixels; drawn through a mask none of whose rows is read, every pixel would be clear.
+  it.each([
+    // A mask of the image's size is read row by row with it: its first row needs two bytes and the data holds one.
+    [
+      'an SMask of its size whose data ends inside its first row',
+      '/SMask 101 0 R',
+      softMask(101, '/Width 2/Height 2/BitsPerComponent 8', Uint8Array.of(200)),
+      { reason: 'image-truncated' },
+    ],
+    // A mask of another size is read after the image's rows: its first row needs four bytes and the data holds three.
+    [
+      'an SMask of another size whose data ends inside its first row',
+      '/SMask 101 0 R',
+      softMask(101, '/Width 4/Height 4/BitsPerComponent 8', Uint8Array.of(200, 200, 200)),
+      { reason: 'image-truncated' },
+    ],
+    // FlateDecode data whose zlib header has a compression method of 0 rather than 8 (RFC 1950, 2.2) fails as the first row is read, with an error that carries no reason.
+    [
+      'an SMask of another size whose FlateDecode data is damaged before its first row',
+      '/SMask 101 0 R',
+      softMask(101, '/Width 4/Height 4/BitsPerComponent 8/Filter/FlateDecode', Uint8Array.of(0x70, 0x01, 0, 0)),
+      { detail: ZLIB_HEADER_DAMAGED },
+    ],
+    // A stencil Mask stream of another size: its first row needs one byte and the data holds none.
+    [
+      'a Mask stream of another size whose data ends before its first row',
+      '/Mask 101 0 R',
+      streamObject(101, '/Type/XObject/Subtype/Image/ImageMask true/Width 4/Height 4', new Uint8Array(0)),
+      { reason: 'image-truncated' },
+    ],
+  ] as const)('draws the placeholder for %s, as for an image whose own data is damaged before its first row', (_name, entry, mask, warning) => {
+    const page = drawMasked(entry, [mask]);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER], [PLACEHOLDER, PLACEHOLDER]));
+    expect(page.warnings).toStrictEqual([expect.objectContaining({ kind: 'image-damaged', ...warning })]);
   });
 
   it('ignores the Matte of the SMask of an Indexed image, whose samples are indices rather than colours', () => {
