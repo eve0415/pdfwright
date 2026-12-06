@@ -152,6 +152,32 @@ describe('the coefficients of one JPEG', () => {
         warnings: [overLimit('max-coefficient-bytes')],
       });
     });
+
+    it('warns once of a limit that one paint of an image meets in its soft mask and another in its own data', () => {
+      // The 16 by 16 JPEG with the 32 by 16 JPEG as its SMask, under maxCoefficientBytes 8, on a page 18 by 16. Drawn over 2 by 2 pixels both are decoded at an eighth: the image's 8 coefficient bytes fit and the mask's 16 do not. Drawn over 16 by 16 from x 2, the image is decoded at full scale, 512 bytes, which do not fit.
+      // Both are drawn as the placeholder, and the limit is warned of once for the image, with the detail of the paint that met it first.
+      const page = renderImagePage({
+        width: 18,
+        height: 16,
+        content: 'q 2 0 0 2 0 0 cm /Im1 Do Q q 16 0 0 16 2 0 cm /Im1 Do Q',
+        objects: [
+          imageObject(100, `${JPEG_IMAGE}/SMask 101 0 R`, PROGRESSIVE),
+          streamObject(101, '/Type/XObject/Subtype/Image/Width 32/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', WIDE),
+        ],
+        render: { maxCoefficientBytes: 8 },
+      });
+      const above = [CLEAR, CLEAR, ...Array.from({ length: 16 }, () => PLACEHOLDER)];
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+        rgba: rgbaRows(...Array.from({ length: 14 }, () => above), ...Array.from({ length: 2 }, () => Array.from({ length: 18 }, () => PLACEHOLDER))),
+        warnings: [
+          {
+            kind: 'image-over-limit',
+            detail: 'image /Im1 (100 0 R) is not drawn: its soft mask: JPEG coefficients of 16 bytes exceed maxCoefficientBytes',
+            reason: 'max-coefficient-bytes',
+          },
+        ],
+      });
+    });
   });
 });
 
