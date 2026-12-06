@@ -331,6 +331,41 @@ describe('openSampleRows', () => {
       expect(rows.result).toStrictEqual([[0x3c, 0x70]]);
     });
 
+    it('undoes PNG predictors Sub, Up, Average and Paeth tagged on successive rows, each row from the row above it undone (ISO 32000-1:2008, 7.4.4.4)', () => {
+      // 2 RGB samples a row, so the byte to the left of a component is three back. The rows are 10 20 30 40 60 90, 12 25 33 50 70 80, 100 90 80 100 50 90 and 101 95 70 120 40 45.
+      // Sub (1): 10 20 30, then 40 − 10, 60 − 20 and 90 − 30. Up (2): row 1 less row 0, 2 5 3 10 10 and 80 − 90 = 246.
+      // Average (3): less floor((left + above) / 2), where the left of the first sample is 0: 100 − 6, 90 − 12, 80 − 16, then 100 − 75, 50 − 80 = 226 and 90 − 80. Rounding the average up instead would give 90 − 13 for the second byte.
+      // Paeth (4): the first sample predicts from above, its left and upper left being 0: 101 − 100, 95 − 90, 70 − 80 = 246; the second picks the left 101 for red, the above 50 for green and the upper left 80 for blue: 19, 246 and 45 − 80 = 221.
+      const encoded = flate([1, 10, 20, 30, 30, 40, 60, 2, 2, 5, 3, 10, 10, 246, 3, 94, 78, 64, 25, 226, 10, 4, 1, 5, 246, 19, 246, 221]);
+      const { internals, streams } = load([
+        { dictionary: '/Width 2/Height 4/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 3/Columns 2>>', data: encoded },
+      ]);
+      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 4, channels: 3, bits: 8 })))));
+      expect(rows.result).toStrictEqual([
+        [10, 20, 30, 40, 60, 90],
+        [12, 25, 33, 50, 70, 80],
+        [100, 90, 80, 100, 50, 90],
+        [101, 95, 70, 120, 40, 45],
+      ]);
+    });
+
+    it('undoes Paeth on every row of a stream, each row predicted from the row above as undone', () => {
+      // The rows 10 20 30 40 60 90, 60 88 33 20 30 35 and 100 90 80 100 50 90, all tagged Paeth (4), 2 RGB samples a row. With p = left + above − upper left, the predictor is whichever of left, above and upper left is nearest p, in that order on a tie.
+      // Row 0: above and upper left are 0, so each byte predicts from its left: 10 20 30 30 40 60.
+      // Row 1: the first sample predicts from above, 50 68 3; the second from its left for red and green, 20 − 60 = 216 and 30 − 88 = 198, and from above for blue, 35 − 90 = 201.
+      // Row 2: the first sample from above, 40 2 47; the second from the upper left 60 for red (p = 100 + 20 − 60 = 60), from above 30 for green (p = 32) and from its left 80 for blue (p = 82): 40, 20 and 10.
+      const encoded = flate([4, 10, 20, 30, 30, 40, 60, 4, 50, 68, 3, 216, 198, 201, 4, 40, 2, 47, 40, 20, 10]);
+      const { internals, streams } = load([
+        { dictionary: '/Width 2/Height 3/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 14/Colors 3/Columns 2>>', data: encoded },
+      ]);
+      const rows = measured(() => drain(rowsOf(openSampleRows(internals, at(streams, 0), optionsOf({ width: 2, height: 3, channels: 3, bits: 8 })))));
+      expect(rows.result).toStrictEqual([
+        [10, 20, 30, 40, 60, 90],
+        [60, 88, 33, 20, 30, 35],
+        [100, 90, 80, 100, 50, 90],
+      ]);
+    });
+
     it("reserves five predictor rows and three bytes while the rows are read, refused past the memory's room and released when the iterator is returned", () => {
       // A predictor row of 2 RGB samples is 6 bytes, so 5 × 6 + 3 = 33 bytes are held.
       const dictionary = '/Width 2/Height 2/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 3/Columns 2>>';

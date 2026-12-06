@@ -1,0 +1,184 @@
+import type { Rgba } from '../../testing/imagePage.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { CLEAR, imageObject, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
+
+// Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an image covers whole holds the colour drawn with the alpha drawn: source alpha 255 × 255 × a / 255 over nothing composites to alpha a and the colour itself.
+
+// 2 by 2 RGB samples, rows top to bottom.
+const COLOURS = [
+  [200, 100, 50],
+  [30, 60, 90],
+  [120, 180, 240],
+  [250, 10, 130],
+] as const;
+const SAMPLES = Uint8Array.from(COLOURS.flat());
+
+const withAlpha = ([red, green, blue]: readonly [number, number, number], alpha: number): Rgba => [red, green, blue, alpha];
+
+// Image 100, the 2 by 2 RGB samples with the entries `entries`, drawn at its size beside `objects`.
+const drawMasked = (entries: string, objects: ReadonlyArray<TestObject>, samples: Uint8Array = SAMPLES) =>
+  renderImagePage({
+    width: 2,
+    height: 2,
+    content: '2 0 0 2 0 0 cm /Im1 Do',
+    objects: [imageObject(100, `/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8${entries}`, samples), ...objects],
+  });
+
+// The colour 200 100 50 at `alpha`, clear where it is 0.
+const orange = (alpha: number): Rgba => (alpha === 0 ? CLEAR : [200, 100, 50, alpha]);
+
+const softMask = (number: number, entries: string, data: Uint8Array): TestObject =>
+  streamObject(number, `/Type/XObject/Subtype/Image/ColorSpace/DeviceGray${entries}`, data);
+
+describe('soft masks', () => {
+  it('takes each sample alpha from an SMask of the image size (ISO 32000-1:2008, 11.6.5.3)', () => {
+    // A sample of alpha 0 adds nothing, so its pixel stays clear.
+    const page = drawMasked('/SMask 101 0 R', [softMask(101, '/Width 2/Height 2/BitsPerComponent 8', Uint8Array.of(255, 77, 0, 200))]);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 77)], [CLEAR, withAlpha(COLOURS[3], 200)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('removes the Matte the colours were blended with, in each component, clamped to the codes', () => {
+    // The Matte 0.2 0.6 1 is the codes m = 51, 153 and 255, and a stored component c′ of a sample of alpha a is c = m + (c′ − m) × 255 / a.
+    // Alpha 77, c′ 100 120 230: 51 + 49 × 255 / 77 = 213.27 → 213, 153 − 33 × 255 / 77 = 43.71 → 44, 255 − 25 × 255 / 77 = 172.21 → 172.
+    // Alpha 200, c′ 240 200 250: 51 + 189 × 1.275 = 291.98, clamped to 255; 153 + 47 × 1.275 = 212.93 → 213; 255 − 5 × 1.275 = 248.63 → 249.
+    // Alpha 255 keeps its colour, and alpha 0 draws nothing. Ignoring the Matte would draw the stored colours.
+    const stored = Uint8Array.of(200, 100, 50, 100, 120, 230, 120, 180, 240, 240, 200, 250);
+    const page = drawMasked('/SMask 101 0 R', [softMask(101, '/Width 2/Height 2/BitsPerComponent 8/Matte[0.2 0.6 1]', Uint8Array.of(255, 77, 0, 200))], stored);
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows(
+        [
+          [200, 100, 50, 255],
+          [213, 44, 172, 77],
+        ],
+        [CLEAR, [255, 213, 249, 200]],
+      ),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('rounds the alpha of a 16-bit SMask to the nearest level rather than taking its high byte', () => {
+    // s / 65535 × 255 rounded: 0x0081 is 0.502, alpha 1, where its high byte is 0; 0xFF00 is 254.008, alpha 254, where its high byte is 255; 0x4CCD is 76.502, alpha 77, where its high byte is 76.
+    const page = drawMasked('/SMask 101 0 R', [
+      softMask(101, '/Width 2/Height 2/BitsPerComponent 16', Uint8Array.of(0x00, 0x81, 0xff, 0x00, 0x4c, 0xcd, 0xff, 0xff)),
+    ]);
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([withAlpha(COLOURS[0], 1), withAlpha(COLOURS[1], 254)], [withAlpha(COLOURS[2], 77), withAlpha(COLOURS[3], 255)]),
+    );
+  });
+
+  it('reduces an SMask of another size onto its own grid and ignores its Matte', () => {
+    // A 1 by 1 image drawn 4 by 4 under a 4 by 4 SMask: each pixel centre falls on one mask cell, so each pixel has the image's colour and that cell's alpha.
+    // Removing the Matte 0 0 0 would draw 200 × 255 / 50 and so on, clamped to 255, where the mask is 50.
+    const mask = [0, 50, 100, 150, 200, 250, 30, 60, 90, 120, 180, 210, 240, 15, 45, 75];
+    const page = renderImagePage({
+      width: 4,
+      height: 4,
+      content: '4 0 0 4 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(200, 100, 50)),
+        softMask(101, '/Width 4/Height 4/BitsPerComponent 8/Matte[0 0 0]', Uint8Array.from(mask)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows(...[0, 1, 2, 3].map(row => mask.slice(row * 4, row * 4 + 4).map(orange))));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it("composites each pixel over the backdrop at the paint's alpha × coverage × the pixel's alpha / 255", () => {
+    // The backdrop is the opaque fill 0 51 255, the paint's alpha round(0.3 × 255) = 77, and the clip x 0 to 1.5 covers the second pixel by half, coverage 128; the SMask gives the samples 200 100 50 and 30 60 90 the alphas 255 and 200.
+    // Over an opaque backdrop B a channel is (C × s + B × (65025 − s)) / 65025 rounded half up, with s = 77 × coverage × alpha / 255 unrounded.
+    // First pixel: s = 77 × 255 = 19,635, so red is 200 × 19,635 / 65,025 = 60.39 → 60, green (100 × 19,635 + 51 × 45,390) / 65,025 = 65.80 → 66 and blue 193.10 → 193.
+    // Second pixel: s = 77 × 128 × 200 / 255 = 7,730.2, so red is 3.57 → 4, green 52.07 → 52 and blue 235.38 → 235.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '0 0.2 1 rg 0 0 2 1 re f /Faint gs 0 0 1.5 1 re W n 2 0 0 1 0 0 cm /Im1 Do',
+      resources: '/XObject<</Im1 100 0 R>>/ExtGState<</Faint<</ca 0.3>>>>',
+      objects: [
+        imageObject(100, '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(200, 100, 50, 30, 60, 90)),
+        softMask(101, '/Width 2/Height 1/BitsPerComponent 8', Uint8Array.of(255, 200)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([
+        [60, 66, 193, 255],
+        [4, 52, 235, 255],
+      ]),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('uses the SMask of an image that also has a Mask (ISO 32000-1:2008, 8.9.5, Table 89)', () => {
+    // The Mask stream is all ones, which would paint nothing.
+    const page = drawMasked('/SMask 101 0 R/Mask 102 0 R', [
+      softMask(101, '/Width 2/Height 2/BitsPerComponent 8', Uint8Array.of(255, 77, 0, 200)),
+      streamObject(102, '/Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 2', Uint8Array.of(0xc0, 0xc0)),
+    ]);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 77)], [CLEAR, withAlpha(COLOURS[3], 200)]));
+  });
+});
+
+describe('Mask streams', () => {
+  it.each([
+    // The bits 0 1 over 1 0 are 0x40 0x80: a decoded 0 paints (ISO 32000-1:2008, 8.9.6.3), so the samples at the top left and bottom right are drawn.
+    ['paints where the decoded mask sample is 0', '', [true, false, false, true]],
+    // Decode [1 0] maps the bit 1 to 0, so the other two are drawn.
+    ['paints where Decode [1 0] maps the mask sample to 0', '/Decode[1 0]', [false, true, true, false]],
+  ] as const)('%s', (_name, decode, painted) => {
+    const page = drawMasked('/Mask 101 0 R', [
+      streamObject(101, `/Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 2${decode}`, Uint8Array.of(0x40, 0x80)),
+    ]);
+    const pixels = COLOURS.map((colour, index) => (painted[index] === true ? withAlpha(colour, 255) : CLEAR));
+    expect([...page.rgba]).toStrictEqual(rgbaRows(pixels.slice(0, 2), pixels.slice(2)));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('reduces a Mask stream of another size onto its own grid', () => {
+    // A 1 by 1 image drawn 2 by 2 under a 2 by 2 stencil whose bits 1 0 over 0 1 paint the top right and bottom left.
+    const page = renderImagePage({
+      width: 2,
+      height: 2,
+      content: '2 0 0 2 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Mask 101 0 R', Uint8Array.of(200, 100, 50)),
+        streamObject(101, '/Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 2', Uint8Array.of(0x80, 0x40)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, [200, 100, 50, 255]], [[200, 100, 50, 255], CLEAR]));
+  });
+});
+
+describe('colour key masks', () => {
+  it('masks each sample whose raw components all lie in the ranges, compared before Decode (ISO 32000-1:2008, 8.9.6.4)', () => {
+    // The key masks red 100 to 120, any green and blue 40 to 60, inclusive. Top row: 120 0 40 is masked at both limits, 121 0 40 is one past red's maximum and 99 0 40 one below its minimum.
+    // Bottom row: 100 9 60 is masked at red's minimum and blue's maximum, 100 9 61 is one past blue's maximum and 110 9 39 one below blue's minimum.
+    // The samples drawn are inverted by Decode [1 0 1 0 1 0]: 255 − each component. Compared after Decode, no sample would be masked.
+    const page = renderImagePage({
+      width: 3,
+      height: 2,
+      content: '3 0 0 2 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(
+          100,
+          '/Width 3/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Decode[1 0 1 0 1 0]/Mask[100 120 0 255 40 60]',
+          Uint8Array.of(120, 0, 40, 121, 0, 40, 99, 0, 40, 100, 9, 60, 100, 9, 61, 110, 9, 39),
+        ),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, [134, 255, 215, 255], [156, 255, 215, 255]], [CLEAR, [155, 246, 194, 255], [145, 246, 216, 255]]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('ignores a colour key that is not two numbers for each component, with a warning', () => {
+    const page = drawMasked('/Mask[0 255 0 255]', []);
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([withAlpha(COLOURS[0], 255), withAlpha(COLOURS[1], 255)], [withAlpha(COLOURS[2], 255), withAlpha(COLOURS[3], 255)]),
+    );
+    expect(page.warnings).toStrictEqual([
+      { kind: 'image-damaged', detail: 'image /Im1 (100 0 R) is damaged: its colour key Mask is not two numbers for each colour component, so it is ignored' },
+    ]);
+  });
+});
