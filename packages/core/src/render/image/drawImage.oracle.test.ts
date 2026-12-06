@@ -1,0 +1,645 @@
+import type { TestObject } from '@pdfwright/core/testing';
+
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { deflateZlib, loadDocument } from '@pdfwright/core';
+import { renderPage } from '@pdfwright/core/render';
+import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
+import { describe, expect, it } from 'vitest';
+
+import { magick, runChecked, runText } from '../../../../../scripts/readerOracle.ts';
+import { defaultCmykProfile } from '../colour/defaultCmykProfile.ts';
+
+// Every page here is drawn at 144 pixels per inch, two pixels to the point, so that an image placed on a half-point grid starts on a pixel boundary in every renderer.
+const PPI = 144;
+
+type Engine = 'gs' | 'mutool' | 'pdftoppm';
+const ENGINES: ReadonlyArray<Engine> = ['gs', 'mutool', 'pdftoppm'];
+
+/** A rendered page as packed 8-bit R, G, B samples, rows from the top. */
+interface RgbImage {
+  readonly width: number;
+  readonly height: number;
+  readonly rgb: Uint8Array;
+}
+
+interface EngineOptions {
+  /** ICC profile bytes Ghostscript takes as the default DeviceCMYK profile. MuPDF, built without ICC support, has none, and Poppler 25.03 refuses the built-in profile as not an input profile, so neither is given one and neither is compared on CMYK. */
+  readonly cmykProfile?: Uint8Array;
+  /** Ghostscript converts device colours through the first output intent; Poppler and MuPDF read none. */
+  readonly outputIntent?: boolean;
+}
+
+// A binary PPM with 8-bit samples; Ghostscript writes a comment line after the magic number, and exactly one whitespace byte follows the maxval.
+const parsePpm = (bytes: Uint8Array): RgbImage => {
+  const header = /^P6\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+255\s/u.exec(new TextDecoder('latin1').decode(bytes.subarray(0, 256)));
+  if (header === null) {
+    throw new Error('the renderer wrote no 8-bit binary PPM');
+  }
+  const [width, height] = [Number(header[1]), Number(header[2])];
+  const rgb = bytes.slice(header[0].length);
+  if (rgb.length !== width * height * 3) {
+    throw new Error(`a ${String(width)} by ${String(height)} PPM holds ${String(rgb.length)} sample bytes`);
+  }
+  return { width, height, rgb };
+};
+
+// Page 1 of `pdf`, with each renderer's anti-aliasing on, overprint simulation off and the CropBox as the image. Ghostscript's ppmraw device writes the same samples as png16m without a PNG to decode. Only the exit code is read: MuPDF warns on standard error on every run that it has no ICC support.
+const renderWith = async (engine: Engine, pdf: Uint8Array, options: EngineOptions = {}): Promise<RgbImage> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-image-'));
+  const input = path.join(directory.path, 'page.pdf');
+  const output = path.join(directory.path, 'page.ppm');
+  await writeFile(input, pdf);
+  const profile = path.join(directory.path, 'cmyk.icc');
+  if (options.cmykProfile !== undefined) {
+    await writeFile(profile, options.cmykProfile);
+  }
+  if (engine === 'gs') {
+    await runChecked('gs', [
+      '-q',
+      '-dSAFER',
+      '-dBATCH',
+      '-dNOPAUSE',
+      '-sDEVICE=ppmraw',
+      `-r${String(PPI)}`,
+      '-dGraphicsAlphaBits=4',
+      '-dTextAlphaBits=4',
+      '-dOverprint=/disable',
+      '-dFirstPage=1',
+      '-dLastPage=1',
+      '-dUseCropBox',
+      ...(options.cmykProfile === undefined ? [] : [`-sDefaultCMYKProfile=${profile}`]),
+      // This Ghostscript has no UseOutputIntent switch; UsePDFX3Profile names the output intent by its index.
+      ...(options.outputIntent === true ? ['-dUsePDFX3Profile=0'] : []),
+      `-sOutputFile=${output}`,
+      input,
+    ]);
+  } else if (engine === 'mutool') {
+    await runChecked('mutool', ['draw', '-q', '-r', String(PPI), '-b', 'CropBox', '-c', 'rgb', '-O', '0', '-A', '8', '-F', 'pnm', '-o', output, input, '1']);
+  } else {
+    await runChecked('pdftoppm', [
+      '-r',
+      String(PPI),
+      '-f',
+      '1',
+      '-l',
+      '1',
+      '-singlefile',
+      '-cropbox',
+      input,
+      // pdftoppm appends .ppm to this prefix.
+      path.join(directory.path, 'page'),
+    ]);
+  }
+  return parsePpm(new Uint8Array(await readFile(output)));
+};
+
+// The page as renderPage draws it on paper at 144 pixels per inch, its alpha dropped after checking that every pixel is opaque and that no image was left undrawn.
+const rendered = (pdf: Uint8Array): RgbImage => {
+  const page = renderPage(loadDocument(pdf), 0, { size: { kind: 'resolution', pixelsPerInch: PPI } });
+  if (page.warnings.length > 0) {
+    throw new Error(`renderPage warned: ${JSON.stringify(page.warnings)}`);
+  }
+  const rgb = new Uint8Array(page.width * page.height * 3);
+  for (let pixel = 0; pixel < page.width * page.height; pixel++) {
+    if (page.rgba[pixel * 4 + 3] !== 255) {
+      throw new Error(`renderPage left pixel ${String(pixel)} not opaque on paper`);
+    }
+    rgb.set(page.rgba.subarray(pixel * 4, pixel * 4 + 3), pixel * 3);
+  }
+  return { width: page.width, height: page.height, rgb };
+};
+
+/** A rectangle of pixels, right and bottom exclusive. */
+interface PixelRect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+// The largest channel difference between two images over the pixels of `rects`.
+const largestDifference = (left: RgbImage, right: RgbImage, rects: ReadonlyArray<PixelRect>): number => {
+  expect([right.width, right.height]).toStrictEqual([left.width, left.height]);
+  let largest = 0;
+  for (const rect of rects) {
+    for (let y = rect.top; y < rect.bottom; y++) {
+      for (let x = rect.left; x < rect.right; x++) {
+        for (let channel = 0; channel < 3; channel++) {
+          const at = (y * left.width + x) * 3 + channel;
+          largest = Math.max(largest, Math.abs((left.rgb[at] ?? Number.NaN) - (right.rgb[at] ?? Number.NaN)));
+        }
+      }
+    }
+  }
+  return largest;
+};
+
+// The largest channel difference between the pixels of each rect and the colour expected for it.
+const largestFrom = (image: RgbImage, rects: ReadonlyArray<PixelRect>, expected: ReadonlyArray<ReadonlyArray<number>>): number => {
+  let largest = 0;
+  for (const [index, rect] of rects.entries()) {
+    for (let y = rect.top; y < rect.bottom; y++) {
+      for (let x = rect.left; x < rect.right; x++) {
+        for (let channel = 0; channel < 3; channel++) {
+          const value = image.rgb[(y * image.width + x) * 3 + channel] ?? Number.NaN;
+          largest = Math.max(largest, Math.abs(value - (expected[index]?.[channel] ?? Number.NaN)));
+        }
+      }
+    }
+  }
+  return largest;
+};
+
+// A copy of `image` with the rows inside `rect` reversed, the image a renderer that drew row 0 at the bottom of the unit square would give there.
+const flippedWithin = (image: RgbImage, rect: PixelRect): RgbImage => {
+  const rgb = image.rgb.slice();
+  for (let y = rect.top; y < rect.bottom; y++) {
+    const from = (rect.top + rect.bottom - 1 - y) * image.width;
+    rgb.set(image.rgb.subarray((from + rect.left) * 3, (from + rect.right) * 3), (y * image.width + rect.left) * 3);
+  }
+  return { ...image, rgb };
+};
+
+// The measured differences past `tolerance`, so that a failing assertion that none are names every comparison that missed and by how much.
+const beyond = (measured: Readonly<Record<string, number>>, tolerance: number): Array<[string, number]> =>
+  Object.entries(measured).filter(([, value]) => !(value <= tolerance));
+
+// The figures each comparison measured, written to standard output so that a run shows how far inside its tolerance each one lies.
+const report = (what: string, measured: Readonly<Record<string, number>>): void => {
+  process.stdout.write(`${what}: ${JSON.stringify(measured)}\n`);
+};
+
+/** Image samples packed as an image XObject stores them: rows from the top, each padded to a whole byte, components interleaved, most significant bit first and 16-bit samples high byte first (ISO 32000-1:2008, 8.9.3). */
+const pack = (width: number, height: number, components: number, bits: number, sample: (x: number, y: number, component: number) => number): Uint8Array => {
+  const rowBytes = Math.ceil((width * components * bits) / 8);
+  const bytes = new Uint8Array(rowBytes * height);
+  for (let y = 0; y < height; y++) {
+    let bit = 0;
+    for (let x = 0; x < width; x++) {
+      for (let component = 0; component < components; component++) {
+        const value = sample(x, y, component);
+        for (let shift = bits - 1; shift >= 0; shift--) {
+          if (((value >> shift) & 1) === 1) {
+            const at = y * rowBytes + (bit >> 3);
+            bytes[at] = (bytes[at] ?? 0) | (0x80 >> (bit & 7));
+          }
+          bit++;
+        }
+      }
+    }
+  }
+  return bytes;
+};
+
+/** One image on a test page: its samples, how each sample maps to device pixels, and what is painted under and before it. */
+interface ImageFixture {
+  readonly name: string;
+  /** Samples across and down. */
+  readonly width: number;
+  readonly height: number;
+  /** The image dictionary's entries other than Type, Subtype, Width, Height, Filter, Length and SMask. */
+  readonly dictionary: string;
+  /** The samples as stored, before any filter. */
+  readonly data: Uint8Array;
+  /** DCTDecode for data that is already a JPEG file, FlateDecode through this repository's encoder otherwise. */
+  readonly filter?: 'dct' | 'flate';
+  /** Device pixels a sample covers across and down; 1 by default. */
+  readonly scale?: { readonly x: number; readonly y: number };
+  /** A soft mask of the image's own size: its dictionary entries other than the ones above, and its samples. */
+  readonly smask?: { readonly dictionary: string; readonly data: Uint8Array };
+  /** A DeviceRGB colour painted over the image's whole area before it, so that what the image leaves unpainted or partly painted shows over a colour that is not paper. */
+  readonly backdrop?: ReadonlyArray<number>;
+  /** Operators run before the image is drawn, such as the fill colour a stencil mask paints. */
+  readonly before?: string;
+}
+
+/** A page of fixtures side by side, and the device pixels each covers. */
+interface FixturePage {
+  readonly pdf: Uint8Array;
+  readonly areas: ReadonlyArray<PixelRect>;
+}
+
+// The fixtures placed left to right 5 points apart with their bottoms 5 points up; every size and position is a whole number of pixels, so each sample's edges fall on pixel boundaries wherever the scale is whole.
+const fixturePage = (
+  fixtures: ReadonlyArray<ImageFixture>,
+  extra: { readonly catalog?: string; readonly objects?: ReadonlyArray<TestObject> } = {},
+): FixturePage => {
+  const sizes = fixtures.map(({ width, height, scale = { x: 1, y: 1 } }) => ({ x: width * scale.x, y: height * scale.y }));
+  const pageWidth = 5 + sizes.reduce((sum, size) => sum + size.x / 2 + 5, 0);
+  const pageHeight = 10 + Math.max(...sizes.map(size => size.y / 2));
+  const objects: Array<TestObject> = [];
+  const content: Array<string> = [];
+  const areas: Array<PixelRect> = [];
+  let left = 5;
+  for (const [index, fixture] of fixtures.entries()) {
+    const size = sizes[index] ?? { x: 0, y: 0 };
+    const [w, h] = [size.x / 2, size.y / 2];
+    const number = 10 + index * 2;
+    const encoded = fixture.filter === 'dct' ? fixture.data : deflateZlib(fixture.data);
+    const smask = fixture.smask === undefined ? '' : `/SMask ${String(number + 1)} 0 R`;
+    objects.push({
+      number,
+      body: streamBody(
+        `/Type/XObject/Subtype/Image/Width ${String(fixture.width)}/Height ${String(fixture.height)}${fixture.dictionary}${smask}/Filter/${fixture.filter === 'dct' ? 'DCTDecode' : 'FlateDecode'}`,
+        latin1Text(encoded),
+      ),
+    });
+    if (fixture.smask !== undefined) {
+      objects.push({
+        number: number + 1,
+        body: streamBody(
+          `/Type/XObject/Subtype/Image/Width ${String(fixture.width)}/Height ${String(fixture.height)}${fixture.smask.dictionary}/Filter/FlateDecode`,
+          latin1Text(deflateZlib(fixture.smask.data)),
+        ),
+      });
+    }
+    const backdrop = fixture.backdrop === undefined ? '' : `${fixture.backdrop.join(' ')} rg ${String(left)} 5 ${String(w)} ${String(h)} re f `;
+    content.push(`q ${backdrop}${fixture.before ?? ''} ${String(w)} 0 0 ${String(h)} ${String(left)} 5 cm /I${String(index)} Do Q`);
+    areas.push({ left: left * 2, top: (pageHeight - 5 - h) * 2, right: (left + w) * 2, bottom: (pageHeight - 5) * 2 });
+    left += w + 5;
+  }
+  const xobjects = fixtures.map((_, index) => `/I${String(index)} ${String(10 + index * 2)} 0 R`).join('');
+  const pdf = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: `<</Type/Catalog/Pages 2 0 R${extra.catalog ?? ''}>>` },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${String(pageWidth)} ${String(pageHeight)}]/Contents 4 0 R/Resources<</XObject<<${xobjects}>>>>>>`,
+        },
+        { number: 4, body: streamBody('', content.join('\n')) },
+        ...objects,
+        ...(extra.objects ?? []),
+      ],
+    },
+  ]).bytes;
+  return { pdf, areas };
+};
+
+// A rect one pixel in from each edge of `rect`, leaving out the pixels a renderer may anti-alias or snap at the image's edge.
+const interior = ({ left, top, right, bottom }: PixelRect): PixelRect => ({ left: left + 1, top: top + 1, right: right - 1, bottom: bottom - 1 });
+
+const fixturePath = (name: string): string => fileURLToPath(new URL(`../../../../../tests/fixtures/icc/${name}`, import.meta.url));
+
+const BUILT_IN = defaultCmykProfile().bytes;
+
+// Ramps in which each sample depends on both coordinates in a way no reflection preserves, so that a vertical or horizontal flip, a transposition or a row read with the wrong stride lands other values on most pixels.
+const GRAY_8: ImageFixture = {
+  name: '8-bit DeviceGray',
+  width: 24,
+  height: 14,
+  dictionary: '/ColorSpace/DeviceGray/BitsPerComponent 8',
+  data: pack(24, 14, 1, 8, (x, y) => (31 + 9 * x + 17 * y + ((x * y) % 7)) % 256),
+};
+
+const RGB_8: ImageFixture = {
+  name: '8-bit DeviceRGB',
+  width: 20,
+  height: 12,
+  dictionary: '/ColorSpace/DeviceRGB/BitsPerComponent 8',
+  data: pack(20, 12, 3, 8, (x, y, c) => [(20 + 11 * x + 3 * y) % 256, (200 - 7 * x + 19 * y + 256) % 256, (60 + 5 * x * y) % 256][c] ?? 0),
+};
+
+// The low byte of each 16-bit sample is far from its high byte, so a renderer that read the bytes the wrong way round, or took the low byte, would draw other levels.
+const high16 = (x: number, y: number, c: number): number => (40 + 13 * x + 23 * y + 71 * c) % 256;
+const RGB_16: ImageFixture = {
+  name: '16-bit DeviceRGB',
+  width: 18,
+  height: 10,
+  dictionary: '/ColorSpace/DeviceRGB/BitsPerComponent 16',
+  data: pack(18, 10, 3, 16, (x, y, c) => {
+    const high = high16(x, y, c);
+    return high * 256 + ((high * 37 + 101) % 256);
+  }),
+};
+
+// 18 two-bit samples fill 4.5 bytes, so each row is padded and a renderer that ignored the padding would shift every row after the first.
+const GRAY_2: ImageFixture = {
+  name: '2-bit DeviceGray',
+  width: 18,
+  height: 9,
+  dictionary: '/ColorSpace/DeviceGray/BitsPerComponent 2',
+  data: pack(18, 9, 1, 2, (x, y) => (x + 3 * y + ((x * y) >> 2)) % 4),
+};
+
+// Six palette entries of distinct, unequal channels, read as 4-bit indices from rows of 6.5 bytes.
+const PALETTE = [
+  [230, 40, 10],
+  [20, 180, 60],
+  [50, 70, 220],
+  [250, 210, 30],
+  [120, 30, 160],
+  [10, 10, 10],
+];
+const INDEXED_4: ImageFixture = {
+  name: '4-bit Indexed over DeviceRGB',
+  width: 13,
+  height: 11,
+  dictionary: `/ColorSpace[/Indexed/DeviceRGB 5<${PALETTE.flat()
+    .map(byte => byte.toString(16).padStart(2, '0'))
+    .join('')}>]/BitsPerComponent 4`,
+  data: pack(13, 11, 1, 4, (x, y) => (x + 3 * y + (y >> 2)) % 6),
+};
+
+const CMYK_8: ImageFixture = {
+  name: '8-bit DeviceCMYK',
+  width: 16,
+  height: 12,
+  dictionary: '/ColorSpace/DeviceCMYK/BitsPerComponent 8',
+  data: pack(16, 12, 4, 8, (x, y, c) => [(77 + 9 * x) % 256, (153 + 7 * y) % 256, (26 + 5 * x + 3 * y) % 256, (13 + 4 * y) % 120][c] ?? 0),
+};
+
+// An RGB image whose soft mask rises across and down at different rates, drawn over a blue backdrop, so that the mask's rows read upside down or its alpha applied to the backdrop instead of the image would draw other colours.
+const SMASKED: ImageFixture = {
+  name: '8-bit DeviceRGB with a soft mask',
+  width: 22,
+  height: 10,
+  dictionary: '/ColorSpace/DeviceRGB/BitsPerComponent 8',
+  data: pack(22, 10, 3, 8, (x, y, c) => [(240 - 5 * x) % 256, (30 + 9 * y) % 256, (90 + 4 * x + 6 * y) % 256][c] ?? 0),
+  smask: { dictionary: '/ColorSpace/DeviceGray/BitsPerComponent 8', data: pack(22, 10, 1, 8, (x, y) => (25 + 10 * x + 17 * y) % 256) },
+  backdrop: [0.1, 0.3, 0.8],
+};
+
+// A stencil of 21 samples a row, padded to 3 bytes, painting an orange over green; sample 0 paints under the default Decode (ISO 32000-1:2008, 8.9.6.2).
+const STENCIL: ImageFixture = {
+  name: 'a 1-bit stencil mask',
+  width: 21,
+  height: 11,
+  dictionary: '/ImageMask true/BitsPerComponent 1',
+  data: pack(21, 11, 1, 1, (x, y) => ((x * 3 + y * 5 + ((x * y) % 3)) % 7 < 3 ? 0 : 1)),
+  backdrop: [0.2, 0.6, 0.4],
+  before: '0.85 0.35 0.1 rg',
+};
+
+const ONE_TO_ONE = [GRAY_8, RGB_8, RGB_16, GRAY_2, INDEXED_4, CMYK_8, SMASKED, STENCIL];
+const DEVICE_RGB_AND_GRAY = new Set([GRAY_8, RGB_8, RGB_16, GRAY_2]);
+
+const NO_RECT: PixelRect = { left: 0, top: 0, right: 0, bottom: 0 };
+
+// The page drawn by each of the three renderers with the same options.
+const renderEach = async (pdf: Uint8Array, options: EngineOptions = {}): Promise<Record<Engine, RgbImage>> => {
+  const [gs, mutool, pdftoppm] = await Promise.all([renderWith('gs', pdf, options), renderWith('mutool', pdf, options), renderWith('pdftoppm', pdf, options)]);
+  return { gs, mutool, pdftoppm };
+};
+
+// Poppler 25.03 draws an image whose edges fall on pixel boundaries over one more device pixel across and down than the image covers, resampling it to fit (a 24 by 14 sample image drawn one to one covers 25 by 15 pixels), so it agrees with no renderer pixel for pixel on an image drawn one to one, and moves the edges of blocks in a reduced or enlarged image by up to one pixel. It is compared only inside blocks of one colour, 2 pixels in from their edges.
+const POPPLER_MARGIN = 2;
+
+describe('images drawn one sample to a device pixel', () => {
+  const { pdf, areas } = fixturePage(ONE_TO_ONE);
+  const rects = areas.map(interior);
+
+  it('draws each image within 3 levels of Ghostscript on every pixel inside its edge, which a vertical flip of it would miss', async () => {
+    const ours = rendered(pdf);
+    const gs = await renderWith('gs', pdf, { cmykProfile: BUILT_IN });
+    const measured = Object.fromEntries(ONE_TO_ONE.map((fixture, index) => [fixture.name, largestDifference(ours, gs, rects.slice(index, index + 1))]));
+    const flipped = Object.fromEntries(
+      ONE_TO_ONE.map((fixture, index) => {
+        const rect = rects[index] ?? NO_RECT;
+        return [fixture.name, largestDifference(flippedWithin(ours, rect), gs, [rect])];
+      }),
+    );
+    report('one to one against Ghostscript', measured);
+    report('one to one, flipped, against Ghostscript', flipped);
+    // 3 levels: each sample lands on one device pixel in both renderers, so what remains is colour conversion (Ghostscript converts CMYK through its own LittleCMS transforms, measured 1 level from renderPage here) and the rounding of soft-mask and stencil compositing (1 level).
+    expect(beyond(measured, 3)).toStrictEqual([]);
+    // Every fixture differs from its own vertical flip by more than the tolerance, so a renderer that drew row 0 at the bottom of the unit square could not pass.
+    expect(Object.entries(flipped).filter(([, value]) => value <= 3)).toStrictEqual([]);
+  });
+
+  it('draws each DeviceRGB and DeviceGray image within 1 level of Ghostscript and MuPDF on every pixel inside its edge', async () => {
+    const ours = rendered(pdf);
+    const engines = await renderEach(pdf);
+    const measured: Record<string, number> = {};
+    for (const [index, fixture] of ONE_TO_ONE.entries()) {
+      if (DEVICE_RGB_AND_GRAY.has(fixture)) {
+        for (const engine of ['gs', 'mutool'] as const) {
+          measured[`${fixture.name}, ${engine}`] = largestDifference(ours, engines[engine], rects.slice(index, index + 1));
+        }
+      }
+    }
+    report('device RGB and grey against Ghostscript and MuPDF', measured);
+    // 1 level: no colour conversion applies to device RGB and grey samples drawn to an sRGB page, and MuPDF rounds a 16-bit sample to 8 bits in another direction (measured 1 level, every other figure 0).
+    expect(beyond(measured, 1)).toStrictEqual([]);
+  });
+});
+
+// The rects of `area` covering each block of `blockX` by `blockY` device pixels, `margin` pixels in from each block's edges.
+const blockRects = (area: PixelRect, blockX: number, blockY: number, margin: number): Array<PixelRect> => {
+  const rects: Array<PixelRect> = [];
+  for (let top = area.top; top + blockY <= area.bottom; top += blockY) {
+    for (let left = area.left; left + blockX <= area.right; left += blockX) {
+      rects.push({ left: left + margin, top: top + margin, right: left + blockX - margin, bottom: top + blockY - margin });
+    }
+  }
+  return rects;
+};
+
+// A DeviceRGB colour for the block at (bx, by), with three unequal channels that no reflection of the block grid preserves and that jump between neighbouring blocks.
+const blockColour = (bx: number, by: number, c: number): number =>
+  [(30 + 19 * bx + 7 * by) % 256, (220 - 13 * bx + 23 * by + 512) % 256, (5 + 11 * bx * by + 3 * by) % 256][c] ?? 0;
+
+// An 8-bit DeviceRGB image of `columns` by `rows` blocks, each `block` samples square and of one colour.
+const blockImage = (name: string, columns: number, rows: number, block: number, scale: { readonly x: number; readonly y: number }): ImageFixture => ({
+  name,
+  width: columns * block,
+  height: rows * block,
+  dictionary: '/ColorSpace/DeviceRGB/BitsPerComponent 8',
+  data: pack(columns * block, rows * block, 3, 8, (x, y, c) => blockColour(Math.floor(x / block), Math.floor(y / block), c)),
+  scale,
+});
+
+describe('reduced images', () => {
+  const FACTORS = [2, 4, 8];
+
+  it('draws each block of factor by factor samples of an image reduced by 2, 4 and 8 as its colour, within 1 level of Ghostscript', async () => {
+    // Every block of factor by factor samples has a colour of its own and reduces to one pixel, so both a box filter over the block, as renderPage reduces, and one sample from it, as Ghostscript does, give the block's colour there, and a box placed across two blocks does not.
+    const fixtures = FACTORS.map(factor => blockImage(`reduced by ${String(factor)}`, 12, 7, factor, { x: 1 / factor, y: 1 / factor }));
+    const { pdf, areas } = fixturePage(fixtures);
+    const rects = areas.map(interior);
+    const ours = rendered(pdf);
+    const gs = await renderWith('gs', pdf);
+    const measured = Object.fromEntries(fixtures.map((fixture, index) => [fixture.name, largestDifference(ours, gs, rects.slice(index, index + 1))]));
+    const flipped = Object.fromEntries(
+      fixtures.map((fixture, index) => {
+        const rect = rects[index] ?? NO_RECT;
+        return [fixture.name, largestDifference(flippedWithin(ours, rect), gs, [rect])];
+      }),
+    );
+    report('reduced against Ghostscript', measured);
+    report('reduced, flipped, against Ghostscript', flipped);
+    // 1 level, as for device RGB drawn one to one: both renderers draw the block's stored colour, measured 0.
+    expect(beyond(measured, 1)).toStrictEqual([]);
+    expect(Object.entries(flipped).filter(([, value]) => value <= 1)).toStrictEqual([]);
+  });
+
+  it('draws the middle of each region of 6 by 6 blocks of an image reduced by 2, 4 and 8 within 1 level of every renderer', async () => {
+    // MuPDF reduces through a filter that reaches one output pixel into the neighbouring block, so it is compared over regions of one colour 6 blocks square, 2 pixels in from each region's edges, where that filter and Poppler's moved edges read the region's colour only.
+    const fixtures = FACTORS.map(factor => blockImage(`reduced by ${String(factor)}`, 4, 3, 6 * factor, { x: 1 / factor, y: 1 / factor }));
+    const { pdf, areas } = fixturePage(fixtures);
+    const ours = rendered(pdf);
+    const engines = await renderEach(pdf);
+    const measured: Record<string, number> = {};
+    for (const [index, fixture] of fixtures.entries()) {
+      const rects = blockRects(areas[index] ?? NO_RECT, 6, 6, POPPLER_MARGIN);
+      for (const engine of ENGINES) {
+        measured[`${fixture.name}, ${engine}`] = largestDifference(ours, engines[engine], rects);
+      }
+    }
+    report('reduced regions against every renderer', measured);
+    // 1 level: every renderer draws the region's stored colour there, measured 0 in each.
+    expect(beyond(measured, 1)).toStrictEqual([]);
+  });
+});
+
+describe('enlarged images', () => {
+  // Blocks of 4 by 4 equal samples drawn 3 pixels to a sample across and 2.5 down, so each block covers 12 by 10 pixels. Bilinear sampling between sample centres blends a block with its neighbour only within half a sample, 1.5 and 1.25 pixels, of its edge, and the centre of the second pixel in from an edge lies 1.5 pixels in, so every pixel but the outermost of a block is the block's colour in a renderer that interpolates, as renderPage does, and in one that takes the nearest sample, as Ghostscript does.
+  const fixture = blockImage('enlarged 3 by 2.5', 6, 4, 4, { x: 3, y: 2.5 });
+
+  it('draws each block of 4 by 4 equal samples as its colour inside its outermost pixels, within 1 level of every renderer', async () => {
+    const { pdf, areas } = fixturePage([fixture]);
+    const area = areas[0] ?? NO_RECT;
+    const inside = blockRects(area, 12, 10, 1);
+    const ours = rendered(pdf);
+    const engines = await renderEach(pdf);
+    const measured = {
+      gs: largestDifference(ours, engines.gs, inside),
+      mutool: largestDifference(ours, engines.mutool, inside),
+      pdftoppm: largestDifference(ours, engines.pdftoppm, blockRects(area, 12, 10, POPPLER_MARGIN)),
+    };
+    const flipped = largestDifference(flippedWithin(ours, area), engines.gs, inside);
+    report('enlarged against every renderer', { ...measured, flippedAgainstGs: flipped });
+    // 1 level: every renderer draws the block's stored colour there, measured 0 in each.
+    expect(beyond(measured, 1)).toStrictEqual([]);
+    expect(flipped).toBeGreaterThan(1);
+  });
+});
+
+// A PPM or PGM header and samples for ImageMagick to read from standard input.
+const netpbm = (magic: 'P5' | 'P6', width: number, height: number, samples: Uint8Array): Uint8Array =>
+  Uint8Array.of(...new TextEncoder().encode(`${magic}\n${String(width)} ${String(height)}\n255\n`), ...samples);
+
+describe('JPEG images', () => {
+  // Smooth ramps of unequal channels, which a baseline JPEG at quality 90 keeps close to the samples, so that the comparison is of the decoders and not of ringing at sharp edges. Chroma is not subsampled: renderPage upsamples subsampled chroma by replication, as libjpeg does with fancy upsampling off (decodeJpeg.oracle.test.ts compares it with djpeg -nosmooth), and Ghostscript and MuPDF each drew this ramp subsampled 2 by 2 up to 5 levels from it.
+  const rgbRamp = pack(32, 24, 3, 8, (x, y, c) => [40 + 5 * x + 2 * y, 200 - 4 * x + 2 * y, 90 + 3 * y + ((x * y) >> 4)][c] ?? 0);
+  const grayRamp = pack(30, 20, 1, 8, (x, y) => 20 + 6 * x + 3 * y);
+
+  it('draws baseline DeviceRGB and DeviceGray JPEG images within 3 levels of Ghostscript and MuPDF on every pixel inside their edges', async () => {
+    const [rgb, gray] = await Promise.all([
+      magick(['ppm:-', '-sampling-factor', '1x1,1x1,1x1', '-quality', '90', 'jpeg:-'], netpbm('P6', 32, 24, rgbRamp)),
+      magick(['pgm:-', '-quality', '90', 'jpeg:-'], netpbm('P5', 30, 20, grayRamp)),
+    ]);
+    const fixtures: ReadonlyArray<ImageFixture> = [
+      { name: 'DeviceRGB', width: 32, height: 24, dictionary: '/ColorSpace/DeviceRGB/BitsPerComponent 8', data: rgb, filter: 'dct' },
+      { name: 'DeviceGray', width: 30, height: 20, dictionary: '/ColorSpace/DeviceGray/BitsPerComponent 8', data: gray, filter: 'dct' },
+    ];
+    const { pdf, areas } = fixturePage(fixtures);
+    const rects = areas.map(interior);
+    const ours = rendered(pdf);
+    const engines = await renderEach(pdf);
+    const measured: Record<string, number> = {};
+    const flipped: Record<string, number> = {};
+    for (const [index, fixture] of fixtures.entries()) {
+      for (const engine of ['gs', 'mutool'] as const) {
+        measured[`${fixture.name}, ${engine}`] = largestDifference(ours, engines[engine], rects.slice(index, index + 1));
+      }
+      flipped[fixture.name] = largestDifference(flippedWithin(ours, rects[index] ?? NO_RECT), engines.gs, rects.slice(index, index + 1));
+    }
+    report('JPEG against Ghostscript and MuPDF', measured);
+    report('JPEG, flipped, against Ghostscript', flipped);
+    // 3 levels: both decoders compute the inverse DCT and the YCbCr conversion in their own arithmetic, libjpeg's in fixed point, which moves a sample by a level or two (measured 2 for DeviceRGB, 0 for DeviceGray).
+    expect(beyond(measured, 3)).toStrictEqual([]);
+    expect(Object.entries(flipped).filter(([, value]) => value <= 3)).toStrictEqual([]);
+  });
+});
+
+// LittleCMS 2.16 from CMYK through `profile` into sRGB2014.icc, relative colorimetric with black point compensation as the renderer and Ghostscript convert, exact per colour (-c0), rounded and clipped to 8 bits (-e); input components in percent.
+const littleCms = async (profile: string, colours: ReadonlyArray<ReadonlyArray<number>>): Promise<Array<Array<number>>> => {
+  const input = colours.map(colour => colour.map(component => String(component * 100)).join(' ')).join('\n');
+  const output = await runText('transicc', ['-n', `-i${profile}`, `-o${fixturePath('sRGB2014.icc')}`, '-t1', '-b', '-c0', '-e'], `${input}\n`);
+  const rows = output
+    .trim()
+    .split(/\r?\n/u)
+    .map(line => line.trim().split(/\s+/u).map(Number));
+  if (rows.length !== colours.length || !rows.every(row => row.length === 3 && row.every(value => Number.isInteger(value)))) {
+    throw new Error(`transicc gave ${JSON.stringify(rows)} for ${String(colours.length)} colours`);
+  }
+  return rows;
+};
+
+type ProfileName = 'built-in' | 'fogra28l.icc' | 'synthetic-cmyk.icc';
+
+const PROFILES = new Map<ProfileName, Uint8Array>([
+  ['built-in', BUILT_IN],
+  ['fogra28l.icc', new Uint8Array(await readFile(fixturePath('fogra28l.icc')))],
+  ['synthetic-cmyk.icc', new Uint8Array(await readFile(fixturePath('synthetic-cmyk.icc')))],
+]);
+const profileBytes = (name: ProfileName): Uint8Array => PROFILES.get(name) ?? new Uint8Array();
+
+// LittleCMS through the named profile, written to a file of its own.
+const throughProfile = async (name: ProfileName, colours: ReadonlyArray<ReadonlyArray<number>>): Promise<Array<Array<number>>> => {
+  await using directory = await mkdtempDisposable(path.join(tmpdir(), 'pdfwright-profile-'));
+  const file = path.join(directory.path, name);
+  await writeFile(file, profileBytes(name));
+  // Awaited here, before the directory is removed.
+  return await littleCms(file, colours);
+};
+
+describe('CMYK images', () => {
+  // Eight blocks of 6 by 6 samples, four across and two down: a mixture with every component distinct, each process colour alone, a dark mixture, rich black and paper. The stored bytes, not the nominal fractions, are what both sides convert.
+  const NOMINAL = [
+    [0.3, 0.6, 0.1, 0.05],
+    [1, 0, 0, 0],
+    [0, 1, 0, 0],
+    [0, 0, 1, 0],
+    [0.15, 0.05, 0.6, 0.4],
+    [0, 0, 0, 1],
+    [0.8, 0.6, 0.2, 0.1],
+    [0, 0, 0, 0],
+  ];
+  const BYTES = NOMINAL.map(colour => colour.map(component => Math.round(component * 255)));
+  const STORED = BYTES.map(colour => colour.map(byte => byte / 255));
+  const image: ImageFixture = {
+    name: 'CMYK blocks',
+    width: 24,
+    height: 12,
+    dictionary: '/ColorSpace/DeviceCMYK/BitsPerComponent 8',
+    data: pack(24, 12, 4, 8, (x, y, c) => BYTES[Math.floor(y / 6) * 4 + Math.floor(x / 6)]?.[c] ?? 0),
+  };
+  const intent = '/OutputIntents[<</Type/OutputIntent/S/GTS_PDFX/OutputConditionIdentifier(Test)/DestOutputProfile 100 0 R>>]';
+  const families: ReadonlyArray<{ readonly name: string; readonly profile: ProfileName; readonly instead: ProfileName; readonly intent: boolean }> = [
+    { name: 'the built-in profile', profile: 'built-in', instead: 'fogra28l.icc', intent: false },
+    { name: 'fogra28l.icc as the output intent', profile: 'fogra28l.icc', instead: 'built-in', intent: true },
+    { name: 'synthetic-cmyk.icc as the output intent', profile: 'synthetic-cmyk.icc', instead: 'built-in', intent: true },
+  ];
+
+  it.each(families)('converts each block through $name within 2 levels of LittleCMS and 3 of Ghostscript', async family => {
+    const { pdf, areas } = fixturePage(
+      [image],
+      family.intent
+        ? { catalog: intent, objects: [{ number: 100, body: streamBody('/N 4/Filter/FlateDecode', latin1Text(deflateZlib(profileBytes(family.profile)))) }] }
+        : {},
+    );
+    const rects = blockRects(areas[0] ?? { left: 0, top: 0, right: 0, bottom: 0 }, 6, 6, 1);
+    const expected = await throughProfile(family.profile, STORED);
+    const wrong = await throughProfile(family.instead, STORED);
+    const ours = rendered(pdf);
+    const gs = await renderWith('gs', pdf, { cmykProfile: BUILT_IN, outputIntent: family.intent });
+    const separation = Math.max(...expected.flatMap((row, index) => row.map((value, channel) => Math.abs(value - (wrong[index]?.[channel] ?? Number.NaN)))));
+    const measured = { littleCms: largestFrom(ours, rects, expected), gs: largestDifference(ours, gs, rects), separation };
+    report(`cmyk ${family.name}`, measured);
+    // The fixture separates the rule from its nearest wrong reading, the other profile, by more than both tolerances together (measured 15, 15 and 36 levels), so a renderer that converts through the wrong profile cannot pass.
+    expect(separation).toBeGreaterThan(5);
+    // 2 levels: LittleCMS converts each stored colour exactly in floating point and rounds once, where the renderer evaluates the profile's tables in its own arithmetic before rounding, as for flat CMYK fills in renderPage.oracle.test.ts; measured 0 here.
+    expect(beyond({ littleCms: measured.littleCms }, 2)).toStrictEqual([]);
+    // 3 levels: Ghostscript converts through its own LittleCMS transforms rather than one exact conversion per colour; measured 1, 1 and 0.
+    expect(beyond({ gs: measured.gs }, 3)).toStrictEqual([]);
+  });
+});
