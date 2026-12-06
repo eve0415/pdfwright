@@ -54,6 +54,7 @@ const FILTER_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
   ['CCF', 'CCITTFaxDecode'],
   ['DCT', 'DCTDecode'],
 ];
+const NAMES: ReadonlyMap<string, string> = new Map(FILTER_SPELLINGS.filter(([spelling, name]) => spelling !== name));
 
 /** The bytes of the longest spelling of a filter Table 6 or Table 94 gives, RunLengthDecode: a filter name longer than this names no filter this library knows. */
 export const LONGEST_FILTER_NAME = 15;
@@ -110,12 +111,18 @@ export interface StreamFilter {
   readonly parameters: PdfDictionaryEntries | undefined;
 }
 
-// The filter and its parameters, or the error that refuses them, a name no filter has spelled by `spell`. Decoding also checks the filter's position.
-const filterStep = ({ filter, parameters }: FilterLink, index?: number, spell: (bytes: Uint8Array) => string = latin1): StreamFilter | ParseError => {
+// A filter name as written, an abbreviation of Table 94 expanded.
+const writtenName = (bytes: Uint8Array): string => {
+  const written = latin1(bytes);
+  return NAMES.get(written) ?? written;
+};
+
+// The filter and its parameters, or the error that refuses them, its name read by `nameOf`. Decoding also checks the filter's position.
+const filterStep = ({ filter, parameters }: FilterLink, index?: number, nameOf: (bytes: Uint8Array) => string = writtenName): StreamFilter | ParseError => {
   if (filter?.kind !== 'name') {
     return new ParseError('a stream filter is not a name', 0, 'stream-filter');
   }
-  const name = knownFilterName(filter.bytes) ?? spell(filter.bytes);
+  const name = nameOf(filter.bytes);
   // ISO 32000-1:2008, 7.4.10: "The Crypt filter shall be the first filter in the Filter array entry."
   if (name === 'Crypt' && index !== undefined && index !== 0) {
     return new ParseError('the Crypt filter is not the first filter', 0, 'stream-filter');
@@ -160,18 +167,22 @@ const copyFilters = (filters: ReadonlyArray<StreamFilter>): ReadonlyArray<Stream
   });
 };
 
-/** Reads the stream's filter names and parameter dictionaries as readStreamFilters does, each parameter dictionary being the stream's own rather than a copy, and a name that names no filter spelled by `spell`. */
-export const readStreamFilterChain = (stream: PdfStream, deref: Deref, spell: (bytes: Uint8Array) => string): ReadonlyArray<StreamFilter> =>
+// The filters of the stream's chain, each name read by `nameOf`, each parameter dictionary the stream's own.
+const filterChain = (stream: PdfStream, deref: Deref, nameOf: (bytes: Uint8Array) => string): ReadonlyArray<StreamFilter> =>
   resolveFilterChain(stream, deref).map(link => {
-    const step = filterStep(link, undefined, spell);
+    const step = filterStep(link, undefined, nameOf);
     if (step instanceof ParseError) {
       throw step;
     }
     return step;
   });
 
+/** Reads the stream's filter names and parameter dictionaries as readStreamFilters does, each parameter dictionary being the stream's own rather than a copy, and a name that names no filter spelled by `spell`. */
+export const readStreamFilterChain = (stream: PdfStream, deref: Deref, spell: (bytes: Uint8Array) => string): ReadonlyArray<StreamFilter> =>
+  filterChain(stream, deref, bytes => knownFilterName(bytes) ?? spell(bytes));
+
 /** Reads the stream's filter names and parameter dictionaries, without following values that a decoder would use. */
-export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> => copyFilters(readStreamFilterChain(stream, deref, latin1));
+export const readStreamFilters = (stream: PdfStream, deref: Deref): ReadonlyArray<StreamFilter> => copyFilters(filterChain(stream, deref, writtenName));
 
 type DecoderValues = ReadonlyMap<string, PdfObject | undefined>;
 
