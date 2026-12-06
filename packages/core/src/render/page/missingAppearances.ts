@@ -12,7 +12,7 @@ const BORDER = pdfName('Border').bytes;
 const BORDER_STYLE = pdfName('BS').bytes;
 const WIDTH = pdfName('W').bytes;
 
-// The most distinct subtypes a warning names; the rest are counted.
+// The most distinct subtypes a warning names; the annotations of the rest are counted.
 const MAX_NAMED_SUBTYPES = 8;
 
 type Reason = MissingAppearanceEvent['reason'];
@@ -74,7 +74,7 @@ export class MissingAppearances {
   /** One warning for each reason an annotation was counted for, in the order the reasons were first met. */
   warnings(): ReadonlyArray<AnnotationWarning> {
     return Array.from(this.tallies, ([reason, { count, subtypes, others }]) => {
-      const named = `${subtypes.join(', ')}${others === 0 ? '' : ` and ${String(others)} other subtypes`}`;
+      const named = `${subtypes.join(', ')}${others === 0 ? '' : others === 1 ? ' and 1 annotation of another subtype' : ` and ${String(others)} annotations of other subtypes`}`;
       const one = count === 1;
       const counted = `${String(count)} ${one ? 'annotation' : 'annotations'} (${named})`;
       const detail =

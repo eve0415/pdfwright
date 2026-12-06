@@ -41,6 +41,10 @@ const NEED_APPEARANCES = '/AcroForm<</Fields[100 0 R]/NeedAppearances true>>';
 
 const noAppearance = (detail: string): RenderedPage['warnings'][number] => ({ kind: 'annotation-not-drawn', detail, reason: 'no-normal-appearance' });
 
+// An annotation without an appearance for each subtype listed, in order.
+const ofSubtypes = (subtypes: ReadonlyArray<string>): Spec => ({ annotations: subtypes.map(subtype => `/Subtype/${subtype}/Rect[10 10 90 90]`) });
+const EIGHT = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+
 const blank = (page: RenderedPage): boolean => page.rgba.every(value => value === 255);
 
 // The number of pixels of the appearance's red.
@@ -226,11 +230,23 @@ describe('annotations whose normal appearance is not drawn', () => {
       ]);
     });
 
-    it('names at most eight subtypes and counts the rest', () => {
-      const subtypes = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'A'];
-      const page = render({ annotations: subtypes.map(subtype => `/Subtype/${subtype}/Rect[10 10 90 90]`) });
-      expect(page.warnings).toStrictEqual([
-        noAppearance('11 annotations (A, B, C, D, E, F, G, H and 2 other subtypes) have no normal appearance that can be drawn, and are not drawn'),
+    it('names eight subtypes and counts the annotations of the others, an annotation of a named subtype among them named', () => {
+      expect([
+        render(ofSubtypes(EIGHT)).warnings,
+        render(ofSubtypes([...EIGHT, 'I'])).warnings,
+        render(ofSubtypes([...EIGHT, 'I', 'I', 'J', 'A'])).warnings,
+      ]).toStrictEqual([
+        [noAppearance('8 annotations (A, B, C, D, E, F, G, H) have no normal appearance that can be drawn, and are not drawn')],
+        [
+          noAppearance(
+            '9 annotations (A, B, C, D, E, F, G, H and 1 annotation of another subtype) have no normal appearance that can be drawn, and are not drawn',
+          ),
+        ],
+        [
+          noAppearance(
+            '12 annotations (A, B, C, D, E, F, G, H and 3 annotations of other subtypes) have no normal appearance that can be drawn, and are not drawn',
+          ),
+        ],
       ]);
     });
   });
