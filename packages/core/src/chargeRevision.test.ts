@@ -92,6 +92,7 @@ const expectedInputs = {
   streamedImageSource: '6fc512b36d782aceb61c5e6cc3f50f010829beb434361b60aade004f92008379',
   softMaskSource: 'b2b9d72d65dbdd9fce651695f09d0e26dea210d8b31491bd22daedb456a740cc',
   smallSoftMaskSource: 'ef524bf1a0c36860c88d73451537532cb60835acf385a3f857a2c19b0837c527',
+  damagedSoftMaskSource: 'a3dfe97f05ab9f74f2e931b2016d11a0f1afc0ad746a10a8443fe8f0718a8e2e',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
@@ -861,6 +862,25 @@ const softMaskSource = (maskWidth: number, maskHeight: number): Uint8Array<Array
     },
   ]);
 
+// The image of softMaskSource with an SMask, object 11, of 3 by 2 samples whose FlateDecode data has a zlib header of compression method 0 rather than 8 (RFC 1950, 2.2), so that no row of the mask is read and the image is drawn as the placeholder.
+const damagedSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R',
+        Uint8Array.from({ length: 72 }, (_, index) => (index * 29 + 3) % 256),
+      ),
+    },
+    {
+      number: 11,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 3/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
+        latin1Text(Uint8Array.of(0x70, 0x01, 0, 0)),
+      ),
+    },
+  ]);
+
 // Two widgets that print, with NoView set and no appearance, whose field type Sig is found through a Parent chain of two steps, each charged PARENT_STEP_BYTES: the first through parent fields 11 and 12, read through references, and the second through direct dictionaries. A third widget whose chain reaches field 11, which the first kept, ends there without a charge.
 const parentChainSource = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
@@ -1166,6 +1186,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     streamedImageSource: streamedImageSource(),
     softMaskSource: softMaskSource(6, 4),
     smallSoftMaskSource: softMaskSource(3, 2),
+    damagedSoftMaskSource: damagedSoftMaskSource(),
     parentChainSource: parentChainSource(),
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
@@ -1364,6 +1385,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.softMask': drawn(inputs.softMaskSource),
     'renderPage.softMaskImageBytes': drawnImageBytes(inputs.softMaskSource),
     'renderPage.smallSoftMask': drawn(inputs.smallSoftMaskSource),
+    'renderPage.damagedSoftMask': rendered(inputs.damagedSoftMaskSource),
     'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
