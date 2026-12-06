@@ -303,6 +303,28 @@ describe('images that cannot be drawn as written', () => {
     ]);
   });
 
+  it('reports an ignored Decode array and data that ends early as two warnings, each once however often the image is drawn', () => {
+    // The 2 by 4 image's data holds rows 0 and 1, so rows 2 and 3 are left transparent; Decode [1 0 1] is ignored, so the samples are not inverted.
+    const page = renderImagePage({
+      width: 2,
+      height: 4,
+      content: 'q 2 0 0 4 0 0 cm /Im1 Do Q 2 0 0 4 0 0 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 2/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[1 0 1]', Uint8Array.of(64, 200, 30, 90))],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(64), grey(200)], [grey(30), grey(90)], [CLEAR, CLEAR], [CLEAR, CLEAR]));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'image-damaged',
+        detail: 'image /Im1 (100 0 R) is damaged: its Decode array is not two numbers for each colour component, so the default Decode is used',
+      },
+      {
+        kind: 'image-damaged',
+        detail: 'image /Im1 (100 0 R) is damaged: the rows after its damage are not drawn: the image data ends at row 2',
+        reason: 'image-truncated',
+      },
+    ]);
+  });
+
   it('draws the placeholder for a BitsPerComponent of 3 (ISO 32000-1:2008, 8.9.5, Table 89)', () => {
     const page = renderImagePage({
       width: 2,

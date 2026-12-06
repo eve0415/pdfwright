@@ -4,6 +4,9 @@ import type { ImageDescription, SoftMaskImage, StencilMaskImage } from './imageD
 // ISO 32000-1:2008, 8.9.5, Table 89: the depths a sample may have.
 const DEPTHS: ReadonlySet<number> = new Set([1, 2, 4, 8, 16]);
 
+/** An entry of an image's dictionary that is ignored as written, each its own cause of an `image-damaged` warning: the image's Decode array, its colour key, and its mask's Decode array. */
+export type IgnoredEntry = 'decode' | 'colour-key' | 'mask-decode';
+
 /** Why an image is drawn as the placeholder before its data is read. */
 export interface Refusal {
   readonly warning: 'image-not-drawn' | 'image-damaged';
@@ -38,9 +41,13 @@ export interface ImagePlan {
 
 /**
  * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, or 16-bit indices.
- * A Decode array or colour key that is not two numbers for each component is ignored, and `warn` told why.
+ * A Decode array or colour key that is not two numbers for each component is ignored, and `warn` told why and which entry it ignored.
  */
-export const planOf = (description: ImageDescription, space: ColourConverter | undefined, warn: (why: string) => void): ImagePlan | Refusal => {
+export const planOf = (
+  description: ImageDescription,
+  space: ColourConverter | undefined,
+  warn: (why: string, entry: IgnoredEntry) => void,
+): ImagePlan | Refusal => {
   const { bitsPerComponent } = description;
   const stencil = space === undefined;
   if (!DEPTHS.has(bitsPerComponent) || (stencil && bitsPerComponent !== 1)) {
@@ -59,7 +66,7 @@ export const planOf = (description: ImageDescription, space: ColourConverter | u
   let decode: ReadonlyArray<number> | undefined;
   if (description.decode !== undefined) {
     if (description.decode === 'malformed' || description.decode.length !== channels * 2) {
-      warn('its Decode array is not two numbers for each colour component, so the default Decode is used');
+      warn('its Decode array is not two numbers for each colour component, so the default Decode is used', 'decode');
     } else {
       decode = description.decode;
     }
@@ -71,7 +78,7 @@ export const planOf = (description: ImageDescription, space: ColourConverter | u
     if (given.ranges.length === channels * 2) {
       colourKey = given.ranges;
     } else {
-      warn('its colour key Mask is not two numbers for each colour component, so it is ignored');
+      warn('its colour key Mask is not two numbers for each colour component, so it is ignored', 'colour-key');
     }
   } else if (given !== undefined) {
     if (!DEPTHS.has(given.bitsPerComponent) || (given.kind === 'stencil-mask' && given.bitsPerComponent !== 1)) {
@@ -81,7 +88,7 @@ export const planOf = (description: ImageDescription, space: ColourConverter | u
       };
     }
     if (given.decode === 'malformed' || (given.decode !== undefined && given.decode.length !== 2)) {
-      warn("its mask's Decode array is not two numbers, so the default Decode is used");
+      warn("its mask's Decode array is not two numbers, so the default Decode is used", 'mask-decode');
     }
     mask = { image: given, decode: decodePair(given.decode, [0, 1]), stencil: given.kind === 'stencil-mask' };
   }

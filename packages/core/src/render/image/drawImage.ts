@@ -7,7 +7,7 @@ import type { Srgb } from '../page/paintColour.ts';
 import type { Bounds, Point } from '../path.ts';
 import type { CellGrid, Span } from './boxReducer.ts';
 import type { ImageDescription, SampleStream } from './imageDescription.ts';
-import type { ImagePlan, MaskPlan } from './imagePlan.ts';
+import type { IgnoredEntry, ImagePlan, MaskPlan } from './imagePlan.ts';
 import type { ReducedCells, SampleRows } from './sampleRows.ts';
 
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -397,7 +397,7 @@ const readingBytes = (cells: number, channels: number, samples: number, packedRo
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
  * Its coverage is computed first, the pixels whose centres the unit square mapped by `toDevice` covers under the clip (withImageCoverage, ISO 32000-1:2008, 10.6.4), so that images that abut leave no seam and only the image's samples the coverage reaches are read: its rows are decoded as they are read where the filter allows (openSampleRows) and reduced as they arrive onto a grid of about one cell a device pixel (BoxReducer), its 8-bit codes averaged, weighted by alpha where a mask of its own size gives it, and the averages converted through its colour space with its Decode; an image that reads indices is converted through its lookup first and its sRGB averaged. Each device pixel centre then samples the cells through the inverse of `toDevice` (smoothingOf): along an axis drawn at its size or enlarged, the nearest sample, or bilinearly between the samples when the image's Interpolate is true (8.9.5.3); along a reduced axis, the cell it falls in. A mask is sampled by its image's Interpolate. The result is composited at the paint's alpha.
  * A stencil mask paints its fill colour where its decoded sample is 0, and nothing where the fill paints nothing. An SMask (11.6.5.3) gives alpha, a Matte being removed from the colours of an image of its size; a Mask stream is a stencil of its own size (8.9.6.3), and a Mask array a colour key on the raw samples (8.9.6.4); a mask of another size than its image is reduced onto a grid of its own.
- * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the same pixels at the paint's alpha, with one warning per image: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn. The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
+ * What cannot be drawn is drawn as a grey placeholder, sRGB 128 128 128 over the same pixels at the paint's alpha, with one warning per image and cause: `image-not-drawn` for a filter or depth that cannot be decoded, `image-over-limit` for a limit that bounds one image, and `image-damaged` for data or a dictionary that is damaged, data damaged after some rows drawing those rows and leaving the rest undrawn, and for each entry ignored as written, each a cause of its own. The image budget, the processed-bytes meter and a limit met resolving the colour space end the page, and a matrix that is singular or not finite skips the paint with a GeometryError.
  */
 export const drawImage = (page: PageRender, image: ImagePaint): void => {
   const { paint, shape, alpha, fill, toDevice } = image;
@@ -410,8 +410,10 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
   }
   const named = naming(page, image);
-  const warn = (kind: ImageWarning, why: string, reason?: string): void => {
-    page.warn(kind, named.subject, `${named.name} ${kind === 'image-damaged' ? 'is damaged' : 'is not drawn'}: ${why}`, reason);
+  // An entry ignored as written is its own cause, keyed apart from the image's other warnings, so that it hides neither them nor another ignored entry; the subject puts the cause first, so a subject cut to its first code points keeps it.
+  const warn = (kind: ImageWarning, why: string, reason?: string, entry?: IgnoredEntry): void => {
+    const subject = entry === undefined ? named.subject : `${entry}\u0000${named.subject}`;
+    page.warn(kind, subject, `${named.name} ${kind === 'image-damaged' ? 'is damaged' : 'is not drawn'}: ${why}`, reason);
   };
   const deref = (value: PdfDirectObject | undefined): PdfObject | undefined => (value?.kind === 'reference' ? page.document.objects.deref(value) : value);
   // A filter that cannot be decoded is judged first, since an image behind one, such as JPXDecode, may omit what the rest of its dictionary would need (8.9.5, Table 89).
@@ -452,8 +454,8 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
     }
     space = resolved;
   }
-  const plan = planOf(description, space, why => {
-    warn('image-damaged', why);
+  const plan = planOf(description, space, (why, entry) => {
+    warn('image-damaged', why, undefined, entry);
   });
   if ('warning' in plan) {
     warn(plan.warning, plan.why);
