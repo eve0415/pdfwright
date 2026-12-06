@@ -87,6 +87,8 @@ const expectedInputs = {
   shadingFunctionArraySource: '7cb2a5a5f7337908dbb864bfdb8e5ebcd0a95dfd6374fbd2ccdb758902dc67ee',
   sharedFontProgramSource: '0ae5063ab41ab0dd4bef025a638f0d78fcf363fb3f54aa051a6fa5605c3dc058',
   evictedFontProgramSource: 'f59347780744d5219d91c5f77066157e6a23974cfa33fd69aaf8e816647613b9',
+  evictedClipProgramSource: '7c6622058290c07e64bf9c43bf62f2252dfddac5d899dda9b5779235458acab0',
+  evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
 };
 
@@ -602,6 +604,25 @@ const evictedFontProgramSource = (): Uint8Array<ArrayBuffer> =>
     }),
   );
 
+// The padding in zeros of the program fontProvider gives on the evicted-clip page, which makes it longer than the embedded program, padded with none.
+const EVICTED_CLIP_PADDING = 500;
+
+// The bytes held for font programs on that page: room for the provider's program and 1,024 bytes more, which the embedded program, counted at 1,024 bytes beside its data and its lookups, does not fit in beside it.
+const EVICTED_CLIP_ROOM = countedEvictedProgram(EVICTED_CLIP_PADDING) + 1024;
+
+// A in render mode 7 in font 10, which embeds a TrueType program as FontFile2 stream 12, then A in font 20, which embeds none, so that fontProvider gives the longer program: with room for the provider's program alone, it is pinned and drops the embedded one, and each glyph's shape is looked up once, as the union of the glyphs' boxes is measured, so the dropped program is not read again as the glyphs are flattened; then a fill of the page within the clip.
+const evictedClipProgramSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</F1 10 0 R/F2 20 0 R>>', 'BT 7 Tr /F1 8 Tf 2 6 Td (A) Tj /F2 8 Tf (A) Tj ET 0 0 1 rg 0 0 40 30 re f', [
+    { number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 11 0 R>>' },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 32/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+    { number: 12, body: streamBody('', latin1Text(paddedTrueTypeProgram(0))) },
+    {
+      number: 20,
+      body: '<</Type/Font/Subtype/TrueType/BaseFont/Provided/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[500]/FontDescriptor 21 0 R>>',
+    },
+    { number: 21, body: '<</Type/FontDescriptor/FontName/Provided/Flags 32/Ascent 800/Descent -200>>' },
+  ]);
+
 // A CFF font whose glyphs A (SID 34) and B (SID 35) are rectangles, embedded as FontFile3 with Subtype Type1C; showing A, B and A again builds two outlines of 5 points each.
 const cffProgram = (): Uint8Array =>
   syntheticCffTable({
@@ -869,6 +890,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
     sharedFontProgramSource: sharedFontProgramSource(trueTypeProgram()),
     evictedFontProgramSource: evictedFontProgramSource(),
+    evictedClipProgramSource: evictedClipProgramSource(),
+    evictedClipProvided: Uint8Array.from(paddedTrueTypeProgram(EVICTED_CLIP_PADDING)),
     failedShadingFunctionSource: failedShadingFunctionSource(),
     refusedShadingBuildSource: refusedShadingBuildSource(),
     clippedFillLimitSource: clippedFillLimitSource(),
@@ -1049,6 +1072,10 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.shadingFunctionArray': rendered(inputs.shadingFunctionArraySource),
     'renderPage.sharedFontProgram': rendered(inputs.sharedFontProgramSource),
     'renderPage.evictedFontProgram': rendered(inputs.evictedFontProgramSource, { maxFontBytes: EVICTED_ROOM }),
+    'renderPage.evictedClipProgram': rendered(inputs.evictedClipProgramSource, {
+      maxFontBytes: EVICTED_CLIP_ROOM,
+      fontProvider: () => inputs.evictedClipProvided,
+    }),
     'renderPage.forwardedWarnings': rendered(inputs.forwardedWarningsSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;

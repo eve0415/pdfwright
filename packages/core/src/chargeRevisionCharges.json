@@ -82,6 +82,7 @@
     "renderPage.shadingFunctionArray": 10592,
     "renderPage.sharedFontProgram": 11870,
     "renderPage.evictedFontProgram": 19574,
+    "renderPage.evictedClipProgram": 12719,
     "renderPage.forwardedWarnings": 1943
   }
 }
