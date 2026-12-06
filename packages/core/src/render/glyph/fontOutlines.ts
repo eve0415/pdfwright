@@ -18,12 +18,12 @@ import { readDecodeInputs } from '../../filter/decodeStream.ts';
 import { CharstringRefusalError } from '../../font/cff/charstring.ts';
 import { readDescriptor } from '../../font/fontDescriptor.ts';
 import { decodedData, latin1, nameOf } from '../../font/fontValues.ts';
-import { readCmapSubtable } from '../../font/trueType/cmapTable.ts';
 import { readPostNames } from '../../font/trueType/postNames.ts';
 import { findTable, sfntReader } from '../../font/trueType/sfnt.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 
 import { readCffOutlines } from './cffOutlines.ts';
+import { readCmapSubtable } from './cmapSubtable.ts';
 import { FontPrograms } from './fontPrograms.ts';
 import { transformPath } from './glyphPath.ts';
 import { simpleTrueTypeGlyph } from './trueTypeGlyphs.ts';
