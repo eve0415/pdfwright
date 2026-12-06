@@ -86,4 +86,28 @@ describe('the interpreter nodes a clip chain keeps', () => {
     chain.release();
     expect(memory.usedBytes).toBe(0);
   });
+
+  it('drops the mask of a node that leaves the chain, while the interpreter still holds the node', async () => {
+    const { chain, memory, run } = chainOf();
+    const node: DrawClip = { kind: 'path', path: triangle(), rule: 'nonzero', parent: undefined };
+    // Only a weak reference to the mask leaves this function.
+    const masked = () => {
+      let coverage: WeakRef<Uint8Array> | undefined;
+      run(() => {
+        const clip = chain.clipFor(node);
+        if (clip === 'failed' || clip.mask === undefined) {
+          throw new Error('the triangle builds no mask');
+        }
+        coverage = new WeakRef(clip.mask.coverage);
+      });
+      return coverage;
+    };
+    const coverage = masked();
+    // A paint under the root clip moves the chain off the node, as a paint after Q does while the node is kept for a later paint.
+    run(() => {
+      chain.clipFor(undefined);
+    });
+    await collect();
+    expect({ node: node.kind, mask: coverage?.deref(), held: memory.usedBytes }).toStrictEqual({ node: 'path', mask: undefined, held: 0 });
+  });
 });

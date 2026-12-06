@@ -23,11 +23,10 @@ interface BuiltNode {
   readonly bytes: number;
 }
 
-// A node of the current chain: what it built, the record of its parent in the chain, undefined under the root clip, and whether it is still in the chain.
+// A node of the current chain: what it built, dropped with its mask once the node leaves the chain, and the record of its parent in the chain, undefined under the root clip.
 interface ChainRecord {
-  readonly built: BuiltNode;
+  built: BuiltNode | undefined;
   readonly parent: ChainRecord | undefined;
-  live: boolean;
 }
 
 const NOTHING: Clip = { rect: { left: 0, top: 0, right: 0, bottom: 0 } };
@@ -69,10 +68,10 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
  * A text clip node scans its glyphs as one nonzero path, each glyph outline, or the box of a glyph drawn as a box as shapePath traces it, a subpath of that path, in the coverage mode coverageModeOf decides for the whole path; the glyphs flattened together are held to MAX_PATH_SEGMENTS, past which the node fails with `render-path-segments`.
  * It charges each glyph outline's points at OUTLINE_POINT_BYTES twice, once as the union of the glyphs' boxes is measured and once as the glyph is flattened, the coverage mode test of the whole path, and the pixels of its mask as cells, beside what flattening each glyph and scanning the path charge.
  * While a node is built, the paths it makes are taken from the render memory before they are made and given back once its mask is built, a throw included: a path node's mapped subpaths, given back once flattened, unless it is flattened straight from the path's arrays as rawFlatPart flattens it, the guard band's copies, given back once flattened, and its flat path; a text clip node's glyph paths, each given back once flattened, and the flat paths of all its glyphs.
- * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
+ * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released, the record dropping the mask with them, when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
  * Each node found under a failed node is remembered as failed too, so that a later walk up a chain stops at the first such node: every node is walked a bounded number of times however deep the chain under a failed node grows.
- * The interpreter's nodes, and the paths they keep, are held weakly, built and failed alike, so that a node the content no longer reaches, once Q has restored the clip above it, can be collected even while its record is still in the current chain: the chain keeps only its own records, one per node of the chain of the last paint, at most the interpreter's `maxClipPaths` nodes, each a few hundred bytes beside its mask, until the next paint moves the chain or `release` is called.
+ * The interpreter's nodes, and the paths they keep, are held weakly, built and failed alike, so that a node the content no longer reaches, once Q has restored the clip above it, can be collected even while its record is still in the current chain: the chain keeps only its own records, one per node of the chain of the last paint, at most the interpreter's `maxClipPaths` nodes, each a few hundred bytes beside its mask, until the next paint moves the chain or `release` is called; the record of a node that has left the chain holds no mask, and stays only while the interpreter holds the node.
  */
 export class ClipChain {
   private nodes = new WeakMap<DrawClip, ChainRecord>();
@@ -110,10 +109,9 @@ export class ClipChain {
       common = common.parent;
       commonRecord = this.recordOf(common);
     }
-    // Only the current chain's records are kept, so the records from the current one up to the common ancestor's leave it.
+    // Only the current chain's records are kept, so the records from the current one up to the common ancestor's leave it, each dropping its mask as its reservation is released, though the interpreter may still hold its node.
     for (let old = this.current; old !== undefined && old !== commonRecord; old = old.parent) {
-      old.live = false;
-      this.surface.memory.release(old.built.bytes);
+      this.retire(old);
     }
     this.current = commonRecord;
     for (let index = unbuilt.length - 1; index >= 0; index--) {
@@ -128,7 +126,7 @@ export class ClipChain {
         this.fail(unbuilt.slice(0, index + 1));
         throw error;
       }
-      this.current = { built, parent: this.current, live: true };
+      this.current = { built, parent: this.current };
       this.nodes.set(next, this.current);
     }
     return this.clipOf(this.current);
@@ -137,11 +135,18 @@ export class ClipChain {
   /** Releases every mask's reservation; the chain is empty afterwards. */
   release(): void {
     for (let old = this.current; old !== undefined; old = old.parent) {
-      this.surface.memory.release(old.built.bytes);
+      this.retire(old);
     }
     this.nodes = new WeakMap();
     this.broken = new WeakSet();
     this.current = undefined;
+  }
+
+  private retire(record: ChainRecord): void {
+    if (record.built !== undefined) {
+      this.surface.memory.release(record.built.bytes);
+      record.built = undefined;
+    }
   }
 
   private fail(nodes: ReadonlyArray<DrawClip>): void {
@@ -152,11 +157,11 @@ export class ClipChain {
 
   private recordOf(node: DrawClip | undefined): ChainRecord | undefined {
     const record = node === undefined ? undefined : this.nodes.get(node);
-    return record?.live === true ? record : undefined;
+    return record?.built === undefined ? undefined : record;
   }
 
   private clipOf(record: ChainRecord | undefined): Clip {
-    return record === undefined ? this.root : record.built.clip;
+    return record?.built === undefined ? this.root : record.built.clip;
   }
 
   // The box a node's mask covers: its own pixel box within the parent's rectangle, the parent's mask and the buffer.
