@@ -1,3 +1,5 @@
+import type { SegmentedStreamBytes } from '../object/streamBytes.ts';
+
 import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
@@ -125,6 +127,25 @@ describe('decodeJpegRows on data that ends before its EOI marker', () => {
     expect(stuffed.subarray(ENTROPY_START + 3, ENTROPY_START + 5)).toStrictEqual(Uint8Array.of(0xff, 0));
     const read = rowsBeforeError(decodeJpegRows(stuffed.subarray(0, ENTROPY_START + 4)).jpeg.rows());
     expect(read.rows).toStrictEqual(WHOLE_ROWS.slice(0, 8));
+    expect(read.error).toBeInstanceOf(ParseError);
+    expect(read.error).toMatchObject({ reason: 'image-truncated' });
+  });
+
+  it.each([
+    ['in one array', (bytes: Uint8Array): Uint8Array | SegmentedStreamBytes => bytes],
+    [
+      'in spans of one byte',
+      (bytes: Uint8Array): Uint8Array | SegmentedStreamBytes => ({
+        byteLength: bytes.length,
+        spans: Array.from(bytes, (_, index) => bytes.subarray(index, index + 1)),
+      }),
+    ],
+  ] as const)('yields the rows before data held %s and cut inside MCU row 2 of a restart interval of one MCU, then throws image-truncated', (_layout, held) => {
+    // A restart marker after every MCU: entropy-coded data walked byte by byte, whose MCU row 2 starts at offset 171 and is cut after its first byte.
+    const restarted = dcJpeg({ width: 16, height: 24, differences: CUT_DIFFERENCES, interval: 1 });
+    const rows = rowsOf(decodeJpegRows(held(restarted)).jpeg.rows());
+    const read = rowsBeforeError(decodeJpegRows(held(restarted.subarray(0, 172))).jpeg.rows());
+    expect(read.rows).toStrictEqual(rows.slice(0, 16));
     expect(read.error).toBeInstanceOf(ParseError);
     expect(read.error).toMatchObject({ reason: 'image-truncated' });
   });

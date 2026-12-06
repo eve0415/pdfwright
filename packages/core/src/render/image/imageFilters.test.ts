@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { deflateZlib } from '../../flate/deflate.ts';
 import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
-import { dcJpeg } from '../../testing/jpegFixture.ts';
+import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 
 // Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an opaque image covers whole holds the image's colour as drawn.
 
@@ -212,6 +212,19 @@ describe('damaged data', () => {
       const page = drawJpeg(CUT_JPEG.subarray(0, 155));
       expect([...page.rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...CLEAR_BAND));
       expect(page.warnings).toStrictEqual([damagedWarning('partial', 'image-truncated')]);
+    });
+
+    it('draws the placeholder for a progressive JPEG cut inside its scan, since its rows come only after its last scan', () => {
+      // The same blocks in one progressive DC first scan, each block its DC difference's code alone (ITU-T T.81 (1992), G.1.2.1).
+      const bits = [20, -35, 50, -12, 9, 30].map(difference => dcBits(difference)).join('');
+      const progressive = jpeg(
+        [Q_EIGHT, DC_CATEGORIES, sof({ height: 24, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0x00]], [0, 0, 0])],
+        entropyBytes(bits),
+      );
+      expect([...drawJpeg(progressive).rgba]).toStrictEqual(rgbaRows(...band(148, 113), ...band(163, 151), ...band(160, 190)));
+      const page = drawJpeg(progressive.subarray(0, progressive.length - 4));
+      expect([...page.rgba]).toStrictEqual(rgbaRows(...Array.from({ length: 24 }, () => Array.from({ length: 16 }, () => PLACEHOLDER))));
+      expect(page.warnings).toStrictEqual([damagedWarning('placeholder', 'image-truncated')]);
     });
 
     it('draws the placeholder for a JPEG cut inside its headers', () => {
