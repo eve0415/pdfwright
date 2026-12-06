@@ -1,6 +1,6 @@
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { createBudget, loadDocument } from '@pdfwright/core';
+import { createBudget, loadDocument, ResourceLimitError } from '@pdfwright/core';
 import { renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { describe, expect, it } from 'vitest';
@@ -302,6 +302,41 @@ describe('the arrays of an image dictionary', () => {
     ['Filter of 34 items', plainImage(`/Filter[${'/JPXDecode'.repeat(34)}]`), { kind: 'image-over-limit', reason: 'render-filter-stages' }],
   ] as const)('refuses a %s with the placeholder and one warning', (_, objects, warning) => {
     expect(drawnOnce(objects).warnings).toStrictEqual([warning]);
+  });
+});
+
+interface Refusal {
+  readonly reason: string;
+  readonly spent: number;
+}
+
+// What renderPage spends of a budget of `maxProcessedBytes` on a page that draws image 20 once over 4 by 4 points, beside `objects`, and the reason of the limit that ends it.
+const spentUnder = (objects: ReadonlyArray<TestObject>, maxProcessedBytes: number): Refusal => {
+  const document = loadDocument(pagePdf('/XObject<</I 20 0 R>>', 'q 4 0 0 4 2 2 cm /I Do Q', objects));
+  const budget = createBudget([document], { maxProcessedBytes });
+  try {
+    budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError) {
+      return { reason: error.reason, spent: budget.processedBytes.spent };
+    }
+    throw error;
+  }
+  return { reason: 'none', spent: budget.processedBytes.spent };
+};
+
+describe('the charge for the items of an image array', () => {
+  // Each array holds references, so that walking its items parses an object, charged as it is parsed. Under a budget one byte under the bytes spent once the items are charged, the call is refused at that charge, its whole charge counted, before any item is parsed; under a budget of exactly that, it passes the charge and is refused at the first item's parse.
+  it.each([
+    // 2,884 bytes are spent before the Filter's one item is charged 16; object 10, /AHx, parses at 148.
+    ['a Filter', [...plainImage('/Filter[10 0 R]'), { number: 10, body: '/AHx' }], 2900, 2900 + 148],
+    // 3,313 bytes are spent before the Decode's two items are charged 32, when the image is drawn; object 10, the number 1, parses at 145.
+    ['a Decode', [...hexImage('/Decode[10 0 R 11 0 R]'), { number: 10, body: '1' }, { number: 11, body: '0' }], 3345, 3345 + 145],
+  ] as const)('charges the items of %s before it reads them', (_, objects, charged, parsed) => {
+    expect([spentUnder(objects, charged - 1), spentUnder(objects, charged)]).toStrictEqual([
+      { reason: 'max-processed-bytes', spent: charged },
+      { reason: 'max-processed-bytes', spent: parsed },
+    ]);
   });
 });
 
