@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createColorTransform } from '../../color/createColorTransform.ts';
 import { srgbColorSource } from '../../color/srgbSource.ts';
+import { countedObject } from '../../content/tintTransform.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
@@ -944,5 +945,62 @@ describe('the colour of a shading kept for the call', () => {
       return [first === again, currentMeter().used - before];
     });
     expect(charged).toStrictEqual([false, 288]);
+  });
+
+  it('keeps the colours of 64 shadings, dropping the oldest and what it counts to keep a 65th', () => {
+    // Each entry holds one output of one exponential function, counted at 256 + 8 + 8 = 272 bytes, under a reference, which adds nothing.
+    const numbers = Array.from({ length: 65 }, (_, index) => 100 + 2 * index);
+    const objects = numbers.flatMap(number => [
+      axialShading(number, `${String(number + 1)} 0 R`),
+      { number: number + 1, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+    ]);
+    const kept = inOperation(() => {
+      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
+      return numbers.map(number => {
+        paints.shadingColour(pdfReference(number, 0), GRAY, undefined, false);
+        return paints.keptBytes;
+      });
+    });
+    expect([kept[63], kept[64]]).toStrictEqual([64 * 272, 64 * 272]);
+  });
+
+  it('drops a kept shading to make room for one whose entry would take the kept colours past 4 MiB', () => {
+    // Two shadings that are not indirect objects, each kept under its parsed dictionary, which holds an array of 16,000 numbers no reader uses: each entry counts more than half of 4 MiB, so the second drops the first.
+    const body = `<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 4 0]/Extra[${'0 '.repeat(16_000)}]/Function<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>>>`;
+    const outcome = inOperation(() => {
+      const internals = internalsOf(
+        loadDocument(
+          textPdfBytes({
+            pages: [{ content: '' }],
+            objects: [
+              { number: 100, body },
+              { number: 110, body },
+            ],
+          }),
+        ),
+      );
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const paints = new PaintColours(new RenderColours(internals), internals, () => undefined);
+      const shading = (number: number) => {
+        const object = internals.objects.deref(pdfReference(number, 0));
+        if (object === undefined) {
+          throw new Error('the shading cannot be read');
+        }
+        return object;
+      };
+      const first = shading(100);
+      const entry = 272 + countedObject(first).bytes;
+      paints.shadingColour(first, GRAY, undefined, false, undefined);
+      const afterFirst = paints.keptBytes;
+      paints.shadingColour(shading(110), GRAY, undefined, false, undefined);
+      return { half: 2 * entry > 4_194_304, kept: [afterFirst, paints.keptBytes], entry };
+    });
+    expect(outcome).toStrictEqual({ half: true, kept: [outcome.entry, outcome.entry], entry: outcome.entry });
   });
 });
