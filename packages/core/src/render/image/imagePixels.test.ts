@@ -754,6 +754,21 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     );
   });
 
+  it('gives a pixel centre on the boundary between two samples of a turned image to the sample on its device right', () => {
+    // 2 1 −1 2 2 1 cm on a page 5 by 5 sends the unit square to device [2 −1 −1 −2 2 4], whose inverse has u = 0.4 (x − 2) − 0.2 (y − 4) and v = −0.2 (x − 2) − 0.4 (y − 4) at a device point (x, y): u grows to the right and up the page.
+    // The square, of area 5, holds 5 pixel centres: (2.5, 1.5) at u 0.7, (1.5, 2.5) at u 0.1, (2.5, 2.5) at u 0.5, (3.5, 2.5) at u 0.9 and (2.5, 3.5) at u 0.3. The centre (2.5, 2.5) lies on the boundary between the samples 0 and 255, and takes 255, the sample on its right along its row; the sample below it would be 0.
+    const page = drawn(5, 5, '2 1 -1 2 2 1 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(0, 255));
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows(
+        [CLEAR, CLEAR, CLEAR, CLEAR, CLEAR],
+        [CLEAR, CLEAR, grey(255), CLEAR, CLEAR],
+        [CLEAR, grey(0), grey(255), grey(255), CLEAR],
+        [CLEAR, CLEAR, grey(0), CLEAR, CLEAR],
+        [CLEAR, CLEAR, CLEAR, CLEAR, CLEAR],
+      ),
+    );
+  });
+
   it('takes the side of a quarter turn for an axis turned from it by exactly the grid tolerance', () => {
     // 0 −4 1 −10^-9 0 4.5 cm on a page 1 by 5 sends the unit square to device [0 4 1 10^-9 0 0.5]: u runs down from row 0's centre to row 4's, and v across the one column, falling 10^-9 of a pixel over it.
     // Its inverse has u changing by 0.25 for each device pixel down and by −2.5 × 10^-10, exactly 10^-9 of that, for each pixel right, which counts as no change: u runs down, so row 2, whose centre lies on the boundary between the samples 0 and 255, takes the one below it. Taking the side from the change along x, u falling to the right, would give row 2 the sample above it.
