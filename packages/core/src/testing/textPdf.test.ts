@@ -24,10 +24,14 @@ describe('text PDFs', () => {
   });
 
   it('writes the page, root and catalog entries it is given and loads intact', () => {
-    const bytes = textPdfBytes({ pages: [{ content: 'n', resources: '/Font<<>>', entries: '/Rotate 90' }], root: '/Resources<<>>', catalog: '/Lang(en)' });
+    const bytes = textPdfBytes({
+      pages: [{ content: 'n', resources: '/Font<<>>', entries: '/Rotate 90', mediaBox: '0 0 1 2801' }],
+      root: '/Resources<<>>',
+      catalog: '/Lang(en)',
+    });
     const text = latin1Text(bytes);
     expect([
-      text.includes('/Contents[4 0 R]/Resources<</Font<<>>>>/Rotate 90>>'),
+      text.includes('/MediaBox[0 0 1 2801]/Contents[4 0 R]/Resources<</Font<<>>>>/Rotate 90>>'),
       text.includes('/Count 1/Resources<<>>>>'),
       text.includes('/Pages 2 0 R/Lang(en)>>'),
     ]).toStrictEqual([true, true, true]);
