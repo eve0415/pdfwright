@@ -1,10 +1,11 @@
 import type { TestObject } from '@pdfwright/core/testing';
 
-import { loadDocument } from '@pdfwright/core';
+import { deflateZlib, loadDocument } from '@pdfwright/core';
 import { RENDER_REVISION, encodePng, renderPage } from '@pdfwright/core/render';
 import { buildPdf, latin1Text, streamBody } from '@pdfwright/core/testing';
 import { assert, expect, it } from 'vitest';
 
+import { dcJpeg } from '../testing/jpegFixture.ts';
 import { syntheticCffTable } from '../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
@@ -21,6 +22,13 @@ const expectedInputs = {
   colourSpaces: 'cd71ca689e59cd801005a8aa175c68a71f36f20831885f47a29cdaa7add2379c',
   constantAlpha: '9221b1ddb9439fb261d0dd34545b873ab2555144717e14539f865416dbda5b88',
   rotatedPage: '3a3301511e40dae27883f92571c6c4aa404406aca72be5dc52d58502f1f6144e',
+  rgbSoftMask: '9763daf6e87a4436f73c311c9c5f3bcd564770e9fe1a07b806899a2664c596ac',
+  cmykImage: '68e38e40c0ceea24523189e00a32932fa272858c67204ef50935a03836e72e0e',
+  indexedImage: '813ee7842dccf6c64695b7650b1055933c825d76767290532441c4c22b28fd1b',
+  spotSoftMask: 'c89155d322fdd68480b605df0b22e295a4619233a6f1bab332cccb913d53aa08',
+  stencilMask: '07fd5948ab67bf84816b2966e5954a254f7c445950e6bb253000332b2a3acfad',
+  sixteenBit: '91c40cd8aad269b6109aec2b7a7b1f87bedd0c3dc2ed21fff200fca3435ace55',
+  jpegImage: 'af135fe0d54800421413319e2e897c57827260e933b4976bd8dcde77c61ecab8',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -189,6 +197,96 @@ const rotatedPage = (): Uint8Array<ArrayBuffer> =>
     '0.9 0.9 0.8 rg 0 0 40 30 re f 0.8 0.1 0.1 rg 4 3 8 5 re f 0.1 0.2 0.8 rg 26 18 8 7 re f 0.1 0.6 0.2 rg 6 22 m 14 22 l 6 14 l h f',
   );
 
+// An image XObject numbered `number` with `dictionary` beside Type and Subtype, holding `data` unfiltered.
+const imageObject = (number: number, dictionary: string, data: ReadonlyArray<number> | Uint8Array): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Image${dictionary}`, latin1Text(Uint8Array.from(data))),
+});
+
+// The same, its data compressed with FlateDecode.
+const flateImage = (number: number, dictionary: string, data: ReadonlyArray<number>): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Image${dictionary}/Filter/FlateDecode`, latin1Text(deflateZlib(Uint8Array.from(data)))),
+});
+
+// `count` samples that rise by `step` modulo 256 from `start`, so that no two neighbours, rows or halves are alike and none is symmetric about mid-grey.
+const ramp = (count: number, step: number, start: number): Array<number> => Array.from({ length: count }, (_, index) => (index * step + start) % 256);
+
+// A Flate DeviceRGB image of 6 by 4 samples with an SMask of its size (ISO 32000-1:2008, 11.6.5.3), drawn enlarged over a blue stripe that its alpha lets through.
+const rgbSoftMask = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 40 24]', '/XObject<</Im 10 0 R>>', '0.2 0.3 0.9 rg 0 0 40 12 re f q 32 0 0 18 4 3 cm /Im Do Q', [
+    flateImage(10, '/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R', ramp(72, 37, 11)),
+    flateImage(11, '/Width 6/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8', ramp(24, 71, 40)),
+  ]);
+
+// A Flate DeviceCMYK image of 5 by 3 samples, converted through the built-in default CMYK profile.
+const cmykImage = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 36 20]', '/XObject<</Im 10 0 R>>', 'q 30 0 0 14 3 3 cm /Im Do Q', [
+    flateImage(10, '/Width 5/Height 3/ColorSpace/DeviceCMYK/BitsPerComponent 8', ramp(60, 53, 19)),
+  ]);
+
+// An image of 7 by 3 two-bit indices into an Indexed space of four DeviceRGB colours (8.6.6.3), each row packed into two bytes.
+const indexedImage = (): Uint8Array<ArrayBuffer> => {
+  const rows = [
+    [0, 1, 2, 3, 3, 1, 0],
+    [2, 2, 0, 1, 3, 0, 1],
+    [3, 0, 1, 1, 2, 3, 2],
+  ];
+  const packed = rows.flatMap(row => {
+    const bits = row
+      .map(index => index.toString(2).padStart(2, '0'))
+      .join('')
+      .padEnd(16, '0');
+    return [Number.parseInt(bits.slice(0, 8), 2), Number.parseInt(bits.slice(8), 2)];
+  });
+  return pagePdf('/MediaBox[0 0 36 20]', '/XObject<</Im 10 0 R>>', 'q 28 0 0 12 4 4 cm /Im Do Q', [
+    imageObject(10, '/Width 7/Height 3/ColorSpace[/Indexed/DeviceRGB 3<E01A1A2AB04D1F3FA0F2D21C>]/BitsPerComponent 2', packed),
+  ]);
+};
+
+// A Separation image of 5 by 4 samples whose tint transform is a Type 2 function into DeviceCMYK, with an SMask of 3 by 2 samples, another size, which is reduced onto a grid of its own, drawn over a green stripe.
+const spotSoftMask = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 36 22]', '/XObject<</Im 10 0 R>>', '0.1 0.6 0.2 rg 0 11 36 11 re f q 30 0 0 16 3 3 cm /Im Do Q', [
+    flateImage(
+      10,
+      '/Width 5/Height 4/ColorSpace[/Separation/Gold/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.2 0.8 0.1]/N 1>>]/BitsPerComponent 8/SMask 11 0 R',
+      ramp(20, 47, 30),
+    ),
+    flateImage(11, '/Width 3/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', [255, 160, 40, 90, 220, 10]),
+  ]);
+
+// A stencil mask of 9 by 5 one-bit samples, each row packed into two bytes, painting the fill colour where a sample is 0 (8.9.6.2): a frame open on its right whose rows all differ.
+const stencilMask = (): Uint8Array<ArrayBuffer> => {
+  const rows = ['000000000', '011111110', '011100000', '011111101', '000000011'];
+  const packed = rows.flatMap(row => {
+    const bits = row.padEnd(16, '1');
+    return [Number.parseInt(bits.slice(0, 8), 2), Number.parseInt(bits.slice(8), 2)];
+  });
+  return pagePdf('/MediaBox[0 0 36 22]', '/XObject<</Im 10 0 R>>', '0.8 0.2 0.1 rg q 27 0 0 15 4 3 cm /Im Do Q', [
+    imageObject(10, '/Width 9/Height 5/ImageMask true/BitsPerComponent 1', packed),
+  ]);
+};
+
+// A Flate DeviceRGB image of 4 by 3 samples of 16 bits, each big-endian (8.9.5.2).
+const sixteenBit = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 40 24]', '/XObject<</Im 10 0 R>>', 'q 32 0 0 18 4 3 cm /Im Do Q', [
+    flateImage(
+      10,
+      '/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 16',
+      Array.from({ length: 36 }, (_, index) => (index * 7919 + 1234) % 65_536).flatMap(sample => [sample >> 8, sample & 255]),
+    ),
+  ]);
+
+// A baseline grey JPEG of 24 by 16 samples in six data units whose DC differences make them 148, 113, 125 over 155, 105, 114 (ITU-T T.81 (1992), F.1.2.1).
+const jpegImage = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 40 28]', '/XObject<</Im 10 0 R>>', 'q 36 0 0 24 2 2 cm /Im Do Q', [
+    imageObject(
+      10,
+      '/Width 24/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
+      dcJpeg({ width: 24, height: 16, differences: [20, -35, 12, 30, -50, 9] }),
+    ),
+  ]);
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
@@ -204,6 +302,13 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     colourSpaces: colourSpaces(),
     constantAlpha: constantAlpha(),
     rotatedPage: rotatedPage(),
+    rgbSoftMask: rgbSoftMask(),
+    cmykImage: cmykImage(),
+    indexedImage: indexedImage(),
+    spotSoftMask: spotSoftMask(),
+    stencilMask: stencilMask(),
+    sixteenBit: sixteenBit(),
+    jpegImage: jpegImage(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

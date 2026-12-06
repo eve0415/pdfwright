@@ -1,0 +1,106 @@
+import type { ColourConverter } from '../colour/renderColour.ts';
+import type { ImageDescription, SoftMaskImage, StencilMaskImage } from './imageDescription.ts';
+
+// ISO 32000-1:2008, 8.9.5, Table 89: the depths a sample may have.
+const DEPTHS: ReadonlySet<number> = new Set([1, 2, 4, 8, 16]);
+
+/** Why an image is drawn as the placeholder before its data is read. */
+export interface Refusal {
+  readonly warning: 'image-not-drawn' | 'image-damaged';
+  readonly why: string;
+}
+
+const decodePair = (decode: ImageDescription['decode'], fallback: readonly [number, number]): readonly [number, number] => {
+  if (decode === undefined || decode === 'malformed' || decode.length !== 2) {
+    return fallback;
+  }
+  return [decode[0] ?? fallback[0], decode[1] ?? fallback[1]];
+};
+
+/** A mask drawn with an image: its stream and grid, and how its samples give alpha. */
+export interface MaskPlan {
+  readonly image: SoftMaskImage | StencilMaskImage;
+  readonly decode: readonly [number, number];
+  readonly stencil: boolean;
+}
+
+/** One image ready to decode: its description, how its samples become cells and colours, and its mask. */
+export interface ImagePlan {
+  readonly description: ImageDescription;
+  /** The colour space for an image that is not a stencil mask. */
+  readonly space: ColourConverter | undefined;
+  readonly channels: number;
+  readonly decode: ReadonlyArray<number> | undefined;
+  readonly stencilDecode: readonly [number, number];
+  readonly mask: MaskPlan | undefined;
+  readonly colourKey: ReadonlyArray<number> | undefined;
+}
+
+/**
+ * The plan of one image whose colour space is `space`, the paint's resolved one (8.9.5), never read from inline parameters, or undefined for a stencil mask; or why it is drawn as the placeholder: a depth Table 89 does not allow, or 16-bit indices.
+ * A Decode array or colour key that is not two numbers for each component is ignored, and `warn` told why.
+ */
+export const planOf = (description: ImageDescription, space: ColourConverter | undefined, warn: (why: string) => void): ImagePlan | Refusal => {
+  const { bitsPerComponent } = description;
+  const stencil = space === undefined;
+  if (!DEPTHS.has(bitsPerComponent) || (stencil && bitsPerComponent !== 1)) {
+    return {
+      warning: 'image-not-drawn',
+      why: `its BitsPerComponent ${String(bitsPerComponent)} is not ${stencil ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
+    };
+  }
+  let channels = 1;
+  if (space !== undefined) {
+    if (space.readsIndices && bitsPerComponent === 16) {
+      return { warning: 'image-not-drawn', why: 'its 16-bit samples are indices into a lookup, which takes at most 8 bits (8.6.6.3)' };
+    }
+    channels = space.components;
+  }
+  let decode: ReadonlyArray<number> | undefined;
+  if (description.decode !== undefined) {
+    if (description.decode === 'malformed' || description.decode.length !== channels * 2) {
+      warn('its Decode array is not two numbers for each colour component, so the default Decode is used');
+    } else {
+      decode = description.decode;
+    }
+  }
+  let mask: MaskPlan | undefined;
+  let colourKey: ReadonlyArray<number> | undefined;
+  const given = description.mask;
+  if (given?.kind === 'colour-key') {
+    if (given.ranges.length === channels * 2) {
+      colourKey = given.ranges;
+    } else {
+      warn('its colour key Mask is not two numbers for each colour component, so it is ignored');
+    }
+  } else if (given !== undefined) {
+    if (!DEPTHS.has(given.bitsPerComponent) || (given.kind === 'stencil-mask' && given.bitsPerComponent !== 1)) {
+      return {
+        warning: 'image-not-drawn',
+        why: `its mask's BitsPerComponent ${String(given.bitsPerComponent)} is not ${given.kind === 'stencil-mask' ? '1, as a stencil mask needs' : '1, 2, 4, 8 or 16'}`,
+      };
+    }
+    if (given.decode === 'malformed' || (given.decode !== undefined && given.decode.length !== 2)) {
+      warn("its mask's Decode array is not two numbers, so the default Decode is used");
+    }
+    mask = { image: given, decode: decodePair(given.decode, [0, 1]), stencil: given.kind === 'stencil-mask' };
+  }
+  return { description, space, channels, decode, stencilDecode: decodePair(description.decode, [0, 1]), mask, colourKey };
+};
+
+/** The Matte of a soft mask in the image's 8-bit codes: a component m maps onto the code 255 × (m − Dmin) / (Dmax − Dmin) through the image's Decode (8.9.5.2), undefined when it is not one number for each component or a Decode range is empty. */
+export const matteCodes = (matte: ReadonlyArray<number> | undefined, decode: ReadonlyArray<number>, channels: number): ReadonlyArray<number> | undefined => {
+  if (matte?.length !== channels) {
+    return undefined;
+  }
+  const codes: Array<number> = [];
+  for (let channel = 0; channel < channels; channel++) {
+    const low = decode[channel * 2] ?? 0;
+    const high = decode[channel * 2 + 1] ?? 1;
+    if (high === low) {
+      return undefined;
+    }
+    codes.push((255 * ((matte[channel] ?? 0) - low)) / (high - low));
+  }
+  return codes;
+};

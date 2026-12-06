@@ -8,7 +8,12 @@
  * - `colourSpaces` fills in DeviceCMYK, an Indexed space, a Separation space, DeviceGray and DeviceRGB.
  * - `constantAlpha` fills and strokes at constant alpha 0.3 over opaque fills.
  * - `rotatedPage` draws a page rotated 90 degrees with a CropBox inside its MediaBox and a UserUnit of 2.
+ * - `rgbSoftMask` draws a Flate DeviceRGB image with an SMask of its size over a fill.
+ * - `cmykImage`, `indexedImage` and `sixteenBit` draw a DeviceCMYK image, an image of two-bit indices into an Indexed space and a DeviceRGB image of 16-bit samples.
+ * - `spotSoftMask` draws a Separation image with an SMask of another size over a fill.
+ * - `stencilMask` paints the fill colour through a stencil mask.
+ * - `jpegImage` draws a baseline grey JPEG.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 1;
+export const RENDER_REVISION: number = 2;

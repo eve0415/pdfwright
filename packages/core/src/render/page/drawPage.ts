@@ -17,10 +17,11 @@ import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { drawImage } from '../image/drawImage.ts';
+import { inverse } from '../inverseMatrix.ts';
 
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
-import { GeometryError, fillDevicePath } from './pageRender.ts';
+import { GeometryError, fillDevicePath, geometry, withCoverage } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
 import { namedReference, referenceSubject, resourceName } from './warningSubject.ts';
 
@@ -51,25 +52,6 @@ const skipped = (error: unknown): { readonly reason: string | undefined } | unde
     return { reason: error.reason };
   }
   return error instanceof GeometryError ? { reason: undefined } : undefined;
-};
-
-// The inverse of an affine matrix, or undefined for a singular one: the 2 × 2 part is divided by its largest entry first, as the stroke scale is, so that its determinant neither underflows to 0 nor overflows for a matrix whose scale is a double, and the translation is mapped back through the inverse.
-const inverse = ([a, b, c, d, e, f]: Matrix): Matrix | undefined => {
-  const largest = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
-  if (largest === 0 || !Number.isFinite(largest)) {
-    return undefined;
-  }
-  const [na, nb, nc, nd] = [a / largest, b / largest, c / largest, d / largest];
-  const determinant = na * nd - nb * nc;
-  if (determinant === 0) {
-    return undefined;
-  }
-  const ia = nd / determinant / largest;
-  const ib = -nb / determinant / largest;
-  const ic = -nc / determinant / largest;
-  const id = na / determinant / largest;
-  const inverted: Matrix = [ia, ib, ic, id, -(e * ia + f * ic), -(e * ib + f * id)];
-  return inverted.every(value => Number.isFinite(value)) ? inverted : undefined;
 };
 
 const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [number, number, number, number]): DevicePath => {
@@ -113,6 +95,7 @@ export interface PageDrawerParts {
   readonly colours: RenderColours;
   readonly document: DocumentInternals;
   readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
+  readonly maxCoefficientBytes: number;
 }
 
 /**
@@ -130,7 +113,7 @@ export class PageDrawer {
   constructor(parts: PageDrawerParts) {
     this.parts = parts;
     this.clip = parts.root;
-    const { surface, colours, document, warn } = parts;
+    const { surface, colours, document, warn, paints, maxCoefficientBytes } = parts;
     // The getter reads the clip of the paint being drawn.
     const clipOf = (): Clip => this.clip;
     this.page = {
@@ -148,6 +131,10 @@ export class PageDrawer {
       fillPath: (path, colour, alpha) => {
         fillDevicePath(surface, path, undefined, this.clip, colour, alpha);
       },
+      paints,
+      charges: surface.charges,
+      withCoverage: (path, use) => geometry(() => withCoverage(surface, path, undefined, this.clip, use)),
+      maxCoefficientBytes,
     };
   }
 
@@ -258,8 +245,14 @@ export class PageDrawer {
         return;
       case 'image':
       case 'inline-image':
-        // A stencil mask's fill colour is not resolved, since the placeholder is grey whatever it is.
-        drawImage(this.page, { paint: event, shape, toDevice: multiply(state.ctm, device), alpha: byte(paintAlpha(event, 0)) });
+        // ISO 32000-1:2008, 8.9.6.2: a stencil mask paints the fill colour, a pattern included; it is resolved only for the two mask kinds.
+        drawImage(this.page, {
+          paint: event,
+          shape,
+          toDevice: multiply(state.ctm, device),
+          alpha: byte(paintAlpha(event, 0)),
+          fill: event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined,
+        });
         return;
       case 'shading': {
         const use = event.colorSpaces[0];

@@ -1,0 +1,466 @@
+import type { IccProfile } from '../../icc/iccProfile.ts';
+import type { Rgba } from '../../testing/imagePage.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import { createColorTransform } from '../../color/createColorTransform.ts';
+import { srgbColorSource } from '../../color/srgbSource.ts';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
+import { parseIccProfile } from '../../icc/iccProfile.ts';
+import { gammaCurveTag, iccProfileBytes } from '../../testing/iccProfileBytes.ts';
+import { CLEAR, grey, imageObject, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { defaultCmykProfile } from '../colour/defaultCmykProfile.ts';
+import { renderPage } from '../renderPage.ts';
+
+// Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel, device row r covers the page's y from height − r − 1 to height − r, and a pixel an opaque image covers whole holds the image's colour and alpha as drawn.
+
+// One image XObject, object 100, drawn by `content` on a page of `width` by `height` points.
+const drawn = (width: number, height: number, content: string, dictionary: string, data: Uint8Array) =>
+  renderImagePage({ width, height, content, objects: [imageObject(100, dictionary, data)] });
+
+// The bytes of 16-bit samples, high byte first (ISO 32000-1:2008, 8.9.3).
+const sixteen = (samples: ReadonlyArray<number>): Uint8Array => Uint8Array.from(samples.flatMap(sample => [sample >> 8, sample & 255]));
+
+// A component from 0 to 1 as the nearest 8-bit level.
+const level = (value: number): number => Math.round(Math.min(1, Math.max(0, value)) * 255);
+
+// The sRGB a colour converts to as the renderer's ICC conversions convert it: relative colorimetric with black point compensation into sRGB2014, each channel rounded to the nearest level.
+const iccSrgb = (profile: IccProfile, components: ReadonlyArray<number>): Rgba => {
+  const transform = createColorTransform({ kind: 'icc', profile }, srgbColorSource().profile, {
+    intent: 'relativeColorimetric',
+    blackPointCompensation: true,
+  });
+  const output = new Float64Array(3);
+  transform.convert(Float64Array.from(components), output);
+  return [level(output[0] ?? 0), level(output[1] ?? 0), level(output[2] ?? 0), 255];
+};
+
+describe('sample depths and Decode', () => {
+  it('rescales 1-, 2- and 4-bit RGB samples to the 8-bit codes floor((255 × c + h) / (2^n − 1))', () => {
+    // Three images of two RGB samples drawn side by side, each 2 by 1 points. For n bits the codes are c × 255 / (2^n − 1), exact since 2^n − 1 divides 255: 1 bit gives 0 and 255, 2 bits 0, 85, 170 and 255, and 4 bits c × 17.
+    // Shifting the samples left instead would give 128 for a 1-bit 1, 64, 128 and 192 for 2 bits, and c × 16 for 4 bits.
+    // 1 bit: samples 1 0 1, 0 1 1 are the bits 101011, padded to 0xAC. 2 bits: 1 2 3, 0 3 2 are 01 10 11 00 11 10, 0x6C 0xE0. 4 bits: 3 12 5, 15 0 9 are 0x3C 0x5F 0x09.
+    const page = renderImagePage({
+      width: 6,
+      height: 1,
+      content: 'q 2 0 0 1 0 0 cm /Im1 Do Q q 2 0 0 1 2 0 cm /Im2 Do Q q 2 0 0 1 4 0 cm /Im3 Do Q',
+      resources: '/XObject<</Im1 100 0 R/Im2 101 0 R/Im3 102 0 R>>',
+      objects: [
+        imageObject(100, '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 1', Uint8Array.of(0xac)),
+        imageObject(101, '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 2', Uint8Array.of(0x6c, 0xe0)),
+        imageObject(102, '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 4', Uint8Array.of(0x3c, 0x5f, 0x09)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([
+        [255, 0, 255, 255],
+        [0, 255, 255, 255],
+        [85, 170, 255, 255],
+        [0, 255, 170, 255],
+        [51, 204, 85, 255],
+        [255, 0, 153, 255],
+      ]),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('rounds 16-bit samples to the nearest 8-bit code rather than taking their high byte', () => {
+    // floor((255 × c + 32767) / 65535): 0x0080 is 65407 / 65535, code 0; 0x0081 is 65662 / 65535, code 1, where its high byte is 0; 0xFF00 is 16679167 / 65535 = 254.5..., code 254, where its high byte is 255.
+    // The second sample, 0x1234 0xABCD 0x7FFF, gives 18, 171 and 127.
+    const rgb = drawn(
+      2,
+      1,
+      '2 0 0 1 0 0 cm /Im1 Do',
+      '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 16',
+      sixteen([0x00_80, 0x00_81, 0xff_00, 0x12_34, 0xab_cd, 0x7f_ff]),
+    );
+    expect([...rgb.rgba]).toStrictEqual(
+      rgbaRows([
+        [0, 1, 254, 255],
+        [18, 171, 127, 255],
+      ]),
+    );
+    const gray = drawn(2, 1, '2 0 0 1 0 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 16', sixteen([0x00_81, 0xff_00]));
+    expect([...gray.rgba]).toStrictEqual(rgbaRows([grey(1), grey(254)]));
+  });
+
+  it('draws one grey component of 1, 2 or 4 bits at its size through the values of its 2^n codes', () => {
+    // 1 bit: 0 1 1 0 is 0x60; 2 bits: 2 0 3 1 is 10 00 11 01, 0x8D; 4 bits: 7 0 15 10 is 0x70 0xFA. A sample c of n bits is the grey c / (2^n − 1).
+    const page = renderImagePage({
+      width: 4,
+      height: 3,
+      content: 'q 4 0 0 1 0 2 cm /Im1 Do Q q 4 0 0 1 0 1 cm /Im2 Do Q q 4 0 0 1 0 0 cm /Im3 Do Q',
+      resources: '/XObject<</Im1 100 0 R/Im2 101 0 R/Im3 102 0 R>>',
+      objects: [
+        imageObject(100, '/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.of(0x60)),
+        imageObject(101, '/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 2', Uint8Array.of(0x8d)),
+        imageObject(102, '/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 4', Uint8Array.of(0x70, 0xfa)),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([grey(0), grey(255), grey(255), grey(0)], [grey(170), grey(0), grey(255), grey(85)], [grey(119), grey(0), grey(255), grey(170)]),
+    );
+  });
+
+  it('averages the 8-bit codes of a reduced 4-bit grey image, not its raw samples', () => {
+    // Samples 1 2 15 6 (0x12 0xF6) into 2 by 1 pixels: two cells of two samples. The codes are 17, 34, 255 and 102, so the cells are (17 + 34) / 2 = 25.5, rounded half up to 26, and (255 + 102) / 2 = 178.5, 179.
+    // Averaging the samples first would give 1.5 → 2 → 34 and 10.5 → 11 → 187.
+    const page = drawn(2, 1, '2 0 0 1 0 0 cm /Im1 Do', '/Width 4/Height 1/ColorSpace/DeviceGray/BitsPerComponent 4', Uint8Array.of(0x12, 0xf6));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(26), grey(179)]));
+  });
+
+  it('maps the codes through an inverted Decode [1 0] and a Decode of another range for each component (ISO 32000-1:2008, 8.9.5.2)', () => {
+    // Grey through [1 0]: 255 − c. RGB through [0 1 0.2 0.6 1 0]: red c, green 255 × (0.2 + 0.4 × c / 255) = 51 + 0.4 × c rounded, blue 255 − c.
+    // Samples 10 and 200 in grey give 245 and 55; RGB samples 10 77 30 and 200 200 230 give 10, 51 + 30.8 = 81.8 → 82, 225 and 200, 51 + 80 = 131, 25.
+    const gray = drawn(2, 1, '2 0 0 1 0 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[1 0]', Uint8Array.of(10, 200));
+    expect([...gray.rgba]).toStrictEqual(rgbaRows([grey(245), grey(55)]));
+    const rgb = drawn(
+      2,
+      1,
+      '2 0 0 1 0 0 cm /Im1 Do',
+      '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Decode[0 1 0.2 0.6 1 0]',
+      Uint8Array.of(10, 77, 30, 200, 200, 230),
+    );
+    expect([...rgb.rgba]).toStrictEqual(
+      rgbaRows([
+        [10, 82, 225, 255],
+        [200, 131, 25, 255],
+      ]),
+    );
+    expect([...gray.warnings, ...rgb.warnings]).toStrictEqual([]);
+  });
+});
+
+describe('colour spaces', () => {
+  it('converts DeviceCMYK samples through the built-in default CMYK profile', () => {
+    const samples = [77, 153, 26, 13, 0, 179, 230, 51];
+    const profile = defaultCmykProfile();
+    const page = drawn(2, 1, '2 0 0 1 0 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceCMYK/BitsPerComponent 8', Uint8Array.from(samples));
+    // A code c is the component c / 255 under the default Decode [0 1] of each component.
+    const expected = [samples.slice(0, 4), samples.slice(4)].map(colour =>
+      iccSrgb(
+        profile,
+        colour.map(code => code / 255),
+      ),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows(expected));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('converts an ICCBased grey image through its profile', () => {
+    const profile = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] });
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 2/Height 1/ColorSpace[/ICCBased 101 0 R]/BitsPerComponent 8', Uint8Array.of(64, 200)),
+        streamObject(101, '/N 1', profile),
+      ],
+    });
+    const parsed = parseIccProfile(profile);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([iccSrgb(parsed, [64 / 255]), iccSrgb(parsed, [200 / 255])]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('looks each 2-bit index up in an Indexed space, the entries a short lookup lacks being black, with one warning', () => {
+    // hival 3 needs 12 bytes; the lookup holds 6, entries 0 (255 0 0) and 1 (0 128 255), so entries 2 and 3 are 0 0 0. The samples 0 1 2 3 are 00 01 10 11, 0x1B.
+    const page = drawn(
+      4,
+      1,
+      '4 0 0 1 0 0 cm /Im1 Do',
+      '/Width 4/Height 1/ColorSpace[/Indexed/DeviceRGB 3<ff00000080ff>]/BitsPerComponent 2',
+      Uint8Array.of(0x1b),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([[255, 0, 0, 255], [0, 128, 255, 255], grey(0), grey(0)]));
+    expect(page.warnings).toStrictEqual([
+      { kind: 'indexed-lookup-short', detail: 'colour space Indexed: the Indexed lookup holds 6 of the 12 bytes its entries use' },
+    ]);
+  });
+
+  it('averages the sRGB of a reduced Indexed image, never its indices', () => {
+    // Indices 0 and 1 into one pixel: (255 0 0 + 0 128 255) / 2 = 127.5, 64, 127.5, rounded half up to 128 64 128. The mean index, 0.5, would give entry 1 or 0 whole.
+    const page = drawn(
+      1,
+      1,
+      '1 0 0 1 0 0 cm /Im1 Do',
+      '/Width 2/Height 1/ColorSpace[/Indexed/DeviceRGB 1<ff00000080ff>]/BitsPerComponent 8',
+      Uint8Array.of(0, 1),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([[128, 64, 128, 255]]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('evaluates the Type 2 tint transform of a Separation space for each sample', () => {
+    // C0 1 1 1 and C1 0.2 0.4 0.8 with N 1 give 1 − 0.8t, 1 − 0.6t and 1 − 0.2t (ISO 32000-1:2008, 7.10.3). The sample 77 is the tint 77 / 255, about 0.3: 255 − 0.8 × 77 = 193.4 → 193, 255 − 0.6 × 77 = 208.8 → 209 and 255 − 0.2 × 77 = 239.6 → 240.
+    // The sample 255 is the tint 1: 51, 102 and 204.
+    const page = drawn(
+      2,
+      1,
+      '2 0 0 1 0 0 cm /Im1 Do',
+      '/Width 2/Height 1/ColorSpace[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0.2 0.4 0.8]/N 1>>]/BitsPerComponent 8',
+      Uint8Array.of(77, 255),
+    );
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([
+        [193, 209, 240, 255],
+        [51, 102, 204, 255],
+      ]),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('evaluates the tint transform of a DeviceN space on its components in order', () => {
+    // The calculator {exch 0.25} turns the tints a b into red b, green a and blue 0.25, 63.75 → 64: samples 30 200 and 180 5 give 200 30 64 and 5 180 64.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 2/Height 1/ColorSpace[/DeviceN[/A/B]/DeviceRGB 101 0 R]/BitsPerComponent 8', Uint8Array.of(30, 200, 180, 5)),
+        streamObject(101, '/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', new TextEncoder().encode('{exch 0.25}')),
+      ],
+    });
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([
+        [200, 30, 64, 255],
+        [5, 180, 64, 255],
+      ]),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws nothing for a Separation space whose colorant is None (ISO 32000-1:2008, 8.6.6.4)', () => {
+    const page = drawn(
+      2,
+      1,
+      '2 0 0 1 0 0 cm /Im1 Do',
+      '/Width 2/Height 1/ColorSpace[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]/BitsPerComponent 8',
+      Uint8Array.of(64, 200),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, CLEAR]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+});
+
+describe('inline images', () => {
+  it('expands abbreviated keys and filter names, and applies its Decode and decode parameters (ISO 32000-1:2008, 8.9.7, Tables 92 and 93)', () => {
+    // The rows 10 30 and 200 150 under TIFF Predictor 2 are 10 20 and 200 206 (150 − 200 modulo 256), deflated and then written in hexadecimal; Decode [1 0] gives 245 225 and 55 105.
+    // Ignoring DP would draw 245 235 and 55 49, and ignoring D 10 30 and 200 150.
+    const encoded = Array.from(deflateZlib(Uint8Array.of(10, 20, 200, 206)), byte => byte.toString(16).padStart(2, '0')).join('');
+    const page = renderImagePage({
+      width: 2,
+      height: 2,
+      content: `2 0 0 2 0 0 cm BI /W 2 /H 2 /CS /G /BPC 8 /D [1 0] /F [/AHx /Fl] /DP [null << /Predictor 2 /Columns 2 >>] ID ${encoded}> EI`,
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(245), grey(225)], [grey(55), grey(105)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws in the colour space a ColorSpace resource names', () => {
+    // /Cs1 is Indexed over two entries, 255 128 0 and 0 64 192; read as DeviceGray the samples 0 and 1 would be black and nearly black.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm BI /W 2 /H 1 /BPC 8 /CS /Cs1 /F /AHx ID 0001> EI',
+      resources: '/ColorSpace<</Cs1[/Indexed/DeviceRGB 1<ff80000040c0>]>>',
+    });
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([
+        [255, 128, 0, 255],
+        [0, 64, 192, 255],
+      ]),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+});
+
+// 8 by 8 grey samples, rows top to bottom; each 2 by 2 block's last sample is set so that the blocks' sums leave each remainder modulo 4.
+const EIGHT = [
+  [0, 37, 74, 111, 148, 185, 222, 3],
+  [23, 68, 111, 157, 199, 246, 31, 75],
+  [46, 97, 148, 199, 250, 45, 96, 147],
+  [69, 130, 185, 243, 45, 104, 161, 221],
+  [92, 157, 222, 31, 96, 161, 226, 35],
+  [115, 188, 3, 77, 147, 222, 35, 107],
+  [138, 217, 40, 119, 198, 21, 100, 179],
+  [161, 250, 77, 163, 249, 80, 165, 253],
+];
+
+describe('resampling', () => {
+  it('reduces 8 by 8 samples into 4 by 4 pixels as the mean of each 2 by 2 block, rounded half up', () => {
+    // The grid has min(8, ceil(1 / 0.25)) = 4 cells along each axis, and each pixel centre (x + 0.5) / 4 falls on the centre of cell x, so each pixel is one block's mean.
+    // Block sums, rows top to bottom: 128 453 778 331, 342 775 444 625, 552 333 626 403, 766 399 548 697; divided by 4 they are 32, 113.25, 194.5, 82.75 and so on, rounded half up to the pixels below (194.5 → 195, 85.5 → 86, 156.5 → 157, 191.5 → 192).
+    const page = drawn(4, 4, '4 0 0 4 0 0 cm /Im1 Do', '/Width 8/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.from(EIGHT.flat()));
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows(
+        [grey(32), grey(113), grey(195), grey(83)],
+        [grey(86), grey(194), grey(111), grey(156)],
+        [grey(138), grey(83), grey(157), grey(101)],
+        [grey(192), grey(100), grey(137), grey(174)],
+      ),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('weights each sample by the length it shares with a cell when 3 samples are reduced into 2 pixels', () => {
+    // In units of 1 / 6 of the square, sample s covers [2s, 2s + 2) and cell k covers [3k, 3k + 3): cell 0 takes all of sample 0 and a third of sample 1, (2 × 31 + 90) / 3 = 50.67 → 51; cell 1 (90 + 2 × 241) / 3 = 190.67 → 191.
+    const page = drawn(2, 1, '2 0 0 1 0 0 cm /Im1 Do', '/Width 3/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(31, 90, 241));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(51), grey(191)]));
+  });
+
+  it('reduces 8 samples drawn 2.5 pixels wide onto ceil(2.5) = 3 cells, not 2', () => {
+    // The inverse matrix steps u by 1 / 2.5 = 0.4 a device pixel, so the grid has min(8, ceil(1 / 0.4)) = 3 cells across. In units of 1 / 24 of the square, sample s covers [3s, 3s + 3) and cell k covers [8k, 8k + 8).
+    // The samples are 10 50 30 200 90 241 0 120. Cell 0 takes 3, 3 and 2 units of samples 0 to 2: (30 + 150 + 60) / 8 = 30. Cell 1 takes 1, 3, 3 and 1 of samples 2 to 5: (30 + 600 + 270 + 241) / 8 = 142.6 → 143. Cell 2 takes 2, 3 and 3 of samples 5 to 7: (482 + 0 + 360) / 8 = 105.25 → 105.
+    // Pixel centres lie at u 0.2, 0.6 and 1.0, which is 3u − 0.5 = 0.1, 1.3 and 2.5 in cells, the last clamped to 2: 0.9 × 30 + 0.1 × 143 = 41.3 → 41, 0.7 × 143 + 0.3 × 105 = 131.6 → 132, and 105.
+    // The unit square ends halfway across the third pixel, which it covers by half, alpha 128. Two cells of four samples each would give 72.5 at the first pixel.
+    const page = drawn(
+      3,
+      1,
+      '2.5 0 0 1 0 0 cm /Im1 Do',
+      '/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.of(10, 50, 30, 200, 90, 241, 0, 120),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(41), grey(132), [105, 105, 105, 128]]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('blends the last pixel a page cuts from an enlarged image with the cell after it', () => {
+    // 2 samples, 20 and 220, drawn 8 pixels wide on a page 3 pixels wide: pixel centre X + 0.5 lies at u = (X + 0.5) / 8, which is 2u − 0.5 in cells, clamped below at 0.
+    // Pixels 0 and 1 lie at −0.375 and −0.125, clamped to cell 0, 20. Pixel 2 lies at 0.125: 0.875 × 20 + 0.125 × 220 = 45, so it reads cell 1, which lies past the last pixel centre the page shows.
+    const page = drawn(3, 1, '8 0 0 1 0 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(20, 220));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(20), grey(20), grey(45)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the top rows of an image a page cuts at the bottom, row 0 being at v = 1', () => {
+    // 1 by 8 samples drawn 1 by 8 pixels from y −6 to 2 on a page 2 pixels tall, which shows v from 0.75 to 1 (ISO 32000-1:2008, 8.9.4): sample rows 0 and 1, each pixel centre on one cell.
+    // The rows are 10 60 35 200 90 240 5 150; the bottom rows of the image, 5 and 150 among them, lie below the page.
+    const page = drawn(
+      1,
+      2,
+      '1 0 0 8 0 -6 cm /Im1 Do',
+      '/Width 1/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.of(10, 60, 35, 200, 90, 240, 5, 150),
+    );
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(10)], [grey(60)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('enlarges 2 by 2 samples bilinearly between the cell centres, clamped at the edges, with row 0 at the top', () => {
+    // Pixel k along an axis lies at (k + 0.5) / 4 of the square, which is k / 2 − 0.25 in cells, clamped to 0 to 1: the weights of cells 0 and 1 are 1 0, 0.75 0.25, 0.25 0.75 and 0 1.
+    // The samples are 10 210 over 90 30. Pixel (1, 1) is 0.75 × 0.75 × 10 + 0.25 × 0.75 × 210 + 0.75 × 0.25 × 90 + 0.25 × 0.25 × 30 = 63.75 → 64; pixel (2, 1) is 131.25 → 131 and pixel (2, 2) 73.75 → 74.
+    const page = drawn(4, 4, '4 0 0 4 0 0 cm /Im1 Do', '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(10, 210, 90, 30));
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows(
+        [grey(10), grey(60), grey(160), grey(210)],
+        [grey(30), grey(64), grey(131), grey(165)],
+        [grey(70), grey(71), grey(74), grey(75)],
+        [grey(90), grey(75), grey(45), grey(30)],
+      ),
+    );
+  });
+
+  it('samples an image turned a quarter turn through the inverse of its matrix', () => {
+    // 0 2 -2 0 2 0 cm sends (u, v) to (2 − 2v, 2u), so device pixel (X, Y) samples u = (2 − Y) / 2 and v = (2 − X) / 2, and the samples A B over C D (row 0 at v = 1) land as B D over A C.
+    const page = drawn(2, 2, '0 2 -2 0 2 0 cm /Im1 Do', '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(20, 90, 160, 230));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(90), grey(230)], [grey(20), grey(160)]));
+  });
+
+  it('samples a skewed image at each pixel centre and covers each pixel by its area inside the parallelogram', () => {
+    // 2 0 1 2 1 0 cm sends (u, v) to (1 + 2u + v, 2v): the corners (1, 0), (3, 0), (4, 2) and (2, 2), whose left side x = 1 + y / 2 covers three quarters of column 1 in the page row y 0 to 1 (device row 1), coverage 191, and a quarter in the row above, 64; the right side x = 3 + y / 2 covers column 3 by a quarter and three quarters.
+    // The inverse is v = 1 − Y / 2 and u = X / 2 + Y / 4 − 1, and the samples 40 and 220 are cells whose centres lie at u 0.25 and 0.75.
+    // Device row 1 (Y 1.5): column 1 has u 0.125, clamped to cell 0, 40; column 2 u 0.625, a quarter of the way from 40 to 220 past the middle, 40 × 0.25 + 220 × 0.75 = 175; column 3 u 1.125, clamped to 220.
+    // Device row 0 (Y 0.5): u is −0.125, 0.375 and 0.875, which gives 40, 40 × 0.75 + 220 × 0.25 = 85 and 220.
+    // On the transparent background a pixel holds the colour sampled and the coverage as its alpha.
+    const page = drawn(4, 2, '2 0 1 2 1 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(40, 220));
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([CLEAR, [40, 40, 40, 64], grey(85), [220, 220, 220, 191]], [CLEAR, [40, 40, 40, 191], grey(175), [220, 220, 220, 64]]),
+    );
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws only inside a rectangular clip', () => {
+    // The clip is x 1 to 3 and y 1 to 3: device rows 1 and 2, columns 1 and 2, of the 4 by 4 enlargement above.
+    const page = drawn(
+      4,
+      4,
+      '1 1 2 2 re W n 4 0 0 4 0 0 cm /Im1 Do',
+      '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.of(10, 210, 90, 30),
+    );
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([CLEAR, CLEAR, CLEAR, CLEAR], [CLEAR, grey(64), grey(131), CLEAR], [CLEAR, grey(71), grey(74), CLEAR], [CLEAR, CLEAR, CLEAR, CLEAR]),
+    );
+  });
+
+  it('draws inside a triangular clip, halving the pixels its diagonal crosses corner to corner', () => {
+    // The triangle (0, 0), (4, 0), (0, 4): device pixel (x, r) lies below the diagonal when x < r and is cut in half when x = r, its alpha 128.
+    const page = drawn(
+      4,
+      4,
+      '0 0 m 4 0 l 0 4 l h W n 4 0 0 4 0 0 cm /Im1 Do',
+      '/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.of(10, 210, 90, 30),
+    );
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows(
+        [[10, 10, 10, 128], CLEAR, CLEAR, CLEAR],
+        [grey(30), [64, 64, 64, 128], CLEAR, CLEAR],
+        [grey(70), grey(71), [74, 74, 74, 128], CLEAR],
+        [grey(90), grey(75), grey(45), [30, 30, 30, 128]],
+      ),
+    );
+  });
+
+  describe('properties', () => {
+    it('renders an image page to the same bytes and warnings twice', () => {
+      const depth = fc.constantFrom(1, 2, 4, 8, 16);
+      const matrix = fc
+        .tuple(
+          fc.integer({ min: -6, max: 6 }),
+          fc.integer({ min: -6, max: 6 }),
+          fc.integer({ min: -6, max: 6 }),
+          fc.integer({ min: -6, max: 6 }),
+          fc.integer({ min: 0, max: 8 }),
+          fc.integer({ min: 0, max: 6 }),
+        )
+        .filter(([a, b, c, d]) => a * d - b * c !== 0);
+      const image = fc
+        .record({ width: fc.integer({ min: 1, max: 5 }), height: fc.integer({ min: 1, max: 5 }), bits: depth, rgb: fc.boolean(), matrix })
+        .chain(shape =>
+          fc.record({
+            shape: fc.constant(shape),
+            data: fc.uint8Array({
+              minLength: Math.ceil((shape.width * (shape.rgb ? 3 : 1) * shape.bits) / 8) * shape.height,
+              maxLength: Math.ceil((shape.width * (shape.rgb ? 3 : 1) * shape.bits) / 8) * shape.height,
+            }),
+          }),
+        );
+      fc.assert(
+        fc.property(image, ({ shape, data }) => {
+          const { width, height, bits, rgb } = shape;
+          const document = loadDocument(
+            textPdfBytes({
+              pages: [{ content: `${shape.matrix.join(' ')} cm /Im1 Do`, resources: '/XObject<</Im1 100 0 R>>', entries: '/CropBox[0 0 8 6]' }],
+              objects: [
+                imageObject(
+                  100,
+                  `/Width ${String(width)}/Height ${String(height)}/ColorSpace/${rgb ? 'DeviceRGB' : 'DeviceGray'}/BitsPerComponent ${String(bits)}`,
+                  data,
+                ),
+              ],
+            }),
+          );
+          const options = { size: { kind: 'resolution', pixelsPerInch: 72 } } as const;
+          const first = renderPage(document, 0, options);
+          const second = renderPage(document, 0, options);
+          expect({ rgba: [...second.rgba], warnings: second.warnings }).toStrictEqual({ rgba: [...first.rgba], warnings: first.warnings });
+        }),
+      );
+    });
+  });
+});

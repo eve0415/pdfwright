@@ -49,6 +49,8 @@ export interface LexContext {
   readonly keywordSpelling?: boolean;
   /** Decoded name bytes by their latin1 spelling, so that equal names share one array; absent, every name is an array of its own. */
   readonly names?: Map<string, Uint8Array> | undefined;
+  /** With `names`, the most names it holds, each of at most 127 bytes (ISO 32000-1:2008, Annex C, Table C.1), so that what it holds is bounded: a name not yet in it once it is full, or a longer name, is an array of its own. Absent, every name is added. */
+  readonly maxNames?: number | undefined;
   /**
    * Called, for a reader that asks, with the source offset of each token that renderers have been seen to read differently, each time the token is read, and with what it is:
    * a `number`, a token that begins as one, of more than 32 characters, where Ghostscript 10.05.1 and MuPDF 1.25.1 read a number into 256 characters and cut a longer one;
@@ -460,7 +462,7 @@ export class Lexer {
     if (decoded.length > 127) {
       this.warn({ code: 'name-too-long', detail: `a name has ${String(decoded.length)} bytes` }, start);
     }
-    const { names, irregularToken } = this.context;
+    const { names, maxNames, irregularToken } = this.context;
     if (irregularToken !== undefined && (decoded.includes(0) || decoded.length > 127 || malformed(bytes, start + 1 - base, end - base))) {
       irregularToken(this.base + start, 'name');
     }
@@ -472,7 +474,9 @@ export class Lexer {
     let interned = names.get(key);
     if (interned === undefined) {
       interned = candidate;
-      names.set(key, interned);
+      if (maxNames === undefined || (names.size < maxNames && candidate.length <= 127)) {
+        names.set(key, interned);
+      }
     }
     return { kind: 'name', bytes: interned, start, end };
   }

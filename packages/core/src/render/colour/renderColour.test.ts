@@ -31,7 +31,7 @@ import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
-import { RenderColours } from './renderColour.ts';
+import { RenderColours, rowCacheSlots } from './renderColour.ts';
 
 // LittleCMS 2.16 values below come from `transicc -i <profile> -o tests/fixtures/icc/sRGB2014.icc -t 1 -b -n` (relative colorimetric with black point compensation), CMYK entered in percent and RGB and gray from 0 to 255, each rounded to the nearest level.
 // CMYK 30 60 10 5 through each candidate profile, and the formula of ISO 32000-1:2008, 10.3.5 (R = 1 − min(1, C + K) and so on), differ by more than two levels in some channel between any two of them.
@@ -1636,6 +1636,9 @@ describe('black point compensation', () => {
 // The pixel of entry `index` of a 16-entry lookup whose entry i is i × 17, 255 − i × 17 and 0.
 const entry = (index: number): Array<number> => [index * 17, 255 - index * 17, 0, 7];
 
+// An ICCBased profile stream, object 100, of four bytes that are no profile, with `entries` in its dictionary.
+const unusableProfile = (entries: string): TestObject => ({ number: 100, body: streamBody(entries, '0000') });
+
 describe('sample rows', () => {
   it('maps samples through Decode before converting them', () => {
     const gray = converter('0 g 0 0 1 1 re f');
@@ -1691,6 +1694,81 @@ describe('sample rows', () => {
       [255, 0, 0, 7],
       [51, 102, 204, 7],
     ]);
+  });
+
+  describe('row cache slots', () => {
+    it.each([
+      [undefined, 65_536],
+      [0, 64],
+      [32, 64],
+      [33, 128],
+      [64, 128],
+      [65, 256],
+      [32_767, 65_536],
+      [32_768, 65_536],
+      [1e9, 65_536],
+    ])('keeps a cache of the power of two at least twice %s pixels, from 64 to 65,536 slots: %s', (pixels, slots) => {
+      expect(rowCacheSlots(pixels)).toBe(slots);
+    });
+
+    it('converts alike through the smallest and the largest cache, calling beforeConversion before each colour it converts and not for a colour its cache holds', () => {
+      const space = converter('1 0 0 rg 0 0 1 1 re f');
+      // 200 distinct colours, each twice in a row, so that a cache of 64 slots must convert some again on the second pass while one of 65,536 need not.
+      const colours = Array.from({ length: 200 }, (_, index) => [index, (index * 7) % 256, 255 - index]);
+      const samples = Uint8Array.from([...colours, ...colours].flat());
+      const run = (pixels: number | undefined) => {
+        let conversions = 0;
+        const output = new Uint8Array((samples.length / 3) * 4);
+        space.rows(undefined, 8, pixels)(samples, output, samples.length / 3, () => {
+          conversions++;
+        });
+        return { output: [...output], conversions };
+      };
+      const small = run(1);
+      const large = run(undefined);
+      expect(small.output).toStrictEqual(large.output);
+      expect(large.conversions).toBeLessThan(small.conversions);
+      expect(small.conversions).toBeLessThanOrEqual(400);
+      const repeated = Uint8Array.from([10, 20, 30, 10, 20, 30, 10, 20, 30]);
+      let once = 0;
+      space.rows(undefined, 8, 1)(repeated, new Uint8Array(12), 3, () => {
+        once++;
+      });
+      expect(once).toBe(1);
+    });
+  });
+
+  describe('readsIndices', () => {
+    const INDEXED = '[/Indexed/DeviceRGB 1<ff000000ff00>]';
+    const indexedAlternate = '/N 1/Alternate[/Indexed/DeviceRGB 1<ff000000ff00>]';
+
+    it.each([
+      ['an Indexed space named directly', converter('/I cs 0 sc 0 0 1 1 re f', `/ColorSpace<</I${INDEXED}>>`)],
+      ['an Indexed space as DefaultGray', converter('0 g 0 0 1 1 re f', `/ColorSpace<</DefaultGray${INDEXED}>>`)],
+      [
+        'the Indexed Alternate of an ICCBased space whose profile is unusable',
+        converter('/C cs 0 sc 0 0 1 1 re f', '/ColorSpace<</C[/ICCBased 100 0 R]>>', [unusableProfile(indexedAlternate)]),
+      ],
+    ])('is true for %s, whose default Decode is 0 to 2^n − 1', (_, space) => {
+      expect(space.readsIndices).toBe(true);
+      // 2-bit sample 1 is index 1, green, where a component value would map to 1/3 of the range.
+      expect(row(space, undefined, 2, [0, 1])).toStrictEqual([
+        [255, 0, 0, 7],
+        [0, 255, 0, 7],
+      ]);
+    });
+
+    it.each([
+      ['DeviceRGB', converter('1 0 0 rg 0 0 1 1 re f')],
+      ['an ICCBased RGB space', converter('/C cs 1 0 0 sc 0 0 1 1 re f', '/ColorSpace<</C[/ICCBased 100 0 R]>>', [iccStream(100, 3, displayP3Bytes)])],
+      ['a Separation space', converter('/S cs 1 sc 0 0 1 1 re f', `/ColorSpace<</S${MAGENTA}>>`)],
+      [
+        'the Alternate of an ICCBased space whose profile is unusable, when it is not Indexed',
+        converter('/C cs 0 sc 0 0 1 1 re f', '/ColorSpace<</C[/ICCBased 100 0 R]>>', [unusableProfile('/N 1/Alternate/DeviceGray')]),
+      ],
+    ])('is false for %s', (_, space) => {
+      expect(space.readsIndices).toBe(false);
+    });
   });
 
   it('converts CMYK samples as paints of the same colour are converted', () => {

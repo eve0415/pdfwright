@@ -62,7 +62,7 @@ export interface RenderPageOptions {
   readonly cmapProvider?: CMapProvider;
   /** The most pixels the page buffer may hold, by default 2,097,152; past it ResourceLimitError `max-render-pixels` is thrown before anything is allocated. */
   readonly maxPixels?: number;
-  /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning. */
+  /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning, and an image whose own buffers would pass it is drawn as a grey placeholder with an `image-over-limit` warning. */
   readonly maxRenderBytes?: number;
   /** The most bytes the call may process, capped by the document's own limit; beside the content and objects read and the drawing work, each warning of the content interpreter of a kind a render warning reports, repeats included, is charged one byte for each UTF-16 code unit of its detail. */
   readonly maxProcessedBytes?: number;
@@ -74,6 +74,11 @@ export interface RenderPageOptions {
   readonly maxGlyphs?: number;
   /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data, with a CFF program's charset and Font DICTs, and, as reading its glyphs parses or keeps them, its cmap subtable lookups, post names and refused glyphs and, for a TrueType program, 56 bytes for each unit of the component glyphs it keeps for reuse, at most 65,536 units (3,670,016 bytes); past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
   readonly maxFontBytes?: number;
+  /**
+   * The most bytes the quantized DCT coefficients of one JPEG image may hold while it is decoded, by default 41,943,040 (40 MiB): a progressive JPEG, or a sequential one in several scans, keeps every coefficient of the image until its last scan, 128 bytes for each 8 by 8 block of each component, so the default admits about 14 megapixels with 4:2:0 sampling, 7 with three components unsampled, 5.2 in CMYK and 21 in grey. The bound is checked before the coefficients are allocated; past it the image is decoded at an eighth of its size, 2 bytes a block, when it is drawn reduced eightfold or more along both axes, and otherwise drawn as a grey placeholder with an `image-over-limit` warning. A JPEG in one sequential scan keeps no coefficients. A positive safe integer.
+   * An image's samples are read row by row and never held whole, so their size is not bounded by an option: its declared size counts against the document's `maxImageBytes`, which ends the page past it. Its filters are decoded as a stream as the rows are read, the buffers of a chain other than a lone FlateDecode counted against `maxRenderBytes`, except the filters before a DCTDecode filter, whose output the JPEG decoder reads whole: that output is decoded whole within the document's `maxDecodedBytes`, past which the image is drawn as a grey placeholder with an `image-over-limit` warning.
+   */
+  readonly maxCoefficientBytes?: number;
 }
 
 /** A rendered page: `width` by `height` pixels of 8-bit sRGB with straight alpha, four bytes a pixel, rows top to bottom, and what was drawn otherwise than the page describes. */
@@ -115,6 +120,9 @@ const OPTIONAL_CONTENT: ReadonlySet<unknown> = new Set(['default', 'ignore']);
 const ANNOTATIONS: ReadonlySet<unknown> = new Set(['view', 'printable', 'none']);
 const OUTPUT_INTENT: ReadonlySet<unknown> = new Set(['honour', 'ignore']);
 const BACKGROUND: ReadonlySet<unknown> = new Set(['paper', 'transparent']);
+// The coefficient bytes one JPEG image may hold while it is decoded, when the caller gives no maxCoefficientBytes.
+const DEFAULT_COEFFICIENT_BYTES = 41_943_040;
+
 const DEFAULT_SIZE: RenderSize = { kind: 'fit', width: 1024, height: 1024 };
 
 // An option refused, named by its path below the options, or the options themselves.
@@ -223,6 +231,7 @@ interface Checked {
   readonly maxPixels: number | undefined;
   readonly maxRenderBytes: number | undefined;
   readonly maxFontBytes: number | undefined;
+  readonly maxCoefficientBytes: number;
   readonly content: ContentLimits;
 }
 
@@ -281,6 +290,8 @@ const checked = (options: RenderPageOptions): Checked => {
     maxPixels: count('maxPixels', options.maxPixels),
     maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
+    maxCoefficientBytes:
+      options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
     content: contentLimits(options),
     defaultCmykProfile: undefined,
   };
@@ -385,7 +396,18 @@ const render = (
   const text = new TextDrawer(parts, settings.fontProvider, warn, settings.maxFontBytes);
   const chain = new ClipChain(surface, root, device.matrix, text, warn);
   const paints = new PaintColours(colours, parts, warn);
-  const drawer = new PageDrawer({ surface, device: device.matrix, root, chain, paints, text, colours, document: parts, warn });
+  const drawer = new PageDrawer({
+    surface,
+    device: device.matrix,
+    root,
+    chain,
+    paints,
+    text,
+    colours,
+    document: parts,
+    warn,
+    maxCoefficientBytes: settings.maxCoefficientBytes,
+  });
   const missing = new MissingAppearances(parts, pageIndex);
   const pending = new PendingWarnings();
   try {
@@ -424,7 +446,7 @@ const render = (
 
 /**
  * Renders page `pageIndex` of `document` to 8-bit sRGB pixels with straight alpha, rows top to bottom, inside one document operation: the page box chosen by `box`, rotated by the page's Rotate and scaled by its UserUnit (ISO 32000-1:2008, 14.11.2, Table 30), at the size `size` gives, with the content interpreted as the page's content streams and the chosen annotations' appearances describe it.
- * Paths, text and clips are drawn with anti-aliasing; transparency groups, soft masks, blend modes, shadings and patterns are approximated, images are drawn as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
+ * Paths, text and clips are drawn with anti-aliasing; transparency groups, soft masks, blend modes, shadings and patterns are approximated, images are decoded and drawn, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
  * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, its `argument` naming the page index or the option, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning.
  */
 export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage =>

@@ -3,7 +3,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { WorkMeter } from '../../error/workBudget.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { ColourConverter, RenderColours } from '../colour/renderColour.ts';
+import type { ColourConverter, RenderColours, RenderSpace } from '../colour/renderColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 import type { HoldingStream } from './warningSubject.ts';
 
@@ -242,6 +242,12 @@ export class PaintColours {
     }
     const name = latin1(family.bytes);
     return () => name;
+  }
+
+  /** The colour space at `index` of a paint resolved, as `colourOf` resolves it, its warnings forwarded; undefined when the paint lists no space there. */
+  spaceOf(event: PaintEvent, index: number): RenderSpace | undefined {
+    const use = event.colorSpaces[index];
+    return use === undefined ? undefined : this.resolve(use, event.resources, event);
   }
 
   /** A colour's components converted by `space` to sRGB, the resolver's warnings forwarded. */

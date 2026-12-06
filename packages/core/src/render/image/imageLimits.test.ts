@@ -1,0 +1,336 @@
+import type { LoadOptions } from '../../document/loadDocument.ts';
+import type { Rgba } from '../../testing/imagePage.ts';
+import type { RenderMemory } from '../renderMemory.ts';
+import type { RenderPageOptions } from '../renderPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../../document/loadDocument.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
+import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPageObserved } from '../renderPage.ts';
+
+// Every page here is drawn at 72 pixels per inch on a transparent background, so that one point is one pixel and a pixel an opaque image covers whole holds the image's colour as drawn.
+
+/** The warning of image /Im1, object 100, drawn as the placeholder past the limit `reason`. */
+interface OverLimitWarning {
+  readonly kind: 'image-over-limit';
+  readonly detail: unknown;
+  readonly reason: string;
+}
+
+const overLimit = (reason: string): OverLimitWarning => {
+  const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is not drawn: /u);
+  return { kind: 'image-over-limit', detail, reason };
+};
+
+const filled = (width: number, height: number, pixel: Rgba): Array<number> =>
+  rgbaRows(...Array.from({ length: height }, () => Array.from({ length: width }, () => pixel)));
+
+// 16 by 16 grey samples in four data units whose DC differences 3, −5, 10 and 1 make them 131, 126 over 136, 137 (ITU-T T.81 (1992), F.1.2.1).
+const DIFFERENCES = [3, -5, 10, 1];
+
+// The same samples as a progressive frame (SOF2) with one DC first scan (G.1.2.1), which keeps the coefficients of every data unit until the scan ends: 128 bytes for each of the four data units at full scale, 2 at an eighth.
+const PROGRESSIVE = jpeg(
+  [Q_EIGHT, DC_CATEGORIES, sof({ height: 16, width: 16, components: [[1, 0x11, 0]], marker: 0xc2 }), sos([[1, 0x00]], [0, 0, 0])],
+  entropyBytes(DIFFERENCES.map(dcBits).join('')),
+);
+
+const QUARTERS = rgbaRows(
+  [grey(131), grey(131), grey(126), grey(126)],
+  [grey(131), grey(131), grey(126), grey(126)],
+  [grey(136), grey(136), grey(137), grey(137)],
+  [grey(136), grey(136), grey(137), grey(137)],
+);
+
+const JPEG_IMAGE = '/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode';
+
+// The same samples as a baseline frame in one scan, which keeps no coefficients.
+const BASELINE = dcJpeg({ width: 16, height: 16, differences: DIFFERENCES });
+
+// At its size, moved 6 points left and down, the image shows its samples from column 6 to 9 and row 6 to 9 on a 4 by 4 page, where the four data units meet.
+const AT_SIZE = '16 0 0 16 -6 -6 cm /Im1 Do';
+
+// Image /Im1, the 16 by 16 grey JPEG `data`, drawn by `content` on a page of `size` by `size` points.
+const drawJpeg = (size: number, content: string, data: Uint8Array, options: { readonly render?: RenderPageOptions; readonly load?: LoadOptions }) =>
+  renderImagePage({ width: size, height: size, content, objects: [imageObject(100, JPEG_IMAGE, data)], ...options });
+
+describe('the coefficients of one JPEG', () => {
+  describe('drawn at its size', () => {
+    it('decodes at full scale with maxCoefficientBytes at its 512 coefficient bytes', () => {
+      const page = drawJpeg(4, AT_SIZE, PROGRESSIVE, { render: { maxCoefficientBytes: 512 } });
+      expect([...page.rgba]).toStrictEqual(QUARTERS);
+      expect(page.warnings).toStrictEqual([]);
+    });
+
+    it('draws the placeholder one byte under them', () => {
+      const page = drawJpeg(4, AT_SIZE, PROGRESSIVE, { render: { maxCoefficientBytes: 511 } });
+      expect([...page.rgba]).toStrictEqual(filled(4, 4, PLACEHOLDER));
+      expect(page.warnings).toStrictEqual([overLimit('max-coefficient-bytes')]);
+    });
+  });
+
+  describe('drawn reduced eightfold', () => {
+    // 16 by 16 samples into 2 by 2 pixels: min(16, ceil(1 / (1 / 2))) = 2 cells along each axis and 2 × 8 ≤ 16, so the JPEG is decoded at an eighth of its size, one sample for each data unit, and each pixel centre falls on one of them.
+    // At full scale its 512 coefficient bytes would pass either limit below.
+    it('decodes at an eighth of its size with maxCoefficientBytes at its 8 coefficient bytes there', () => {
+      const page = drawJpeg(2, '2 0 0 2 0 0 cm /Im1 Do', PROGRESSIVE, { render: { maxCoefficientBytes: 8 } });
+      expect([...page.rgba]).toStrictEqual(rgbaRows([grey(131), grey(126)], [grey(136), grey(137)]));
+      expect(page.warnings).toStrictEqual([]);
+    });
+
+    it('draws the placeholder one byte under them', () => {
+      const page = drawJpeg(2, '2 0 0 2 0 0 cm /Im1 Do', PROGRESSIVE, { render: { maxCoefficientBytes: 7 } });
+      expect([...page.rgba]).toStrictEqual(filled(2, 2, PLACEHOLDER));
+      expect(page.warnings).toStrictEqual([overLimit('max-coefficient-bytes')]);
+    });
+  });
+});
+
+describe("the document's maxDecodedBytes", () => {
+  // 8 by 4 grey samples, 32 bytes decoded; the page's content, 22 bytes, also counts against the limit, so it stays under it.
+  const SAMPLES = Array.from({ length: 32 }, (_, index) => (index * 29) % 256);
+  const drawLzw = (maxDecodedBytes: number) =>
+    renderImagePage({
+      width: 8,
+      height: 4,
+      content: '8 0 0 4 0 0 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 8/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/LZWDecode', lzwLiterals(SAMPLES))],
+      load: { maxDecodedBytes },
+    });
+
+  // Its rows are decoded as they are read and none is kept, so maxDecodedBytes, which bounds what is held, does not bound its samples: it draws one byte past its 32 decoded bytes as at them, the limit still holding the 22 bytes of the page's content.
+  it.each([32, 31, 22])('draws an LZWDecode image of 32 decoded bytes under a maxDecodedBytes of %s, since its rows are not held', limit => {
+    const page = drawLzw(limit);
+    expect([...page.rgba]).toStrictEqual(rgbaRows(...[0, 1, 2, 3].map(row => SAMPLES.slice(row * 8, row * 8 + 8).map(grey))));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  // A baseline JPEG of the same samples, drawn into 4 by 4 pixels: reduced fourfold, so decoded at full scale, 16 × 16 = 256 bytes of samples, and each pixel the mean of 4 by 4 samples of one data unit.
+  // Its rows are read one at a time and none is kept, so maxDecodedBytes, which bounds what is held, does not bound its samples: it draws below 256 as at it, the limit still holding the 22 bytes of the page's content.
+  it.each([256, 255, 32])('draws a JPEG whose full-scale samples are 256 bytes under a maxDecodedBytes of %s, since its rows are not held', limit => {
+    const page = drawJpeg(4, '4 0 0 4 0 0 cm /Im1 Do', BASELINE, { load: { maxDecodedBytes: limit } });
+    expect([...page.rgba]).toStrictEqual(QUARTERS);
+    expect(page.warnings).toStrictEqual([]);
+  });
+});
+
+describe("the document's maxImageBytes", () => {
+  // A 4 by 4 grey image declares 4 × 4 = 16 bytes of samples.
+  const SAMPLES = Array.from({ length: 16 }, (_, index) => (index * 53) % 256);
+  const draw = (maxImageBytes: number) =>
+    renderImagePage({
+      width: 4,
+      height: 4,
+      content: '4 0 0 4 0 0 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 4/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.from(SAMPLES))],
+      load: { maxImageBytes },
+    });
+
+  it('draws an image whose declared size is at the limit', () => {
+    const page = draw(16);
+    expect([...page.rgba]).toStrictEqual(rgbaRows(...[0, 1, 2, 3].map(row => SAMPLES.slice(row * 4, row * 4 + 4).map(grey))));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('ends the page for an image whose declared size is one byte past it', () => {
+    expect(() => draw(15)).toThrow(ResourceLimitError);
+    expect(() => draw(15)).toThrow(expect.objectContaining({ reason: 'max-image-bytes' }));
+  });
+});
+
+describe('the render byte gauge', () => {
+  // 256 grey samples in one row, (i × 37) mod 256, drawn into 4 by 1 pixels, then a red fill at x 5 to 6 on a 6 by 1 page.
+  // The image matrix is 4 0 0 1 0 0 followed by the device matrix 1 0 0 −1 0 1, whose inverse is 0.25 0 0 −1 0 1: min(256, ceil(1 / 0.25)) = 4 columns of cells and min(1, ceil(1 / 1)) = 1 row, and the window, from the cell before the first pixel centre to the one after the last, clamped, is all 4 cells; the 4 cells take 64 samples each.
+  // What drawImage.ts holds at once while it draws the image is listed below, one reservation a line.
+  // The coverage of the unit square holds one byte for each of the 4 pixels of its band: 4.
+  // The colour plane holds 4 bytes for each of the 4 window cells: 16.
+  // BoxReducer.bytes(4 cells, 1 channel) is 3 × 4 × (1 + 1) × 8 + 4 × (1 + 1): 200.
+  // The samples the window reads, as codes, sRGB and alpha, take 256 × (1 + 8): 2,304.
+  // The row being cut and the row yielded take 2 × 256: 512.
+  // One component has no row cache: 0.
+  // The conversion row takes 4 cells × 4: 16.
+  // The composite row, held while compositing, takes 4 pixels × 4: 16.
+  // 4 + 16 + 200 + 2,304 + 512 + 16 + 16 = 3,068. Scanning the unit square's coverage, and the fill, hold less.
+  const SAMPLES = Uint8Array.from({ length: 256 }, (_, index) => (index * 37) % 256);
+  const draw = (maxRenderBytes: number) =>
+    renderImagePage({
+      width: 6,
+      height: 1,
+      content: 'q 4 0 0 1 0 0 cm /Im1 Do Q 1 0 0 rg 5 0 1 1 re f',
+      objects: [imageObject(100, '/Width 256/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', SAMPLES)],
+      render: { maxRenderBytes },
+    });
+  const RED: Rgba = [255, 0, 0, 255];
+
+  it('draws the image at its peak of 3,068 bytes', () => {
+    // Each pixel centre falls on one cell, the mean of its 64 samples: 7,776, 8,032, 8,288 and 8,544 / 64 are 121.5, 125.5, 129.5 and 133.5, rounded half up.
+    const page = draw(3068);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(122), grey(126), grey(130), grey(134), CLEAR, RED]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the placeholder through the coverage one byte under it, then the rest of the page', () => {
+    const page = draw(3067);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, CLEAR, RED]));
+    expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
+  });
+});
+
+describe('the render byte gauge for a streamed filter', () => {
+  // 128 grey samples in one row, (i × 13) mod 256, behind LZWDecode, drawn into 4 by 1 pixels, then a red fill at x 5 to 6 on a 6 by 1 page; as above, the window is all 4 cells, which take 32 samples each.
+  // What is held at once while the rows are read, one reservation a line:
+  // The coverage of the unit square: 4.
+  // The colour plane, 4 bytes for each of the 4 window cells: 16.
+  // BoxReducer.bytes(4 cells, 1 channel): 200.
+  // The samples the window reads, as codes, sRGB and alpha, 128 × (1 + 8): 1,152.
+  // The row being cut and the row yielded, 2 × 128: 256.
+  // The conversion row, 4 cells × 4: 16.
+  // The LZWDecode stage: its 64 KiB output chunk and the full one being read, 2 × 65,536, its table of 4,096 prefix codes and lengths of two bytes and appended and first bytes of one, 4,096 × 6, and an entry of 4,096 bytes: 159,744.
+  // 4 + 16 + 200 + 1,152 + 256 + 16 + 159,744 = 161,388. The stage is released when the rows are returned, before the composite row of 16 bytes is reserved, so compositing holds 1,660.
+  const SAMPLES = Array.from({ length: 128 }, (_, index) => (index * 13) % 256);
+  const PEAK = 161_388;
+  const draw = (options: RenderPageOptions = {}) => {
+    const memories: Array<RenderMemory> = [];
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: 'q 4 0 0 1 0 0 cm /Im1 Do Q 1 0 0 rg 5 0 1 1 re f', resources: '/XObject<</Im1 100 0 R>>', entries: '/CropBox[0 0 6 1]' }],
+        objects: [imageObject(100, '/Width 128/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/LZWDecode', lzwLiterals(SAMPLES))],
+      }),
+    );
+    const page = renderPageObserved(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent', ...options }, memory => {
+      memories.push(memory);
+    });
+    expect(memories).toHaveLength(1);
+    return { page, peak: memories[0]?.peakBytes ?? Number.NaN };
+  };
+  const RED: Rgba = [255, 0, 0, 255];
+  // Each pixel centre falls on one cell, the mean of its 32 samples: 3,376, 4,400, 4,144 and 3,888 / 32 are 105.5, 137.5, 129.5 and 121.5, rounded half up.
+  const DRAWN = rgbaRows([grey(106), grey(138), grey(130), grey(122), CLEAR, RED]);
+
+  it('draws the image with the gauge peaking at the reservations above, the LZWDecode stage among them', () => {
+    const { page, peak } = draw();
+    expect([...page.rgba]).toStrictEqual(DRAWN);
+    expect(page.warnings).toStrictEqual([]);
+    expect(peak).toBe(PEAK);
+  });
+
+  it('draws the image with maxRenderBytes at that peak', () => {
+    const { page } = draw({ maxRenderBytes: PEAK });
+    expect([...page.rgba]).toStrictEqual(DRAWN);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the placeholder through the coverage one byte under it, then the rest of the page', () => {
+    const { page } = draw({ maxRenderBytes: PEAK - 1 });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, CLEAR, RED]));
+    expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
+  });
+});
+
+// A grey image 2 samples wide and `height` tall drawn at its size from the top of a page 2 by 1 points, so that the page shows its first row; only the rows the page reaches are read, so the data holds two rows, 40 210 over 90 150.
+// At its size the grid has one cell for each sample, 2 columns and `height` rows. A cell's weight along an axis counts up to samples × cells × 255, which must stay a safe integer: 2 × 2 × 255 = 1,020 across, and height × height × 255 down.
+const drawTall = (height: number) =>
+  renderImagePage({
+    width: 2,
+    height: 1,
+    content: `2 0 0 ${String(height)} 0 ${String(1 - height)} cm /Im1 Do`,
+    objects: [imageObject(100, `/Width 2/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8`, Uint8Array.of(40, 210, 90, 150))],
+  });
+
+describe('the weights box filtering counts', () => {
+  it('draws an image whose weights down reach 5,943,260² × 255 = 9,007,196,554,038,000, the most below 2^53, though the product of both axes passes 2^53', () => {
+    // Each pixel centre falls on a cell of the first row. The product of both axes, 1,020 × 9,007,196,554,038,000 / 255, passes 2^53, but each axis stays exact on its own.
+    const page = drawTall(5_943_260);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(40), grey(210)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the placeholder for an image one row taller, whose weights down reach 5,943,261² × 255 = 9,007,199,585,100,855, past 2^53 − 1', () => {
+    const page = drawTall(5_943_261);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER]));
+    const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is not drawn: .* pass the weights box filtering counts exactly$/u);
+    expect(page.warnings).toStrictEqual([{ kind: 'image-over-limit', detail }]);
+  });
+});
+
+// ISO 32000-1:2008, 7.4.5: a literal run of n bytes is the length byte n − 1 and the bytes, and 128 ends the data; each RunLengthDecode filter of a chain undoes one level, so `levels` filters give back the one sample.
+const runLengthLevels = (sample: number, levels: number): Uint8Array =>
+  Array.from({ length: levels }).reduce<Uint8Array>(bytes => Uint8Array.of(bytes.length - 1, ...bytes, 128), Uint8Array.of(sample));
+
+// Image /Im1, one grey sample of 77 behind `levels` RunLengthDecode filters, drawn on a page of 1 by 1 point.
+const drawBehindRunLength = (levels: number) =>
+  renderImagePage({
+    width: 1,
+    height: 1,
+    content: '1 0 0 1 0 0 cm /Im1 Do',
+    objects: [
+      imageObject(100, `/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[${'/RunLengthDecode'.repeat(levels)}]`, runLengthLevels(77, levels)),
+    ],
+  });
+
+describe('the filters of one image', () => {
+  it('draws an image behind 32 decoding filters', () => {
+    const page = drawBehindRunLength(32);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(77)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the placeholder for an image behind 33', () => {
+    const page = drawBehindRunLength(33);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER]));
+    expect(page.warnings).toStrictEqual([overLimit('render-filter-stages')]);
+  });
+});
+
+describe('images that cannot be drawn as written', () => {
+  it('ignores a Decode array that is not two numbers for each component, with a warning, and draws the image', () => {
+    // Decode [1 0 1] would invert the samples if its first pair were used.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[1 0 1]', Uint8Array.of(64, 200))],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(64), grey(200)]));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'image-damaged',
+        detail: 'image /Im1 (100 0 R) is damaged: its Decode array is not two numbers for each colour component, so the default Decode is used',
+      },
+    ]);
+  });
+
+  it('draws the placeholder for a BitsPerComponent of 3 (ISO 32000-1:2008, 8.9.5, Table 89)', () => {
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 3', Uint8Array.of(0x29))],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER]));
+    expect(page.warnings).toStrictEqual([
+      { kind: 'image-not-drawn', detail: 'image /Im1 (100 0 R) is not drawn: its BitsPerComponent 3 is not 1, 2, 4, 8 or 16' },
+    ]);
+  });
+
+  it('draws the placeholder for an inline image with no colour space', () => {
+    const page = renderImagePage({ width: 2, height: 1, content: '2 0 0 1 0 0 cm BI /W 2 /H 1 /BPC 8 /F /AHx ID 0aff> EI' });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER]));
+    expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail: "an inline image in the page's content is damaged: it has no colour space" }]);
+  });
+
+  it('skips an image whose matrix is singular', () => {
+    // 1 0 2 0 0 0 sends the unit square onto a line, which the interpreter accepts as a CTM.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '1 0 2 0 0 0 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(9))],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, CLEAR]));
+    expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail: 'paint 0 is not drawn: The image matrix must be finite and invertible.' }]);
+  });
+});
