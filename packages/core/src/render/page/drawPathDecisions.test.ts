@@ -187,6 +187,24 @@ describe('the control box of a stroke that decides whether it is culled', () => 
   });
 });
 
+describe('a path flattened from its recorded points', () => {
+  it('flattens a clip path of more than 1,024 segments with a point far outside the guard box through the guard band, so that its edges stay exact', () => {
+    // The first edge runs from (-10^15, -10^15 + 14.7) to (10^15, 10^15 + 15.3), the line y = x + 15; the path then runs to (10^15, -10^15) and back along 1,100 points below the page, near y = -5, so that on the page the clip is everything below the line.
+    // The line crosses each pixel it meets from corner to corner, so the fill under the clip covers that pixel by exactly half, 255 - 128 = 127, and every other pixel wholly or not at all: in row r, y 29 - r to 30 - r, the pixel 14 - r for r up to 14, and none from row 15 on.
+    const below = Array.from({ length: 1100 }, (_, index) => `${(29 - (index * 28) / 1100).toFixed(4)} ${index % 2 === 0 ? '-5' : '-5.25'} l`).join(' ');
+    const page = shifted(
+      `-1000000000000000 -999999999999985.3 m 1000000000000000 1000000000000015.3 l 1000000000000000 -1000000000000000 l ${below} h W n 0 g 0 0 30 30 re f`,
+      30,
+      30,
+      0,
+    );
+    expect([page.warnings, rowsOf(page)]).toStrictEqual([
+      [],
+      Array.from({ length: 30 }, (_, row) => (row < 15 ? `${'.'.repeat(14 - row)}h${'#'.repeat(15 + row)}` : '#'.repeat(30))),
+    ]);
+  });
+});
+
 describe('a stroke at alpha 0', () => {
   it('knocks out the fill it covers and leaves the rest of the fill', () => {
     // ISO 32000-1:2008, 11.7.4.4: the stroke, at alpha 0, still replaces the fill where it covers it, with the backdrop.
