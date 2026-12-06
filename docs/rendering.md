@@ -262,9 +262,17 @@ The built-in CMYK profile is an assumption made for rendering only. It is a corr
 | `colourSpaces`  | Fills in DeviceCMYK, an Indexed space, a Separation space with a Type 2 tint transform, DeviceGray and DeviceRGB.                      |
 | `constantAlpha` | A fill and a stroke at constant alpha 0.3 over opaque fills.                                                                           |
 | `rotatedPage`   | A page rotated 90 degrees clockwise with a CropBox inside its MediaBox and a UserUnit of 2.                                            |
+| `rgbSoftMask`   | A Flate DeviceRGB image of 6 by 4 samples with an SMask of its size, over a fill that its alpha lets through.                          |
+| `cmykImage`     | A Flate DeviceCMYK image of 5 by 3 samples, converted through the built-in default CMYK profile.                                       |
+| `indexedImage`  | An image of 7 by 3 two-bit indices into an Indexed space of four DeviceRGB colours.                                                    |
+| `spotSoftMask`  | A Separation image of 5 by 4 samples with a Type 2 tint transform and an SMask of 3 by 2 samples, over a fill.                         |
+| `stencilMask`   | A stencil mask of 9 by 5 samples painting the fill colour.                                                                             |
+| `sixteenBit`    | A Flate DeviceRGB image of 4 by 3 samples of 16 bits.                                                                                  |
+| `jpegImage`     | A baseline grey JPEG of 24 by 16 samples in six data units.                                                                            |
 
 | Revision | What changed                                                                                                                                    |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `1`      | The first revision: paths, clips and text drawn, with transparency, shadings and tiling patterns approximated and images drawn as placeholders. |
+| `2`      | Images drawn from their samples, with their masks, instead of as placeholders.                                                                  |
 
 The revision is raised whenever identical input and options produce different pixels or PNG bytes, including when a fix corrects the output.
