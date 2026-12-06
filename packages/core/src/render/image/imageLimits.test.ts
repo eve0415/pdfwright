@@ -28,6 +28,9 @@ const overLimit = (reason: string): OverLimitWarning => {
   return { kind: 'image-over-limit', detail, reason };
 };
 
+// Eight rows of two pixels, the greys `left` and `right`.
+const eightRows = (left: number, right: number): Array<Array<Rgba>> => Array.from({ length: 8 }, () => [grey(left), grey(right)]);
+
 const filled = (width: number, height: number, pixel: Rgba): Array<number> =>
   rgbaRows(...Array.from({ length: height }, () => Array.from({ length: width }, () => pixel)));
 
@@ -118,6 +121,34 @@ describe('the coefficients of one JPEG', () => {
       const page = drawWide(15);
       expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
         rgba: filled(4, 2, PLACEHOLDER),
+        warnings: [overLimit('max-coefficient-bytes')],
+      });
+    });
+
+    // Turned a quarter turn by 0 32 −2 0 2 0 cm onto a page 2 by 32, its 32 columns run up the page over 32 pixels and its 16 rows across it over 2: u changes by 1 / 32 from one device row to the next and v by 1 / 2 from one device column to the next.
+    // The cells across are taken from how fast u changes, min(32, ceil(32)) = 32, and 32 × 8 > 32, so it is decoded at full scale, 1,024 coefficient bytes; the cells taken from how fast v changes, 2, would allow an eighth.
+    const drawTurned = (maxCoefficientBytes: number) =>
+      renderImagePage({
+        width: 2,
+        height: 32,
+        content: '0 32 -2 0 2 0 cm /Im1 Do',
+        objects: [imageObject(100, '/Width 32/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode', WIDE)],
+        render: { maxCoefficientBytes },
+      });
+
+    it('decodes it turned a quarter turn at full scale, its columns drawn at their size, with maxCoefficientBytes at its 1,024 coefficient bytes', () => {
+      // Device row y shows sample column 31 − y, of data unit column ⌊(31 − y) / 8⌋; device column 0 the top data unit row, its 8 rows reduced onto one cell, and column 1 the bottom one.
+      const page = drawTurned(1024);
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+        rgba: rgbaRows(...eightRows(137, 146), ...eightRows(136, 140), ...eightRows(126, 142), ...eightRows(131, 130)),
+        warnings: [],
+      });
+    });
+
+    it('draws the placeholder turned a quarter turn one byte under them', () => {
+      const page = drawTurned(1023);
+      expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+        rgba: filled(2, 32, PLACEHOLDER),
         warnings: [overLimit('max-coefficient-bytes')],
       });
     });
