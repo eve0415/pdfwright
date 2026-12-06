@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
-import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows } from '../../testing/imagePage.ts';
+import { CLEAR, grey, imageObject, lzwLiterals, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 import { DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../../testing/jpegFixture.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPageObserved } from '../renderPage.ts';
@@ -302,6 +302,27 @@ describe('the rows of a lone FlateDecode predictor', () => {
       ],
     });
     expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER, [255, 0, 0, 255]], [PLACEHOLDER, PLACEHOLDER, [255, 0, 0, 255]]));
+    expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
+  });
+});
+
+describe('the buffers of one image', () => {
+  it('draws the placeholder for an image whose row buffers pass 2^53 bytes, 3.4 × 10^13 samples of 60 components of 16 bits, with maxImageBytes raised to admit its declared size', () => {
+    // Each of its 34,000,000,000,000 samples holds 60 components of 2 bytes; the reading buffers reserve (60 + 8) bytes for each sample and two packed rows of 120 bytes a sample, about 1.05 × 10^16 bytes, past 2^53 − 1.
+    const names = Array.from({ length: 60 }, (_, index) => `/C${String(index)}`).join('');
+    const domain = Array.from({ length: 60 }, () => '0 1').join(' ');
+    const page = renderImagePage({
+      width: 1,
+      height: 1,
+      content: '1 0 0 1 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 34000000000000/Height 1/ColorSpace 101 0 R/BitsPerComponent 16', new Uint8Array(16)),
+        { number: 101, body: `[/DeviceN[${names}]/DeviceGray 102 0 R]` },
+        streamObject(102, `/FunctionType 4/Domain[${domain}]/Range[0 1]`, new TextEncoder().encode(`{${' pop'.repeat(59)} }`)),
+      ],
+      load: { maxImageBytes: Number.MAX_SAFE_INTEGER },
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER]));
     expect(page.warnings).toStrictEqual([overLimit('max-render-bytes')]);
   });
 });

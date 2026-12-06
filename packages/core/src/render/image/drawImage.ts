@@ -600,6 +600,10 @@ const drawCovered = (
       const maskCells = maskGrid.window.columns.end - maskGrid.window.columns.start;
       reserved += windowCells(maskGrid) + readingBytes(maskCells, 1, mask.image.width, rowBytes(mask.image.width, 1, mask.image.bitsPerComponent));
     }
+    // Buffers whose bytes pass 2^53 pass any reservation, and are refused as one that does not fit.
+    if (!Number.isSafeInteger(reserved)) {
+      throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
+    }
     page.memory.reserve(reserved);
     try {
       const colourPlane: Plane = {
