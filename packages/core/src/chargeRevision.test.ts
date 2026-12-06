@@ -93,6 +93,9 @@ const expectedInputs = {
   softMaskSource: 'b2b9d72d65dbdd9fce651695f09d0e26dea210d8b31491bd22daedb456a740cc',
   smallSoftMaskSource: 'ef524bf1a0c36860c88d73451537532cb60835acf385a3f857a2c19b0837c527',
   damagedSoftMaskSource: 'a3dfe97f05ab9f74f2e931b2016d11a0f1afc0ad746a10a8443fe8f0718a8e2e',
+  undecodableSoftMaskSource: '8139cc9c46f8822ff52868769e6a1c26ae459732807095b6ef468d82adb02be8',
+  rgbSoftMaskSource: '076af157efda919d43e23f5121a03e931a90c1d96994723c40988b28db5695cd',
+  d1ColourImageSource: 'fa910bba35cd305a91334829130efc4a4e2db5f36c6f279cbf9e10683853f79a',
   cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
   reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
   parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
@@ -901,6 +904,32 @@ const damagedSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
     },
   ]);
 
+// The image of softMaskSource with an SMask, object 11, whose `entries` refuse it before any stream is read: an image drawn as the placeholder charges no row of its own or of its mask.
+const refusedSoftMaskSource = (entries: string, data: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R',
+        Uint8Array.from({ length: 72 }, (_, index) => (index * 29 + 3) % 256),
+      ),
+    },
+    { number: 11, body: streamBody(`/Type/XObject/Subtype/Image/Width 6/Height 4${entries}`, latin1Text(data)) },
+  ]);
+
+// A Type 3 font whose d1 glyph procedure, object 11, paints a DeviceRGB inline image of 2 by 2 samples, which ISO 32000-1:2008, 9.6.5, Table 113 does not allow there, so nothing of it is read or drawn.
+const d1ColourImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</T 10 0 R>>', '1 0 0 rg BT /T 20 Tf 5 5 Td (a) Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 11 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>',
+    },
+    {
+      number: 11,
+      body: streamBody('', '1000 0 0 0 1000 1000 d1 q 1000 0 0 1000 0 0 cm BI /W 2 /H 2 /CS /RGB /BPC 8 /F /AHx ID 00FF0000FF0000FF0000FF00> EI Q'),
+    },
+  ]);
+
 // Two widgets that print, with NoView set and no appearance, whose field type Sig is found through a Parent chain of two steps, each charged PARENT_STEP_BYTES: the first through parent fields 11 and 12, read through references, and the second through direct dictionaries. A third widget whose chain reaches field 11, which the first kept, ends there without a charge.
 const parentChainSource = (): Uint8Array<ArrayBuffer> =>
   buildPdf([
@@ -1207,6 +1236,15 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     softMaskSource: softMaskSource(6, 4),
     smallSoftMaskSource: softMaskSource(3, 2),
     damagedSoftMaskSource: damagedSoftMaskSource(),
+    undecodableSoftMaskSource: refusedSoftMaskSource(
+      '/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode',
+      Uint8Array.of(0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20),
+    ),
+    rgbSoftMaskSource: refusedSoftMaskSource(
+      '/ColorSpace/DeviceRGB/BitsPerComponent 8',
+      Uint8Array.from({ length: 72 }, (_, index) => (index * 71 + 40) % 256),
+    ),
+    d1ColourImageSource: d1ColourImageSource(),
     cutJpegSource: cutJpegSource(),
     reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
     parentChainSource: parentChainSource(),
@@ -1408,6 +1446,9 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.softMaskImageBytes': drawnImageBytes(inputs.softMaskSource),
     'renderPage.smallSoftMask': drawn(inputs.smallSoftMaskSource),
     'renderPage.damagedSoftMask': rendered(inputs.damagedSoftMaskSource),
+    'renderPage.undecodableSoftMask': rendered(inputs.undecodableSoftMaskSource),
+    'renderPage.rgbSoftMask': rendered(inputs.rgbSoftMaskSource),
+    'renderPage.d1ColourImage': rendered(inputs.d1ColourImageSource),
     'renderPage.cutJpeg': rendered(inputs.cutJpegSource),
     'renderPage.reducedSubsampledJpeg': drawn(inputs.reducedSubsampledJpegSource),
     'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
