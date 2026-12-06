@@ -553,6 +553,24 @@ describe('what the warnings of shadings and patterns name', () => {
     expect(page.warnings).toStrictEqual([flat('shading-approximated', "the shading pattern /Q1, which has no object number, in the page's content")]);
   });
 
+  it('warns once for the shading patterns with no object number of each content stream, so that the page and a form give two warnings', () => {
+    const pattern = '<</PatternType 2/Shading 100 0 R>>';
+    const page = render({
+      pages: [
+        {
+          content: '/Pattern cs /Q1 scn 0 0 1 1 re f /Fm1 Do',
+          resources: `/Pattern<</Q1 ${pattern}>>/XObject<</Fm1 101 0 R>>`,
+          entries: SMALL,
+        },
+      ],
+      objects: [axial(), shadingForm(101, '/Pattern cs /Q2 scn 2 0 1 1 re f', `/Pattern<</Q2 ${pattern}>>`)],
+    });
+    expect(page.warnings).toStrictEqual([
+      flat('shading-approximated', "the shading pattern /Q1, which has no object number, in the page's content"),
+      flat('shading-approximated', 'the shading pattern /Q2, which has no object number, in form /Fm1 (101 0 R)'),
+    ]);
+  });
+
   it('names two tiling patterns by their names and references', () => {
     const page = tiled('/Pattern cs /P1 scn 0 1 1 1 re f /U cs 0.2 0.4 0.6 /P2 scn 2 1 1 1 re f');
     expect(page.warnings).toStrictEqual([
