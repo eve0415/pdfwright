@@ -170,10 +170,13 @@ describe('renderPage option domains', () => {
     expect(refusals(providers, option('fontProvider'))).toStrictEqual(refusedWith(providers.length, 'render-options', 'options.fontProvider'));
   });
 
-  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes'])('refuses a %s that is not a non-negative safe integer, naming it', name => {
-    const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true];
-    expect(refusals(values, option(name))).toStrictEqual(refusedWith(values.length, 'render-options', `options.${name}`));
-  });
+  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs'])(
+    'refuses a %s that is not a non-negative safe integer, naming it',
+    name => {
+      const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true];
+      expect(refusals(values, option(name))).toStrictEqual(refusedWith(values.length, 'render-options', `options.${name}`));
+    },
+  );
 
   it.each(['maxPixels', 'maxRenderBytes'])('refuses a %s of null, which is not an absent limit', name => {
     expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));

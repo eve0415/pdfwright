@@ -66,6 +66,12 @@ export interface RenderPageOptions {
   readonly maxRenderBytes?: number;
   /** The most bytes the call may process, capped by the document's own limit; beside the content and objects read and the drawing work, each warning of the content interpreter that a render warning reports is charged one byte for each UTF-16 code unit of its detail. */
   readonly maxProcessedBytes?: number;
+  /** The content operations the page may execute, counting those of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it is drawn, by default 10,000,000 as for `walkPaints`; past it ResourceLimitError `max-operations` ends the page. Lowering it bounds the time spent on content that draws little or nothing, such as operators the renderer ignores, which the processed-bytes meter charges only their bytes. */
+  readonly maxOperations?: number;
+  /** The decoded content bytes the page may lex, counting a form's, tiling pattern cell's, glyph procedure's, soft-mask group's or annotation appearance's content each time it is drawn, by default 268,435,456 (256 MiB) as for `walkPaints`; past it ResourceLimitError `max-content-bytes` ends the page. Lowering it bounds the content read, comments and other bytes that make no operation included. */
+  readonly maxContentBytes?: number;
+  /** The glyphs the page's text may show, counting text in a form, tiling pattern cell, soft-mask group or annotation appearance each time it is drawn and not the text of a Type 3 glyph procedure, by default 1,000,000 as for `walkPaints`; past it ResourceLimitError `max-glyphs` ends the page. Lowering it bounds the glyphs drawn, and so the outlines read and filled for them. */
+  readonly maxGlyphs?: number;
   /** The most bytes the decoded font programs the call holds may count, by default 25,165,824 (24 MiB), each program counted at 1,024 bytes beside its data, with a CFF program's charset and Font DICTs, and, as reading its glyphs parses or keeps them, its cmap subtable lookups, post names and refused glyphs and, for a TrueType program, 56 bytes for each unit of the component glyphs it keeps for reuse, at most 65,536 units (3,670,016 bytes); past it the least recently used embedded program is dropped and read again, at its charge, when it is needed, and a single program that alone counts more is not drawn, its glyphs drawn as boxes with a `font-not-drawn` warning. */
   readonly maxFontBytes?: number;
 }
@@ -213,7 +219,36 @@ interface Checked {
   readonly maxPixels: number | undefined;
   readonly maxRenderBytes: number | undefined;
   readonly maxFontBytes: number | undefined;
+  readonly content: ContentLimits;
 }
+
+// The limits of the content interpretation a caller gave, each absent where the option is absent or null, as the inspection entries read them, so that the interpretation's default applies.
+type ContentLimits = Pick<InterpretOptions, 'maxOperations' | 'maxContentBytes' | 'maxGlyphs'>;
+
+const contentLimit = (options: RenderPageOptions, name: keyof ContentLimits): number | undefined => {
+  const given: unknown = options[name];
+  return given === null ? undefined : count(name, given);
+};
+
+// ContentLimits as contentLimits builds it, one limit at a time.
+type GivenContentLimits = { -readonly [Name in keyof ContentLimits]: ContentLimits[Name] };
+
+const contentLimits = (options: RenderPageOptions): ContentLimits => {
+  const limits: GivenContentLimits = {};
+  const maxOperations = contentLimit(options, 'maxOperations');
+  if (maxOperations !== undefined) {
+    limits.maxOperations = maxOperations;
+  }
+  const maxContentBytes = contentLimit(options, 'maxContentBytes');
+  if (maxContentBytes !== undefined) {
+    limits.maxContentBytes = maxContentBytes;
+  }
+  const maxGlyphs = contentLimit(options, 'maxGlyphs');
+  if (maxGlyphs !== undefined) {
+    limits.maxGlyphs = maxGlyphs;
+  }
+  return limits;
+};
 
 const isBox = (value: unknown): value is RenderBox => BOXES.has(value);
 const isOptionalContent = (value: unknown): value is 'default' | 'ignore' => OPTIONAL_CONTENT.has(value);
@@ -245,6 +280,7 @@ const checked = (options: RenderPageOptions): Checked => {
     maxPixels: count('maxPixels', options.maxPixels),
     maxRenderBytes: count('maxRenderBytes', options.maxRenderBytes),
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
+    content: contentLimits(options),
     defaultCmykProfile: undefined,
   };
   return { ...result, defaultCmykProfile: cmykProfileOf(options.defaultCmykProfile) };
@@ -357,6 +393,7 @@ const render = (
       optionalContent: settings.optionalContent === 'ignore' ? 'ignore' : new OptionalContent(parts),
       annotations: settings.annotations,
       forms: 'every-draw',
+      ...settings.content,
       ...interpretation,
       missingAppearance: event => {
         missing.add(event);
