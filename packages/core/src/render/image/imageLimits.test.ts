@@ -230,6 +230,32 @@ describe('the render byte gauge for a streamed filter', () => {
   });
 });
 
+// A grey image 2 samples wide and `height` tall drawn at its size from the top of a page 2 by 1 points, so that the page shows its first row; only the rows the page reaches are read, so the data holds two rows, 40 210 over 90 150.
+// At its size the grid has one cell for each sample, 2 columns and `height` rows. A cell's weight along an axis counts up to samples × cells × 255, which must stay a safe integer: 2 × 2 × 255 = 1,020 across, and height × height × 255 down.
+const drawTall = (height: number) =>
+  renderImagePage({
+    width: 2,
+    height: 1,
+    content: `2 0 0 ${String(height)} 0 ${String(1 - height)} cm /Im1 Do`,
+    objects: [imageObject(100, `/Width 2/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8`, Uint8Array.of(40, 210, 90, 150))],
+  });
+
+describe('the weights box filtering counts', () => {
+  it('draws an image whose weights down reach 5,943,260² × 255 = 9,007,196,554,038,000, the most below 2^53, though the product of both axes passes 2^53', () => {
+    // Each pixel centre falls on a cell of the first row. The product of both axes, 1,020 × 9,007,196,554,038,000 / 255, passes 2^53, but each axis stays exact on its own.
+    const page = drawTall(5_943_260);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(40), grey(210)]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the placeholder for an image one row taller, whose weights down reach 5,943,261² × 255 = 9,007,199,585,100,855, past 2^53 − 1', () => {
+    const page = drawTall(5_943_261);
+    expect([...page.rgba]).toStrictEqual(rgbaRows([PLACEHOLDER, PLACEHOLDER]));
+    const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is not drawn: .* pass the weights box filtering counts exactly$/u);
+    expect(page.warnings).toStrictEqual([{ kind: 'image-over-limit', detail }]);
+  });
+});
+
 // ISO 32000-1:2008, 7.4.5: a literal run of n bytes is the length byte n − 1 and the bytes, and 128 ends the data; each RunLengthDecode filter of a chain undoes one level, so `levels` filters give back the one sample.
 const runLengthLevels = (sample: number, levels: number): Uint8Array =>
   Array.from({ length: levels }).reduce<Uint8Array>(bytes => Uint8Array.of(bytes.length - 1, ...bytes, 128), Uint8Array.of(sample));
