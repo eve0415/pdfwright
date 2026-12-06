@@ -110,16 +110,11 @@ describe("the document's maxDecodedBytes", () => {
   });
 
   // A baseline JPEG of the same samples, drawn into 4 by 4 pixels: reduced fourfold, so decoded at full scale, 16 × 16 = 256 bytes of samples, and each pixel the mean of 4 by 4 samples of one data unit.
-  it('decodes a JPEG whose full-scale samples are at the limit', () => {
-    const page = drawJpeg(4, '4 0 0 4 0 0 cm /Im1 Do', BASELINE, { load: { maxDecodedBytes: 256 } });
+  // Its rows are read one at a time and none is kept, so maxDecodedBytes, which bounds what is held, does not bound its samples: it draws below 256 as at it, the limit still holding the 22 bytes of the page's content.
+  it.each([256, 255, 32])('draws a JPEG whose full-scale samples are 256 bytes under a maxDecodedBytes of %s, since its rows are not held', limit => {
+    const page = drawJpeg(4, '4 0 0 4 0 0 cm /Im1 Do', BASELINE, { load: { maxDecodedBytes: limit } });
     expect([...page.rgba]).toStrictEqual(QUARTERS);
     expect(page.warnings).toStrictEqual([]);
-  });
-
-  it('draws the placeholder, before reading any row, for a JPEG whose full-scale samples are one byte past it', () => {
-    const page = drawJpeg(4, '4 0 0 4 0 0 cm /Im1 Do', BASELINE, { load: { maxDecodedBytes: 255 } });
-    expect([...page.rgba]).toStrictEqual(filled(4, 4, PLACEHOLDER));
-    expect(page.warnings).toStrictEqual([overLimit('max-decoded-bytes')]);
   });
 });
 
