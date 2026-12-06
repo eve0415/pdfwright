@@ -489,6 +489,13 @@ const rows = (row: ReadonlyArray<Rgba>): Array<number> => rgbaRows(...Array.from
 // Four pixels of `cell` and four of 255.
 const blocks = (cell: number): Array<Rgba> => [cell, cell, cell, cell, 255, 255, 255, 255].map(value => grey(value));
 
+// A row `width` pixels wide holding the grey samples `data` from column `at`, clear elsewhere.
+const pixels = (data: Uint8Array, at: number, width: number): Array<Rgba> => [
+  ...Array.from({ length: at }, () => CLEAR),
+  ...Array.from(data, value => grey(value)),
+  ...Array.from({ length: width - at - data.length }, () => CLEAR),
+];
+
 describe('interpolation', () => {
   // A 1-bit DeviceGray image of three samples, black, white and black, the bits 010 padded to 0x40, drawn 30 by 10 pixels.
   const PATTERN = '/Width 3/Height 1/ColorSpace/DeviceGray/BitsPerComponent 1';
@@ -537,6 +544,25 @@ describe('interpolation', () => {
       rows(tenfold([200, 200, 200, 255], CLEAR, [200, 200, 200, 255])),
       rows(RAMP.map((value): Rgba => [200, 200, 200, 255 - value])),
     ]);
+  });
+
+  it('samples a skewed image by the nearest sample when it does not ask for interpolation', () => {
+    // The parallelogram of 2 0 1 2 1 0 cm, as with Interpolate true above: device row 0 holds columns 2 and 3 at u 0.375 and 0.875, and row 1 columns 1 and 2 at u 0.125 and 0.625, which fall in samples 0, 1, 0 and 1.
+    const page = drawn(4, 2, '2 0 1 2 1 0 cm /Im1 Do', '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(40, 220));
+    expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, CLEAR, grey(40), grey(220)], [CLEAR, grey(40), grey(220), CLEAR]));
+  });
+
+  it('gives each sample one pixel of an image drawn at its size half a pixel off the grid, mirrored or not', () => {
+    // Every pixel centre lies on a boundary between two samples, which the inverse matrix leaves a few units in the last place to either side. The sample on the boundary's device right takes it, as an image's own edge gives such a centre to the image on its right.
+    // 10 samples from x 10.5 to 20.5 fill columns 10 to 19 in order, and mirrored, from x 20.5 back to 10.5, in reverse; 7 samples from x 3.5 fill columns 3 to 9.
+    const ten = Uint8Array.from({ length: 10 }, (_, index) => 10 + 20 * index);
+    const seven = Uint8Array.from({ length: 7 }, (_, index) => 15 + 30 * index);
+    const tenDictionary = '/Width 10/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8';
+    expect([
+      [...drawn(22, 1, '10 0 0 1 10.5 0 cm /Im1 Do', tenDictionary, ten).rgba],
+      [...drawn(22, 1, '-10 0 0 1 20.5 0 cm /Im1 Do', tenDictionary, ten).rgba],
+      [...drawn(11, 1, '7 0 0 1 3.5 0 cm /Im1 Do', '/Width 7/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', seven).rgba],
+    ]).toStrictEqual([rgbaRows(pixels(ten, 10, 22)), rgbaRows(pixels(ten.toReversed(), 10, 22)), rgbaRows(pixels(seven, 3, 11))]);
   });
 
   it('takes the cell a centre falls in along a reduced axis and samples the enlarged axis by Interpolate', () => {

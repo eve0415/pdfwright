@@ -181,17 +181,39 @@ const smoothingOf = (grid: CellGrid, width: number, height: number, interpolate:
   rows: interpolate && grid.rows >= height,
 });
 
-// The unit square coordinate of a pixel centre as a position among a plane's window cells, clamped at the window's edges: between the cell centres, which lie at (k + 0.5) / cells, when `smooth`, and else the cell [k / cells, (k + 1) / cells) it falls in.
-const position = (coordinate: number, cells: number, span: Span, smooth: boolean): number =>
-  Math.min(span.end - span.start - 1, Math.max(0, smooth ? coordinate * cells - 0.5 - span.start : Math.floor(coordinate * cells) - span.start));
+// How far, relative to its size, a position among cells may lie from a cell boundary and still count as on it: the inverse matrix puts a pixel centre that lies on a boundary, as every centre does for an image drawn at its size half a pixel off the grid, a few units in the last place to either side of it.
+const BOUNDARY_TOLERANCE = 1e-9;
+
+/** Along each axis of a plane, whether its coordinate grows towards device +x, or towards device +y where it does not change along x: the side of a cell boundary that takes a pixel centre on it. */
+interface Ahead {
+  readonly columns: boolean;
+  readonly rows: boolean;
+}
+
+// The side each axis grows towards under `fromDevice`: u is the columns' coordinate and 1 − v the rows'.
+const aheadOf = ([a, b, c, d]: Matrix): Ahead => ({ columns: a > 0 || (a === 0 && c > 0), rows: b < 0 || (b === 0 && d < 0) });
+
+// The cell [k / cells, (k + 1) / cells) a coordinate falls in. A coordinate on a boundary takes the cell on the boundary's device right, or below it where the boundary runs along device x, as the image's own edges give such a centre to the image to their right or below (withImageCoverage), whichever side of the boundary rounding left the coordinate, so that each sample keeps its own pixels whatever the image's orientation.
+const cellOf = (coordinate: number, cells: number, ahead: boolean): number => {
+  const scaled = coordinate * cells;
+  const boundary = Math.round(scaled);
+  if (Math.abs(scaled - boundary) <= BOUNDARY_TOLERANCE * Math.max(1, Math.abs(scaled))) {
+    return ahead ? boundary : boundary - 1;
+  }
+  return Math.floor(scaled);
+};
+
+// The unit square coordinate of a pixel centre as a position among a plane's window cells, clamped at the window's edges: between the cell centres, which lie at (k + 0.5) / cells, when `smooth`, and else the cell it falls in (cellOf).
+const position = (coordinate: number, cells: number, span: Span, smooth: boolean, ahead: boolean): number =>
+  Math.min(span.end - span.start - 1, Math.max(0, smooth ? coordinate * cells - 0.5 - span.start : cellOf(coordinate, cells, ahead) - span.start));
 
 // Writes into `out` from `at` the colour plane sampled at (u, v) by its smoothing, its colours weighted by its alpha, and returns the alpha, from 0 to 255 as a real number.
-const sampleColour = (plane: Plane, u: number, v: number, out: Uint8Array, at: number): number => {
+const sampleColour = (plane: Plane, u: number, v: number, ahead: Ahead, out: Uint8Array, at: number): number => {
   const { grid, cells, smooth } = plane;
   const { window } = grid;
   const columns = window.columns.end - window.columns.start;
-  const gx = position(u, grid.columns, window.columns, smooth.columns);
-  const gy = position(1 - v, grid.rows, window.rows, smooth.rows);
+  const gx = position(u, grid.columns, window.columns, smooth.columns, ahead.columns);
+  const gy = position(1 - v, grid.rows, window.rows, smooth.rows, ahead.rows);
   const x0 = Math.floor(gx);
   const y0 = Math.floor(gy);
   const x1 = Math.min(x0 + 1, columns - 1);
@@ -223,12 +245,12 @@ const sampleColour = (plane: Plane, u: number, v: number, out: Uint8Array, at: n
 };
 
 // The alpha plane sampled at (u, v) by its smoothing, from 0 to 255 as a real number.
-const sampleAlpha = (plane: Plane, u: number, v: number): number => {
+const sampleAlpha = (plane: Plane, u: number, v: number, ahead: Ahead): number => {
   const { grid, cells, smooth } = plane;
   const { window } = grid;
   const columns = window.columns.end - window.columns.start;
-  const gx = position(u, grid.columns, window.columns, smooth.columns);
-  const gy = position(1 - v, grid.rows, window.rows, smooth.rows);
+  const gx = position(u, grid.columns, window.columns, smooth.columns, ahead.columns);
+  const gy = position(1 - v, grid.rows, window.rows, smooth.rows, ahead.rows);
   const x0 = Math.floor(gx);
   const y0 = Math.floor(gy);
   const x1 = Math.min(x0 + 1, columns - 1);
@@ -255,6 +277,7 @@ const composite = (
   page.memory.withBytes(width * 4, () => {
     const colours = new Uint8Array(width * 4);
     const [a, b, c, d, e, f] = fromDevice;
+    const ahead = aheadOf(fromDevice);
     for (let y = band.top; y < band.bottom; y++) {
       const centreY = y + 0.5;
       const start = (y - band.top) * width;
@@ -267,9 +290,9 @@ const composite = (
         const centreX = x + 0.5;
         const u = a * centreX + c * centreY + e;
         const v = b * centreX + d * centreY + f;
-        let opacity = sampleColour(colour, u, v, colours, at);
+        let opacity = sampleColour(colour, u, v, ahead, colours, at);
         if (mask !== undefined) {
-          opacity = (opacity * sampleAlpha(mask, u, v)) / 255;
+          opacity = (opacity * sampleAlpha(mask, u, v, ahead)) / 255;
         }
         if (fill !== undefined) {
           [colours[at], colours[at + 1], colours[at + 2]] = fill;
