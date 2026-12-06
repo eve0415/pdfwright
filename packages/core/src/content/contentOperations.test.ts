@@ -497,6 +497,23 @@ const bare = (text: string): Array<ContentOperation> => {
 // Dictionaries nested `depth` deep as the operand of BDC.
 const dictionaries = (depth: number): string => `${'<</K '.repeat(depth)}1${'>>'.repeat(depth)} BDC`;
 
+// The array of the name an operation takes as its first operand.
+const nameArray = (operation: ContentOperation | undefined): Uint8Array | undefined => {
+  const operand = operation?.operands[0];
+  return operand?.kind === 'name' ? operand.bytes : undefined;
+};
+
+describe('names shared within one stream', () => {
+  // Each operation names /N0 to /N128 once with gs, twice over: the 128 names read first share one array between their two readings, and /N128, the 129th distinct name, does not.
+  const names = Array.from({ length: 129 }, (_, index) => `/N${String(index)} gs`).join(' ');
+
+  it('shares the array of each of the first 128 distinct names of a stream and of no name after them', () => {
+    const read = operations(`${names} ${names}`);
+    const shared = read.slice(0, 129).map((operation, index) => nameArray(operation) !== undefined && nameArray(operation) === nameArray(read[index + 129]));
+    expect([shared.slice(0, 128).every(Boolean), shared[128]]).toStrictEqual([true, false]);
+  });
+});
+
 describe('readContentOperations', () => {
   it('reads every kind of operand, compatibility sections and unknown operators, and skips comments', () => {
     const content = '/Tx BMC BX 1 2 foo EX % 0 0 m Do\n<</K [1 (a\\)b) <4142>]/K 2>> -0.5 true null 3 0 R 1..2 [m] ] gs EMC 7 /N#20x';

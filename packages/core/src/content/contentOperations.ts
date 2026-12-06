@@ -82,6 +82,9 @@ type NameSharing = 'per-stream' | 'none';
 /** Whether each operation is a new object with its own operand array, or one object and array that the reader refills, valid only until it advances. */
 type OperationStorage = 'fresh' | 'reused';
 
+// The most distinct names one content stream shares arrays for, each of at most 127 bytes, so that what a stream being read holds for them is bounded however many distinct names it spells, nested streams included; the names past them are arrays of their own, dropped with their operations.
+const MAX_SHARED_NAMES = 128;
+
 const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken']): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
   keywordSpelling: true,
@@ -89,6 +92,7 @@ const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken'])
     // Malformed operands are kept as values; the reader of the operations decides what they mean.
   },
   names: names === 'per-stream' ? new Map() : undefined,
+  maxNames: MAX_SHARED_NAMES,
   irregularToken,
 });
 

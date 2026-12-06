@@ -278,6 +278,21 @@ describe('pdf lexer', () => {
     expect([sameNameArray(first, second), sameNameArray(first, third)]).toStrictEqual([true, false]);
   });
 
+  it('shares the arrays of at most maxNames distinct names, each of at most 127 bytes, and gives any other name an array of its own', () => {
+    // With maxNames 3, /A, /B and the 127-byte name fill the table; /C, the fourth distinct name, and the 128-byte name are never added, so their second readings are new arrays.
+    const long = 'L'.repeat(127);
+    const names = new Map<string, Uint8Array>();
+    const source = new Lexer({ bytes: encode(`/A /B /${long} /${long}L /C /A /B /${long} /${long}L /C`), base: 0, final: true }, 0, {
+      warn: ignore,
+      maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
+      names,
+      maxNames: 3,
+    });
+    const tokens = Array.from({ length: 10 }, () => source.next());
+    expect(tokens.slice(0, 5).map((token, index) => sameNameArray(token, tokens[index + 5] ?? token))).toStrictEqual([true, true, true, false, false]);
+    expect([...names.keys()]).toStrictEqual(['A', 'B', long]);
+  });
+
   it('decodes the escapes of Table 3 and ignores a backslash before any other byte', () => {
     expect(stringBytes(String.raw`(\n\r\t\b\f\(\)\\\q)`)).toStrictEqual([[0x0a, 0x0d, 0x09, 0x08, 0x0c, 0x28, 0x29, 0x5c, 0x71]]);
     expect(stringBytes(String.raw`(\0053 \053 \53 \777 \7)`)).toStrictEqual([[5, 0x33, 0x20, 0x2b, 0x20, 0x2b, 0x20, 0xff, 0x20, 7]]);
