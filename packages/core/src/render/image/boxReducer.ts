@@ -28,7 +28,7 @@ const overlap = (aStart: number, aEnd: number, bStart: number, bEnd: number): nu
  * The weights are integers, in units of 1 / (width × columns) across and 1 / (height × rows) down, so a cell lying over whole samples takes their exact mean.
  * Each sample has `channels` 8-bit codes and an alpha from 0 to 255: a cell's alpha is its samples' alpha weighted by area, over the whole cell, so that a cell some rows never reached is that much transparent, and its codes are its samples' codes weighted by area and alpha, so that a transparent sample adds nothing to the colour.
  * Means are rounded half up to whole codes. Only the cells of the grid's window are kept: rows of samples it does not reach are skipped, and only the columns of samples it reaches are read.
- * It holds three rows of the window's cells, each cell channels + 1 doubles, and one row of codes and alpha bytes: `bytes` gives the total, which a caller reserves before making it.
+ * While it has no more cell rows than sample rows, as a grid that reduces or keeps its samples, it holds three rows of the window's cells, each cell channels + 1 doubles, and one row of codes and alpha bytes: `bytes` gives the total, which a caller reserves before making it. A grid with more cell rows than sample rows opens more rows at once, one more for each cell row a sample row spans past two.
  */
 export class BoxReducer {
   readonly #width: number;
@@ -173,7 +173,8 @@ export class BoxReducer {
       const weight = sums === undefined ? 0 : (sums[cell * stride + channels] ?? 0);
       alpha[cell] = Math.min(255, Math.floor((weight * 255) / whole + 0.5));
       for (let channel = 0; channel < channels; channel++) {
-        codes[cell * channels + channel] = weight > 0 && sums !== undefined ? Math.min(255, Math.floor((sums[cell * stride + channel] ?? 0) / weight + 0.5)) : 0;
+        codes[cell * channels + channel] =
+          weight > 0 && sums !== undefined ? Math.min(255, Math.floor((sums[cell * stride + channel] ?? 0) / weight + 0.5)) : 0;
       }
     }
     if (sums !== undefined) {

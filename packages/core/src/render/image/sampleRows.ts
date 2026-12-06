@@ -9,6 +9,7 @@ import { chargeImageRead } from '../../colorConvert/drainRows.ts';
 import { imageByteRows } from '../../colorConvert/imageRows.ts';
 import { chargeImage, currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { decodeOwnedStream } from '../../filter/decodeStream.ts';
 import { undoPredictor, validatePredictor } from '../../filter/predictor.ts';
 import { inflateStreamChunksOnce } from '../../flate/inflate.ts';
@@ -23,6 +24,9 @@ const COLORS = pdfName('Colors').bytes;
 const BITS_PER_COMPONENT = pdfName('BitsPerComponent').bytes;
 const COLUMNS = pdfName('Columns').bytes;
 const COLOR_TRANSFORM = pdfName('ColorTransform').bytes;
+
+/** The processed bytes each predictor row is charged before it is undone, beside the output undoing it charges, for the fixed work of a row. */
+export const PREDICTOR_ROW_BYTES = 8;
 
 // ISO 32000-1:2008, 7.4.1, Table 6: the filters that decode only to images, of which only DCTDecode is decoded here.
 const UNDECODED_IMAGE_FILTERS: ReadonlySet<string> = new Set(['JPXDecode', 'JBIG2Decode', 'CCITTFaxDecode']);
@@ -107,8 +111,13 @@ const integer = (parameters: PdfDictionaryEntries | undefined, key: Uint8Array, 
   return number;
 };
 
-// ISO 32000-1:2008, 7.4.4.4: a PNG predictor (10 to 15) adds a tag byte to each row and predicts from the row above, TIFF predictor 2 from the sample to the left; each row is undone as it arrives.
-const unpredicted = function* (chunks: Iterable<Uint8Array>, parameters: PdfDictionaryEntries | undefined, memory: RenderMemory, deref: Deref): Generator<Uint8Array> {
+// ISO 32000-1:2008, 7.4.4.4: a PNG predictor (10 to 15) adds a tag byte to each row and predicts from the row above, TIFF predictor 2 from the sample to the left; each row is undone as it arrives, charged PREDICTOR_ROW_BYTES first and its output as the stream decoding charges a predictor's.
+const unpredicted = function* (
+  chunks: Iterable<Uint8Array>,
+  parameters: PdfDictionaryEntries | undefined,
+  memory: RenderMemory,
+  deref: Deref,
+): Generator<Uint8Array> {
   const predictor = integer(parameters, PREDICTOR, 'Predictor', 1, deref);
   if (predictor === 1) {
     yield* chunks;
@@ -126,17 +135,20 @@ const unpredicted = function* (chunks: Iterable<Uint8Array>, parameters: PdfDict
   const held = decodedRow * 5 + 3;
   memory.reserve(held);
   try {
+    const meter = currentMeter();
     if (predictor === 2) {
       for (const row of cutRows(chunks, decodedRow, Number.POSITIVE_INFINITY)) {
-        yield undoPredictor(row, settings, undefined);
+        meter.charge(PREDICTOR_ROW_BYTES);
+        yield undoPredictor(row, settings, meter);
       }
       return;
     }
     // Each row is undone after the row above it, given as a first record tagged None (7.4.4.4, Table 8 and the PNG filter types), whose own row above is zeros, so that its bytes come back unchanged; the row above the first is zeros.
     const pair = new Uint8Array(decodedRow * 2 + 2);
     for (const row of cutRows(chunks, decodedRow + 1, Number.POSITIVE_INFINITY)) {
+      meter.charge(PREDICTOR_ROW_BYTES);
       pair.set(row, decodedRow + 1);
-      const decoded = undoPredictor(pair, settings, undefined).subarray(decodedRow);
+      const decoded = undoPredictor(pair, settings, meter).subarray(decodedRow);
       pair.set(decoded, 1);
       yield decoded;
     }
@@ -162,10 +174,22 @@ const jpegRows = (data: StreamBytes, filter: StreamFilter, document: DocumentInt
     throw new ParseError('the DCTDecode ColorTransform is not 0 or 1', 0, 'stream-filter');
   }
   // ISO 32000-1:2008, 7.4.8, Table 13: ColorTransform, which an Adobe marker in the data overrides.
-  const limits = { scale: options.eighth ? 'eighth' : 'full', maxDecodedBytes: document.maxDecodedBytes, maxCoefficientBytes: options.maxCoefficientBytes } as const;
+  const limits = {
+    scale: options.eighth ? 'eighth' : 'full',
+    maxDecodedBytes: document.maxDecodedBytes,
+    maxCoefficientBytes: options.maxCoefficientBytes,
+  } as const;
   const jpeg = transform === 0 || transform === 1 ? decodeJpeg(data, { ...limits, colorTransform: transform }) : decodeJpeg(data, limits);
   if (jpeg.components !== options.channels) {
-    throw new ParseError(`the JPEG has ${String(jpeg.components)} components where the image's colour space has ${String(options.channels)}`, 0, 'image-invalid');
+    throw new ParseError(
+      `the JPEG has ${String(jpeg.components)} components where the image's colour space has ${String(options.channels)}`,
+      0,
+      'image-invalid',
+    );
+  }
+  // A frame that keeps its coefficients is refused before its work is charged; decodeJpeg would refuse it as its rows start.
+  if (jpeg.coefficientBytes > options.maxCoefficientBytes) {
+    throw new ResourceLimitError('max-coefficient-bytes', `JPEG coefficients of ${String(jpeg.coefficientBytes)} bytes exceed maxCoefficientBytes`);
   }
   const meter = currentMeter();
   const rowSize = jpeg.width * jpeg.components;

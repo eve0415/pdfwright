@@ -52,7 +52,13 @@ const IMAGE_LIMITS: ReadonlySet<string> = new Set([
 const ROW_CACHE_BYTES = 524_288;
 
 /** The processed bytes building a row converter for two to four components is charged, for the 512 KiB cache it allocates and fills. */
-export const ROW_CACHE_CHARGE = 16_384;
+export const ROW_CACHE_CHARGE = 1024;
+
+/** The processed bytes each colour an image's row converter converts is charged before it converts it: each of the 2^n codes of one component, each miss of the cache of two to four components, each pixel past four. */
+export const CONVERSION_BYTES = 32;
+
+/** The processed bytes each row read from an image's or a mask's samples is charged before it is read, beside its samples, for the fixed work of a row. */
+export const ROW_BYTES = 8;
 
 const corner = ([a, b, c, d, e, f]: Matrix, x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
 
@@ -99,7 +105,10 @@ const naming = (page: PageRender, image: ImagePaint): ImageNaming => {
     return { subject: referenceSubject(shape.reference), name: `image ${namedReference(page.document, paint.resources, 'XObject', shape.reference)}` };
   }
   const stream = paintStream(page.document, paint);
-  return { subject: `${shape.kind}:${stream.key}`, name: `${shape.kind === 'image' ? 'an image with no object number' : 'an inline image'} in ${stream.description}` };
+  return {
+    subject: `${shape.kind}:${stream.key}`,
+    name: `${shape.kind === 'image' ? 'an image with no object number' : 'an inline image'} in ${stream.description}`,
+  };
 };
 
 // The cells along one axis of `samples` samples: about one a device pixel, where `step` is the most the unit square coordinate changes from one device pixel to the next, and never more than the samples, so a reduced image keeps about one cell a device pixel and an enlarged one its samples.
@@ -127,6 +136,9 @@ const gridOf = (fromDevice: Matrix, band: Bounds, width: number, height: number)
     [band.right, band.bottom],
   ] as const) {
     const point = corner(fromDevice, x, y);
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+      throw new GeometryError(new RangeError('The image matrix must be finite and invertible.'));
+    }
     low = [Math.min(low[0] ?? 0, point.x), Math.min(low[1] ?? 0, point.y)];
     high = [Math.max(high[0] ?? 0, point.x), Math.max(high[1] ?? 0, point.y)];
   }
@@ -142,7 +154,8 @@ const windowCells = ({ window }: CellGrid): number => (window.columns.end - wind
 
 // Whether the counts of box filtering on `grid` stay exact integers: a cell's weight is samples × cells × 255 along each axis.
 const exact = (grid: CellGrid, width: number, height: number): boolean =>
-  Number.isSafeInteger(width * grid.columns * height * grid.rows * 255) || (Number.isSafeInteger(width * grid.columns * 255) && Number.isSafeInteger(height * grid.rows * 255));
+  Number.isSafeInteger(width * grid.columns * height * grid.rows * 255) ||
+  (Number.isSafeInteger(width * grid.columns * 255) && Number.isSafeInteger(height * grid.rows * 255));
 
 /** A reduced plane: `channels` bytes a cell of the grid's window, rows top to bottom. */
 interface Plane {
@@ -152,7 +165,8 @@ interface Plane {
 }
 
 // The unit square coordinate of a pixel centre as a position among a plane's window cells, clamped at the window's edges: cell centres lie at (k + 0.5) / cells.
-const position = (coordinate: number, cells: number, span: Span): number => Math.min(span.end - span.start - 1, Math.max(0, coordinate * cells - 0.5 - span.start));
+const position = (coordinate: number, cells: number, span: Span): number =>
+  Math.min(span.end - span.start - 1, Math.max(0, coordinate * cells - 0.5 - span.start));
 
 // Writes into `out` from `at` the colour plane bilinearly sampled at (u, v), its colours weighted by its alpha, and returns the alpha, from 0 to 255 as a real number.
 const sampleColour = (plane: Plane, u: number, v: number, out: Uint8Array, at: number): number => {
@@ -209,7 +223,15 @@ const sampleAlpha = (plane: Plane, u: number, v: number): number => {
 };
 
 // Samples the planes at each pixel centre of the coverage band through the inverse of the image matrix and composites each row at the paint's alpha through the coverage, charging the band's pixels first as cells; a stencil mask's colour is `fill`.
-const composite = (page: PageRender, part: PartCoverage, fromDevice: Matrix, alpha: number, colour: Plane, mask: Plane | undefined, fill: Srgb | undefined): void => {
+const composite = (
+  page: PageRender,
+  part: PartCoverage,
+  fromDevice: Matrix,
+  alpha: number,
+  colour: Plane,
+  mask: Plane | undefined,
+  fill: Srgb | undefined,
+): void => {
   const { band, coverage } = part;
   const width = band.right - band.left;
   page.charges.cells(width * (band.bottom - band.top));
@@ -254,11 +276,12 @@ const next = (rows: Iterator<Uint8Array, unknown>): Uint8Array | undefined => {
   return step.done === true ? undefined : step.value;
 };
 
-// Feeds rows through `take` until `last`, the row after the last one the window reads; damage or a limit that bounds one image ends the reading with what it read, any other error propagates.
-const readRows = (rows: Iterator<Uint8Array, unknown>, last: number, take: (row: Uint8Array, index: number) => void): ReadResult => {
+// Feeds rows through `take` until `last`, the row after the last one the window reads, charging ROW_BYTES before each; damage or a limit that bounds one image ends the reading with what it read, any other error propagates.
+const readRows = (page: PageRender, rows: Iterator<Uint8Array, unknown>, last: number, take: (row: Uint8Array, index: number) => void): ReadResult => {
   let index = 0;
   try {
     while (index < last) {
+      page.charge(ROW_BYTES);
       const row = next(rows);
       if (row === undefined) {
         return { rows: index, damage: { kind: 'partial', why: `its data ends at row ${String(index)}`, reason: 'image-truncated' } };
@@ -299,23 +322,27 @@ const open = (page: PageRender, stream: SampleStream, fromDevice: Matrix, width:
     memory: page.memory,
   });
 
-// The row converter of an image, built once: at 8 bits on codes, or at its own bits on the samples of one component drawn unreduced or of a space that reads indices; it charges first what the resolver does not: one byte for each of the 2^n codes it converts for one component, ROW_CACHE_CHARGE for the cache of two to four.
+// The row converter of an image, built once: at 8 bits on codes, or at its own bits on the samples of one component drawn unreduced or of a space that reads indices. It charges each colour it converts before converting it, at CONVERSION_BYTES, beside what the resolver charges for a tint transform: the 2^n codes of one component as it is built, and each colour two or more components convert as rows are converted; and ROW_CACHE_CHARGE for the cache of two to four components.
 const makeConverter = (page: PageRender, plan: ImagePlan, space: ColourConverter, depth: number): SampleRowConverter => {
   if (plan.channels === 1) {
-    page.charge(2 ** depth);
-  } else if (plan.channels <= 4 && !space.readsIndices) {
+    page.charge(2 ** depth * CONVERSION_BYTES);
+  } else if (plan.channels <= 4) {
     page.charge(ROW_CACHE_CHARGE);
   }
   const converter = space.rows(plan.decode, depth);
   page.paints.drain();
+  const charge = (): void => {
+    page.charge(CONVERSION_BYTES);
+  };
   return (samples, output, pixels) => {
-    converter(samples, output, pixels);
+    converter(samples, output, pixels, charge);
     page.paints.drain();
   };
 };
 
 // The bytes reading one stream onto a window `cells` wide holds beside its plane: its reducer, a row of the samples it reads as codes, sRGB and alpha, and the row being cut and the row yielded.
-const readingBytes = (cells: number, channels: number, samples: number, packedRow: number): number => BoxReducer.bytes(cells, channels) + samples * (channels + 8) + 2 * packedRow;
+const readingBytes = (cells: number, channels: number, samples: number, packedRow: number): number =>
+  BoxReducer.bytes(cells, channels) + samples * (channels + 8) + 2 * packedRow;
 
 /**
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
@@ -341,7 +368,9 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
   // A filter that cannot be decoded is judged first, since an image behind one, such as JPXDecode, may omit what the rest of its dictionary would need (8.9.5, Table 89).
   let description: ImageDescription;
   try {
-    const undecodable = undecodableFilter(readStreamFilters(shape.kind === 'image' ? shape.image : { kind: 'stream', dictionary: shape.parameters, data: shape.image.data }, deref));
+    const undecodable = undecodableFilter(
+      readStreamFilters(shape.kind === 'image' ? shape.image : { kind: 'stream', dictionary: shape.parameters, data: shape.image.data }, deref),
+    );
     if (undecodable !== undefined) {
       warn('image-not-drawn', `its ${undecodable} filter is not decoded`);
       page.fillPath(unitSquare(toDevice), MIDDLE_GREY, alpha);
@@ -416,7 +445,12 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
   try {
     const grid = gridOf(fromDevice, part.band, source.width, source.height);
     if (!exact(grid, source.width, source.height)) {
-      return { kind: 'placeholder', warning: 'image-over-limit', why: `its ${String(source.width)} by ${String(source.height)} samples on a grid of ${String(grid.columns)} by ${String(grid.rows)} cells pass the weights box filtering counts exactly`, reason: undefined };
+      return {
+        kind: 'placeholder',
+        warning: 'image-over-limit',
+        why: `its ${String(source.width)} by ${String(source.height)} samples on a grid of ${String(grid.columns)} by ${String(grid.rows)} cells pass the weights box filtering counts exactly`,
+        reason: undefined,
+      };
     }
     // A mask of the image's size is read row by row with it, so that its alpha weights the colours averaged and its Matte can be removed; a mask of another size, or one a JPEG's eighth scale gives another size, is reduced onto its own grid afterwards.
     if (mask !== undefined && mask.image.width === description.width && mask.image.height === description.height) {
@@ -438,14 +472,17 @@ const drawCovered = (page: PageRender, image: ImagePaint, fromDevice: Matrix, pl
     const cells = window.columns.end - window.columns.start;
     const indices = space?.readsIndices === true;
     const reduced = grid.columns < source.width || grid.rows < source.height;
-    const matte = mask?.image.kind === 'soft-mask' && lockStep !== undefined && !indices && space !== undefined ? matteCodes(mask.image.matte, plan.decode ?? space.ranges, channels) : undefined;
+    const matte =
+      mask?.image.kind === 'soft-mask' && lockStep !== undefined && !indices && space !== undefined
+        ? matteCodes(mask.image.matte, plan.decode ?? space.ranges, channels)
+        : undefined;
     // One component of 1, 2 or 4 bits drawn at its size or enlarged converts its 2^n codes rather than 256, its cells being its samples.
     const ownBits = space !== undefined && !indices && channels === 1 && source.bits < 8 && !reduced && matte === undefined;
     const reducerChannels = space === undefined ? 1 : indices ? 3 : channels;
     // The samples the window's columns overlap, as BoxReducer reads them.
     const samples = Math.ceil((window.columns.end * source.width) / grid.columns) - Math.floor((window.columns.start * source.width) / grid.columns);
     const packedRow = rowBytes(source.width, source.channels, source.bits);
-    const cacheBytes = space !== undefined && !indices && channels >= 2 && channels <= 4 ? ROW_CACHE_BYTES : 0;
+    const cacheBytes = space !== undefined && channels >= 2 && channels <= 4 ? ROW_CACHE_BYTES : 0;
     let reserved = windowCells(grid) * 4 + readingBytes(cells, reducerChannels, samples, packedRow) + cacheBytes + cells * 4;
     if (lockStep !== undefined) {
       reserved += samples + 2 * rowBytes(lockStep.width, 1, lockStep.bits);
@@ -517,7 +554,6 @@ const readColour = (
     const offset = (row - window.rows.start) * width * 4;
     const out = cells.subarray(offset, offset + width * 4);
     if (converter !== undefined && !indices) {
-      page.charge(width);
       converter(codes, conversion, width);
       out.set(conversion);
     } else if (indices) {
@@ -538,7 +574,7 @@ const readColour = (
   const packed = indices ? new Uint8Array(samples * 3) : undefined;
   const alpha = plan.colourKey !== undefined || lockStep !== undefined || space === undefined ? new Uint8Array(samples) : undefined;
   const mode = indices || ownBits ? 'indices' : 'codes';
-  const read = readRows(source.rows, reducer.rows.end, (row, index) => {
+  const read = readRows(page, source.rows, reducer.rows.end, (row, index) => {
     const maskRow = lockStep === undefined ? undefined : next(lockStep.rows);
     if (lockStep !== undefined && maskRow === undefined) {
       throw new ParseError(`the mask data ends at row ${String(index)}`, 0, 'image-truncated');
@@ -596,7 +632,7 @@ const readMask = (page: PageRender, fromDevice: Matrix, mask: MaskPlan, plane: P
     const samples = reducer.columns.end - reducer.columns.start;
     const zeros = new Uint8Array(samples);
     const alpha = new Uint8Array(samples);
-    const read = readRows(source.rows, reducer.rows.end, (row, index) => {
+    const read = readRows(page, source.rows, reducer.rows.end, (row, index) => {
       if (index < reducer.rows.start) {
         return;
       }

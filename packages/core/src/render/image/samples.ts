@@ -32,7 +32,9 @@ export const unpackRow = (row: Uint8Array, columns: Span, channels: number, bits
   const first = columns.start * channels;
   const last = columns.end * channels;
   if (bits === 8) {
-    out.set(row.subarray(first, last));
+    for (let index = first; index < last; index++) {
+      out[at++] = row[index] ?? 0;
+    }
     return;
   }
   for (let index = first; index < last; index++) {
