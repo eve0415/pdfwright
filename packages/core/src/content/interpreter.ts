@@ -396,7 +396,7 @@ export interface DrawnEvent {
 }
 
 /**
- * An annotation the annotations mode chooses whose normal appearance is not drawn as it stands: it has no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one (ISO 32000-1:2008, 12.5.5), or it is a widget in a document whose interactive form sets NeedAppearances, "specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document" (12.7.2, Table 218); the appearance a widget has is still drawn.
+ * An annotation the annotations mode chooses whose normal appearance is not drawn as it stands: it has no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one (ISO 32000-1:2008, 12.5.5), or it is a widget in a document whose interactive form sets NeedAppearances, "specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document" (12.7.2, Table 218); the appearance a widget has is still drawn. A widget whose appearance stream cannot be decoded is reported as `no-normal-appearance` whether or not NeedAppearances is set.
  */
 export interface MissingAppearanceEvent {
   /** The annotation's index in the page's Annots array. */
@@ -3045,9 +3045,10 @@ class Interpreter {
       const where = `the appearance of annotation ${String(index)}`;
       let decoded: StreamBytes | undefined;
       if (missingAppearance !== undefined) {
-        // A stream that cannot be decoded draws nothing, and is reported as a missing one.
+        // A stream that cannot be decoded draws nothing, and is reported as a missing one, for a widget under NeedAppearances too, since no appearance it has is drawn.
         decoded =
           stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where, value?.kind === 'reference' ? value : undefined) : undefined;
+        const undecodable = stream?.kind === 'stream' && rectangle !== undefined && decoded === undefined;
         const subtype = this.deref(annotation.get(SUBTYPE));
         const widget = subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
         if (widget) {
@@ -3061,7 +3062,7 @@ class Interpreter {
               printable,
               hidden: hidden !== false,
               contested: hidden === 'contested',
-              reason: constructed ? 'need-appearances' : 'no-normal-appearance',
+              reason: constructed && !undecodable ? 'need-appearances' : 'no-normal-appearance',
               sequence: this.sequence++,
             }),
           );

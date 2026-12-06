@@ -1685,6 +1685,23 @@ describe('annotations and soft masks', () => {
     ]);
   });
 
+  it('reports a widget whose appearance stream cannot be decoded as missing its appearance under NeedAppearances, and one with no appearance as constructed', () => {
+    const page: TestPage = { content: '', entries: '/Annots[120 0 R 121 0 R]' };
+    const objects = [
+      { number: 120, body: '<</Type/Annot/Subtype/Widget/FT/Tx/Rect[100 100 200 150]/F 4/AP<</N 130 0 R>>>>' },
+      { number: 121, body: '<</Type/Annot/Subtype/Widget/FT/Tx/Rect[100 100 200 150]/F 4>>' },
+      { number: 130, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 5]/Filter/NoSuchFilter', 'x') },
+    ];
+    const { missing, result } = run(page, objects, { annotations: 'printable' }, '/AcroForm<</Fields[]/NeedAppearances true>>');
+    expect([missing, result.warnings.map(warning => warning.code)]).toStrictEqual([
+      [
+        { index: 0, printable: true, hidden: false, contested: false, reason: 'no-normal-appearance', sequence: 0 },
+        { index: 1, printable: true, hidden: false, contested: false, reason: 'need-appearances', sequence: 1 },
+      ],
+      ['content-unreadable'],
+    ]);
+  });
+
   it('maps an appearance onto a Rect given by any two opposite corners', () => {
     // ISO 32000-1:2008, 7.9.5: a rectangle is written as "a pair of diagonally opposite corners", here the upper right one first.
     const { texts } = run(
