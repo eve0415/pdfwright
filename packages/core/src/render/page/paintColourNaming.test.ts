@@ -202,6 +202,19 @@ describe('the name of a Default space', () => {
 });
 
 describe('the stream a warning names when the resources that name it cannot be read', () => {
+  it('names the font by its reference alone for a shading with no object number that sh paints in a Type 3 glyph, and draws the shading', () => {
+    const page = render(glyphPage('/Sh0 sh', `/Shading<<${SHADING}>>`, UNREADABLE_FONTS, [BROKEN], ''));
+    expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({
+      pixels: RED,
+      warnings: [
+        {
+          kind: 'shading-approximated',
+          detail: 'the shadings with no object number in the glyph procedures of font 100 0 R, the first /Sh0, are drawn in one flat colour',
+        },
+      ],
+    });
+  });
+
   it('names the font by its reference alone for a soft mask with no group in a Type 3 glyph, and draws the paint under it', () => {
     const page = render(glyphPage('/Sm gs 1 0 0 rg', '/ExtGState<</Sm<</SMask<</S/Luminosity>>>>>>', UNREADABLE_FONTS, [BROKEN]));
     expect({ pixels: pixels(page), warnings: page.warnings }).toStrictEqual({

@@ -22,7 +22,7 @@ import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
-import { holdingStream, namedReference, referenceSubject, resourceName } from './warningSubject.ts';
+import { namedReference, referenceSubject, resourceName } from './warningSubject.ts';
 
 /** The limits that bound one object: an object past one is skipped with `paint-not-drawn` and the page goes on. */
 const OBJECT_LIMITS: ReadonlySet<string> = new Set([
@@ -289,7 +289,7 @@ export class PageDrawer {
       );
       return;
     }
-    const stream = holdingStream(document, event.context, event.resourceChain);
+    const stream = paintStream(document, event);
     const name = resourceName(document, event.resources, 'Shading', shape.shading);
     const first = name === undefined ? '' : `, the first /${name},`;
     warn('shading-approximated', `shading:${stream.key}`, `the shadings with no object number in ${stream.description}${first} are drawn in one flat colour`);
