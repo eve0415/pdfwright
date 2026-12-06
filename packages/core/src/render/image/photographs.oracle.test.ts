@@ -343,7 +343,7 @@ describe('RGB photographs larger than maxDecodedBytes', () => {
       const measured = { gs: largestDifference(ours, gs, rects), mutool: largestDifference(ours, mutool, rects) };
       const flipped = largestDifference(flippedWithin(ours, area), gs, rects);
       report(`${photograph.name} photograph`, { ...measured, flippedAgainstGs: flipped });
-      // 3 levels: the blocks' interiors decode flat in every decoder, so what remains is each decoder's inverse DCT and YCbCr conversion in its own arithmetic, libjpeg's in fixed point, as for the JPEG images of drawImage.oracle.test.ts; a margin of 3 pixels leaves out the pixel at each block's edge that renderPage's bilinear sampling and MuPDF's reduction filter blend with the next block.
+      // 3 levels: the blocks' interiors decode flat in every decoder, so what remains is each decoder's inverse DCT and YCbCr conversion in its own arithmetic, libjpeg's in fixed point, as for the JPEG images of drawImage.oracle.test.ts; a margin of 3 pixels leaves out the pixel at each block's edge that MuPDF's reduction filter blends with the next block.
       expect(beyond(measured, 3)).toStrictEqual([]);
       expect(flipped).toBeGreaterThan(3);
     },
