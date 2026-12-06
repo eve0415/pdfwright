@@ -59,8 +59,11 @@ export const readIccChunk = (data: ByteView, bounds: Bounds, chunks: IccChunks):
   chunks.chunks.set(sequence, { data, start: header + 2, end: bounds.end });
 };
 
-/** Concatenates the ICC chunks in sequence order, or returns undefined when the file has none; a profile longer than `maxBytes` throws ResourceLimitError before it is allocated. */
-export const assembleIccProfile = (chunks: IccChunks, offset: number, maxBytes: number): Uint8Array<ArrayBuffer> | undefined => {
+/** Whether the ICC chunks are concatenated into one profile, or only checked as they would be for it. */
+export type IccAssembly = 'copy' | 'check';
+
+/** Concatenates the ICC chunks in sequence order, or returns undefined when the file has none or `assembly` is `check`; a missing chunk throws ParseError, and a profile longer than `maxBytes` ResourceLimitError, before it is allocated. */
+export const assembleIccProfile = (chunks: IccChunks, offset: number, maxBytes: number, assembly: IccAssembly): Uint8Array<ArrayBuffer> | undefined => {
   if (chunks.count === 0) {
     return undefined;
   }
@@ -73,6 +76,9 @@ export const assembleIccProfile = (chunks: IccChunks, offset: number, maxBytes: 
   }
   if (length > maxBytes) {
     throw new ResourceLimitError('max-decoded-bytes', 'JPEG ICC profile exceeds maxDecodedBytes');
+  }
+  if (assembly === 'check') {
+    return undefined;
   }
   const profile = new Uint8Array(length);
   let position = 0;

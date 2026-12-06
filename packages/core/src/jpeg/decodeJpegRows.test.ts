@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, sof, sos } from '../testing/jpegFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, jpeg, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';
 
 import { decodeJpeg, decodeJpegRows } from './decodeJpeg.ts';
 
@@ -20,6 +20,22 @@ const SAMPLED = dcJpeg({
 
 const rowsOf = (rows: Iterable<Uint8Array>): Array<Array<number>> => Array.from(rows, row => [...row]);
 
+// An ICC_PROFILE APP2 segment holding chunk `sequence` of `count` (ICC.1:2022, Annex B.4).
+const iccChunk = (sequence: number, count: number, samples: ReadonlyArray<number>): Array<number> =>
+  segment(0xe2, [...new TextEncoder().encode('ICC_PROFILE\0'), sequence, count, ...samples]);
+
+// The offset of the ParseError a call throws, or undefined when it throws none.
+const parseErrorOffset = (call: () => void): number | undefined => {
+  try {
+    call();
+  } catch (error: unknown) {
+    if (error instanceof ParseError) {
+      return error.offset;
+    }
+  }
+  return undefined;
+};
+
 describe('decodeJpegRows', () => {
   it('gives the rows decodeJpeg gives, with the same header', () => {
     const { jpeg } = decodeJpegRows(GREY);
@@ -34,6 +50,25 @@ describe('decodeJpegRows', () => {
     expect(decodeJpeg(GREY, { maxDecodedBytes: 480 }).height).toBe(20);
     const { jpeg } = decodeJpegRows(GREY, { maxDecodedBytes: 1 });
     expect(rowsOf(jpeg.rows())).toStrictEqual(rowsOf(decodeJpeg(GREY).rows()));
+  });
+
+  it('holds no ICC profile, and refuses the APP2 segments of one as decodeJpeg does', () => {
+    // A profile of two chunks written second first, which decodeJpeg joins in sequence order, read at an eighth of its size, one sample, so that decodeJpeg's bound on samples passes too.
+    const eighth = { scale: 'eighth' } as const;
+    const profiled = dcJpeg({ width: 8, height: 8, differences: [7], before: [iccChunk(2, 2, [3, 4]), iccChunk(1, 2, [1, 2])] });
+    const { jpeg } = decodeJpegRows(profiled, { ...eighth, maxDecodedBytes: 4 });
+    const whole = decodeJpeg(profiled, { ...eighth, maxDecodedBytes: 4 });
+    expect([jpeg.iccProfile, whole.iccProfile, rowsOf(jpeg.rows())]).toStrictEqual([undefined, Uint8Array.of(1, 2, 3, 4), rowsOf(whole.rows())]);
+    // One byte under the profile's four, and a profile whose second chunk is missing, refused with the offset decodeJpeg gives.
+    for (const short of [() => decodeJpegRows(profiled, { ...eighth, maxDecodedBytes: 3 }), () => decodeJpeg(profiled, { ...eighth, maxDecodedBytes: 3 })]) {
+      expect(short).toThrow(ResourceLimitError);
+      expect(short).toThrow(expect.objectContaining({ reason: 'max-decoded-bytes' }));
+    }
+    const missing = dcJpeg({ width: 8, height: 8, differences: [7], before: [iccChunk(1, 2, [1, 2])] });
+    const offset = parseErrorOffset(() => decodeJpeg(missing));
+    expect(offset).toBeTypeOf('number');
+    expect(() => decodeJpegRows(missing)).toThrow(ParseError);
+    expect(() => decodeJpegRows(missing)).toThrow(expect.objectContaining({ reason: 'image-invalid', offset }));
   });
 
   it('still refuses an MCU row past maxRowBytes', () => {

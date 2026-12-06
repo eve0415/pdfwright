@@ -1,7 +1,7 @@
 import type { ByteView } from '../bytes/spanView.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { CoefficientScan } from './jpegCoefficients.ts';
-import type { ExifOrientation, IccChunks } from './jpegMetadata.ts';
+import type { ExifOrientation, IccAssembly, IccChunks } from './jpegMetadata.ts';
 import type { ProgressiveScan, ProgressiveScanComponent } from './jpegProgressive.ts';
 import type { Component, EntropyReader, Frame, HuffmanTable, ScanComponent, SegmentBounds } from './jpegSyntax.ts';
 
@@ -231,6 +231,8 @@ interface Limits {
   readonly maxDecodeSteps: number | undefined;
   /** Whether data that ends inside a scan's entropy-coded data ends the scan there, for decodeJpegRows, whose caller draws the rows decoded before the end. */
   readonly endsAtData: boolean;
+  /** Whether the ICC profile is copied out of its APP2 segments, for decodeJpeg, or only checked, for decodeJpegRows, whose caller does not read it. */
+  readonly iccProfile: IccAssembly;
 }
 
 // Fixed constants and evaluation order make IDCT rounding repeatable across runtimes.
@@ -1152,7 +1154,7 @@ const indexScan = (input: { readonly state: ParserState; readonly data: ByteView
     return invalid(end, 'frame of height 0 has no define number of lines segment');
   }
   if (first) {
-    state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start, limits.maxDecodedBytes);
+    state.iccProfile = assembleIccProfile(state.iccChunks, bounds.start, limits.maxDecodedBytes, limits.iccProfile);
   }
   if (progressive !== undefined) {
     state.scans.push({ kind: 'progressive', data, start, end, restartInterval, restarts, invalidSkippedOffset, ...progressive });
@@ -1309,6 +1311,7 @@ const decodeWith = (input: StreamBytes, options: DecodeJpegOptions, rowByRow: bo
     maxScans: positiveInteger(options.maxScans, 500, 'maxScans'),
     maxDecodeSteps: requestedSteps === undefined ? undefined : positiveInteger(requestedSteps, 0, 'maxDecodeSteps'),
     endsAtData: rowByRow,
+    iccProfile: rowByRow ? 'check' : 'copy',
   };
   const requestedTransform: unknown = options.colorTransform;
   if (requestedTransform !== undefined && requestedTransform !== 0 && requestedTransform !== 1) {
@@ -1408,7 +1411,7 @@ export interface RowByRowJpeg {
 }
 
 /**
- * Reads a JPEG as decodeJpeg does, with the same options and limits, and the same errors but for data cut short (below), for a caller that takes each row `rows` yields as it is yielded and keeps none of them: its output samples are not bounded by `maxDecodedBytes`, since such a caller holds one MCU row at a time, `bandBytes`, which `maxRowBytes` bounds, beside the coefficient buffer of a progressive frame or a sequential frame in several scans, which `maxCoefficientBytes` bounds. `maxDecodedBytes` still bounds the ICC profile reassembled from APP2 segments.
+ * Reads a JPEG as decodeJpeg does, with the same options and limits, and the same errors but for data cut short (below), for a caller that takes each row `rows` yields as it is yielded and keeps none of them: its output samples are not bounded by `maxDecodedBytes`, since such a caller holds one MCU row at a time, `bandBytes`, which `maxRowBytes` bounds, beside the coefficient buffer of a progressive frame or a sequential frame in several scans, which `maxCoefficientBytes` bounds. Its `iccProfile` is undefined: the APP2 segments of an ICC profile are checked as decodeJpeg checks them, `maxDecodedBytes` bounding the profile they make, but not copied into one.
  * A frame of height 0 takes its height from DNL within the 65535-line format limit alone. `scaleOf`, when given, picks the scale from the frame components' sampling factors once the frame header is read, in place of `options.scale`.
  * Data that ends inside the entropy-coded data of a sequential frame in one scan, short of its EOI marker, ends the scan there instead of being refused: `rows` yields the rows of every MCU row decoded before the end and then throws ParseError `image-truncated`, or every row when the data holds the whole scan. A progressive frame, or one in several scans, cut short is refused as decodeJpeg refuses it.
  */
