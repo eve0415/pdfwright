@@ -137,9 +137,13 @@ const checkTree = (tree: Huffman, check: TreeCheck, kind: TreeKind, offset: numb
   return tree;
 };
 
-const FIXED: [Huffman, Huffman] = [new Huffman(FIXED_LITERAL_LENGTHS, 0), new Huffman(FIXED_DISTANCE_LENGTHS, 0)];
+/** What the block decoders read from: bit fields and Huffman codes in RFC 1951, 3.1.1 order, and the position in bits for error offsets. */
+export type DeflateBits = Pick<BitReader, 'bitPosition' | 'readBits' | 'readCode'>;
 
-const repeatCount = (symbol: number, reader: BitReader | SpanBitReader): number => {
+/** The fixed literal/length and distance codes of RFC 1951, 3.2.6. */
+export const FIXED: readonly [Huffman, Huffman] = [new Huffman(FIXED_LITERAL_LENGTHS, 0), new Huffman(FIXED_DISTANCE_LENGTHS, 0)];
+
+const repeatCount = (symbol: number, reader: DeflateBits): number => {
   if (symbol === 16) {
     return reader.readBits(2) + 3;
   }
@@ -149,7 +153,8 @@ const repeatCount = (symbol: number, reader: BitReader | SpanBitReader): number 
   return reader.readBits(7) + 11;
 };
 
-const dynamicTrees = (reader: BitReader | SpanBitReader, check: TreeCheck): [Huffman, Huffman] => {
+/** Reads the code lengths of a dynamic block (RFC 1951, 3.2.7) and builds its literal/length and distance codes. */
+export const dynamicTrees = (reader: DeflateBits, check: TreeCheck): [Huffman, Huffman] => {
   // RFC 1951, 3.2.7 encodes the code-length alphabet in a fixed permutation, then run-length encodes the two trees.
   const literalCount = reader.readBits(5) + 257;
   const distanceCount = reader.readBits(5) + 1;
@@ -377,8 +382,9 @@ export const inflateZlib = (data: Uint8Array, options?: InflateOptions): Inflate
   return { data: inflated, warnings };
 };
 
-const decodeCompressedChunks = function* (
-  reader: BitReader | SpanBitReader,
+/** Decodes one compressed block into `output`, yielding each full chunk it holds after a symbol is decoded. */
+export const decodeCompressedChunks = function* (
+  reader: DeflateBits,
   output: ChunkedInflateOutput,
   trees: readonly [Huffman, Huffman],
 ): Generator<Uint8Array<ArrayBuffer>> {
