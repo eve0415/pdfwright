@@ -312,19 +312,17 @@ describe('resampling', () => {
     expect([...page.rgba]).toStrictEqual(rgbaRows([grey(51), grey(191)]));
   });
 
-  it('reduces 8 samples drawn 2.5 pixels wide onto ceil(2.5) = 3 cells, not 2', () => {
+  it('reduces 8 samples drawn 2.5 pixels wide onto ceil(2.5) = 3 cells, not 2, taking the cell each centre falls in with or without Interpolate', () => {
     // The inverse matrix steps u by 1 / 2.5 = 0.4 a device pixel, so the grid has min(8, ceil(1 / 0.4)) = 3 cells across. In units of 1 / 24 of the square, sample s covers [3s, 3s + 3) and cell k covers [8k, 8k + 8).
     // The samples are 10 50 30 200 90 241 0 120. Cell 0 takes 3, 3 and 2 units of samples 0 to 2: (30 + 150 + 60) / 8 = 30. Cell 1 takes 1, 3, 3 and 1 of samples 2 to 5: (30 + 600 + 270 + 241) / 8 = 142.6 → 143. Cell 2 takes 2, 3 and 3 of samples 5 to 7: (482 + 0 + 360) / 8 = 105.25 → 105.
     // Pixel centres lie at u 0.2 and 0.6, which fall in cells 0 and 1, [0, 1/3) and [1/3, 2/3): a reduced axis takes the cell its centre falls in, 30 and 143, where sampling between the cell centres would give 0.9 × 30 + 0.1 × 143 = 41.3 and 0.7 × 143 + 0.3 × 105 = 131.6.
     // The unit square ends at x 2.5, on the third pixel's centre, which lies on its right side and so outside it (ISO 32000-1:2008, 10.6.4): that pixel is not painted. Two cells of four samples each would give 72.5 at the first pixel.
-    const page = drawn(
-      3,
-      1,
-      '2.5 0 0 1 0 0 cm /Im1 Do',
-      '/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8',
-      Uint8Array.of(10, 50, 30, 200, 90, 241, 0, 120),
-    );
-    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(30), grey(143), CLEAR]));
+    // Interpolate true changes nothing along a reduced axis.
+    const samples = Uint8Array.of(10, 50, 30, 200, 90, 241, 0, 120);
+    const page = drawn(3, 1, '2.5 0 0 1 0 0 cm /Im1 Do', '/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', samples);
+    const interpolated = drawn(3, 1, '2.5 0 0 1 0 0 cm /Im1 Do', '/Width 8/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Interpolate true', samples);
+    const expected = rgbaRows([grey(30), grey(143), CLEAR]);
+    expect([[...page.rgba], [...interpolated.rgba]]).toStrictEqual([expected, expected]);
     expect(page.warnings).toStrictEqual([]);
   });
 
