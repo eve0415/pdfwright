@@ -234,6 +234,10 @@ export class ClipChain {
         });
         if (rect !== undefined) {
           const narrowed = intersectBounds(intersectBounds(parent.rect, rect), this.root.rect);
+          // A rectangle off the page leaves an empty box whose sides can lie past 2^53, so it clips to the box of no pixel at the origin.
+          if (narrowed.right <= narrowed.left || narrowed.bottom <= narrowed.top) {
+            return { clip: NOTHING, bytes: 0 };
+          }
           return { clip: parent.mask === undefined ? { rect: narrowed } : { rect: narrowed, mask: parent.mask }, bytes: 0 };
         }
       }
@@ -321,8 +325,9 @@ export class ClipChain {
     if (union === undefined) {
       return 'nothing';
     }
+    // The union is not projected onto the guard box, so a union wholly off the page leaves an empty box whose sides can lie past 2^53; such a box covers no pixel, and none of the outlines reaches the page.
     const box = this.maskBox(union, parent);
-    if (bandPixels(box) === 0) {
+    if (box.right <= box.left || box.bottom <= box.top) {
       return 'nothing';
     }
     // The accumulate mode reads a pixel wrongly where the windings inside it differ by two or more, as where glyphs overlap or meet with opposite winding, so the mode is decided for the whole path, as for any fill.

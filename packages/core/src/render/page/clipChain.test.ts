@@ -99,6 +99,15 @@ describe('rectangle clips', () => {
     expect(drawn(render(`1 1 6 4 re W n 3 0 4 6 re W n ${FILL_PAGE}`))).toStrictEqual(clean(expected));
   });
 
+  // ISO 32000-1:2008, 8.5.4: a rectangle off the page leaves a clip of no pixel, so the fill draws nothing, and so does a fill under a path clip inside it. The rectangle lies 1e15 or 1e16 points to the right of the page; past 2^53 its pixel box is not a safe integer.
+  it.each([
+    ['1e15 points to the right', '1000000000000000. 1 4 3 re W n'],
+    ['1e16 points to the right', '10000000000000000. 1 4 3 re W n'],
+    ['1e16 points to the right, with a path clip inside it', `10000000000000000. 1 4 3 re W n ${DIAMOND} W n`],
+  ])('clips a fill to nothing under a rectangle %s', (_name, clip) => {
+    expect(drawn(render(`${clip} ${FILL_PAGE}`))).toStrictEqual(clean(['........', '........', '........', '........', '........', '........']));
+  });
+
   // ISO 32000-1:2008, 8.5.4: Q restores the clip q saved, so the blue fill after it draws below the rectangle.
   it('restores the clip at Q', () => {
     const expected = ['........', '..RRRR..', '..RRRR..', '..RRRR..', '........', 'BBBBBBBB'];
@@ -225,6 +234,18 @@ describe('text clips', () => {
     const page = text('BT /F1 5 Tf 1 Tc 4 Tr 1 2 Td (AB) Tj ET 1 0 0 rg 0 3 8 2 re f');
     expect(page.warnings).toStrictEqual(FONT_WARNING);
     expect(rowsOf(page)).toStrictEqual(['........', '.GGG.GG.', '.RRR.RR.', '.RRR.RR.', '.GGG.GG.', '.GGG.GG.', '........']);
+  });
+
+  // ISO 32000-1:2008, 9.3.6: the clip is the glyph outlines, and none of these reaches the page, so the fill after ET draws nothing. The boxes lie 1e15 or 1e16 points off the page, on either side, or under a CTM that scales them by about 1e17; their pixel box beyond 2^53 is not a safe integer.
+  it.each([
+    ['1e15 points to the right', '', '1000000000000000. 0 Td'],
+    ['1e16 points to the right', '', '10000000000000000. 0 Td'],
+    ['1e16 points to the left', '', '-10000000000000000. 0 Td'],
+    ['under a CTM that scales them by about 1e17', '2147483648.5 100000000000000000. 100000000000000000. 2147483648.5 0 0 cm', '1 9 Td'],
+  ])('clips a fill after ET to nothing when the glyph boxes lie %s', (_name, cm, position) => {
+    const page = text(`q ${cm} BT /F1 5 Tf 7 Tr ${position} (AB) Tj ET 1 0 0 rg 0 0 8 7 re f Q`);
+    expect(page.warnings).toStrictEqual(FONT_WARNING);
+    expect(rowsOf(page)).toStrictEqual(['........', '........', '........', '........', '........', '........', '........']);
   });
 });
 
