@@ -284,7 +284,7 @@ export const checkProof = (input: Uint8Array, name: string): ProofCheck => {
 
 ## Rendering a page
 
-`@pdfwright/core/render` exports `renderPage`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, and `encodePng`, which encodes those pixels as a PNG. Paths, text and clips are drawn with anti-aliasing; transparency groups, soft masks, blend modes, shadings and patterns are approximated, images are drawn as grey placeholders, and each approximation is reported in `warnings`. This example renders a page at 144 pixels per inch.
+`@pdfwright/core/render` exports `renderPage`, which draws a page of a loaded document to 8-bit sRGB pixels with straight alpha, and `encodePng`, which encodes those pixels as a PNG. Paths, text and clips are drawn with anti-aliasing, and images from their samples with their masks; transparency groups, soft masks, blend modes, shadings and patterns are approximated, an image that cannot be decoded is drawn as a grey placeholder, and each approximation is reported in `warnings`. [Images](docs/rendering.md#images) lists when the placeholder is drawn. This example renders a page at 144 pixels per inch.
 
 ```ts
 import type { RenderWarning } from '@pdfwright/core/render';
