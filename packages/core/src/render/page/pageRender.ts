@@ -63,12 +63,26 @@ export class GeometryError extends Error {
   }
 }
 
-/** Runs a call into the render geometry modules, turning the RangeError it throws for one object's arguments, such as a coordinate that is not finite, into a GeometryError. */
+/**
+ * The messages of the RangeErrors the render geometry modules throw for one object's arguments: a device coordinate, a stroke segment's length or a stroke matrix or its scale that is not finite, a dash pattern whose lengths or period are not finite or not positive, and a device line width or miter limit out of range.
+ * A RangeError the modules throw for their own state, such as a band outside the buffer, a coverage buffer that does not match its band or a release of more render bytes than are reserved, and one from anywhere else, such as a call stack that overflows, is not one of them.
+ */
+const ARGUMENT_ERRORS: ReadonlySet<string> = new Set([
+  'Device coordinates must be finite.',
+  'Dash lengths must be finite and nonnegative.',
+  'A dash pattern needs a finite positive period and a finite phase.',
+  'The stroke segment length must be finite.',
+  'Invalid stroke width or miter limit.',
+  'The stroke matrix must be finite.',
+  'The stroke matrix must have a finite scale.',
+]);
+
+/** Runs a call into the render geometry modules, turning the RangeError it throws for one object's arguments (ARGUMENT_ERRORS), such as a coordinate that is not finite, into a GeometryError; every other error passes unchanged. */
 export const geometry = <T>(run: () => T): T => {
   try {
     return run();
   } catch (error: unknown) {
-    if (error instanceof RangeError) {
+    if (error instanceof RangeError && ARGUMENT_ERRORS.has(error.message)) {
       throw new GeometryError(error);
     }
     throw error;
