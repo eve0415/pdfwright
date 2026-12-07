@@ -9,6 +9,8 @@ import { PATH_CLOSE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { withOperation } from '../../document/operation.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -587,14 +589,14 @@ describe('clips that leave nothing', () => {
 });
 
 // A chain on an 8 by 6 page whose device matrix is the identity, with the root clip it falls back to.
-const chainOf = () => {
+const chainOf = (memory = new RenderMemory()) => {
   const document = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })));
   if (document === undefined) {
     throw new Error('the document has no internals');
   }
   const surface = {
     target: pageTarget(new Uint8ClampedArray(8 * 6 * 4), 8, 6),
-    memory: new RenderMemory(),
+    memory,
     charges: new RenderCharges(),
     guard: { left: -1, top: -1, right: 9, bottom: 7 },
   };
@@ -639,6 +641,41 @@ describe('failed clip nodes', () => {
     }
     expect({ reads, results }).toStrictEqual({ reads: 100, results: Array.from({ length: 100 }, () => 'failed') });
     expect(chain.clipFor(undefined)).toBe(root);
+  });
+
+  it('keeps the reason of the failure for the failed node and each node found under it, and none for an error that carries none', () => {
+    // The diamond is not a rectangle, so its node holds a mask of 8 × 6 = 48 bytes, past the 47 the memory allows.
+    const diamond: RawPath = { matrix: [1, 0, 0, 1, 0, 0], verbs: square.verbs, points: Float64Array.of(4, 0, 7, 3, 4, 6, 1, 3) };
+    const refused = chainOf(new RenderMemory({ maxRenderBytes: 47 })).chain;
+    const failed: DrawClip = { kind: 'path', path: diamond, rule: 'nonzero', parent: undefined };
+    const under: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: failed };
+    const below: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: under };
+    // A node beside the failed one, never built, has not failed.
+    const beside: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: undefined };
+    const thrown = withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      let caught: unknown;
+      try {
+        refused.clipFor(failed);
+      } catch (error: unknown) {
+        caught = error;
+      }
+      expect([refused.clipFor(under), refused.clipFor(below)]).toStrictEqual(['failed', 'failed']);
+      return caught;
+    });
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toStrictEqual(expect.objectContaining({ reason: 'max-render-bytes' }));
+    expect([failed, under, below, beside].map(node => refused.failureOf(node))).toStrictEqual([
+      'max-render-bytes',
+      'max-render-bytes',
+      'max-render-bytes',
+      undefined,
+    ]);
+    const { chain } = chainOf();
+    const geometry: DrawClip = { kind: 'path', path: unbuildable, rule: 'nonzero', parent: undefined };
+    const inside: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: geometry };
+    expect(() => chain.clipFor(geometry)).toThrow(GeometryError);
+    expect(chain.clipFor(inside)).toBe('failed');
+    expect([chain.failureOf(geometry), chain.failureOf(inside)]).toStrictEqual([undefined, undefined]);
   });
 
   // The square's node is built under the root clip after a sibling chain failed, so a failure marks only its own chain.
