@@ -2032,6 +2032,7 @@ describe('chargedFunction', () => {
 
   it('throws a ParseError for a function object it cannot read', () => {
     expect(() => built(() => pdfReference(999, 0))).toThrow(ParseError);
+    expect(() => built(() => pdfReference(999, 0))).toThrow(expect.objectContaining({ offset: 0, reason: undefined }));
   });
 });
 
@@ -2417,7 +2418,9 @@ describe('luminosity groups', () => {
 describe('luminosity group errors', () => {
   it('propagates a ParseError from reading CS, and from reading the family of a CS array', () => {
     expect(() => groupOf('300 0 R', '[0.7]', '', [{ number: 300, body: '<</A' }])).toThrow(ParseError);
+    expect(() => groupOf('300 0 R', '[0.7]', '', [{ number: 300, body: '<</A' }])).toThrow(expect.objectContaining({ offset: 281 }));
     expect(() => groupOf('[300 0 R]', '[0.7]', '', [{ number: 300, body: '<</A' }])).toThrow(ParseError);
+    expect(() => groupOf('[300 0 R]', '[0.7]', '', [{ number: 300, body: '<</A' }])).toThrow(expect.objectContaining({ offset: 281 }));
   });
 
   it('ignores a BC it cannot read', () => {
