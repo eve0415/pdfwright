@@ -21,7 +21,7 @@ const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 type Pixel = readonly [red: number, green: number, blue: number, alpha: number];
 
 // A soft mask object as the content interpreter makes one at a gs; the registry keys on its identity alone.
-const softMask = (subtype: string): SoftMask => ({ dictionary: new PdfDictionaryEntries(), subtype, group: undefined, ctm: [1, 0, 0, 1, 0, 0] });
+const softMask = (subtype: SoftMask['subtype']): SoftMask => ({ dictionary: new PdfDictionaryEntries(), subtype, group: undefined, ctm: [1, 0, 0, 1, 0, 0] });
 
 // A mask's values over a box `width` pixels wide at the origin, one row.
 const coverage = (bytes: ReadonlyArray<number>, outside: number): CoverageMask => ({
