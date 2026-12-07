@@ -489,6 +489,7 @@ const render = (
     masks: frames.masks,
     transfers: new TransferTables(parts),
     pageResources: pageResourcesOnce(parts, pageIndex),
+    omitColorants,
   });
   const missing = new MissingAppearances(parts, pageIndex);
   const pending = new PendingWarnings();
