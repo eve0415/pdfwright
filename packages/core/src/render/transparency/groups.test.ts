@@ -371,10 +371,39 @@ describe('the frames of groups across the content', () => {
   });
 });
 
+// Each spec draws a group at ca `alpha` that paints the whole page red; 0.0, 0.5 and 1.0 are the same length, so the interpreter charges each the same.
+const OFF = { number: 101, body: '<</Type/OCG/Name(Off)>>' };
+const hiddenGroup = (alpha: string): Spec => ({
+  content: '/OC /Off BDC /A gs /Fm Do EMC',
+  resources: `/XObject<</Fm 100 0 R>>/Properties<</Off 101 0 R>>/ExtGState<</A<</ca ${alpha}>>>>`,
+  objects: [form(100, GROUP, '1 0 0 rg 0 0 6 1 re f'), OFF],
+  catalog: '/OCProperties<</OCGs[101 0 R]/D<</OFF[101 0 R]>>>>',
+});
+const groupInZeroGroup = (alpha: string): Spec => ({
+  content: '/Zero gs /Fm Do',
+  resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Zero<</ca 0>>>>',
+  objects: [
+    form(100, `${GROUP}/Resources<</XObject<</In 102 0 R>>/ExtGState<</A<</ca ${alpha}>>>>>>`, '/A gs /In Do'),
+    form(102, GROUP, '1 0 0 rg 0 0 6 1 re f'),
+  ],
+});
+
 describe('what a group at alpha below 1 charges', () => {
   it('charges 256 bytes, a quarter byte for each pixel of its box and a quarter byte for each pixel it painted, beyond what the same group at alpha 1 charges', () => {
     // The group's box is the BBox 0 0 6 2, 12 pixels, 3 bytes; it paints the 4 by 2 rectangle, 8 pixels, 2 bytes; the alpha 1.0 draws it directly, and 0.5 and 1.0 are the same length.
     expect(charged(paintedGroup('0.5')) - charged(paintedGroup('1.0'))).toBe(256 + 3 + 2);
+  });
+
+  it.each([
+    ['that optional content hides', hiddenGroup, []],
+    ['inside a group at ca 0', groupInZeroGroup, [warned(groupDetail('100 0 R'))]],
+  ] as const)('charges and warns nothing for a group %s, whatever its alpha', (_name, spec, warnings) => {
+    for (const alpha of ['0.0', '0.5']) {
+      const page = render(spec(alpha));
+      expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => WHITE));
+      expect(page.warnings).toStrictEqual(warnings);
+      expect(charged(spec(alpha))).toBe(charged(spec('1.0')));
+    }
   });
 });
 
