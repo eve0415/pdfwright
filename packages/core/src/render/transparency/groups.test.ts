@@ -476,12 +476,13 @@ describe('a group at alpha below 1 under a curved clip', () => {
 });
 
 describe('a group at alpha below 1 inside a group drawn directly', () => {
-  // The outer group is 20 by 12 pixels, whose buffer 3,000 bytes cannot hold, so it is drawn directly at 0.5. The inner group is the 4 by 4 pixels at the left of the page's lowest rows, which the buffer fits, so that it is composited as a unit at 0.5 times the 0.5 folded in from the outer: round(0.25 × 255) = 64 of 255, which over white is 255 × (255 - 64) / 255 = 191 in green and blue.
+  // The outer group, at 0.5, is 20 by 12 pixels, whose buffer 3,000 bytes cannot hold, since it needs 13 × 240 + 1,024 + 1,288 = 5,432, so it is drawn directly at 0.5. The inner group, at 0.3, is the 4 by 4 pixels at the left of the page's lowest rows, whose buffer needs 13 × 16 + 1,024 + 1,288 = 2,520, so that it is composited as a unit at 0.3 times the 0.5 folded in from the outer.
+  // ISO 32000-1:2008, 11.6.4.4: the alphas multiply before the product is a byte, round(0.15 × 255) = round(38.25) = 38 of 255, which over white is 255 - 38 = 217 in green and blue; each alpha made a byte first would give round(128 × 77 / 255) = round(38.65) = 39, and 216.
   it('composites the inner buffer at the alpha of both groups multiplied', () => {
     const inner = form(101, GROUP, '1 0 0 rg 0 0 4 4 re f', '0 0 4 4');
-    const outer = form(100, `${GROUP}/Resources<</ExtGState<</Half<</ca 0.5>>>>/XObject<</In 101 0 R>>>>`, '/Half gs /In Do', '0 0 20 12');
+    const outer = form(100, `${GROUP}/Resources<</ExtGState<</Third<</ca 0.3>>>>/XObject<</In 101 0 R>>>>`, '/Third gs /In Do', '0 0 20 12');
     const page = render(halfPage('', [outer, inner]), { maxRenderBytes: 3000 });
-    const row = [...Array.from({ length: 4 }, () => pink(191)), ...Array.from({ length: 16 }, () => WHITE)];
+    const row = [...Array.from({ length: 4 }, () => pink(217)), ...Array.from({ length: 16 }, () => WHITE)];
     expect({ pixels: pixelsOf(page), warnings: page.warnings }).toStrictEqual({
       pixels: [...Array.from({ length: 8 * 20 }, () => WHITE), ...Array.from({ length: 4 }, () => row).flat()],
       warnings: [
