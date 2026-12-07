@@ -415,7 +415,7 @@ describe('groups', () => {
   });
 
   // 11.6.5.2: the soft mask's group is drawn where gs sets it, and the paints after it carry the mask.
-  it('encloses the drawing of a soft mask group in soft-mask events and gives later paints the mask', () => {
+  it('encloses the drawing of a soft mask group in soft-mask events, gives later paints the mask and drops it where SMask None removes it', () => {
     const { events } = drawRun(
       { content: '/M gs 0 0 10 10 re f /N gs 0 0 1 1 re f', resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 112 0 R/BC[0.2]>>>>/N<</SMask/None>>>>' },
       [form(112, '/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>', '0.5 g 0 0 10 10 re f')],
@@ -426,7 +426,8 @@ describe('groups', () => {
       '2 paint fill nonzero 0 0 m 10 0 l 10 10 l 0 10 l h @ 1 0 0 1 0 0',
       '3 end-soft-mask 0',
       '4 paint fill nonzero 0 0 m 10 0 l 10 10 l 0 10 l h @ 1 0 0 1 0 0',
-      '5 paint fill nonzero 0 0 m 1 0 l 1 1 l 0 1 l h @ 1 0 0 1 0 0',
+      '5 drop-soft-mask 0',
+      '6 paint fill nonzero 0 0 m 1 0 l 1 1 l 0 1 l h @ 1 0 0 1 0 0',
     ]);
     const [begin] = events;
     const masked = paints(events).map(({ event }) => event.state.softMask);

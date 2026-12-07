@@ -424,6 +424,7 @@ export type DrawShape =
  * A `paint` is a paint event with what it draws: the state gives the CTM that places an image or a shading, the colours, line parameters, own alpha constants, blend mode, soft mask and clip, and `event.hidden` whether optional content hides it. A tiling pattern's cell is drawn after the paint whose colour it is, between `begin-tiling` and `end-tiling`.
  * A `clip` reports each clipping path added to the state's `drawClip`; the state restores it with Q and at the end of a form, glyph procedure or cell, as it does the rest.
  * `begin-group` and `end-group` enclose a transparency group XObject drawn by Do or as an annotation's appearance, composited with its own alpha, blend mode and soft mask (ISO 32000-1:2008, 11.6.6); inside it the paints' own alpha constants start at 1, and `paintAlpha` folds the group's alpha into them, which a renderer that composites the group as a unit must not apply again. `begin-soft-mask` and `end-soft-mask` enclose the drawing of a soft mask's group where gs sets it (11.6.5.2).
+ * `drop-soft-mask` follows each `begin-soft-mask`, `begin` being its sequence, as soon as neither the current graphics state nor any saved one can hold the mask again: at the gs that replaces it, before that gs's own `begin-soft-mask`; at the Q that restores a state without it; and at the end of the content stream that set it, before that stream's own end event where it has one. An interpretation that a limit or a handler's stop ends gives no drop for the masks still held.
  */
 export type DrawEvent =
   | { readonly kind: 'paint'; readonly event: PaintEvent; readonly shape: DrawShape; readonly sequence: number }
@@ -468,7 +469,8 @@ export type DrawEvent =
       readonly hidden: boolean;
       readonly sequence: number;
     }
-  | { readonly kind: 'end-group' | 'end-soft-mask' | 'end-tiling'; readonly begin: number; readonly sequence: number };
+  | { readonly kind: 'end-group' | 'end-soft-mask' | 'end-tiling'; readonly begin: number; readonly sequence: number }
+  | { readonly kind: 'drop-soft-mask'; readonly begin: number; readonly sequence: number };
 
 /** What an event handler returns: `stop` ends the interpretation at the event, which `InterpretResult.stopped` then says; anything else goes on. */
 export type InterpretControl = 'stop' | undefined;
@@ -1094,6 +1096,10 @@ class Interpreter {
   // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
   private pendingClipGlyphs = 0;
   private drawSequence = 0;
+  // For a draw handler: the sequence of the begin-soft-mask event of each mask not yet dropped, from that event until its drop-soft-mask. Each entry is a mask some graphics state of the streams being interpreted holds, at most one for each state, MAX_STATE_DEPTH + 1 a stream and streams nested no deeper than MAX_CONTENT_DEPTH, until an interpretation a throw ends leaves those of its states; the map lives as long as the page's interpretation.
+  private readonly maskBegins = new Map<SoftMask, number>();
+  // The state of the stream drawing the current one, where it drew it; undefined for the page's content. It holds every mask a state outside the current stream can hold.
+  private enclosing: GraphicsState | undefined = undefined;
   private rawPath: PathRecorder | undefined = undefined;
   private recorded: RawPath | undefined = undefined;
   private clipGlyphs: Array<DrawGlyph> | undefined = undefined;
@@ -1198,16 +1204,44 @@ class Interpreter {
   }
 
   // Runs `run` between a begin event a draw handler is given and its end event; without a handler, `begin` is not called.
-  private drawnBetween(begin: () => BeginEvent, end: 'end-group' | 'end-soft-mask' | 'end-tiling', run: () => void): void {
+  private drawnBetween(begin: () => BeginEvent, end: 'end-group' | 'end-soft-mask' | 'end-tiling', run: () => void, began?: (sequence: number) => void): void {
     const { draw } = this;
     if (draw === undefined) {
       run();
       return;
     }
     const sequence = this.drawSequence++;
+    began?.(sequence);
     stopAt(draw({ ...begin(), sequence }));
     run();
     stopAt(draw({ kind: end, begin: sequence, sequence: this.drawSequence++ }));
+  }
+
+  // Gives the drop of a mask whose begin was given and not yet dropped.
+  private dropMask(mask: SoftMask | undefined): void {
+    const begin = mask === undefined ? undefined : this.maskBegins.get(mask);
+    if (mask === undefined || begin === undefined) {
+      return;
+    }
+    this.maskBegins.delete(mask);
+    stopAt(this.draw?.({ kind: 'drop-soft-mask', begin, sequence: this.drawSequence++ }));
+  }
+
+  // At the end of a content stream, drops each mask its state and the states it saved hold, innermost first, other than the one the stream drawing it holds: a mask enters a stream only by being inherited from that state, and only that state and those it saved can hold one outside the stream.
+  dropStreamMasks(): void {
+    if (this.draw === undefined) {
+      return;
+    }
+    const kept = this.enclosing?.softMask;
+    if (this.state.softMask !== kept) {
+      this.dropMask(this.state.softMask);
+    }
+    for (let index = this.stack.length - 1; index >= 0; index--) {
+      const mask = this.stack[index]?.softMask;
+      if (mask !== kept) {
+        this.dropMask(mask);
+      }
+    }
   }
 
   // Adds a clipping path to the state's drawClip and reports it.
@@ -2052,7 +2086,9 @@ class Interpreter {
       rawPath: this.rawPath,
       recorded: this.recorded,
       clipGlyphs: this.clipGlyphs,
+      enclosing: this.enclosing,
     };
+    this.enclosing = this.state;
     this.rawPath = undefined;
     this.recorded = undefined;
     this.clipGlyphs = undefined;
@@ -2079,6 +2115,7 @@ class Interpreter {
     this.depth++;
     try {
       this.run([data], scope, boxClip);
+      this.dropStreamMasks();
       if (this.markedContent.length > this.markedFloor) {
         this.warn(
           'marked-content-unbalanced',
@@ -2104,7 +2141,7 @@ class Interpreter {
         ignored: this.ignored,
         textObject: this.textObject,
       } = saved);
-      ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs } = saved);
+      ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs, enclosing: this.enclosing } = saved);
       this.clipNodes = clipNodes;
       this.clipMarks = clipMarks;
       this.clipPathBytes = clipPathBytes;
@@ -2159,7 +2196,14 @@ class Interpreter {
     // A soft mask's group is reported by the soft mask's events, which enclose nothing when its content cannot be decoded.
     if (drawing.mask !== undefined) {
       const { mask, clip: maskClip } = drawing.mask;
-      this.drawnBetween(() => ({ kind: 'begin-soft-mask', mask, form: stream, state, clip: maskClip }), 'end-soft-mask', run);
+      this.drawnBetween(
+        () => ({ kind: 'begin-soft-mask', mask, form: stream, state, clip: maskClip }),
+        'end-soft-mask',
+        run,
+        sequence => {
+          this.maskBegins.set(mask, sequence);
+        },
+      );
       return;
     }
     if (data === undefined) {
@@ -2213,6 +2257,10 @@ class Interpreter {
         if (kind !== 'form' && kind !== 'annotation') {
           this.ambiguity(`${step.where}: Q has no saved state to restore`);
         }
+      }
+      // A mask that only the state Q discards holds is dropped: a mask enters a state only from the state before it or by gs, so a saved state deeper than the restored one cannot hold it.
+      if (this.draw !== undefined && saved !== undefined && this.state.softMask !== saved.softMask) {
+        this.dropMask(this.state.softMask);
       }
       this.state = saved ?? this.state;
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
@@ -2448,7 +2496,8 @@ class Interpreter {
     const recognised = blend === undefined ? undefined : (known ?? 'Normal');
     const mask = this.deref(parameters.get(SOFT_MASK));
     const maskDictionary = dictionaryOf(mask);
-    let { softMask } = this.state;
+    const replaced = this.state.softMask;
+    let softMask = replaced;
     // Table 58, SMask: "altering it with the gs operator completely replaces the old value with the new one"; the name None removes it.
     if (mask?.kind === 'name') {
       softMask = undefined;
@@ -2461,6 +2510,10 @@ class Interpreter {
         group: group?.kind === 'reference' ? group : undefined,
         ctm: this.state.ctm,
       };
+    }
+    // The replaced mask is dropped, before its successor is drawn, unless the nearest saved state holds it: the states holding a mask are the current one and a run of those saved last, outside the stream as well, where `enclosing` stands for them.
+    if (this.draw !== undefined && softMask !== replaced && (this.stack.at(-1) ?? this.enclosing)?.softMask !== replaced) {
+      this.dropMask(replaced);
     }
     this.state = {
       ...this.state,
@@ -3580,6 +3633,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     interpreter.inheritance(nodes, read);
     interpreter.commentsAcrossStreams(content.streams);
     interpreter.run(content.streams, scope);
+    interpreter.dropStreamMasks();
     interpreter.finish();
     if (annotations !== 'none') {
       interpreter.drawAnnotations(page, scope, annotations);

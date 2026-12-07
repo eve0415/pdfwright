@@ -84,7 +84,7 @@ describe('a draw handler that throws ParseError on a clip event', () => {
         form(112, '/BBox[0 0 50 50]/Group<</S/Transparency/CS/DeviceGray>>', '0 0 3 3 re f'),
       ]),
     ).toStrictEqual({
-      events: ['0 begin-soft-mask', '1 clip 50', '2 end-soft-mask 0', '3 paint 7'],
+      events: ['0 begin-soft-mask', '1 clip 50', '2 end-soft-mask 0', '3 paint 7', '4 drop-soft-mask'],
       complete: false,
       warnings: ['content-unreadable'],
     });
