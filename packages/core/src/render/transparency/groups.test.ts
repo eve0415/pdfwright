@@ -473,6 +473,26 @@ describe('a group at alpha below 1 under a curved clip', () => {
   });
 });
 
+describe('a group at alpha below 1 inside a group drawn directly', () => {
+  // The outer group is 20 by 12 pixels, whose buffer 3,000 bytes cannot hold, so it is drawn directly at 0.5. The inner group is the 4 by 4 pixels at the left of the page's lowest rows, which the buffer fits, so that it is composited as a unit at 0.5 times the 0.5 folded in from the outer: round(0.25 × 255) = 64 of 255, which over white is 255 × (255 - 64) / 255 = 191 in green and blue.
+  it('composites the inner buffer at the alpha of both groups multiplied', () => {
+    const inner = form(101, GROUP, '1 0 0 rg 0 0 4 4 re f', '0 0 4 4');
+    const outer = form(100, `${GROUP}/Resources<</ExtGState<</Half<</ca 0.5>>>>/XObject<</In 101 0 R>>>>`, '/Half gs /In Do', '0 0 20 12');
+    const page = render(halfPage('', [outer, inner]), { maxRenderBytes: 3000 });
+    const row = [...Array.from({ length: 4 }, () => pink(191)), ...Array.from({ length: 16 }, () => WHITE)];
+    expect({ pixels: pixelsOf(page), warnings: page.warnings }).toStrictEqual({
+      pixels: [...Array.from({ length: 8 * 20 }, () => WHITE), ...Array.from({ length: 4 }, () => row).flat()],
+      warnings: [
+        {
+          kind: 'transparency-approximated',
+          detail: 'the transparency group 100 0 R is drawn directly at the folded alpha, since its buffer would pass maxRenderBytes',
+          reason: 'max-render-bytes',
+        },
+      ],
+    });
+  });
+});
+
 // Over an opaque backdrop, two roundings of a product of alphas differ by at most one level in a channel.
 const withinOne = (grouped: RenderedPage, direct: RenderedPage): Array<boolean> =>
   Array.from(grouped.rgba, (level, index) => Math.abs(level - (direct.rgba[index] ?? -1)) <= 1);
