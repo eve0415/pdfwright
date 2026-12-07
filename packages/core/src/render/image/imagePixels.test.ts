@@ -655,6 +655,19 @@ const pixelsOf = (rgba: ReadonlyArray<number>, width: number): Map<number, Array
   return found;
 };
 
+// A page 67,971 by 1 drawing a 1 by 1 red image through 67971 0 0 `height` 0 −1 cm.
+const wideRed = (height: string): Uint8ClampedArray =>
+  renderPage(
+    loadDocument(
+      textPdfBytes({
+        pages: [{ content: `q 67971 0 0 ${height} 0 -1 cm /Im1 Do Q`, resources: '/XObject<</Im1 100 0 R>>', mediaBox: '0 0 67971 1' }],
+        objects: [imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.of(255, 0, 0))],
+      }),
+    ),
+    0,
+    { size: { kind: 'resolution', pixelsPerInch: 72 }, background: 'transparent' },
+  ).rgba;
+
 describe('images drawn at their size with an edge on a pixel centre', () => {
   it('draws each sample row once for an image whose top edge lies on a row centre by other arithmetic', () => {
     // On a page 10 by 16.44, 3 0 0 5 2.5 1.94 cm puts the image from page y 1.94 to 6.94, device y 9.5 to 14.5, the top edge reached as 16.44 − 1.94 − 5, a few units in the last place off 9.5, and from x 2.5 to 5.5.
@@ -691,6 +704,15 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
       ...offsets.flatMap(f => [2, 2000].map(count => ({ f, count, rgba: column(count + 1, 0, 0, count) }))),
       { f: '0.499999', count: 2, rgba: column(3, 1, 0, 2) },
       { f: '0.500001', count: 2, rgba: column(3, 0, 0, 2) },
+    ]);
+  });
+
+  it("takes an edge exactly the page's tolerance from a row centre as on it, and one 10^-9 of a pixel further as off it", () => {
+    // On a page 67,971 by 1, whose tolerance is 10^-9 × 67,971 = 6.7971 × 10^-5 of a pixel, 67971 0 0 h 0 −1 cm puts the image from device y 2 − h down to 2, so h = 1.499932029 puts its top edge at 0.500067971, exactly the tolerance below row 0's centre: the edge is on the centre, which the image takes on its top edge, and row 0 is red.
+    // h = 1.499932028 puts the edge at 0.500067972, past the tolerance: row 0's centre lies above it, and the row is clear.
+    expect([[...wideRed('1.499932029')], [...wideRed('1.499932028')]]).toStrictEqual([
+      rgbaRows(Array.from({ length: 67_971 }, (): Rgba => [255, 0, 0, 255])),
+      rgbaRows(Array.from({ length: 67_971 }, () => CLEAR)),
     ]);
   });
 
