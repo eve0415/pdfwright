@@ -605,3 +605,38 @@ describe('the render memory of an image with a soft mask of another size', () =>
     });
   });
 });
+
+// The charges of the page that draws image 1000, 2 by 1 samples of DeviceGray, with a soft mask, image 1001, of 2 by 1 samples of 8 bits whose ColorSpace is `space`, with `objects` beside them, from the first charge, up to and including the charge of 1 that builds the space's tint transform (ISO 32000-1:2008, 8.6.6.4).
+const maskSpaceCharges = (space: string, objects: ReadonlyArray<TestObject>): Array<number> => {
+  const bytes = imagesPage(
+    [placed(1000, '/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 1001 0 R', Uint8Array.of(10, 200), '2 0 0 2 10 10')],
+    [
+      {
+        number: 1001,
+        body: streamBody(`/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace ${space}/BitsPerComponent 8`, latin1Text(Uint8Array.of(90, 250))),
+      },
+      ...objects,
+    ],
+  );
+  const charges = chargesAfter(bytes, 0);
+  return charges.slice(0, charges.indexOf(1) + 1);
+};
+
+describe('the charges of the colour space of a soft mask, resolved before its samples are read', () => {
+  it('charges the values of a tint transform written in the space, 10 of the Type 2 function below, before it is built', () => {
+    // The function's dictionary, the value of /FunctionType, the array /Domain and its 2 numbers, /N, and the arrays /C0 and /C1 with one number each: 1 + 1 + 3 + 1 + 2 + 2 = 10, charged once between the parse of the mask and the build's 1.
+    const charges = maskSpaceCharges('[/Separation/X/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]', []);
+    expect(charges.slice(-2)).toStrictEqual([10, 1]);
+  });
+
+  it('charges the values of each object a tint transform reads through a reference as it reads the object, after the object is parsed', () => {
+    // The Type 2 function, object 11, holds 6 values (its dictionary, /FunctionType, /N and the three references to /Domain, /C0 and /C1), object 12 3 (its array and 2 numbers), objects 13 and 14 2 each. Each object is parsed, which charges for its values and bytes, and then its values are charged: 1,481 then 6, 405 then 3, 275 then 2 and 275 then 2.
+    const charges = maskSpaceCharges('[/Separation/X/DeviceGray 11 0 R]', [
+      { number: 11, body: '<</FunctionType 2/Domain 12 0 R/C0 13 0 R/C1 14 0 R/N 1>>' },
+      { number: 12, body: '[0 1]' },
+      { number: 13, body: '[0]' },
+      { number: 14, body: '[1]' },
+    ]);
+    expect(charges.slice(-9)).toStrictEqual([1481, 6, 405, 3, 275, 2, 275, 2, 1]);
+  });
+});

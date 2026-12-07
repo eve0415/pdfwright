@@ -1,3 +1,4 @@
+import type { Rgba } from '../../testing/imagePage.ts';
 import type { RenderWarning } from '../page/renderWarnings.ts';
 
 import { describe, expect, it } from 'vitest';
@@ -536,5 +537,36 @@ describe("the order of an image's warnings and its colour space's", () => {
         ['image-damaged', 'image-truncated'],
       ],
     });
+  });
+});
+
+describe('samples at the boundary between two cells', () => {
+  it('takes the sample on the device right of a pixel centre that lies on the boundary, however far from the page the image extends', () => {
+    // A 2 by 1 image 36,028,798 points wide, its boundary between the red and the blue sample at x = 0.5, the centre of the one pixel: the products of the matrix are rounded at 2^-3, so only the boundary's tolerance decides the pixel, which takes the sample on its right.
+    const page = renderImagePage({
+      width: 1,
+      height: 1,
+      content: 'q 36028798 0 0 1 -18014398.5 0 cm /Im1 Do Q',
+      objects: [imageObject(100, '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.of(255, 0, 0, 0, 0, 255))],
+    });
+    expect([...page.rgba]).toStrictEqual(rgbaRows([[0, 0, 255, 255]]));
+    expect(page.warnings).toStrictEqual([]);
+  });
+});
+
+describe('an image drawn under a matrix that maps the unit square to a point', () => {
+  it('skips the paint with paint-not-drawn and draws what follows it', () => {
+    const page = renderImagePage({
+      width: 4,
+      height: 4,
+      content: 'q 0 0 0 0 1 1 cm /Im1 Do Q 0 0 1 rg 2 2 1 1 re f',
+      objects: [imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(77))],
+    });
+    expect(page.warnings.map(({ kind, reason }) => [kind, reason])).toStrictEqual([['paint-not-drawn', undefined]]);
+    expect(page.warnings[0]?.detail).toMatch(/^paint 0 is not drawn: /u);
+    const BLUE: Rgba = [0, 0, 255, 255];
+    expect([...page.rgba]).toStrictEqual(
+      rgbaRows([CLEAR, CLEAR, CLEAR, CLEAR], [CLEAR, CLEAR, BLUE, CLEAR], [CLEAR, CLEAR, CLEAR, CLEAR], [CLEAR, CLEAR, CLEAR, CLEAR]),
+    );
   });
 });
