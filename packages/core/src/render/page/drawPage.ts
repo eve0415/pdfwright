@@ -35,6 +35,7 @@ import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES } from '../transparency/
 
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
+import { GlyphUnion } from './glyphUnion.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
 import { namedReference, referenceSubject, resourceName } from './warningSubject.ts';
@@ -165,10 +166,13 @@ export class PageDrawer {
   private clip: Clip;
   // The soft masks that failed for the clip in force at their gs: every paint and group under one lies under that failed clip and draws nothing, so none of them is warned of for the mask. Held weakly, for the call.
   private readonly lostMasks = new WeakSet<SoftMask>();
+  // The paints of the d1 glyph being shown under a soft mask, united so that the mask applies to the glyph once.
+  private readonly glyphs: GlyphUnion;
 
   constructor(parts: PageDrawerParts) {
     this.parts = parts;
     this.clip = parts.root;
+    this.glyphs = new GlyphUnion(parts.frames, parts.surface);
     const { surface, colours, document, warn, paints, maxCoefficientBytes } = parts;
     // The getter reads the clip of the paint being drawn.
     const clipOf = (): Clip => this.clip;
@@ -194,7 +198,22 @@ export class PageDrawer {
 
   /** Handles one draw event; never stops the interpretation. */
   draw(event: DrawEvent): undefined {
+    const { glyphs } = this;
+    glyphs.hold();
+    try {
+      this.handle(event);
+    } finally {
+      glyphs.release();
+    }
+    return undefined;
+  }
+
+  private handle(event: DrawEvent): undefined {
     const { frames } = this.parts;
+    // A d1 glyph's paints are composited at the first event that is not a clip or another paint, which comes before the frame or the mask they are composited into changes: the soft mask's drop-soft-mask comes, at the latest, at the end of the content stream that set it.
+    if (event.kind !== 'clip' && event.kind !== 'paint') {
+      this.glyphs.flush();
+    }
     switch (event.kind) {
       case 'paint':
         if (!frames.discarding && !event.event.hidden) {
@@ -573,6 +592,9 @@ export class PageDrawer {
     if (event.kind === 'clip') {
       return;
     }
+    // Only a path or glyphs joins the union of a d1 glyph's paints; anything else composites it first.
+    const joinable = shape.kind === 'path' || shape.kind === 'glyphs';
+    this.glyphs.prepare(event, joinable);
     try {
       const clip = this.parts.chain.clipFor(event.state.drawClip);
       if (clip === 'failed') {
@@ -581,6 +603,7 @@ export class PageDrawer {
       this.clip = clip;
       const { frames } = this.parts;
       frames.paintMask = this.maskOf(event);
+      this.glyphs.enter(event, joinable, frames.paintMask);
       try {
         this.blendWarning(event);
         this.dispatch(event, shape, sequence);
@@ -597,6 +620,11 @@ export class PageDrawer {
     }
   }
 
+  // The surface the paint being drawn is drawn into: the d1 glyph union's while a run of it is open.
+  private get surface(): FillSurface {
+    return this.glyphs.open ? this.glyphs.surface : this.parts.surface;
+  }
+
   private blendWarning(event: PaintEvent): void {
     const { state } = event;
     // ISO 32000-1:2008, 11.3.5: the interpreter reads Compatible as Normal.
@@ -606,7 +634,8 @@ export class PageDrawer {
   }
 
   private dispatch(event: PaintEvent, shape: DrawShape, sequence: number): void {
-    const { surface, device, paints } = this.parts;
+    const { device, paints } = this.parts;
+    const { surface } = this;
     const { clip } = this;
     const { state } = event;
     switch (shape.kind) {
@@ -730,7 +759,8 @@ export class PageDrawer {
 
   // One glyph as its own object. A glyph drawn as a box is filled grey once, at the larger of the alphas of the parts the render mode paints whose colour draws, the fill's alpha for the fill and the stroke's for the stroke: a /None Separation or a colour that cannot be resolved draws no box for its part (ISO 32000-1:2008, 8.6.6.4).
   private glyph(event: PaintEvent, glyph: DrawGlyph, paint: GlyphPaint): void {
-    const { surface, device, text } = this.parts;
+    const { device, text } = this.parts;
+    const { surface } = this;
     const { clip } = this;
     const shape = text.shape(glyph);
     const toGlyph = multiply(GLYPH_SPACE, glyph.matrix);
