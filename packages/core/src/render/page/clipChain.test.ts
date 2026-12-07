@@ -9,6 +9,8 @@ import { PATH_CLOSE, PATH_LINE, PATH_MOVE } from '../../content/rawPath.ts';
 import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { withOperation } from '../../document/operation.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -75,6 +77,12 @@ const rowsOf = (page: RenderedPage): Array<string> => {
 const drawn = (page: RenderedPage) => ({ warnings: page.warnings, rows: rowsOf(page) });
 
 const clean = (rows: ReadonlyArray<string>) => ({ warnings: [], rows });
+
+// The warning of a paint a limit skipped: its kind and the limit that is its reason, and its detail, which names the paint by the sequence of its draw event.
+const notDrawn = (paint: number) => {
+  const detail: unknown = expect.stringMatching(new RegExp(`^paint ${String(paint)} is not drawn`));
+  return { kind: 'paint-not-drawn', detail, reason: 'max-render-bytes' };
+};
 
 const FILL_PAGE = '1 0 0 rg 0 0 8 6 re f';
 // A diamond of radius 3 about (4, 3), whose edges run along the pixels' diagonals.
@@ -587,14 +595,14 @@ describe('clips that leave nothing', () => {
 });
 
 // A chain on an 8 by 6 page whose device matrix is the identity, with the root clip it falls back to.
-const chainOf = () => {
+const chainOf = (memory = new RenderMemory()) => {
   const document = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }] })));
   if (document === undefined) {
     throw new Error('the document has no internals');
   }
   const surface = {
     target: pageTarget(new Uint8ClampedArray(8 * 6 * 4), 8, 6),
-    memory: new RenderMemory(),
+    memory,
     charges: new RenderCharges(),
     guard: { left: -1, top: -1, right: 9, bottom: 7 },
   };
@@ -639,6 +647,69 @@ describe('failed clip nodes', () => {
     }
     expect({ reads, results }).toStrictEqual({ reads: 100, results: Array.from({ length: 100 }, () => 'failed') });
     expect(chain.clipFor(undefined)).toBe(root);
+  });
+
+  it('keeps the reason of the failure for the failed node and each node found under it, and none for an error that carries none', () => {
+    // The diamond is not a rectangle, so its node holds a mask of 8 × 6 = 48 bytes, past the 47 the memory allows.
+    const diamond: RawPath = { matrix: [1, 0, 0, 1, 0, 0], verbs: square.verbs, points: Float64Array.of(4, 0, 7, 3, 4, 6, 1, 3) };
+    const refused = chainOf(new RenderMemory({ maxRenderBytes: 47 })).chain;
+    const failed: DrawClip = { kind: 'path', path: diamond, rule: 'nonzero', parent: undefined };
+    const under: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: failed };
+    const below: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: under };
+    // A node beside the failed one, never built, has not failed.
+    const beside: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: undefined };
+    const thrown = withOperation([], { maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      let caught: unknown;
+      try {
+        refused.clipFor(failed);
+      } catch (error: unknown) {
+        caught = error;
+      }
+      expect([refused.clipFor(under), refused.clipFor(below)]).toStrictEqual(['failed', 'failed']);
+      return caught;
+    });
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toStrictEqual(expect.objectContaining({ reason: 'max-render-bytes' }));
+    expect([failed, under, below, beside].map(node => refused.failureOf(node))).toStrictEqual([
+      'max-render-bytes',
+      'max-render-bytes',
+      'max-render-bytes',
+      undefined,
+    ]);
+    const { chain } = chainOf();
+    const geometry: DrawClip = { kind: 'path', path: unbuildable, rule: 'nonzero', parent: undefined };
+    const inside: DrawClip = { kind: 'path', path: square, rule: 'nonzero', parent: geometry };
+    expect(() => chain.clipFor(geometry)).toThrow(GeometryError);
+    expect(chain.clipFor(inside)).toBe('failed');
+    expect([chain.failureOf(geometry), chain.failureOf(inside)]).toStrictEqual([undefined, undefined]);
+  });
+
+  // On a 20 by 12 page a rectangle clip holds no mask, and a circle clip under it, whose mask passes the 2,312 bytes maxRenderBytes allows, the 1,024 the soft mask set after Q is kept in beside the 1,288 the blue fill needs, fails at the green fill under it. The soft mask set after Q has an empty BBox and BC 1, so it is 255 everywhere and masks nothing; looking up its group's clip, which has no parent, retires the rectangle's node, so the blue fill after it builds that node again, beside the failed circle, and is drawn.
+  it('draws a paint under the built parent of a failed node after another chain has retired that parent', () => {
+    const circle = '10 6 m 10 9.3 7.3 12 4 12 c 0.7 12 -2 9.3 -2 6 c -2 2.7 0.7 0 4 0 c 7.3 0 10 2.7 10 6 c h W n';
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            content: `1 1 18 10 re W n q ${circle} 0 1 0 rg 0 0 5 5 re f Q /M gs 0 0 1 rg 2 2 3 3 re f`,
+            resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 101 0 R/BC[1]>>>>>>',
+            entries: '/CropBox[0 0 20 12]',
+          },
+        ],
+        objects: [{ number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 0 0]/Group<</S/Transparency/CS/DeviceGray>>', '0 g 0 0 20 12 re f') }],
+      }),
+    );
+    const page = renderPage(document, 0, { size: PPI_72, maxRenderBytes: 2312 });
+    expect(drawn(page)).toStrictEqual({
+      warnings: [notDrawn(2)],
+      rows: Array.from({ length: 12 }, (_, row) => (row >= 7 && row <= 9 ? '..BBB...............' : '....................')),
+    });
+    // One byte under, the blue fill, paint 7, is refused as well and nothing is drawn.
+    const under = renderPage(document, 0, { size: PPI_72, maxRenderBytes: 2311 });
+    expect(drawn(under)).toStrictEqual({
+      warnings: [notDrawn(2), notDrawn(7)],
+      rows: Array.from({ length: 12 }, () => '....................'),
+    });
   });
 
   // The square's node is built under the root clip after a sibling chain failed, so a failure marks only its own chain.

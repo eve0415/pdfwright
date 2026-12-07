@@ -1,4 +1,4 @@
-import type { DrawClip, DrawGlyph } from '../../content/interpreter.ts';
+import type { DrawClip, DrawEvent, DrawGlyph } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { Clip, Mask } from '../clip.ts';
 import type { GlyphPath } from '../glyph/glyphPath.ts';
@@ -9,6 +9,9 @@ import type { FillSurface, FlatPart } from './pageRender.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { multiply } from '../../content/matrix.ts';
+import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { intersectMask, rectangle } from '../clip.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { pathBytes } from '../glyph/glyphPath.ts';
@@ -83,6 +86,10 @@ const controlBounds = (subpaths: ReadonlyArray<PathSubpath>): Bounds | undefined
 export const clipApproximatedDetail = (ordinal: number, glyphs: number): string =>
   `text clip number ${String(ordinal)} built glyph by glyph on the page: its ${String(glyphs)} glyphs flatten to more than ${String(MAX_PATH_SEGMENTS)} segments together, so glyphs sharing a pixel can leave a seam or cover it more than their area, and opposite windings do not cancel`;
 
+// The reason a node's build failed with: that of a limit or of an error that carries one.
+const reasonOf = (error: unknown): string | undefined =>
+  error instanceof ResourceLimitError || error instanceof ParseError || error instanceof UnsupportedFeatureError ? error.reason : undefined;
+
 /**
  * The clip of each paint, built from the interpreter's chain of clip nodes (ISO 32000-1:2008, 8.5.4) and kept per node while the node is in the current chain.
  * A path node whose device path is an axis-aligned rectangle narrows its parent's rectangle at no cost per pixel; any other path node, and every text clip node (9.3.6), holds one 8-bit mask over its box within its parent's, intersected with the parent's mask once; a text clip node none of whose glyphs has an outline is its parent's clip.
@@ -93,11 +100,13 @@ export const clipApproximatedDetail = (ordinal: number, glyphs: number): string 
  * Each mask's bytes are reserved with the render memory for as long as its node stays in the current chain, and released, the record dropping the mask with them, when the node leaves it or when `release` is called at the end of the call, a throw included; the chain diff costs nothing for a clip no paint uses, since it is made at the next paint.
  * A node whose build fails throws to the paint that needed it and is never built again in the call: every later paint under it, or under a chain that contains it, is skipped without building anything, and the nodes built before it stay until the chain moves on.
  * Each node found under a failed node is remembered as failed too, so that a later walk up a chain stops at the first such node: every node is walked a bounded number of times however deep the chain under a failed node grows.
+ * Each failed node keeps the reason of the limit or error its build, or the build of the failed node above it, threw, where that carries one, which `failureOf` gives.
  * The interpreter's nodes, and the paths they keep, are held weakly, built and failed alike, so that a node the content no longer reaches, once Q has restored the clip above it, can be collected even while its record is still in the current chain: the chain keeps only its own records, one per node of the chain of the last paint, at most the interpreter's `maxClipPaths` nodes, each a few hundred bytes beside its mask, until the next paint moves the chain or `release` is called; the record of a node that has left the chain holds no mask, and stays only while the interpreter holds the node.
  */
 export class ClipChain {
   private nodes = new WeakMap<DrawClip, ChainRecord>();
-  private broken = new WeakSet<DrawClip>();
+  // The failed nodes, each with the reason of the failure, where the error carries one.
+  private broken = new WeakMap<DrawClip, string | undefined>();
   // The text clip nodes built glyph by glyph and reported, so that a node built again after it left the chain is reported once.
   private approximated = new WeakSet<DrawClip>();
   private approximations = 0;
@@ -106,6 +115,12 @@ export class ClipChain {
 
   private readonly surface: FillSurface;
   private readonly root: Clip;
+  // The clip a soft mask's group starts under: the root's whole pixels.
+  private readonly maskRoot: Clip;
+  // The BBox clips the groups of soft masks start under, each with no parent.
+  private readonly maskGroups = new WeakSet<DrawClip>();
+  // How many groups of soft masks the content being drawn lies inside.
+  private maskDepth = 0;
   private readonly device: Matrix;
   private readonly text: TextDrawer;
   private readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
@@ -119,23 +134,42 @@ export class ClipChain {
   ) {
     this.surface = surface;
     this.root = root;
+    this.maskRoot = { rect: pixelBounds(root.rect) };
     this.device = device;
     this.text = text;
     this.warn = warn;
+  }
+
+  /**
+   * Draws `event` through `draw`, keeping count of the groups of soft masks the content lies inside (ISO 32000-1:2008, 11.6.5.2). A soft mask's group is drawn under the root's whole pixels rather than under the root, so that a pixel the root covers in part, at the page's edge, is covered in part once, by the paints the mask applies to (11.6.4.3), and not in the mask as well. The group's BBox clip, which has no parent, and each node with no parent, or no node, met inside the group start under those pixels; the clip in force at the gs, which `begin-soft-mask` looks up too, starts under the clip of the content around the group.
+   */
+  drawing(event: DrawEvent, draw: () => void): void {
+    if (event.kind === 'begin-soft-mask') {
+      if (event.state.drawClip !== undefined) {
+        this.maskGroups.add(event.state.drawClip);
+      }
+      draw();
+      this.maskDepth++;
+      return;
+    }
+    if (event.kind === 'end-soft-mask') {
+      this.maskDepth--;
+    }
+    draw();
   }
 
   /** The clip a paint under `node` is drawn with, `failed` when a node of its chain could not be built for an earlier paint; throws what building a node of a new chain throws. */
   clipFor(node: DrawClip | undefined): Clip | 'failed' {
     const record = this.recordOf(node);
     if (record === this.current && (node === undefined || record !== undefined)) {
-      return this.clipOf(record);
+      return this.clipOf(record, node);
     }
     const unbuilt: Array<DrawClip> = [];
     let common = node;
     let commonRecord = record;
     while (common !== undefined && commonRecord === undefined) {
       if (this.broken.has(common)) {
-        this.fail(unbuilt);
+        this.fail(unbuilt, this.broken.get(common));
         return 'failed';
       }
       unbuilt.push(common);
@@ -154,15 +188,20 @@ export class ClipChain {
       }
       let built: BuiltNode;
       try {
-        built = this.build(next, this.clipOf(this.current));
+        built = this.build(next, this.clipOf(this.current, next));
       } catch (error: unknown) {
-        this.fail(unbuilt.slice(0, index + 1));
+        this.fail(unbuilt.slice(0, index + 1), reasonOf(error));
         throw error;
       }
       this.current = { built, parent: this.current };
       this.nodes.set(next, this.current);
     }
-    return this.clipOf(this.current);
+    return this.clipOf(this.current, node);
+  }
+
+  /** The reason of the limit or error that failed `node`, or the failed node above it, where that carries one; undefined for a node that has not failed. */
+  failureOf(node: DrawClip | undefined): string | undefined {
+    return node === undefined ? undefined : this.broken.get(node);
   }
 
   /** Releases every mask's reservation; the chain is empty afterwards. */
@@ -171,8 +210,9 @@ export class ClipChain {
       this.retire(old);
     }
     this.nodes = new WeakMap();
-    this.broken = new WeakSet();
+    this.broken = new WeakMap();
     this.current = undefined;
+    this.maskDepth = 0;
   }
 
   private retire(record: ChainRecord): void {
@@ -182,9 +222,9 @@ export class ClipChain {
     }
   }
 
-  private fail(nodes: ReadonlyArray<DrawClip>): void {
+  private fail(nodes: ReadonlyArray<DrawClip>, reason: string | undefined): void {
     for (const node of nodes) {
-      this.broken.add(node);
+      this.broken.set(node, reason);
     }
   }
 
@@ -193,8 +233,12 @@ export class ClipChain {
     return record?.built === undefined ? undefined : record;
   }
 
-  private clipOf(record: ChainRecord | undefined): Clip {
-    return record?.built === undefined ? this.root : record.built.clip;
+  // The clip of `record`, or where it is undefined the clip the chain of `top`, a node with no parent or no node, starts under.
+  private clipOf(record: ChainRecord | undefined, top: DrawClip | undefined): Clip {
+    if (record?.built !== undefined) {
+      return record.built.clip;
+    }
+    return this.maskDepth > 0 || (top !== undefined && this.maskGroups.has(top)) ? this.maskRoot : this.root;
   }
 
   // The box a node's mask covers: its own pixel box within the parent's rectangle, the parent's mask and the buffer.
@@ -271,7 +315,7 @@ export class ClipChain {
           subpaths: subpaths.map(({ start, segments, closed }) => ({ start, points: segments.map(segment => segment.end), closed })),
         });
         if (rect !== undefined) {
-          const narrowed = intersectBounds(intersectBounds(parent.rect, rect), this.root.rect);
+          const narrowed = intersectBounds(parent.rect, rect);
           // A rectangle off the page leaves an empty box whose sides can lie past 2^53, so it clips to the box of no pixel at the origin.
           if (narrowed.right <= narrowed.left || narrowed.bottom <= narrowed.top) {
             return { clip: NOTHING, bytes: 0 };

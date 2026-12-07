@@ -5,12 +5,14 @@ import type { RawPath } from './rawPath.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { renderPage } from '../render/renderPage.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
-import { textPdf } from '../testing/textPdf.ts';
+import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
 import { CLIP_GLYPH_BYTES, interpretPage, MAX_CLIP_GLYPHS, paintAlpha } from './interpreter.ts';
 import { OptionalContent } from './optionalContent.ts';
@@ -415,7 +417,7 @@ describe('groups', () => {
   });
 
   // 11.6.5.2: the soft mask's group is drawn where gs sets it, and the paints after it carry the mask.
-  it('encloses the drawing of a soft mask group in soft-mask events and gives later paints the mask', () => {
+  it('encloses the drawing of a soft mask group in soft-mask events, gives later paints the mask and drops it where SMask None removes it', () => {
     const { events } = drawRun(
       { content: '/M gs 0 0 10 10 re f /N gs 0 0 1 1 re f', resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 112 0 R/BC[0.2]>>>>/N<</SMask/None>>>>' },
       [form(112, '/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceGray>>', '0.5 g 0 0 10 10 re f')],
@@ -426,7 +428,8 @@ describe('groups', () => {
       '2 paint fill nonzero 0 0 m 10 0 l 10 10 l 0 10 l h @ 1 0 0 1 0 0',
       '3 end-soft-mask 0',
       '4 paint fill nonzero 0 0 m 10 0 l 10 10 l 0 10 l h @ 1 0 0 1 0 0',
-      '5 paint fill nonzero 0 0 m 1 0 l 1 1 l 0 1 l h @ 1 0 0 1 0 0',
+      '5 drop-soft-mask 0',
+      '6 paint fill nonzero 0 0 m 1 0 l 1 1 l 0 1 l h @ 1 0 0 1 0 0',
     ]);
     const [begin] = events;
     const masked = paints(events).map(({ event }) => event.state.softMask);
@@ -582,6 +585,26 @@ describe('images and shadings', () => {
       '1 0 0 1 0 0',
     ]);
     expect(paints(events)[1]?.event.colorSpaces[0]?.components).toStrictEqual([1, 0, 0]);
+  });
+
+  // 8.9.7, Table 93: only the keys the table abbreviates are given under their full names; any other key keeps its own bytes, even one that is not a name a writer may make (7.3.5 and Annex C, Table C.1: at most 127 bytes).
+  // A key of 128 bytes, and a key holding byte 0x80, which pdfName refuses.
+  const KEYS = [
+    ['a'.repeat(128), 'a'.repeat(128)],
+    ['K#80ey', 'K\u0080ey'],
+  ] as const;
+
+  it.each(KEYS)('gives an inline image key the table does not abbreviate under its own bytes: %s', (written, key) => {
+    const { events } = drawRun({ content: `BI /W 1 /H 1 /CS /RGB /BPC 8 /${written} 2 ID abc EI` });
+    expect(events.map(event => eventText(event))).toStrictEqual([
+      `0 paint inline-image inline Width=1 Height=1 ColorSpace=RGB BitsPerComponent=8 ${key}=2 3 bytes`,
+    ]);
+  });
+
+  it.each(KEYS)('draws an inline image with a key the table does not abbreviate: %s', written => {
+    const document = loadDocument(textPdfBytes({ pages: [{ content: `BI /W 1 /H 1 /CS /RGB /BPC 8 /${written} 2 ID abc EI`, mediaBox: '0 0 1 1' }] }));
+    const result = renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+    expect([[...result.rgba], result.warnings]).toStrictEqual([[0x61, 0x62, 0x63, 255], []]);
   });
 });
 

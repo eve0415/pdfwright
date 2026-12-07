@@ -4,6 +4,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
+import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import type { RenderSize } from './page/deviceSpace.ts';
 import type { FontProvider } from './page/drawText.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
@@ -14,12 +15,15 @@ import { srgbColorSource } from '../color/srgbSource.ts';
 import { interpretPage, processedBytesCap } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, withCappedDocumentOperation } from '../document/documentInternals.ts';
+import { inherited } from '../document/loadedPage.ts';
 import { currentMeter } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { dictionaryOf } from '../font/fontValues.ts';
 import { FontCache } from '../font/loadFont.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { pdfName } from '../object/pdfObject.ts';
 
 import { RenderColours } from './colour/renderColour.ts';
 import { ClipChain } from './page/clipChain.ts';
@@ -27,15 +31,19 @@ import { deviceSpace } from './page/deviceSpace.ts';
 import { PageDrawer } from './page/drawPage.ts';
 import { FontProviderError, TextDrawer } from './page/drawText.ts';
 import { MissingAppearances } from './page/missingAppearances.ts';
-import { pageTarget } from './page/pageRender.ts';
 import { PaintColours } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
 import { PendingWarnings, RenderWarnings } from './page/renderWarnings.ts';
 import { MAX_PATH_SEGMENTS } from './path.ts';
 import { readPageGeometry } from './readPageGeometry.ts';
 import { RenderMemory } from './renderMemory.ts';
+import { Frames } from './transparency/frames.ts';
+import { SoftMasks } from './transparency/softMasks.ts';
+import { TransferTables } from './transparency/transfer.ts';
 
 export type { MissingFontReason } from './page/drawText.ts';
+
+const RESOURCES = pdfName('Resources').bytes;
 
 /** A page boundary renderPage can draw: the page is drawn inside the box, intersected with the MediaBox (ISO 32000-1:2008, 14.11.2). */
 export type RenderBox = 'CropBox' | 'MediaBox' | 'BleedBox' | 'TrimBox' | 'ArtBox';
@@ -62,7 +70,7 @@ export interface RenderPageOptions {
   readonly cmapProvider?: CMapProvider;
   /** The most pixels the page buffer may hold, by default 2,097,152; past it ResourceLimitError `max-render-pixels` is thrown before anything is allocated. */
   readonly maxPixels?: number;
-  /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning, and an image whose own buffers would pass it is drawn as a grey placeholder with an `image-over-limit` warning. */
+  /** The most bytes the rendering buffers other than the page's may hold at once, by default 33,554,432 (32 MiB); an object whose buffers would pass it is skipped with a `paint-not-drawn` warning, an image whose own buffers would pass it is drawn as a grey placeholder with an `image-over-limit` warning, a transparency group whose buffer would pass it is drawn directly, and unmasked when it has a soft mask, and a soft mask whose buffers would pass it is not applied, each with a `transparency-approximated` warning. */
   readonly maxRenderBytes?: number;
   /** The most bytes the call may process, capped by the document's own limit; beside the content and objects read and the drawing work, each warning of the content interpreter of a kind a render warning reports, repeats included, is charged one byte for each UTF-16 code unit of its detail. */
   readonly maxProcessedBytes?: number;
@@ -356,6 +364,26 @@ const forwarded = (code: InspectWarningCode, detail: string): Forwarded | undefi
   }
 };
 
+// The page's resources, own or inherited (ISO 32000-1:2008, 7.8.3), read at the first call and given again, what reading them threw included, at each later one, so that the page tree is walked for them once per renderPage call however many soft mask groups have no Resources of their own.
+const pageResourcesOnce = (parts: DocumentInternals, pageIndex: number): (() => PdfDictionaryEntries | undefined) => {
+  let read: { readonly resources: PdfDictionaryEntries | undefined } | { readonly error: unknown } | undefined;
+  return () => {
+    if (read === undefined) {
+      try {
+        const page = parts.pages[pageIndex];
+        const found = page === undefined ? undefined : inherited(parts.objects, page, { key: RESOURCES });
+        read = { resources: dictionaryOf(found === undefined ? undefined : parts.objects.deref(found.value)) };
+      } catch (error: unknown) {
+        read = { error };
+      }
+    }
+    if ('error' in read) {
+      throw read.error;
+    }
+    return read.resources;
+  };
+};
+
 const render = (
   parts: DocumentInternals,
   document: LoadedDocument,
@@ -386,10 +414,12 @@ const render = (
   const warn = warnings.add.bind(warnings);
   const { outputIntent, defaultCmykProfile } = settings;
   const colours = new RenderColours(parts, defaultCmykProfile === undefined ? { outputIntent } : { outputIntent, defaultCmykProfile });
+  const charges = new RenderCharges();
+  const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory) });
   const surface = {
-    target: pageTarget(rgba, width, height),
+    target: frames.target,
     memory,
-    charges: new RenderCharges(),
+    charges,
     guard: { left: -1, top: -1, right: width + 1, bottom: height + 1 },
   };
   const root = { rect: device.page };
@@ -398,6 +428,7 @@ const render = (
   const paints = new PaintColours(colours, parts, warn);
   const drawer = new PageDrawer({
     surface,
+    frames,
     device: device.matrix,
     root,
     chain,
@@ -407,6 +438,9 @@ const render = (
     document: parts,
     warn,
     maxCoefficientBytes: settings.maxCoefficientBytes,
+    masks: frames.masks,
+    transfers: new TransferTables(parts),
+    pageResources: pageResourcesOnce(parts, pageIndex),
   });
   const missing = new MissingAppearances(parts, pageIndex);
   const pending = new PendingWarnings();
@@ -423,7 +457,9 @@ const render = (
         return undefined;
       },
       draw: event => {
-        drawer.draw(event);
+        chain.drawing(event, () => {
+          drawer.draw(event);
+        });
         return undefined;
       },
       warning: ({ code, detail }) => {
@@ -434,7 +470,11 @@ const render = (
       },
     });
   } finally {
-    chain.release();
+    try {
+      frames.release();
+    } finally {
+      chain.release();
+    }
   }
   paints.drain();
   pending.addTo(warnings);
@@ -446,8 +486,8 @@ const render = (
 
 /**
  * Renders page `pageIndex` of `document` to 8-bit sRGB pixels with straight alpha, rows top to bottom, inside one document operation: the page box chosen by `box`, rotated by the page's Rotate and scaled by its UserUnit (ISO 32000-1:2008, 14.11.2, Table 30), at the size `size` gives, with the content interpreted as the page's content streams and the chosen annotations' appearances describe it.
- * Paths, text and clips are drawn with anti-aliasing; transparency groups, soft masks, blend modes, shadings and patterns are approximated, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
- * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, its `argument` naming the page index or the option, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning.
+ * Paths, text and clips are drawn with anti-aliasing; a transparency group below alpha 1 or under a soft mask is composited as a unit under Normal and soft masks a graphics state sets are applied (ISO 32000-1:2008, 11.4, 11.6), while knockout groups, blend modes other than Normal, shadings and patterns are approximated, images are decoded and drawn over the pixels whose centres they cover, enlarged by the nearest sample unless they request interpolation and reduced by box averaging, those that cannot be decoded as grey placeholders, and a font whose program cannot be drawn is drawn from `fontProvider` or as grey boxes, each with a warning.
+ * Throws InvalidArgumentError with reason `render-document` for a document this library did not load, `render-page-index` for a page index that is not a page, and `render-options` for options that are not an object (an array included) and an option outside its domain, a limit option of `null` among them, its `argument` naming the page index or the option, such as `options.size.width`; ResourceLimitError `max-render-pixels` before anything is allocated for a page past `maxPixels`, and for the processed-bytes meter, the interpreter's limits and the colour resolver's; and what `fontProvider` throws, unchanged. An object past a limit that bounds one object, or that cannot be read, is skipped with a `paint-not-drawn` warning, except that a transparency group whose buffer would pass `maxRenderBytes` is drawn directly, and unmasked when it has a soft mask, and a soft mask past such a limit or that cannot be read is not applied and the paints under it are drawn unmasked, each with a `transparency-approximated` warning; a soft mask whose clip in force at its gs fails so as the mask begins is warned of with `paint-not-drawn` instead, and nothing under that clip is drawn.
  */
 export const renderPage = (document: LoadedDocument, pageIndex: number, options: RenderPageOptions = {}): RenderedPage =>
   renderPageObserved(document, pageIndex, options, () => undefined);

@@ -5,6 +5,7 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
 import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
 import type { PdfStream } from '../font/fontValues.ts';
+import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
@@ -26,7 +27,7 @@ import { shownValue } from '../error/shownValue.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { nullEntriesOf, PdfDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
+import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
@@ -179,8 +180,8 @@ export interface ColorSpaceUse {
 /** A soft mask set by a graphics state parameter dictionary's SMask entry (ISO 32000-1:2008, 11.6.5.2, Table 144). */
 export interface SoftMask {
   readonly dictionary: PdfDictionaryEntries;
-  /** S: `Alpha` or `Luminosity`. */
-  readonly subtype: string | undefined;
+  /** S, compared by its bytes and never decoded: `Alpha` or `Luminosity`, or undefined when S is absent, not a name, or any other name (ISO 32000-1:2008, 11.6.5.2, Table 144). */
+  readonly subtype: 'Alpha' | 'Luminosity' | undefined;
   /** G: the transparency group XObject whose rendering defines the mask. */
   readonly group: PdfReference | undefined;
   /** 11.6.5.2: the group's Matrix concatenated with "the current transformation matrix at the moment the soft mask is established in the graphics state with the gs operator" defines the mask's coordinate system. */
@@ -424,6 +425,7 @@ export type DrawShape =
  * A `paint` is a paint event with what it draws: the state gives the CTM that places an image or a shading, the colours, line parameters, own alpha constants, blend mode, soft mask and clip, and `event.hidden` whether optional content hides it. A tiling pattern's cell is drawn after the paint whose colour it is, between `begin-tiling` and `end-tiling`.
  * A `clip` reports each clipping path added to the state's `drawClip`; the state restores it with Q and at the end of a form, glyph procedure or cell, as it does the rest.
  * `begin-group` and `end-group` enclose a transparency group XObject drawn by Do or as an annotation's appearance, composited with its own alpha, blend mode and soft mask (ISO 32000-1:2008, 11.6.6); inside it the paints' own alpha constants start at 1, and `paintAlpha` folds the group's alpha into them, which a renderer that composites the group as a unit must not apply again. `begin-soft-mask` and `end-soft-mask` enclose the drawing of a soft mask's group where gs sets it (11.6.5.2).
+ * `drop-soft-mask` follows each `begin-soft-mask`, `begin` being its sequence, as soon as neither the current graphics state nor any saved one can hold the mask again: at the gs that replaces it, before that gs's own `begin-soft-mask`; at the Q that restores a state without it; and at the end of the content stream that set it, before that stream's own end event where it has one. The masks still set when a stream ends are dropped innermost first: the current state's, then those of the states q saved, the last saved first. An interpretation that a limit or a handler's stop ends gives no drop for the masks still held.
  */
 export type DrawEvent =
   | { readonly kind: 'paint'; readonly event: PaintEvent; readonly shape: DrawShape; readonly sequence: number }
@@ -444,7 +446,16 @@ export type DrawEvent =
       readonly hidden: boolean;
       readonly sequence: number;
     }
-  | { readonly kind: 'begin-soft-mask'; readonly mask: SoftMask; readonly form: PdfStream; readonly sequence: number }
+  | {
+      readonly kind: 'begin-soft-mask';
+      readonly mask: SoftMask;
+      readonly form: PdfStream;
+      /** The state the mask group's content starts in, with the group's matrix and its BBox clip (8.10.2, Table 95, BBox: the boundaries "shall be used to clip the form XObject", which a transparency group is, 11.6.6), which has no parent: the group is drawn in a context of its own (11.6.5.2). */
+      readonly state: GraphicsState;
+      /** The clip in force where gs set the mask, which bounds every paint and group the mask can apply to. */
+      readonly clip: DrawClip | undefined;
+      readonly sequence: number;
+    }
   | {
       readonly kind: 'begin-tiling';
       readonly pattern: PdfStream;
@@ -459,7 +470,8 @@ export type DrawEvent =
       readonly hidden: boolean;
       readonly sequence: number;
     }
-  | { readonly kind: 'end-group' | 'end-soft-mask' | 'end-tiling'; readonly begin: number; readonly sequence: number };
+  | { readonly kind: 'end-group' | 'end-soft-mask' | 'end-tiling'; readonly begin: number; readonly sequence: number }
+  | { readonly kind: 'drop-soft-mask'; readonly begin: number; readonly sequence: number };
 
 /** What an event handler returns: `stop` ends the interpretation at the event, which `InterpretResult.stopped` then says; anything else goes on. */
 export type InterpretControl = 'stop' | undefined;
@@ -714,6 +726,9 @@ export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
  */
 export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => alphaOf(kind, state, index);
 
+/** The alpha constant of a paint event's space at an index, chosen as `paintAlpha` chooses it, before the alpha of the enclosing transparency groups is applied: what a renderer compositing each group as a unit paints the space at inside the group (ISO 32000-1:2008, 11.6.4.4). */
+export const ownPaintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => ownAlpha(kind, state, index);
+
 // The alpha constant of the space at an index, before the enclosing groups' alpha is applied.
 const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => {
   let strokes = kind === 'stroke';
@@ -885,6 +900,9 @@ const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
   ['W', 'Width'],
 ]);
 
+// The bytes of the longest abbreviation, BPC.
+const LONGEST_INLINE_KEY = 3;
+
 // 7.8.3, Table 33: what each resource category holds.
 const RESOURCE_KINDS: ReadonlyMap<string, ReadonlyArray<PdfObject['kind']>> = new Map<string, ReadonlyArray<PdfObject['kind']>>([
   ['ExtGState', ['dictionary']],
@@ -1010,6 +1028,8 @@ interface FormDrawing {
   readonly markedContent: 'inherit' | 'fresh';
   readonly hidden: Hiding;
   readonly skippable: boolean;
+  /** For a soft mask's group: the mask, and the clip in force where gs set it. */
+  readonly mask?: { readonly mask: SoftMask; readonly clip: DrawClip | undefined };
 }
 
 /** The paint events a tiling cell or glyph procedure made, those optional content does not hide, and those of them seen at their alpha constant. */
@@ -1080,6 +1100,10 @@ class Interpreter {
   // The glyphs text objects have added to clips and not yet made into a node, in the current stream and the streams drawing it, which maxClipPathBytes counts beside clipPathBytes.
   private pendingClipGlyphs = 0;
   private drawSequence = 0;
+  // For a draw handler: the sequence of the begin-soft-mask event of each mask not yet dropped, from that event until its drop-soft-mask. Each entry is a mask some graphics state of the streams being interpreted holds, at most one for each state, MAX_STATE_DEPTH + 1 a stream and streams nested no deeper than MAX_CONTENT_DEPTH, until an interpretation a throw ends leaves those of its states; the map lives as long as the page's interpretation.
+  private readonly maskBegins = new Map<SoftMask, number>();
+  // The state of the stream drawing the current one, where it drew it; undefined for the page's content. It holds every mask a state outside the current stream can hold.
+  private enclosing: GraphicsState | undefined = undefined;
   private rawPath: PathRecorder | undefined = undefined;
   private recorded: RawPath | undefined = undefined;
   private clipGlyphs: Array<DrawGlyph> | undefined = undefined;
@@ -1184,16 +1208,44 @@ class Interpreter {
   }
 
   // Runs `run` between a begin event a draw handler is given and its end event; without a handler, `begin` is not called.
-  private drawnBetween(begin: () => BeginEvent, end: 'end-group' | 'end-soft-mask' | 'end-tiling', run: () => void): void {
+  private drawnBetween(begin: () => BeginEvent, end: 'end-group' | 'end-soft-mask' | 'end-tiling', run: () => void, began?: (sequence: number) => void): void {
     const { draw } = this;
     if (draw === undefined) {
       run();
       return;
     }
     const sequence = this.drawSequence++;
+    began?.(sequence);
     stopAt(draw({ ...begin(), sequence }));
     run();
     stopAt(draw({ kind: end, begin: sequence, sequence: this.drawSequence++ }));
+  }
+
+  // Gives the drop of a mask whose begin was given and not yet dropped.
+  private dropMask(mask: SoftMask | undefined): void {
+    const begin = mask === undefined ? undefined : this.maskBegins.get(mask);
+    if (mask === undefined || begin === undefined) {
+      return;
+    }
+    this.maskBegins.delete(mask);
+    stopAt(this.draw?.({ kind: 'drop-soft-mask', begin, sequence: this.drawSequence++ }));
+  }
+
+  // At the end of a content stream, drops each mask its state and the states it saved hold, innermost first, other than the one the stream drawing it holds: a mask enters a stream only by being inherited from that state, and only that state and those it saved can hold one outside the stream.
+  dropStreamMasks(): void {
+    if (this.draw === undefined) {
+      return;
+    }
+    const kept = this.enclosing?.softMask;
+    if (this.state.softMask !== kept) {
+      this.dropMask(this.state.softMask);
+    }
+    for (let index = this.stack.length - 1; index >= 0; index--) {
+      const mask = this.stack[index]?.softMask;
+      if (mask !== kept) {
+        this.dropMask(mask);
+      }
+    }
   }
 
   // Adds a clipping path to the state's drawClip and reports it.
@@ -2038,7 +2090,9 @@ class Interpreter {
       rawPath: this.rawPath,
       recorded: this.recorded,
       clipGlyphs: this.clipGlyphs,
+      enclosing: this.enclosing,
     };
+    this.enclosing = this.state;
     this.rawPath = undefined;
     this.recorded = undefined;
     this.clipGlyphs = undefined;
@@ -2065,6 +2119,7 @@ class Interpreter {
     this.depth++;
     try {
       this.run([data], scope, boxClip);
+      this.dropStreamMasks();
       if (this.markedContent.length > this.markedFloor) {
         this.warn(
           'marked-content-unbalanced',
@@ -2090,7 +2145,7 @@ class Interpreter {
         ignored: this.ignored,
         textObject: this.textObject,
       } = saved);
-      ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs } = saved);
+      ({ rawPath: this.rawPath, recorded: this.recorded, clipGlyphs: this.clipGlyphs, enclosing: this.enclosing } = saved);
       this.clipNodes = clipNodes;
       this.clipMarks = clipMarks;
       this.clipPathBytes = clipPathBytes;
@@ -2137,14 +2192,28 @@ class Interpreter {
     const parent: Scope = { ...parentScope, context: { sources: drawing.parent, colour: drawing.colour } };
     const scope = this.childScope(parent, { stream, reference, source, colour: drawing.colour, state, hidden: drawing.hidden, skippable: drawing.skippable });
     const data = decoded ?? this.decoded(stream, where, reference);
+    const run = (): void => {
+      if (data !== undefined) {
+        this.nested(where, { value, data, scope, markedContent: drawing.markedContent, boxClip });
+      }
+    };
+    // A soft mask's group is reported by the soft mask's events, which enclose nothing when its content cannot be decoded.
+    if (drawing.mask !== undefined) {
+      const { mask, clip: maskClip } = drawing.mask;
+      this.drawnBetween(
+        () => ({ kind: 'begin-soft-mask', mask, form: stream, state, clip: maskClip }),
+        'end-soft-mask',
+        run,
+        sequence => {
+          this.maskBegins.set(mask, sequence);
+        },
+      );
+      return;
+    }
     if (data === undefined) {
       return;
     }
-    const run = (): void => {
-      this.nested(where, { value, data, scope, markedContent: drawing.markedContent, boxClip });
-    };
-    // A soft mask's group is reported by the soft mask's events.
-    if (!group || source.kind === 'soft-mask') {
+    if (!group) {
       run();
       return;
     }
@@ -2192,6 +2261,10 @@ class Interpreter {
         if (kind !== 'form' && kind !== 'annotation') {
           this.ambiguity(`${step.where}: Q has no saved state to restore`);
         }
+      }
+      // 8.4.2: Q restores "the entire graphics state to its former value", the soft mask among it (Table 52), so a mask that only the state Q discards holds is dropped: a mask enters a state only from the state before it or by gs, so a saved state deeper than the restored one cannot hold it.
+      if (this.draw !== undefined && saved !== undefined && this.state.softMask !== saved.softMask) {
+        this.dropMask(this.state.softMask);
       }
       this.state = saved ?? this.state;
       // A mark is pushed with each state q saves for a draw handler, so an unbalanced Q finds none and drops no node.
@@ -2427,7 +2500,8 @@ class Interpreter {
     const recognised = blend === undefined ? undefined : (known ?? 'Normal');
     const mask = this.deref(parameters.get(SOFT_MASK));
     const maskDictionary = dictionaryOf(mask);
-    let { softMask } = this.state;
+    const replaced = this.state.softMask;
+    let softMask = replaced;
     // Table 58, SMask: "altering it with the gs operator completely replaces the old value with the new one"; the name None removes it.
     if (mask?.kind === 'name') {
       softMask = undefined;
@@ -2436,10 +2510,15 @@ class Interpreter {
       const group = maskDictionary.get(MASK_GROUP);
       softMask = {
         dictionary: maskDictionary,
-        subtype: subtype?.kind === 'name' ? latin1(subtype.bytes) : undefined,
+        subtype:
+          subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Alpha') ? 'Alpha' : nameIs(subtype.bytes, 'Luminosity') ? 'Luminosity' : undefined,
         group: group?.kind === 'reference' ? group : undefined,
         ctm: this.state.ctm,
       };
+    }
+    // Table 58, SMask: gs "completely replaces the old value with the new one", so the replaced mask is dropped, before its successor is drawn, unless the nearest saved state holds it: the states holding a mask are the current one and a run of those saved last, outside the stream as well, where `enclosing` stands for them.
+    if (this.draw !== undefined && softMask !== replaced && (this.stack.at(-1) ?? this.enclosing)?.softMask !== replaced) {
+      this.dropMask(replaced);
     }
     this.state = {
       ...this.state,
@@ -2469,18 +2548,14 @@ class Interpreter {
       // The mask is graphics state, which 8.11.3.1 applies in hidden marked content too, so its group is drawn visible there; in a stream hidden whole, everything the mask affects is hidden, and so is the group.
       hidden: step.scope.hidden,
       skippable: step.scope.skippable,
+      // The state gs has just set, whose clip is the one in force where the mask is set.
+      mask: { mask, clip: this.state.drawClip },
     };
     // The group's paints make the mask, not what a cell or glyph procedure draws, so they are not counted among its paints.
     const { counters } = this;
     this.counters = [];
     try {
-      this.drawnBetween(
-        () => ({ kind: 'begin-soft-mask', mask, form: stream }),
-        'end-soft-mask',
-        () => {
-          this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
-        },
-      );
+      this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
     } finally {
       this.counters = counters;
     }
@@ -3458,17 +3533,18 @@ class Interpreter {
   }
 }
 
-// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays.
+// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays. A key the table does not abbreviate keeps its own bytes, which need not make a name a writer may write (7.3.5, Annex C, Table C.1), so that such a key is ignored as any unknown key is.
 const inlineShape = (image: InlineImage<StreamBytes>): DrawShape => {
   const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
   for (let index = 0; index + 1 < image.parameters.length; index += 2) {
     const key = image.parameters[index];
     const value = image.parameters[index + 1];
     if (key?.kind === 'name' && value !== undefined && value.kind !== 'stray-delimiter') {
-      entries.push([pdfName(INLINE_KEYS.get(latin1(key.bytes)) ?? latin1(key.bytes)).bytes, value]);
+      const full = key.bytes.length <= LONGEST_INLINE_KEY ? INLINE_KEYS.get(latin1(key.bytes)) : undefined;
+      entries.push([full === undefined ? key.bytes.slice() : pdfName(full).bytes, value]);
     }
   }
-  return { kind: 'inline-image', image: { ...image, parameters: [...image.parameters] }, parameters: new PdfDictionaryEntries(entries) };
+  return { kind: 'inline-image', image: { ...image, parameters: [...image.parameters] }, parameters: parsedDictionaryEntries(entries) };
 };
 
 interface PageResources {
@@ -3563,6 +3639,7 @@ export const interpretPage = (document: DocumentInternals, pageIndex: number, op
     interpreter.inheritance(nodes, read);
     interpreter.commentsAcrossStreams(content.streams);
     interpreter.run(content.streams, scope);
+    interpreter.dropStreamMasks();
     interpreter.finish();
     if (annotations !== 'none') {
       interpreter.drawAnnotations(page, scope, annotations);

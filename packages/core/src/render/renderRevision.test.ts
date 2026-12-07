@@ -29,6 +29,11 @@ const expectedInputs = {
   stencilMask: '07fd5948ab67bf84816b2966e5954a254f7c445950e6bb253000332b2a3acfad',
   sixteenBit: '91c40cd8aad269b6109aec2b7a7b1f87bedd0c3dc2ed21fff200fca3435ace55',
   jpegImage: 'af135fe0d54800421413319e2e897c57827260e933b4976bd8dcde77c61ecab8',
+  groupAlpha: '2ecdc7cd23009cd320e5dfc2e885369413d509485751252b73dcbccaa58eaced',
+  nestedGroups: '1cba8ff383d1e00fafb3b81a4f7a967db265251ae72800f21a3632d09df71159',
+  luminosityMask: '21844219851e6dc8f79527d5edd699fe354aa9473bbd8252e28dc7ef70c4c29f',
+  alphaMask: '9800823a2bcdd53e1befe7867fc5822a9d262f5a033b38d624aa39eaf2f5071b',
+  maskedImages: '5931924cefe0ca29030465e15ec13879b979307b0a820d523cd95380d5dd3123',
 };
 
 // Drawn at 144 pixels per inch, each point is two pixels; curves, slanted edges and coordinates off the half point fall inside pixels and are anti-aliased.
@@ -287,6 +292,88 @@ const jpegImage = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// A transparency group form numbered `number` over `box`, drawing `content`, with the further group entries `group` and form entries `entries`.
+const groupForm = (number: number, box: string, content: string, group = '', entries = ''): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[${box}]/Group<</S/Transparency${group}>>${entries}`, content),
+});
+
+// A red and a blue rectangle that overlap, inside a group drawn at ca 0.3 over a green stripe: the group is composited as a unit, so the blue hides the red where they overlap before the pair is made transparent (ISO 32000-1:2008, 11.4.8, 11.6.6).
+const groupAlpha = (): Uint8Array<ArrayBuffer> =>
+  pagePdf('/MediaBox[0 0 40 24]', '/ExtGState<</Third<</ca 0.3>>>>/XObject<</Fm 10 0 R>>', '0.1 0.7 0.2 rg 0 8 40 8 re f /Third gs /Fm Do', [
+    groupForm(10, '0 0 40 24', '1 0 0 rg 4 4 18 14 re f 0 0 1 rg 14 7 20 13.5 re f 0.9 0.6 0 rg 30 2 m 38 2 l 34 9 l h f'),
+  ]);
+
+// A group at ca 0.6 holding a fill, a group at ca 0.5 whose two fills overlap, and a group at alpha 1, drawn directly, whose fill overlaps the others, over two opaque stripes (11.4.8).
+const nestedGroups = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 28]',
+    '/ExtGState<</Outer<</ca 0.6>>>>/XObject<</Fm 10 0 R>>',
+    '0.9 0.8 0.2 rg 0 4 40 8 re f 0.2 0.3 0.8 rg 0 16 40 8 re f /Outer gs /Fm Do',
+    [
+      groupForm(
+        10,
+        '0 0 40 28',
+        '0.8 0.1 0.1 rg 2 2 16 24 re f q /Half gs /Inner Do Q /Opaque Do',
+        '',
+        '/Resources<</ExtGState<</Half<</ca 0.5>>>>/XObject<</Inner 11 0 R/Opaque 12 0 R>>>>',
+      ),
+      groupForm(11, '10 6 36 24', '0.1 0.6 0.3 rg 10 6 16 12 re f 0.5 0.1 0.7 rg 18 12 18 12 re f'),
+      groupForm(12, '0 0 40 28', '0 0 0 rg 24 1 m 39 1 l 31.5 15 l h f'),
+    ],
+  );
+
+// A luminosity soft mask whose DeviceRGB group, over a BBox smaller than the page, fills greys and a curve over its backdrop BC, read through a Type 2 transfer function, masking a red fill and a blue stroke over a pale fill; outside the BBox the mask is the transfer function of BC's luminosity (11.6.5.2).
+const luminosityMask = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 28]',
+    '/ExtGState<</Lm<</SMask<</S/Luminosity/G 10 0 R/BC[0.2 0.3 0.1]/TR 11 0 R>>>>>>',
+    '0.95 0.95 0.85 rg 0 0 40 28 re f /Lm gs 0.9 0.1 0.1 rg 2 2 36 24 re f 3 w 0.1 0.2 0.9 RG 1 14 m 39 14 l S',
+    [
+      groupForm(
+        10,
+        '6 4 34 24',
+        '0.9 0.9 0.9 rg 8 6 10 16 re f 0.5 0.6 0.4 rg 20 6 12 8 re f 1 1 1 rg 26 23 m 33 23 33 15 26 15 c 19 15 19 23 26 23 c f',
+        '/CS/DeviceRGB',
+      ),
+      { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[0.1]/C1[0.95]/N 1>>' },
+    ],
+  );
+
+// An alpha soft mask whose group fills at three alphas and strokes a curve, masking a fill and a stroke over two opaque stripes (11.6.5.2).
+const alphaMask = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 28]',
+    '/ExtGState<</Am<</SMask<</S/Alpha/G 10 0 R>>>>>>',
+    '0.2 0.6 0.3 rg 0 4 40 8 re f 0.8 0.8 0.2 rg 0 16 40 8 re f /Am gs 0.7 0.1 0.6 rg 2 2 36 24 re f 4 w 0.1 0.1 0.8 RG 2 26 m 38 2 l S',
+    [
+      groupForm(
+        10,
+        '0 0 40 28',
+        '0 g 2 2 12 24 re f /Mid gs 14 2 12 24 re f /Low gs 26 2 12 24 re f 2 w 4 20 m 14 30 26 -4 36 20 c S',
+        '',
+        '/Resources<</ExtGState<</Mid<</ca 0.55>>/Low<</ca 0.2>>>>>>',
+      ),
+    ],
+  );
+
+// The layer pattern Illustrator writes: a non-isolated, non-knockout group at ca 0.6 under a luminosity mask whose DeviceGray group draws a DeviceGray image, holding a DeviceRGB image and a DeviceGray image that overlap, each with an SMask of its size, on a page whose group is DeviceRGB (11.6.5.2, 11.6.5.3).
+const maskedImages = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 40 24]/Group<</S/Transparency/CS/DeviceRGB/I false/K false>>',
+    '/ExtGState<</L<</ca 0.6/SMask<</S/Luminosity/G 10 0 R>>>>>>/XObject<</Layer 12 0 R>>',
+    '0.3 0.5 0.8 rg 0 0 40 10 re f /L gs /Layer Do',
+    [
+      groupForm(10, '0 0 40 24', '36 0 0 20 2 2 cm /M Do', '/CS/DeviceGray', '/Resources<</XObject<</M 11 0 R>>>>'),
+      flateImage(11, '/Width 6/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8', ramp(24, 53, 30)),
+      groupForm(12, '0 0 40 24', 'q 24 0 0 16 2 4 cm /R Do Q q 24 0 0 16 14 2 cm /G Do Q', '/I false/K false', '/Resources<</XObject<</R 13 0 R/G 15 0 R>>>>'),
+      flateImage(13, '/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 14 0 R', ramp(36, 41, 17)),
+      flateImage(14, '/Width 4/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8', ramp(12, 67, 90)),
+      flateImage(15, '/Width 5/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 16 0 R', ramp(15, 29, 200)),
+      flateImage(16, '/Width 5/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8', ramp(15, 83, 60)),
+    ],
+  );
+
 const sha256 = async (bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
 
@@ -309,6 +396,11 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     stencilMask: stencilMask(),
     sixteenBit: sixteenBit(),
     jpegImage: jpegImage(),
+    groupAlpha: groupAlpha(),
+    nestedGroups: nestedGroups(),
+    luminosityMask: luminosityMask(),
+    alphaMask: alphaMask(),
+    maskedImages: maskedImages(),
   };
   const inputHashes = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([name, bytes]) => [name, await sha256(bytes)] as const)));
   assert.deepEqual(inputHashes, expectedInputs, 'An input fixture changed. Record its new hash and the resulting hashes at the same RENDER_REVISION.');

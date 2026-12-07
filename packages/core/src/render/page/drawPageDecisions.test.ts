@@ -59,7 +59,7 @@ const squareFont = (): Array<TestObject> => {
 };
 
 describe('a tiling pattern inside a soft mask group', () => {
-  it('leaves the rest of the mask group off the page, so that only the masked paint draws', () => {
+  it('leaves the rest of the mask group off the page, so that only the masked paint draws, through the mask', () => {
     // The mask group fills a 4 by 4 square with a tiling pattern and then the whole page green; the pattern cell's end must not let the green reach the page.
     // The red rectangle 1 4 2 2 is columns 1 and 2 of rows 0 and 1.
     const cell: TestObject = {
@@ -74,7 +74,9 @@ describe('a tiling pattern inside a soft mask group', () => {
       ),
     };
     const page = render('/Sm gs 1 0 0 rg 1 4 2 2 re f', '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>>>', [mask, cell]);
-    expect(rowsOf(page)).toStrictEqual(['.RR.......', '.RR.......', '..........', '..........', '..........', '..........']);
+    // The green drawn last covers the mask group, so the mask is its luminosity everywhere, ⌊(59 × 255 + 50) / 100⌋ = 150 (ISO 32000-1:2008, 11.5.3), and the red is drawn at 150 of 255 over white: green and blue 255 - 150 = 105.
+    const masked = '[255,105,105,255]';
+    expect(rowsOf(page)).toStrictEqual([`.${masked}${masked}.......`, `.${masked}${masked}.......`, '..........', '..........', '..........', '..........']);
   });
 });
 

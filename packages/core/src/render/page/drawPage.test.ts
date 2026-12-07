@@ -66,10 +66,9 @@ const approximated = (count: number, text: string): Array<{ readonly kind: strin
 };
 
 describe('transparency groups', () => {
-  it('draws a group drawn under ca 0.5 at the product of its alpha and each paint, and warns once for the group however often it is drawn', () => {
-    // ISO 32000-1:2008, 11.6.4.4: the group is composited at 0.5 and its paint, whose own alpha is 0.3, is drawn directly at 0.5 × 0.3 = 0.15, which is round(0.15 × 255) = round(38.25) = 38 of 255.
-    // The fold comes before the rounding: 128 × 77 / 255 would be 39, and 0.5 alone 128 or 0.3 alone 77.
-    // Red at 38 of 255 over white: red stays 255 and green and blue are 255 - 38 = 217.
+  it('composites a group drawn under ca 0.5 as a unit at its alpha, its paint at its own alpha inside, with no warning however often it is drawn', () => {
+    // ISO 32000-1:2008, 11.4.8 and 11.6.4.4: the paint, whose own alpha is 0.3, is drawn into the group's transparent buffer at round(0.3 × 255) = 77 of 255, leaving red at alpha 77; the buffer is composited at round(0.5 × 255) = 128 of 255, a source alpha of 128 × 77 / 255 out of 255, 9,856 out of 65,025.
+    // Over white the result is opaque, and green and blue are round(255 × (65,025 − 9,856) / 65,025) = round(216.35) = 216, where drawing the paint directly at 0.5 × 0.3 = 0.15, 38 of 255, would give 217.
     // The rectangle 1 4 2 2 is columns 1 and 2, rows 0 and 1, and the second Do is moved 4 right, to columns 5 and 6.
     const page = render({
       content: '/Half gs /Fm Do 1 0 0 1 4 0 cm /Fm Do',
@@ -77,14 +76,12 @@ describe('transparency groups', () => {
       objects: [form(100, GROUP, '1 0 0 rg /Third gs 1 4 2 2 re f')],
     });
     expect(ink(page)).toStrictEqual(
-      [...block(1, 0, 2, 2, [255, 217, 217]), ...block(5, 0, 2, 2, [255, 217, 217])].toSorted((a, b) => a[1] - b[1] || a[0] - b[0]),
+      [...block(1, 0, 2, 2, [255, 216, 216]), ...block(5, 0, 2, 2, [255, 216, 216])].toSorted((a, b) => a[1] - b[1] || a[0] - b[0]),
     );
-    expect(page.warnings).toStrictEqual(approximated(1, 'transparency group'));
+    expect(page.warnings).toStrictEqual([]);
   });
 
   it.each([
-    // Red at alpha 128 of 255 over white: green and blue are 255 - 128 = 127.
-    ['an alpha constant', '/Half gs /Fm Do', GROUP, [255, 127, 127]],
     ['a blend mode', '/Mul gs /Fm Do', GROUP, [255, 0, 0]],
     ['knockout', '/Fm Do', '/Group<</S/Transparency/K true>>', [255, 0, 0]],
   ] as const)('warns once for a group drawn with %s, and draws its paints directly', (_name, content, group, colour) => {
@@ -99,8 +96,8 @@ describe('transparency groups', () => {
 
   it('names each transparency group by its reference', () => {
     const page = render({
-      content: '/Half gs /Fm Do /Fm2 Do /Fm Do',
-      resources: '/XObject<</Fm 100 0 R/Fm2 101 0 R>>/ExtGState<</Half<</ca 0.5>>>>',
+      content: '/Mul gs /Fm Do /Fm2 Do /Fm Do',
+      resources: '/XObject<</Fm 100 0 R/Fm2 101 0 R>>/ExtGState<</Mul<</BM/Multiply>>>>',
       objects: [form(100, GROUP, '1 0 0 rg 1 4 2 2 re f'), form(101, GROUP, '1 0 0 rg 5 4 2 2 re f')],
     });
     expect(page.warnings).toStrictEqual([
@@ -131,7 +128,7 @@ describe('transparency groups', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('draws a group an optional content group hides as nothing, with no warning, and draws and warns of it when optional content is ignored', () => {
+  it('draws a group an optional content group hides as nothing, with no warning, and draws it when optional content is ignored', () => {
     // The form's OC entry names an optional content group that the default configuration turns off (ISO 32000-1:2008, 8.11.3.3).
     const spec: Spec = {
       content: '/Half gs /Fm Do',
@@ -141,9 +138,10 @@ describe('transparency groups', () => {
     };
     const hidden = render(spec);
     expect([ink(hidden), hidden.warnings]).toStrictEqual([[], []]);
+    // The opaque red fill in the group composited at 0.5, 128 of 255, over white: green and blue are 255 - 128 = 127.
     const shown = render(spec, { optionalContent: 'ignore' });
     expect(ink(shown)).toStrictEqual(block(1, 0, 2, 2, [255, 127, 127]));
-    expect(shown.warnings).toStrictEqual(approximated(1, 'transparency group'));
+    expect(shown.warnings).toStrictEqual([]);
   });
 
   it('draws a group in hidden marked content as nothing, with no warning', () => {
@@ -160,28 +158,44 @@ describe('transparency groups', () => {
 describe('soft masks and blend modes', () => {
   const MASK_GROUP = form(101, '/Group<</S/Transparency/CS/DeviceGray>>', '0 1 0 rg 0 0 10 6 re f');
 
-  it.each(['Luminosity', 'Alpha'])('draws the paint under a %s soft mask unmasked and does not draw the mask group', subtype => {
+  it.each([
+    // ISO 32000-1:2008, 11.6.5.2 and 11.5.3: the green the group paints has the luminosity ⌊(59 × 255 + 50) / 100⌋ = 150, so the red is drawn at 150 of 255 over white, green and blue 255 - 150 = 105.
+    ['Luminosity', [255, 105, 105]],
+    // The green is opaque, so the mask is 255 and the red is drawn whole.
+    ['Alpha', [255, 0, 0]],
+  ] as const)('draws the paint under a %s soft mask through the mask and does not draw the mask group', (subtype, colour) => {
     // The mask group paints green over the whole page; none of it may reach the page.
-    // ISO 32000-1:2008, 11.6.5.2: the mask would scale the paint's alpha by the group's luminosity or alpha; the paint is drawn whole instead, so the four pixels are opaque red.
     const page = render({
       content: '/Sm gs 1 0 0 rg 1 4 2 2 re f',
       resources: `/ExtGState<</Sm<</SMask<</S/${subtype}/G 101 0 R>>>>>>`,
       objects: [MASK_GROUP],
     });
-    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [255, 0, 0]));
-    expect(page.warnings).toStrictEqual(approximated(1, 'soft mask'));
+    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, colour));
+    expect(page.warnings).toStrictEqual([]);
   });
 
-  it('names the group of the soft mask it does not apply, one warning for each group', () => {
+  it('names the group of each soft mask it cannot apply, one warning for each group', () => {
+    // Table 144: S is Luminosity or Alpha, so a mask of another S fails, and the paints under it are drawn unmasked.
     const page = render({
       content: '/Sm gs 1 0 0 rg 1 4 2 2 re f /Sm2 gs 5 4 2 2 re f /Sm gs 0 0 1 1 re f',
-      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>/Sm2<</SMask<</S/Luminosity/G 102 0 R>>>>>>',
+      resources: '/ExtGState<</Sm<</SMask<</S/Other/G 101 0 R>>>>/Sm2<</SMask<</S/Other/G 102 0 R>>>>>>',
       objects: [MASK_GROUP, form(102, '/Group<</S/Transparency/CS/DeviceGray>>', '0 1 0 rg 0 0 10 6 re f')],
     });
     expect(page.warnings).toStrictEqual([
-      { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked' },
-      { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 102 0 R are drawn unmasked' },
+      {
+        kind: 'transparency-approximated',
+        detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked',
+        reason: 'soft-mask-subtype',
+      },
+      {
+        kind: 'transparency-approximated',
+        detail: 'a soft mask is not applied, and the paints under the mask whose group is 102 0 R are drawn unmasked',
+        reason: 'soft-mask-subtype',
+      },
     ]);
+    expect(ink(page)).toStrictEqual(
+      [[0, 5, 255, 0, 0, 255], ...block(1, 0, 2, 2, [255, 0, 0]), ...block(5, 0, 2, 2, [255, 0, 0])].toSorted((a, b) => a[1] - b[1] || a[0] - b[0]),
+    );
   });
 
   it('warns once for the soft masks with no group of each content stream, naming the stream', () => {
@@ -217,14 +231,15 @@ describe('soft masks and blend modes', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('warns once of a transparency group drawn under a soft mask, and draws the group directly', () => {
+  it('composites a transparency group drawn under a soft mask through the mask, with no warning', () => {
+    // The group at alpha 1 is composited as a unit through the mask of luminosity 150, as its one paint would be: green and blue 255 - 150 = 105.
     const page = render({
       content: '/Sm gs /Fm Do',
       resources: '/XObject<</Fm 102 0 R>>/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>>>',
       objects: [MASK_GROUP, form(102, GROUP, '1 0 0 rg 1 4 2 2 re f')],
     });
-    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [255, 0, 0]));
-    expect(page.warnings).toStrictEqual(approximated(1, 'transparency group'));
+    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [255, 105, 105]));
+    expect(page.warnings).toStrictEqual([]);
   });
 
   it('draws a soft mask set in a form an optional content group hides as nothing, with no warning', () => {

@@ -1,5 +1,5 @@
 {
-  "revision": 2,
+  "revision": 3,
   "hashes": {
     "fillRules": {
       "rgba": "756b6b689ef7e12723e8c9378e5c440e97861002b81227f10de026c3c8397b9d",
@@ -64,6 +64,26 @@
     "jpegImage": {
       "rgba": "9b6a5a8f518d571de9af19492b9904b6033576d7c0b81f0c79fc1071a90cca09",
       "png": "92892d11d4bc1f548b57785853fe11b5d2459025be44be8d13aa8c5be88dd8f3"
+    },
+    "groupAlpha": {
+      "rgba": "bb92aaa9d17f1f6419cf96847ab27ce275c52f649ab09e7be5d1554f554f60c4",
+      "png": "eca7d9257e768435a1b7e0b451f2a374b4f5a1026c674c24ac30443e66b6ced1"
+    },
+    "nestedGroups": {
+      "rgba": "c71a85044e465004168afe2ca4c8f0d998a0f16a3640a52d99864dbb5ff1477c",
+      "png": "6d12626962d4f1a435009ccaaff8280048705f4e37d36c7fefc9d2f889ea4b50"
+    },
+    "luminosityMask": {
+      "rgba": "5a5e3c604b5c6e7fb0ed50f6dd7487e59fe4e8c6b405ca893420703243f2f569",
+      "png": "e1206c2b81d4c0618b006a6127f1c34029ca5ad4d7e3a1fce8cc33d0a308a47e"
+    },
+    "alphaMask": {
+      "rgba": "c764f1fe73fc2accdb274e7b2087625c46aeec413e2804392c37a7c44dba99cf",
+      "png": "347dfd1e0beccd52accc3a55df79b5c835552f610c394b5670cd3a95efe8f1f0"
+    },
+    "maskedImages": {
+      "rgba": "33e1436bf15cbf23f2480a426870c622500de73fcb389db45093e895b3c4fbb8",
+      "png": "09c69886bd6e1712922d64b25f290004744592731e5745f32ad4c1f0cfd96855"
     }
   }
 }

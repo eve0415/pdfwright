@@ -140,6 +140,27 @@ const expectedInputs = {
   nullDecodeParmsSource: '0344794d50b69b532afea3eeaba728e4852c972890412fe05414778681309992',
   uncoveredImageSource: '88e9d4eace5be66f789479d55233f8205e52dffb04fbcc91e1952cb9ae19337b',
   tintTransformBuildsSource: '86cde3488089d3ec77e4a4852e67b9378c2d2baa07988ae0911e7e11004617ea',
+  groupBufferSource: '672b40e2efaaac92f77d037d06db9a37d3727bb094e3c44dccbb777b76644272',
+  maskedGroupSource: '5e5b431d245fb9d7fbd8910d8daf15185bdac894249373f85ea5bc40490d2a39',
+  alphaMaskSource: '3925c949e6fa0595778861605f86e1ac8f3116a54efe48b05d1917672abd4453',
+  maskedKnockoutSource: 'c6946d1c514be283c4e4519fc877eaf8a4c863e05da841572752f4923e4ec913',
+  emptyMaskSource: 'd3db0345fb007873b10c58f21a0a24df5518ad7600efb4b1e2f58291be9c02b6',
+  luminosityMaskSource: 'a1636099ddaf5014276af4f16e09606ac92adaa3e374887651191fbe158d3a6e',
+  iccLuminosityMaskSource: 'fdcb436c582649110639ea15360f34a1b77c987f48498a8b39efad8487a41828',
+  transferFunctionSource: '24278d5faf54030e070d0696e7886fb1d51ea00369d2b04390e40843348a4a2a',
+  failedTransferSource: '6952a9aff273bcde9978b1d308c2eb80a93b20c32bebfbedbd0866f2fcf8a7b7',
+  stackLimitTransferSource: '7b9518a3d3829dc18cab0dd3b39883fb882a6ab49acebb4c3a29da66dcbce69a',
+  directTransferSource: 'e76f12e5bc421864e2c0beb0b80d08e8b64c5933350cfc2268dffcec122f894d',
+  keptFailedTransferSource: '752571acc94317bb9b8a33888759db0ea4431dd5758f42a63f0b8f90ab4c3d48',
+  directTransferPastBytesSource: '06c2f49432f47b434a85e9971c722ab0d30a50c16a01024dfb32dcf8d39dfd47',
+  transferPastBytesSource: '7afcbcc7f886ba1d8efceb4b30b9b9234bf578992b7ed6c0105615fd7f3fabe7',
+  lostMaskSource: '8ca761275d5b73cb0cf4b8278618591b47ea85b367f8de57d903289d37732052',
+  emptyGroupSource: 'c9275a81217b89bf839f6068f375a8df3c48d4e18889437fe2b8ab9aaa71a7e5',
+  stitchedTransferSource: '1e56fe5fa834385e2144bc597fee4333d6c128990cd2e1ca5cf5eee399d68dbf',
+  filteredTransferSource: 'ee6e774827d983907d2564c3e4bb943545a9036d45c7482f5817f50c040a2af2',
+  refusedDirectTransferSource: 'fa852a1afa181d268a6454187b314fbabae1886599bd568483dd84ef8f3fbecf',
+  defaultGrayMaskSource: 'ae403072921321738c04c3483975b845b41f29a09cdec32c1b2b2d652d3d9aa4',
+  d1MaskUnionSource: 'f5bf0d2d890e83e446dea9badeb477d360e35b38b38079a91c7ab15720be3d50',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1078,6 +1099,155 @@ const tintTransformBuildsSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// A transparency group form whose BBox [2 3 32 23] is 30 by 20 pixels, filling a rectangle of 10 by 7 in it.
+const GROUP_FORM: TestObject = {
+  number: 10,
+  body: streamBody('/Type/XObject/Subtype/Form/BBox[2 3 32 23]/Group<</S/Transparency>>', '0 0 1 rg 5 6 10 7 re f'),
+};
+
+// An alpha soft mask whose group's BBox [0 0 36 25] is 36 by 25 pixels, opaque over its left 20 columns.
+const ALPHA_MASK = '/Sm<</SMask<</S/Alpha/G 11 0 R>>>>';
+const ALPHA_MASK_FORM: TestObject = {
+  number: 11,
+  body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 36 25]/Group<</S/Transparency>>', '0 g 0 0 20 25 re f'),
+};
+
+// The group drawn at ca 0.5, composited as a unit: its frame charged 256 bytes, its buffer over the BBox's 600 pixels charged as composited as it is allocated, and its dirty box, the fill's 70 pixels, as it is composited back.
+const groupBufferSource = (): Uint8Array<ArrayBuffer> => renderSource('/ExtGState<</Half<</ca 0.5>>>>/XObject<</Fm 10 0 R>>', '/Half gs /Fm Do', [GROUP_FORM]);
+
+// The group drawn at alpha 1 under the alpha mask, which buffers it: the charges of `groupBufferSource` and of the mask in `alphaMaskSource`, and the dirty box charged a second time as it is composited back, for its multiplication by the mask.
+const maskedGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(`/ExtGState<<${ALPHA_MASK}>>/XObject<</Fm 10 0 R>>`, '/Sm gs /Fm Do', [GROUP_FORM, ALPHA_MASK_FORM]);
+
+// A fill of 17 by 9 under the alpha mask: the mask's frame charged 256 bytes, its buffer of 900 pixels charged as composited as it is allocated and again as it is reduced to bytes, 256 bytes for the mask kept, and the fill's band of 153 pixels charged once more for its multiplication by the mask.
+const alphaMaskSource = (): Uint8Array<ArrayBuffer> => renderSource(`/ExtGState<<${ALPHA_MASK}>>`, '/Sm gs 0 0 1 rg 4 5 17 9 re f', [ALPHA_MASK_FORM]);
+
+// A rectangle filled and stroked 2 wide under the alpha mask and knocked out, the union of the fill's and the stroke's bands charged once more for its multiplication by the mask.
+const maskedKnockoutSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(`/ExtGState<<${ALPHA_MASK}>>`, '/Sm gs 1 0 0 rg 0 0 1 RG 2 w 6 6 14 10 re B', [ALPHA_MASK_FORM]);
+
+// The alpha mask set under a clip off the page, so that its box holds no pixel: its frame charged and 256 bytes for the mask kept with no bytes, its group's content discarded.
+const emptyMaskSource = (): Uint8Array<ArrayBuffer> => renderSource(`/ExtGState<<${ALPHA_MASK}>>`, 'q 45 5 5 5 re W n /Sm gs Q', [ALPHA_MASK_FORM]);
+
+// A luminosity soft mask whose group in `space` fills grey over part of its BBox [1 1 33 23], its buffer of 704 pixels filled with the backdrop BC first, under a fill of 30 by 20 whose 600 pixels are all multiplied by the mask, since BC's luminosity is not 0 outside the BBox. Converting BC charges nothing; an ICCBased space charges its profile as the colour resolver does.
+const luminosityMaskSource = (space: string, objects: ReadonlyArray<TestObject> = []): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Lm<</SMask<</S/Luminosity/G 12 0 R/BC[0.2 0.4 0.6]>>>>>>', '/Lm gs 0 0 1 rg 3 2 30 20 re f', [
+    { number: 12, body: streamBody(`/Type/XObject/Subtype/Form/BBox[1 1 33 23]/Group<</S/Transparency/CS${space}>>`, '0.8 0.8 0.8 rg 2 2 12 12 re f') },
+    ...objects,
+  ]);
+
+// Two graphics states whose alpha soft masks share one Type 2 transfer function, object 13, charged once for its build, what its object counts as it is read, and for each of its 256 evaluations as a tint transform's are, the second mask reading the table kept.
+const transferFunctionSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</A<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>/B<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>',
+    '/A gs 0 0 1 rg 4 5 17 9 re f /B gs 6 6 4 4 re f',
+    [ALPHA_MASK_FORM, { number: 13, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' }],
+  );
+
+// An alpha soft mask whose Type 2 transfer function is a direct dictionary, charged for its build, what the dictionary counts, before the build, and for each of its 256 evaluations.
+const directTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+  ]);
+
+// An alpha soft mask whose transfer function's program leaves no output, so that its first evaluation fails, charged for its build, what its object and its data count as they are read, all 256 of its evaluations before the first runs and FAILED_EVALUATION_BYTES beside them, and the mask fails, the fill drawn unmasked.
+const failedTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') },
+  ]);
+
+// An alpha soft mask whose transfer function's program pushes 100 values onto the input, past the calculator's stack limit, so that its first evaluation fails with `calculator-stack-values`, charged for its build, what its object and its data count as they are read, all 256 of its evaluations before the first runs and FAILED_EVALUATION_BYTES beside them, and the mask fails, the fill drawn unmasked.
+const stackLimitTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', `{${' 1'.repeat(100)} }`) },
+  ]);
+
+// Two alpha soft masks sharing the transfer function of failedTransferSource, the first charged for its build, its 256 evaluations and FAILED_EVALUATION_BYTES, and the second refused by the failure kept, building and charging nothing more.
+const keptFailedTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>/Sn<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>',
+    '/Sm gs 0 0 1 rg 4 5 17 9 re f /Sn gs 4 15 17 9 re f',
+    [ALPHA_MASK_FORM, { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') }],
+  );
+
+// A Type 2 transfer function with an entry the function reader ignores, an array of 26,300 zeros, which alone count 4,208,000 bytes, more than the 4 MiB building a transfer function may count.
+const PAST_BYTES_TRANSFER = `<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Pad[${'0 '.repeat(26_300)}]>>`;
+
+// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as a direct dictionary, refused before it is built and charged what the dictionary counts, so that the mask fails, the fill drawn unmasked.
+const directTransferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(`/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR${PAST_BYTES_TRANSFER}>>>>>>`, '/Sm gs 0 0 1 rg 4 5 17 9 re f', [ALPHA_MASK_FORM]);
+
+// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as object 13, charged what the object counts as the build reads it and then refused, so that the mask fails, the fill drawn unmasked.
+const transferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    { number: 13, body: PAST_BYTES_TRANSFER },
+  ]);
+
+// A luminosity soft mask set under a triangular clip whose mask maxRenderBytes 2000 refuses: the mask's frame charged 256 bytes before that clip is looked up, nothing more of the mask read and nothing under the clip drawn, then a fill of 3 by 3 outside the clip.
+const lostMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</M<</SMask<</S/Luminosity/G 12 0 R>>>>>>', 'q 0 0 m 40 0 l 0 30 l h W n /M gs 1 0 0 rg 0 0 40 30 re f Q 0 1 0 rg 36 26 3 3 re f', [
+    { number: 12, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 40 30]/Group<</S/Transparency/CS/DeviceGray>>', '0.6 g 0 0 40 30 re f') },
+  ]);
+
+// The group of `groupBufferSource` at ca 0.5 with its BBox and fill moved off the page, so that its box holds no pixel: its frame charged 256 bytes before its clip is looked up, and no buffer granted.
+const emptyGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Half<</ca 0.5>>>>/XObject<</Fm 10 0 R>>', '/Half gs /Fm Do', [
+    { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[100 100 130 120]/Group<</S/Transparency>>', '0 0 1 rg 105 106 10 7 re f') },
+  ]);
+
+// A Type 3 glyph described with d1, shown at 10 points from (2, 3) under the alpha mask, whose four rectangles cover 15, 24, 14 and 6 pixels and widen the union of its paths to 15, 54, 108 and 156 pixels: each band charged as it is united and the union each time it grows, beside drawing each rectangle and compositing the union through the mask once.
+const d1MaskUnionSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(`/ExtGState<<${ALPHA_MASK}>>/Font<</T 10 0 R>>`, '/Sm gs 0.2 0.6 0.4 rg BT /T 10 Tf 2 3 Td (a) Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 12 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>',
+    },
+    ALPHA_MASK_FORM,
+    { number: 12, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 500 300 re f 300 200 600 400 re f 100 500 200 700 re f 1000 1000 300 200 re f') },
+  ]);
+
+// An alpha soft mask whose Type 3 transfer function stitches two direct Type 2 functions that both name object 14, an array, as C0: the build charges what object 14 counts each time a function reads it, twice, and then the 256 evaluations.
+const stitchedTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    {
+      number: 13,
+      body: '<</FunctionType 3/Domain[0 1]/Functions[<</FunctionType 2/Domain[0 1]/C0 14 0 R/C1[0]/N 1>> <</FunctionType 2/Domain[0 1]/C0 14 0 R/C1[0.5]/N 1>>]/Bounds[0.5]/Encode[0 1 0 1]>>',
+    },
+    { number: 14, body: '[1]' },
+  ]);
+
+// An alpha soft mask whose Type 4 transfer function's program is ASCIIHexDecode data: the build charges the bytes the filter writes as it writes them and what the stream counts beyond them, then the 256 evaluations.
+const filteredTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]/Filter/ASCIIHexDecode', `${latin1Bytes('{ 1 exch sub }').toHex()}>`) },
+  ]);
+
+// An alpha soft mask whose transfer function is a direct Type 2 dictionary of two inputs, set twice through one graphics state: the first read charges what the dictionary counts and refuses it, evaluating nothing, and the second finds the refusal kept and charges nothing more, both fills drawn unmasked.
+const refusedDirectTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR<</FunctionType 2/Domain[0 1 0 1]/C0[1]/C1[0]/N 1>>>>>>>>',
+    '/Sm gs 0 0 1 rg 4 5 17 9 re f /Sm gs 4 15 17 9 re f',
+    [ALPHA_MASK_FORM],
+  );
+
+// A luminosity soft mask whose group is in DeviceGray, with a DefaultGray in the group's own resources that is a Separation whose tint transform is a Type 2 function, object 15: the group's space resolved through it, the transform's build charged as object 15 is read, and BC [0.3] converted through it, charged as one evaluation.
+const defaultGrayMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Lm<</SMask<</S/Luminosity/G 12 0 R/BC[0.3]>>>>>>', '/Lm gs 0 0 1 rg 3 2 30 20 re f', [
+    {
+      number: 12,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[1 1 33 23]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</ColorSpace<</DefaultGray[/Separation/Spot/DeviceRGB 15 0 R]>>>>',
+        '0.8 g 2 2 12 12 re f',
+      ),
+    },
+    { number: 15, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0 0.5 1]/N 1>>' },
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1580,6 +1750,27 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     nullDecodeParmsSource: nullDecodeParmsSource(),
     uncoveredImageSource: uncoveredImageSource(),
     tintTransformBuildsSource: tintTransformBuildsSource(),
+    groupBufferSource: groupBufferSource(),
+    maskedGroupSource: maskedGroupSource(),
+    alphaMaskSource: alphaMaskSource(),
+    maskedKnockoutSource: maskedKnockoutSource(),
+    emptyMaskSource: emptyMaskSource(),
+    luminosityMaskSource: luminosityMaskSource('/DeviceRGB'),
+    iccLuminosityMaskSource: luminosityMaskSource('[/ICCBased 14 0 R]', [{ number: 14, body: flate('/N 3', srgbProfileBytes()) }]),
+    transferFunctionSource: transferFunctionSource(),
+    failedTransferSource: failedTransferSource(),
+    stackLimitTransferSource: stackLimitTransferSource(),
+    directTransferSource: directTransferSource(),
+    keptFailedTransferSource: keptFailedTransferSource(),
+    directTransferPastBytesSource: directTransferPastBytesSource(),
+    transferPastBytesSource: transferPastBytesSource(),
+    lostMaskSource: lostMaskSource(),
+    emptyGroupSource: emptyGroupSource(),
+    stitchedTransferSource: stitchedTransferSource(),
+    filteredTransferSource: filteredTransferSource(),
+    refusedDirectTransferSource: refusedDirectTransferSource(),
+    defaultGrayMaskSource: defaultGrayMaskSource(),
+    d1MaskUnionSource: d1MaskUnionSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -1884,6 +2075,27 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.nullDecodeParms': drawn(inputs.nullDecodeParmsSource),
     'renderPage.uncoveredImage': drawn(inputs.uncoveredImageSource),
     'renderPage.tintTransformBuilds': rendered(inputs.tintTransformBuildsSource),
+    'renderPage.groupBuffer': drawn(inputs.groupBufferSource),
+    'renderPage.maskedGroup': drawn(inputs.maskedGroupSource),
+    'renderPage.alphaMask': drawn(inputs.alphaMaskSource),
+    'renderPage.maskedKnockout': drawn(inputs.maskedKnockoutSource),
+    'renderPage.emptyMask': drawn(inputs.emptyMaskSource),
+    'renderPage.luminosityMask': drawn(inputs.luminosityMaskSource),
+    'renderPage.iccLuminosityMask': drawn(inputs.iccLuminosityMaskSource),
+    'renderPage.transferFunction': drawn(inputs.transferFunctionSource),
+    'renderPage.failedTransfer': rendered(inputs.failedTransferSource),
+    'renderPage.stackLimitTransfer': rendered(inputs.stackLimitTransferSource),
+    'renderPage.directTransfer': drawn(inputs.directTransferSource),
+    'renderPage.keptFailedTransfer': rendered(inputs.keptFailedTransferSource),
+    'renderPage.directTransferPastBytes': rendered(inputs.directTransferPastBytesSource),
+    'renderPage.transferPastBytes': rendered(inputs.transferPastBytesSource),
+    'renderPage.lostMask': rendered(inputs.lostMaskSource, { maxRenderBytes: 2000 }),
+    'renderPage.emptyGroup': drawn(inputs.emptyGroupSource),
+    'renderPage.stitchedTransfer': drawn(inputs.stitchedTransferSource),
+    'renderPage.filteredTransfer': drawn(inputs.filteredTransferSource),
+    'renderPage.refusedDirectTransfer': rendered(inputs.refusedDirectTransferSource),
+    'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
+    'renderPage.d1MaskUnion': drawn(inputs.d1MaskUnionSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

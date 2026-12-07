@@ -1,9 +1,21 @@
-import type { KnockoutPart } from './composite.ts';
+import type { CoverageMask, KnockoutPart, Raster } from './composite.ts';
+import type { Bounds } from './path.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { compositeBand, compositeKnockout, compositeSpan } from './composite.ts';
+import {
+  compositeArea,
+  compositeBand,
+  compositeBandIn,
+  compositeColours,
+  compositeColoursIn,
+  compositeKnockout,
+  compositeKnockoutIn,
+  compositeLayer,
+  compositeSpan,
+  luminosityByte,
+} from './composite.ts';
 
 it('composites an sRGB span over straight alpha and leaves pixels outside the span untouched', () => {
   const rgba = Uint8ClampedArray.of(0, 0, 0, 0, 80, 180, 220, 96, 1, 2, 3, 255, 255, 255, 255, 255, 9, 9, 9, 255);
@@ -124,5 +136,432 @@ describe('compositeBand', () => {
       compositeBand(rgba, 4, { left: -1, top: 1, right: 2, bottom: 3 }, coverage, colour);
     }).toThrow(RangeError);
     expect([...rgba]).toStrictEqual([...backdrop()]);
+  });
+});
+
+// A buffer over `box` whose pixels are `pixels`, in order.
+const raster = (box: Bounds, pixels: ReadonlyArray<ReadonlyArray<number>>): Raster => ({ rgba: Uint8ClampedArray.from(pixels.flat()), box });
+// A buffer over `box` with every pixel `pixel`.
+const filled = (box: Bounds, pixel: ReadonlyArray<number>): Raster =>
+  raster(
+    box,
+    Array.from({ length: (box.right - box.left) * (box.bottom - box.top) }, () => pixel),
+  );
+// The pixels of a buffer that lie inside `box`, as a buffer over `box`.
+const crop = (from: Raster, box: Bounds): Raster => {
+  const pixels: Array<ReadonlyArray<number>> = [];
+  for (let y = box.top; y < box.bottom; y++) {
+    for (let x = box.left; x < box.right; x++) {
+      const at = ((y - from.box.top) * (from.box.right - from.box.left) + x - from.box.left) * 4;
+      pixels.push(Array.from(from.rgba.subarray(at, at + 4)));
+    }
+  }
+  return raster(box, pixels);
+};
+const mask = (box: Bounds, bytes: ReadonlyArray<number>, outside: number): CoverageMask => ({ bytes: Uint8Array.from(bytes), box, outside });
+const row = (left: number, right: number, top = 0): Bounds => ({ left, top, right, bottom: top + 1 });
+
+// A red fill at alpha 0.6 (153) and a blue stroke at alpha 0.3 (77), each over one row from column 0.
+const parts = (fillCoverage: ReadonlyArray<number>, strokeCoverage: ReadonlyArray<number>): [KnockoutPart, KnockoutPart] => [
+  part(0, fillCoverage, [255, 0, 0, 153]),
+  part(0, strokeCoverage, [0, 0, 255, 77]),
+];
+// The byte of the product of byte-valued alphas, as a paint inside directly drawn groups composites at.
+const folded = (alphas: ReadonlyArray<number>): number => Math.round(alphas.reduce((product, alpha) => product * (alpha / 255), 1) * 255);
+// The largest difference between two buffers, byte by byte.
+const largestDifference = (actual: Raster, expected: Raster): number =>
+  Math.max(...[...actual.rgba].map((value, index) => Math.abs(value - (expected.rgba[index] ?? 0))));
+
+describe('compositeArea', () => {
+  const box = { left: 0, top: 0, right: 4, bottom: 3 };
+  const band = { left: -2, top: 1, right: 3, bottom: 5 };
+
+  it("cuts the band to the box, and to the mask's box only where the mask is 0 outside it", () => {
+    expect(compositeArea(box, band, undefined)).toStrictEqual({ left: 0, top: 1, right: 3, bottom: 3 });
+    expect(compositeArea(box, band, mask({ left: 1, top: 0, right: 2, bottom: 2 }, [255, 255], 0))).toStrictEqual({ left: 1, top: 1, right: 2, bottom: 2 });
+    expect(compositeArea(box, band, mask({ left: 1, top: 0, right: 2, bottom: 2 }, [255, 255], 1))).toStrictEqual({ left: 0, top: 1, right: 3, bottom: 3 });
+  });
+
+  it("skips a band wholly outside the mask's box only when the mask is 0 outside it", () => {
+    const outsideMask = { left: 3, top: 2, right: 4, bottom: 3 };
+    expect(compositeArea(box, row(0, 2), mask(outsideMask, [255], 0))).toMatchObject({ left: 3, right: 3 });
+    expect(compositeArea(box, row(0, 2), mask(outsideMask, [255], 153))).toStrictEqual(row(0, 2));
+  });
+
+  it('gives ordered empty bounds when the band misses the box', () => {
+    const area = compositeArea(box, { left: 5, top: 4, right: 7, bottom: 6 }, undefined);
+    expect(area.right - area.left).toBe(0);
+    expect(area.bottom - area.top).toBe(0);
+  });
+});
+
+describe('compositeBandIn', () => {
+  // Colour 200 100 20 at full colour alpha over transparent black leaves the masked coverage as the alpha: ⌊(c × m + 127) / 255⌋.
+  // 1 × 127 = 127 gives 0 and 1 × 128 = 128 gives 1; 13 × 49 = 637 = 2 × 255 + 127 gives 2 and 13 × 206 = 2678 = 10 × 255 + 128 gives 11; 255 leaves the coverage as it is and 0 draws nothing.
+  it('multiplies each coverage byte by the mask, rounding half up on both sides of each boundary', () => {
+    const target = filled(row(0, 6), [0, 0, 0, 0]);
+    compositeBandIn(target, row(0, 6), Uint8Array.of(1, 1, 13, 13, 90, 90), [200, 100, 20, 255], mask(row(0, 6), [127, 128, 49, 206, 255, 0], 0));
+    expect([...target.rgba]).toStrictEqual([0, 0, 0, 0, 200, 100, 20, 1, 200, 100, 20, 2, 200, 100, 20, 11, 200, 100, 20, 90, 0, 0, 0, 0]);
+  });
+
+  // Colour 250 30 120 at alpha 0.3 (77) over opaque 40 180 220, the mask 153 and 230 over columns 1 and 2 of row 0 only.
+  // Pixel (1, 0): coverage 200 × mask 153 gives ⌊30,727 / 255⌋ = 120, so a source alpha of 77 × 120 / 65,025 and red (77 × 120 × 250 + (65,025 − 9240) × 40) / 65,025 = 70.0.
+  const coverage = Uint8Array.of(255, 200, 255, 64, 128, 255, 30, 255);
+  const box = { left: 0, top: 0, right: 4, bottom: 2 };
+
+  it("composites beyond the mask's box at the outside value", () => {
+    const target = filled(box, [40, 180, 220, 255]);
+    compositeBandIn(target, box, coverage, [250, 30, 120, 77], mask(row(1, 3), [153, 230], 153));
+    expect([...target.rgba]).toStrictEqual([
+      78, 153, 202, 255, 70, 159, 206, 255, 97, 139, 193, 255, 49, 173, 216, 255, 59, 166, 211, 255, 78, 153, 202, 255, 44, 177, 218, 255, 78, 153, 202, 255,
+    ]);
+  });
+
+  it("leaves every pixel beyond the mask's box as it is when the outside value is 0", () => {
+    const target = filled(box, [40, 180, 220, 255]);
+    compositeBandIn(target, box, coverage, [250, 30, 120, 77], mask(row(1, 3), [153, 230], 0));
+    expect([...target.rgba]).toStrictEqual([
+      40, 180, 220, 255, 70, 159, 206, 255, 97, 139, 193, 255, 40, 180, 220, 255, 40, 180, 220, 255, 40, 180, 220, 255, 40, 180, 220, 255, 40, 180, 220, 255,
+    ]);
+  });
+
+  it('writes into a buffer whose box is not at the origin, and only inside that box', () => {
+    // The band runs from column 1 to 5 over a buffer from column 2 to 6, so its first byte falls outside the buffer and the buffer's last column stays as it was.
+    // Column 3 takes coverage 160 over 5 250 60 at alpha 128: alpha 160 / 255 + (128 / 255)(95 / 255) = 0.8145, so 208, and red (160 + 0.187 × 5) / 0.8145 = 197.6.
+    const target = raster(row(2, 6, 1), [
+      [90, 10, 30, 255],
+      [5, 250, 60, 128],
+      [200, 200, 0, 255],
+      [1, 2, 3, 4],
+    ]);
+    compositeBandIn(target, row(1, 5, 1), Uint8Array.of(255, 255, 160, 255), [255, 0, 90, 255], undefined);
+    expect([...target.rgba]).toStrictEqual([255, 0, 90, 255, 198, 57, 83, 208, 255, 0, 90, 255, 1, 2, 3, 4]);
+  });
+
+  it('refuses a buffer, coverage or mask that does not match its bounds, a band that is not ordered integers, and an outside value that is not a byte', () => {
+    const target = filled(row(0, 2), [0, 0, 0, 0]);
+    const colour = [0, 0, 0, 255] as const;
+    const two = Uint8Array.of(255, 255);
+    expect(() => {
+      compositeBandIn({ rgba: new Uint8ClampedArray(7), box: row(0, 2) }, row(0, 2), two, colour, undefined);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeBandIn(target, row(0, 2), Uint8Array.of(255), colour, undefined);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeBandIn(target, { left: 0.5, top: 0, right: 2.5, bottom: 1 }, two, colour, undefined);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeBandIn(target, { left: 2, top: 0, right: 0, bottom: 1 }, two, colour, undefined);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeBandIn(target, row(0, 2), two, colour, mask(row(0, 2), [255], 0));
+    }).toThrow(RangeError);
+    for (const outside of [-1, 256, 0.5]) {
+      expect(() => {
+        compositeBandIn(target, row(0, 2), two, colour, mask(row(0, 2), [255, 255], outside));
+      }).toThrow(RangeError);
+    }
+    expect(() => {
+      compositeBandIn(target, row(0, 2), two, colour, mask(row(0, 2), [255, 255], 255));
+    }).not.toThrow();
+    expect([...target.rgba]).toStrictEqual([0, 0, 0, 255, 0, 0, 0, 255]);
+  });
+});
+
+describe('compositeColoursIn', () => {
+  // Paint alpha 77 through a mask of 153 outside a box from column 3 holding 153, 51 and 255; the band from column 1 starts left of the buffer from column 2, so the band's first pixel, 9 9 9, is cut off.
+  // Pixel 3 has its own alpha 180 under mask 153 at coverage 160: ⌊(160 × 153 + 127) / 255⌋ = 96, source alpha 77 × 96 × 180 / 255 out of 65,025, over 5 250 60 at alpha 128.
+  it("multiplies each coverage byte by the mask before the pixel's own alpha, over the part of the band inside the buffer", () => {
+    const target = raster(row(2, 6, 1), [
+      [90, 10, 30, 255],
+      [5, 250, 60, 128],
+      [200, 200, 0, 255],
+      [0, 0, 0, 0],
+    ]);
+    const colours = Uint8Array.of(9, 9, 9, 255, 250, 120, 20, 255, 30, 60, 240, 180, 255, 0, 90, 102);
+    compositeColoursIn(target, row(1, 5, 1), Uint8Array.of(255, 200, 160, 255), colours, 77, mask(row(3, 6, 1), [153, 51, 255], 153));
+    expect([...target.rgba]).toStrictEqual([113, 26, 29, 255, 9, 222, 87, 138, 201, 195, 2, 255, 0, 0, 0, 0]);
+  });
+
+  it('refuses colours that are not four bytes for each pixel of the band', () => {
+    const target = filled(row(0, 2), [0, 0, 0, 0]);
+    expect(() => {
+      compositeColoursIn(target, row(0, 2), Uint8Array.of(255, 255), new Uint8Array(7), 255, undefined);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeColoursIn(target, row(0, 2), Uint8Array.of(255, 255), new Uint8Array(8), 255, undefined);
+    }).not.toThrow();
+  });
+});
+
+describe('compositeLayer', () => {
+  const targetBox = { left: 0, top: 0, right: 3, bottom: 2 };
+  const sourceBox = { left: 1, top: 0, right: 3, bottom: 2 };
+  const target = (): Raster =>
+    raster(targetBox, [
+      [11, 22, 33, 255],
+      [200, 100, 50, 255],
+      [0, 128, 255, 255],
+      [60, 70, 80, 255],
+      [255, 255, 255, 255],
+      [90, 0, 45, 128],
+    ]);
+  const source = raster(sourceBox, [
+    [250, 30, 120, 255],
+    [10, 200, 90, 179],
+    [255, 0, 0, 0],
+    [40, 80, 160, 64],
+  ]);
+
+  // Source pixel (2, 0), 10 200 90 at its own alpha 179 under mask 153, at layer alpha 77: source alpha 77 × 153 × 179 / 255 out of 65,025, over 0 128 255.
+  // Pixel (1, 0) is outside the mask's box, at the outside value 128; pixel (1, 1) has alpha 0 and leaves the target as it is.
+  it("composites each source pixel at the layer's alpha times the mask times the pixel's own alpha", () => {
+    const into = target();
+    compositeLayer(into, source, sourceBox, 77, mask({ left: 2, top: 0, right: 3, bottom: 2 }, [153, 230], 128));
+    expect([...into.rgba]).toStrictEqual([11, 22, 33, 255, 208, 89, 61, 255, 1, 137, 234, 255, 60, 70, 80, 255, 255, 255, 255, 255, 84, 10, 60, 137]);
+  });
+
+  // Pixel (2, 1), 40 80 160 at its own alpha 64 over 90 0 45 at alpha 128: alpha 0.251 + 0.502 × 0.749 = 0.627, so 160, and red (0.251 × 40 + 0.376 × 90) / 0.627 = 70.0.
+  it('composites only the area', () => {
+    const into = target();
+    compositeLayer(into, source, row(2, 3, 1), 255, undefined);
+    expect([...into.rgba]).toStrictEqual([11, 22, 33, 255, 200, 100, 50, 255, 0, 128, 255, 255, 60, 70, 80, 255, 255, 255, 255, 255, 70, 32, 91, 160]);
+  });
+
+  it('takes an area that fills both boxes, and refuses one a pixel past either', () => {
+    expect(() => {
+      compositeLayer(target(), source, sourceBox, 255, undefined);
+    }).not.toThrow();
+    expect(() => {
+      compositeLayer(target(), source, { left: 0, top: 0, right: 3, bottom: 2 }, 255, undefined);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeLayer(target(), filled({ left: 1, top: 0, right: 4, bottom: 2 }, [0, 0, 0, 255]), { left: 1, top: 0, right: 4, bottom: 2 }, 255, undefined);
+    }).toThrow(RangeError);
+    expect(() => {
+      compositeLayer(target(), source, { left: 1, top: 0, right: 3, bottom: 3 }, 255, undefined);
+    }).toThrow(RangeError);
+  });
+});
+
+describe('compositeKnockoutIn', () => {
+  // Red filled at alpha 0.6 (153) and blue stroked at alpha 0.3 (77) as one object, under a mask of 153, 153, 200, 102, 153 and 0.
+  // Pixel 1, both full: αO = 77 / 255 and O = blue, so with μ = 0.6 the result over 240 230 200 is 0.6 × 0.302 blue + (1 − 0.6 × 0.302) × backdrop: 197 188 210.
+  // Masking the two coverages separately and knocking out would give 199 155 181 there, since the fill shows through where the stroke's masked coverage leaves part of it.
+  const masks = mask(row(0, 6), [153, 153, 200, 102, 153, 0], 0);
+
+  it('masks the fill and stroke as one object over an opaque backdrop', () => {
+    const target = filled(row(0, 6), [240, 230, 200, 255]);
+    compositeKnockoutIn(target, ...parts([255, 255, 255, 0, 0, 255], [0, 255, 128, 255, 0, 255]), masks);
+    expect([...target.rgba]).toStrictEqual([
+      245, 147, 128, 255, 197, 188, 210, 255, 215, 149, 160, 255, 211, 202, 207, 255, 240, 230, 200, 255, 240, 230, 200, 255,
+    ]);
+  });
+
+  it('masks the fill and stroke as one object over a transparent backdrop', () => {
+    const target = filled(row(0, 6), [0, 0, 0, 0]);
+    compositeKnockoutIn(target, ...parts([255, 255, 255, 0, 0, 255], [0, 255, 128, 255, 0, 255]), masks);
+    expect([...target.rgba]).toStrictEqual([255, 0, 0, 92, 0, 0, 255, 46, 169, 0, 86, 90, 0, 0, 255, 31, 0, 0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  // A stroke at alpha 0 covering a fill over a backdrop of alpha 0 with colour 50 60 70: the knockout writes a transparent black pixel there, and so must the masked kernel at 255.
+  it('writes what compositeKnockout writes where a stroke at alpha 0 covers the fill over a transparent backdrop', () => {
+    const knockout = Uint8ClampedArray.of(50, 60, 70, 0);
+    compositeKnockout(knockout, 1, part(0, [255], [255, 0, 0, 255]), part(0, [255], [0, 0, 255, 0]));
+    const target = raster(row(0, 1), [[50, 60, 70, 0]]);
+    compositeKnockoutIn(target, part(0, [255], [255, 0, 0, 255]), part(0, [255], [0, 0, 255, 0]), mask(row(0, 1), [255], 0));
+    expect([...knockout]).toStrictEqual([0, 0, 0, 0]);
+    expect([...target.rgba]).toStrictEqual([...knockout]);
+  });
+
+  // An opaque red fill over two transparent pixels of colour 50 60 70: under a mask value of 0 the pixel is left as it is, colour included, where compositing nothing over it would write transparent black; under 128 the fill composites at 128.
+  it('leaves a pixel whose mask value is 0 as it is', () => {
+    const target = raster(row(0, 2), [
+      [50, 60, 70, 0],
+      [50, 60, 70, 0],
+    ]);
+    compositeKnockoutIn(target, part(0, [255, 255], [255, 0, 0, 255]), part(0, [0, 0], [0, 0, 255, 255]), mask(row(0, 2), [0, 128], 0));
+    expect([...target.rgba]).toStrictEqual([50, 60, 70, 0, 255, 0, 0, 128]);
+  });
+
+  it('refuses a part whose coverage does not match its band', () => {
+    const target = filled(row(0, 2), [0, 0, 0, 0]);
+    expect(() => {
+      compositeKnockoutIn(target, part(0, [255, 255], [0, 0, 0, 255]), { band: row(0, 2), coverage: Uint8Array.of(255), colour: [0, 0, 0, 255] }, undefined);
+    }).toThrow(RangeError);
+  });
+});
+
+describe('luminosityByte', () => {
+  // 0.30 × 181 + 0.59 × 254 + 0.11 × 3 = 204.49 and 0.30 × 183 + 0.59 × 253 + 0.11 × 3 = 204.5.
+  it('weights red, green and blue 0.30, 0.59 and 0.11 and rounds half up', () => {
+    expect([luminosityByte(181, 254, 3), luminosityByte(183, 253, 3)]).toStrictEqual([204, 205]);
+    expect([
+      luminosityByte(255, 0, 0),
+      luminosityByte(0, 255, 0),
+      luminosityByte(0, 0, 255),
+      luminosityByte(255, 255, 255),
+      luminosityByte(0, 0, 0),
+    ]).toStrictEqual([77, 150, 28, 255, 0]);
+  });
+});
+
+describe('masked and buffered compositing properties', () => {
+  const byte = fc.integer({ min: 0, max: 255 });
+  const pixel = fc.tuple(byte, byte, byte, byte);
+  // A band of up to 4 by 3 pixels inside a 5 by 4 page.
+  const bandIn = fc
+    .tuple(fc.integer({ min: 0, max: 4 }), fc.integer({ min: 0, max: 3 }), fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 3 }))
+    .map(([left, top, width, height]) => ({ left, top, right: Math.min(5, left + width), bottom: Math.min(4, top + height) }));
+  const page = { left: 0, top: 0, right: 5, bottom: 4 };
+  const pageOf = (pixels: ReadonlyArray<ReadonlyArray<number>>): Raster => raster(page, pixels);
+  const pagePixels = fc.array(pixel, { minLength: 20, maxLength: 20 });
+  const bytesFor = (band: Bounds, scale: number): fc.Arbitrary<Uint8Array> =>
+    fc
+      .array(byte, {
+        minLength: (band.right - band.left) * (band.bottom - band.top) * scale,
+        maxLength: (band.right - band.left) * (band.bottom - band.top) * scale,
+      })
+      .map(values => Uint8Array.from(values));
+  const banded = bandIn.chain(band => fc.tuple(fc.constant(band), bytesFor(band, 1), bytesFor(band, 4)));
+  // A mask of 255 over a box that may cover only part of the page, 255 outside it too.
+  const opaqueMask = bandIn.map(box =>
+    mask(
+      box,
+      Array.from({ length: (box.right - box.left) * (box.bottom - box.top) }, () => 255),
+      255,
+    ),
+  );
+
+  it('composites a band into the page as compositeBand and compositeColours do with no mask, and as with no mask under a mask of 255', () => {
+    fc.assert(
+      fc.property(pagePixels, banded, pixel, opaqueMask, (pixels, [band, coverage, colours], colour, masked) => {
+        const expectedBand = pageOf(pixels);
+        compositeBand(expectedBand.rgba, 5, band, coverage, colour);
+        const expectedColours = pageOf(pixels);
+        compositeColours(expectedColours.rgba, 5, band, coverage, colours, colour[3]);
+        for (const under of [undefined, masked]) {
+          const plain = pageOf(pixels);
+          compositeBandIn(plain, band, coverage, colour, under);
+          expect([...plain.rgba]).toStrictEqual([...expectedBand.rgba]);
+          const coloured = pageOf(pixels);
+          compositeColoursIn(coloured, band, coverage, colours, colour[3], under);
+          expect([...coloured.rgba]).toStrictEqual([...expectedColours.rgba]);
+        }
+      }),
+    );
+  });
+
+  it('composites a knockout into a buffer over any box as compositeKnockout does on the page there, with no mask and under a mask of 255', () => {
+    fc.assert(
+      fc.property(
+        pagePixels,
+        bandIn,
+        banded,
+        banded,
+        pixel,
+        pixel,
+        opaqueMask,
+        (pixels, box, [fillBand, fillCoverage], [strokeBand, strokeCoverage], fillColour, strokeColour, masked) => {
+          const fill = { band: fillBand, coverage: fillCoverage, colour: fillColour };
+          const stroke = { band: strokeBand, coverage: strokeCoverage, colour: strokeColour };
+          const expected = pageOf(pixels);
+          compositeKnockout(expected.rgba, 5, fill, stroke);
+          for (const under of [undefined, masked]) {
+            const actual = crop(pageOf(pixels), box);
+            compositeKnockoutIn(actual, fill, stroke, under);
+            expect([...actual.rgba]).toStrictEqual([...crop(expected, box).rgba]);
+          }
+        },
+      ),
+    );
+  });
+
+  // One solid object painted into a transparent buffer over `box`, then each buffer composited outward at its alpha, innermost last in `alphas`, against the object composited straight onto the page at the folded alpha with its coverage cut to the box.
+  const buffered = (
+    pixels: ReadonlyArray<ReadonlyArray<number>>,
+    box: Bounds,
+    band: Bounds,
+    coverage: Uint8Array,
+    colour: readonly [number, number, number, number],
+    alphas: ReadonlyArray<number>,
+  ): Raster => {
+    const area = compositeArea(box, band, undefined);
+    let inner = filled(box, [0, 0, 0, 0]);
+    compositeBandIn(inner, band, coverage, colour, undefined);
+    for (const alpha of alphas.slice(1).toReversed()) {
+      const outer = filled(box, [0, 0, 0, 0]);
+      compositeLayer(outer, inner, area, alpha, undefined);
+      inner = outer;
+    }
+    const target = pageOf(pixels);
+    compositeLayer(target, inner, area, alphas[0] ?? 255, undefined);
+    return target;
+  };
+  const direct = (
+    pixels: ReadonlyArray<ReadonlyArray<number>>,
+    box: Bounds,
+    band: Bounds,
+    coverage: Uint8Array,
+    colour: readonly [number, number, number],
+    folded: number,
+  ): Raster => {
+    const clipped = coverage.map((value, index) => {
+      const x = band.left + (index % (band.right - band.left));
+      const y = band.top + Math.floor(index / (band.right - band.left));
+      return x >= box.left && x < box.right && y >= box.top && y < box.bottom ? value : 0;
+    });
+    const target = pageOf(pixels);
+    compositeBand(target.rgba, 5, band, clipped, [...colour, folded]);
+    return target;
+  };
+
+  it('composites one object whose own alpha is 1 through one buffered group as it composites straight at the folded alpha, byte for byte', () => {
+    fc.assert(
+      fc.property(pagePixels, bandIn, banded, pixel, byte, (pixels, box, [band, coverage], [red, green, blue], alpha) => {
+        expect([...buffered(pixels, box, band, coverage, [red, green, blue, 255], [alpha]).rgba]).toStrictEqual([
+          ...direct(pixels, box, band, coverage, [red, green, blue], alpha).rgba,
+        ]);
+      }),
+    );
+  });
+
+  // The direct composite's alpha is the byte of the product and the buffered one's the product of bytes, at most 237 apart out of 65,025 over every own or inner alpha, outer alpha and coverage, so over an opaque backdrop a channel moves by at most 255 × 237 / 65,025 < 1 before rounding.
+  // Over a backdrop that is not opaque, or at an alpha between two bytes, the bound does not hold: a difference of one level in the composited alpha can move a colour by more than 1.
+  const opaquePixels = fc.array(fc.tuple(byte, byte, byte, fc.constant(255)), { minLength: 20, maxLength: 20 });
+
+  it('keeps each channel within 1 of the straight composite over an opaque backdrop, at alphas that are whole bytes, for an own alpha below 1 at one level', () => {
+    fc.assert(
+      fc.property(
+        opaquePixels,
+        bandIn,
+        banded,
+        pixel,
+        fc.integer({ min: 0, max: 254 }),
+        byte,
+        (pixels, box, [band, coverage], [red, green, blue], own, alpha) => {
+          expect(
+            largestDifference(
+              buffered(pixels, box, band, coverage, [red, green, blue, own], [alpha]),
+              direct(pixels, box, band, coverage, [red, green, blue], folded([own, alpha])),
+            ),
+          ).toBeLessThanOrEqual(1);
+        },
+      ),
+    );
+  });
+
+  it('keeps each channel within 1 of the straight composite over an opaque backdrop, at alphas that are whole bytes, for an own alpha of 1 at two levels', () => {
+    fc.assert(
+      fc.property(opaquePixels, bandIn, banded, pixel, byte, byte, (pixels, box, [band, coverage], [red, green, blue], outer, inner) => {
+        expect(
+          largestDifference(
+            buffered(pixels, box, band, coverage, [red, green, blue, 255], [outer, inner]),
+            direct(pixels, box, band, coverage, [red, green, blue], folded([outer, inner])),
+          ),
+        ).toBeLessThanOrEqual(1);
+      }),
+    );
   });
 });

@@ -44,12 +44,17 @@ export class RenderMemory {
     }
   }
 
-  /** Counts bytes until a matching release, refusing them before counting anything when they do not fit. */
-  reserve(bytes: number): void {
+  /** Throws what `reserve` throws when `bytes` more would not fit beside what is reserved, and counts nothing, so that a buffer can be granted only while the scratch work inside it still fits. */
+  ensure(bytes: number): void {
     checkBytes(bytes);
     if (bytes > this.maxRenderBytes - this.used) {
       throw new ResourceLimitError('max-render-bytes', 'The live render buffers exceed the render byte limit.');
     }
+  }
+
+  /** Counts bytes until a matching release, refusing them before counting anything when they do not fit. */
+  reserve(bytes: number): void {
+    this.ensure(bytes);
     this.used += bytes;
     this.peak = Math.max(this.peak, this.used);
   }

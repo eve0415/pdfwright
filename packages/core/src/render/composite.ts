@@ -1,5 +1,7 @@
 import type { Bounds } from './path.ts';
 
+import { bandPixels, intersectBounds } from './path.ts';
+
 type Srgb = readonly [red: number, green: number, blue: number, alpha: number];
 
 const BYTE = 255;
@@ -154,3 +156,216 @@ export const compositeKnockout = (rgba: Uint8ClampedArray, width: number, fill: 
     }
   }
 };
+
+/** A straight-alpha RGBA8 buffer over `box`, in the page's pixel coordinates: four bytes for each pixel of the box, rows top to bottom. */
+export interface Raster {
+  readonly rgba: Uint8ClampedArray;
+  readonly box: Bounds;
+}
+
+/** A soft mask's values, one byte for each pixel of `box`, rows top to bottom, and the value, from 0 to 255, it takes at every pixel outside `box`. */
+export interface CoverageMask {
+  readonly bytes: Uint8Array;
+  readonly box: Bounds;
+  readonly outside: number;
+}
+
+const checkRaster = ({ rgba, box }: Raster): void => {
+  if (rgba.length !== bandPixels(box) * 4) {
+    throw new RangeError('The RGBA buffer does not match its box.');
+  }
+};
+
+const checkMask = (mask: CoverageMask | undefined): void => {
+  if (mask !== undefined && (mask.bytes.length !== bandPixels(mask.box) || !Number.isInteger(mask.outside) || mask.outside < 0 || mask.outside > BYTE)) {
+    throw new RangeError('The mask does not match its box.');
+  }
+};
+
+const checkCoverage = (band: Bounds, coverage: Uint8Array): void => {
+  if (coverage.length !== bandPixels(band)) {
+    throw new RangeError('The coverage does not match its band.');
+  }
+};
+
+const maskAt = ({ bytes, box, outside }: CoverageMask, x: number, y: number): number =>
+  x < box.left || x >= box.right || y < box.top || y >= box.bottom ? outside : (bytes[(y - box.top) * (box.right - box.left) + x - box.left] ?? 0);
+
+// ISO 32000-1:2008, 11.3.7.2 and 11.6.4: an elementary object's shape multiplied by the soft mask's value, rounded half up to a byte, so that a mask value of 255 leaves the coverage as it is.
+const maskCoverage = (coverage: number, mask: number): number => Math.floor((coverage * mask + 127) / BYTE);
+
+// ISO 32000-1:2008, 11.3.6, Normal source-over of a byte-valued colour whose alpha is `source` out of 65,025 into the pixel from byte `at` on, rounded half up as compositeRun rounds.
+const sourceOver = (rgba: Uint8ClampedArray, at: number, source: number, red: number, green: number, blue: number): void => {
+  const sourceWeight = source * BYTE;
+  const backdropWeight = (rgba[at + 3] ?? 0) * (ALPHA_SCALE - source);
+  const weight = sourceWeight + backdropWeight;
+  const resultAlpha = roundByte(weight / ALPHA_SCALE);
+  rgba[at] = resultAlpha === 0 ? 0 : roundByte((red * sourceWeight + (rgba[at] ?? 0) * backdropWeight) / weight);
+  rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte((green * sourceWeight + (rgba[at + 1] ?? 0) * backdropWeight) / weight);
+  rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte((blue * sourceWeight + (rgba[at + 2] ?? 0) * backdropWeight) / weight);
+  rgba[at + 3] = resultAlpha;
+};
+
+/**
+ * The pixels a paint over `band` can change in a buffer over `box`: the band cut to the box, and also to the mask's box when the mask's outside value is 0.
+ * When nothing is left the bounds are empty, still ordered, with `right` at `left` or `bottom` at `top`.
+ */
+export const compositeArea = (box: Bounds, band: Bounds, mask: CoverageMask | undefined): Bounds => {
+  const area = intersectBounds(box, band);
+  return mask === undefined || mask.outside !== 0 ? area : intersectBounds(area, mask.box);
+};
+
+/**
+ * Composites a solid byte-valued sRGB colour through `coverage`, one byte per pixel of `band`, rows top to bottom, into `target` as compositeBand composites it, over the part of the band compositeArea gives and nowhere else.
+ * With a mask, each coverage byte c is first multiplied by the mask's value m at its pixel, ⌊(c × m + 127) / 255⌋, the outside value beyond the mask's box; a mask value of 255 composites as no mask does.
+ * Throws RangeError for a band or box that is not ordered integer bounds, a buffer, coverage or mask whose length does not match its bounds, or a mask outside value that is not a byte.
+ */
+export const compositeBandIn = (target: Raster, band: Bounds, coverage: Uint8Array, colour: Srgb, mask: CoverageMask | undefined): void => {
+  checkRaster(target);
+  checkCoverage(band, coverage);
+  checkMask(mask);
+  const [red, green, blue, alpha] = colour;
+  const { rgba, box } = target;
+  const area = compositeArea(box, band, mask);
+  const stride = band.right - band.left;
+  const boxWidth = box.right - box.left;
+  for (let y = area.top; y < area.bottom; y++) {
+    let at = ((y - box.top) * boxWidth + area.left - box.left) * 4;
+    let index = (y - band.top) * stride + area.left - band.left;
+    for (let x = area.left; x < area.right; x++) {
+      const shape = coverage[index] ?? 0;
+      const source = alpha * (mask === undefined ? shape : maskCoverage(shape, maskAt(mask, x, y)));
+      if (source !== 0) {
+        sourceOver(rgba, at, source, red, green, blue);
+      }
+      at += 4;
+      index++;
+    }
+  }
+};
+
+/**
+ * Composites per-pixel colours through `coverage` into `target` as compositeColours composites them, over the part of the band compositeArea gives and nowhere else, with each coverage byte multiplied by the mask as compositeBandIn multiplies it: `colours` holds four bytes for each pixel of the band, and `alpha`, from 0 to 255, is the paint's.
+ * Throws RangeError as compositeBandIn does, and for colours whose length is not four bytes for each pixel of the band.
+ */
+export const compositeColoursIn = (
+  target: Raster,
+  band: Bounds,
+  coverage: Uint8Array,
+  colours: Uint8Array,
+  alpha: number,
+  mask: CoverageMask | undefined,
+): void => {
+  checkRaster(target);
+  checkCoverage(band, coverage);
+  checkMask(mask);
+  if (colours.length !== coverage.length * 4) {
+    throw new RangeError('The colours do not match their band.');
+  }
+  const { rgba, box } = target;
+  const area = compositeArea(box, band, mask);
+  const stride = band.right - band.left;
+  const boxWidth = box.right - box.left;
+  for (let y = area.top; y < area.bottom; y++) {
+    let at = ((y - box.top) * boxWidth + area.left - box.left) * 4;
+    let index = (y - band.top) * stride + area.left - band.left;
+    for (let x = area.left; x < area.right; x++) {
+      const shape = coverage[index] ?? 0;
+      const source = (alpha * (mask === undefined ? shape : maskCoverage(shape, maskAt(mask, x, y))) * (colours[index * 4 + 3] ?? 0)) / BYTE;
+      if (source !== 0) {
+        sourceOver(rgba, at, source, colours[index * 4] ?? 0, colours[index * 4 + 1] ?? 0, colours[index * 4 + 2] ?? 0);
+      }
+      at += 4;
+      index++;
+    }
+  }
+};
+
+/**
+ * Composites the pixels of `source` inside `area` onto `target`, Normal source-over (ISO 32000-1:2008, 11.3.6), as compositeColoursIn composites per-pixel colours, the source pixels being the colours and the coverage 255 everywhere: a pixel whose own alpha is a composites at a source alpha of `alpha` × m × a / 255, m the mask's value at the pixel and 255 with no mask, and `alpha` from 0 to 255.
+ * Throws RangeError for an area that is not ordered integer bounds inside both boxes, a buffer or mask whose length does not match its box, or a mask outside value that is not a byte.
+ */
+export const compositeLayer = (target: Raster, source: Raster, area: Bounds, alpha: number, mask: CoverageMask | undefined): void => {
+  checkRaster(target);
+  checkRaster(source);
+  checkMask(mask);
+  bandPixels(area);
+  for (const box of [target.box, source.box]) {
+    if (
+      area.right > area.left &&
+      area.bottom > area.top &&
+      (area.left < box.left || area.top < box.top || area.right > box.right || area.bottom > box.bottom)
+    ) {
+      throw new RangeError('The layer area exceeds a buffer.');
+    }
+  }
+  const targetWidth = target.box.right - target.box.left;
+  const sourceWidth = source.box.right - source.box.left;
+  for (let y = area.top; y < area.bottom; y++) {
+    let at = ((y - target.box.top) * targetWidth + area.left - target.box.left) * 4;
+    let from = ((y - source.box.top) * sourceWidth + area.left - source.box.left) * 4;
+    for (let x = area.left; x < area.right; x++) {
+      const weight = (alpha * (mask === undefined ? BYTE : maskAt(mask, x, y)) * (source.rgba[from + 3] ?? 0)) / BYTE;
+      if (weight !== 0) {
+        sourceOver(target.rgba, at, weight, source.rgba[from] ?? 0, source.rgba[from + 1] ?? 0, source.rgba[from + 2] ?? 0);
+      }
+      at += 4;
+      from += 4;
+    }
+  }
+};
+
+/**
+ * Composites a fill and a stroke of one painting operator as one object, as compositeKnockout composites them, into `target` over the union of the two bands cut as compositeArea cuts a band, and through a soft mask as one object (ISO 32000-1:2008, 11.4.6, 11.6.4 and 11.7.4.4).
+ * The object has alpha αO = (1 − fs) αF + fs αS and premultiplied colour (1 − fs) αF F + fs αS S, fs being the stroke coverage, and under a mask value μ = m / 255 the result is μ O + (1 − μ αO) B over the backdrop B, never the two parts' coverages each multiplied by the mask, rounded once, half up.
+ * At m = 255 every weight is 255 times compositeKnockout's, so the bytes are compositeKnockout's; a pixel whose mask value is 0 is left as it is.
+ * Throws RangeError as compositeBandIn does, for either part.
+ */
+export const compositeKnockoutIn = (target: Raster, fill: KnockoutPart, stroke: KnockoutPart, mask: CoverageMask | undefined): void => {
+  checkRaster(target);
+  checkCoverage(fill.band, fill.coverage);
+  checkCoverage(stroke.band, stroke.coverage);
+  checkMask(mask);
+  const { rgba, box } = target;
+  const band = {
+    left: Math.min(fill.band.left, stroke.band.left),
+    top: Math.min(fill.band.top, stroke.band.top),
+    right: Math.max(fill.band.right, stroke.band.right),
+    bottom: Math.max(fill.band.bottom, stroke.band.bottom),
+  };
+  const area = compositeArea(box, band, mask);
+  const boxWidth = box.right - box.left;
+  const [fillRed, fillGreen, fillBlue, fillAlpha] = fill.colour;
+  const [strokeRed, strokeGreen, strokeBlue, strokeAlpha] = stroke.colour;
+  // The weights are out of 255² × 65,025, the scale at which a mask value of 255 leaves the object's alpha whole.
+  const scale = BYTE * BYTE * ALPHA_SCALE;
+  for (let y = area.top; y < area.bottom; y++) {
+    let at = ((y - box.top) * boxWidth + area.left - box.left) * 4;
+    for (let x = area.left; x < area.right; x++, at += 4) {
+      const masked = mask === undefined ? BYTE : maskAt(mask, x, y);
+      const fillSource = fillAlpha * coverageAt(fill, x, y);
+      const strokeShape = coverageAt(stroke, x, y);
+      if (masked === 0 || (fillSource === 0 && strokeAlpha * strokeShape === 0)) {
+        continue;
+      }
+      // The fill's and the stroke's shares of the object's alpha, out of 255 × 65,025.
+      const fillPart = (BYTE - strokeShape) * fillSource;
+      const strokePart = strokeShape * strokeAlpha * BYTE;
+      const fillWeight = BYTE * masked * fillPart;
+      const strokeWeight = BYTE * masked * strokePart;
+      const backdropWeight = (rgba[at + 3] ?? 0) * (scale - masked * (fillPart + strokePart));
+      const weight = fillWeight + strokeWeight + backdropWeight;
+      const resultAlpha = roundByte(weight / scale);
+      const red = rgba[at] ?? 0;
+      const green = rgba[at + 1] ?? 0;
+      const blue = rgba[at + 2] ?? 0;
+      rgba[at] = resultAlpha === 0 ? 0 : roundByte((fillRed * fillWeight + strokeRed * strokeWeight + red * backdropWeight) / weight);
+      rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte((fillGreen * fillWeight + strokeGreen * strokeWeight + green * backdropWeight) / weight);
+      rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte((fillBlue * fillWeight + strokeBlue * strokeWeight + blue * backdropWeight) / weight);
+      rgba[at + 3] = resultAlpha;
+    }
+  }
+};
+
+/** The luminosity of a byte-valued RGB colour as a byte, 0.30 R + 0.59 G + 0.11 B rounded half up (ISO 32000-1:2008, 11.5.3, NOTE 3). */
+export const luminosityByte = (red: number, green: number, blue: number): number => Math.floor((30 * red + 59 * green + 11 * blue + 50) / 100);

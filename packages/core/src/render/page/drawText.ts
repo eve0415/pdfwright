@@ -172,6 +172,8 @@ export class TextDrawer {
   private readonly work: OutlineWork = { points: 0, components: 0 };
   private cache = new GlyphOutlineCache();
   private fonts = new Map<string, FontEntry>();
+  // The key of the entry last in the map's order, so that using it again moves nothing.
+  private lastFont: string | undefined;
   private revision: number;
 
   constructor(
@@ -194,6 +196,7 @@ export class TextDrawer {
       this.revision = revision;
       this.cache = new GlyphOutlineCache();
       this.fonts = new Map();
+      this.lastFont = undefined;
       this.programs.dropUnpinned();
     }
   }
@@ -244,9 +247,12 @@ export class TextDrawer {
   private entry(font: FontModel): FontEntry {
     const known = this.fonts.get(font.key);
     if (known !== undefined) {
-      // A hit moves the entry to the end of the map's order, which is the order of use.
-      this.fonts.delete(font.key);
-      this.fonts.set(font.key, known);
+      // A hit moves the entry to the end of the map's order, which is the order of use, unless it is already there.
+      if (this.lastFont !== font.key) {
+        this.fonts.delete(font.key);
+        this.fonts.set(font.key, known);
+        this.lastFont = font.key;
+      }
       return known;
     }
     if (this.fonts.size >= MAX_KEPT_FONTS) {
@@ -299,6 +305,7 @@ export class TextDrawer {
       this.provided.set(font.key, given);
     }
     this.fonts.set(font.key, entry);
+    this.lastFont = font.key;
     return entry;
   }
 

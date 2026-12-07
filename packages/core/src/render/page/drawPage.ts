@@ -1,27 +1,41 @@
-import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent } from '../../content/interpreter.ts';
+import type { DrawEvent, DrawGlyph, DrawShape, PaintEvent, SoftMask } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
+import type { PdfStream } from '../../font/fontValues.ts';
+import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 import type { Clip } from '../clip.ts';
-import type { RenderColours } from '../colour/renderColour.ts';
-import type { DevicePath, PathSegment, Point } from '../path.ts';
+import type { LuminosityGroup, RenderColours } from '../colour/renderColour.ts';
+import type { CoverageMask } from '../composite.ts';
+import type { Bounds, DevicePath, PathSegment, Point } from '../path.ts';
+import type { FrameEntry, Frames, MaskBuild } from '../transparency/frames.ts';
+import type { MaskState, SoftMasks } from '../transparency/softMasks.ts';
+import type { TransferReading, TransferTables } from '../transparency/transfer.ts';
 import type { ClipChain } from './clipChain.ts';
 import type { TextDrawer } from './drawText.ts';
 import type { FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColours, Srgb } from './paintColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
-import { FILLING_MODES, STROKING_MODES, paintAlpha } from '../../content/interpreter.ts';
+import { FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
 import { multiply } from '../../content/matrix.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
+import { dictionaryOf } from '../../font/fontValues.ts';
+import { nameIs } from '../../object/nameBytes.ts';
+import { pdfName } from '../../object/pdfObject.ts';
+import { luminosityByte } from '../composite.ts';
 import { drawImage } from '../image/drawImage.ts';
 import { ImageReads } from '../image/imageReads.ts';
 import { inverse } from '../inverseMatrix.ts';
+import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
+import { DISCARD, FRAME_CHARGE_BYTES, alphaByte, clampAlpha } from '../transparency/frames.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES } from '../transparency/softMasks.ts';
 
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
+import { GlyphUnion } from './glyphUnion.ts';
 import { GeometryError, fillDevicePath } from './pageRender.ts';
 import { FUNCTION_LIMITS, paintStream } from './paintColour.ts';
 import { namedReference, referenceSubject, resourceName } from './warningSubject.ts';
@@ -44,6 +58,25 @@ const BOX_GREY: Srgb = [204, 204, 204];
 
 const GLYPH_SPACE: Matrix = [1 / 1000, 0, 0, 1 / 1000, 0, 0];
 
+const TR = pdfName('TR').bytes;
+const BC = pdfName('BC').bytes;
+const CS = pdfName('CS').bytes;
+const GROUP = pdfName('Group').bytes;
+const RESOURCES = pdfName('Resources').bytes;
+const SUBTYPE = pdfName('Subtype').bytes;
+
+/** The reason a soft mask fails with when its group stream has a Subtype other than Form, or, for S Luminosity, its Group dictionary, group colour space or resources cannot be read, and the error carries no reason of its own. */
+const MASK_GROUP_REASON = 'soft-mask-group';
+
+/** The reason a soft mask fails with when its S is neither Alpha nor Luminosity. */
+const MASK_SUBTYPE_REASON = 'soft-mask-subtype';
+
+/** The reason a soft mask fails with when its TR cannot be used and no error reason says why. */
+const MASK_TRANSFER_REASON = 'soft-mask-transfer';
+
+// Whether an error is one that fails a mask reading its group or its TR, as it fails an object.
+const unreadable = (error: unknown): error is ParseError | UnsupportedFeatureError => error instanceof ParseError || error instanceof UnsupportedFeatureError;
+
 // Why an error skips one object, or undefined when it ends the page.
 const skipped = (error: unknown): { readonly reason: string | undefined } | undefined => {
   if (error instanceof ResourceLimitError) {
@@ -55,13 +88,20 @@ const skipped = (error: unknown): { readonly reason: string | undefined } | unde
   return error instanceof GeometryError ? { reason: undefined } : undefined;
 };
 
+// The pixels a clip leaves, as whole pixels.
+const clipBounds = (clip: Clip): Bounds => (clip.mask === undefined ? pixelBounds(clip.rect) : intersectBounds(pixelBounds(clip.rect), clip.mask.bounds));
+
 const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [number, number, number, number]): DevicePath => {
   const at = (x: number, y: number): Point => ({ x: a * x + c * y + e, y: b * x + d * y + f });
   const edge = (x: number, y: number): PathSegment => ({ kind: 'line', end: at(x, y) });
   return { subpaths: [{ start: at(left, bottom), segments: [edge(right, bottom), edge(right, top), edge(left, top)], closed: true }], fillRule: 'nonzero' };
 };
 
-const byte = (alpha: number): number => Math.round(alpha * 255);
+// The subject a group is warned of under and the words that name it: the event names no stream that holds the group, so the groups with no object number are one subject.
+const groupNames = (event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): readonly [subject: string, group: string] =>
+  event.reference === undefined
+    ? ['group', 'transparency groups with no object number are']
+    : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
 
 // A colour and its alpha from 0 to 255.
 interface Part {
@@ -69,7 +109,13 @@ interface Part {
   readonly alpha: number;
 }
 
-const part = (colour: Srgb | undefined, alpha: number): Part | undefined => (colour === undefined ? undefined : { colour, alpha: byte(alpha) });
+// The subject a soft mask is warned of under, its group's reference.
+const maskSubject = (mask: SoftMask): string => (mask.group === undefined ? 'soft-mask' : referenceSubject(mask.group));
+
+// The words that name a soft mask in a warning.
+const maskWords = (mask: SoftMask): string => (mask.group === undefined ? 'a soft mask' : `the soft mask whose group is ${referenceSubject(mask.group)}`);
+
+const part = (colour: Srgb | undefined, alpha: number): Part | undefined => (colour === undefined ? undefined : { colour, alpha: alphaByte(alpha) });
 
 // The parts of a paint drawn, either of them undefined when the paint does not draw it.
 interface PaintParts {
@@ -88,6 +134,8 @@ interface GlyphPaint {
 /** What the draw handler of one renderPage call draws with. */
 export interface PageDrawerParts {
   readonly surface: FillSurface;
+  /** The call's frames, whose target is the surface's. */
+  readonly frames: Frames;
   readonly device: Matrix;
   readonly root: Clip;
   readonly chain: ClipChain;
@@ -97,28 +145,40 @@ export interface PageDrawerParts {
   readonly document: DocumentInternals;
   readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
   readonly maxCoefficientBytes: number;
+  /** The call's soft masks, which the frames keep each mask built in. */
+  readonly masks: SoftMasks;
+  /** The call's transfer tables, which a soft mask's TR is read through. */
+  readonly transfers: TransferTables;
+  /** The page's resources, which a soft mask's group with no Resources of its own is drawn against (ISO 32000-1:2008, 7.8.3). */
+  readonly pageResources: () => PdfDictionaryEntries | undefined;
 }
 
 /**
- * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip, folding the enclosing groups' alpha into the paint's, so that a transparency group's content is drawn directly, and discards every event between `begin-soft-mask` and `begin-tiling` and their ends, nesting included.
- * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides or a soft mask or tiling cell holds: a group as it begins, a soft mask or blend mode at each paint it applies to.
- * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason; everything else ends the call.
+ * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`). A transparency group whose alpha, clamped to 0 to 1, is below 1, or whose soft mask is built, is composited as a unit through a buffer of its own; one at alpha 1 with no soft mask built, or whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing. It discards every event between `begin-tiling` and `end-tiling`, nesting included.
+ * A soft mask (ISO 32000-1:2008, 11.6.5.2) is built where gs sets it: its group is drawn into a frame over the pixels the clip in force at the gs and the group's own clip leave, opaque in the backdrop colour BC for S Luminosity and transparent for S Alpha, and reduced at its end to a byte a pixel through its transfer function, which it keeps until the content interpreter drops it. Each paint and group under it is composited with its coverage multiplied by the mask (11.6.4.3), except an image whose own SMask replaces it (Table 89); an image with a Mask stream or a colour key is composited through it, its own mask, part of its shape (11.6.4.2), multiplied in. A mask fails, its content discarded and the paints and groups under it drawn unmasked, when its S is neither Alpha nor Luminosity, its group's Subtype is present and not Form, its TR cannot be used, the node of its group's own clip has failed, the render memory refuses its frame, or a limit bounding one object or a ParseError or UnsupportedFeatureError meets it as it begins; it fails too, with nothing under it drawn, when the node of the clip in force at its gs has failed before it or fails as it begins, which is looked up before anything else of the mask is read, so that such a mask, charged its frame before the lookup, reads, charges and warns of nothing more; the reason it fails with is that of the limit or error where it carries one, for a clip node that failed before the reason that node failed with, `soft-mask-subtype` for its S, `soft-mask-transfer` for a TR that cannot be used, and else `soft-mask-group`, for a group stream whose Subtype is not Form or, for S Luminosity, whose Group dictionary, group colour space or resources cannot be read. A mask whose clip node failed with no reason of its own, such as for a device coordinate that is not finite, fails without one. A mask whose G is not a stream is never begun: nothing of it is built or charged, and the paints under it are drawn unmasked with a warning that has no reason.
+ * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except for a paint or group optional content hides, in content a tiling cell, a group that draws nothing or a failed mask discards, and under a soft mask whose clip in force at its gs failed, which draws nothing: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never begun, at each paint or group it applies to, a group under a mask never begun being warned of under its own subject, and a blend mode, at each paint or group it applies to; a luminosity soft mask's group whose CS is absent or a space such a group cannot use, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`. A soft mask set outside discarded content is begun, built and warned of wherever optional content hides the gs that sets it, such as in hidden marked content or in a hidden form that is not a transparency group.
+ * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason, and so is a group whose clip node fails so as it begins, under its begin event's sequence, and a soft mask whose clip in force at its gs fails so as the mask begins, under its begin event's sequence, the mask failing with the reason and nothing under that clip drawn; everything else ends the call.
  * Each glyph of a text paint is its own object: one that fails so is skipped alone and the other glyphs are drawn, with one `paint-not-drawn` for each reason glyphs of the paint were skipped for, whose subject is the paint's sequence and the position of the first glyph skipped for that reason, `<sequence>:<position>`. A glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font key and glyph index in the program.
  */
 export class PageDrawer {
   readonly page: PageRender;
   private readonly parts: PageDrawerParts;
-  private suppressed = 0;
   private clip: Clip;
+  // The soft masks that failed for the clip in force at their gs: every paint and group under one lies under that failed clip and draws nothing, so none of them is warned of for the mask. Held weakly, for the call.
+  private readonly lostMasks = new WeakSet<SoftMask>();
+  // The paints of the d1 glyph being shown under a soft mask, united so that the mask applies to the glyph once.
+  private readonly glyphs: GlyphUnion;
 
   constructor(parts: PageDrawerParts) {
     this.parts = parts;
     this.clip = parts.root;
+    this.glyphs = new GlyphUnion(parts.frames, parts.surface);
     const { surface, colours, document, warn, paints, maxCoefficientBytes } = parts;
     // The getter reads the clip of the paint being drawn.
     const clipOf = (): Clip => this.clip;
     this.page = {
       target: surface.target,
+      unmasked: parts.frames.unmasked,
       get clip() {
         return clipOf();
       },
@@ -138,36 +198,393 @@ export class PageDrawer {
 
   /** Handles one draw event; never stops the interpretation. */
   draw(event: DrawEvent): undefined {
-    const { warn } = this.parts;
+    const { glyphs } = this;
+    glyphs.hold();
+    try {
+      this.handle(event);
+    } finally {
+      glyphs.release();
+    }
+    return undefined;
+  }
+
+  private handle(event: DrawEvent): undefined {
+    const { frames } = this.parts;
+    // A d1 glyph's paints are composited at the first event that is not a clip or another paint, which comes before the frame or the mask they are composited into changes: the soft mask's drop-soft-mask comes, at the latest, at the end of the content stream that set it.
+    if (event.kind !== 'clip' && event.kind !== 'paint') {
+      this.glyphs.flush();
+    }
     switch (event.kind) {
       case 'paint':
-        if (this.suppressed === 0 && !event.event.hidden) {
+        if (!frames.discarding && !event.event.hidden) {
           this.paint(event.event, event.shape, event.sequence);
         }
         return undefined;
-      case 'begin-group':
-        if (this.suppressed === 0 && !event.hidden && (event.alpha < 1 || event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout)) {
-          // The event names no stream that holds the group, so the groups with no object number are one subject.
-          const [subject, group] =
-            event.reference === undefined
-              ? ['group', 'transparency groups with no object number are']
-              : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
-          warn('transparency-approximated', subject, `${group} drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`);
+      case 'begin-group': {
+        // Every begin event pushes exactly one entry, whatever deciding it throws, so that its end event pops it.
+        let entry: FrameEntry = DISCARD;
+        try {
+          entry = this.groupEntry(event);
+        } finally {
+          frames.push(entry);
         }
         return undefined;
-      // A soft mask's group makes the mask and never paints the page (ISO 32000-1:2008, 11.6.5.2), so discarding it approximates nothing; each visible paint under the mask is warned of as it is drawn unmasked.
-      case 'begin-soft-mask':
-      case 'begin-tiling':
-        this.suppressed++;
+      }
+      case 'begin-soft-mask': {
+        let entry: FrameEntry = DISCARD;
+        try {
+          entry = this.maskEntry(event);
+        } finally {
+          frames.push(entry);
+        }
         return undefined;
+      }
+      case 'begin-tiling':
+        frames.push(DISCARD);
+        return undefined;
+      case 'drop-soft-mask':
+        this.parts.masks.drop(event.begin);
+        return undefined;
+      case 'end-group':
       case 'end-soft-mask':
       case 'end-tiling':
-        this.suppressed--;
+        frames.pop();
         return undefined;
       default:
-        // A clip is built at the next paint under it; the end of a group changes nothing drawn.
+        // A clip is built at the next paint under it.
         return undefined;
     }
+  }
+
+  // The entry a group pushes (ISO 32000-1:2008, 11.4): nothing drawn for a group optional content hides, inside discarded content or at alpha 0; a group at alpha 1 with no soft mask built drawn directly into the current frame, which Normal source-over, being associative, draws as compositing it would; any other a buffer of its own over the pixels its clip leaves, composited back at its alpha times the alpha folded since the innermost buffer.
+  // Every group that reaches a buffer's decision, below alpha 1 or through a built mask, is charged FRAME_CHARGE_BYTES before its clip is looked up, granted a buffer or not: one whose clip fails, whose box is empty or whose buffer would pass maxRenderBytes is charged too. A group hidden, discarded, at alpha 0, or at alpha 1 with no mask built looks nothing up and is charged nothing, so that a page whose groups are all of those is drawn and charged as without frames.
+  private groupEntry(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): FrameEntry {
+    const { frames, chain, warn } = this.parts;
+    if (frames.discarding || event.hidden) {
+      return DISCARD;
+    }
+    // ISO 32000-1:2008, 11.3.7.2 gives every shape and opacity input the range 0 to 1, so the group's alpha is clamped to it.
+    const alpha = clampAlpha(event.alpha);
+    // A group under a mask lost with its clip draws nothing, so it is warned of neither for its mask nor for how it is composited; it is decided and charged as any other.
+    const lost = event.softMask !== undefined && this.lostMasks.has(event.softMask);
+    const maskState = event.softMask === undefined ? undefined : this.parts.masks.stateOf(event.softMask);
+    if (alpha === 0) {
+      // A Normal, unmasked, non-knockout group at alpha 0 draws nothing, as compositing it would, so only what the group would approximate drawn otherwise is warned of.
+      const approximated = this.groupApproximations(event, maskState === undefined);
+      if (!lost && approximated.length > 0) {
+        const [subject, group] = groupNames(event);
+        warn('transparency-approximated', subject, `${group} drawn as nothing at alpha 0, ${approximated.join(', ')}`);
+      }
+      return DISCARD;
+    }
+    const mask = maskState?.kind === 'built' ? maskState.coverage : undefined;
+    if (event.softMask !== undefined && maskState?.kind === 'failed' && !lost) {
+      this.maskFailed(event.softMask, maskState);
+    }
+    if (alpha === 1 && mask === undefined) {
+      if (!lost && (event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout)) {
+        this.groupWarning(event);
+      }
+      return { kind: 'direct', alpha };
+    }
+    currentMeter().charge(FRAME_CHARGE_BYTES);
+    let clip: Clip | 'failed';
+    try {
+      clip = chain.clipFor(event.state.drawClip);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      const detail = `group ${String(event.sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
+      warn('paint-not-drawn', String(event.sequence), detail, skip.reason);
+      return DISCARD;
+    }
+    if (clip === 'failed') {
+      return DISCARD;
+    }
+    let box = intersectBounds(pixelBounds(clip.rect), frames.box);
+    if (clip.mask !== undefined) {
+      box = intersectBounds(box, clip.mask.bounds);
+    }
+    // ISO 32000-1:2008, 11.6.5.2: outside its box a mask takes its outside value, so the group shows there unless that value is 0.
+    if (mask !== undefined && mask.outside === 0) {
+      box = intersectBounds(box, mask.box);
+    }
+    if (bandPixels(box) === 0) {
+      return DISCARD;
+    }
+    let entry: FrameEntry;
+    try {
+      entry = frames.groupEntry(box, alphaByte(frames.folded * alpha), mask);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      // Drawn directly, the group's alpha folded into its paints: Normal source-over is associative, so only overlaps inside the group differ.
+      const [subject, group] = groupNames(event);
+      const also = this.groupApproximations(event, false)
+        .map(words => `, ${words}`)
+        .join('');
+      warn(
+        'transparency-approximated',
+        `${subject}:buffer`,
+        `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass maxRenderBytes${also}`,
+        skip.reason,
+      );
+      return { kind: 'direct', alpha };
+    }
+    const approximated = this.groupApproximations(event, maskState === undefined);
+    if (approximated.length > 0) {
+      const [subject, group] = groupNames(event);
+      warn('transparency-approximated', subject, `${group} composited as a unit at its alpha, ${approximated.join(', ')}`);
+    }
+    return entry;
+  }
+
+  // What drawing a group composited as a unit approximates: a knockout group drawn as a non-knockout one (11.4.6), a blend mode drawn as Normal (11.3.5) and a soft mask that was never begun, as one whose G is not a stream.
+  private groupApproximations(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>, masked: boolean): Array<string> {
+    const approximated: Array<string> = [];
+    if (event.knockout) {
+      approximated.push('as a non-knockout group');
+    }
+    if (event.blendMode !== 'Normal') {
+      approximated.push(`under Normal in place of the blend mode ${event.blendMode}`);
+    }
+    if (masked && event.softMask !== undefined) {
+      approximated.push('without its soft mask');
+    }
+    return approximated;
+  }
+
+  private groupWarning(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): void {
+    const [subject, group] = groupNames(event);
+    this.parts.warn(
+      'transparency-approximated',
+      subject,
+      `${group} drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`,
+    );
+  }
+
+  // The entry a soft mask's group pushes (ISO 32000-1:2008, 11.6.5.2): nothing drawn inside discarded content, else a frame its content is drawn into and reduced to the mask when it ends, or nothing drawn for a mask that fails, whose paints are drawn unmasked.
+  private maskEntry(event: Extract<DrawEvent, { readonly kind: 'begin-soft-mask' }>): FrameEntry {
+    const { frames, masks } = this.parts;
+    if (frames.discarding) {
+      return DISCARD;
+    }
+    currentMeter().charge(FRAME_CHARGE_BYTES);
+    try {
+      return this.buildMask(event);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      masks.fail(event.sequence, event.mask, skip.reason);
+      return DISCARD;
+    }
+  }
+
+  private buildMask(event: Extract<DrawEvent, { readonly kind: 'begin-soft-mask' }>): FrameEntry {
+    const { frames, masks, chain, colours, transfers, warn } = this.parts;
+    const { mask, sequence } = event;
+    // Every paint and group the mask applies to lies inside the clip in force at the gs that set it, so that clip is looked up first: when it has failed or fails now, nothing under it is drawn, and nothing more of the mask is read, charged or warned of.
+    const applied = this.appliedClip(event);
+    if (applied === undefined) {
+      return DISCARD;
+    }
+    if (applied === 'failed') {
+      masks.fail(sequence, mask, chain.failureOf(event.clip));
+      this.lostMasks.add(mask);
+      return DISCARD;
+    }
+    const subject = maskSubject(mask);
+    // Table 144: S is Alpha or Luminosity.
+    const luminosity = mask.subtype === 'Luminosity';
+    if (!luminosity && mask.subtype !== 'Alpha') {
+      masks.fail(sequence, mask, MASK_SUBTYPE_REASON);
+      return DISCARD;
+    }
+    // Table 144: G is a transparency group XObject, which ISO 32000-1:2008, 8.10.2, Table 95 gives the Subtype Form; a G whose Subtype is absent is read as one.
+    const subtype = this.formEntry(event.form, SUBTYPE);
+    if (subtype.kind === 'failed') {
+      masks.fail(sequence, mask, subtype.reason);
+      return DISCARD;
+    }
+    if (subtype.value !== undefined && !(subtype.value.kind === 'name' && nameIs(subtype.value.bytes, 'Form'))) {
+      masks.fail(sequence, mask, MASK_GROUP_REASON);
+      return DISCARD;
+    }
+    let transfer: TransferReading;
+    try {
+      transfer = transfers.read(mask.dictionary.get(TR));
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      masks.fail(sequence, mask, error.reason ?? MASK_TRANSFER_REASON);
+      return DISCARD;
+    }
+    if (transfer.kind === 'refused') {
+      masks.fail(sequence, mask, transfer.reason ?? MASK_TRANSFER_REASON);
+      return DISCARD;
+    }
+    if (transfer.named) {
+      warn(
+        'transparency-approximated',
+        `${subject}:TR`,
+        `${maskWords(mask)} reads its transfer function, a name other than Identity and Default, as the identity`,
+      );
+    }
+    const { table } = transfer;
+    let colourMode = frames.frame.colourMode;
+    let backdrop: readonly [number, number, number] = [0, 0, 0];
+    // 11.6.5.2: outside the group's bounding box the mask is the transfer function of 0 for Alpha, and of the backdrop's luminosity for Luminosity.
+    let outside = table[0] ?? 0;
+    if (luminosity) {
+      const entry = this.formEntry(event.form, GROUP);
+      if (entry.kind === 'failed') {
+        masks.fail(sequence, mask, entry.reason);
+        return DISCARD;
+      }
+      const group = dictionaryOf(entry.value);
+      let read: LuminosityGroup;
+      try {
+        read = colours.luminosityGroup(group?.get(CS), this.maskResources(event.form), mask.dictionary.get(BC));
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+        masks.fail(sequence, mask, error.reason ?? MASK_GROUP_REASON);
+        return DISCARD;
+      }
+      if (read.colourSpace === 'absent') {
+        warn(
+          'transparency-approximated',
+          `${subject}:CS`,
+          `${maskWords(mask)} has no group colour space, which a luminosity mask requires, so its group is read in DeviceGray, DeviceRGB and DeviceCMYK without calibration`,
+        );
+      } else if (read.colourSpace === 'unusable') {
+        warn(
+          'transparency-approximated',
+          `${subject}:CS`,
+          `${maskWords(mask)} has a group colour space that a luminosity mask's group cannot use, so its group is read in DeviceGray, DeviceRGB and DeviceCMYK without calibration and its backdrop colour as one grey`,
+        );
+      }
+      if (read.backdropReading === 'ignored') {
+        warn(
+          'transparency-approximated',
+          `${subject}:BC`,
+          `the backdrop colour of ${maskWords(mask)} is not a number for each component of its group colour space, so it is the colour space's initial colour`,
+        );
+      }
+      colourMode = read.mode;
+      backdrop = [(read.backdrop >> 16) & 0xff, (read.backdrop >> 8) & 0xff, read.backdrop & 0xff];
+      outside = table[luminosityByte(backdrop[0], backdrop[1], backdrop[2])] ?? 0;
+    }
+    // Nothing of the mask's group lies outside the group's own clip, its BBox (ISO 32000-1:2008, 8.10.2, Table 95), outside which the mask takes its outside value (11.6.5.2).
+    const own = chain.clipFor(event.state.drawClip);
+    if (own === 'failed') {
+      masks.fail(sequence, mask, chain.failureOf(event.state.drawClip));
+      return DISCARD;
+    }
+    const box = intersectBounds(intersectBounds(frames.box, clipBounds(applied)), clipBounds(own));
+    const build: MaskBuild = { mask, begin: sequence, luminosity, table, outside, backdrop, colourMode };
+    if (bandPixels(box) === 0) {
+      currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
+      masks.hold(sequence, mask, KEPT_MASK_RECORD_BYTES);
+      masks.keep(sequence, { bytes: new Uint8Array(0), box, outside });
+      return DISCARD;
+    }
+    return frames.maskEntry(box, build);
+  }
+
+  // The clip in force at the gs that set a soft mask, or undefined when its node fails as the mask begins, passing a limit bounding one object or meeting a ParseError, an UnsupportedFeatureError or a GeometryError: every paint and group the mask applies to lies under that node, so none of them is drawn or reaches a warning of its own, and this one warning, under the begin event's sequence, says so; the mask fails with the reason of the failure.
+  // The mask group's own clip is looked up apart: when it fails, the mask fails, and the paints under it are drawn unmasked with the warning of a failed mask.
+  private appliedClip(event: Extract<DrawEvent, { readonly kind: 'begin-soft-mask' }>): Clip | 'failed' | undefined {
+    try {
+      return this.parts.chain.clipFor(event.clip);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      const detail = `soft mask ${String(event.sequence)} is not built, and nothing under the clip in force where it is set is drawn: ${error instanceof Error ? error.message : String(error)}`;
+      this.parts.warn('paint-not-drawn', String(event.sequence), detail, skip.reason);
+      this.parts.masks.fail(event.sequence, event.mask, skip.reason);
+      this.lostMasks.add(event.mask);
+      return undefined;
+    }
+  }
+
+  // An entry of a soft mask's group, or, when it cannot be read, the reason the mask fails with: the error's own, else MASK_GROUP_REASON.
+  private formEntry(
+    form: PdfStream,
+    key: Uint8Array,
+  ): { readonly kind: 'read'; readonly value: PdfObject | undefined } | { readonly kind: 'failed'; readonly reason: string } {
+    try {
+      return { kind: 'read', value: this.parts.document.objects.deref(form.dictionary.get(key)) };
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return { kind: 'failed', reason: error.reason ?? MASK_GROUP_REASON };
+    }
+  }
+
+  // The resources a soft mask's group is drawn against: its own, else the page's.
+  private maskResources(form: PdfStream): PdfDictionaryEntries | undefined {
+    return dictionaryOf(this.parts.document.objects.deref(form.dictionary.get(RESOURCES))) ?? this.parts.pageResources();
+  }
+
+  // The mask a paint under `softMask` is composited through: the mask built, or none, with a warning, for a mask that failed or was never begun, as one whose G is not a stream.
+  private maskOf(event: PaintEvent): CoverageMask | undefined {
+    const { softMask } = event.state;
+    if (softMask === undefined) {
+      return undefined;
+    }
+    const state = this.parts.masks.stateOf(softMask);
+    if (state?.kind === 'built') {
+      return state.coverage;
+    }
+    if (state?.kind === 'failed') {
+      this.maskFailed(softMask, state);
+      return undefined;
+    }
+    const { warn, document } = this.parts;
+    const { group } = softMask;
+    if (group === undefined) {
+      const stream = paintStream(document, event);
+      warn(
+        'transparency-approximated',
+        `soft-mask:${stream.key}`,
+        `a soft mask with no group is not applied in ${stream.description}, and the paints under it are drawn unmasked`,
+      );
+    } else {
+      warn(
+        'transparency-approximated',
+        referenceSubject(group),
+        `a soft mask is not applied, and the paints under the mask whose group is ${referenceSubject(group)} are drawn unmasked`,
+      );
+    }
+    return undefined;
+  }
+
+  // One warning for each mask group whose mask failed, with the reason of the error or limit behind it.
+  private maskFailed(mask: SoftMask, state: Extract<MaskState, { readonly kind: 'failed' }>): void {
+    const subject = maskSubject(mask);
+    this.parts.warn(
+      'transparency-approximated',
+      subject,
+      `a soft mask is not applied, and the paints under the mask whose group is ${subject} are drawn unmasked`,
+      state.reason,
+    );
+  }
+
+  // The alpha a paint's space at an index is drawn at: its own alpha constant, clamped to 0 to 1 (ISO 32000-1:2008, 11.3.7.2), times the alpha folded since the innermost frame with a buffer (11.6.4.4).
+  private alphaOf(event: Pick<PaintEvent, 'kind' | 'state'>, index: number): number {
+    return clampAlpha(ownPaintAlpha(event, index)) * this.parts.frames.folded;
   }
 
   private paint(event: PaintEvent, shape: DrawShape, sequence: number): void {
@@ -175,14 +592,24 @@ export class PageDrawer {
     if (event.kind === 'clip') {
       return;
     }
+    // Only a path or glyphs joins the union of a d1 glyph's paints; anything else composites it first.
+    const joinable = shape.kind === 'path' || shape.kind === 'glyphs';
+    this.glyphs.prepare(event, joinable);
     try {
       const clip = this.parts.chain.clipFor(event.state.drawClip);
       if (clip === 'failed') {
         return;
       }
       this.clip = clip;
-      this.approximations(event);
-      this.dispatch(event, shape, sequence);
+      const { frames } = this.parts;
+      frames.paintMask = this.maskOf(event);
+      this.glyphs.enter(event, joinable, frames.paintMask);
+      try {
+        this.blendWarning(event);
+        this.dispatch(event, shape, sequence);
+      } finally {
+        frames.paintMask = undefined;
+      }
     } catch (error: unknown) {
       const skip = skipped(error);
       if (skip === undefined) {
@@ -193,34 +620,22 @@ export class PageDrawer {
     }
   }
 
-  private approximations(event: PaintEvent): void {
-    const { warn, document } = this.parts;
+  // The surface the paint being drawn is drawn into: the d1 glyph union's while a run of it is open.
+  private get surface(): FillSurface {
+    return this.glyphs.open ? this.glyphs.surface : this.parts.surface;
+  }
+
+  private blendWarning(event: PaintEvent): void {
     const { state } = event;
-    if (state.softMask !== undefined) {
-      const { group } = state.softMask;
-      if (group === undefined) {
-        const stream = paintStream(document, event);
-        warn(
-          'transparency-approximated',
-          `soft-mask:${stream.key}`,
-          `a soft mask with no group is not applied in ${stream.description}, and the paints under it are drawn unmasked`,
-        );
-      } else {
-        warn(
-          'transparency-approximated',
-          referenceSubject(group),
-          `a soft mask is not applied, and the paints under the mask whose group is ${referenceSubject(group)} are drawn unmasked`,
-        );
-      }
-    }
     // ISO 32000-1:2008, 11.3.5: the interpreter reads Compatible as Normal.
     if (state.blendMode !== 'Normal') {
-      warn('transparency-approximated', state.blendMode, `the blend mode ${state.blendMode} is drawn as Normal`);
+      this.parts.warn('transparency-approximated', state.blendMode, `the blend mode ${state.blendMode} is drawn as Normal`);
     }
   }
 
   private dispatch(event: PaintEvent, shape: DrawShape, sequence: number): void {
-    const { surface, device, paints } = this.parts;
+    const { device, paints } = this.parts;
+    const { surface } = this;
     const { clip } = this;
     const { state } = event;
     switch (shape.kind) {
@@ -248,7 +663,7 @@ export class PageDrawer {
           paint: event,
           shape,
           toDevice: multiply(state.ctm, device),
-          alpha: byte(paintAlpha(event, 0)),
+          alpha: alphaByte(this.alphaOf(event, 0)),
           fill: event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined,
         });
         return;
@@ -263,7 +678,7 @@ export class PageDrawer {
         const { width, height } = surface.target;
         const area = box === undefined ? quad([1, 0, 0, 1, 0, 0], [0, 0, width, height]) : quad(multiply(state.ctm, device), box);
         this.shadingWarning(event, shape);
-        fillDevicePath(surface, area, undefined, clip, colour, byte(paintAlpha(event, 0)));
+        fillDevicePath(surface, area, undefined, clip, colour, alphaByte(this.alphaOf(event, 0)));
         return;
       }
     }
@@ -290,14 +705,14 @@ export class PageDrawer {
   // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", so a stroke in a d1 glyph procedure, and in the forms and glyph procedures it runs, is drawn with the text's fill colour at the fill alpha, as Ghostscript 10.05.1 and Poppler 25.03 draw it in every render mode and MuPDF 1.25.1 in render mode 0, and its stroke space is not resolved.
   private partsOf(event: PaintEvent, fills: boolean, strokeIndex: number | undefined): PaintParts {
     const { paints } = this.parts;
-    const fill = fills ? part(paints.colourOf(event, 0), paintAlpha(event, 0)) : undefined;
+    const fill = fills ? part(paints.colourOf(event, 0), this.alphaOf(event, 0)) : undefined;
     if (strokeIndex === undefined) {
       return { fill, stroke: undefined };
     }
     if (event.context.colour !== 'd1-glyph') {
-      return { fill, stroke: part(paints.colourOf(event, strokeIndex), paintAlpha(event, strokeIndex)) };
+      return { fill, stroke: part(paints.colourOf(event, strokeIndex), this.alphaOf(event, strokeIndex)) };
     }
-    return { fill, stroke: fills ? fill : part(paints.fillOf(event), paintAlpha({ kind: 'fill', state: event.state }, 0)) };
+    return { fill, stroke: fills ? fill : part(paints.fillOf(event), this.alphaOf({ kind: 'fill', state: event.state }, 0)) };
   }
 
   // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, and 2 and 6 fill and stroke each glyph as one object (11.7.4.4).
@@ -344,7 +759,8 @@ export class PageDrawer {
 
   // One glyph as its own object. A glyph drawn as a box is filled grey once, at the larger of the alphas of the parts the render mode paints whose colour draws, the fill's alpha for the fill and the stroke's for the stroke: a /None Separation or a colour that cannot be resolved draws no box for its part (ISO 32000-1:2008, 8.6.6.4).
   private glyph(event: PaintEvent, glyph: DrawGlyph, paint: GlyphPaint): void {
-    const { surface, device, text } = this.parts;
+    const { device, text } = this.parts;
+    const { surface } = this;
     const { clip } = this;
     const shape = text.shape(glyph);
     const toGlyph = multiply(GLYPH_SPACE, glyph.matrix);

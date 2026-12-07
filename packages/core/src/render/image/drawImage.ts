@@ -1,7 +1,7 @@
 import type { DrawShape, PaintEvent } from '../../content/interpreter.ts';
 import type { Matrix } from '../../content/matrix.ts';
 import type { ColourConverter, RenderSpace, SampleRowConverter } from '../colour/renderColour.ts';
-import type { PageRender, PartCoverage } from '../page/pageRender.ts';
+import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Srgb } from '../page/paintColour.ts';
 import type { Bounds, Point } from '../path.ts';
 import type { CellGrid, Span } from './boxReducer.ts';
@@ -45,7 +45,6 @@ const IMAGE_LIMITS: ReadonlySet<string> = new Set([
   'max-row-bytes',
   'max-decode-steps',
   'max-scans',
-  'max-output-bytes',
   'max-render-bytes',
   'render-filter-stages',
 ]);
@@ -296,9 +295,15 @@ const sampleAlpha = (plane: Plane, u: number, v: number, axes: Axes, x: number, 
   return (1 - fx) * (1 - fy) * at(x0, y0) + fx * (1 - fy) * at(x1, y0) + (1 - fx) * fy * at(x0, y1) + fx * fy * at(x1, y1);
 };
 
-// Samples the planes at each pixel centre of the coverage band through the inverse of the image matrix and composites each row at the paint's alpha through the coverage, charging the band's pixels first as cells; a stencil mask's colour is `fill`.
+/**
+ * Whether an image's own mask overrides the soft mask of the graphics state: only an SMask its plan honours, an entry ignored as written not counting (ISO 32000-1:2008, Table 89, SMask: "If present, this entry shall override the current soft mask in the graphics state"). A Mask stream and a colour key Mask are part of the image's shape (11.6.4.2), multiplied with the graphics state's soft mask, through which they, a stencil mask and an image with no mask are composited.
+ */
+export const ownMaskOverrides = (plan: Pick<ImagePlan, 'mask'>): boolean => plan.mask !== undefined && !plan.mask.stencil;
+
+// Samples the planes at each pixel centre of the coverage band through the inverse of the image matrix and composites each row at the paint's alpha through the coverage, charging the band's pixels first as cells, into `target`; a stencil mask's colour is `fill`.
 const composite = (
   page: PageRender,
+  target: CompositeTarget,
   part: PartCoverage,
   toDevice: Matrix,
   fromDevice: Matrix,
@@ -336,7 +341,7 @@ const composite = (
         }
         colours[at + 3] = Math.min(255, Math.floor(opacity + 0.5));
       }
-      page.target.compositeColours({ left: band.left, top: y, right: band.right, bottom: y + 1 }, coverage.subarray(start, start + width), colours, alpha);
+      target.compositeColours({ left: band.left, top: y, right: band.right, bottom: y + 1 }, coverage.subarray(start, start + width), colours, alpha);
     }
   });
 };
@@ -693,7 +698,8 @@ const drawCovered = (
         }
         return false;
       }
-      composite(page, part, image.toDevice, fromDevice, image.alpha, colourPlane, maskPlane, space === undefined ? image.fill : undefined);
+      const target = ownMaskOverrides(plan) ? page.unmasked : page.target;
+      composite(page, target, part, image.toDevice, fromDevice, image.alpha, colourPlane, maskPlane, space === undefined ? image.fill : undefined);
       for (const failure of failures) {
         report(failure);
       }

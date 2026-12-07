@@ -1,5 +1,5 @@
 {
-  "revision": 5,
+  "revision": 6,
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
@@ -138,6 +138,27 @@
     "renderPage.nonNameFilter": 3053,
     "renderPage.nullDecodeParms": 11408,
     "renderPage.uncoveredImage": 2501,
-    "renderPage.tintTransformBuilds": 23903
+    "renderPage.tintTransformBuilds": 23903,
+    "renderPage.groupBuffer": 3940,
+    "renderPage.maskedGroup": 8211,
+    "renderPage.alphaMask": 4955,
+    "renderPage.maskedKnockout": 6717,
+    "renderPage.emptyMask": 4536,
+    "renderPage.lostMask": 5152,
+    "renderPage.emptyGroup": 3675,
+    "renderPage.luminosityMask": 5296,
+    "renderPage.iccLuminosityMask": 12105,
+    "renderPage.defaultGrayMask": 10139,
+    "renderPage.d1MaskUnion": 12464,
+    "renderPage.transferFunction": 84944,
+    "renderPage.failedTransfer": 70790,
+    "renderPage.stackLimitTransfer": 221712,
+    "renderPage.directTransfer": 80819,
+    "renderPage.stitchedTransfer": 98920,
+    "renderPage.filteredTransfer": 79321,
+    "renderPage.refusedDirectTransfer": 7525,
+    "renderPage.keptFailedTransfer": 71972,
+    "renderPage.directTransferPastBytes": 4214250,
+    "renderPage.transferPastBytes": 7635495
   }
 }
