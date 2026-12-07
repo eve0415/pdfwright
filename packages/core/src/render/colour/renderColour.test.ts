@@ -2006,6 +2006,30 @@ describe('chargedFunction', () => {
     expect(built(() => pdfReference(100, 0))).toStrictEqual({ charged: 15 + 10 + 4, cost: 192 + 16 + 10 + 96, outputs: [[0.4], [0.8]] });
   });
 
+  it('charges the values of an array that two subfunctions name as C1 once, however often the reader reads it', () => {
+    // 100 stitches the exponential functions 101 and 102, which both name the array 103 as C1, so that 0.25 gives 0.5 and 0.75 gives 0.625.
+    const objects: ReadonlyArray<TestObject> = [
+      { number: 100, body: '<</FunctionType 3/Domain[0 1]/Functions[101 0 R 102 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
+      { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1 103 0 R/N 1>>' },
+      { number: 102, body: '<</FunctionType 2/Domain[0 1]/C0[0.5]/C1 103 0 R/N 2>>' },
+      { number: 103, body: '[1]' },
+    ];
+    const result = inOperation(() => {
+      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      for (const { number } of objects) {
+        internals.objects.deref(pdfReference(number, 0));
+      }
+      const before = currentMeter().used;
+      const { fn } = chargedFunction(internals, pdfReference(100, 0));
+      return { charged: currentMeter().used - before, outputs: [fn([0.25]), fn([0.75])] };
+    });
+    // 100's 15 values, 101's and 102's 10 each, and 103's array and its number, 2, once; and 3 for the walk of the evaluation cost, one for each function object.
+    expect(result).toStrictEqual({ charged: 15 + 10 + 10 + 2 + 3, outputs: [[0.5], [0.625]] });
+  });
+
   it('throws a ParseError for a function object it cannot read', () => {
     expect(() => built(() => pdfReference(999, 0))).toThrow(ParseError);
   });
