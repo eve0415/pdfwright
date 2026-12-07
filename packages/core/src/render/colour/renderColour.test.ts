@@ -2206,14 +2206,21 @@ describe('device mode', () => {
   });
 });
 
-// The group of a luminosity soft mask whose Group dictionary has CS `space` and whose BC is `backdrop`, each written as PDF and left out when undefined, read against the page's resources.
-const groupOf = (
+interface ReadGroup {
+  readonly mode: ColourMode;
+  readonly colourSpace: string;
+  readonly backdrop: Array<number>;
+  readonly backdropReading: string;
+}
+
+// The group of a luminosity soft mask whose Group dictionary has CS `space` and whose BC is `backdrop`, each written as PDF and left out when undefined, read against the page's resources, with the kinds of the warnings reading it raised.
+const readGroup = (
   space: string | undefined,
   backdrop: string | undefined,
   resources = '',
   objects: ReadonlyArray<TestObject> = [],
   catalog = '',
-): { readonly mode: ColourMode; readonly colourSpace: string; readonly backdrop: Array<number>; readonly backdropReading: string } =>
+): { readonly group: ReadGroup; readonly warnings: Array<string> } =>
   withUses(
     {
       pages: [{ content: '0 0 1 1 re f', resources }],
@@ -2224,9 +2231,13 @@ const groupOf = (
       const holder = objectAt(internals, 200);
       const entries = holder.kind === 'dictionary' ? holder.entries : undefined;
       const group = colours.luminosityGroup(entries?.get(pdfName('CS').bytes), uses[0]?.resources, entries?.get(pdfName('BC').bytes));
-      return { ...group, backdrop: rgb(group.backdrop) };
+      return { group: { ...group, backdrop: rgb(group.backdrop) }, warnings: colours.warnings.map(warning => warning.kind) };
     },
   );
+
+// The group `readGroup` reads.
+const groupOf = (space: string | undefined, backdrop: string | undefined, resources = '', objects: ReadonlyArray<TestObject> = [], catalog = ''): ReadGroup =>
+  readGroup(space, backdrop, resources, objects, catalog).group;
 
 describe('luminosity groups', () => {
   const p3 = iccStream(100, 3, displayP3Bytes);
@@ -2358,5 +2369,59 @@ describe('luminosity group errors', () => {
       backdrop: [0, 0, 0],
       backdropReading: 'ignored',
     });
+  });
+});
+
+describe('luminosity groups in another mode', () => {
+  it('reads a group in its own mode whatever the mode is, and leaves the mode as it was, after a throw too', () => {
+    // An ICCBased space of N 4 whose profile cannot be used falls back to DeviceCMYK as the page converts it, through the built-in profile; DefaultRGB nests Pattern spaces 40 deep, past the 32 a space may nest.
+    const read = withUses(
+      {
+        pages: [{ content: '0 0 1 1 re f', resources: '/ColorSpace<</DefaultRGB 100 0 R>>' }],
+        objects: [...nested(40), { number: 300, body: streamBody('/N 4', '0000') }, { number: 200, body: `<</A[/ICCBased 300 0 R]/B[${C1}]>>` }],
+      },
+      (uses, colours, internals) => {
+        const holder = objectAt(internals, 200);
+        const entries = holder.kind === 'dictionary' ? holder.entries : undefined;
+        colours.mode = 'device-luminosity';
+        const group = colours.luminosityGroup(entries?.get(pdfName('A').bytes), uses[0]?.resources, entries?.get(pdfName('B').bytes));
+        const after = colours.mode;
+        // DeviceRGB is resolved in device mode first, where its Default space throws.
+        colours.mode = 'page';
+        let thrown: unknown;
+        try {
+          colours.luminosityGroup(pdfName('DeviceRGB'), uses[0]?.resources, undefined);
+        } catch (error: unknown) {
+          // The class and the reason that tells the failure apart.
+          thrown = error instanceof ResourceLimitError ? error.reason : error;
+        }
+        return { group: { ...group, backdrop: rgb(group.backdrop) }, after, afterThrow: colours.mode, thrown };
+      },
+    );
+    expect(read).toStrictEqual({
+      group: { mode: 'page', colourSpace: 'usable', backdrop: C1_BUILT_IN, backdropReading: 'read' },
+      after: 'device-luminosity',
+      afterThrow: 'page',
+      thrown: 'color-space-depth',
+    });
+  });
+
+  it('raises no warning for an excluded family, and each warning resolving the space raises once, though it is resolved in both modes', () => {
+    // DefaultRGB is an ICCBased space whose profile cannot be used and whose Alternate is CAL_RGB: it replaces DeviceRGB by another conversion, so it is resolved in device mode and then in page mode, warning of the profile each time.
+    expect([
+      readGroup('/Pattern', '[0.7]').warnings,
+      readGroup('[/Lab<</WhitePoint[0.9642 1 0.8249]>>]', '[0.7]').warnings,
+      readGroup('[/ICCBased 100 0 R]', '[0.7]', '', [iccStream(100, 2, grayProfile)]).warnings,
+      readGroup('/DeviceRGB', '[0.3 0.6 0.1]', '/ColorSpace<</DefaultRGB/DeviceGray>>').warnings,
+      readGroup('/DeviceRGB', '[0.3 0.6 0.1]', '/ColorSpace<</DefaultRGB[/ICCBased 100 0 R]>>', [
+        { number: 100, body: streamBody(`/N 3/Alternate${CAL_RGB}`, '0000') },
+      ]),
+    ]).toStrictEqual([
+      [],
+      [],
+      ['colour-space-unreadable'],
+      ['default-space-unusable'],
+      { group: { mode: 'page', colourSpace: 'usable', backdrop: [95, 154, 13], backdropReading: 'read' }, warnings: ['icc-profile-unusable'] },
+    ]);
   });
 });
