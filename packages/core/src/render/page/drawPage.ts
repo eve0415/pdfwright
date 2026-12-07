@@ -248,13 +248,16 @@ export class PageDrawer {
     const alpha = clampAlpha(event.alpha);
     // A group under a mask lost with its clip draws nothing, so it is warned of neither for its mask nor for how it is composited; it is decided and charged as any other.
     const lost = event.softMask !== undefined && this.lostMasks.has(event.softMask);
+    const maskState = event.softMask === undefined ? undefined : this.parts.masks.stateOf(event.softMask);
     if (alpha === 0) {
-      if (!lost) {
-        this.groupWarning(event);
+      // A Normal, unmasked, non-knockout group at alpha 0 draws nothing, as compositing it would, so only what the group would approximate drawn otherwise is warned of.
+      const approximated = this.groupApproximations(event, maskState === undefined);
+      if (!lost && approximated.length > 0) {
+        const [subject, group] = groupNames(event);
+        warn('transparency-approximated', subject, `${group} drawn as nothing at alpha 0, ${approximated.join(', ')}`);
       }
       return DISCARD;
     }
-    const maskState = event.softMask === undefined ? undefined : this.parts.masks.stateOf(event.softMask);
     const mask = maskState?.kind === 'built' ? maskState.coverage : undefined;
     if (event.softMask !== undefined && maskState?.kind === 'failed' && !lost) {
       this.maskFailed(event.softMask, maskState);
