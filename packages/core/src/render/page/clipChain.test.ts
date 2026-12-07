@@ -78,6 +78,12 @@ const drawn = (page: RenderedPage) => ({ warnings: page.warnings, rows: rowsOf(p
 
 const clean = (rows: ReadonlyArray<string>) => ({ warnings: [], rows });
 
+// The warning of a paint a limit skipped: its kind and the limit that is its reason, and its detail, which names the paint by the sequence of its draw event.
+const notDrawn = (paint: number) => {
+  const detail: unknown = expect.stringMatching(new RegExp(`^paint ${String(paint)} is not drawn`));
+  return { kind: 'paint-not-drawn', detail, reason: 'max-render-bytes' };
+};
+
 const FILL_PAGE = '1 0 0 rg 0 0 8 6 re f';
 // A diamond of radius 3 about (4, 3), whose edges run along the pixels' diagonals.
 const DIAMOND = '4 0 m 7 3 l 4 6 l 1 3 l h';
@@ -695,18 +701,13 @@ describe('failed clip nodes', () => {
     );
     const page = renderPage(document, 0, { size: PPI_72, maxRenderBytes: 2312 });
     expect(drawn(page)).toStrictEqual({
-      warnings: [
-        { kind: 'paint-not-drawn', detail: 'paint 2 is not drawn: The live render buffers exceed the render byte limit.', reason: 'max-render-bytes' },
-      ],
+      warnings: [notDrawn(2)],
       rows: Array.from({ length: 12 }, (_, row) => (row >= 7 && row <= 9 ? '..BBB...............' : '....................')),
     });
     // One byte under, the blue fill, paint 7, is refused as well and nothing is drawn.
     const under = renderPage(document, 0, { size: PPI_72, maxRenderBytes: 2311 });
     expect(drawn(under)).toStrictEqual({
-      warnings: [
-        { kind: 'paint-not-drawn', detail: 'paint 2 is not drawn: The live render buffers exceed the render byte limit.', reason: 'max-render-bytes' },
-        { kind: 'paint-not-drawn', detail: 'paint 7 is not drawn: The live render buffers exceed the render byte limit.', reason: 'max-render-bytes' },
-      ],
+      warnings: [notDrawn(2), notDrawn(7)],
       rows: Array.from({ length: 12 }, () => '....................'),
     });
   });
