@@ -3,7 +3,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { WorkMeter } from '../../error/workBudget.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
-import type { ColourConverter, RenderColours } from '../colour/renderColour.ts';
+import type { ColourConverter, RenderColours, RenderSpace, TintBuilds } from '../colour/renderColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 import type { HoldingStream } from './warningSubject.ts';
 
@@ -19,6 +19,7 @@ import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
 
+import { quotedName } from './renderWarnings.ts';
 import { holdingStream, referenceSubject } from './warningSubject.ts';
 
 const PATTERN_TYPE = pdfName('PatternType').bytes;
@@ -213,14 +214,20 @@ export class PaintColours {
 
   /**
    * The space of `use` resolved, its warnings named as `spaceName` names it, those raised since forwarded.
-   * `event` is the paint that names the space, if any, whose content stream names a space, or a Default space replacing it, that is not an indirect object.
+   * `event` is the paint that names the space, if any, whose content stream names a space, or a Default space replacing it, that is not an indirect object; `builds` says whether the tint transforms built for it charge their build.
    */
-  private resolve(use: ColorSpaceUse, resources: PdfDictionaryEntries | undefined, event?: PaintEvent): ReturnType<RenderColours['resolve']> {
+  private resolve(
+    use: ColorSpaceUse,
+    resources: PdfDictionaryEntries | undefined,
+    event?: PaintEvent,
+    builds: TintBuilds = 'free',
+  ): ReturnType<RenderColours['resolve']> {
     const name = this.spaceName(use, event);
     const space = this.colours.resolve(
       use.space,
       resources,
       name === undefined ? undefined : { name, stream: event === undefined ? undefined : () => paintStream(this.document, event).description },
+      builds,
     );
     this.drain();
     return space;
@@ -240,8 +247,18 @@ export class PaintColours {
     if (family?.kind !== 'name') {
       return undefined;
     }
-    const name = latin1(family.bytes);
-    return () => name;
+    return () => quotedName(family.bytes);
+  }
+
+  /** The colour space at `index` of an image paint resolved, as `colourOf` resolves it, its warnings forwarded, each tint transform built for it charged for its build (TintBuilds `charged`), since an image paint need evaluate none; undefined when the paint lists no space there. */
+  spaceOf(event: PaintEvent, index: number): RenderSpace | undefined {
+    const use = event.colorSpaces[index];
+    return use === undefined ? undefined : this.resolve(use, event.resources, event, 'charged');
+  }
+
+  /** `space`, a colour space an object an image paint draws gives directly, such as an image's soft mask, resolved against the paint's resources as `spaceOf` resolves a space given by its family, its warnings forwarded and its tint transforms' builds charged. */
+  givenSpaceOf(event: PaintEvent, space: PdfObject): RenderSpace {
+    return this.resolve({ space, resourceName: undefined, components: [], pattern: undefined }, event.resources, event, 'charged');
   }
 
   /** A colour's components converted by `space` to sRGB, the resolver's warnings forwarded. */

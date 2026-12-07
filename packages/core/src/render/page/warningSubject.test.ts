@@ -11,14 +11,14 @@ import { renderPage } from '../renderPage.ts';
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
 // An inline image, whose warning names the content stream that holds it, since it has no identity of its own.
-const INLINE_IMAGE = 'BI /W 1 /H 1 /BPC 8 /CS /G ID a EI';
+const INLINE_IMAGE = 'BI /W 1 /H 1 /BPC 8 /CS /G /F /JPXDecode ID a EI';
 
 const warningsOf = (content: string, resources: string, objects: ReadonlyArray<TestObject>, entries = ''): ReadonlyArray<RenderWarning> =>
   renderPage(loadDocument(textPdfBytes({ pages: [{ content, resources, entries: `/CropBox[0 0 8 6]${entries}` }], objects })), 0, { size: PPI_72 }).warnings;
 
 const inlineImages = (stream: string): RenderWarning => ({
   kind: 'image-not-drawn',
-  detail: `images are not decoded, so the inline images in ${stream} are drawn as grey placeholders`,
+  detail: `an inline image in ${stream} is not drawn: its JPXDecode filter is not decoded`,
 });
 
 // A form that draws an inline image.
@@ -38,7 +38,10 @@ const annotation = (number: number, left: number, normal: number): TestObject =>
 // An appearance stream that draws an inline image.
 const appearance = (number: number): TestObject => ({ number, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]', INLINE_IMAGE) });
 // A 1 by 1 grey image XObject.
-const image: TestObject = { number: 100, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a') };
+const image: TestObject = {
+  number: 100,
+  body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'a'),
+};
 
 describe('the content stream a warning names', () => {
   it('names the inline images of each form apart, by each form name and reference', () => {
@@ -70,7 +73,7 @@ describe('the content stream a warning names', () => {
 describe('the resource name a warning names an object by', () => {
   it('names an image listed under two names by the first name its XObject dictionary lists, whichever name drew it', () => {
     expect(warningsOf('/Im2 Do', '/XObject<</Im1 100 0 R/Im2 100 0 R>>', [image])).toStrictEqual([
-      { kind: 'image-not-drawn', detail: 'images are not decoded, so image /Im1 (100 0 R) is drawn as a grey placeholder' },
+      { kind: 'image-not-drawn', detail: 'image /Im1 (100 0 R) is not drawn: its JPXDecode filter is not decoded' },
     ]);
   });
 });

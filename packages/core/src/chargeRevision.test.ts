@@ -1,4 +1,4 @@
-import type { LoadOptions, LoadedDocument } from '@pdfwright/core';
+import type { Budget, LoadOptions, LoadedDocument } from '@pdfwright/core';
 import type { RenderPageOptions } from '@pdfwright/core/render';
 import type { TestObject } from '@pdfwright/core/testing';
 
@@ -33,6 +33,7 @@ import outputProfileBytes from '../../../tests/fixtures/icc/synthetic-cmyk.icc?i
 
 import expected from './chargeRevisionCharges.json';
 import { imageJpeg } from './document/encodedImageFixture.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, entropyBytes, Q_EIGHT, sof, sos } from './testing/jpegFixture.ts';
 import { syntheticCffTable } from './testing/syntheticCff.ts';
 import { syntheticTrueType } from './testing/syntheticTrueType.ts';
 
@@ -46,6 +47,7 @@ const expectedInputs = {
   blankRunSource: '3de8dc4e698c80408d1bf8cba23411e45ad2635bf435bca2ea3bac8fd9e8707d',
   paddedLengthSource: '33133b581574a712bc3e9648191c48c3ded24fcd9a4ae1fcf784d21b7ae2f787',
   tintsSource: '6d384fbdf5fbf7b1d207bf44acd57ef79cbc4a733f8cf3ab80f0628145ad7f47',
+  longNamesSource: 'dffadf002ce19ebf684fc35c42758bd255b22ab9e62e28ae75a062eb38064512',
   rangeSource: 'f72f08e5801884aee414f0906e74530941491718d54d33aaf67d4b23241b6f7a',
   sourceRgbProfile: '384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a',
   outputProfile: 'a54aeafff02b2673fecc2aa1d17e17f7dcd91fadf94b5be966a7b116da318f4d',
@@ -79,7 +81,43 @@ const expectedInputs = {
   strokeSource: '095ba1c078606ada91cb8c2510c1b0ac13932af15e8b7bce2aab8f331db029d0',
   dashedStrokeSource: 'de7c402cd8f55289ee2b2eefa29354bc2f2bca9bb89ecfa48e0e074ec0b55252',
   segmentLimitSource: '8ad4651634a3e68c0a47eb211c269955bdd5d365e5049b02c3247eadff54152b',
-  imagePlaceholderSource: '01ef11f8902c166a0e096ac4a9d864c794d610d1ffdae5ffa53da48cfb26ef26',
+  flateRgbImageSource: '01ef11f8902c166a0e096ac4a9d864c794d610d1ffdae5ffa53da48cfb26ef26',
+  reducedGrayImageSource: 'f49ccc7f2fa195f1b8f012a786a8f55dcf1b0ede3c869004e9522fe0495b44bb',
+  oneBitImageSource: 'd017a581f52e6dcbe5542582c9e8023f4a77405433d32072d64e8f42aaeb85ac',
+  predictorImageSource: '480662faef9a953cceecb8c40241b696fddfdc974d4d39e190728c0fb12a3846',
+  tiffPredictorImageSource: 'b6e1ea5baa194e59a1635ae12aa13942af56114e4dc56c814843ecca8d51c592',
+  cmykImageSource: 'd518671a4766f0f9508663a4ad8533da851553e094b7c7208f0497a75824db05',
+  jpegScansSource: 'cbdcd438e931c5f7a8ff199d6001816e4559f5720a75e0ed553969cb65001e21',
+  chainedJpegSource: '8deab366c2240ef75cb9686c1c0b84564e0eda40cbccc2532d748d341871080e',
+  hexImageSource: 'db931ad21813feffd5de2df6dfecc54028ebef37301c443f88e618d37f58904c',
+  streamedImageSource: '6fc512b36d782aceb61c5e6cc3f50f010829beb434361b60aade004f92008379',
+  softMaskSource: 'b2b9d72d65dbdd9fce651695f09d0e26dea210d8b31491bd22daedb456a740cc',
+  smallSoftMaskSource: 'ef524bf1a0c36860c88d73451537532cb60835acf385a3f857a2c19b0837c527',
+  damagedSoftMaskSource: 'a3dfe97f05ab9f74f2e931b2016d11a0f1afc0ad746a10a8443fe8f0718a8e2e',
+  damagedImageSoftMaskSource: 'e95fb0467a61bd6c1bbff2e2118b939c507a03a9b445cf535e01cf23e41712c2',
+  undecodableSoftMaskSource: '8139cc9c46f8822ff52868769e6a1c26ae459732807095b6ef468d82adb02be8',
+  rgbSoftMaskSource: '076af157efda919d43e23f5121a03e931a90c1d96994723c40988b28db5695cd',
+  rgbSoftMaskEntriesSource: '2e7a43ae5420f28296c4a7fd66ebb0e89a3942e81115eae58b21f21eb7b90d2c',
+  d1ColourImageSource: 'fa910bba35cd305a91334829130efc4a4e2db5f36c6f279cbf9e10683853f79a',
+  cutJpegSource: '66a08917a9571cb8d986c4e3472bd54731e5f5d2abac8d34f0623fa727ddf99b',
+  reducedSubsampledJpegSource: 'af2ea5858bf65f7693410a479cb1da42b3bee75c32aab2159e780d70d9104617',
+  eighthJpegSoftMaskSource: '46571194b659994f786af28758d62bfe26de37f403576681875ed6070f4373b5',
+  parentCycleSource: '76adb84e74090b268dedcaac918df33edf4bc682c8f916e50deafebbb8bf6ef9',
+  keptParentsSource: '6e4a6973ad4106cfdc3b5c0b5add0af1bfdd67de20dc9cf794e34898e04837b9',
+  parentChainSource: 'e4b2e18a99bc19e30cb997f9b3690012a032648c811061b2779db315b64ebc74',
+  offPageImageArraysSource: '24dfe69d724d58cb72026ee0628d5ea51c6d334c96e4e7786e985f577338e1a6',
+  offPageImageSource: 'afb051e1571c79e6cbc652900fc032b46367ad0291ade72fff4aa43a42418086',
+  matteJpegSource: '90515d54bfe15f87b670adfc252a1c0fb29f0d1a5a3623b31f87a1131025fae4',
+  clippedImageRowsSource: '47ec7be86c7511a6c7df010edbdb58f3ba906e5fc11c094ca4a928171464e350',
+  reducedOneBitImageSource: 'e6d5a3397f476b8d0197fe9ac98a6953a975195579a8a64fd26fbe939ce6f7bf',
+  reducedIndexedImageSource: 'c99cbaa9a133210b8d8fe43cad68704f3be815ba628232829649b6944f875572',
+  stencilImageSource: '4dbec21cc712205b25a0cb6ef50de5010d10e443efab50736e2c75dec1522217',
+  twiceDrawnImageSource: '99402e3a16a05a75f96ca2171fc8466c7ae962d1ab834854418066a175fec018',
+  colourKeyImageSource: '5b60c0eeef83f08db1898bb3ba32c794de39b8d84324aa9b8e857386b8317191',
+  deviceNImageSource: '9516128fc70692af0732b0d1d4b0a35fb38c6b84504a43dc0c5f97e7b9dc5164',
+  damagedHexImageSource: '30097f3ec975b8c075a146857794115dd6cd7b66a0bdb0af04b19ca5375e7db0',
+  damagedFlateImageSource: '69032793a754b10fa8e4f0ea6298b968199f17c8d1b5bdb164540ca11baac635',
+  largeRowCacheSource: '06f6b89f08812cc1655b9d14c3eb06e980807648ad726f1cf76fb5250cbeeb1a',
   repeatedGlyphSource: '32ce73839a241b75071ebc97c7f21e04dffbf7817d145930dc79eb0c24ea5565',
   textClipGlyphsSource: 'a82d71fa1f71456c4b39b0fdc866370178313d0b4372bcbe68278dd7ac1647a1',
   textClipMaskSource: 'a1830c3e3dc38a537197ea6eda1cffca15962da673ac844ca21bdee3a3678ba2',
@@ -95,6 +133,13 @@ const expectedInputs = {
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
+  longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
+  rowCacheMissesSource: 'b66fc483b4b60fde3d7a943ce0839e9ea67dd833a76fa2cc111583be1d00e78d',
+  nonNumberDecodeSource: 'fb565e8b3e7cd5f52f1cd6145e13ba145fd7a84a9c950cccdd7fd897e47cabfd',
+  nonNameFilterSource: '2a2150319d88b45581d674dd77fc6dbe02023e531a05f394b93b64ad23de76be',
+  nullDecodeParmsSource: '0344794d50b69b532afea3eeaba728e4852c972890412fe05414778681309992',
+  uncoveredImageSource: '88e9d4eace5be66f789479d55233f8205e52dffb04fbcc91e1952cb9ae19337b',
+  tintTransformBuildsSource: '86cde3488089d3ec77e4a4852e67b9378c2d2baa07988ae0911e7e11004617ea',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -445,6 +490,33 @@ const tintsSource = (): Uint8Array<ArrayBuffer> =>
     ],
   );
 
+// 20 draws of the form Fm in the colour space resource `name`, at tint 0.7.
+const longNameDraws = (name: string): string => Array.from({ length: 20 }, () => `/${name} cs 0.7 sc /Fm Do`).join(' ');
+
+// A page of two content streams that draw one form 20 times each in a Separation space named by a long ColorSpace resource name: the first stream names 130 other names before its 65-byte name, the second uses a 128-byte name; a walk with forms once per state runs the form once for each.
+const longNamesSource = (): Uint8Array<ArrayBuffer> => {
+  const medium = `CS_${'q'.repeat(62)}`;
+  const long = `CS_${'r'.repeat(125)}`;
+  const space = '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0 0.5 1 0]/N 1>>]';
+  return buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</ColorSpace<</${medium} ${space}/${long} ${space}>>/XObject<</Fm 6 0 R>>>>/Contents[4 0 R 5 0 R]>>`,
+        },
+        { number: 4, body: streamBody('', `${Array.from({ length: 130 }, (_, index) => `/P${String(index)} zz`).join(' ')} ${longNameDraws(medium)}`) },
+        { number: 5, body: streamBody('', longNameDraws(long)) },
+        { number: 6, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', FILL) },
+      ],
+    },
+  ]).bytes;
+};
+
 // A page that fills in three tints of a Separation space whose tint transform is a stitching function with a Range of four outputs, over another such function, over a type 2 function.
 const rangeSource = (): Uint8Array<ArrayBuffer> =>
   onePage('/ColorSpace<</R[/Separation/Ranged/DeviceCMYK 10 0 R]>>', `/R cs 0.2 scn ${FILL} 0.5 scn ${FILL} 0.7 scn ${FILL}`, [
@@ -683,8 +755,8 @@ const dashedStrokeSource = (): Uint8Array<ArrayBuffer> => renderSource('', '0 0 
 // A closed curve 3e8 pixels across, whose flattening emits 65,537 segments, the closure first, before the segment limit skips it.
 const segmentLimitSource = (): Uint8Array<ArrayBuffer> => renderSource('', 'q 300000000 0 0 300000000 0 0 cm 0 0 m 0.25 0.5 0.75 0.5 1 0 c h f Q');
 
-// An RGB image of 4 by 4 samples painted over 30 by 20 pixels, which is drawn as a placeholder: the interpreter reads the image object and the unit square is filled as a path.
-const imagePlaceholderSource = (): Uint8Array<ArrayBuffer> =>
+// A Flate RGB image of 4 by 4 samples, each a colour of its own, drawn enlarged over 30 by 20 pixels: its inflated bytes, 4 rows, the 12 samples of each row, a miss of its row converter's cache for each of its 16 colours, its cache of 64 slots, and the 600 pixels its coverage and the final pass reach.
+const flateRgbImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
     {
       number: 10,
@@ -694,6 +766,548 @@ const imagePlaceholderSource = (): Uint8Array<ArrayBuffer> =>
       ),
     },
   ]);
+
+// An image XObject, object 10, with `dictionary` beside Type and Subtype and the unfiltered `data`.
+const imageObject = (dictionary: string, data: Uint8Array, number = 10): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Image${dictionary}`, latin1Text(data)),
+});
+
+// An unfiltered DeviceGray image of 12 by 6 samples drawn reduced onto 4 by 3 pixels: it declares and reads its 72 bytes, reads 6 rows of 12 samples each onto 4 by 3 cells, and converts the 256 codes of one component as its converter is built.
+const reducedGrayImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 3 6 9 cm /Im Do Q', [
+    imageObject(
+      '/Width 12/Height 6/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.from({ length: 72 }, (_, index) => (index * 53 + 19) % 256),
+    ),
+  ]);
+
+// An unfiltered DeviceGray image of 8 by 3 samples of 1 bit drawn enlarged over 32 by 12 pixels, whose converter is built on its 2 codes rather than 256.
+const oneBitImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 32 0 0 12 4 9 cm /Im Do Q', [
+    imageObject('/Width 8/Height 3/ColorSpace/DeviceGray/BitsPerComponent 1', Uint8Array.of(0b1100_1010, 0b0111_0001, 0b1000_0110)),
+  ]);
+
+// A Flate DeviceGray image of 6 by 4 samples whose rows carry the PNG Up predictor (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+const predictorImageSource = (): Uint8Array<ArrayBuffer> => {
+  const rows = [
+    [2, 40, 90, 15, 200, 7, 120],
+    [2, 3, 0, 250, 9, 60, 1],
+    [2, 0, 17, 5, 0, 33, 2],
+    [2, 11, 4, 0, 70, 0, 9],
+  ];
+  return renderSource('/XObject<</Im 10 0 R>>', 'q 24 0 0 16 8 7 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8/DecodeParms<</Predictor 12/Columns 6>>',
+        Uint8Array.from(rows.flat()),
+      ),
+    },
+  ]);
+};
+
+// A Flate DeviceRGB image of 4 by 3 samples whose rows carry the TIFF predictor, each component a difference from the one to its left (ISO 32000-1:2008, 7.4.4.4), each row charged before it is undone, beside the output undoing it charges.
+const tiffPredictorImageSource = (): Uint8Array<ArrayBuffer> => {
+  const samples = Array.from({ length: 36 }, (_, index) => (index * 41 + 17) % 256);
+  const differences = samples.map((sample, index) => (index % 12 < 3 ? sample : (sample - (samples[index - 3] ?? 0) + 256) % 256));
+  return renderSource('/XObject<</Im 10 0 R>>', 'q 24 0 0 18 8 6 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8/DecodeParms<</Predictor 2/Colors 3/Columns 4>>',
+        Uint8Array.from(differences),
+      ),
+    },
+  ]);
+};
+
+// A DeviceCMYK image of 24 by 16 samples in three colours, columns 0 to 6, 7 to 15 and 16 to 23, drawn enlarged over 36 by 24 pixels: its converter misses its cache for each colour it has not converted, 3 of its 384 cells, and its cache of twice the 384 cells, 1,024 slots, charges 16 bytes.
+const cmykImageSource = (): Uint8Array<ArrayBuffer> => {
+  const colours = [
+    [10, 200, 30, 0],
+    [180, 20, 90, 40],
+    [0, 70, 160, 220],
+  ] as const;
+  const row = Array.from({ length: 24 }, (_, column) => colours[column < 7 ? 0 : column < 16 ? 1 : 2]).flat();
+  return renderSource('/XObject<</Im 10 0 R>>', 'q 36 0 0 24 2 3 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 24/Height 16/ColorSpace/DeviceCMYK/BitsPerComponent 8',
+        Uint8Array.from(Array.from({ length: 16 }, () => row).flat()),
+      ),
+    },
+  ]);
+};
+
+// A scan of one component whose data units hold a DC difference each and end their AC coefficients at once.
+const dcScan = (component: number, differences: ReadonlyArray<number>): Array<number> => [
+  ...sos([[component, 0x00]]),
+  ...entropyBytes(differences.map(difference => `${dcBits(difference)}0`).join('')),
+];
+
+// A baseline JPEG of 16 by 8 samples in three components coded in three scans of one component each, two data units in each, so that its coefficients are kept: 128 bytes for each of its 6 data units, charged for each of its 3 scans before its first row, and its 8 rows of 48 bytes (ITU-T T.81 (1992), A.2.2 and B.2.3).
+const multiScanJpeg = (): Uint8Array =>
+  Uint8Array.from([
+    0xff,
+    0xd8,
+    ...Q_EIGHT,
+    ...DC_CATEGORIES,
+    ...AC_EOB,
+    ...sof({
+      height: 8,
+      width: 16,
+      components: [
+        [1, 0x11, 0],
+        [2, 0x11, 0],
+        [3, 0x11, 0],
+      ],
+    }),
+    ...dcScan(1, [20, -35]),
+    ...dcScan(2, [-12, 30]),
+    ...dcScan(3, [5, 9]),
+    0xff,
+    0xd9,
+  ]);
+
+// The JPEG above as a DeviceRGB image drawn enlarged over 32 by 16 pixels.
+const jpegScansSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 32 0 0 16 4 7 cm /Im Do Q', [
+    imageObject('/Width 16/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode', multiScanJpeg()),
+  ]);
+
+// An 8 by 8 grey baseline JPEG behind ASCIIHexDecode, decoded whole before the JPEG is read, so that only its declared size is charged where it is opened.
+const chainedJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 16 4 7 cm /Im Do Q', [
+    imageObject('/Width 8/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/ASCIIHexDecode/DCTDecode]', latin1Bytes(`${imageJpeg(1).toHex()}>`)),
+  ]);
+
+// A grey baseline JPEG of 16 by 24 samples, three MCU rows of two 8 by 8 blocks, whose data is cut after 6 of its 8 entropy-coded bytes, inside MCU row 2: MCU rows 0 and 1 are charged, decoded and drawn, and row 2 is charged before its decoding fails.
+const cutJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 24 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode',
+      dcJpeg({ width: 16, height: 24, differences: [20, -35, 50, -12, 9, 30] }).subarray(0, 155),
+    ),
+  ]);
+
+// A DeviceRGB baseline JPEG of 32 by 32 samples with 2 by 2 subsampled chroma, four MCUs of six data units, drawn onto 3 by 3 pixels: 3 cells along each axis span fewer than the 16 samples a chroma data unit covers, so it is decoded at full scale, charged its two MCU rows of 16 rows of 96 bytes, and reduced.
+const reducedSubsampledJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 3 0 0 3 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 32/Height 32/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode',
+      dcJpeg({ width: 32, height: 32, sampling: [0x22, 0x11, 0x11], differences: Array.from({ length: 24 }, (_, index) => ((index * 37) % 61) - 30) }),
+    ),
+  ]);
+
+// A grey baseline JPEG of 16 by 16 samples drawn onto 2 by 2 pixels, decoded at an eighth of its size, with a Flate SMask of its declared size, object 11, whose 16 by 16 rows part from the image's 2 by 2: the mask is reduced onto a grid of its own, read from the one opening that charges its encoded bytes.
+const eighthJpegSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 2 0 0 2 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/SMask 11 0 R',
+      dcJpeg({ width: 16, height: 16, differences: [20, -35, 50, -12] }),
+    ),
+    {
+      number: 11,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8',
+        Uint8Array.from({ length: 256 }, (_, index) => (index * 71 + 40) % 256),
+      ),
+    },
+  ]);
+
+// The page of eighthJpegSoftMaskSource with a Matte on the SMask of the JPEG's size: a Matte is removed only beside a mask read row by row with its image (ISO 32000-1:2008, 11.6.5.3), so the JPEG is decoded and charged at its full 16 by 16 samples rather than at an eighth, and its mask is read in step with it.
+const matteJpegSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 2 0 0 2 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/DCTDecode/SMask 11 0 R',
+      dcJpeg({ width: 16, height: 16, differences: [20, -35, 50, -12] }),
+    ),
+    {
+      number: 11,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 16/Height 16/ColorSpace/DeviceGray/BitsPerComponent 8/Matte[0.25]',
+        Uint8Array.from({ length: 256 }, (_, index) => (index * 71 + 40) % 256),
+      ),
+    },
+  ]);
+
+// An unfiltered DeviceGray image of 80 by 24 samples drawn over 40 by 24 points from the page's bottom left corner under the clip `0 0 4 2 re W n`: its cells reach rows 21 to 23 and the first 10 samples of each, and rows 0 to 20 above them are read and charged ROW_BYTES each but no cells.
+const clippedImageRowsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 0 0 4 2 re W n 40 0 0 24 0 0 cm /Im Do Q', [
+    imageObject(
+      '/Width 80/Height 24/ColorSpace/DeviceGray/BitsPerComponent 8',
+      Uint8Array.from({ length: 1920 }, (_, index) => (index * 53 + 19) % 256),
+    ),
+  ]);
+
+// An unfiltered DeviceGray image of 24 by 12 samples of 1 bit drawn reduced onto 6 by 3 pixels: a reduced image averages its samples as 8-bit codes, so its converter is built on 256 codes rather than its 2.
+const reducedOneBitImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 6 0 0 3 4 9 cm /Im Do Q', [
+    imageObject(
+      '/Width 24/Height 12/ColorSpace/DeviceGray/BitsPerComponent 1',
+      Uint8Array.from({ length: 36 }, (_, index) => (index * 97 + 13) % 256),
+    ),
+  ]);
+
+// An unfiltered Indexed image of 12 by 8 samples of 2 bits over a DeviceRGB lookup of 4 colours, drawn reduced onto 4 by 2 pixels: its converter is built on its 4 indices, at its own 2 bits, though it is reduced, and each of its 8 rows charges its 12 samples as cells, one a sample, not one for each component of the colour it indexes.
+const reducedIndexedImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 2 6 9 cm /Im Do Q', [
+    imageObject(
+      '/Width 12/Height 8/ColorSpace[/Indexed/DeviceRGB 3<FF000000FF000000FFC08040>]/BitsPerComponent 2',
+      Uint8Array.from({ length: 24 }, (_, index) => (index * 71 + 29) % 256),
+    ),
+  ]);
+
+// A stencil mask (ISO 32000-1:2008, 8.9.6.2) of 16 by 8 samples painted blue, enlarged over 32 by 16 pixels: each of its 8 rows charges its 16 samples as cells.
+const stencilImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 0 0 1 rg 32 0 0 16 4 7 cm /Im Do Q', [
+    imageObject(
+      '/Width 16/Height 8/ImageMask true',
+      Uint8Array.from({ length: 16 }, (_, index) => (index * 89 + 7) % 256),
+    ),
+  ]);
+
+// An unfiltered DeviceGray image of 4 by 3 samples with a Decode array, drawn twice: its dictionary is read at its first paint only, the 2 items of its Decode are charged at each paint, and its declared 12 bytes are charged to the image budget once.
+const twiceDrawnImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 12 4 4 cm /Im Do Q q 16 0 0 12 20 14 cm /Im Do Q', [
+    imageObject(
+      '/Width 4/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[1 0]',
+      Uint8Array.from({ length: 12 }, (_, index) => (index * 53 + 19) % 256),
+    ),
+  ]);
+
+// An unfiltered DeviceRGB image of 4 by 3 samples with a colour key Mask of 6 numbers, drawn twice: the 6 items of its colour key are read and charged at each paint.
+const colourKeyImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 16 0 0 12 4 4 cm /Im Do Q q 16 0 0 12 20 14 cm /Im Do Q', [
+    imageObject(
+      '/Width 4/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8/Mask[0 99 0 255 0 255]',
+      Uint8Array.from({ length: 36 }, (_, index) => (index * 53 + 19) % 256),
+    ),
+  ]);
+
+// A DeviceN image of 3 by 1 samples of five colorants, whose tint transform is a Type 4 function, enlarged over 30 by 10 pixels: a converter of more than four components keeps no cache, so each of its 3 cells is charged CONVERSION_BYTES as it is converted.
+const deviceNImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 10 5 5 cm /Im Do Q', [
+    imageObject(
+      '/Width 3/Height 1/ColorSpace[/DeviceN[/A/B/C/D/E]/DeviceGray 11 0 R]/BitsPerComponent 8',
+      Uint8Array.of(10, 200, 30, 90, 250, 140, 20, 60, 180, 0, 75, 255, 5, 120, 33),
+    ),
+    { number: 11, body: streamBody('/FunctionType 4/Domain[0 1 0 1 0 1 0 1 0 1]/Range[0 1]', '{ add add add add 5 div }') },
+  ]);
+
+// A Flate DeviceRGB image of 200 by 200 samples in three colours, columns 0 to 49, 50 to 129 and 130 to 199, drawn at its size on a page of 200 by 200 points: its 40,000 cells size its row converter's cache at the most it takes, 65,536 slots, charged 1,024 bytes.
+const largeRowCacheSource = (): Uint8Array<ArrayBuffer> => {
+  const colours = [
+    [200, 30, 10],
+    [15, 160, 90],
+    [40, 70, 230],
+  ] as const;
+  const row = Array.from({ length: 200 }, (_, column) => colours[column < 50 ? 0 : column < 130 ? 1 : 2]).flat();
+  return onePage('/XObject<</Im 10 0 R>>', 'q 200 0 0 200 0 0 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 200/Height 200/ColorSpace/DeviceRGB/BitsPerComponent 8',
+        Uint8Array.from(Array.from({ length: 200 }, () => row).flat()),
+      ),
+    },
+  ]);
+};
+
+// One DeviceGray sample whose Filter, object 11, is two references to object 12, a name of 300 bytes that names no filter: each item is charged 16 bytes and the 256 bytes of the name it spells, and the image draws the placeholder.
+const longFilterNameSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 4 2 2 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter 11 0 R', Uint8Array.of(0x80)),
+    { number: 11, body: '[12 0 R 12 0 R]' },
+    { number: 12, body: `/${'A'.repeat(300)}` },
+  ]);
+
+// A Flate DeviceRGB image of 200 by 4 samples, each row the same 200 colours of a linear congruential sequence, drawn at its size: its 800 cells size its row converter's cache at 2,048 slots, and each colour that misses the cache, at its first sight or after another colour took its slot, is charged.
+const rowCacheMissesSource = (): Uint8Array<ArrayBuffer> => {
+  let state = 12_345;
+  const row = Array.from({ length: 600 }, () => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return state % 256;
+  });
+  return onePage('/XObject<</Im 10 0 R>>', 'q 200 0 0 4 0 0 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate('/Type/XObject/Subtype/Image/Width 200/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8', Uint8Array.from([row, row, row, row].flat())),
+    },
+  ]);
+};
+
+// One DeviceGray sample whose Decode is two names: its two items are charged before the first is found not to be a number, and the Decode is ignored with a warning.
+const nonNumberDecodeSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 4 2 2 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[/a /b]', Uint8Array.of(0x80)),
+  ]);
+
+// One DeviceGray sample whose Filter's second item is a number: its two items are charged before the chain is read and refused, and the image draws the placeholder.
+const nonNameFilterSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 4 2 2 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter[/AHx 5]', latin1Bytes('80>')),
+  ]);
+
+// One ASCIIHexDecode DeviceGray sample whose DecodeParms refers to object 11, null, which counts as no item and is charged nothing.
+const nullDecodeParmsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 4 0 0 4 2 2 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/AHx/DecodeParms 11 0 R', latin1Bytes('80>')),
+    { number: 11, body: 'null' },
+  ]);
+
+// One DeviceGray sample drawn as a square turned 45° about the device point (10, 10), a pixel corner, its half-diagonals 0.7 pixel: its box covers 4 pixels, whose centres lie 1 pixel from the corner along both axes, outside the square, so their centres are charged and tested and nothing of the image is read.
+const uncoveredImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 0.7 0.7 -0.7 0.7 10 19.3 cm /Im Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(0x80)),
+  ]);
+
+// Two images whose Separation spaces, one an image's own ColorSpace and one its soft mask's, are distinct arrays: the first image's 3 bits a sample are not drawn and the mask's codes are read as grey, so no tint is evaluated, and each space's tint transform is charged for its build, one byte for each value of each object its function reader reads, which it builds once. The image's transform is object 12, a stitching function of three references to object 11, a Type 2 function: 19 for object 12 and 10 for object 11, 29. The mask's is a direct stitching function of two references to object 11: 15 for its own values and 10 for object 11, 25.
+const tintTransformBuildsSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</A 10 0 R/B 13 0 R>>', 'q 4 0 0 4 2 2 cm /A Do Q q 4 0 0 4 10 2 cm /B Do Q', [
+    imageObject('/Width 1/Height 1/ColorSpace[/Separation/SpotA/DeviceGray 12 0 R]/BitsPerComponent 3', Uint8Array.of(0x80)),
+    { number: 11, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+    { number: 12, body: '<</FunctionType 3/Domain[0 1]/Functions[11 0 R 11 0 R 11 0 R]/Bounds[0.25 0.5]/Encode[0 1 0 1 0 1]>>' },
+    imageObject('/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 14 0 R', Uint8Array.of(0x40), 13),
+    imageObject(
+      '/Width 1/Height 1/ColorSpace[/Separation/SpotB/DeviceGray<</FunctionType 3/Domain[0 1]/Functions[11 0 R 11 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>]/BitsPerComponent 8',
+      Uint8Array.of(0xc0),
+      14,
+    ),
+  ]);
+
+// An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
+const hexImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
+    imageObject(
+      '/Width 5/Height 3/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode',
+      latin1Bytes('1E 5A 96 D2 0F 3C 78 B4 F0 2D 69 A5 E1 4B 87>'),
+    ),
+  ]);
+
+// An ASCIIHexDecode DeviceGray image of 40 by 6 samples whose data holds 3 rows and then a character that is not a hexadecimal digit: the 120 bytes decoded before it are charged and yielded as the decoding fails, so its first 3 rows are drawn.
+const damagedHexImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 40 0 0 24 0 3 cm /Im Do Q', [
+    imageObject(
+      '/Width 40/Height 6/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode',
+      latin1Bytes(`${Uint8Array.from({ length: 120 }, (_, index) => (index * 53 + 19) % 256).toHex()}zz>`),
+    ),
+  ]);
+
+// A stored deflate block (RFC 1951, 3.2.4), final or not, that declares `length` bytes and holds `data`.
+const storedBlock = (final: boolean, length: number, data: Uint8Array): Array<number> => [
+  final ? 1 : 0,
+  length & 255,
+  length >> 8,
+  ~length & 255,
+  (~length >> 8) & 255,
+  ...data,
+];
+
+// A FlateDecode DeviceGray image of 1,000 by 80 samples whose zlib data holds a stored block of 40,000 bytes and then one that declares 40,000 and is cut after 30,000: the inflate fails holding a full chunk of 65,536 bytes and 4,464 more not yet yielded, which are charged and yielded before the damage is reported, so its first 70 rows are drawn.
+const damagedFlateImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 40 0 0 30 0 0 cm /Im Do Q', [
+    imageObject(
+      '/Width 1000/Height 80/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
+      Uint8Array.from([
+        0x78,
+        0x01,
+        ...storedBlock(
+          false,
+          40_000,
+          Uint8Array.from({ length: 40_000 }, (_, index) => (index * 53 + 19) % 256),
+        ),
+        ...storedBlock(
+          true,
+          40_000,
+          Uint8Array.from({ length: 30_000 }, (_, index) => (index * 31 + 19) % 256),
+        ),
+      ]),
+    ),
+  ]);
+
+// A RunLengthDecode DeviceGray image of 256 by 512 samples, 1,024 runs of 128 repeated bytes (ISO 32000-1:2008, 7.4.5) that decode to 131,072 bytes, drawn over 10 by 30 points under a clip of its top point: its rows are read only down to those the clip reaches, so only the first 64 KiB chunk of its data is decoded and charged.
+const streamedImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 0 29 10 1 re W n 10 0 0 30 0 0 cm /Im Do Q', [
+    imageObject(
+      '/Width 256/Height 512/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/RunLengthDecode',
+      Uint8Array.from({ length: 2049 }, (_, index) => (index === 2048 ? 128 : index % 2 === 0 ? 129 : (index * 37) % 256)),
+    ),
+  ]);
+
+// A Flate DeviceRGB image of 6 by 4 samples with a Flate SMask, object 11, of `maskWidth` by `maskHeight` samples: one of the image's size is read row by row beside it, and one of another size is read and reduced onto a grid of its own, charged its rows and samples.
+const softMaskSource = (maskWidth: number, maskHeight: number): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R',
+        Uint8Array.from({ length: 72 }, (_, index) => (index * 29 + 3) % 256),
+      ),
+    },
+    {
+      number: 11,
+      body: flate(
+        `/Type/XObject/Subtype/Image/Width ${String(maskWidth)}/Height ${String(maskHeight)}/ColorSpace/DeviceGray/BitsPerComponent 8`,
+        Uint8Array.from({ length: maskWidth * maskHeight }, (_, index) => (index * 71 + 40) % 256),
+      ),
+    },
+  ]);
+
+// The image of softMaskSource with an SMask, object 11, of 3 by 2 samples whose FlateDecode data has a zlib header of compression method 0 rather than 8 (RFC 1950, 2.2), so that no row of the mask is read and the image is drawn as the placeholder.
+const damagedSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R',
+        Uint8Array.from({ length: 72 }, (_, index) => (index * 29 + 3) % 256),
+      ),
+    },
+    {
+      number: 11,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 3/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode',
+        latin1Text(Uint8Array.of(0x70, 0x01, 0, 0)),
+      ),
+    },
+  ]);
+
+// The image of softMaskSource, unfiltered and its data cut after its first row, with an unfiltered SMask of its size whose data is cut after its third: after the image's damage the mask is read on, each row charged, up to its third row, where its own damage is found.
+const damagedImageSoftMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
+    {
+      number: 10,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R',
+        latin1Text(Uint8Array.from({ length: 18 }, (_, index) => (index * 29 + 3) % 256)),
+      ),
+    },
+    {
+      number: 11,
+      body: streamBody(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8',
+        latin1Text(Uint8Array.from({ length: 18 }, (_, index) => (index * 71 + 40) % 256)),
+      ),
+    },
+  ]);
+
+// The image of softMaskSource with an SMask, object 11, whose `entries` refuse it before any stream is read: an image drawn as the placeholder charges no row of its own or of its mask.
+const refusedSoftMaskSource = (entries: string, data: Uint8Array): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 30 0 0 20 5 5 cm /Im Do Q', [
+    {
+      number: 10,
+      body: flate(
+        '/Type/XObject/Subtype/Image/Width 6/Height 4/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 11 0 R',
+        Uint8Array.from({ length: 72 }, (_, index) => (index * 29 + 3) % 256),
+      ),
+    },
+    { number: 11, body: streamBody(`/Type/XObject/Subtype/Image/Width 6/Height 4${entries}`, latin1Text(data)) },
+  ]);
+
+// A Type 3 font whose d1 glyph procedure, object 11, paints a DeviceRGB inline image of 2 by 2 samples, which ISO 32000-1:2008, 9.6.5, Table 113 does not allow there, so nothing of it is read or drawn.
+const d1ColourImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/Font<</T 10 0 R>>', '1 0 0 rg BT /T 20 Tf 5 5 Td (a) Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 11 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>',
+    },
+    {
+      number: 11,
+      body: streamBody('', '1000 0 0 0 1000 1000 d1 q 1000 0 0 1000 0 0 cm BI /W 2 /H 2 /CS /RGB /BPC 8 /F /AHx ID 00FF0000FF0000FF0000FF00> EI Q'),
+    },
+  ]);
+
+// A page that draws image 10, an unfiltered DeviceGray image of 2 by 1 samples with a Decode array, wholly off the page below and left of its corner: the image XObject is resolved from the page's resources and parsed, and nothing of its dictionary or its data is read.
+const offPageImageSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</Im 10 0 R>>', 'q 2 0 0 2 -12 -12 cm /Im Do Q', [
+    imageObject('/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Decode[1 0]', Uint8Array.of(0x40, 0xc0)),
+  ]);
+
+// A page that draws image 20, one DeviceGray sample behind an indirect Filter array of 20,000 FlateDecode filters, object 21, and a DecodeParms array of as many empty dictionaries, object 22, a thousand times wholly off the page: each draw moves it 1,000 points left of and below the page, in form 30, which form 31 draws ten times, which the page draws ten times. Nothing of the image's dictionary is read, so objects 21 and 22 are never parsed.
+const offPageImageArraysSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/XObject<</G 31 0 R>>', '/G Do\n'.repeat(10), [
+    {
+      number: 20,
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter 21 0 R/DecodeParms 22 0 R', 'x'),
+    },
+    { number: 21, body: `[${'/Fl'.repeat(20_000)}]` },
+    { number: 22, body: `[${'<<>>'.repeat(20_000)}]` },
+    {
+      number: 30,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[-2000 -2000 2000 2000]/Resources<</XObject<</I 20 0 R>>>>',
+        'q 1 0 0 1 -1000 -1000 cm /I Do Q\n'.repeat(10),
+      ),
+    },
+    { number: 31, body: streamBody('/Type/XObject/Subtype/Form/BBox[-2000 -2000 2000 2000]/Resources<</XObject<</F 30 0 R>>>>', '/F Do\n'.repeat(10)) },
+  ]);
+
+// Two widgets that print, with NoView set and no appearance, whose field type Sig is found through a Parent chain of two steps, each charged PARENT_STEP_BYTES: the first through parent fields 11 and 12, read through references, and the second through direct dictionaries. A third widget whose chain reaches field 11, which the first kept, ends there without a charge.
+const parentChainSource = (): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<>>/Contents 4 0 R/Annots[5 0 R 6 0 R 7 0 R]>>' },
+        { number: 4, body: streamBody('', '0 0 1 rg 3 4 29 17 re f') },
+        { number: 5, body: '<</Type/Annot/Subtype/Widget/Rect[2 2 12 8]/F 36/Parent 11 0 R>>' },
+        { number: 6, body: '<</Type/Annot/Subtype/Widget/Rect[14 2 24 8]/F 36/Parent<</T(direct)/Parent<</FT/Sig/T(signatures)>>>>>>' },
+        { number: 7, body: '<</Type/Annot/Subtype/Widget/Rect[26 2 36 8]/F 36/Parent 11 0 R>>' },
+        { number: 11, body: '<</T(signer)/Parent 12 0 R>>' },
+        { number: 12, body: '<</FT/Sig/T(signatures)>>' },
+      ],
+    },
+  ]).bytes;
+
+// A page 40 by 30 points filled blue, whose annotations are `widgets`, objects 5 onwards, each a printing NoView widget with no appearance whose Parent is the given object, beside `objects`.
+const widgetsSource = (widgets: ReadonlyArray<number>, objects: ReadonlyArray<TestObject>): Uint8Array<ArrayBuffer> =>
+  buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+        { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+        {
+          number: 3,
+          body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 30]/Resources<<>>/Contents 4 0 R/Annots[${widgets.map((_, index) => `${String(5 + index)} 0 R`).join(' ')}]>>`,
+        },
+        { number: 4, body: streamBody('', '0 0 1 rg 3 4 29 17 re f') },
+        ...widgets.map((parent, index) => ({
+          number: 5 + index,
+          body: `<</Type/Annot/Subtype/Widget/Rect[${String(2 + 12 * index)} 2 ${String(12 + 12 * index)} 8]/F 36/Parent ${String(parent)} 0 R>>`,
+        })),
+        ...objects,
+      ],
+    },
+  ]).bytes;
+
+// One widget whose Parent chain runs through parent fields 11, 12 and 13 and back to 12, none with a field type: the walk ends where it returns to 12, after 3 steps charged PARENT_STEP_BYTES each, and the widget is reported as not drawn.
+const parentCycleSource = (): Uint8Array<ArrayBuffer> =>
+  widgetsSource(
+    [11],
+    [
+      { number: 11, body: '<</T(a)/Parent 12 0 R>>' },
+      { number: 12, body: '<</T(b)/Parent 13 0 R>>' },
+      { number: 13, body: '<</T(c)/Parent 12 0 R>>' },
+    ],
+  );
+
+// Three widgets over a chain of 1,025 parent fields, objects 11 to 1035, of which only 1035 has a field type, Sig: the first walks all 1,025, each step charged PARENT_STEP_BYTES, and keeps the type for the first 1,024 it read; the second, whose Parent is 1034, the last kept, takes it without a step, and the third, whose Parent is 1035, which was not kept, reads it in one step.
+const keptParentsSource = (): Uint8Array<ArrayBuffer> =>
+  widgetsSource(
+    [11, 1034, 1035],
+    Array.from({ length: 1025 }, (_, index) => ({
+      number: 11 + index,
+      body: index === 1024 ? '<</FT/Sig/T(signatures)>>' : `<</T(f${String(index)})/Parent ${String(12 + index)} 0 R>>`,
+    })),
+  );
 
 // A shading painted twice with sh whose Function names itself, which cannot be built: the build charges a failed evaluation and the objects it read, and the second paint charges a failed evaluation again without building.
 const failedShadingFunctionSource = (): Uint8Array<ArrayBuffer> =>
@@ -844,6 +1458,25 @@ const rendered = (input: Input, options: RenderPageOptions = {}): number =>
     renderPage(document, 0, { size: PPI_72, ...options });
   });
 
+// The budget renderPage charges for the first page of `input` at 72 pixels per inch, which it must draw without a warning.
+const drawnBudget = (input: Input, options: RenderPageOptions = {}): Budget => {
+  const document = loadDocument(input);
+  const budget = createBudget([document]);
+  const { warnings } = budget.run(() => renderPage(document, 0, { size: PPI_72, ...options }));
+  expect(warnings, 'The page must be drawn without a warning.').toStrictEqual([]);
+  return budget;
+};
+
+// The processed bytes renderPage charges for the first page of `input` at 72 pixels per inch, which it must draw without a warning.
+const drawn = (input: Input, options: RenderPageOptions = {}): number => {
+  const spent = rendered(input, options);
+  expect(drawnBudget(input, options).processedBytes.spent, 'A budget must read what `rendered` reads.').toBe(spent);
+  return spent;
+};
+
+// The image bytes renderPage charges a budget for the first page of `input` at 72 pixels per inch, the declared size of each image and mask it reads.
+const drawnImageBytes = (input: Input): number => drawnBudget(input).imageBytes.spent;
+
 // The processed bytes renderPage charges for the first page of `input` at 72 pixels per inch before it throws ResourceLimitError `reason`: a budget of the charge must meet that limit, and one byte fewer the processed-bytes limit.
 const renderedUntil = (input: Input, reason: string): number => {
   const run = (maxProcessedBytes?: number) => {
@@ -910,6 +1543,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     blankRunSource: blankRunSource(),
     paddedLengthSource: paddedLengthSource(),
     tintsSource: tintsSource(),
+    longNamesSource: longNamesSource(),
     rangeSource: rangeSource(),
     xrefLengthSource: xrefLengthSource(),
     recoverySource: recoverySource(),
@@ -939,6 +1573,13 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     shadingSource: shadingSource(),
     repeatedShadingSource: repeatedShadingSource(),
     keptFontEntriesSource: keptFontEntriesSource(),
+    longFilterNameSource: longFilterNameSource(),
+    rowCacheMissesSource: rowCacheMissesSource(),
+    nonNumberDecodeSource: nonNumberDecodeSource(),
+    nonNameFilterSource: nonNameFilterSource(),
+    nullDecodeParmsSource: nullDecodeParmsSource(),
+    uncoveredImageSource: uncoveredImageSource(),
+    tintTransformBuildsSource: tintTransformBuildsSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -949,7 +1590,52 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     shadingFunctionArraySource: shadingFunctionArraySource(),
     dashedStrokeSource: dashedStrokeSource(),
     segmentLimitSource: segmentLimitSource(),
-    imagePlaceholderSource: imagePlaceholderSource(),
+    flateRgbImageSource: flateRgbImageSource(),
+    reducedGrayImageSource: reducedGrayImageSource(),
+    oneBitImageSource: oneBitImageSource(),
+    predictorImageSource: predictorImageSource(),
+    tiffPredictorImageSource: tiffPredictorImageSource(),
+    cmykImageSource: cmykImageSource(),
+    jpegScansSource: jpegScansSource(),
+    chainedJpegSource: chainedJpegSource(),
+    hexImageSource: hexImageSource(),
+    streamedImageSource: streamedImageSource(),
+    softMaskSource: softMaskSource(6, 4),
+    smallSoftMaskSource: softMaskSource(3, 2),
+    damagedSoftMaskSource: damagedSoftMaskSource(),
+    damagedImageSoftMaskSource: damagedImageSoftMaskSource(),
+    undecodableSoftMaskSource: refusedSoftMaskSource(
+      '/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode',
+      Uint8Array.of(0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20),
+    ),
+    rgbSoftMaskSource: refusedSoftMaskSource(
+      '/ColorSpace/DeviceRGB/BitsPerComponent 8',
+      Uint8Array.from({ length: 72 }, (_, index) => (index * 71 + 40) % 256),
+    ),
+    rgbSoftMaskEntriesSource: refusedSoftMaskSource(
+      '/ColorSpace/DeviceRGB/BitsPerComponent 8/Decode[0 1]/Matte[0 0 0]',
+      Uint8Array.from({ length: 72 }, (_, index) => (index * 71 + 40) % 256),
+    ),
+    d1ColourImageSource: d1ColourImageSource(),
+    cutJpegSource: cutJpegSource(),
+    reducedSubsampledJpegSource: reducedSubsampledJpegSource(),
+    eighthJpegSoftMaskSource: eighthJpegSoftMaskSource(),
+    parentChainSource: parentChainSource(),
+    parentCycleSource: parentCycleSource(),
+    keptParentsSource: keptParentsSource(),
+    offPageImageArraysSource: offPageImageArraysSource(),
+    offPageImageSource: offPageImageSource(),
+    matteJpegSource: matteJpegSource(),
+    clippedImageRowsSource: clippedImageRowsSource(),
+    reducedOneBitImageSource: reducedOneBitImageSource(),
+    reducedIndexedImageSource: reducedIndexedImageSource(),
+    stencilImageSource: stencilImageSource(),
+    twiceDrawnImageSource: twiceDrawnImageSource(),
+    colourKeyImageSource: colourKeyImageSource(),
+    deviceNImageSource: deviceNImageSource(),
+    largeRowCacheSource: largeRowCacheSource(),
+    damagedHexImageSource: damagedHexImageSource(),
+    damagedFlateImageSource: damagedFlateImageSource(),
     repeatedGlyphSource: repeatedGlyphSource(trueTypeProgram()),
     textClipGlyphsSource: textClipGlyphsSource(trueTypeProgram()),
     textClipMaskSource: textClipMaskSource(trueTypeProgram()),
@@ -1046,6 +1732,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     }),
     'walkPaints.everyDraw': charged(paints, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.oncePerState': charged(paints, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
+    'walkPaints.longNames': charged(inputs.longNamesSource, document => walkPaints(document, 0, () => undefined, { forms: 'once-per-state' })),
     'walkPaints.tintsRebuilt': chargedOn(() => {
       const document = loadDocument(inputs.tintsSource, { maxDecodedBytes: 4096 });
       return {
@@ -1130,7 +1817,49 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.stroke': rendered(inputs.strokeSource),
     'renderPage.dashedStroke': rendered(inputs.dashedStrokeSource),
     'renderPage.segmentLimit': rendered(inputs.segmentLimitSource),
-    'renderPage.imagePlaceholder': rendered(inputs.imagePlaceholderSource),
+    'renderPage.flateRgbImage': drawn(inputs.flateRgbImageSource),
+    'renderPage.reducedGrayImage': drawn(inputs.reducedGrayImageSource),
+    'renderPage.reducedGrayImageBytes': drawnImageBytes(inputs.reducedGrayImageSource),
+    'renderPage.oneBitImage': drawn(inputs.oneBitImageSource),
+    'renderPage.predictorImage': drawn(inputs.predictorImageSource),
+    'renderPage.tiffPredictorImage': drawn(inputs.tiffPredictorImageSource),
+    'renderPage.cmykImage': drawn(inputs.cmykImageSource),
+    'renderPage.jpegScans': drawn(inputs.jpegScansSource),
+    'renderPage.jpegScansImageBytes': drawnImageBytes(inputs.jpegScansSource),
+    'renderPage.chainedJpeg': drawn(inputs.chainedJpegSource),
+    'renderPage.chainedJpegImageBytes': drawnImageBytes(inputs.chainedJpegSource),
+    'renderPage.hexImage': drawn(inputs.hexImageSource),
+    'renderPage.hexImageBytes': drawnImageBytes(inputs.hexImageSource),
+    'renderPage.streamedImage': drawn(inputs.streamedImageSource),
+    'renderPage.softMask': drawn(inputs.softMaskSource),
+    'renderPage.softMaskImageBytes': drawnImageBytes(inputs.softMaskSource),
+    'renderPage.smallSoftMask': drawn(inputs.smallSoftMaskSource),
+    'renderPage.damagedSoftMask': rendered(inputs.damagedSoftMaskSource),
+    'renderPage.damagedImageSoftMask': rendered(inputs.damagedImageSoftMaskSource),
+    'renderPage.undecodableSoftMask': rendered(inputs.undecodableSoftMaskSource),
+    'renderPage.rgbSoftMask': rendered(inputs.rgbSoftMaskSource),
+    'renderPage.rgbSoftMaskEntries': rendered(inputs.rgbSoftMaskEntriesSource),
+    'renderPage.d1ColourImage': rendered(inputs.d1ColourImageSource),
+    'renderPage.cutJpeg': rendered(inputs.cutJpegSource),
+    'renderPage.reducedSubsampledJpeg': drawn(inputs.reducedSubsampledJpegSource),
+    'renderPage.eighthJpegSoftMask': drawn(inputs.eighthJpegSoftMaskSource),
+    'renderPage.parentChain': drawn(inputs.parentChainSource, { annotations: 'printable' }),
+    'renderPage.parentCycle': rendered(inputs.parentCycleSource, { annotations: 'printable' }),
+    'renderPage.keptParents': drawn(inputs.keptParentsSource, { annotations: 'printable' }),
+    'renderPage.offPageImageArrays': drawn(inputs.offPageImageArraysSource),
+    'renderPage.offPageImage': drawn(inputs.offPageImageSource),
+    'renderPage.matteJpeg': drawn(inputs.matteJpegSource),
+    'renderPage.clippedImageRows': drawn(inputs.clippedImageRowsSource),
+    'renderPage.reducedOneBitImage': drawn(inputs.reducedOneBitImageSource),
+    'renderPage.reducedIndexedImage': drawn(inputs.reducedIndexedImageSource),
+    'renderPage.stencilImage': drawn(inputs.stencilImageSource),
+    'renderPage.twiceDrawnImage': drawn(inputs.twiceDrawnImageSource),
+    'renderPage.twiceDrawnImageBytes': drawnImageBytes(inputs.twiceDrawnImageSource),
+    'renderPage.colourKeyImage': drawn(inputs.colourKeyImageSource),
+    'renderPage.deviceNImage': drawn(inputs.deviceNImageSource),
+    'renderPage.largeRowCache': drawn(inputs.largeRowCacheSource),
+    'renderPage.damagedHexImage': rendered(inputs.damagedHexImageSource),
+    'renderPage.damagedFlateImage': rendered(inputs.damagedFlateImageSource),
     'renderPage.repeatedGlyph': rendered(inputs.repeatedGlyphSource),
     'renderPage.textClipGlyphs': rendered(inputs.textClipGlyphsSource),
     'renderPage.textClipMask': rendered(inputs.textClipMaskSource),
@@ -1148,6 +1877,13 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     }),
     'renderPage.forwardedWarnings': rendered(inputs.forwardedWarningsSource),
     'renderPage.keptFontEntries': rendered(inputs.keptFontEntriesSource),
+    'renderPage.longFilterName': rendered(inputs.longFilterNameSource),
+    'renderPage.rowCacheMisses': drawn(inputs.rowCacheMissesSource),
+    'renderPage.nonNumberDecode': rendered(inputs.nonNumberDecodeSource),
+    'renderPage.nonNameFilter': rendered(inputs.nonNameFilterSource),
+    'renderPage.nullDecodeParms': drawn(inputs.nullDecodeParmsSource),
+    'renderPage.uncoveredImage': drawn(inputs.uncoveredImageSource),
+    'renderPage.tintTransformBuilds': rendered(inputs.tintTransformBuildsSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

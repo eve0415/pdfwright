@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { CLEAR, grey, imageObject, PLACEHOLDER, renderImagePage, rgbaRows, streamObject } from '../../testing/imagePage.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -48,13 +49,13 @@ const INLINE_MASK = 'BI /W 1 /H 1 /IM true /BPC 1 /F /JPXDecode ID zzzz EI';
 // The warning of an image XObject, named as the details name it.
 const imageWarning = (name: string): RenderWarning => ({
   kind: 'image-not-drawn',
-  detail: `images are not decoded, so image ${name} is drawn as a grey placeholder`,
+  detail: `image ${name} is not drawn: its JPXDecode filter is not decoded`,
 });
 
 // The warning of the inline images of one content stream.
 const inlineWarning = (stream: string): RenderWarning => ({
   kind: 'image-not-drawn',
-  detail: `images are not decoded, so the inline images in ${stream} are drawn as grey placeholders`,
+  detail: `an inline image in ${stream} is not drawn: its JPXDecode filter is not decoded`,
 });
 
 const IMAGES = [
@@ -73,14 +74,11 @@ const symbols = new Map([
   ['.', [255, 255, 255, 255]],
   // Coverage 255: 255 - 127 = 128.
   ['G', [128, 128, 128, 255]],
-  // Coverage 191, three quarters of a pixel: 255 - 127 × 191 / 255 = 159.88, which is 160.
-  ['g', [160, 160, 160, 255]],
-  // Coverage 64, a quarter of a pixel: 255 - 127 × 64 / 255 = 223.13, which is 223.
-  ['h', [223, 223, 223, 255]],
-  // Coverage 128, half a pixel: 255 - 127 × 128 / 255 = 191.25, which is 191.
-  ['H', [191, 191, 191, 255]],
   ['#', [0, 0, 0, 255]],
   ['M', [39, 39, 39, 255]],
+  // Red over black with alpha 77: 255 × 77 / 255 = 77 in red, 0 in green and blue.
+  ['R', [77, 0, 0, 255]],
+  ['r', [255, 0, 0, 255]],
 ]);
 
 // One letter for each pixel, rows top to bottom.
@@ -96,7 +94,7 @@ const grid = (...rows: ReadonlyArray<string>): Array<number> =>
   );
 
 const notDrawn = (count: number): Array<{ readonly kind: string; readonly detail: unknown }> => {
-  const detail: unknown = expect.stringContaining('placeholder');
+  const detail: unknown = expect.stringContaining('its JPXDecode filter is not decoded');
   return Array.from({ length: count }, () => ({ kind: 'image-not-drawn', detail }));
 };
 
@@ -137,11 +135,11 @@ describe('placeholder geometry', () => {
       );
     });
 
-    it('covers each pixel of a skewed parallelogram by its area inside a clip that cuts it', () => {
-      // 3 0 1 2 1 1 sends (x, y) to (1 + 3x + y, 1 + 2y): the corners (1, 1), (4, 1), (5, 3) and (2, 3), with sides that move one unit right for each two up.
-      // The left side is x = 1 + (y - 1) / 2 and the right side x = 4 + (y - 1) / 2, so the page row y 1 to 2 (device row 4) has the left side crossing column 1 from 1 to 1.5 and the right side crossing column 4 from 4 to 4.5.
-      // Device row 4: column 1 has x from the left side to 2, three quarters on average, and column 4 a quarter; columns 2 and 3 are whole.
-      // Device row 3, the page row y 2 to 3: the sides run from 1.5 to 2 and from 4.5 to 5, so column 1 has a quarter and column 4 three quarters.
+    it('paints the pixels of a skewed parallelogram whose centres it covers, inside a clip that cuts it', () => {
+      // ISO 32000-1:2008, 10.6.4: only the pixels whose centres lie within the image's region are painted, with no averaging over the pixel's area.
+      // 3 0 1 2 1 1 sends (x, y) to (1 + 3x + y, 1 + 2y): the corners (1, 1), (4, 1), (5, 3) and (2, 3), with sides x = 1 + (y - 1) / 2 and x = 4 + (y - 1) / 2.
+      // Device row 4 has its centres at page y 1.5, where the sides are at x 1.25 and 4.25: the centres x 1.5, 2.5 and 3.5 of columns 1 to 3 lie inside.
+      // Device row 3 has its centres at page y 2.5, where the sides are at x 1.75 and 4.75: columns 2 to 4.
       // The clip is x 2 to 5, which removes column 1.
       const page = render(`q 2 0 3 6 re W n 3 0 1 2 1 1 cm ${draw} Q`);
       expect([...page.rgba]).toStrictEqual(
@@ -150,28 +148,27 @@ describe('placeholder geometry', () => {
           '........',
           '........',
           '........',
-          '..GGg...',
-          '..GGh...',
+          '..GGG...',
+          '..GG....',
           '........',
         ),
       );
     });
 
-    it('covers each pixel of a rectangle turned an eighth of a turn, inside a clip that cuts it', () => {
+    it('paints the centres on a left or top side of a rectangle turned an eighth of a turn, and not those on a right or bottom side', () => {
       // 2 2 -1 1 3 1 sends (x, y) to (3 + 2x - y, 1 + 2x + y): the corners (3, 1), (5, 3), (4, 4) and (2, 2), a rectangle of area 4 whose sides run along y = x - 2, x + y = 8, y = x and x + y = 4.
-      // Each page pixel (column cx, page row cy) is covered by half where a side runs corner to corner: (2, 2) below y = x, (4, 2) above y = x - 2, (2, 1) above x + y = 4, (3, 1) above y = x - 2, (3, 3) below y = x and (4, 3) below x + y = 8.
-      // (3, 2) is whole, and (4, 1) and (2, 3) are empty: 0.5 × 6 + 1 = 4, the area.
+      // The pixel centres (cx + 0.5, cy + 0.5) of the page: (3.5, 2.5) lies inside, and six lie on a side. On the device grid, whose rows run downwards, y = x and x + y = 4 are the rectangle's left sides and y = x - 2 and x + y = 8 its right sides.
+      // So (2.5, 1.5) on x + y = 4, (2.5, 2.5) on y = x and (3.5, 3.5) on y = x are painted, and (3.5, 1.5) on y = x - 2, (4.5, 2.5) on y = x - 2 and (4.5, 3.5) on x + y = 8 are not: 4 pixels, the area.
       // Device rows are 5 - cy, so cy 3, 2 and 1 are rows 2, 3 and 4.
-      // The clip is x 0 to 4, which removes column 4.
-      const page = render(`q 0 0 4 6 re W n 2 2 -1 1 3 1 cm ${draw} Q`);
+      const page = render(`2 2 -1 1 3 1 cm ${draw}`);
       expect([...page.rgba]).toStrictEqual(
         grid(
           //
           '........',
           '........',
-          '...H....',
-          '..HG....',
-          '..HH....',
+          '...G....',
+          '..GG....',
+          '..G.....',
           '........',
         ),
       );
@@ -200,20 +197,34 @@ describe('placeholder geometry', () => {
   });
 });
 
-// The fill colours of a stencil mask that resolving would warn of or fail on: a tiling pattern, drawn in one flat colour with a warning; a shading pattern whose shading cannot be read; and a shading pattern whose Function names itself.
-const renderWithPatterns = (content: string) =>
+// A stencil mask of one sample, 0 where it paints (ISO 32000-1:2008, 8.9.6.2): the byte 'x' is 0x78, whose first bit is 0.
+const STENCILS = [
+  ['an image mask XObject', '/Mk Do'],
+  ['an inline image mask', 'BI /W 1 /H 1 /IM true /BPC 1 ID x EI'],
+] as const;
+
+// The fill colours of a stencil mask that need resolving: a coloured tiling pattern, drawn in one flat grey with a warning; an uncoloured one, drawn in the colour scn gives it; a shading pattern whose shading cannot be read; and a shading pattern whose Function names itself.
+const renderStencil = (content: string) =>
   renderPage(
     loadDocument(
       textPdfBytes({
-        pages: [{ content, resources: '/XObject<</Mk 102 0 R>>/Pattern<</Tile 110 0 R/Unreadable 111 0 R/Cyclic 113 0 R>>', entries: '/CropBox[0 0 8 6]' }],
+        pages: [
+          {
+            content,
+            resources:
+              '/XObject<</Mk 102 0 R>>/ColorSpace<</Cs1[/Pattern/DeviceRGB]>>/ExtGState<</Faint<</ca 0.3/CA 0.6>>>>/Pattern<</Tile 110 0 R/Unreadable 111 0 R/Cyclic 113 0 R/Plain 116 0 R>>',
+            entries: '/CropBox[0 0 8 6]',
+          },
+        ],
         objects: [
-          { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1/Filter/JPXDecode', 'xxxx') },
+          { number: 102, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent 1', 'x') },
           { number: 110, body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 g 0 0 1 1 re f') },
           { number: 111, body: '<</PatternType 2/Shading 112 0 R>>' },
           { number: 112, body: '<</ShadingType 9/ColorSpace/DeviceGray>>' },
           { number: 113, body: '<</PatternType 2/Shading 114 0 R>>' },
           { number: 114, body: '<</ShadingType 2/ColorSpace/DeviceGray/Coords[0 0 8 0]/Function 115 0 R>>' },
           { number: 115, body: '<</FunctionType 3/Domain[0 1]/Functions[115 0 R]/Bounds[]/Encode[0 1]>>' },
+          { number: 116, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 1 1]/XStep 1/YStep 1/Resources<<>>', '0 0 1 1 re f') },
         ],
       }),
     ),
@@ -221,27 +232,80 @@ const renderWithPatterns = (content: string) =>
     { size: PPI_72 },
   );
 
-// 2 0 0 3 3 1 cm is the rectangle from x 3 to 5 and y 1 to 4: columns 3 and 4, device rows 2 to 4.
-const PLACEHOLDER = grid('........', '........', '...GG...', '...GG...', '...GG...', '........');
-
 describe('stencil mask fill colour', () => {
-  describe.each(MASKS)('%s', (_name, draw) => {
-    it.each(['Tile', 'Unreadable', 'Cyclic'])(
-      'draws the grey placeholder with only its own warning under the %s pattern, whose colour it does not resolve',
-      pattern => {
-        const page = renderWithPatterns(`/Pattern cs /${pattern} scn q 2 0 0 3 3 1 cm ${draw} Q`);
-        expect([...page.rgba]).toStrictEqual(PLACEHOLDER);
-        expect(page.warnings).toStrictEqual(notDrawn(1));
-      },
-    );
+  // 2 0 0 3 3 1 cm is the rectangle from x 3 to 5 and y 1 to 4: columns 3 and 4, device rows 2 to 4.
+  // The mask is one sample that paints, so it covers its whole rectangle with the fill colour, and every pixel is that colour over the backdrop at the paint's alpha.
+  describe.each(STENCILS)('%s', (_name, draw) => {
+    it('paints its fill colour at the fill alpha over the backdrop', () => {
+      // The page is black and the fill colour red under ca 0.3 and CA 0.6: the fill alpha is round(0.3 × 255) = 77, so each channel is the colour times 77 / 255 over black: red is 255 × 77 / 255 = 77, green and blue 0.
+      // The stroke alpha 0.6 would give 153, and the grey placeholder 128 × 77 / 255 = 39 in every channel.
+      const page = renderStencil(`0 g 0 0 8 6 re f 1 0 0 rg /Faint gs q 2 0 0 3 3 1 cm ${draw} Q`);
+      expect([...page.rgba]).toStrictEqual(
+        grid(
+          //
+          '########',
+          '########',
+          '###RR###',
+          '###RR###',
+          '###RR###',
+          '########',
+        ),
+      );
+      expect(page.warnings).toStrictEqual([]);
+    });
+
+    it('paints the flat grey of a coloured tiling pattern with the pattern warning alone', () => {
+      // A coloured tiling pattern is drawn in sRGB 128 128 128 whatever its cell holds, which is black here.
+      const page = renderStencil(`/Pattern cs /Tile scn q 2 0 0 3 3 1 cm ${draw} Q`);
+      expect([...page.rgba]).toStrictEqual(
+        grid(
+          //
+          '........',
+          '........',
+          '...GG...',
+          '...GG...',
+          '...GG...',
+          '........',
+        ),
+      );
+      expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'the tiling pattern /Tile (110 0 R) is drawn in one flat colour' }]);
+    });
+
+    it('paints the colour scn gives an uncoloured tiling pattern, not the grey of a coloured one', () => {
+      // The pattern cell holds a black square, and the colour 1 0 0 in the pattern's base space DeviceRGB is red.
+      const page = renderStencil(`/Cs1 cs 1 0 0 /Plain scn q 2 0 0 3 3 1 cm ${draw} Q`);
+      expect([...page.rgba]).toStrictEqual(
+        grid(
+          //
+          '........',
+          '........',
+          '...rr...',
+          '...rr...',
+          '...rr...',
+          '........',
+        ),
+      );
+      expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'the tiling pattern /Plain (116 0 R) is drawn in one flat colour' }]);
+    });
+
+    it.each([
+      ['Unreadable', '111 0 R', 'the ShadingType is not 1 to 7', undefined],
+      ['Cyclic', '113 0 R', 'PDF function refers to itself', 'function-cycle'],
+    ] as const)('draws nothing, with the resolver warnings alone, under the %s pattern, whose colour cannot be resolved', (pattern, reference, why, reason) => {
+      const page = renderStencil(`/Pattern cs /${pattern} scn q 2 0 0 3 3 1 cm ${draw} Q`);
+      expect([...page.rgba]).toStrictEqual(grid('........', '........', '........', '........', '........', '........'));
+      expect(page.warnings).toStrictEqual([
+        { kind: 'shading-approximated', detail: `the shading pattern /${pattern} (${reference}) is drawn in one flat colour` },
+        reason === undefined
+          ? { kind: 'paint-not-drawn', detail: `paint 0 is not drawn: ${why}` }
+          : { kind: 'paint-not-drawn', detail: `paint 0 is not drawn: ${why}`, reason },
+      ]);
+    });
   });
 
-  it('warns of the tiling pattern for a path filled with it beside the mask', () => {
-    const page = renderWithPatterns('/Pattern cs /Tile scn q 2 0 0 3 3 1 cm /Mk Do Q 0 0 1 1 re f');
-    expect(page.warnings).toStrictEqual([
-      imageWarning('/Mk (102 0 R)'),
-      { kind: 'pattern-approximated', detail: 'the tiling pattern /Tile (110 0 R) is drawn in one flat colour' },
-    ]);
+  it('warns once of the tiling pattern for a mask and a path filled with it', () => {
+    const page = renderStencil('/Pattern cs /Tile scn q 2 0 0 3 3 1 cm /Mk Do Q 0 0 1 1 re f');
+    expect(page.warnings).toStrictEqual([{ kind: 'pattern-approximated', detail: 'the tiling pattern /Tile (110 0 R) is drawn in one flat colour' }]);
   });
 });
 
@@ -368,5 +432,109 @@ describe('warnings', () => {
   it('warns once for the inline images of each content stream, naming the form that holds them', () => {
     const page = render(`${INLINE} /Fm1 Do ${INLINE} /Fm1 Do`);
     expect(page.warnings).toStrictEqual([inlineWarning("the page's content"), inlineWarning('form /Fm1 (103 0 R)')]);
+  });
+
+  it('warns of each entry an inline image ignores as written when the stream that holds it has a name longer than a warning keeps', () => {
+    // The direct Type 3 font /F followed by 126 x's is keyed by its name in hex, 254 characters, so the subject naming its glyph procedures passes the 256 code points a warning keeps; its d0 glyph draws a grey inline image whose Decode has 4 numbers and whose colour key Mask has 4, each ignored, and then drawn as the placeholder, since 3 data bytes are missing.
+    const name = `F${'x'.repeat(126)}`;
+    const font =
+      '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 101 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>';
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `BT /${name} 2 Tf (a) Tj ET`, resources: `/Font<</${name} ${font}>>`, entries: '/CropBox[0 0 2 2]' }],
+        objects: [
+          { number: 101, body: streamBody('', '1000 0 d0 q 1000 0 0 1000 0 0 cm BI /W 2 /H 2 /CS /G /BPC 8 /F /AHx /D [0 1 0 1] /Mask [0 0 0 0] ID 80> EI Q') },
+        ],
+      }),
+    );
+    // A detail is cut to its first 256 code points.
+    const damaged = (why: string): RenderWarning => ({
+      kind: 'image-damaged',
+      detail: `an inline image in the glyph procedures of font /${name} is damaged: ${why}`.slice(0, 256),
+    });
+    const page = renderPage(document, 0, { size: PPI_72 });
+    expect(page.warnings).toStrictEqual([
+      damaged('its Decode array is not two numbers for each colour component, so the default Decode is used'),
+      damaged('its colour key Mask is not two numbers for each colour component, so it is ignored'),
+      { ...damaged('the data ends at row 0'), reason: 'image-truncated' },
+    ]);
+  });
+});
+
+// A grey image /Im1 of `height` rows whose data holds only its first row, the sample 77, with no filter, drawn by `content` on a page 1 point wide and `pages` tall at 72 pixels per inch on a transparent background.
+const drawFirstRow = (height: number, pages: number, content: string) =>
+  renderImagePage({
+    width: 1,
+    height: pages,
+    content,
+    objects: [imageObject(100, `/Width 1/Height ${String(height)}/ColorSpace/DeviceGray/BitsPerComponent 8`, Uint8Array.of(77))],
+  });
+
+describe('data that ends after its first row', () => {
+  const detail: unknown = expect.stringMatching(/^image \/Im1 \(100 0 R\) is damaged: the rows after its damage are not drawn: /u);
+  const DAMAGED = { kind: 'image-damaged', detail, reason: 'image-truncated' };
+
+  it('draws the one row read and leaves the row after it undrawn, rather than the placeholder', () => {
+    // A 1 by 2 image drawn at its size: row 0 is read and drawn, and the data ends at row 1, which stays transparent.
+    const page = drawFirstRow(2, 2, '1 0 0 2 0 0 cm /Im1 Do');
+    expect([...page.rgba]).toStrictEqual(rgbaRows([grey(77)], [CLEAR]));
+    expect(page.warnings).toStrictEqual([DAMAGED]);
+  });
+
+  it('spreads the one row read over the whole cell of a reduced image', () => {
+    // A 1 by 4 image drawn into one pixel, so one cell takes all four rows: the data ends at row 1, so the cell holds one row of four, alpha 255 / 4 = 63.75 → 64, in the colour of that row.
+    const page = drawFirstRow(4, 1, '1 0 0 1 0 0 cm /Im1 Do');
+    expect([...page.rgba]).toStrictEqual(rgbaRows([[77, 77, 77, 64]]));
+    expect(page.warnings).toStrictEqual([DAMAGED]);
+  });
+});
+
+// A calculator function that pops one value more than its inputs (ISO 32000-1:2008, 7.10.5), so that every evaluation fails with calculator-stack-underflow and the colour takes the minimum of each DeviceRGB component, black, with one tint-transform-failed warning.
+const failing = (inputs: number) =>
+  streamObject(
+    101,
+    `/FunctionType 4/Domain[${Array.from({ length: inputs }, () => '0 1').join(' ')}]/Range[0 1 0 1 0 1]`,
+    new TextEncoder().encode(`{${' pop'.repeat(inputs + 1)} 0 0 0}`),
+  );
+const BLACK = [0, 0, 0, 255] as const;
+const kinds = (page: { readonly warnings: ReadonlyArray<{ readonly kind: string; readonly reason?: string }> }) =>
+  page.warnings.map(({ kind, reason }) => [kind, reason]);
+
+describe("the order of an image's warnings and its colour space's", () => {
+  it('reports a tint transform that fails as the converter of one component is built before the damage that leaves no row of the image read', () => {
+    // The converter of a Separation image of 8 bits converts the 256 codes as it is built, before the first row is read; the data holds no row, so the image is drawn as the placeholder.
+    const page = renderImagePage({
+      width: 2,
+      height: 1,
+      content: '2 0 0 1 0 0 cm /Im1 Do',
+      objects: [imageObject(100, '/Width 2/Height 1/ColorSpace[/Separation/Spot/DeviceRGB 101 0 R]/BitsPerComponent 8', new Uint8Array(0)), failing(1)],
+    });
+    expect({ rgba: [...page.rgba], warnings: kinds(page) }).toStrictEqual({
+      rgba: rgbaRows([PLACEHOLDER, PLACEHOLDER]),
+      warnings: [
+        ['tint-transform-failed', 'calculator-stack-underflow'],
+        ['image-damaged', 'image-truncated'],
+      ],
+    });
+  });
+
+  it("reports a tint transform that fails on a row's colours before the damage after that row", () => {
+    // A DeviceN image of two colorants converts each colour of its rows as they are read; the data holds row 0 of 2, so row 0 is drawn black and row 1 is left undrawn.
+    const page = renderImagePage({
+      width: 2,
+      height: 2,
+      content: '2 0 0 2 0 0 cm /Im1 Do',
+      objects: [
+        imageObject(100, '/Width 2/Height 2/ColorSpace[/DeviceN[/A/B]/DeviceRGB 101 0 R]/BitsPerComponent 8', Uint8Array.of(40, 90, 200, 10)),
+        failing(2),
+      ],
+    });
+    expect({ rgba: [...page.rgba], warnings: kinds(page) }).toStrictEqual({
+      rgba: rgbaRows([BLACK, BLACK], [CLEAR, CLEAR]),
+      warnings: [
+        ['tint-transform-failed', 'calculator-stack-underflow'],
+        ['image-damaged', 'image-truncated'],
+      ],
+    });
   });
 });

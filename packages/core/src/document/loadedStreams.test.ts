@@ -65,6 +65,8 @@ const predicted = Uint8Array.of(10, 20, 30, 12, 24, 36);
 const predictor = '/DecodeParms<</Predictor 12/Columns 3>>';
 const ascii85 = latin1Bytes('5sdq,~>');
 const runLength = Uint8Array.of(3, ...raw, 128);
+// A name of 300 bytes: 256 `A` and then 44 of `last`.
+const longName = (last: string): string => `${'A'.repeat(256)}${last.repeat(44)}`;
 
 describe('loaded stream decoding', () => {
   it('keeps the operation error when decoding exhausts equal operation and filter budgets', () => {
@@ -414,6 +416,23 @@ describe('stream read refusals', () => {
       expect(() => document.decodeStream(reference, { imageFilters: 'stop' })).toThrow(UnsupportedFeatureError);
       expect(() => document.decodeStream(reference, { imageFilters: 'stop' })).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
     }
+  });
+
+  it('lists each long unknown filter name in full, read through as many references as the Filter array holds', () => {
+    // Objects 10 and 11 are names of 300 bytes that differ only past byte 256.
+    const document = loadDocument(
+      fixture(streamBody('/Filter[10 0 R 11 0 R 10 0 R 10 0 R 11 0 R]', latin1Text(raw)), [
+        { number: 10, body: `/${longName('B')}` },
+        { number: 11, body: `/${longName('C')}` },
+      ]).bytes,
+    );
+    expect(document.encodedStream(reference).filters.map(item => item.name)).toStrictEqual([
+      longName('B'),
+      longName('C'),
+      longName('B'),
+      longName('B'),
+      longName('C'),
+    ]);
   });
 
   it('lists a non-Identity Crypt filter but refuses decryption', () => {

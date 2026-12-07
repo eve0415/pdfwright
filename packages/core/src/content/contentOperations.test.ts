@@ -1,6 +1,6 @@
 import type { PdfDirectObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
-import type { ContentOperand, ContentOperation, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
+import type { ContentOperand, ContentOperation, NameSharing, ReadContentOptions, SpannedContentOperation } from './contentOperations.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -17,7 +17,7 @@ import { latin1Bytes, latin1Text } from '../testing/pdfBuilder.ts';
 import { atCuts, atEveryCut, cutPositions, outcome as streamOutcome } from '../testing/streamCuts.ts';
 import { textPdf, textPdfBytes } from '../testing/textPdf.ts';
 
-import { readContent, readContentOperations, readContentSpans } from './contentOperations.ts';
+import { readContent, readContentByteSpans, readContentOperations, readContentSpans, readTransientContent } from './contentOperations.ts';
 import { interpretPage as interpretPageRaw } from './interpreter.ts';
 
 const operations = (content: string | ReadonlyArray<string>): Array<ContentOperation> => [
@@ -496,6 +496,52 @@ const bare = (text: string): Array<ContentOperation> => {
 
 // Dictionaries nested `depth` deep as the operand of BDC.
 const dictionaries = (depth: number): string => `${'<</K '.repeat(depth)}1${'>>'.repeat(depth)} BDC`;
+
+// The array of the name each operation takes as its first operand, read by readTransientContent, which reuses its operations, as each is given.
+const transientNameArrays = (content: string, names: Exclude<NameSharing, 'none'>): Array<Uint8Array | undefined> =>
+  Array.from(readTransientContent([latin1Bytes(content)], 32, names), operation => {
+    const operand = operation.operands[0];
+    return operand?.kind === 'name' ? operand.bytes : undefined;
+  });
+
+// Whether each of the first 130 names shares its array with the name 130 operations later.
+const sharing = (arrays: ReadonlyArray<Uint8Array | undefined>): Array<boolean> =>
+  arrays.slice(0, 130).map((array, index) => array !== undefined && array === arrays[index + 130]);
+
+describe('names shared within one stream', () => {
+  // Each operation names /N0 to /N128 once with gs, then a 128-byte name, twice over: with bounded sharing the 128 names read first share one array between their two readings, and /N128, the 129th distinct name, and the 128-byte name do not.
+  const long = `L${'x'.repeat(127)}`;
+  const names = [...Array.from({ length: 129 }, (_, index) => `/N${String(index)} gs`), `/${long} gs`].join(' ');
+
+  // Whether each name read through readContentByteSpans shares its array with its second reading.
+  const spanNames = (sharingMode: Exclude<NameSharing, 'none'>): Array<boolean> =>
+    sharing(
+      Array.from(readContentByteSpans(latin1Bytes(`${names} ${names}`), 32, sharingMode), operation => {
+        const operand = operation.operands[0];
+        return operand?.kind === 'name' ? operand.bytes : undefined;
+      }),
+    );
+
+  it('shares the array of each of the first 128 distinct names of at most 127 bytes of a stream when bounded, and of no name after them', () => {
+    const shared = sharing(transientNameArrays(`${names} ${names}`, 'bounded'));
+    expect([shared.slice(0, 128).every(Boolean), shared[128], shared[129]]).toStrictEqual([true, false, false]);
+  });
+
+  it('shares the arrays of the first 128 names of at most 127 bytes when reading byte spans bounded, and of every name per stream', () => {
+    const bounded = spanNames('bounded');
+    expect([bounded.slice(0, 128).every(Boolean), bounded[128], bounded[129], spanNames('per-stream').every(Boolean)]).toStrictEqual([
+      true,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it('shares the array of every name of a stream, however many and however long, per stream', () => {
+    const shared = sharing(transientNameArrays(`${names} ${names}`, 'per-stream'));
+    expect([shared.length, shared.every(Boolean)]).toStrictEqual([130, true]);
+  });
+});
 
 describe('readContentOperations', () => {
   it('reads every kind of operand, compatibility sections and unknown operators, and skips comments', () => {

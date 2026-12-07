@@ -150,9 +150,10 @@ describe('warnings forwarded from the interpreter', () => {
 
   describe('past the most warnings a page keeps', () => {
     // 300 image XObjects, each its own object, give 300 renderer warnings, more than the 256 a page keeps, before the missing XObject is forwarded.
+    // The interpreter never reads the data of an image, so these streams are not JPEG 2000 codestreams.
     const images = Array.from({ length: 300 }, (_, index) => ({
       number: 100 + index,
-      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'A'),
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'A'),
     }));
 
     it('keeps the forwarded warning in place of the renderer warning added last', () => {
@@ -173,16 +174,16 @@ describe('warnings forwarded from the interpreter', () => {
 
   describe('objects with no identity of their own', () => {
     it('keeps the missing XObject before 300 inline images, which are one warning', () => {
-      const image = 'q 10 0 0 10 10 10 cm BI /W 1 /H 1 /CS /G /BPC 8 ID A EI Q';
+      const image = 'q 4 0 0 4 1 1 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /JPXDecode ID A EI Q';
       const page = render({ content: `/Nope Do ${Array.from({ length: 300 }, () => image).join(' ')}` });
       expect(page.warnings).toStrictEqual([
-        { kind: 'image-not-drawn', detail: "images are not decoded, so the inline images in the page's content are drawn as grey placeholders" },
+        { kind: 'image-not-drawn', detail: "an inline image in the page's content is not drawn: its JPXDecode filter is not decoded" },
         { kind: 'content-unreadable', detail: 'Do at offset 6 of content stream 0: the XObject resource Nope is not defined' },
       ]);
     });
 
     it('keeps the font-not-drawn of a Type 3 font whose d1 glyph procedures hold inline image masks, which are one warning for the font', () => {
-      const procedure = streamBody('', '10 0 0 0 1 1 d1 BI /W 1 /H 1 /IM true /BPC 1 ID A EI');
+      const procedure = streamBody('', '10 0 0 0 1 1 d1 BI /W 1 /H 1 /IM true /BPC 1 /F /JPXDecode ID A EI');
       const page = render({
         content: `BT /T3 1 Tf (${'ab'.repeat(150)}) Tj ET`,
         resources: '/Font<</T3 100 0 R>>',
@@ -199,7 +200,7 @@ describe('warnings forwarded from the interpreter', () => {
       expect(page.warnings).toStrictEqual([
         {
           kind: 'image-not-drawn',
-          detail: 'images are not decoded, so the inline images in the glyph procedures of font /T3 (100 0 R) are drawn as grey placeholders',
+          detail: 'an inline image in the glyph procedures of font /T3 (100 0 R) is not drawn: its JPXDecode filter is not decoded',
         },
         { kind: 'font-not-drawn', detail: 'font 100.0: the Type 3 FontMatrix is not an array of six numbers' },
       ]);

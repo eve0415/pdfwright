@@ -62,7 +62,7 @@ const RED = [255, 0, 0, 255] as const;
 const GREEN = [0, 255, 0, 255] as const;
 const BLUE = [0, 0, 255, 255] as const;
 const BLACK = [0, 0, 0, 255] as const;
-// An image is drawn as a placeholder in sRGB 128 128 128.
+// An image that is not decoded is drawn as a placeholder in sRGB 128 128 128.
 const GREY = [128, 128, 128, 255] as const;
 
 const at = (column: number, row: number, colour: readonly [number, number, number, number]): Ink => [column, row, ...colour];
@@ -95,16 +95,17 @@ const truncated = (dropped: number): ExpectedWarning => {
   return { kind: 'warnings-truncated', detail };
 };
 
-const placeholderDetail: unknown = expect.stringContaining('grey placeholder');
-const PLACEHOLDER: ExpectedWarning = { kind: 'image-not-drawn', detail: placeholderDetail };
+// The warning of image XObject `name`, drawn as the grey placeholder because its JPXDecode filter is not decoded.
+const placeholder = (name: string): ExpectedWarning => ({ kind: 'image-not-drawn', detail: `image ${name} is not drawn: its JPXDecode filter is not decoded` });
 
 // The colour warning of a profile whose tag records run past its end, carrying the parser's reason.
 const tableDetail: unknown = expect.stringContaining('tag table');
 const TAG_TABLE_UNUSABLE: ExpectedWarning = { kind: 'icc-profile-unusable', detail: tableDetail, reason: 'tag-table-out-of-bounds' };
 
+// The interpreter never reads the data of an image, so this is not a JPEG 2000 codestream.
 const imageObject = (number: number): TestObject => ({
   number,
-  body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', 'a'),
+  body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/JPXDecode', 'a'),
 });
 
 // A page whose ICCBased space has a profile of `count` tags, filling one pixel with 1 0 0 in it.
@@ -285,7 +286,7 @@ describe('renderPage limits', () => {
       );
       expect([ink(page), page.warnings]).toStrictEqual([
         [at(0, 0, GREY), at(1, 0, GREY), at(2, 0, GREY)],
-        [PLACEHOLDER, PLACEHOLDER],
+        [placeholder('/A (100 0 R)'), placeholder('/B (101 0 R)')],
       ]);
     });
 
@@ -316,7 +317,7 @@ describe('renderPage limits', () => {
       );
       expect([ink(page), page.warnings]).toStrictEqual([
         [at(0, 0, RED), at(89, 0, GREY)],
-        [TAG_TABLE_UNUSABLE, paintNotDrawn(1, 'max-render-bytes'), PLACEHOLDER],
+        [TAG_TABLE_UNUSABLE, paintNotDrawn(1, 'max-render-bytes'), placeholder('/A (101 0 R)')],
       ]);
     });
   });

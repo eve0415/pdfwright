@@ -137,9 +137,13 @@ const checkTree = (tree: Huffman, check: TreeCheck, kind: TreeKind, offset: numb
   return tree;
 };
 
-const FIXED: [Huffman, Huffman] = [new Huffman(FIXED_LITERAL_LENGTHS, 0), new Huffman(FIXED_DISTANCE_LENGTHS, 0)];
+/** What the block decoders read from: bit fields and Huffman codes in RFC 1951, 3.1.1 order, and the position in bits for error offsets. */
+export type DeflateBits = Pick<BitReader, 'bitPosition' | 'readBits' | 'readCode'>;
 
-const repeatCount = (symbol: number, reader: BitReader | SpanBitReader): number => {
+/** The fixed literal/length and distance codes of RFC 1951, 3.2.6. */
+export const FIXED: readonly [Huffman, Huffman] = [new Huffman(FIXED_LITERAL_LENGTHS, 0), new Huffman(FIXED_DISTANCE_LENGTHS, 0)];
+
+const repeatCount = (symbol: number, reader: DeflateBits): number => {
   if (symbol === 16) {
     return reader.readBits(2) + 3;
   }
@@ -149,7 +153,8 @@ const repeatCount = (symbol: number, reader: BitReader | SpanBitReader): number 
   return reader.readBits(7) + 11;
 };
 
-const dynamicTrees = (reader: BitReader | SpanBitReader, check: TreeCheck): [Huffman, Huffman] => {
+/** Reads the code lengths of a dynamic block (RFC 1951, 3.2.7) and builds its literal/length and distance codes. */
+export const dynamicTrees = (reader: DeflateBits, check: TreeCheck): [Huffman, Huffman] => {
   // RFC 1951, 3.2.7 encodes the code-length alphabet in a fixed permutation, then run-length encodes the two trees.
   const literalCount = reader.readBits(5) + 257;
   const distanceCount = reader.readBits(5) + 1;
@@ -377,8 +382,9 @@ export const inflateZlib = (data: Uint8Array, options?: InflateOptions): Inflate
   return { data: inflated, warnings };
 };
 
-const decodeCompressedChunks = function* (
-  reader: BitReader | SpanBitReader,
+/** Decodes one compressed block into `output`, yielding each full chunk it holds after a symbol is decoded. */
+export const decodeCompressedChunks = function* (
+  reader: DeflateBits,
   output: ChunkedInflateOutput,
   trees: readonly [Huffman, Huffman],
 ): Generator<Uint8Array<ArrayBuffer>> {
@@ -430,7 +436,12 @@ const checkChunkTrailer = (data: StreamBytes, reader: BitReader | SpanBitReader,
   }
 };
 
-const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Array<FlateWarning>): Generator<Uint8Array<ArrayBuffer>> {
+const decodeChunks = function* (
+  data: StreamBytes,
+  limit: number,
+  warnings?: Array<FlateWarning>,
+  output: ChunkedInflateOutput = new ChunkedInflateOutput(limit),
+): Generator<Uint8Array<ArrayBuffer>> {
   const input = isUint8Array(data) ? data : zlibSpans(data);
   let reader: BitReader | SpanBitReader;
   if (!isUint8Array(input)) {
@@ -447,7 +458,6 @@ const decodeChunks = function* (data: StreamBytes, limit: number, warnings?: Arr
     }
   };
   checkInput();
-  const output = new ChunkedInflateOutput(limit);
   let checksum = 1;
   let last = 0;
   while (last === 0) {
@@ -515,3 +525,52 @@ export const inflateChunks = (data: Uint8Array, options?: ChunkedInflateOptions)
 /** Inflates borrowed encoded stream data under the chunked output limit. */
 export const inflateStreamChunks = (data: StreamBytes, options?: Omit<ChunkedInflateOptions, 'copyInput'>): Generator<Uint8Array<ArrayBuffer>> =>
   scanThenDecodeChunks(data, maxOutputBytes(options), options);
+
+const decodeChunksOnce = function* (
+  data: StreamBytes,
+  limit: number,
+  meter: WorkMeter | undefined,
+  onWarning: ((warning: FlateWarning) => void) | undefined,
+): Generator<Uint8Array<ArrayBuffer>, void, undefined> {
+  const warnings: Array<FlateWarning> = [];
+  const output = new ChunkedInflateOutput(limit);
+  try {
+    for (const chunk of decodeChunks(data, limit, warnings, output)) {
+      meter?.charge(chunk.byteLength);
+      yield chunk;
+    }
+  } catch (error: unknown) {
+    if (!(error instanceof ParseError)) {
+      throw error;
+    }
+    // What was inflated before the damage, in the chunk not yet full, is yielded before the error is thrown.
+    for (let chunk = output.take(); chunk !== undefined; chunk = output.take()) {
+      meter?.charge(chunk.byteLength);
+      yield chunk;
+    }
+    const rest = output.finish();
+    if (rest.length > 0) {
+      meter?.charge(rest.byteLength);
+      yield rest;
+    }
+    throw error;
+  }
+  for (const warning of warnings) {
+    onWarning?.(warning);
+  }
+};
+
+/**
+ * Inflates borrowed encoded stream data in one pass, where `inflateStreamChunks` inflates it twice to report the trailer warnings before the first chunk.
+ * Each chunk of at most 64 KiB is yielded as it is produced, and before a ParseError for damage is thrown every byte inflated before it is yielded, the chunk not yet full included, so that a caller reading rows gets each row the damage left whole; each chunk is charged to `meter` by its byteLength before it is yielded.
+ * The trailer warnings (RFC 1950, 2.2) go to `onWarning` after the last chunk, and none is reported for a stream that throws.
+ * At most `maxOutputBytes` bytes are yielded in total, and output past it throws ResourceLimitError with reason `max-output-bytes`, as `inflateStreamChunks` does; `maxOutputBytes` is validated when called, before iteration starts.
+ */
+export const inflateStreamChunksOnce = (
+  data: StreamBytes,
+  options: {
+    readonly maxOutputBytes: number;
+    readonly meter: WorkMeter | undefined;
+    readonly onWarning?: (warning: FlateWarning) => void;
+  },
+): Generator<Uint8Array<ArrayBuffer>, void, undefined> => decodeChunksOnce(data, maxOutputBytes(options), options.meter, options.onWarning);

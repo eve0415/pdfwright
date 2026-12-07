@@ -3,6 +3,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 
 import { unreadable } from '../../content/unreadable.ts';
+import { currentMeter } from '../../document/operation.ts';
 import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';
@@ -26,6 +27,12 @@ const APPEARANCE_STATE = pdfName('AS').bytes;
 // The most distinct subtypes a warning names; the annotations of the rest are counted.
 const MAX_NAMED_SUBTYPES = 8;
 
+// The most parent fields whose field type is kept, about 65 bytes each.
+const MAX_KEPT_FIELD_TYPES = 1024;
+
+// The processed bytes charged for each parent field a widget's Parent chain walks to.
+const PARENT_STEP_BYTES = 16;
+
 type Reason = MissingAppearanceEvent['reason'];
 
 /** One `annotation-not-drawn` warning: its subject, the reason it reports and its detail. */
@@ -45,6 +52,7 @@ interface Tally {
  * ISO 32000-1:2008, 12.5.5 and Table 164 leave drawing an annotation without an appearance to the reader, so nothing is drawn for one and it is reported instead.
  * A Popup and a Link with no visible border are not counted, since they draw nothing without an appearance: a Link's border is visible when its colour C is not the empty array, which Table 164 makes transparent, and its border style dictionary BS, which makes Border ignored when present (Table 164) and is absent when null (7.3.7) or unreadable, has a width W other than 0 (1 by default, Table 166), or else when its Border array has a width other than 0, `[0 0 1]` by default (Table 164; 12.5.4: "If neither the Border nor the BS entry is present, the border shall be drawn as a solid line with a width of 1 point").
  * A widget whose Rect has no width or no height is not counted either, since any appearance is mapped onto that Rect (12.5.5), and neither is a signature field's widget with no appearance that can be drawn that is written to be invisible, whether or not the interactive form sets NeedAppearances, its NoView flag set (12.5.3, Table 165; its Rect empty is the case above, and a Hidden annotation is shown in no annotations mode), its field type FT being Sig on the widget or inherited from a parent field (12.7.3.1, Table 220).
+ * It keeps the field types of at most 1,024 parent fields, about 65 KiB, and charges 16 processed bytes for each step a widget's Parent chain takes to a parent field.
  */
 export class MissingAppearances {
   private readonly document: DocumentInternals;
@@ -60,7 +68,7 @@ export class MissingAppearances {
     this.pageIndex = pageIndex;
   }
 
-  /** The parent fields read to find the field types of widgets, each read once in a render however many widgets share it. */
+  /** The parent fields read to find the field types of widgets: each of the first 1,024 read through a reference once in a render however many widgets share it, and every other parent each time a widget's Parent chain reaches it. */
   get parentsRead(): number {
     return this.parentReads;
   }
@@ -163,7 +171,7 @@ export class MissingAppearances {
     return x1 !== undefined && y1 !== undefined && x2 !== undefined && y2 !== undefined && (x1 === x2 || y1 === y2);
   }
 
-  // Whether the annotation has a normal appearance that can be drawn: none for `no-normal-appearance`, which the content interpreter reports for an appearance it cannot draw or decode; for `need-appearances`, which it reports whatever the annotation has, a stream that N in AP gives, or the state of an N subdictionary that AS names (12.5.5), with a Rect of four numbers, read as the interpreter reads them.
+  // Whether the annotation has a normal appearance that can be drawn: none for `no-normal-appearance`, which the content interpreter reports for an appearance it cannot draw or decode, under NeedAppearances too; for `need-appearances`, which it reports whatever else the annotation has, a stream that N in AP gives, or the state of an N subdictionary that AS names (12.5.5), with a Rect of four numbers, read as the interpreter reads them.
   private drawable(annotation: PdfDictionaryEntries, reason: Reason): boolean {
     if (reason === 'no-normal-appearance') {
       return false;
@@ -186,7 +194,8 @@ export class MissingAppearances {
   }
 
   // Table 220: FT is inheritable, so a widget without one takes its nearest parent field's; an FT of null, or referring to null or to no object, is absent (7.3.7, 7.3.10), as is one that cannot be read. A Parent chain that returns to a field already read ends the search.
-  // The type found, or none, is kept for each parent field read through a reference on the way, so that widgets sharing ancestors read each of them once in a render.
+  // The type found, or none, is kept for each parent field read through a reference on the way, so that widgets sharing ancestors read each of them once in a render, until MAX_KEPT_FIELD_TYPES parents are kept; a parent past them, and every parent that is a direct dictionary, is read again by each widget whose chain reaches it.
+  // Each step to a parent is charged PARENT_STEP_BYTES as it is taken, so that a chain of direct dictionaries, which the document parses once however many widgets walk it, costs each widget its length.
   private fieldType(widget: PdfDictionaryEntries): string | undefined {
     const walked: Array<string> = [];
     const seen = new Set<number>();
@@ -212,11 +221,15 @@ export class MissingAppearances {
         walked.push(key);
       }
       if (parent !== undefined) {
+        currentMeter().charge(PARENT_STEP_BYTES);
         this.parentReads++;
       }
       field = dictionaryOf(this.read(parent));
     }
     for (const key of walked) {
+      if (this.fieldTypes.size >= MAX_KEPT_FIELD_TYPES) {
+        break;
+      }
       this.fieldTypes.set(key, type);
     }
     return type;

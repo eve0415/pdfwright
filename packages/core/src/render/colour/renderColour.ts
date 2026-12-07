@@ -22,8 +22,10 @@ import { decodedData, dictionaryOf, latin1, numberOf } from '../../font/fontValu
 import { createPdfFunctionReader } from '../../function/pdfFunction.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
 import { colorSpaceChannels } from '../../icc/iccStructure.ts';
+import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
+import { quotedName } from '../page/renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
 
@@ -53,10 +55,10 @@ export interface RenderColourWarning {
 
 /**
  * Converts the 8-bit samples of `pixels` pixels, each as many bytes as the space has components, to sRGB: the red, green and blue of pixel p go to bytes 4p to 4p + 2 of `output`, and byte 4p + 3 is left as it is.
- * Its own loop allocates nothing per pixel; a colour it has not converted yet goes through the space's conversion, which may.
+ * Its own loop allocates nothing per pixel; a colour it has not converted yet goes through the space's conversion, which may, and `beforeConversion`, when given, is called before each such conversion, so that a caller can charge it first: never for one component, whose 2^n colours are converted when the converter is built, on each miss of the cache for two to four components, and for every pixel past four.
  * It converts with the objects the space was resolved from at the document's revision then, so after an edit to the document a caller resolves the space again rather than keep it.
  */
-export type SampleRowConverter = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number) => void;
+export type SampleRowConverter = (samples: Uint8Array, output: Uint8Array | Uint8ClampedArray, pixels: number, beforeConversion?: () => void) => void;
 
 /**
  * A colour space whose colours convert to sRGB.
@@ -70,17 +72,19 @@ export interface ColourConverter {
   readonly ranges: ReadonlyArray<number>;
   /** A colour's components, in their ranges, as 8-bit sRGB packed into one number: red × 65,536 + green × 256 + blue. */
   readonly toSrgb: (components: ReadonlyArray<number>) => number;
-  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise; like the space, it converts with what the space was resolved from. */
-  readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number) => SampleRowConverter;
+  /** A converter of image samples of `bitsPerComponent` bits (1, 2, 4 or 8), each already one byte and one above 2^n − 1 read as 2^n − 1, mapped onto components through `decode`, a minimum and maximum for each component (8.9.5.2), or through the default Decode of ISO 32000-1:2008, 8.9.5.2, Table 90 where it is undefined: 0 to 2^n − 1 for an Indexed space and the components' ranges otherwise; like the space, it converts with what the space was resolved from. For two to four components it keeps a direct-mapped cache of rowCacheSlots(pixels) colours, eight bytes each, `pixels` being about how many pixels the caller converts, 65,536 slots (512 KiB) when it is undefined. */
+  readonly rows: (decode: ReadonlyArray<number> | undefined, bitsPerComponent: number, pixels?: number) => SampleRowConverter;
+  /** Whether `rows` reads image samples as indices into an Indexed lookup, its default Decode being 0 to 2^n − 1 (ISO 32000-1:2008, 8.9.5.2, Table 90), rather than as component values in the components' ranges; it holds for an Indexed space however it is reached, named directly, as a Default space or as the Alternate of an ICCBased space whose profile is unusable. */
+  readonly readsIndices: boolean;
 }
 
 /**
- * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2); `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4); `unreadable` for a space that cannot be read, which the resolver warns of.
+ * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2); `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4), a DeviceN space of None colorants alone (8.6.6.5) and an Indexed space on either, with its components and whether its samples are indices, as a space that paints has them; `unreadable` for a space that cannot be read, which the resolver warns of.
  */
 export type RenderSpace =
   | ColourConverter
   | { readonly kind: 'pattern'; readonly underlying: ColourConverter | undefined }
-  | { readonly kind: 'none' }
+  | { readonly kind: 'none'; readonly components: number; readonly readsIndices: boolean }
   | { readonly kind: 'unreadable' };
 
 // A colour space's conversion before memoising: components in their ranges to packed 8-bit sRGB.
@@ -103,8 +107,22 @@ const MEMO_KEY_CHARACTERS = 32_768;
 // The resolved spaces one resolver keeps, and the bytes their conversions hold in all, before it drops them all.
 const KEPT_SPACES = 256;
 const KEPT_BYTES = 16 * 1024 * 1024;
-// The slots of the direct-mapped cache of a row converter for two to four components: 65,536 keys and 65,536 colours, 512 KiB.
+// The most slots of the direct-mapped cache of a row converter for two to four components: 65,536 keys and 65,536 colours, 512 KiB.
 const ROW_CACHE_SLOTS = 65_536;
+// The fewest slots of such a cache.
+const MIN_ROW_CACHE_SLOTS = 64;
+
+/** The slots of the direct-mapped cache a row converter of two to four components keeps for a caller converting about `pixels` pixels: the power of two at least twice `pixels`, from 64 to 65,536, or 65,536 when `pixels` is undefined; each slot holds eight bytes. */
+export const rowCacheSlots = (pixels: number | undefined): number => {
+  if (pixels === undefined || !(pixels * 2 < ROW_CACHE_SLOTS)) {
+    return ROW_CACHE_SLOTS;
+  }
+  let slots = MIN_ROW_CACHE_SLOTS;
+  while (slots < pixels * 2) {
+    slots *= 2;
+  }
+  return slots;
+};
 // The warnings one resolver records, each kind and detail once.
 const MAX_WARNINGS = 1024;
 // ISO 32000-1:2008, C.2, Table C.1: the longest name a conforming reader need accept, which every colour space family is within, so a longer name is no family and is not kept under its name.
@@ -134,13 +152,19 @@ const DEFAULT_KEYS: Readonly<Record<DeviceFamily, Uint8Array>> = {
   DeviceCMYK: pdfName('DefaultCMYK').bytes,
 };
 
-// 8.9.7, Table 93: the abbreviations an inline image may use for a family name.
-const FAMILY_NAMES: ReadonlyMap<string, string> = new Map([
+// 8.6.3, Table 61: the colour space families, each written as its name; and 8.9.7, Table 94: the abbreviations an inline image may use for a family name. Each spelling with the family it names.
+const FAMILY_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
+  ...['DeviceGray', 'DeviceRGB', 'DeviceCMYK', 'CalGray', 'CalRGB', 'Lab', 'ICCBased', 'Indexed', 'Pattern', 'Separation', 'DeviceN'].map(
+    name => [name, name] as const,
+  ),
   ['G', 'DeviceGray'],
   ['RGB', 'DeviceRGB'],
   ['CMYK', 'DeviceCMYK'],
   ['I', 'Indexed'],
-]);
+];
+
+// The family a name written as `bytes` names, or undefined for a name that names none, compared by length and then byte by byte, so that a name of any length is judged in at most as many steps as the longest family name has bytes for each spelling.
+const familyName = (bytes: Uint8Array): string | undefined => FAMILY_SPELLINGS.find(([spelling]) => nameIs(bytes, spelling))?.[1];
 
 const DEVICE_COMPONENTS: Readonly<Record<DeviceFamily, number>> = { DeviceGray: 1, DeviceRGB: 3, DeviceCMYK: 4 };
 const deviceOf = (components: number): DeviceFamily => (components === 1 ? 'DeviceGray' : components === 3 ? 'DeviceRGB' : 'DeviceCMYK');
@@ -214,7 +238,12 @@ const writePixel = (output: Uint8Array | Uint8ClampedArray, offset: number, valu
   output[offset + 2] = value & 0xff;
 };
 
-const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undefined, bitsPerComponent: number): SampleRowConverter => {
+const rowConverter = (
+  converter: Converter,
+  given: ReadonlyArray<number> | undefined,
+  bitsPerComponent: number,
+  pixels: number | undefined,
+): SampleRowConverter => {
   const { components } = converter;
   const valid = [1, 2, 4, 8].includes(bitsPerComponent);
   const decode = given ?? (valid ? converter.defaultDecode?.(bitsPerComponent) : undefined) ?? converter.ranges;
@@ -259,17 +288,20 @@ const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undef
     return converter.convert(scratch);
   };
   if (components > 4) {
-    return (samples, output, pixels) => {
+    return (samples, output, pixels, beforeConversion) => {
       check(samples, output, pixels);
       for (let pixel = 0; pixel < pixels; pixel++) {
+        beforeConversion?.();
         writePixel(output, pixel * 4, convertPixel(samples, pixel * components));
       }
     };
   }
-  // Two to four components: a direct-mapped cache of ROW_CACHE_SLOTS colours by their samples, kept with the converter and dropped with it; a colour in it is the one converting again gives.
-  const keys = new Uint32Array(ROW_CACHE_SLOTS);
-  const colours = new Int32Array(ROW_CACHE_SLOTS).fill(-1);
-  return (samples, output, pixels) => {
+  // Two to four components: a direct-mapped cache of rowCacheSlots(pixels) colours by their samples, kept with the converter and dropped with it; a colour in it is the one converting again gives.
+  const slots = rowCacheSlots(pixels);
+  const shift = 32 - Math.clz32(slots - 1);
+  const keys = new Uint32Array(slots);
+  const colours = new Int32Array(slots).fill(-1);
+  return (samples, output, pixels, beforeConversion) => {
     check(samples, output, pixels);
     for (let pixel = 0; pixel < pixels; pixel++) {
       const start = pixel * components;
@@ -277,9 +309,10 @@ const rowConverter = (converter: Converter, given: ReadonlyArray<number> | undef
       for (let component = 0; component < components; component++) {
         key = key * 256 + (samples[start + component] ?? 0);
       }
-      const slot = Math.imul(key, 0x9e_37_79_b1) >>> 16;
+      const slot = Math.imul(key, 0x9e_37_79_b1) >>> (32 - shift);
       let value = colours[slot] ?? -1;
       if (value < 0 || keys[slot] !== key) {
+        beforeConversion?.();
         value = convertPixel(samples, start);
         keys[slot] = key;
         colours[slot] = value;
@@ -294,7 +327,8 @@ const colourSpace = (converter: Converter, converted: ConvertedColours): ColourC
   components: converter.components,
   ranges: converter.ranges,
   toSrgb: converted.memoised(converter),
-  rows: (decode, bitsPerComponent) => rowConverter(converter, decode, bitsPerComponent),
+  rows: (decode, bitsPerComponent, pixels) => rowConverter(converter, decode, bitsPerComponent, pixels),
+  readsIndices: converter.defaultDecode !== undefined,
 });
 
 // An ICC conversion by the reference of its profile stream and its Range, with the bytes its parsed profile holds.
@@ -344,7 +378,13 @@ interface KeptSpaces {
 const keptSpaces = (): KeptSpaces => ({ spaces: new Map(), refused: new WeakSet() });
 
 const UNREADABLE: Resolved = { space: { kind: 'unreadable' }, converter: undefined, bytes: 0, profiles: [] };
-const NONE: Resolved = { space: { kind: 'none' }, converter: undefined, bytes: 0, profiles: [] };
+// A space that paints nothing, of `components` components, whose samples are indices into a lookup when `readsIndices`.
+const none = (components: number, readsIndices: boolean): Resolved => ({
+  space: { kind: 'none', components, readsIndices },
+  converter: undefined,
+  bytes: 0,
+  profiles: [],
+});
 const holdingNothing = (converter: Converter, converted: ConvertedColours): Resolved => ({
   space: colourSpace(converter, converted),
   converter,
@@ -357,6 +397,9 @@ const retained = (view: Uint8Array): number => view.buffer.byteLength;
 // A parsed ICC profile holds its bytes and a copy of each 16-bit table beside them, a table that several tags share decoded once, about as many bytes again, while 8-bit tables are views of its bytes, so a profile counts as PROFILE_FACTOR times its buffer.
 const PROFILE_FACTOR = 2;
 const profileBytes = (profile: IccProfile): number => PROFILE_FACTOR * retained(profile.bytes);
+
+/** Whether building a tint transform charges the running operation for its build: `charged` one processed byte for each value of each object its function reader reads, as the content interpreter charges a tint transform built again, whether or not the document has the object parsed, before building from it; `free` nothing beyond the reading and decoding the document charges. */
+export type TintBuilds = 'charged' | 'free';
 
 /** How the warnings a resolved space raises name it: `name` gives the words for the space, and `stream`, if given, those for the content stream whose resources it is resolved against; each is called only when a warning needs it. */
 export interface SpaceNaming {
@@ -376,7 +419,7 @@ export interface RenderColoursOptions {
  * Resolves the colour spaces of a document's paints, as the content interpreter's paint events carry them, to conversions into 8-bit sRGB, and collects what it could not use as `warnings`.
  * Precedence (ISO 32000-1:2008, 8.6.5.6 and 14.11.5): an ICCBased, CalGray, CalRGB or Lab space converts through its own definition; DeviceCMYK through the DefaultCMYK space of the resources, else the document's output intent when its DestOutputProfile is a usable CMYK profile and the `outputIntent` option is not `ignore`, else the `defaultCmykProfile` option, else the built-in default CMYK profile (`defaultCmykProfile`); DeviceRGB through DefaultRGB, else an RGB output intent (unless ignored), else as sRGB; DeviceGray through DefaultGray, else a Gray output intent (unless ignored), else as sRGB's grey axis.
  * ICC conversions are relative colorimetric with black point compensation into the ICC's sRGB2014 profile. Compensation changes nothing where the source's black and sRGB's are both zero, as for the built-in profile, whose 400 % ink maps to L* 0, and for Lab.
- * The resolver keeps up to 256 resolved spaces (KEPT_SPACES), keyed by the space object or family name and the resources, whose conversions are counted as holding up to 16 MiB (KEPT_BYTES) in all, and drops them all when either bound would be passed. A space that alone counts more than KEPT_BYTES, with the profiles it names, is refused as unreadable, with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and remembered as refused, so that it is not read again while it stays kept, its object, unless it is a name, held weakly, so that the resolver keeps nothing alive for a space it counts nothing for; this holds for a space whose own object alone counts more, since a space is counted only once the key it is kept under is found. Its build stops as soon as what it has read, what its tint transform has read or what its Indexed lookup and palette would hold counts more than KEPT_BYTES, or a profile it parsed does at twice its buffer, and the innermost space being built is the one refused, so that a Default space or an ICCBased space's Alternate past the bound is ignored as one that cannot be read is, a Default space raising `default-space-unusable` beside the `colour-space-unreadable` warning; and the kept spaces are dropped as soon as they and what the space being built has counted would pass KEPT_BYTES together. A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read. Its parts name each ICC profile at twice its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds at 3,072 bytes, 23 more for each byte of a calculator program, and each object the transform reads, the values in it counted as the content interpreter's tint transforms count them once for each function object that reads it, since each copies the arrays it names, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too. What building it read is each object read, the space itself unless it is a name, counted in the same way, once for each nested part that reads it, and the decoded bytes of each stream, so that a buffer no part names is counted all the same; the output intent, which lives as long as the resolver, and the ColorSpace dictionary of the resources are not counted against a space, and the resources a space is kept under are held weakly. The resolver keeps up to 1,024 colours converted for paints, for all its spaces together, each keyed by its space and that space's own components, with keys of up to 32,768 characters in all, which no count includes. Measured on Node 26 as what the resolver alone keeps alive, with the resources it keeps spaces under held and no parsed object cached by the document, the kept spaces hold at most 1.12 × KEPT_BYTES + KEPT_SPACES × 2,960 bytes, about 18.6 MiB: 1.12 is the most heap any shape held per byte counted, DeviceN spaces whose attributes hold arrays nested 100 deep, and 2,960 bytes the most a kept space held beyond its count, among 34 FOGRA28L profiles and 221 CalRGB spaces, which held 15.8 MiB. The converted colours hold at most 563,184 bytes, measured as 1,024 colours of two components in as many spaces, with keys of 32,768 characters in all, and the warnings 1,024 × 640 bytes, about 0.63 MiB, measured with every detail at 256 characters, so one live resolver holds at most about 19.8 MiB. Besides that bound are the output intent's conversion and the device conversions, the caller's CMYK profile among them, and what the space being built holds beyond what it has counted: the stream it is decoding, of at most the document's maxDecodedBytes, before its data is counted, and the function objects of the tint transform it is building, which are counted only once the function reader has built them all. An array that several kept spaces read is counted for each of them, so such spaces may drop one another from the cache. An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation.
+ * The resolver keeps up to 256 resolved spaces (KEPT_SPACES), keyed by the space object or family name and the resources, whose conversions are counted as holding up to 16 MiB (KEPT_BYTES) in all, and drops them all when either bound would be passed. A space that alone counts more than KEPT_BYTES, with the profiles it names, is refused as unreadable, with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and remembered as refused, so that it is not read again while it stays kept, its object, unless it is a name, held weakly, so that the resolver keeps nothing alive for a space it counts nothing for; this holds for a space whose own object alone counts more, since a space is counted only once the key it is kept under is found. Its build stops as soon as what it has read, what its tint transform has read or what its Indexed lookup and palette would hold counts more than KEPT_BYTES, or a profile it parsed does at twice its buffer, and the innermost space being built is the one refused, so that a Default space or an ICCBased space's Alternate past the bound is ignored as one that cannot be read is, a Default space raising `default-space-unusable` beside the `colour-space-unreadable` warning; and the kept spaces are dropped as soon as they and what the space being built has counted would pass KEPT_BYTES together. A space is counted in one place, when it is kept: as what its parts name, and at least as what building it read. Its parts name each ICC profile at twice its buffer, shared by profile stream among kept spaces and counted once; each function object a tint transform builds at 3,072 bytes, 23 more for each byte of a calculator program, and each object the transform reads, the values in it counted as the content interpreter's tint transforms count them once for each function object that reads it, since each copies the arrays it names, with the decoded bytes of its streams, an unfiltered stream at its own length; the Indexed lookups, copied to the bytes their entries use, and palettes; and what its base or alternate holds, which is counted again for that space when it is kept too. What building it read is each object read, the space itself unless it is a name, counted in the same way, once for each nested part that reads it, and the decoded bytes of each stream, so that a buffer no part names is counted all the same; the output intent, which lives as long as the resolver, and the ColorSpace dictionary of the resources are not counted against a space, and the resources a space is kept under are held weakly. The resolver keeps up to 1,024 colours converted for paints, for all its spaces together, each keyed by its space and that space's own components, with keys of up to 32,768 characters in all, which no count includes. Measured on Node 26 as what the resolver alone keeps alive, with the resources it keeps spaces under held and no parsed object cached by the document, the kept spaces hold at most 1.12 × KEPT_BYTES + KEPT_SPACES × 2,960 bytes, about 18.6 MiB: 1.12 is the most heap any shape held per byte counted, DeviceN spaces whose attributes hold arrays nested 100 deep, and 2,960 bytes the most a kept space held beyond its count, among 34 FOGRA28L profiles and 221 CalRGB spaces, which held 15.8 MiB. The converted colours hold at most 563,184 bytes, measured as 1,024 colours of two components in as many spaces, with keys of 32,768 characters in all, and the warnings 1,024 × 640 bytes, about 0.63 MiB, measured with every detail at 256 characters, so one live resolver holds at most about 19.8 MiB. Besides that bound are the output intent's conversion and the device conversions, the caller's CMYK profile among them, and what the space being built holds beyond what it has counted: the stream it is decoding, of at most the document's maxDecodedBytes, before its data is counted, and the function objects of the tint transform it is building, which are counted only once the function reader has built them all. An array that several kept spaces read is counted for each of them, so such spaces may drop one another from the cache. An edit of the document's objects drops the kept spaces and the output intent read, and a conversion built for a space that is then not used, such as a Default space of another number of components, is not kept, though the space that read it counts what it read. It reads objects under the running operation, which decoding streams charges, and each evaluation of a tint transform charges the running operation what the content interpreter's tint transforms charge for it, so colours in a Separation or DeviceN space are converted inside an operation. A space resolved with TintBuilds `charged`, as an image paint resolves its image's and its soft mask's, also charges each tint transform built for it, whenever it is built, one byte for each value of each object the transform reads, so that a paint that evaluates none still pays for the build.
  */
 export class RenderColours {
   private readonly document: FontSource & Pick<DocumentInternals, 'structure'>;
@@ -401,6 +444,8 @@ export class RenderColours {
   private naming: (() => string) | undefined;
   // What names the content stream whose resources the space being resolved is resolved against, while one is resolved with a name for it.
   private stream: (() => string) | undefined;
+  // Whether the tint transforms built for the space being resolved charge their build, as the last call of `resolve` said.
+  private builds: TintBuilds = 'free';
   // The document's object revision when the kept spaces and the output intent were read.
   private revision: number;
 
@@ -421,7 +466,7 @@ export class RenderColours {
    * The conversion of colours in `space`, a colour space as a paint event's `ColorSpaceUse.space` gives it, with `resources` the paint's resource dictionary, whose ColorSpace entries supply the Default spaces.
    * `naming`, when given, gives the words a warning names the space by, such as `/CS1 (12 0 R)`: every warning resolving it raises, and every warning its tint transforms raise as its colours are converted, has a detail that starts `colour space ` and the name, so that two spaces refused alike give two warnings; a Default space that replaces a device space is named instead by its key, `/DefaultCMYK`, with its reference where it has one, or else with the content stream whose resources list it, as `stream` names it, `/DefaultCMYK, which has no object number, in form /Fm1 (103 0 R)`, so that Default spaces of two streams give two warnings; and the output intent by no name. Each function is called only when a warning is raised, and `name` when a Separation or DeviceN space is built, whose tint transform keeps the name as a string. A space resolved again, or met again while kept, raises nothing.
    */
-  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, naming?: SpaceNaming): RenderSpace {
+  resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, naming?: SpaceNaming, builds: TintBuilds = 'free'): RenderSpace {
     // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
@@ -430,6 +475,7 @@ export class RenderColours {
     }
     const outer = this.stream;
     this.stream = naming?.stream;
+    this.builds = builds;
     try {
       return this.named(naming?.name, () => this.resolved(space, resources, { depth: 0, defaults: true })).space;
     } finally {
@@ -874,8 +920,7 @@ export class RenderColours {
       this.warn('colour-space-unreadable', 'the colour space is neither a family name nor an array beginning with one');
       return UNREADABLE;
     }
-    const written = latin1(familyObject.bytes);
-    const family = FAMILY_NAMES.get(written) ?? written;
+    const family = familyName(familyObject.bytes);
     const items = value?.kind === 'array' ? value.items : [];
     if (family === 'DeviceGray' || family === 'DeviceRGB' || family === 'DeviceCMYK') {
       return this.deviceSpace(family, resources, scope);
@@ -908,7 +953,7 @@ export class RenderColours {
     if (family === 'Separation' || family === 'DeviceN') {
       return this.special(family, items, resources, scope);
     }
-    this.warn('colour-space-unreadable', `${written} is not a colour space family`);
+    this.warn('colour-space-unreadable', `${quotedName(familyObject.bytes)} is not a colour space family`);
     return UNREADABLE;
   }
 
@@ -1043,7 +1088,7 @@ export class RenderColours {
     // ISO 32000-1:2008, 8.6.6.3: [/Indexed base hival lookup]; the base's Default space applies (8.6.5.6).
     const base = this.resolved(items[1], resources, { depth: scope.depth + 1, defaults: scope.defaults });
     if (base.space.kind === 'none') {
-      return NONE;
+      return none(1, true);
     }
     const hival = this.read(items[2]);
     const lookup = this.read(items[3]);
@@ -1122,7 +1167,7 @@ export class RenderColours {
     if (family === 'Separation') {
       // ISO 32000-1:2008, 8.6.6.4: None "shall never produce any visible output", and All applies the tint "to all available colorants at once", the alternate space and tint transform ignored for both; on sRGB, every colorant at the tint is the grey 1 − tint, as Ghostscript 10.05.1 draws it.
       if (colorants[0] === 'None') {
-        return NONE;
+        return none(1, false);
       }
       if (colorants[0] === 'All') {
         const converter: Converter = {
@@ -1135,7 +1180,7 @@ export class RenderColours {
     }
     // 8.6.6.5: a None component "shall never be painted", so a DeviceN space of None components alone paints nothing, as a Separation None does.
     if (colorants.every(name => name === 'None')) {
-      return NONE;
+      return none(colorants.length, false);
     }
     // 8.6.6.4 and 8.6.6.5: a device without the colorants paints the alternate space's colour the tint transform gives, which compositing in sRGB always does; the alternate's Default space then applies, the alternate being "actually selected" (8.6.5.6).
     const alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
@@ -1152,12 +1197,14 @@ export class RenderColours {
     try {
       const transform = items[3];
       if (transform !== undefined) {
+        const direct = transform.kind === 'reference' ? undefined : countedObject(transform);
+        if (direct !== undefined && this.builds === 'charged') {
+          currentMeter().charge(direct.values);
+        }
         tint = createPdfFunctionReader(resolve)(transform);
         // The function objects and calculator programs built, and the values of a direct transform, counted as the content interpreter's tint transforms count each function object and value they read, with the objects read through references and the decoded streams already in `functionBytes`.
         cost = functionEvaluationCost(transform, quiet, streams, functionBytes);
-        if (transform.kind !== 'reference') {
-          functionBytes.bytes += countedObject(transform).bytes;
-        }
+        functionBytes.bytes += direct?.bytes ?? 0;
         held();
       }
     } catch (error: unknown) {
@@ -1220,7 +1267,12 @@ export class RenderColours {
       if (object === undefined) {
         throw new ParseError('a function object cannot be read', 0);
       }
-      const bytes = key === undefined ? 0 : countedObject(object).bytes;
+      const counted = key === undefined ? undefined : countedObject(object);
+      const bytes = counted?.bytes ?? 0;
+      // A build that charges charges the values of an object read through a reference the first time it is read, before the function reader, which builds each such object once, builds from it; a direct object's values are its holder's.
+      if (counted !== undefined && this.builds === 'charged') {
+        currentMeter().charge(counted.values);
+      }
       held.bytes += bytes;
       check();
       let result = object;

@@ -178,7 +178,13 @@ describe('renderPage option domains', () => {
     },
   );
 
-  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxFontBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs'])(
+  it('refuses a maxCoefficientBytes that is not a positive safe integer, 0 among them, naming it', () => {
+    const values = [0, -0, -1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true];
+    expect(refusals(values, option('maxCoefficientBytes'))).toStrictEqual(refusedWith(values.length, 'render-options', 'options.maxCoefficientBytes'));
+    expect([pixels({ maxCoefficientBytes: 1 }), pixels({ maxCoefficientBytes: MAX })]).toStrictEqual([RED_SQUARE, RED_SQUARE]);
+  });
+
+  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxFontBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'maxCoefficientBytes'])(
     'refuses a %s of null, which is not an absent limit, naming it',
     name => {
       expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));

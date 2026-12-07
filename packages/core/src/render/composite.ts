@@ -59,6 +59,48 @@ export const compositeBand = (rgba: Uint8ClampedArray, width: number, band: Boun
   }
 };
 
+/**
+ * Composites per-pixel colours through `coverage`, one byte per pixel of `band`, rows top to bottom, into a straight-alpha RGBA8 buffer `width` pixels wide, Normal source-over (ISO 32000-1:2008, 11.3.6): `colours` holds four bytes for each pixel of the band, its sRGB red, green and blue and its own alpha, and `alpha`, from 0 to 255, is the paint's.
+ * A pixel's source alpha is alpha × coverage × its own alpha / 255, so that a pixel whose own alpha is 255 composites byte for byte as compositeBand composites its colour at `alpha`, with the same round-half-up quantization.
+ * Throws RangeError for a band that does not lie inside the buffer, or a coverage or colours that do not match it.
+ */
+export const compositeColours = (rgba: Uint8ClampedArray, width: number, band: Bounds, coverage: Uint8Array, colours: Uint8Array, alpha: number): void => {
+  const { left, top, right, bottom } = band;
+  const pixels = (right - left) * (bottom - top);
+  if (
+    ![left, top, right, bottom].every(value => Number.isSafeInteger(value)) ||
+    left < 0 ||
+    top < 0 ||
+    right < left ||
+    bottom < top ||
+    right > width ||
+    bottom * width * 4 > rgba.length ||
+    coverage.length !== pixels ||
+    colours.length !== pixels * 4
+  ) {
+    throw new RangeError('The colour band exceeds the RGBA buffer.');
+  }
+  const stride = right - left;
+  for (let y = top; y < bottom; y++) {
+    let at = (y * width + left) * 4;
+    for (let index = (y - top) * stride, end = index + stride; index < end; index++) {
+      // ISO 32000-1:2008, 11.3.6, Normal source-over, as compositeRun computes it.
+      const source = (alpha * (coverage[index] ?? 0) * (colours[index * 4 + 3] ?? 0)) / BYTE;
+      if (source !== 0) {
+        const sourceWeight = source * BYTE;
+        const backdropWeight = (rgba[at + 3] ?? 0) * (ALPHA_SCALE - source);
+        const weight = sourceWeight + backdropWeight;
+        const resultAlpha = roundByte(weight / ALPHA_SCALE);
+        rgba[at] = resultAlpha === 0 ? 0 : roundByte(((colours[index * 4] ?? 0) * sourceWeight + (rgba[at] ?? 0) * backdropWeight) / weight);
+        rgba[at + 1] = resultAlpha === 0 ? 0 : roundByte(((colours[index * 4 + 1] ?? 0) * sourceWeight + (rgba[at + 1] ?? 0) * backdropWeight) / weight);
+        rgba[at + 2] = resultAlpha === 0 ? 0 : roundByte(((colours[index * 4 + 2] ?? 0) * sourceWeight + (rgba[at + 2] ?? 0) * backdropWeight) / weight);
+        rgba[at + 3] = resultAlpha;
+      }
+      at += 4;
+    }
+  }
+};
+
 /** One part of a knockout: its coverage, one byte per pixel of `band`, rows top to bottom, and its byte-valued sRGB colour and alpha. */
 export interface KnockoutPart {
   readonly band: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };

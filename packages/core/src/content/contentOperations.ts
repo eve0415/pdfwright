@@ -76,11 +76,14 @@ export interface SpannedContentOperation<Data extends StreamBytes = Uint8Array> 
   readonly imagePosition?: { readonly source: ByteView; readonly start: number };
 }
 
-/** Whether equal name operands read from one stream share one array, or each has its own so that no operation shares an array with another. */
-type NameSharing = 'per-stream' | 'none';
+/** Whether equal name operands read from one stream share one array, `bounded` for at most MAX_SHARED_NAMES names of at most 127 bytes, or each has its own so that no operation shares an array with another. */
+export type NameSharing = 'per-stream' | 'bounded' | 'none';
 
 /** Whether each operation is a new object with its own operand array, or one object and array that the reader refills, valid only until it advances. */
 type OperationStorage = 'fresh' | 'reused';
+
+// The most distinct names one content stream read with `bounded` sharing shares arrays for, each of at most 127 bytes, so that what a stream being read holds for them is bounded however many distinct names it spells, nested streams included; the names past them are arrays of their own, dropped with their operations.
+const MAX_SHARED_NAMES = 128;
 
 const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken']): LexContext => ({
   maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES,
@@ -88,7 +91,8 @@ const quiet = (names: NameSharing, irregularToken: LexContext['irregularToken'])
   warn: (): void => {
     // Malformed operands are kept as values; the reader of the operations decides what they mean.
   },
-  names: names === 'per-stream' ? new Map() : undefined,
+  names: names === 'none' ? undefined : new Map(),
+  maxNames: names === 'bounded' ? MAX_SHARED_NAMES : undefined,
   irregularToken,
 });
 
@@ -391,12 +395,13 @@ export const readContentSpans = (
 
 const borrowedImage = (data: StreamBytes): StreamBytes => data;
 
-/** Reads operations with offsets and inline image views in their original spans. */
+/** Reads operations with offsets and inline image views in their original spans, equal names of one stream sharing one array as `names` says. */
 export const readContentByteSpans = (
   content: StreamBytes | ReadonlyArray<StreamBytes>,
   maxNesting: number,
+  names: Exclude<NameSharing, 'none'> = 'per-stream',
 ): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
-  spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', borrowedImage);
+  spannedOperations(content, maxNesting, undefined, names, 'fresh', borrowedImage);
 
 const isStreamList = (content: StreamBytes | ReadonlyArray<StreamBytes>): content is ReadonlyArray<StreamBytes> => Array.isArray(content);
 
@@ -423,18 +428,20 @@ const spannedOperations = function* <Data extends StreamBytes>(
 
 /**
  * Reads operations for immediate execution. The operation and its operand array are valid only until the reader advances.
+ * Equal names of one stream share one array, for every name with `per-stream` and for at most 128 names of at most 127 bytes with `bounded`.
  * `irregularToken`, where given, is called as `LexContext.irregularToken` is, with offsets in the token's stream, before the operation the token is an operand of is given.
  */
 export const readTransientContent = (
   content: ReadonlyArray<StreamBytes>,
   maxNesting: number,
+  names: Exclude<NameSharing, 'none'>,
   irregularToken?: LexContext['irregularToken'],
 ): Generator<SpannedContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> => {
   const first = content[0];
   if (content.length === 1 && first !== undefined) {
-    return new OperationReader(maxNesting, undefined, 'per-stream', 'reused', borrowedImage, irregularToken).read(first, 0, true);
+    return new OperationReader(maxNesting, undefined, names, 'reused', borrowedImage, irregularToken).read(first, 0, true);
   }
-  return spannedOperations(content, maxNesting, undefined, 'per-stream', 'reused', borrowedImage, irregularToken);
+  return spannedOperations(content, maxNesting, undefined, names, 'reused', borrowedImage, irregularToken);
 };
 
 // Each operation past maxOperations is refused before it is yielded.
@@ -467,13 +474,13 @@ export const readContent = (
 ): Generator<ContentOperation, ReadonlyArray<ContentOperand>> =>
   withoutSpans(spannedOperations(content, maxNesting, undefined, 'per-stream', 'fresh', contiguousStreamBytes), Number.POSITIVE_INFINITY);
 
-/** Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`. */
+/** Reads operations like readContent from content that no interpreter limit bounds, such as a Type 3 glyph procedure read for inspection, charging the values and bytes lexed to `meter`; its readers keep no operand, so it shares the arrays of at most 128 names. */
 export const readMeteredContent = (
   content: StreamBytes,
   maxNesting: number,
   meter: WorkBudget,
 ): Generator<ContentOperation<StreamBytes>, ReadonlyArray<ContentOperand>> =>
-  withoutSpans(spannedOperations(content, maxNesting, meter, 'per-stream', 'fresh', borrowedImage), Number.POSITIVE_INFINITY);
+  withoutSpans(spannedOperations(content, maxNesting, meter, 'bounded', 'fresh', borrowedImage), Number.POSITIVE_INFINITY);
 
 /** Options for `readContentOperations`; a value outside its type throws InvalidArgumentError when it is called. */
 export interface ReadContentOptions {

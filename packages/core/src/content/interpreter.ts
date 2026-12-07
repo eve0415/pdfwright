@@ -25,6 +25,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
+import { nameIs } from '../object/nameBytes.ts';
 import { nullEntriesOf, PdfDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
@@ -396,7 +397,7 @@ export interface DrawnEvent {
 }
 
 /**
- * An annotation the annotations mode chooses whose normal appearance is not drawn as it stands: it has no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one (ISO 32000-1:2008, 12.5.5), or it is a widget in a document whose interactive form sets NeedAppearances, "specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document" (12.7.2, Table 218); the appearance a widget has is still drawn.
+ * An annotation the annotations mode chooses whose normal appearance is not drawn as it stands: it has no normal appearance stream that its AS entry selects, one that cannot be decoded, or no Rect to place one (ISO 32000-1:2008, 12.5.5), or it is a widget in a document whose interactive form sets NeedAppearances, "specifying whether to construct appearance streams and appearance dictionaries for all widget annotations in the document" (12.7.2, Table 218); the appearance a widget has is still drawn. A widget whose appearance stream cannot be decoded is reported as `no-normal-appearance` whether or not NeedAppearances is set.
  */
 export interface MissingAppearanceEvent {
   /** The annotation's index in the page's Annots array. */
@@ -410,7 +411,7 @@ export interface MissingAppearanceEvent {
   readonly sequence: number;
 }
 
-/** What a paint draws: a path filled or stroked by the fill rule, the glyphs of text in a font other than Type 3, whose glyph procedures report their own paints, an image XObject or image mask with its dictionary, an inline image with its parameters under their full key names (Table 92), or a shading. */
+/** What a paint draws: a path filled or stroked by the fill rule, the glyphs of text in a font other than Type 3, whose glyph procedures report their own paints, an image XObject or image mask with its dictionary, an inline image with its parameters under their full key names (Table 93), or a shading. */
 export type DrawShape =
   | { readonly kind: 'path'; readonly path: RawPath; readonly rule: FillRule }
   | { readonly kind: 'glyphs'; readonly glyphs: ReadonlyArray<DrawGlyph> }
@@ -475,7 +476,7 @@ export interface InterpretHandlers {
   /** Called for each annotation whose normal appearance is missing or constructed by a reader, before any appearance it has is drawn. */
   readonly missingAppearance?: (event: MissingAppearanceEvent) => InterpretControl;
   /**
-   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 92), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
+   * Called for content the specification does not define that this reads one way and renderers draw another, as Ghostscript 10.05.1, MuPDF 1.25.1 and Poppler 25.03 do: operands past those an operator takes (7.8.2), a number operand of 2^31 or more in magnitude, past the 32-bit integers of Annex C, Table C.1, a render mode that is not an integer from 0 to 7 (Table 105: it "shall be an integer"; Table 106), an annotation flag word that is not an integer (12.5.3), an EMC that ends a sequence the stream drawing it opened while optional content hides one (14.6), an XObject that is neither a form nor an image (8.8; a PostScript XObject among them), an image mask whose BitsPerComponent is not 1 (8.9.5, Table 89), a Q with no saved state outside a form or an annotation appearance (8.4.4), a BM entry naming no blend mode while another than Normal is current (11.3.5), and a ColorSpace resource, of the content or a stream drawing it, named like a colour space family that cs or CS selects (Table 74), a graphics state parameter dictionary with an entry of a type or value Table 58 does not allow, which Ghostscript drops whole, a dictionary that repeats a key (7.3.7), operands to SC, sc, SCN or scn that Table 74 does not allow in the current space, a colour operator in a d1 glyph procedure (8.6.8), a comment ending one of a page's content streams (7.8.2), an inline image that writes a key twice (Table 93), an image mask with a ColorSpace or an indirect ImageMask (Table 89), a tiling pattern whose PaintType is not an integer (Table 75), a stream where a dictionary is required, which MuPDF reads and Ghostscript or Poppler ignore, and a resource that a form or Type 3 font without Resources names, where 7.8.3 reads the page's and renderers those of the stream drawing it, or a tiling pattern without them names, which renderers do not find.
    */
   readonly ambiguous?: (detail: string) => InterpretControl;
   /** Asked, when forms run once for each state, before a draw of a form whose first run made paint events is skipped, with the number of sources of the shallowest of them: true when a paint event with that many sources would end something the handler waits for, and the draw is then run, so that what the handler does at that event happens where running the form makes it happen. It must not call out of the interpretation. */
@@ -871,7 +872,7 @@ const PARAMETER_CHECKS: ReadonlyMap<string, (value: PdfObject | undefined, read:
 // Ghostscript 10.05.1 and MuPDF 1.25.1 read a real of 2^31 or more in magnitude otherwise than its value, -2147483648.0 among them.
 const outside32Bits = (value: number | undefined): boolean => value !== undefined && Math.abs(value) >= 2_147_483_648;
 
-// 8.9.7, Table 92: the abbreviations of inline image keys.
+// 8.9.7, Table 93: the abbreviations of inline image keys.
 const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
   ['BPC', 'BitsPerComponent'],
   ['CS', 'ColorSpace'],
@@ -1332,7 +1333,9 @@ class Interpreter {
       }
       const step = new Step(scope);
       const storage: OperandStorage = { kind: 'known', values: [], surplus: 0 };
-      for (const operation of readTransientContent(streams, this.document.maxNesting, this.handlers.irregularToken)) {
+      // A draw handler holds the page's buffers beside the content, so the names a stream shares arrays for are bounded there; without one every name of a stream shares, so that a form memo keyed by a long name's array finds equal names equal.
+      const names = this.draw === undefined ? 'per-stream' : 'bounded';
+      for (const operation of readTransientContent(streams, this.document.maxNesting, names, this.handlers.irregularToken)) {
         if (++this.operations > this.maxOperations) {
           throw new ResourceLimitError('max-operations', `the page executes more than maxOperations (${String(this.maxOperations)}) content operations`);
         }
@@ -3045,9 +3048,10 @@ class Interpreter {
       const where = `the appearance of annotation ${String(index)}`;
       let decoded: StreamBytes | undefined;
       if (missingAppearance !== undefined) {
-        // A stream that cannot be decoded draws nothing, and is reported as a missing one.
+        // A stream that cannot be decoded draws nothing, and is reported as a missing one, for a widget under NeedAppearances too, since no appearance it has is drawn.
         decoded =
           stream?.kind === 'stream' && rectangle !== undefined ? this.decoded(stream, where, value?.kind === 'reference' ? value : undefined) : undefined;
+        const undecodable = stream?.kind === 'stream' && rectangle !== undefined && decoded === undefined;
         const subtype = this.deref(annotation.get(SUBTYPE));
         const widget = subtype?.kind === 'name' && latin1(subtype.bytes) === 'Widget';
         if (widget) {
@@ -3061,7 +3065,7 @@ class Interpreter {
               printable,
               hidden: hidden !== false,
               contested: hidden === 'contested',
-              reason: constructed ? 'need-appearances' : 'no-normal-appearance',
+              reason: constructed && !undecodable ? 'need-appearances' : 'no-normal-appearance',
               sequence: this.sequence++,
             }),
           );
@@ -3205,8 +3209,9 @@ class Interpreter {
       return;
     }
     const subtype = this.deref(object.dictionary.get(SUBTYPE));
-    const kind = subtype?.kind === 'name' ? latin1(subtype.bytes) : undefined;
-    if (kind !== 'Form' && kind !== 'Image') {
+    // Table 95 and Table 89: a form's Subtype is Form and an image's Image, compared by bytes so that a long name costs no more than a short one.
+    const kind = subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Form') ? 'Form' : nameIs(subtype.bytes, 'Image') ? 'Image' : undefined;
+    if (kind === undefined) {
       this.ambiguity(`${where}: the XObject ${latin1(name)} is neither a form nor an image`);
       return;
     }
@@ -3430,7 +3435,7 @@ class Interpreter {
     if (this.handlers.ambiguous !== undefined && !reportedBits) {
       this.checkInlineImageEnd(step, image, isMask ? { kind: 'components', count: 1 } : this.inlineSpace(space, use));
     }
-    // 8.9.7, Table 92 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
+    // 8.9.7, Table 93 gives each key an abbreviation; renderers choose differently among a key written more than once, in either form.
     const counts = new Map<string, number>();
     for (let index = 0; index + 1 < image.parameters.length; index += 2) {
       const key = image.parameters[index];
@@ -3453,7 +3458,7 @@ class Interpreter {
   }
 }
 
-// An inline image with its parameters under their full key names (Table 92), copied, since the reader reuses its operand arrays.
+// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays.
 const inlineShape = (image: InlineImage<StreamBytes>): DrawShape => {
   const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
   for (let index = 0; index + 1 < image.parameters.length; index += 2) {

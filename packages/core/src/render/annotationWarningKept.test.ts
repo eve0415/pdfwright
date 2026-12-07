@@ -14,7 +14,7 @@ const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 // The warning of image XObject /I`index`, object 200 + `index`.
 const placeholder = (index: number): RenderWarning => ({
   kind: 'image-not-drawn',
-  detail: `images are not decoded, so image /I${String(index)} (${String(200 + index)} 0 R) is drawn as a grey placeholder`,
+  detail: `image /I${String(index)} (${String(200 + index)} 0 R) is not drawn: its JPXDecode filter is not decoded`,
 });
 
 describe('an annotation-not-drawn warning past a full list', () => {
@@ -24,7 +24,8 @@ describe('an annotation-not-drawn warning past a full list', () => {
     const count = 300;
     const images = Array.from({ length: count }, (_, index): TestObject => ({
       number: 200 + index,
-      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', 'a'),
+      // The interpreter never reads the data of an image, so this is not a JPEG 2000 codestream.
+      body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', 'a'),
     }));
     const names = images.map(({ number }, index) => `/I${String(index)} ${String(number)} 0 R`).join('');
     const content = images.map((_, index) => `/I${String(index)} Do`).join(' ');

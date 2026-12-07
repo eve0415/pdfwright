@@ -15,6 +15,8 @@ export interface TestPage {
   readonly resources?: string;
   /** Further page dictionary entries, such as "/Annots[20 0 R]". */
   readonly entries?: string;
+  /** The four numbers of the page's MediaBox, by default 0 0 600 800. */
+  readonly mediaBox?: string;
 }
 
 export interface TextPdf {
@@ -27,7 +29,7 @@ export interface TextPdf {
   readonly catalog?: string;
 }
 
-/** The bytes of a PDF whose pages are 600 by 800 points: the catalog is object 1, the page tree 2, and each page and its content streams follow from 3. */
+/** The bytes of a PDF whose pages are 600 by 800 points unless they give a MediaBox of their own: the catalog is object 1, the page tree 2, and each page and its content streams follow from 3. */
 export const textPdfBytes = ({ pages, objects = [], root = '', catalog = '' }: TextPdf): Uint8Array => {
   const built: Array<TestObject> = [];
   let next = 3;
@@ -43,7 +45,7 @@ export const textPdfBytes = ({ pages, objects = [], root = '', catalog = '' }: T
     }
     const contentsEntry = streams === undefined ? '' : `/Contents[${contents.join(' ')}]`;
     const resources = page.resources === undefined ? '' : `/Resources<<${page.resources}>>`;
-    built.push({ number, body: `<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]${contentsEntry}${resources}${page.entries ?? ''}>>` });
+    built.push({ number, body: `<</Type/Page/Parent 2 0 R/MediaBox[${page.mediaBox ?? '0 0 600 800'}]${contentsEntry}${resources}${page.entries ?? ''}>>` });
   }
   // The builder keeps only the later of two objects with one number, so a collision would silently drop a page, a content stream or the caller's object.
   const taken = new Set(Array.from({ length: next - 1 }, (_, index) => index + 1));

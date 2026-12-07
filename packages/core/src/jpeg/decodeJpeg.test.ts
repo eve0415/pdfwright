@@ -1,4 +1,5 @@
 import type { StreamBytes } from '../object/streamBytes.ts';
+import type { DcImage } from '../testing/jpegFixture.ts';
 import type { DecodeJpegOptions } from './decodeJpeg.ts';
 
 import fc from 'fast-check';
@@ -11,6 +12,7 @@ import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
 import { md5 } from '../hash/md5.ts';
 import { hostileSpan, spanCuts, spanKinds } from '../testing/hostileSpans.ts';
+import { AC_EOB, DC_CATEGORIES, dcBits, dcJpeg, dht, dqt, dri, entropyBytes, jpeg, layout, Q_EIGHT, segment, sof, sos } from '../testing/jpegFixture.ts';
 import { atCuts, atEveryCut, cutPositions, outcome as jpegOutcome } from '../testing/streamCuts.ts';
 
 import { createInverseDctScratch, decodeJpeg, inverseDct, inverseDctInto } from './decodeJpeg.ts';
@@ -57,167 +59,18 @@ const coefficients = (): Int32Array => Int32Array.from(Array.from({ length: 64 }
 
 const ones = (count: number): Array<number> => Array.from({ length: count }, () => 1);
 
-// ITU-T T.81 (1992), B.1.1.4: a marker, then a two-byte length that counts itself, then the parameters.
-const segment = (marker: number, payload: ReadonlyArray<number>): Array<number> => [
-  0xff,
-  marker,
-  Math.floor((payload.length + 2) / 256),
-  (payload.length + 2) % 256,
-  ...payload,
-];
-
-// ITU-T T.81 (1992), B.2.4.1: Pq and Tq in one byte, then 64 elements.
-const dqt = (selector: number, values: ReadonlyArray<number>): Array<number> => segment(0xdb, [selector, ...values]);
-
-// ITU-T T.81 (1992), B.2.4.2: Tc and Th in one byte, 16 code-length counts, then the values.
-const dht = (selector: number, counts: ReadonlyArray<number>, symbols: ReadonlyArray<number>): Array<number> =>
-  segment(0xc4, [selector, ...counts, ...Array.from({ length: 16 - counts.length }, () => 0), ...symbols]);
-
-// ITU-T T.81 (1992), B.2.2: P, Y, X, Nf, then Ci, Hi and Vi, Tqi for each component.
-const sof = (input: {
-  readonly height: number;
-  readonly width: number;
-  readonly components: ReadonlyArray<ReadonlyArray<number>>;
-  readonly marker?: number;
-}): Array<number> =>
-  segment(input.marker ?? 0xc0, [
-    8,
-    Math.floor(input.height / 256),
-    input.height % 256,
-    Math.floor(input.width / 256),
-    input.width % 256,
-    input.components.length,
-    ...input.components.flat(),
-  ]);
-
-// ITU-T T.81 (1992), B.2.3: Ns, then Csj and Tdj, Taj for each component, then Ss, Se and Ah, Al.
-const sos = (components: ReadonlyArray<ReadonlyArray<number>>, spectral: ReadonlyArray<number> = [0, 63, 0]): Array<number> =>
-  segment(0xda, [components.length, ...components.flat(), ...spectral]);
-
-// ITU-T T.81 (1992), B.2.4.4: the restart interval in MCUs.
-const dri = (interval: number): Array<number> => segment(0xdd, [Math.floor(interval / 256), interval % 256]);
-
-const jpeg = (headers: ReadonlyArray<ReadonlyArray<number>>, entropy: ReadonlyArray<number>): Uint8Array =>
-  Uint8Array.from([0xff, 0xd8, ...headers.flat(), ...entropy, 0xff, 0xd9]);
-
 const Q_ONE = dqt(0, ones(64));
-const Q_EIGHT = dqt(0, [8, ...ones(63)]);
-// One one-bit code, 0, for DC category 0 or 1, and one, 0, for the AC end-of-block symbol.
+// One one-bit code, 0, for DC category 0 or 1.
 const DC_ZERO = dht(0x00, [1], [0]);
 const DC_ONE = dht(0x00, [1], [1]);
-const AC_EOB = dht(0x10, [1], [0]);
-// DC categories 0 to 11 as the four-bit codes 0000 to 1011 (ITU-T T.81 (1992), Table F.1 and Annex C).
-const DC_CATEGORIES = dht(
-  0x00,
-  [0, 0, 0, 12],
-  Array.from({ length: 12 }, (_, index) => index),
-);
 const GRAY_FRAME = sof({ height: 8, width: 8, components: [[1, 0x11, 0]] });
 const GRAY_SCAN = sos([[1, 0x00]]);
 
 const grayJpeg = (entropy: ReadonlyArray<number>): Uint8Array => jpeg([Q_ONE, DC_ZERO, AC_EOB, GRAY_FRAME, GRAY_SCAN], entropy);
 
-// ITU-T T.81 (1992), F.1.2.1.1: a DC difference is its category's code followed by the category's count of magnitude bits, negative values in ones' complement.
-const dcBits = (difference: number): string => {
-  const magnitude = Math.abs(difference);
-  const category = magnitude === 0 ? 0 : magnitude.toString(2).length;
-  const value = difference >= 0 ? difference : difference + 2 ** category - 1;
-  return category.toString(2).padStart(4, '0') + (category === 0 ? '' : value.toString(2).padStart(category, '0'));
-};
-
-// ITU-T T.81 (1992), B.1.1.5 and F.1.2.3: the bits are padded with ones to a byte boundary, and a 0xFF byte is followed by a stuffed 0x00.
-const entropyBytes = (bits: string): Array<number> => {
-  const padded = bits.padEnd(Math.ceil(bits.length / 8) * 8, '1');
-  return Array.from({ length: padded.length / 8 }, (_, index) => Number.parseInt(padded.slice(index * 8, index * 8 + 8), 2)).flatMap(value =>
-    value === 0xff ? [0xff, 0] : [value],
-  );
-};
-
-interface DcImage {
-  readonly width: number;
-  readonly height: number;
-  /** The sampling factor byte of each component, whose identifiers run from 1; one grey component by default. */
-  readonly sampling?: ReadonlyArray<number>;
-  /** One DC difference per data unit in decoding order; every data unit then ends its AC coefficients at once. */
-  readonly differences: ReadonlyArray<number>;
-  readonly interval?: number;
-  readonly dnl?: { readonly frameHeight: number; readonly lines: number };
-  readonly before?: ReadonlyArray<ReadonlyArray<number>>;
-}
-
-interface Layout {
-  /** Each component's horizontal and vertical data units per MCU. */
-  readonly factors: ReadonlyArray<{ readonly horizontal: number; readonly vertical: number }>;
-  readonly maxHorizontal: number;
-  readonly maxVertical: number;
-  readonly mcuColumns: number;
-  readonly mcuRows: number;
-  readonly unitsPerMcu: number;
-}
-
-// ITU-T T.81 (1992), A.2.2 and A.2.3: a scan of one component is non-interleaved, one data unit per MCU in raster order over the component, while an interleaved scan's MCU holds Hi × Vi data units of each component.
-const layout = (image: { readonly width: number; readonly height: number; readonly sampling?: ReadonlyArray<number> }): Layout => {
-  const sampling = image.sampling ?? [0x11];
-  const factors = sampling.map(value =>
-    sampling.length === 1 ? { horizontal: 1, vertical: 1 } : { horizontal: Math.floor(value / 16), vertical: value % 16 },
-  );
-  const maxHorizontal = Math.max(...factors.map(factor => factor.horizontal));
-  const maxVertical = Math.max(...factors.map(factor => factor.vertical));
-  return {
-    factors,
-    maxHorizontal,
-    maxVertical,
-    mcuColumns: Math.ceil(image.width / (8 * maxHorizontal)),
-    mcuRows: Math.ceil(image.height / (8 * maxVertical)),
-    unitsPerMcu: factors.reduce((sum, factor) => sum + factor.horizontal * factor.vertical, 0),
-  };
-};
-
 const unitCount = (image: { readonly width: number; readonly height: number; readonly sampling?: ReadonlyArray<number> }): number => {
   const { mcuColumns, mcuRows, unitsPerMcu } = layout(image);
   return mcuColumns * mcuRows * unitsPerMcu;
-};
-
-// A baseline JPEG whose data units hold only a DC coefficient, quantised by 8, so that each data unit is the uniform value 128 plus its predicted DC.
-const dcJpeg = (image: DcImage): Uint8Array => {
-  const sampling = image.sampling ?? [0x11];
-  const { unitsPerMcu, mcuColumns, mcuRows } = layout(image);
-  const mcus = mcuColumns * mcuRows;
-  if (image.differences.length !== mcus * unitsPerMcu) {
-    throw new Error(`a ${String(image.width)} × ${String(image.height)} image needs ${String(mcus * unitsPerMcu)} DC differences`);
-  }
-  const interval = image.interval ?? 0;
-  const entropy: Array<number> = [];
-  let bits = '';
-  let restarts = 0;
-  for (let mcu = 0; mcu < mcus; mcu++) {
-    // ITU-T T.81 (1992), B.2.1 and E.1.4: RSTm follows every interval of MCUs, numbered modulo 8.
-    if (interval > 0 && mcu > 0 && mcu % interval === 0) {
-      entropy.push(...entropyBytes(bits), 0xff, 0xd0 + (restarts % 8));
-      restarts++;
-      bits = '';
-    }
-    for (let unit = 0; unit < unitsPerMcu; unit++) {
-      bits += `${dcBits(image.differences[mcu * unitsPerMcu + unit] ?? 0)}0`;
-    }
-  }
-  entropy.push(...entropyBytes(bits));
-  if (image.dnl !== undefined) {
-    entropy.push(...segment(0xdc, [image.dnl.lines >> 8, image.dnl.lines & 255]));
-  }
-  const components = sampling.map((factors, index) => [index + 1, factors, 0]);
-  return jpeg(
-    [
-      ...(image.before ?? []),
-      Q_EIGHT,
-      DC_CATEGORIES,
-      AC_EOB,
-      ...(interval > 0 ? [dri(interval)] : []),
-      sof({ height: image.dnl?.frameHeight ?? image.height, width: image.width, components }),
-      sos(components.map(([id = 0]) => [id, 0x00])),
-    ],
-    entropy,
-  );
 };
 
 const decodedRows = (bytes: Uint8Array, options?: DecodeJpegOptions): Array<Uint8Array> => [...decodeJpeg(bytes, options).rows()];
@@ -1999,6 +1852,12 @@ describe('jpeg multi-scan limits', () => {
     expect(stepsFailure(() => decodeJpeg(commented(fits + 1), options))).toBe('max-decode-steps');
   });
 
+  it('names maxRowBytes before maxDecodedBytes when both are not positive integers', () => {
+    const namesRowBytes: unknown = expect.stringMatching(/^maxRowBytes /u);
+    expect(() => decodeJpeg(BYTES, { maxDecodedBytes: -1, maxRowBytes: -1 })).toThrow(InvalidArgumentError);
+    expect(() => decodeJpeg(BYTES, { maxDecodedBytes: -1, maxRowBytes: -1 })).toThrow(expect.objectContaining({ message: namesRowBytes }));
+  });
+
   it.each(['maxCoefficientBytes', 'maxScans', 'maxDecodeSteps'] as const)('refuses a %s that is not a positive integer', name => {
     for (const value of [0, 1.5, Number.POSITIVE_INFINITY]) {
       expect(() => decodeJpeg(BYTES, { [name]: value })).toThrow(InvalidArgumentError);
@@ -2571,6 +2430,10 @@ const withFillBytes = (data: Uint8Array, fills: ReadonlyArray<number>): Uint8Arr
   return Uint8Array.from(filled);
 };
 
+// An ICC_PROFILE APP2 segment holding chunk `sequence` of `count`.
+const iccChunk = (sequence: number, count: number, samples: ReadonlyArray<number>): Array<number> =>
+  segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, sequence, count, ...samples]);
+
 describe('JPEG stream spans', () => {
   it('preserves eighth-scale progressive samples across every cut with a restart after each MCU', () => {
     const image = detailedImage(17, 33, [0x22, 0x11, 0x11]);
@@ -2628,11 +2491,9 @@ describe('JPEG stream spans', () => {
     ],
     restartScan,
   );
-  const icc = (sequence: number, count: number, samples: ReadonlyArray<number>) =>
-    segment(0xe2, [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0, sequence, count, ...samples]);
   const exif = segment(0xe1, [0x45, 0x78, 0x69, 0x66, 0, 0, 0x49, 0x49, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
-  const metadata = dcJpeg({ width: 8, height: 8, differences: [1], before: [icc(2, 2, [3, 5]), exif, icc(1, 2, [7, 11])] });
-  const singleIcc = dcJpeg({ width: 8, height: 8, differences: [1], before: [icc(1, 1, [7, 11, 3, 5])] });
+  const metadata = dcJpeg({ width: 8, height: 8, differences: [1], before: [iccChunk(2, 2, [3, 5]), exif, iccChunk(1, 2, [7, 11])] });
+  const singleIcc = dcJpeg({ width: 8, height: 8, differences: [1], before: [iccChunk(1, 1, [7, 11, 3, 5])] });
   const invalidStuffed = grayJpeg([0x7f, 0xff, 0x00, 0xff, 0x00]);
   const cases = [
     ['gray', gray],

@@ -2,15 +2,17 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Clip } from '../clip.ts';
 import type { RenderColours } from '../colour/renderColour.ts';
 import type { KnockoutPart } from '../composite.ts';
+import type { ImageReads } from '../image/imageReads.ts';
 import type { Bounds, DevicePath, FlatPath, GeometryWork, HeldRecords } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
 import type { CoverageMode } from '../scan.ts';
+import type { PaintColours } from './paintColour.ts';
 import type { RenderCharges } from './renderCharges.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
 import { currentMeter } from '../../document/operation.ts';
 import { clipCoverage } from '../clip.ts';
-import { compositeBand, compositeKnockout } from '../composite.ts';
+import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { flattenPath } from '../flatten.ts';
 import { clipToBox, guardBandPath } from '../guardBand.ts';
@@ -27,6 +29,8 @@ export interface CompositeTarget {
   composite(band: Bounds, coverage: Uint8Array, colour: readonly [red: number, green: number, blue: number, alpha: number]): void;
   /** Composites the fill and the stroke of one painting operator as one object, a knockout of the two over the backdrop (compositeKnockout), each band lying inside the target. */
   knockout(fill: KnockoutPart, stroke: KnockoutPart): void;
+  /** Composites per-pixel colours, four bytes a pixel of `band` (sRGB and the pixel's own alpha), through `coverage` at the paint's `alpha` from 0 to 255 (compositeColours), the band lying inside the target. */
+  compositeColours(band: Bounds, coverage: Uint8Array, colours: Uint8Array, alpha: number): void;
 }
 
 /** The page's RGBA buffer as a compositing target, Normal source-over (ISO 32000-1:2008, 11.3.6) row by row, and a fill and stroke as one knockout object (11.7.4.4). */
@@ -39,10 +43,13 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
   knockout: (fill, stroke) => {
     compositeKnockout(rgba, width, fill, stroke);
   },
+  compositeColours: (band, coverage, colours, alpha) => {
+    compositeColours(rgba, width, band, coverage, colours, alpha);
+  },
 });
 
 /**
- * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, a fill of a device-space path at an sRGB colour and an alpha from 0 to 255 through the guard band, the coverage mode the path's winding allows, and the clip and the charges a fill pays.
+ * The state of one renderPage call that drawing an object needs: where paints are composited, the clip of the paint being drawn, the call's colour resolver and render memory, the document, the running operation's charge, a warning sink that keeps one warning per kind and subject, and the charges a fill pays.
  */
 export interface PageRender {
   readonly target: CompositeTarget;
@@ -52,7 +59,14 @@ export interface PageRender {
   readonly document: DocumentInternals;
   readonly charge: (bytes: number) => void;
   readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
-  readonly fillPath: (path: DevicePath, colour: readonly [red: number, green: number, blue: number], alpha: number) => void;
+  /** The call's paint colours, which resolve a paint's colour spaces with their warnings named and forwarded. */
+  readonly paints: PaintColours;
+  /** The call's drawing charges, at the rates the fills pay. */
+  readonly charges: RenderCharges;
+  /** The most bytes the coefficients of one JPEG may hold while it is decoded: the `maxCoefficientBytes` option. */
+  readonly maxCoefficientBytes: number;
+  /** The call's image dictionaries read, kept by reference. */
+  readonly images: ImageReads;
 }
 
 /** Carries a RangeError a render geometry module threw for one object's arguments, so that the object can be skipped while a RangeError from anywhere else still ends the call. */

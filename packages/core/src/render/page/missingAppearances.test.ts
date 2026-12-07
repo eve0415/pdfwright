@@ -1,9 +1,11 @@
+import type { MissingAppearanceEvent } from '../../content/interpreter.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../../document/loadDocument.ts';
+import { currentMeter } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
@@ -145,6 +147,26 @@ describe('annotations whose normal appearance is not drawn', () => {
           },
         ],
       ]);
+    });
+
+    // Object 201 is an appearance whose filter cannot be decoded.
+    const UNDECODABLE: TestObject = { number: 201, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Filter/FlateDecode', 'garbage') };
+    const undecodableWarning = { kind: 'content-unreadable', detail: 'the appearance of annotation 0: the stream cannot be read: invalid zlib header' };
+
+    it('warns of a widget whose appearance cannot be decoded as one with no normal appearance that can be drawn', () => {
+      const page = render({
+        annotations: ['/Subtype/Widget/FT/Tx/T(name)/Rect[10 10 20 20]/F 4/AP<</N 201 0 R>>'],
+        catalog: NEED_APPEARANCES,
+        objects: [UNDECODABLE],
+      });
+      expect([blank(page), page.warnings]).toStrictEqual([
+        true,
+        [undecodableWarning, noAppearance('1 annotation (Widget) has no normal appearance that can be drawn, and is not drawn')],
+      ]);
+    });
+
+    it('gives no annotation warning for an invisible signature widget whose appearance cannot be decoded', () => {
+      expect(render(signature('/FT/Sig/F 36/AP<</N 201 0 R>>', [UNDECODABLE], NEED_APPEARANCES)).warnings).toStrictEqual([undecodableWarning]);
     });
 
     it('gives no warning for the same widget when NeedAppearances is false', () => {
@@ -427,5 +449,67 @@ describe('the field types of widgets that share parent fields', () => {
       read: 15,
       warnings: [{ reason: 'no-normal-appearance', detail: '2 annotations (Widget) have no normal appearance that can be drawn, and are not drawn' }],
     });
+  });
+});
+
+// A widget the printable mode shows, NoView with no appearance, so that its field type is looked for, with `entries` beside.
+const noViewWidget = (number: number, entries: string): TestObject => ({ number, body: `<</Type/Annot/Subtype/Widget/Rect[10 10 90 90]/F 36${entries}>>` });
+
+const missing = (index: number): MissingAppearanceEvent => ({
+  index,
+  printable: true,
+  hidden: false,
+  contested: false,
+  reason: 'no-normal-appearance',
+  sequence: index,
+});
+
+describe('the field types kept for parent fields', () => {
+  // Widgets 0 to 1,024 each have their own parent field, objects 2,000 to 3,024, of FT Tx; widget 1,025 has the parent of widget 1,023, the 1,024th parent read, and widget 1,026 the parent of widget 1,024, the 1,025th.
+  const parents = [...Array.from({ length: 1025 }, (_, index) => 2000 + index), 3023, 3024];
+  const document = textPdf({
+    pages: [{ content: '', entries: `/Annots[${parents.map((_, index) => `${String(100 + index)} 0 R`).join(' ')}]` }],
+    objects: [
+      ...parents.map((parent, index) => noViewWidget(100 + index, `/Parent ${String(parent)} 0 R`)),
+      ...Array.from({ length: 1025 }, (_, index) => ({ number: 2000 + index, body: '<</FT/Tx>>' })),
+    ],
+  });
+
+  it('keeps the field types of 1,024 parent fields, and reads a parent past them again for each widget that has it', () => {
+    const appearances = new MissingAppearances(document, 0);
+    const reads = inOperation(() =>
+      parents.map((_, index) => {
+        appearances.add(missing(index));
+        return appearances.parentsRead;
+      }),
+    );
+    expect(reads.slice(1023)).toStrictEqual([1024, 1025, 1025, 1026]);
+  });
+});
+
+describe('the charge for a Parent chain', () => {
+  // Widget 0's parent field is a direct dictionary of FT Sig, one step; widget 1's chain is three direct dictionaries with no FT, three steps; widget 2's parent is object 300, of FT Sig, whose field type is kept once read.
+  const document = textPdf({
+    pages: [{ content: '', entries: '/Annots[100 0 R 101 0 R 102 0 R]' }],
+    objects: [
+      noViewWidget(100, '/Parent<</FT/Sig>>'),
+      noViewWidget(101, '/Parent<</Parent<</Parent<</T(top)>>>>>>'),
+      noViewWidget(102, '/Parent 300 0 R'),
+      { number: 300, body: '<</FT/Sig>>' },
+    ],
+  });
+
+  // Each widget is added once to parse its objects, and the charge of adding it again is measured.
+  it('charges 16 bytes for each parent field walked, and nothing for a parent whose field type is kept', () => {
+    const appearances = new MissingAppearances(document, 0);
+    const charges = inOperation(() =>
+      [0, 1, 2].map(index => {
+        appearances.add(missing(index));
+        const before = currentMeter().used;
+        appearances.add(missing(index));
+        return currentMeter().used - before;
+      }),
+    );
+    expect(charges).toStrictEqual([16, 48, 0]);
   });
 });
