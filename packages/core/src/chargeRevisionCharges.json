@@ -1,5 +1,5 @@
 {
-  "revision": 6,
+  "revision": 7,
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
@@ -74,6 +74,7 @@
     "renderPage.clipPathsNode": 1410973,
     "renderPage.stroke": 1106,
     "renderPage.dashedStroke": 4347,
+    "renderPage.thinStroke": 1440,
     "renderPage.segmentLimit": 1049165,
     "renderPage.flateRgbImage": 3892,
     "renderPage.reducedGrayImage": 10827,
