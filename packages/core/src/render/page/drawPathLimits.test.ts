@@ -193,9 +193,16 @@ const culled = (setup: string, side: Side, beyond: number, scale = 1): boolean =
 describe('a stroke near the guard box', () => {
   const SIDES = ['left', 'right', 'top', 'bottom'] as const;
 
-  // A hairline reaches half a pixel.
-  it.each(SIDES)('is built at the %s when its hairline reaches the guard box exactly, and culled when it falls a hundredth short', side => {
-    expect([culled('0 w', side, 0.5), culled('0 w', side, 0.51)]).toStrictEqual([false, true]);
+  // A pen thinner than a pixel reaches as a pen one pixel across does: 0.5 × 10 = 5 under the default miter join and limit 10, and 0.5 × √2 = 0.7071 under a round join or with projecting square caps and a bevel join.
+  describe.each([
+    { name: 'a hairline under the default miter limit', setup: '0 w', reach: 5 },
+    { name: 'a line 0.001 wide under the default miter limit', setup: '0.001 w', reach: 5 },
+    { name: 'a hairline with a round join', setup: '0 w 1 j', reach: 0.7 },
+    { name: 'a line 0.001 wide with square caps and a bevel join', setup: '0.001 w 2 J 2 j', reach: 0.7 },
+  ])('with $name', ({ setup, reach }) => {
+    it.each(SIDES)('is built at the %s when it reaches the guard box, and culled when it falls a hundredth short', side => {
+      expect([culled(setup, side, reach), culled(setup, side, reach + 0.01)]).toStrictEqual([false, true]);
+    });
   });
 
   // The reach of a wide line is half its width in device pixels times the miter limit, or √2 when that is smaller, for a miter join, and times √2 for any other join.

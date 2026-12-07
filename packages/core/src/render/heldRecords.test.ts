@@ -111,8 +111,9 @@ const strokeDashed: Build = memory => {
   strokePath(LINE_OF_TEN, { width: 2, dash: [2, 2] }, geometryWork(memory));
 };
 
-const strokeMappedHairline: Build = memory => {
-  strokePath(LINE_OF_TEN, { width: 0, dash: [2, 2], runMap: run => ({ points: [...run.points], closed: run.closed }) }, geometryWork(memory));
+// A pen one pixel across, the width a pen thinner than a pixel is stroked at once its runs are mapped to the page.
+const strokeMappedRuns: Build = memory => {
+  strokePath(LINE_OF_TEN, { width: 1, dash: [2, 2], runMap: run => ({ points: [...run.points], closed: run.closed }) }, geometryWork(memory));
 };
 
 const LINE: StrokeLine = { from: point(0, 0), to: point(10, 0), direction: point(1, 0), length: 10 };
@@ -171,7 +172,7 @@ describe('the records geometry takes before it makes them', () => {
     expect(taken(dashDots, 576)).toStrictEqual({ kept: 576, under: REFUSED });
     // Stroked, the line's record and the runs are held while the three runs' outlines, 704 each, are made, and only the outlines are kept.
     expect(taken(strokeDashed, 320 + 864 + 3 * 704)).toStrictEqual({ kept: 3 * 704, under: REFUSED });
-    // A hairline's runs are each copied by the run map before they are stroked, taken as the runs are, 96 + 2 × 96 each, and given back with them.
-    expect(taken(strokeMappedHairline, 320 + 864 + 864 + 3 * 704)).toStrictEqual({ kept: 3 * 704, under: REFUSED });
+    // Runs a run map copies before they are stroked are taken as the runs are, 96 + 2 × 96 each, and given back with them; each butt-capped run 1 wide is still an outline of four points.
+    expect(taken(strokeMappedRuns, 320 + 864 + 864 + 3 * 704)).toStrictEqual({ kept: 3 * 704, under: REFUSED });
   });
 });
