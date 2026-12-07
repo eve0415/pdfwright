@@ -182,8 +182,16 @@ describe('soft masks and blend modes', () => {
       objects: [MASK_GROUP, form(102, '/Group<</S/Transparency/CS/DeviceGray>>', '0 1 0 rg 0 0 10 6 re f')],
     });
     expect(page.warnings).toStrictEqual([
-      { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked' },
-      { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 102 0 R are drawn unmasked' },
+      {
+        kind: 'transparency-approximated',
+        detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked',
+        reason: 'soft-mask-subtype',
+      },
+      {
+        kind: 'transparency-approximated',
+        detail: 'a soft mask is not applied, and the paints under the mask whose group is 102 0 R are drawn unmasked',
+        reason: 'soft-mask-subtype',
+      },
     ]);
     expect(ink(page)).toStrictEqual(
       [[0, 5, 255, 0, 0, 255], ...block(1, 0, 2, 2, [255, 0, 0]), ...block(5, 0, 2, 2, [255, 0, 0])].toSorted((a, b) => a[1] - b[1] || a[0] - b[0]),

@@ -4,7 +4,7 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { PdfStream } from '../../font/fontValues.ts';
 import type { PdfDictionaryEntries, PdfObject } from '../../object/pdfObject.ts';
 import type { Clip } from '../clip.ts';
-import type { RenderColours } from '../colour/renderColour.ts';
+import type { LuminosityGroup, RenderColours } from '../colour/renderColour.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { Bounds, DevicePath, PathSegment, Point } from '../path.ts';
 import type { FrameEntry, Frames, MaskBuild } from '../transparency/frames.ts';
@@ -66,6 +66,9 @@ const SUBTYPE = pdfName('Subtype').bytes;
 
 /** The reason a soft mask fails with when its group is not a form XObject, or its Group dictionary cannot be read and the error carries no reason of its own. */
 const MASK_GROUP_REASON = 'soft-mask-group';
+
+/** The reason a soft mask fails with when its S is neither Alpha nor Luminosity. */
+const MASK_SUBTYPE_REASON = 'soft-mask-subtype';
 
 /** The reason a soft mask fails with when its TR cannot be used and no error reason says why. */
 const MASK_TRANSFER_REASON = 'soft-mask-transfer';
@@ -151,7 +154,7 @@ export interface PageDrawerParts {
 
 /**
  * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`). A transparency group whose alpha, clamped to 0 to 1, is below 1, or whose soft mask is built, is composited as a unit through a buffer of its own; one at alpha 1 with no soft mask built, or whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing. It discards every event between `begin-tiling` and `end-tiling`, nesting included.
- * A soft mask (ISO 32000-1:2008, 11.6.5.2) is built where gs sets it: its group is drawn into a frame over the pixels the clip in force at the gs and the group's own clip leave, opaque in the backdrop colour BC for S Luminosity and transparent for S Alpha, and reduced at its end to a byte a pixel through its transfer function, which it keeps until the content interpreter drops it. Each paint and group under it is composited with its coverage multiplied by the mask (11.6.4.3), except an image whose own SMask, Mask stream or colour key overrides it. A mask fails, its content discarded and the paints and groups under it drawn unmasked, when its S is neither Alpha nor Luminosity, its group's Subtype is present and not Form, its TR cannot be used, a clip node it needs has failed, the render memory refuses its frame, or a limit bounding one object or a ParseError or UnsupportedFeatureError meets it as it begins; the reason it fails with is that of the limit or error where it carries one, else `soft-mask-group` for a group that is not a form or whose Group dictionary cannot be read, and `soft-mask-transfer` for a TR that cannot be used.
+ * A soft mask (ISO 32000-1:2008, 11.6.5.2) is built where gs sets it: its group is drawn into a frame over the pixels the clip in force at the gs and the group's own clip leave, opaque in the backdrop colour BC for S Luminosity and transparent for S Alpha, and reduced at its end to a byte a pixel through its transfer function, which it keeps until the content interpreter drops it. Each paint and group under it is composited with its coverage multiplied by the mask (11.6.4.3), except an image whose own SMask, Mask stream or colour key overrides it. A mask fails, its content discarded and the paints and groups under it drawn unmasked, when its S is neither Alpha nor Luminosity, its group's Subtype is present and not Form, its TR cannot be used, a clip node it needs has failed, the render memory refuses its frame, or a limit bounding one object or a ParseError or UnsupportedFeatureError meets it as it begins; the reason it fails with is that of the limit or error where it carries one, for a clip node that failed before the reason that node failed with, `soft-mask-subtype` for its S, `soft-mask-transfer` for a TR that cannot be used, and else `soft-mask-group`, for a group that is not a form or whose Group dictionary, group colour space or resources cannot be read. Only a mask whose clip node failed for a device coordinate that is not finite, which carries no reason, fails without one.
  * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides, a tiling cell holds or a group or a failed mask discards: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never built, and a blend mode, at each paint or group it applies to; a soft mask's group with no CS, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`, which a mask set in a form that optional content hides and that is not a transparency group still raises, since such a mask is still built.
  * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason, and so is a group whose clip node fails so as it begins, under its begin event's sequence; everything else ends the call.
  * Each glyph of a text paint is its own object: one that fails so is skipped alone and the other glyphs are drawn, with one `paint-not-drawn` for each reason glyphs of the paint were skipped for, whose subject is the paint's sequence and the position of the first glyph skipped for that reason, `<sequence>:<position>`. A glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font key and glyph index in the program.
@@ -362,7 +365,7 @@ export class PageDrawer {
     // Table 144: S is Alpha or Luminosity.
     const luminosity = mask.subtype === 'Luminosity';
     if (!luminosity && mask.subtype !== 'Alpha') {
-      masks.fail(sequence, mask, undefined);
+      masks.fail(sequence, mask, MASK_SUBTYPE_REASON);
       return DISCARD;
     }
     // Table 144: G is a transparency group XObject, which ISO 32000-1:2008, 8.10.2, Table 95 gives the Subtype Form; a G whose Subtype is absent is read as one.
@@ -408,7 +411,16 @@ export class PageDrawer {
         return DISCARD;
       }
       const group = dictionaryOf(entry.value);
-      const read = colours.luminosityGroup(group?.get(CS), this.maskResources(event.form), mask.dictionary.get(BC));
+      let read: LuminosityGroup;
+      try {
+        read = colours.luminosityGroup(group?.get(CS), this.maskResources(event.form), mask.dictionary.get(BC));
+      } catch (error: unknown) {
+        if (!unreadable(error)) {
+          throw error;
+        }
+        masks.fail(sequence, mask, error.reason ?? MASK_GROUP_REASON);
+        return DISCARD;
+      }
       if (read.colourSpace === 'absent') {
         warn(
           'transparency-approximated',
@@ -430,13 +442,13 @@ export class PageDrawer {
     // Every paint and group the mask applies to lies inside the clip in force at the gs that set it, and nothing of its group lies outside the group's own clip.
     const where = chain.clipFor(event.clip);
     if (where === 'failed') {
-      masks.fail(sequence, mask, undefined);
+      masks.fail(sequence, mask, chain.failureOf(event.clip));
       return DISCARD;
     }
     const bounds = clipBounds(where);
     const own = chain.clipFor(event.state.drawClip);
     if (own === 'failed') {
-      masks.fail(sequence, mask, undefined);
+      masks.fail(sequence, mask, chain.failureOf(event.state.drawClip));
       return DISCARD;
     }
     const box = intersectBounds(intersectBounds(bounds, clipBounds(own)), frames.box);

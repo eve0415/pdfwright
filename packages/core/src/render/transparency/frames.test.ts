@@ -884,7 +884,11 @@ describe('limits', () => {
     expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
       rows: [DIRECT_TOP_ROW, ...Array.from({ length: 19 }, () => DIRECT_ROW)],
       warnings: [
-        { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked' },
+        {
+          kind: 'transparency-approximated',
+          detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked',
+          reason: 'soft-mask-subtype',
+        },
         {
           kind: 'transparency-approximated',
           detail: 'the transparency group 100 0 R is drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes',
