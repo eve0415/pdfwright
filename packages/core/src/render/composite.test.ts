@@ -375,6 +375,16 @@ describe('compositeKnockoutIn', () => {
     expect([...target.rgba]).toStrictEqual([...knockout]);
   });
 
+  // An opaque red fill over two transparent pixels of colour 50 60 70: under a mask value of 0 the pixel is left as it is, colour included, where compositing nothing over it would write transparent black; under 128 the fill composites at 128.
+  it('leaves a pixel whose mask value is 0 as it is', () => {
+    const target = raster(row(0, 2), [
+      [50, 60, 70, 0],
+      [50, 60, 70, 0],
+    ]);
+    compositeKnockoutIn(target, part(0, [255, 255], [255, 0, 0, 255]), part(0, [0, 0], [0, 0, 255, 255]), mask(row(0, 2), [0, 128], 0));
+    expect([...target.rgba]).toStrictEqual([50, 60, 70, 0, 255, 0, 0, 128]);
+  });
+
   it('refuses a part whose coverage does not match its band', () => {
     const target = filled(row(0, 2), [0, 0, 0, 0]);
     expect(() => {
