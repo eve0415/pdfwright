@@ -444,7 +444,16 @@ export type DrawEvent =
       readonly hidden: boolean;
       readonly sequence: number;
     }
-  | { readonly kind: 'begin-soft-mask'; readonly mask: SoftMask; readonly form: PdfStream; readonly sequence: number }
+  | {
+      readonly kind: 'begin-soft-mask';
+      readonly mask: SoftMask;
+      readonly form: PdfStream;
+      /** The state the mask group's content starts in, with the group's matrix and its BBox clip, which has no parent: the group is drawn in a context of its own (11.6.5.2). */
+      readonly state: GraphicsState;
+      /** The clip in force where gs set the mask, which bounds every paint and group the mask can apply to. */
+      readonly clip: DrawClip | undefined;
+      readonly sequence: number;
+    }
   | {
       readonly kind: 'begin-tiling';
       readonly pattern: PdfStream;
@@ -1013,6 +1022,8 @@ interface FormDrawing {
   readonly markedContent: 'inherit' | 'fresh';
   readonly hidden: Hiding;
   readonly skippable: boolean;
+  /** For a soft mask's group: the mask, and the clip in force where gs set it. */
+  readonly mask?: { readonly mask: SoftMask; readonly clip: DrawClip | undefined };
 }
 
 /** The paint events a tiling cell or glyph procedure made, those optional content does not hide, and those of them seen at their alpha constant. */
@@ -2140,14 +2151,21 @@ class Interpreter {
     const parent: Scope = { ...parentScope, context: { sources: drawing.parent, colour: drawing.colour } };
     const scope = this.childScope(parent, { stream, reference, source, colour: drawing.colour, state, hidden: drawing.hidden, skippable: drawing.skippable });
     const data = decoded ?? this.decoded(stream, where, reference);
+    const run = (): void => {
+      if (data !== undefined) {
+        this.nested(where, { value, data, scope, markedContent: drawing.markedContent, boxClip });
+      }
+    };
+    // A soft mask's group is reported by the soft mask's events, which enclose nothing when its content cannot be decoded.
+    if (drawing.mask !== undefined) {
+      const { mask, clip: maskClip } = drawing.mask;
+      this.drawnBetween(() => ({ kind: 'begin-soft-mask', mask, form: stream, state, clip: maskClip }), 'end-soft-mask', run);
+      return;
+    }
     if (data === undefined) {
       return;
     }
-    const run = (): void => {
-      this.nested(where, { value, data, scope, markedContent: drawing.markedContent, boxClip });
-    };
-    // A soft mask's group is reported by the soft mask's events.
-    if (!group || source.kind === 'soft-mask') {
+    if (!group) {
       run();
       return;
     }
@@ -2472,18 +2490,14 @@ class Interpreter {
       // The mask is graphics state, which 8.11.3.1 applies in hidden marked content too, so its group is drawn visible there; in a stream hidden whole, everything the mask affects is hidden, and so is the group.
       hidden: step.scope.hidden,
       skippable: step.scope.skippable,
+      // The state gs has just set, whose clip is the one in force where the mask is set.
+      mask: { mask, clip: this.state.drawClip },
     };
     // The group's paints make the mask, not what a cell or glyph procedure draws, so they are not counted among its paints.
     const { counters } = this;
     this.counters = [];
     try {
-      this.drawnBetween(
-        () => ({ kind: 'begin-soft-mask', mask, form: stream }),
-        'end-soft-mask',
-        () => {
-          this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
-        },
-      );
+      this.drawForm(step.where, { value, stream, parentScope: step.scope, drawing });
     } finally {
       this.counters = counters;
     }

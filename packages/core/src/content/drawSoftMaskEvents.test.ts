@@ -54,3 +54,56 @@ describe('ownPaintAlpha', () => {
     ]);
   });
 });
+
+describe('the state and clip of begin-soft-mask', () => {
+  // 11.6.5.2: the group is drawn with its Matrix under the CTM in force at gs, in a context of its own, so its BBox clip has no parent; the clip in force at gs bounds what the mask applies to.
+  it('gives the state the mask group starts in, whose clip is the group BBox node with no parent, and the clip in force at gs', () => {
+    const events = drawRun(
+      { content: 'q 2 0 0 2 5 5 cm 0 0 50 50 re W n /M gs 0 0 1 1 re f Q', resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 110 0 R>>>>>>' },
+      [form(110, '/BBox[0 0 10 10]/Matrix[1 0 0 1 3 4]/Group<</S/Transparency/CS/DeviceGray>>', '0.6 g 0 0 10 10 re f')],
+    );
+    expect(events.map(event => event.kind)).toStrictEqual(['clip', 'begin-soft-mask', 'clip', 'paint', 'end-soft-mask', 'paint']);
+    const [pageClip, begin, boxClip, groupPaint, , pagePaint] = events;
+    if (
+      pageClip?.kind !== 'clip' ||
+      begin?.kind !== 'begin-soft-mask' ||
+      boxClip?.kind !== 'clip' ||
+      groupPaint?.kind !== 'paint' ||
+      pagePaint?.kind !== 'paint'
+    ) {
+      throw new Error('the events are not those expected');
+    }
+    expect([
+      begin.clip === pageClip.clip,
+      begin.state.drawClip === boxClip.clip,
+      boxClip.clip.parent,
+      groupPaint.event.state.drawClip === boxClip.clip,
+    ]).toStrictEqual([true, true, undefined, true]);
+    // The group's matrix [1 0 0 1 3 4] under the CTM [2 0 0 2 5 5]; Table 52 resets the soft mask and alpha the group starts with.
+    expect([begin.state.ctm, begin.state.softMask, begin.state.fillAlpha]).toStrictEqual([[2, 0, 0, 2, 11, 13], undefined, 1]);
+    expect(pagePaint.event.state.softMask === begin.mask && pagePaint.event.state.drawClip === pageClip.clip).toBe(true);
+  });
+
+  it('gives no clip when none is in force at gs', () => {
+    const events = drawRun({ content: '/M gs', resources: '/ExtGState<</M<</SMask<</S/Alpha/G 110 0 R>>>>>>' }, [
+      form(110, '/BBox[0 0 10 10]/Group<</S/Transparency>>', '0 0 10 10 re f'),
+    ]);
+    const begin = events.find(event => event.kind === 'begin-soft-mask');
+    expect(begin?.kind === 'begin-soft-mask' && [begin.clip, begin.state.drawClip?.parent]).toStrictEqual([undefined, undefined]);
+  });
+
+  it('gives the begin and end of a mask group that cannot be decoded with nothing between them, and its state', () => {
+    const events = drawRun({ content: 'q 0 0 50 50 re W n /M gs Q', resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 110 0 R>>>>>>' }, [
+      {
+        number: 110,
+        body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]/Matrix[2 0 0 2 0 0]/Group<</S/Transparency>>/Filter/FlateDecode', 'not deflated'),
+      },
+    ]);
+    expect(events.map(event => event.kind)).toStrictEqual(['clip', 'begin-soft-mask', 'end-soft-mask']);
+    const [pageClip, begin] = events;
+    expect(pageClip?.kind === 'clip' && begin?.kind === 'begin-soft-mask' && [begin.clip === pageClip.clip, begin.state.ctm]).toStrictEqual([
+      true,
+      [2, 0, 0, 2, 0, 0],
+    ]);
+  });
+});
