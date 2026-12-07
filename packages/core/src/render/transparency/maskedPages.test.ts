@@ -714,7 +714,7 @@ describe('the reason a mask fails with', () => {
   });
 
   // On a 20 by 12 page, the triangle's clip holds 2,672 bytes as it is built, past the 2,000 maxRenderBytes allows, so it fails with max-render-bytes: at the first fill under it, or, with no fill before the mask, as the mask begins.
-  // The group under the mask, at alpha 1, is drawn directly with its paints under the failed clip; only the green fill after Q is drawn.
+  // The group under the mask lies under the failed clip, so nothing of it is drawn and nothing warns of its mask or of how it would be composited; only the green fill after Q is drawn.
   const PAST_RENDER_BYTES = 'The live render buffers exceed the render byte limit.';
   it.each([
     [
@@ -733,32 +733,34 @@ describe('the reason a mask fails with', () => {
         },
       ],
     ],
-  ])('fails a mask whose clip failed %s with the reason of the clip', (_name, before, first) => {
-    const page = renderPage(
-      loadDocument(
-        textPdfBytes({
-          pages: [
-            {
-              content: `q 0 0 m 20 0 l 0 12 l h W n ${before}/Bad gs /Fm Do Q 0 1 0 rg 18 10 2 2 re f`,
-              resources: '/ExtGState<</Bad<</SMask<</S/Luminosity/G 102 0 R>>>>>>/XObject<</Fm 103 0 R>>',
-              entries: '/CropBox[0 0 20 12]',
-            },
-          ],
-          objects: [
-            form(102, inSpace('/DeviceGray'), '0.6 g 0 0 20 12 re f', '0 0 20 12'),
-            form(103, '/Group<</S/Transparency>>', '0 0 1 rg 0 0 20 12 re f', '0 0 20 12'),
-          ],
-        }),
+  ])('draws nothing of a group under a mask whose clip failed %s, and warns only of the clip', (_name, before, first) => {
+    // The group is drawn at alpha 1, directly, and at ca 0.5, through a buffer of its own.
+    const pages = ['', '/Half gs '].map(alpha =>
+      renderPage(
+        loadDocument(
+          textPdfBytes({
+            pages: [
+              {
+                content: `q 0 0 m 20 0 l 0 12 l h W n ${before}/Bad gs ${alpha}/Fm Do Q 0 1 0 rg 18 10 2 2 re f`,
+                resources: '/ExtGState<</Bad<</SMask<</S/Luminosity/G 102 0 R>>>>/Half<</ca 0.5>>>>/XObject<</Fm 103 0 R>>',
+                entries: '/CropBox[0 0 20 12]',
+              },
+            ],
+            objects: [
+              form(102, inSpace('/DeviceGray'), '0.6 g 0 0 20 12 re f', '0 0 20 12'),
+              form(103, '/Group<</S/Transparency>>', '0 0 1 rg 0 0 20 12 re f', '0 0 20 12'),
+            ],
+          }),
+        ),
+        0,
+        { size: { kind: 'resolution', pixelsPerInch: 72 }, maxRenderBytes: 2000 },
       ),
-      0,
-      { size: { kind: 'resolution', pixelsPerInch: 72 }, maxRenderBytes: 2000 },
     );
     const GREEN: Pixel = [0, 255, 0, 255];
-    expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 240 }, (_, index) => (index % 20 >= 18 && index < 40 ? GREEN : WHITE)));
-    expect(page.warnings).toStrictEqual([
-      ...first,
-      warned(failed('102 0 R'), 'max-render-bytes'),
-      warned('the transparency group 103 0 R is drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout'),
+    const pixels = Array.from({ length: 240 }, (_, index) => (index % 20 >= 18 && index < 40 ? GREEN : WHITE));
+    expect(pages.map(page => ({ pixels: pixelsOf(page), warnings: page.warnings }))).toStrictEqual([
+      { pixels, warnings: first },
+      { pixels, warnings: first },
     ]);
   });
 
