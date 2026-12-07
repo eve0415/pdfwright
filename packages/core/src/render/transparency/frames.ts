@@ -1,0 +1,281 @@
+import type { ColourMode, RenderColours } from '../colour/renderColour.ts';
+import type { CoverageMask, Raster } from '../composite.ts';
+import type { CompositeTarget } from '../page/pageRender.ts';
+import type { RenderCharges } from '../page/renderCharges.ts';
+import type { Bounds } from '../path.ts';
+import type { RenderMemory } from '../renderMemory.ts';
+
+import {
+  compositeArea,
+  compositeBand,
+  compositeBandIn,
+  compositeColours,
+  compositeColoursIn,
+  compositeKnockout,
+  compositeKnockoutIn,
+  compositeLayer,
+} from '../composite.ts';
+import { bandPixels } from '../path.ts';
+
+/** The bytes a buffered frame's record is reserved at beside its pixels. */
+export const RECORD_BYTES = 256;
+
+/** The processed bytes charged for each frame that takes a buffer, before its clip is looked up: its record, its reservation and the lookup. */
+export const FRAME_CHARGE_BYTES = 256;
+
+/** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves, which a buffer is granted only with free beside it, over its whole box. */
+export const FILL_HEADROOM_BYTES = 9;
+
+/** An alpha constant clamped to 0 to 1, the domain over which ISO 32000-1:2008, Table 58 defines its effect; a value that is not a number is 0. */
+export const clampAlpha = (alpha: number): number => (alpha > 0 ? Math.min(alpha, 1) : 0);
+
+/** An alpha from 0 to 1, clamped, as a byte from 0 to 255. */
+export const alphaByte = (alpha: number): number => Math.round(clampAlpha(alpha) * 255);
+
+/**
+ * A straight-alpha 8-bit sRGB buffer paints are composited into, in the page's pixel coordinates over `raster.box`: the page's own, a transparency group's composited onto the frame below it at `alpha` when the group ends (ISO 32000-1:2008, 11.4), or a soft mask's group's.
+ * `dirty` is the union of the areas written, which is all that compositing the buffer back has to read, and `reserved` the bytes the buffer and its record hold on the render memory, 0 for the page's.
+ */
+export interface BufferFrame {
+  readonly kind: 'page' | 'group' | 'mask';
+  readonly raster: Raster;
+  dirty: Bounds | undefined;
+  /** The alpha, from 0 to 255, the buffer is composited back at. */
+  readonly alpha: number;
+  readonly reserved: number;
+  /** The colour mode the content inside the frame is resolved in. */
+  readonly colourMode: ColourMode;
+}
+
+/**
+ * What a begin event pushes: a frame with its own buffer, a group drawn directly into the frame below with its alpha folded into its paints, or content that is discarded, as a tiling cell's or a group that draws nothing.
+ */
+export type FrameEntry =
+  | { readonly kind: 'buffer'; readonly frame: BufferFrame }
+  | { readonly kind: 'direct'; readonly alpha: number }
+  | { readonly kind: 'discard' };
+
+/** The entry of content that draws nothing. */
+export const DISCARD: FrameEntry = { kind: 'discard' };
+
+interface Level {
+  readonly entry: FrameEntry;
+  // The innermost buffer frame and the folded alpha inside the entry.
+  readonly frame: BufferFrame;
+  readonly folded: number;
+}
+
+/** What the frames of one renderPage call are made over. */
+export interface FrameParts {
+  readonly rgba: Uint8ClampedArray;
+  readonly width: number;
+  readonly height: number;
+  readonly memory: RenderMemory;
+  readonly charges: RenderCharges;
+  /** The call's colour resolver, whose mode follows the innermost buffer frame's. */
+  readonly colours: Pick<RenderColours, 'mode'>;
+}
+
+const union = (a: Bounds | undefined, b: Bounds): Bounds =>
+  a === undefined
+    ? b
+    : { left: Math.min(a.left, b.left), top: Math.min(a.top, b.top), right: Math.max(a.right, b.right), bottom: Math.max(a.bottom, b.bottom) };
+
+/**
+ * The stack of frames of one renderPage call, the page's buffer at the bottom: every begin event pushes one entry and its end event pops it, and every paint is composited through `target` into the innermost frame that has a buffer.
+ * `target` keeps the page's width and height, since every frame is in page coordinates, and its `box` is the innermost buffer's, outside which nothing is written: a band is cut to it, and to the mask's box where the mask is 0 outside, before a kernel sees it. Into the page's own buffer, with no mask, it composites as compositeBand, compositeKnockout and compositeColours composite into the page.
+ * `folded` is the product of the clamped alphas of the groups drawn directly since the innermost buffer, multiplied outermost first from 1, as the content interpreter multiplies a group's alpha into the alpha of the groups enclosing it, so that where no frame has a buffer a paint's alpha is the interpreter's `paintAlpha`.
+ * `paintMask` is the coverage mask the paint being composited is multiplied by, undefined for none; each pixel of a band it applies to is charged as one composited before it is composited.
+ * A buffer and its record are reserved on the render memory before the buffer is allocated and released when its entry is popped or `release` is called, so the frames hold no more than the memory grants; the stack is no deeper than the content streams nest.
+ */
+export class Frames {
+  readonly target: CompositeTarget;
+  paintMask: CoverageMask | undefined;
+  private readonly page: BufferFrame;
+  private readonly levels: Array<Level> = [];
+  private discards = 0;
+  private readonly memory: RenderMemory;
+  private readonly charges: RenderCharges;
+  private readonly colours: Pick<RenderColours, 'mode'>;
+
+  constructor({ rgba, width, height, memory, charges, colours }: FrameParts) {
+    this.memory = memory;
+    this.charges = charges;
+    this.colours = colours;
+    const box = { left: 0, top: 0, right: width, bottom: height };
+    this.page = { kind: 'page', raster: { rgba, box }, dirty: undefined, alpha: 255, reserved: 0, colourMode: colours.mode };
+    const boxOf = (): Bounds => this.box;
+    this.target = {
+      width,
+      height,
+      get box() {
+        return boxOf();
+      },
+      composite: (band, coverage, colour) => {
+        this.route(
+          band,
+          () => {
+            compositeBand(rgba, width, band, coverage, colour);
+          },
+          (raster, mask) => {
+            compositeBandIn(raster, band, coverage, colour, mask);
+          },
+        );
+      },
+      knockout: (fill, stroke) => {
+        const band = union(fill.band, stroke.band);
+        this.route(
+          band,
+          () => {
+            compositeKnockout(rgba, width, fill, stroke);
+          },
+          (raster, mask) => {
+            compositeKnockoutIn(raster, fill, stroke, mask);
+          },
+        );
+      },
+      compositeColours: (band, coverage, colours, alpha) => {
+        this.route(
+          band,
+          () => {
+            compositeColours(rgba, width, band, coverage, colours, alpha);
+          },
+          (raster, mask) => {
+            compositeColoursIn(raster, band, coverage, colours, alpha, mask);
+          },
+        );
+      },
+    };
+  }
+
+  /** The pixels the innermost buffer frame holds. */
+  get box(): Bounds {
+    return this.frame.raster.box;
+  }
+
+  /** The alpha folded into paints since the innermost buffer frame. */
+  get folded(): number {
+    return this.levels.at(-1)?.folded ?? 1;
+  }
+
+  /** Whether the innermost entries include one whose content is discarded. */
+  get discarding(): boolean {
+    return this.discards > 0;
+  }
+
+  /** The entries pushed and not yet popped. */
+  get depth(): number {
+    return this.levels.length;
+  }
+
+  /** The innermost buffer frame. */
+  get frame(): BufferFrame {
+    return this.levels.at(-1)?.frame ?? this.page;
+  }
+
+  /**
+   * A group's buffer over `box`, composited back at `alpha` from 0 to 255: granted only when its four bytes a pixel and its record fit on the render memory with FILL_HEADROOM_BYTES a pixel still free beside them, then reserved, its pixels charged as composited, and allocated fully transparent.
+   * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing, and releases its reservation when anything after it throws.
+   */
+  groupEntry(box: Bounds, alpha: number): FrameEntry {
+    const pixels = bandPixels(box);
+    const reserved = 4 * pixels + RECORD_BYTES;
+    this.memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels);
+    this.memory.reserve(reserved);
+    try {
+      this.charges.cells(pixels);
+      const raster = { rgba: new Uint8ClampedArray(4 * pixels), box };
+      return { kind: 'buffer', frame: { kind: 'group', raster, dirty: undefined, alpha, reserved, colourMode: this.frame.colourMode } };
+    } catch (error: unknown) {
+      this.memory.release(reserved);
+      throw error;
+    }
+  }
+
+  /** Pushes an entry, which takes over the reservation it holds. */
+  push(entry: FrameEntry): void {
+    if (entry.kind === 'buffer') {
+      this.levels.push({ entry, frame: entry.frame, folded: 1 });
+      this.colours.mode = entry.frame.colourMode;
+      return;
+    }
+    if (entry.kind === 'discard') {
+      this.discards++;
+    }
+    this.levels.push({ entry, frame: this.frame, folded: entry.kind === 'direct' ? this.folded * entry.alpha : this.folded });
+  }
+
+  /**
+   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, Normal source-over at its alpha (ISO 32000-1:2008, 11.3.6, 11.4.8), and its reservation is released whether or not that throws. Nothing is popped below the page.
+   */
+  pop(): void {
+    const level = this.levels.pop();
+    if (level === undefined) {
+      return;
+    }
+    const { entry } = level;
+    if (entry.kind === 'discard') {
+      this.discards--;
+      return;
+    }
+    if (entry.kind === 'direct') {
+      return;
+    }
+    const { frame } = entry;
+    try {
+      if (frame.kind === 'group') {
+        this.compositeBack(frame);
+      }
+    } finally {
+      this.memory.release(frame.reserved);
+      this.colours.mode = this.frame.colourMode;
+    }
+  }
+
+  /** Pops every entry without compositing it, releasing every reservation, so that the frames hold nothing once a call ends or throws. */
+  release(): void {
+    for (let level = this.levels.pop(); level !== undefined; level = this.levels.pop()) {
+      if (level.entry.kind === 'buffer') {
+        this.memory.release(level.entry.frame.reserved);
+      }
+    }
+    this.discards = 0;
+    this.paintMask = undefined;
+    this.colours.mode = this.page.colourMode;
+  }
+
+  private compositeBack(frame: BufferFrame): void {
+    const { dirty } = frame;
+    if (dirty === undefined) {
+      return;
+    }
+    const parent = this.frame;
+    const area = compositeArea(parent.raster.box, dirty, undefined);
+    const pixels = bandPixels(area);
+    if (pixels === 0) {
+      return;
+    }
+    this.charges.cells(pixels);
+    compositeLayer(parent.raster, frame.raster, area, frame.alpha, undefined);
+    parent.dirty = union(parent.dirty, area);
+  }
+
+  // Composites one band: into the page as before when the page is the innermost buffer and no mask applies, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.
+  private route(band: Bounds, onPage: () => void, inFrame: (raster: Raster, mask: CoverageMask | undefined) => void): void {
+    const { frame, paintMask: mask } = this;
+    if (frame.kind === 'page' && mask === undefined) {
+      onPage();
+      return;
+    }
+    const area = compositeArea(frame.raster.box, band, mask);
+    const pixels = bandPixels(area);
+    if (pixels === 0) {
+      return;
+    }
+    if (mask !== undefined) {
+      this.charges.cells(pixels);
+    }
+    inFrame(frame.raster, mask);
+    frame.dirty = union(frame.dirty, area);
+  }
+}

@@ -21,10 +21,12 @@ import { scanCoverage } from '../scan.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
 
-/** Where paints are composited: a straight-alpha RGBA buffer of `width` by `height` pixels that takes a band of coverage at a time. */
+/** Where paints are composited: a straight-alpha RGBA buffer in the coordinates of a page of `width` by `height` pixels, holding the pixels of `box`, that takes a band of coverage at a time. */
 export interface CompositeTarget {
   readonly width: number;
   readonly height: number;
+  /** The pixels a paint can change: nothing outside it is written, so a band need not reach past it. */
+  readonly box: Bounds;
   /** Composites `colour`, sRGB bytes and an alpha from 0 to 255, through `coverage`, one byte per pixel of `band`, which lies inside the target, rows top to bottom. */
   composite(band: Bounds, coverage: Uint8Array, colour: readonly [red: number, green: number, blue: number, alpha: number]): void;
   /** Composites the fill and the stroke of one painting operator as one object, a knockout of the two over the backdrop (compositeKnockout), each band lying inside the target. */
@@ -37,6 +39,7 @@ export interface CompositeTarget {
 export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: number): CompositeTarget => ({
   width,
   height,
+  box: { left: 0, top: 0, right: width, bottom: height },
   composite: (band, coverage, colour) => {
     compositeBand(rgba, width, band, coverage, colour);
   },
@@ -215,7 +218,7 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
     if (clip.mask !== undefined) {
       band = intersectBounds(band, clip.mask.bounds);
     }
-    band = intersectBounds(band, { left: 0, top: 0, right: target.width, bottom: target.height });
+    band = intersectBounds(band, target.box);
     const pixels = bandPixels(band);
     if (pixels === 0) {
       return undefined;
@@ -238,7 +241,7 @@ const scanPart = (surface: FillSurface, clip: Clip, source: FlatSource): PartCov
 
 /**
  * Computes the coverage of the part `source` builds under `clip`, by its fill rule (ISO 32000-1:2008, 8.5.3.3), and calls `use` with it while its buffer is held, or with undefined when the part draws nothing or covers no pixel of the clip and the buffer.
- * The flat path is clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the buffer; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
+ * The flat path is clipped geometrically to the clip's rectangle (clipToBox), whose segments are charged at 16 bytes each when clipping changes the path or gives up past 65,536 of them, and scanned over its pixel box within the clip's mask and the target's box; only the mask is then multiplied in, unless clipping would pass 65,536 segments, when the path is scanned unclipped and the rectangle's area in each pixel is multiplied in too.
  * It charges what `source` charges, then the clipping, then before scanning the band's cells, the overlapping mode's sample-edge visits and the pixels composited, and while scanning sortBytes before each full sort of a sample's crossings.
  * What `source` and clipping make is taken from the memory through one tally as they make it and given back once the coverage is scanned, before `use` is called, a throw included, so that a part whose paths pass the memory's limit is refused with `max-render-bytes` before more of them is made.
  * The coverage buffer, one byte per band pixel, is reserved with the memory before it is allocated and released when `use` returns, a throw included; the scan's own scratch is reserved on top of it and released before `use` is called.
