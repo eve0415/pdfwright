@@ -186,6 +186,10 @@ describe('drop-soft-mask', () => {
     expect(maskEvents('/A gs q /B gs')).toStrictEqual([...built(0, 110), ...built(3, 111), '6 drop-soft-mask 3', '7 drop-soft-mask 0']);
   });
 
+  it('drops a mask once when the page ends, though the current state and two states q saved and Q never restored all hold it', () => {
+    expect(maskEvents('/A gs q q')).toStrictEqual([...built(0, 110), '3 drop-soft-mask 0']);
+  });
+
   it('drops a mask set inside q at the Q that restores the state without it', () => {
     expect(maskEvents('q /A gs Q 0 0 9 9 re f')).toStrictEqual([...built(0, 110), '3 drop-soft-mask 0', '4 paint']);
   });
