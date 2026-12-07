@@ -1,10 +1,13 @@
+import type { SoftMask } from '../../content/interpreter.ts';
 import type { ColourMode, RenderColours } from '../colour/renderColour.ts';
 import type { CoverageMask, Raster } from '../composite.ts';
 import type { CompositeTarget } from '../page/pageRender.ts';
 import type { RenderCharges } from '../page/renderCharges.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderMemory } from '../renderMemory.ts';
+import type { SoftMasks } from './softMasks.ts';
 
+import { currentMeter } from '../../document/operation.ts';
 import {
   compositeArea,
   compositeBand,
@@ -16,6 +19,8 @@ import {
   compositeLayer,
 } from '../composite.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
+
+import { KEPT_MASK_CHARGE_BYTES, reduceMask } from './softMasks.ts';
 
 /** The bytes a buffered frame's record is reserved at beside its pixels. */
 export const RECORD_BYTES = 256;
@@ -51,6 +56,27 @@ export interface BufferFrame {
   readonly reserved: number;
   /** The colour mode the content inside the frame is resolved in. */
   readonly colourMode: ColourMode;
+  /** A group's soft mask, which the buffer is composited back through. */
+  readonly mask: CoverageMask | undefined;
+  /** A soft mask's group's: what reducing the buffer to the mask takes. */
+  readonly build: MaskBuild | undefined;
+}
+
+/** What a soft mask's frame is reduced with when its group ends (ISO 32000-1:2008, 11.6.5.2). */
+export interface MaskBuild {
+  readonly mask: SoftMask;
+  /** The sequence of the mask's `begin-soft-mask` event. */
+  readonly begin: number;
+  /** S Luminosity, whose buffer starts opaque in the backdrop colour and is reduced to its luminosity, rather than S Alpha, whose buffer starts transparent and is reduced to its alpha. */
+  readonly luminosity: boolean;
+  /** The transfer function TR as a table of 256 bytes. */
+  readonly table: Uint8Array;
+  /** The mask's value outside its box: TR(0) for Alpha, TR of the backdrop's luminosity for Luminosity. */
+  readonly outside: number;
+  /** The backdrop colour BC in sRGB, for Luminosity. */
+  readonly backdrop: readonly [red: number, green: number, blue: number];
+  /** The colour mode the group's content is resolved in. */
+  readonly colourMode: ColourMode;
 }
 
 /**
@@ -80,6 +106,8 @@ export interface FrameParts {
   readonly charges: RenderCharges;
   /** The call's colour resolver, whose mode follows the innermost buffer frame's. */
   readonly colours: Pick<RenderColours, 'mode'>;
+  /** The call's soft masks, which each mask frame is kept in as it ends. */
+  readonly masks: SoftMasks;
 }
 
 const union = (a: Bounds | undefined, b: Bounds): Bounds =>
@@ -96,6 +124,10 @@ const union = (a: Bounds | undefined, b: Bounds): Bounds =>
  */
 export class Frames {
   readonly target: CompositeTarget;
+  /** The target through which a paint is composited without `paintMask`, as an image whose own mask overrides the graphics state's is. */
+  readonly unmasked: CompositeTarget;
+  /** The soft masks kept, which `release` releases with the frames. */
+  readonly masks: SoftMasks;
   paintMask: CoverageMask | undefined;
   private readonly page: BufferFrame;
   private readonly levels: Array<Level> = [];
@@ -104,54 +136,15 @@ export class Frames {
   private readonly charges: RenderCharges;
   private readonly colours: Pick<RenderColours, 'mode'>;
 
-  constructor({ rgba, width, height, memory, charges, colours }: FrameParts) {
+  constructor({ rgba, width, height, memory, charges, colours, masks }: FrameParts) {
     this.memory = memory;
     this.charges = charges;
     this.colours = colours;
+    this.masks = masks;
     const box = { left: 0, top: 0, right: width, bottom: height };
-    this.page = { kind: 'page', raster: { rgba, box }, dirty: undefined, alpha: 255, reserved: 0, colourMode: colours.mode };
-    const boxOf = (): Bounds => this.box;
-    this.target = {
-      width,
-      height,
-      get box() {
-        return boxOf();
-      },
-      composite: (band, coverage, colour) => {
-        this.route(
-          band,
-          () => {
-            compositeBand(rgba, width, band, coverage, colour);
-          },
-          (raster, mask) => {
-            compositeBandIn(raster, band, coverage, colour, mask);
-          },
-        );
-      },
-      knockout: (fill, stroke) => {
-        const band = union(fill.band, stroke.band);
-        this.route(
-          band,
-          () => {
-            compositeKnockout(rgba, width, fill, stroke);
-          },
-          (raster, mask) => {
-            compositeKnockoutIn(raster, fill, stroke, mask);
-          },
-        );
-      },
-      compositeColours: (band, coverage, colours, alpha) => {
-        this.route(
-          band,
-          () => {
-            compositeColours(rgba, width, band, coverage, colours, alpha);
-          },
-          (raster, mask) => {
-            compositeColoursIn(raster, band, coverage, colours, alpha, mask);
-          },
-        );
-      },
-    };
+    this.page = { kind: 'page', raster: { rgba, box }, dirty: undefined, alpha: 255, reserved: 0, colourMode: colours.mode, mask: undefined, build: undefined };
+    this.target = this.targetOf(rgba, width, height, true);
+    this.unmasked = this.targetOf(rgba, width, height, false);
   }
 
   /** The pixels the innermost buffer frame holds. */
@@ -183,7 +176,7 @@ export class Frames {
    * A group's buffer over `box`, composited back at `alpha` from 0 to 255: granted only when its four bytes a pixel and its record fit on the render memory with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them, then reserved, its pixels charged as composited, and allocated fully transparent.
    * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing, and releases its reservation when anything after it throws.
    */
-  groupEntry(box: Bounds, alpha: number): FrameEntry {
+  groupEntry(box: Bounds, alpha: number, mask?: CoverageMask): FrameEntry {
     const pixels = bandPixels(box);
     const reserved = 4 * pixels + RECORD_BYTES;
     this.memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
@@ -191,7 +184,40 @@ export class Frames {
     try {
       this.charges.cells(pixels);
       const raster = { rgba: new Uint8ClampedArray(4 * pixels), box };
-      return { kind: 'buffer', frame: { kind: 'group', raster, dirty: undefined, alpha, reserved, colourMode: this.frame.colourMode } };
+      return { kind: 'buffer', frame: { kind: 'group', raster, dirty: undefined, alpha, reserved, colourMode: this.frame.colourMode, mask, build: undefined } };
+    } catch (error: unknown) {
+      this.memory.release(reserved);
+      throw error;
+    }
+  }
+
+  /**
+   * A soft mask's frame over `box` (ISO 32000-1:2008, 11.6.5.2), granted only when its buffer of four bytes a pixel, its record, and the byte a pixel and the record the mask is kept in fit on the render memory with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them. The mask's bytes are held by the soft masks from then until the mask is dropped; the buffer and its record are reserved until the frame is popped, its pixels charged as composited, and it starts opaque in the backdrop colour for Luminosity, transparent for Alpha.
+   * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing, and releases the buffer's reservation when anything after it throws.
+   */
+  maskEntry(box: Bounds, build: MaskBuild): FrameEntry {
+    const pixels = bandPixels(box);
+    const reserved = 4 * pixels + RECORD_BYTES;
+    const kept = pixels + RECORD_BYTES;
+    this.memory.ensure(reserved + kept + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
+    this.masks.hold(build.begin, build.mask, kept);
+    this.memory.reserve(reserved);
+    try {
+      this.charges.cells(pixels);
+      const rgba = new Uint8ClampedArray(4 * pixels);
+      if (build.luminosity) {
+        const [red, green, blue] = build.backdrop;
+        for (let at = 0; at < rgba.length; at += 4) {
+          rgba[at] = red;
+          rgba[at + 1] = green;
+          rgba[at + 2] = blue;
+          rgba[at + 3] = 255;
+        }
+      }
+      return {
+        kind: 'buffer',
+        frame: { kind: 'mask', raster: { rgba, box }, dirty: undefined, alpha: 255, reserved, colourMode: build.colourMode, mask: undefined, build },
+      };
     } catch (error: unknown) {
       this.memory.release(reserved);
       throw error;
@@ -212,7 +238,7 @@ export class Frames {
   }
 
   /**
-   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, Normal source-over at its alpha (ISO 32000-1:2008, 11.3.6, 11.4.8), and its reservation is released whether or not that throws. Nothing is popped below the page.
+   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, Normal source-over at its alpha through its soft mask (ISO 32000-1:2008, 11.3.6, 11.4.8, 11.6.4.3); a soft mask's buffer is reduced to the mask's bytes, charged as composited first, and kept with the soft masks, the mask's processed bytes KEPT_MASK_CHARGE_BYTES charged; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
    */
   pop(): void {
     const level = this.levels.pop();
@@ -231,6 +257,8 @@ export class Frames {
     try {
       if (frame.kind === 'group') {
         this.compositeBack(frame);
+      } else if (frame.build !== undefined) {
+        this.keep(frame.raster, frame.build);
       }
     } finally {
       this.memory.release(frame.reserved);
@@ -248,6 +276,7 @@ export class Frames {
     this.discards = 0;
     this.paintMask = undefined;
     this.colours.mode = this.page.colourMode;
+    this.masks.release();
   }
 
   private compositeBack(frame: BufferFrame): void {
@@ -256,19 +285,79 @@ export class Frames {
       return;
     }
     const parent = this.frame;
-    const area = compositeArea(parent.raster.box, dirty, undefined);
+    const { mask } = frame;
+    const area = compositeArea(parent.raster.box, dirty, mask);
     const pixels = bandPixels(area);
     if (pixels === 0) {
       return;
     }
     this.charges.cells(pixels);
-    compositeLayer(parent.raster, frame.raster, area, frame.alpha, undefined);
+    if (mask !== undefined) {
+      this.charges.cells(pixels);
+    }
+    compositeLayer(parent.raster, frame.raster, area, frame.alpha, mask);
     parent.dirty = union(parent.dirty, area);
   }
 
+  private keep({ rgba, box }: Raster, build: MaskBuild): void {
+    const bytes = new Uint8Array(bandPixels(box));
+    this.charges.cells(bytes.length);
+    reduceMask(rgba, bytes, build.table, build.luminosity);
+    this.masks.keep(build.begin, { bytes, box, outside: build.outside });
+    currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
+  }
+
+  private targetOf(rgba: Uint8ClampedArray, width: number, height: number, masked: boolean): CompositeTarget {
+    const boxOf = (): Bounds => this.box;
+    const route = (band: Bounds, onPage: () => void, inFrame: (raster: Raster, mask: CoverageMask | undefined) => void): void => {
+      this.route(masked ? this.paintMask : undefined, band, onPage, inFrame);
+    };
+    return {
+      width,
+      height,
+      get box() {
+        return boxOf();
+      },
+      composite: (band, coverage, colour) => {
+        route(
+          band,
+          () => {
+            compositeBand(rgba, width, band, coverage, colour);
+          },
+          (raster, mask) => {
+            compositeBandIn(raster, band, coverage, colour, mask);
+          },
+        );
+      },
+      knockout: (fill, stroke) => {
+        const band = union(fill.band, stroke.band);
+        route(
+          band,
+          () => {
+            compositeKnockout(rgba, width, fill, stroke);
+          },
+          (raster, mask) => {
+            compositeKnockoutIn(raster, fill, stroke, mask);
+          },
+        );
+      },
+      compositeColours: (band, coverage, colours, alpha) => {
+        route(
+          band,
+          () => {
+            compositeColours(rgba, width, band, coverage, colours, alpha);
+          },
+          (raster, mask) => {
+            compositeColoursIn(raster, band, coverage, colours, alpha, mask);
+          },
+        );
+      },
+    };
+  }
+
   // Composites one band: into the page through the page kernels when the page is the innermost buffer and no mask applies, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.
-  private route(band: Bounds, onPage: () => void, inFrame: (raster: Raster, mask: CoverageMask | undefined) => void): void {
-    const { frame, paintMask: mask } = this;
+  private route(mask: CoverageMask | undefined, band: Bounds, onPage: () => void, inFrame: (raster: Raster, mask: CoverageMask | undefined) => void): void {
+    const { frame } = this;
     if (frame.kind === 'page' && mask === undefined) {
       onPage();
       return;

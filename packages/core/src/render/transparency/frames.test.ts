@@ -18,6 +18,7 @@ import { RenderMemory } from '../renderMemory.ts';
 import { renderPageObserved } from '../renderPage.ts';
 
 import { alphaByte, clampAlpha, DISCARD, FILL_HEADROOM_BYTES, FILL_RECORD_BYTES, FRAME_CHARGE_BYTES, Frames, RECORD_BYTES } from './frames.ts';
+import { SoftMasks } from './softMasks.ts';
 
 type Pixel = readonly [red: number, green: number, blue: number, alpha: number];
 
@@ -56,7 +57,7 @@ const sceneOf = ({ paper = WHITE, maxRenderBytes, maxProcessedBytes = UNLIMITED,
   const memory = new RenderMemory({ maxRenderBytes });
   const colours = { mode };
   const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: UNLIMITED });
-  const frames = new Frames({ rgba, width: WIDTH, height: HEIGHT, memory, charges: new RenderCharges(), colours });
+  const frames = new Frames({ rgba, width: WIDTH, height: HEIGHT, memory, charges: new RenderCharges(), colours, masks: new SoftMasks(memory) });
   const run = <T>(work: () => T): T => withBudgets(budgets, work);
   return {
     rgba,
@@ -608,6 +609,8 @@ describe('render memory', () => {
         alpha: 77,
         reserved: 272,
         colourMode: 'page',
+        mask: undefined,
+        build: undefined,
       },
     });
   });

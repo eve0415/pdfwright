@@ -158,28 +158,36 @@ describe('transparency groups', () => {
 describe('soft masks and blend modes', () => {
   const MASK_GROUP = form(101, '/Group<</S/Transparency/CS/DeviceGray>>', '0 1 0 rg 0 0 10 6 re f');
 
-  it.each(['Luminosity', 'Alpha'])('draws the paint under a %s soft mask unmasked and does not draw the mask group', subtype => {
+  it.each([
+    // ISO 32000-1:2008, 11.6.5.2 and 11.5.3: the green the group paints has the luminosity ⌊(59 × 255 + 50) / 100⌋ = 150, so the red is drawn at 150 of 255 over white, green and blue 255 - 150 = 105.
+    ['Luminosity', [255, 105, 105]],
+    // The green is opaque, so the mask is 255 and the red is drawn whole.
+    ['Alpha', [255, 0, 0]],
+  ] as const)('draws the paint under a %s soft mask through the mask and does not draw the mask group', (subtype, colour) => {
     // The mask group paints green over the whole page; none of it may reach the page.
-    // ISO 32000-1:2008, 11.6.5.2: the mask would scale the paint's alpha by the group's luminosity or alpha; the paint is drawn whole instead, so the four pixels are opaque red.
     const page = render({
       content: '/Sm gs 1 0 0 rg 1 4 2 2 re f',
       resources: `/ExtGState<</Sm<</SMask<</S/${subtype}/G 101 0 R>>>>>>`,
       objects: [MASK_GROUP],
     });
-    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [255, 0, 0]));
-    expect(page.warnings).toStrictEqual(approximated(1, 'soft mask'));
+    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, colour));
+    expect(page.warnings).toStrictEqual([]);
   });
 
-  it('names the group of the soft mask it does not apply, one warning for each group', () => {
+  it('names the group of each soft mask it cannot apply, one warning for each group', () => {
+    // Table 144: S is Luminosity or Alpha, so a mask of another S fails, and the paints under it are drawn unmasked.
     const page = render({
       content: '/Sm gs 1 0 0 rg 1 4 2 2 re f /Sm2 gs 5 4 2 2 re f /Sm gs 0 0 1 1 re f',
-      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>/Sm2<</SMask<</S/Luminosity/G 102 0 R>>>>>>',
+      resources: '/ExtGState<</Sm<</SMask<</S/Other/G 101 0 R>>>>/Sm2<</SMask<</S/Other/G 102 0 R>>>>>>',
       objects: [MASK_GROUP, form(102, '/Group<</S/Transparency/CS/DeviceGray>>', '0 1 0 rg 0 0 10 6 re f')],
     });
     expect(page.warnings).toStrictEqual([
       { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked' },
       { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 102 0 R are drawn unmasked' },
     ]);
+    expect(ink(page)).toStrictEqual(
+      [[0, 5, 255, 0, 0, 255], ...block(1, 0, 2, 2, [255, 0, 0]), ...block(5, 0, 2, 2, [255, 0, 0])].toSorted((a, b) => a[1] - b[1] || a[0] - b[0]),
+    );
   });
 
   it('warns once for the soft masks with no group of each content stream, naming the stream', () => {
@@ -215,14 +223,15 @@ describe('soft masks and blend modes', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('warns once of a transparency group drawn under a soft mask, and draws the group directly', () => {
+  it('composites a transparency group drawn under a soft mask through the mask, with no warning', () => {
+    // The group at alpha 1 is composited as a unit through the mask of luminosity 150, as its one paint would be: green and blue 255 - 150 = 105.
     const page = render({
       content: '/Sm gs /Fm Do',
       resources: '/XObject<</Fm 102 0 R>>/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>>>',
       objects: [MASK_GROUP, form(102, GROUP, '1 0 0 rg 1 4 2 2 re f')],
     });
-    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [255, 0, 0]));
-    expect(page.warnings).toStrictEqual(approximated(1, 'transparency group'));
+    expect(ink(page)).toStrictEqual(block(1, 0, 2, 2, [255, 105, 105]));
+    expect(page.warnings).toStrictEqual([]);
   });
 
   it('draws a soft mask set in a form an optional content group hides as nothing, with no warning', () => {

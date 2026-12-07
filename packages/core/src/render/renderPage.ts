@@ -14,12 +14,15 @@ import { srgbColorSource } from '../color/srgbSource.ts';
 import { interpretPage, processedBytesCap } from '../content/interpreter.ts';
 import { OptionalContent } from '../content/optionalContent.ts';
 import { internalsOf, withCappedDocumentOperation } from '../document/documentInternals.ts';
+import { inherited } from '../document/loadedPage.ts';
 import { currentMeter } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { shownValue } from '../error/shownValue.ts';
+import { dictionaryOf } from '../font/fontValues.ts';
 import { FontCache } from '../font/loadFont.ts';
 import { parseIccProfile } from '../icc/iccProfile.ts';
+import { pdfName } from '../object/pdfObject.ts';
 
 import { RenderColours } from './colour/renderColour.ts';
 import { ClipChain } from './page/clipChain.ts';
@@ -34,8 +37,12 @@ import { MAX_PATH_SEGMENTS } from './path.ts';
 import { readPageGeometry } from './readPageGeometry.ts';
 import { RenderMemory } from './renderMemory.ts';
 import { Frames } from './transparency/frames.ts';
+import { SoftMasks } from './transparency/softMasks.ts';
+import { TransferTables } from './transparency/transfer.ts';
 
 export type { MissingFontReason } from './page/drawText.ts';
+
+const RESOURCES = pdfName('Resources').bytes;
 
 /** A page boundary renderPage can draw: the page is drawn inside the box, intersected with the MediaBox (ISO 32000-1:2008, 14.11.2). */
 export type RenderBox = 'CropBox' | 'MediaBox' | 'BleedBox' | 'TrimBox' | 'ArtBox';
@@ -387,7 +394,7 @@ const render = (
   const { outputIntent, defaultCmykProfile } = settings;
   const colours = new RenderColours(parts, defaultCmykProfile === undefined ? { outputIntent } : { outputIntent, defaultCmykProfile });
   const charges = new RenderCharges();
-  const frames = new Frames({ rgba, width, height, memory, charges, colours });
+  const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory) });
   const surface = {
     target: frames.target,
     memory,
@@ -410,6 +417,13 @@ const render = (
     document: parts,
     warn,
     maxCoefficientBytes: settings.maxCoefficientBytes,
+    masks: frames.masks,
+    transfers: new TransferTables(parts),
+    pageResources: () => {
+      const page = parts.pages[pageIndex];
+      const found = page === undefined ? undefined : inherited(parts.objects, page, { key: RESOURCES });
+      return dictionaryOf(found === undefined ? undefined : parts.objects.deref(found.value));
+    },
   });
   const missing = new MissingAppearances(parts, pageIndex);
   const pending = new PendingWarnings();

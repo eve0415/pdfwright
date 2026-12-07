@@ -56,6 +56,8 @@ export const pageTarget = (rgba: Uint8ClampedArray, width: number, height: numbe
  */
 export interface PageRender {
   readonly target: CompositeTarget;
+  /** The target a paint is composited through without the soft mask of the graphics state, as an image whose own mask overrides that mask is (ISO 32000-1:2008, 11.6.4.3). */
+  readonly unmasked: CompositeTarget;
   readonly clip: Clip;
   readonly colours: RenderColours;
   readonly memory: RenderMemory;
