@@ -148,6 +148,7 @@
     "renderPage.iccLuminosityMask": 12105,
     "renderPage.transferFunction": 82819,
     "renderPage.failedTransfer": 6400,
-    "renderPage.directTransfer": 78694
+    "renderPage.directTransfer": 78694,
+    "renderPage.keptFailedTransfer": 7582
   }
 }
