@@ -457,7 +457,9 @@ const render = (
         return undefined;
       },
       draw: event => {
-        drawer.draw(event);
+        chain.drawing(event, () => {
+          drawer.draw(event);
+        });
         return undefined;
       },
       warning: ({ code, detail }) => {
