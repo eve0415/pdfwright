@@ -639,4 +639,15 @@ describe('the charges of the colour space of a soft mask, resolved before its sa
     ]);
     expect(charges.slice(-9)).toStrictEqual([1481, 6, 405, 3, 275, 2, 275, 2, 1]);
   });
+
+  it('charges the values of an object two function objects read through one reference once, at its first read', () => {
+    // The stitching function 11 reads the Type 2 functions 12 and 13, which both name the array 14 as /C0. Object 11 holds 15 values (its dictionary, /FunctionType, /Domain with 2 numbers, /Functions with 2 references, /Bounds with 1 number and /Encode with 4), 12 and 13 9 each, and 14 2. Each object is parsed, which charges for its values and bytes, and then its values are charged: 2,660 then 15, 1,859 then 9, 275 then 2, and 1,861 then 9, after which 13 reads 14 again, which charges nothing.
+    const charges = maskSpaceCharges('[/Separation/X/DeviceGray 11 0 R]', [
+      { number: 11, body: '<</FunctionType 3/Domain[0 1]/Functions[12 0 R 13 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
+      { number: 12, body: '<</FunctionType 2/Domain[0 1]/C0 14 0 R/C1[1]/N 1>>' },
+      { number: 13, body: '<</FunctionType 2/Domain[0 1]/C0 14 0 R/C1[0.5]/N 1>>' },
+      { number: 14, body: '[0]' },
+    ]);
+    expect(charges.slice(-9)).toStrictEqual([2660, 15, 1859, 9, 275, 2, 1861, 9, 1]);
+  });
 });
