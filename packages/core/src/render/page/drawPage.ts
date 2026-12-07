@@ -299,7 +299,7 @@ export class PageDrawer {
       warn(
         'transparency-approximated',
         `${subject}:buffer`,
-        `${group} drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes${also}`,
+        `${group} drawn directly at the folded alpha${event.softMask === undefined ? '' : ', unmasked'}, since its buffer would pass maxRenderBytes${also}`,
         skip.reason,
       );
       return { kind: 'direct', alpha };

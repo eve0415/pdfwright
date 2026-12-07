@@ -777,7 +777,7 @@ const rowsOf = (page: RenderedPage): Array<Array<number>> =>
 
 const drawnDirectly = (detail: string) => ({
   kind: 'transparency-approximated',
-  detail: `the transparency group 100 0 R is drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes${detail}`,
+  detail: `the transparency group 100 0 R is drawn directly at the folded alpha, since its buffer would pass maxRenderBytes${detail}`,
   reason: 'max-render-bytes',
 });
 
@@ -869,6 +869,32 @@ describe('limits', () => {
     expect(scene.held()).toStrictEqual([0]);
   });
 
+  it('says a group it draws directly is unmasked only when the group has a soft mask', () => {
+    // S /Foo is neither Alpha nor Luminosity, so the mask fails as it begins and draws nothing, and the group under it at 0.3 still asks for a buffer, which one byte less refuses.
+    const spec = pair(GROUP, '/Bad gs ');
+    const scene = rendered(
+      {
+        ...spec,
+        resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Third<</ca 0.3>>/Bad<</SMask<</S/Foo/G 101 0 R>>>>>>',
+        objects: [...spec.objects, form(101, '/Group<</S/Transparency/CS/DeviceGray>>', '0.5 g 0 0 50 20 re f', '0 0 50 20')],
+      },
+      { size: PPI_72, maxRenderBytes: 14_543 },
+    );
+    const page = scene.render();
+    expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
+      rows: [DIRECT_TOP_ROW, ...Array.from({ length: 19 }, () => DIRECT_ROW)],
+      warnings: [
+        { kind: 'transparency-approximated', detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked' },
+        {
+          kind: 'transparency-approximated',
+          detail: 'the transparency group 100 0 R is drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes',
+          reason: 'max-render-bytes',
+        },
+      ],
+      held: [0],
+    });
+  });
+
   // A page of 595.5 by 842 points, about A4, is 1,191 by 1,684 pixels at 144 pixels an inch, 2,005,644 pixels, over which each group of the page below has a box: the form boxes lie beyond the page, so that the page is the group's box.
   // The outer group reserves 4 × 2,005,644 + 256 = 8,022,832 bytes, and is granted with 13 × 2,005,644 + 256 = 26,073,628 free of the 33,554,432 bytes allowed.
   // The inner group would need 8,022,832 + 26,073,628 = 34,096,460 free, which are not.
@@ -908,7 +934,7 @@ describe('limits', () => {
       warnings: [
         {
           kind: 'transparency-approximated',
-          detail: 'the transparency group 101 0 R is drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes',
+          detail: 'the transparency group 101 0 R is drawn directly at the folded alpha, since its buffer would pass maxRenderBytes',
           reason: 'max-render-bytes',
         },
       ],

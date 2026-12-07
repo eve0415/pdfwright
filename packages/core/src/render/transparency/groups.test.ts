@@ -302,7 +302,7 @@ describe('alpha constants outside 0 to 1', () => {
     expect(page.warnings).toStrictEqual([
       {
         kind: 'transparency-approximated',
-        detail: 'the transparency group 100 0 R is drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes',
+        detail: 'the transparency group 100 0 R is drawn directly at the folded alpha, since its buffer would pass maxRenderBytes',
         reason: 'max-render-bytes',
       },
     ]);
