@@ -458,6 +458,8 @@ describe('the transfer tables kept', () => {
     expect(tableOf(after.reading)).not.toStrictEqual(tableOf(before.reading));
     // The two tables kept before the edit no longer count: only the one read since, at 512 bytes.
     expect([tables.size, tables.keptBytes]).toStrictEqual([1, 512]);
+    // The table read since the edit is kept: a read of it again builds and charges nothing.
+    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
     expect(charged(tables, pdfReference(101, 0)).bytes).toBe(11 + 256 * 288);
   });
 });
