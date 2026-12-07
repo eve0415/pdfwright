@@ -9,6 +9,7 @@ import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../../document/operation.ts';
+import { GenerationMismatchError } from '../../error/generationMismatchError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
@@ -160,6 +161,15 @@ describe('TransferTables.read of a function', () => {
   it('reads a direct function dictionary as it reads the same function through a reference', () => {
     const internals = documentOver(functions);
     expect(tableOf(charged(new TransferTables(internals), dictionaryAt(internals, 101)).reading)).toStrictEqual(read(101));
+  });
+
+  it('finds the table kept for n 0 R by that reference alone, so that n 1 R is read from the document and refused as a generation mismatch', () => {
+    const tables = functionTables();
+    const first = charged(tables, pdfReference(100, 0));
+    expect(tableOf(first.reading)).toStrictEqual(Array.from({ length: 256 }, (_, byte) => 255 - byte));
+    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
+    expect(() => charged(tables, pdfReference(100, 1))).toThrow(GenerationMismatchError);
+    expect(tables.size).toBe(1);
   });
 
   it('gives a table that is not named', () => {
