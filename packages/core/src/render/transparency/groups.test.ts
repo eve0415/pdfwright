@@ -213,7 +213,7 @@ describe('transparency groups below alpha 1', () => {
 describe('alpha constants outside 0 to 1', () => {
   // ISO 32000-1:2008, Table 58 defines the effect of ca and CA from 0 to 1, so a constant outside it is drawn as the nearer end.
   const ALPHAS =
-    '/ExtGState<</Over<</ca 1.5>>/Under<</ca -0.5/CA -0.5>>/Exact<</ca 1>>/Third<</ca 0.3>>/Twice<</ca 2>>/Group<</ca 1.5>>/Negative<</ca -0.5>>/Half<</ca 0.5>>>>';
+    '/ExtGState<</Over<</ca 1.5>>/Under<</ca -0.5/CA -0.5>>/Negated<</CA -0.5>>/Exact<</ca 1>>/Third<</ca 0.3>>/Twice<</ca 2>>/Group<</ca 1.5>>/Negative<</ca -0.5>>/Half<</ca 0.5>>>>';
 
   // A 1 by 1 red image whose soft mask is one sample of 0x80, drawn over the white 1 by 1 page.
   const maskedImage = (state: string): Spec => ({
@@ -226,6 +226,10 @@ describe('alpha constants outside 0 to 1', () => {
     box: '0 0 1 1',
   });
 
+  // A mid-grey page of 0.5 g, which is 128 in each channel, for the paints that must leave it as it is.
+  const GREY: Pixel = [128, 128, 128, 255];
+  const GREY_PAGE = '0.5 g 0 0 6 1 re f';
+
   // The soft mask's 128 of 255 over white: green and blue are 255 - 128 = 127.
   const HALF_RED: Pixel = [255, 127, 127, 255];
 
@@ -234,18 +238,21 @@ describe('alpha constants outside 0 to 1', () => {
     expect(pixelsOf(render(maskedImage('/Over gs')))).toStrictEqual([HALF_RED]);
   });
 
-  it('draws nothing for an image at ca -0.5', () => {
-    expect(pixelsOf(render(maskedImage('/Under gs')))).toStrictEqual([WHITE]);
+  it('draws nothing for an image at ca -0.5, leaving a mid-grey backdrop as it was', () => {
+    const page = render({ ...maskedImage('/Under gs'), content: `${GREY_PAGE} /Under gs /Im Do` });
+    expect(pixelsOf(page)).toStrictEqual([GREY]);
   });
 
-  it('draws a fill at ca 1.5 opaque', () => {
-    const page = render({ content: '/Over gs 1 0 0 rg 1 0 3 1 re f', resources: ALPHAS });
-    expect(pixelsOf(page)).toStrictEqual([WHITE, RED, RED, RED, WHITE, WHITE]);
+  it('draws a fill at ca 1.5 as at ca 1, a half-covered pixel at half, not past it', () => {
+    // The rectangle covers columns 1 and 2 and half of column 3, which is red at 128 of 255 over white.
+    const page = render({ content: '/Over gs 1 0 0 rg 1 0 2.5 1 re f', resources: ALPHAS });
+    expect(pixelsOf(page)).toStrictEqual([WHITE, RED, RED, HALF_RED, WHITE, WHITE]);
   });
 
-  it('draws nothing for a stroke at CA -0.5', () => {
-    const page = render({ content: '/Under gs 0 0 1 RG 1 w 0 0.5 m 6 0.5 l S', resources: ALPHAS });
-    expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => WHITE));
+  it('draws a stroke at CA -0.5 beside a fill as a stroke at alpha 0, knocking the fill out where it covers it', () => {
+    // The rectangle from 1.5 to 3.5 is filled red at ca 1 over a mid-grey page, and its stroke of width 1 covers columns 1 and 3 whole and leaves column 2 to the fill.
+    const page = render({ content: `${GREY_PAGE} /Negated gs 1 0 0 rg 0 0 1 RG 1 w 1.5 -1 2 3 re B`, resources: ALPHAS });
+    expect(pixelsOf(page)).toStrictEqual([GREY, GREY, RED, GREY, GREY, GREY]);
   });
 
   it('draws a group at ca 1.5 directly as at alpha 1, its paint at its own ca 0.3, with no warning', () => {
@@ -269,14 +276,14 @@ describe('alpha constants outside 0 to 1', () => {
     expect(page.warnings).toStrictEqual([warned(groupDetail('100 0 R'))]);
   });
 
-  it('draws a paint at ca 2 in a group at ca 0.5 opaque in the buffer, and composites the group at 0.5', () => {
+  it('draws a paint at ca 2 in a group at ca 0.5 as at ca 1 in the buffer, and composites the group at 0.5', () => {
     const page = render({
       content: '/Half gs /Fm Do',
       resources: `/XObject<</Fm 100 0 R>>${ALPHAS}`,
-      objects: [form(100, `${GROUP}/Resources<<${ALPHAS}>>`, '/Twice gs 1 0 0 rg 1 0 3 1 re f')],
+      objects: [form(100, `${GROUP}/Resources<<${ALPHAS}>>`, '/Twice gs 1 0 0 rg 1 0 2.5 1 re f')],
     });
-    // The group is composited at 128 of 255, so red over white gives green and blue 255 - 128 = 127.
-    expect(pixelsOf(page)).toStrictEqual([WHITE, HALF_RED, HALF_RED, HALF_RED, WHITE, WHITE]);
+    // The buffer holds red at 255 of 255 in columns 1 and 2 and at 128 of 255 in column 3. The group is composited at 128 of 255, so red over white gives green and blue 255 - 128 = 127 in columns 1 and 2, and in column 3 at 128 × 128 / 255 = 64.25, which rounds to 64, so 255 - 64 = 191.
+    expect(pixelsOf(page)).toStrictEqual([WHITE, HALF_RED, HALF_RED, [255, 191, 191, 255], WHITE, WHITE]);
     expect(page.warnings).toStrictEqual([]);
   });
 
@@ -371,6 +378,14 @@ describe('what a group at alpha below 1 charges', () => {
   });
 });
 
+// Over an opaque backdrop, two roundings of a product of alphas differ by at most one level in a channel.
+const withinOne = (grouped: RenderedPage, direct: RenderedPage): Array<boolean> =>
+  Array.from(grouped.rgba, (level, index) => Math.abs(level - (direct.rgba[index] ?? -1)) <= 1);
+
+const paperBackdrop = (
+  below: { readonly red: number; readonly green: number; readonly blue: number; readonly rectangle: Parameters<typeof re>[0] } | undefined,
+): string => (below === undefined ? '' : `${numeral(below.red / 255)} ${numeral(below.green / 255)} ${numeral(below.blue / 255)} rg ${re(below.rectangle)} f `);
+
 describe('properties', () => {
   // A group at alpha a holding one solid fill of its own alpha 1 is that fill drawn at ca a under the group's BBox as a clip.
   const edge = fc.integer({ min: 0, max: 80 }).map(value => value / 10);
@@ -418,6 +433,87 @@ describe('properties', () => {
           );
           expect(grouped.warnings).toStrictEqual([]);
           expect([...grouped.rgba]).toStrictEqual([...direct.rgba]);
+        },
+      ),
+    );
+  });
+
+  const opaqueBackdrop = fc.option(fc.record({ red: byte, green: byte, blue: byte, rectangle }), { nil: undefined });
+
+  it('composites a group at alpha a holding one fill at its own alpha b within one level of the fill at ca a × b, over an opaque backdrop', () => {
+    fc.assert(
+      fc.property(
+        alpha,
+        alpha,
+        rectangle,
+        fc.tuple(byte, byte, byte),
+        clipBox,
+        opaqueBackdrop,
+        (groupAlpha, fillAlpha, fill, [red, green, blue], clip, below) => {
+          const colour = `${numeral(red / 255)} ${numeral(green / 255)} ${numeral(blue / 255)} rg`;
+          const under = paperBackdrop(below);
+          const bbox = `${String(clip.x)} ${String(clip.y)} ${String(clip.x + clip.width)} ${String(clip.y + clip.height)}`;
+          const box = '0 0 8 4';
+          const grouped = render(
+            {
+              content: `${under}/A gs /Fm Do`,
+              resources: `/XObject<</Fm 100 0 R>>/ExtGState<</A<</ca ${String(groupAlpha)}>>>>`,
+              objects: [form(100, `${GROUP}/Resources<</ExtGState<</B<</ca ${String(fillAlpha)}>>>>>>`, `/B gs ${colour} ${re(fill)} f`, bbox)],
+              box,
+            },
+            { background: 'paper' },
+          );
+          const direct = render(
+            {
+              content: `${under}q ${String(clip.x)} ${String(clip.y)} ${String(clip.width)} ${String(clip.height)} re W n /P gs ${colour} ${re(fill)} f Q`,
+              resources: `/ExtGState<</P<</ca ${numeral(groupAlpha * fillAlpha)}>>>>`,
+              box,
+            },
+            { background: 'paper' },
+          );
+          expect(grouped.warnings).toStrictEqual([]);
+          expect(withinOne(grouped, direct)).toStrictEqual(Array.from({ length: 8 * 4 * 4 }, () => true));
+        },
+      ),
+    );
+  });
+
+  it('composites two nested groups at alphas a and a2 holding one opaque fill within one level of the fill at ca a × a2, over an opaque backdrop', () => {
+    fc.assert(
+      fc.property(
+        alpha,
+        alpha,
+        rectangle,
+        fc.tuple(byte, byte, byte),
+        clipBox,
+        opaqueBackdrop,
+        (outerAlpha, innerAlpha, fill, [red, green, blue], clip, below) => {
+          const colour = `${numeral(red / 255)} ${numeral(green / 255)} ${numeral(blue / 255)} rg`;
+          const under = paperBackdrop(below);
+          const bbox = `${String(clip.x)} ${String(clip.y)} ${String(clip.x + clip.width)} ${String(clip.y + clip.height)}`;
+          const box = '0 0 8 4';
+          const grouped = render(
+            {
+              content: `${under}/A gs /Outer Do`,
+              resources: `/XObject<</Outer 100 0 R>>/ExtGState<</A<</ca ${String(outerAlpha)}>>>>`,
+              objects: [
+                form(100, `${GROUP}/Resources<</XObject<</Inner 101 0 R>>/ExtGState<</B<</ca ${String(innerAlpha)}>>>>>>`, '/B gs /Inner Do', bbox),
+                form(101, GROUP, `${colour} ${re(fill)} f`, bbox),
+              ],
+              box,
+            },
+            { background: 'paper' },
+          );
+          const direct = render(
+            {
+              content: `${under}q ${String(clip.x)} ${String(clip.y)} ${String(clip.width)} ${String(clip.height)} re W n /P gs ${colour} ${re(fill)} f Q`,
+              resources: `/ExtGState<</P<</ca ${numeral(outerAlpha * innerAlpha)}>>>>`,
+              box,
+            },
+            { background: 'paper' },
+          );
+          expect(grouped.warnings).toStrictEqual([]);
+          expect(withinOne(grouped, direct)).toStrictEqual(Array.from({ length: 8 * 4 * 4 }, () => true));
         },
       ),
     );
