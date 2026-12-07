@@ -1,0 +1,524 @@
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { RenderedPage } from '../renderPage.ts';
+
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+
+import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import { loadDocument } from '../../document/loadDocument.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
+import { imageObject } from '../../testing/imagePage.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { renderPage } from '../renderPage.ts';
+
+type Pixel = ReadonlyArray<number>;
+
+interface Spec {
+  readonly content: string;
+  readonly resources?: string;
+  readonly objects?: ReadonlyArray<TestObject>;
+  readonly catalog?: string;
+  readonly entries?: string;
+  readonly box?: string;
+}
+
+// The page is 6 by 1 points on white paper unless it says otherwise, rendered at 72 pixels per inch, so that one point is one pixel and `x 0 w 1 re` covers the columns x to x + w - 1.
+const render = ({ content, resources = '', objects = [], catalog = '', entries = '', box = '0 0 6 1' }: Spec): RenderedPage =>
+  renderPage(loadDocument(textPdfBytes({ pages: [{ content, resources, entries: `/CropBox[${box}]${entries}` }], objects, catalog })), 0, {
+    size: { kind: 'resolution', pixelsPerInch: 72 },
+  });
+
+// Every pixel of the page as its red, green, blue and alpha, in reading order.
+const pixelsOf = (page: RenderedPage): Array<Pixel> =>
+  Array.from({ length: page.width * page.height }, (_, index) => Array.from(page.rgba.subarray(index * 4, index * 4 + 4)));
+
+const form = (number: number, dictionary: string, content: string, box = '0 0 6 1'): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[${box}]${dictionary}`, content),
+});
+
+// The Group entry of a luminosity soft mask's group in the colour space `space`.
+const inSpace = (space: string): string => `/Group<</S/Transparency/CS${space}>>`;
+
+const WHITE: Pixel = [255, 255, 255, 255];
+const RED: Pixel = [255, 0, 0, 255];
+const BLUE: Pixel = [0, 0, 255, 255];
+
+// Opaque red drawn at coverage c over white is (255, 255 − c, 255 − c): 11.3.6 source-over keeps 255 − c of the white.
+const red = (coverage: number): Pixel => [255, 255 - coverage, 255 - coverage, 255];
+
+const RED_FILL = '1 0 0 rg 0 0 6 1 re f';
+
+const warned = (detail: string, reason?: string) =>
+  reason === undefined ? { kind: 'transparency-approximated', detail } : { kind: 'transparency-approximated', detail, reason };
+
+const failed = (reference: string): string => `a soft mask is not applied, and the paints under the mask whose group is ${reference} are drawn unmasked`;
+
+// The luminosity mask most tests draw through: its DeviceGray group fills 0.6 (153) over columns 0 to 2 and 0.2 (51) over column 3 on a black backdrop, so the mask is 153, 153, 153, 51, 0 and 0 (11.5.3: the luminosity of grey g is g).
+const PAINT_MASK = form(101, inSpace('/DeviceGray'), '0.6 g 0 0 3 1 re f 0.2 g 3 0 1 1 re f');
+const SM = '/Sm<</SMask<</S/Luminosity/G 101 0 R>>>>';
+// An opaque paint's coverage of 255 times the mask m is ⌊(255 × m + 127) / 255⌋ = m.
+const MASKED_RED: ReadonlyArray<Pixel> = [red(153), red(153), red(153), red(51), WHITE, WHITE];
+
+// Draws `content` after `/Sm gs`, with more ExtGState entries `states`, more resources and objects.
+const masked = (
+  content: string,
+  { states = '', resources = '', objects = [] }: { states?: string; resources?: string; objects?: ReadonlyArray<TestObject> } = {},
+) => render({ content: `/Sm gs ${content}`, resources: `/ExtGState<<${SM}${states}>>${resources}`, objects: [PAINT_MASK, ...objects] });
+
+const hex = (bytes: Uint8Array): string => `${[...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;
+
+// A TrueType font whose glyph for A is the unit square with an advance of one em, as objects 110 to 112.
+const squareFont = (): Array<TestObject> => {
+  const program = syntheticTrueType({
+    name: 'Test',
+    glyphs: [{ advance: 500 }, { advance: 1000, box: [0, 0, 1000, 1000] }],
+    characters: [[0x41, 1]],
+    unitsPerEm: 1000,
+  });
+  return [
+    {
+      number: 110,
+      body: '<</Type/Font/Subtype/TrueType/BaseFont/TrueTest/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 65/Widths[1000]/FontDescriptor 111 0 R>>',
+    },
+    { number: 111, body: '<</Type/FontDescriptor/FontName/TrueTest/Flags 32/Ascent 800/Descent -200/FontFile2 112 0 R>>' },
+    { number: 112, body: streamBody('/Filter/ASCIIHexDecode', hex(program)) },
+  ];
+};
+
+describe('luminosity masks of device groups', () => {
+  // ISO 32000-1:2008, 11.5.3: a device group is read without calibration, grey g as (g, g, g), RGB as written and CMYK as ((1 − C)(1 − K), (1 − M)(1 − K), (1 − Y)(1 − K)), and the mask is the luminosity ⌊(30 R + 59 G + 11 B + 50) / 100⌋ of the result (NOTE 3).
+  // Each group paints columns 1 to 3 of a BBox over columns 0 to 4. Columns 0 and 4 show the backdrop, black when BC is absent (8.6.8, Table 74: 0 0 0 1 in DeviceCMYK), and column 5, outside the BBox, the transfer function of that black's luminosity, 0 (11.6.5.2).
+  it.each([
+    // Grey 0.6 is 153.
+    ['DeviceGray', '0.6 g', 153],
+    // 0.2 0.6 0.8 is (51, 153, 204), of luminosity ⌊(1,530 + 9,027 + 2,244 + 50) / 100⌋ = 128.
+    ['DeviceRGB', '0.2 0.6 0.8 rg', 128],
+    // 0.1 0.3 0.5 0.2 is (0.72, 0.56, 0.4), the bytes (184, 143, 102), of luminosity ⌊(5,520 + 8,437 + 1,122 + 50) / 100⌋ = 151.
+    ['DeviceCMYK', '0.1 0.3 0.5 0.2 k', 151],
+  ] as const)('masks a red fill by the luminosity of a %s group, black around it', (space, colour, mask) => {
+    const page = render({
+      content: `/Sm gs ${RED_FILL}`,
+      resources: `/ExtGState<<${SM}>>`,
+      objects: [form(101, inSpace(`/${space}`), `${colour} 1 0 3 1 re f`, '0 0 5 1')],
+    });
+    expect(pixelsOf(page)).toStrictEqual([WHITE, red(mask), red(mask), red(mask), WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('reads BC 0.7 of a DeviceGray group as the backdrop inside the BBox and its luminosity outside it', () => {
+    // Grey 0.7 is round(178.5) = 179, so the mask is 179 where the group paints nothing and beyond the BBox over columns 0 to 3, and 153 where the group fills 0.6 over columns 1 and 2.
+    const page = render({
+      content: `/Sm gs ${RED_FILL}`,
+      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.7]>>>>>>',
+      objects: [form(101, inSpace('/DeviceGray'), '0.6 g 1 0 2 1 re f', '0 0 4 1')],
+    });
+    expect(pixelsOf(page)).toStrictEqual([red(179), red(153), red(153), red(179), red(179), red(179)]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('reads BC 0 0 0 0 of a DeviceCMYK group as white, which masks nothing', () => {
+    // Around the 151 the group paints over columns 1 to 3, CMYK 0 0 0 0 is white, of luminosity 255, where the default 0 0 0 1 would be black.
+    const page = render({
+      content: `/Sm gs ${RED_FILL}`,
+      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0 0 0 0]>>>>>>',
+      objects: [form(101, inSpace('/DeviceCMYK'), '0.1 0.3 0.5 0.2 k 1 0 3 1 re f', '0 0 5 1')],
+    });
+    expect(pixelsOf(page)).toStrictEqual([RED, red(151), red(151), red(151), RED, RED]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('reads a group with no CS without calibration, with one warning, the paints under it drawn through the mask', () => {
+    // Table 144 requires CS for a luminosity mask. Without one, the CMYK the group paints is read as in a DeviceCMYK group, 151, rather than through the page's CMYK profile; the mask is set twice and warned of once.
+    const page = render({
+      content: `/Sm gs 1 0 0 rg 0 0 3 1 re f /Sm gs 3 0 3 1 re f`,
+      resources: `/ExtGState<<${SM}>>`,
+      objects: [form(101, '/Group<</S/Transparency>>', '0.1 0.3 0.5 0.2 k 1 0 3 1 re f', '0 0 5 1')],
+    });
+    expect(pixelsOf(page)).toStrictEqual([WHITE, red(151), red(151), red(151), WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([
+      warned(
+        'the soft mask whose group is 101 0 R has no group colour space, which a luminosity mask requires, so its group is read in DeviceGray, DeviceRGB and DeviceCMYK without calibration',
+      ),
+    ]);
+  });
+});
+
+// The luminosity of a pixel, ⌊(30 R + 59 G + 11 B + 50) / 100⌋ (ISO 32000-1:2008, 11.5.3, NOTE 3).
+const luminosity = ([r = 0, g = 0, b = 0]: Pixel): number => Math.floor((30 * r + 59 * g + 11 * b + 50) / 100);
+
+describe('luminosity masks of calibrated groups', () => {
+  // ISO 32000-1:2008, 11.5.3: the luminosity of a calibrated group's colour is its CIE 1931 Y, which is taken as the luminosity of the sRGB the page converts the colour to. The colour is drawn opaque on a page of its own first, and the mask expected is the luminosity of that pixel.
+  it.each([
+    ['CalRGB', '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 2.2 2.4]/Matrix[0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505]>>]', []],
+    ['ICCBased', '[/ICCBased 120 0 R]', [{ number: 120, body: streamBody('/N 3', latin1Text(displayP3Bytes)) }]],
+  ] as const)('masks a red fill by the luminosity of the page sRGB of a %s colour', (_, space, objects) => {
+    const colour = '/C cs 0.2 0.6 0.8 sc';
+    const alone = render({ content: `${colour} 0 0 6 1 re f`, resources: `/ColorSpace<</C${space}>>`, objects });
+    const mask = luminosity(pixelsOf(alone)[0] ?? []);
+    // The calibrated colour is not the device RGB 0.2 0.6 0.8 of luminosity 128, so this mask is not the device mode's.
+    expect(mask).not.toBe(128);
+    const page = render({
+      content: `/Sm gs ${RED_FILL}`,
+      resources: `/ExtGState<<${SM}>>`,
+      objects: [...objects, form(101, `/Group<</S/Transparency/CS${space}>>/Resources<</ColorSpace<</C${space}>>>>`, `${colour} 1 0 3 1 re f`, '0 0 5 1')],
+    });
+    expect(pixelsOf(page)).toStrictEqual([WHITE, red(mask), red(mask), red(mask), WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+});
+
+// A red fill under a luminosity mask whose TR is `transfer`: its DeviceGray group fills 0.6 (153) over columns 1 to 3 of a BBox over columns 0 to 4 on black.
+const drawn = (transfer: string, objects: ReadonlyArray<TestObject> = []): RenderedPage =>
+  render({
+    content: `/Sm gs ${RED_FILL}`,
+    resources: `/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/TR ${transfer}>>>>>>`,
+    objects: [form(101, inSpace('/DeviceGray'), '0.6 g 1 0 3 1 re f', '0 0 5 1'), ...objects],
+  });
+
+describe('transfer functions', () => {
+  // ISO 32000-1:2008, 11.6.5.2: TR maps each mask value k / 255. The group fills 0.6 (153) over columns 1 to 3 of a BBox over columns 0 to 4 on black (0), which also gives the value outside the BBox.
+  it.each([
+    // 0.2 + 0.7 x² is 0.452 at 0.6, 115.26 and so 115, and 0.2 at 0, 51.
+    ['an exponential function of N 2', '<</FunctionType 2/Domain[0 1]/C0[0.2]/C1[0.9]/N 2>>', [], 115, 51],
+    // Samples 0, 200 and 255 at 0, 0.5 and 1: 0.6 is a fifth of the way from 200 to 255, 211, and 0 gives 0.
+    [
+      'a sampled function',
+      '130 0 R',
+      [{ number: 130, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[3]/BitsPerSample 8/Filter/ASCIIHexDecode', '00C8FF>') }],
+      211,
+      0,
+    ],
+    // (1 − x) × 0.4 is 0.16 at 0.6, 40.8 and so 41, and 0.4 at 0, 102.
+    ['a calculator function', '130 0 R', [{ number: 130, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 exch sub 0.4 mul }') }], 41, 102],
+    ['the name Identity', '/Identity', [], 153, 0],
+    ['the name Default', '/Default', [], 153, 0],
+  ] as const)('maps the mask through %s', (_, transfer, objects, inside, around) => {
+    const page = drawn(transfer, objects);
+    expect(pixelsOf(page)).toStrictEqual([red(around), red(inside), red(inside), red(inside), red(around), red(around)]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('reads a TR name other than Identity and Default as the identity, with a warning', () => {
+    const page = drawn('/Other');
+    expect(pixelsOf(page)).toStrictEqual([WHITE, red(153), red(153), red(153), WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([
+      warned('the soft mask whose group is 101 0 R reads its transfer function, a name other than Identity and Default, as the identity'),
+    ]);
+  });
+});
+
+describe('alpha masks', () => {
+  it('maps the group alpha through an inverting TR, the page outside the BBox showing through TR(0)', () => {
+    // ISO 32000-1:2008, 11.6.5.2: the group fills blue at ca 0.6 (153) over columns 1 and 2 of a BBox over columns 0 to 3, and its alpha is 0 elsewhere. TR 1 − x maps 153 to 102 and 0 to 255, and the value outside the BBox is TR(0) = 255.
+    const page = render({
+      content: `/Sm gs ${RED_FILL}`,
+      resources: '/ExtGState<</Sm<</SMask<</S/Alpha/G 101 0 R/TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>>>',
+      objects: [form(101, '/Group<</S/Transparency>>/Resources<</ExtGState<</A<</ca 0.6>>>>>>', '/A gs 0 0 1 rg 1 0 2 1 re f', '0 0 4 1')],
+    });
+    expect(pixelsOf(page)).toStrictEqual([RED, red(102), red(102), RED, RED, RED]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+});
+
+describe('the paints a mask applies to', () => {
+  it('masks a fill', () => {
+    const page = masked(RED_FILL);
+    expect(pixelsOf(page)).toStrictEqual(MASKED_RED);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('masks a stroke', () => {
+    // A 6 wide stroke along the page's middle covers every pixel.
+    const page = masked('1 0 0 RG 6 w 0 0.5 m 6 0.5 l S');
+    expect(pixelsOf(page)).toStrictEqual(MASKED_RED);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('masks the fill and the stroke of B as one object', () => {
+    // ISO 32000-1:2008, 11.7.4.4 and 11.6.4.3: B fills red and strokes blue at CA 0.3 (77) as one object through the mask. The rectangle spans x 1 to 4, and its 1 wide stroke covers half of each of columns 0, 1, 3 and 4, a coverage fs of round(127.5) = 128.
+    // With fillPart = (255 − fs) × 255 × fill coverage, strokePart = fs × 77 × 255 and the mask m, the weights out of 255² × 65,025 are 255 m fillPart for red, 255 m strokePart for blue and 255 × (255² × 65,025 − m (fillPart + strokePart)) for the white, and the result their mean, rounded half up.
+    // Column 0, the stroke alone at m 153: blue weight 255 × 153 × 2,513,280 = 98,053,619,200 of 4,228,250,625 × 255, so (232, 232, 255).
+    // Column 1, the stroke over the fill at m 153: fillPart 127 × 65,025 = 8,258,175, so the red weight is 322,186,697,625, the blue weight 98,053,619,200 and the white 667,983,592,550 × 255 / 255, giving (232, 156, 179).
+    // Column 2, the fill alone at 153: (255, 102, 102). Column 3, the stroke over the fill at m 51: (247, 222, 230). Column 4 lies under a mask of 0.
+    // Drawing the fill and then the stroke each through the mask would put the red at full coverage under column 1 and give (232, 107, 159) there instead.
+    const page = masked('1 0 0 rg 0 0 1 RG 1 w /Stroke gs 1 -1 3 3 re B', { states: '/Stroke<</CA 0.3>>' });
+    expect(pixelsOf(page)).toStrictEqual([[232, 232, 255, 255], [232, 156, 179, 255], red(153), [247, 222, 230, 255], WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('masks text drawn in mode 0', () => {
+    // The two unit squares at 3 points cover columns 2 to 4 and more; the mask leaves 153, 51 and 0 of them.
+    const page = masked('1 0 0 rg BT /F1 1 Tf 2 0 Td (AA) Tj ET', { resources: '/Font<</F1 110 0 R>>', objects: squareFont() });
+    expect(pixelsOf(page)).toStrictEqual([WHITE, WHITE, red(153), red(51), WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('masks text drawn in mode 2 as one object of fill and stroke', () => {
+    // The square glyph spans x 2 to 3, and its 1 wide stroke x 1.5 to 3.5 over the whole row, at CA 0.3: column 1 is the stroke alone over half a pixel, coverage 128, and column 3 the same; column 2 is the fill wholly under the stroke.
+    // Column 1 at m 153 is (232, 232, 255) as for B. Column 2, fs 255 at m 153: the stroke alone, blue at 77 × 153 / 255 = 46.2, (209, 209, 255). Column 3 at m 51: the stroke at 128 × 77 × 51 / 65,025 = 7.7 of 255, (247, 247, 255).
+    const page = masked('1 0 0 rg 0 0 1 RG 1 w /Stroke gs BT /F1 1 Tf 2 Tr 2 0 Td (A) Tj ET', {
+      states: '/Stroke<</CA 0.3>>',
+      resources: '/Font<</F1 110 0 R>>',
+      objects: squareFont(),
+    });
+    expect(pixelsOf(page)).toStrictEqual([WHITE, [232, 232, 255, 255], [209, 209, 255, 255], [247, 247, 255, 255], WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('masks a stencil mask image in the fill colour', () => {
+    // ISO 32000-1:2008, 8.9.6.2: each 0 sample of a stencil mask paints the fill colour.
+    const page = masked('1 0 0 rg q 6 0 0 1 0 0 cm /Im1 Do Q', {
+      resources: '/XObject<</Im1 100 0 R>>',
+      objects: [imageObject(100, '/Width 6/Height 1/ImageMask true/BitsPerComponent 1', Uint8Array.of(0x00))],
+    });
+    expect(pixelsOf(page)).toStrictEqual(MASKED_RED);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  // Six RGB samples: red in columns 0 to 4 and green in column 5.
+  const SAMPLES = Uint8Array.of(255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0);
+  const image = (dictionary: string, objects: ReadonlyArray<TestObject> = []): RenderedPage =>
+    masked('q 6 0 0 1 0 0 cm /Im1 Do Q', {
+      resources: '/XObject<</Im1 100 0 R>>',
+      objects: [imageObject(100, `/Width 6/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8${dictionary}`, SAMPLES), ...objects],
+    });
+
+  it('masks an image with no mask of its own', () => {
+    const page = image('');
+    expect(pixelsOf(page)).toStrictEqual([red(153), red(153), red(153), red(51), WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws an image with an SMask through that mask alone', () => {
+    // ISO 32000-1:2008, 11.6.4.3: either form of mask in the image dictionary overrides the soft mask of the graphics state. The SMask is 255 over columns 0 to 4 and 128 over column 5, where the green is drawn at 128.
+    const page = image('/SMask 102 0 R', [
+      imageObject(102, '/Width 6/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(255, 255, 255, 255, 255, 128)),
+    ]);
+    expect(pixelsOf(page)).toStrictEqual([RED, RED, RED, RED, RED, [127, 255, 127, 255]]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws an image with a Mask stream through that mask alone', () => {
+    // ISO 32000-1:2008, 8.9.6.3: the 1 sample of column 5 masks the green out, and the 0 samples paint.
+    const page = image('/Mask 102 0 R', [imageObject(102, '/Width 6/Height 1/ImageMask true/BitsPerComponent 1', Uint8Array.of(0x04))]);
+    expect(pixelsOf(page)).toStrictEqual([RED, RED, RED, RED, RED, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws an image with a colour key Mask through that key alone', () => {
+    // ISO 32000-1:2008, 8.9.6.4: the key masks out the green of column 5.
+    const page = image('/Mask[0 0 255 255 0 0]');
+    expect(pixelsOf(page)).toStrictEqual([RED, RED, RED, RED, RED, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('masks an image whose SMask is ignored as written', () => {
+    // An SMask that is not a stream is ignored, so the image has no mask of its own and the soft mask of the graphics state applies.
+    const page = image('/SMask 5');
+    expect(pixelsOf(page)).toStrictEqual([red(153), red(153), red(153), red(51), WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail: 'image /Im1 (100 0 R) is damaged: its SMask is not a stream, so it is ignored' }]);
+  });
+
+  it('masks the grey placeholder of an image it cannot decode', () => {
+    // sRGB 128 at the mask m over white is round((128 m + 255 (255 − m)) / 255): 179 at 153 and 230 at 51.
+    const page = image('/Filter/JBIG2Decode');
+    expect(pixelsOf(page)).toStrictEqual([[179, 179, 179, 255], [179, 179, 179, 255], [179, 179, 179, 255], [230, 230, 230, 255], WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([{ kind: 'image-not-drawn', detail: 'image /Im1 (100 0 R) is not drawn: its JBIG2Decode filter is not decoded' }]);
+  });
+
+  it('masks a shading drawn in one flat colour', () => {
+    const page = masked('/S1 sh', {
+      resources: '/Shading<</S1<</ShadingType 2/ColorSpace/DeviceRGB/Coords[0 0 6 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[1 0 0]/N 1>>>>>>',
+    });
+    expect(pixelsOf(page)).toStrictEqual(MASKED_RED);
+    expect(page.warnings).toStrictEqual([
+      { kind: 'shading-approximated', detail: "the shadings with no object number in the page's content, the first /S1, are drawn in one flat colour" },
+    ]);
+  });
+});
+
+describe('masks and groups', () => {
+  it('builds a mask whose group draws through a mask of its own', () => {
+    // The outer group fills 0.2 (51) over column 4, then white over the page through the inner mask, 153 over columns 0 to 2 and 0 elsewhere: white at 153 over the black backdrop is 153, and the outer mask is 153, 153, 153, 0, 51 and 0. Without the inner mask the white would make it 255 everywhere.
+    const page = render({
+      content: `/Sm gs ${RED_FILL}`,
+      resources: `/ExtGState<<${SM}>>`,
+      objects: [
+        form(
+          101,
+          `${inSpace('/DeviceGray')}/Resources<</ExtGState<</In<</SMask<</S/Luminosity/G 102 0 R>>>>>>>>`,
+          '0.2 g 4 0 1 1 re f /In gs 1 g 0 0 6 1 re f',
+        ),
+        form(102, inSpace('/DeviceGray'), '0.6 g 0 0 3 1 re f'),
+      ],
+    });
+    expect(pixelsOf(page)).toStrictEqual([red(153), red(153), red(153), WHITE, red(51), WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('composites a group at ca 0.3 through the mask as one unit', () => {
+    // ISO 32000-1:2008, 11.4.8 and 11.6.4.3: the group holds red over columns 1 and 2 and blue over columns 3 and 4, the blue replacing the red in column 3, and is composited at 77 × m of 65,025 over white.
+    // Columns 1 and 2: red at 77 × 153 = 11,781, 255 × 53,244 / 65,025 = 208.8, so (255, 209, 209). Column 3: blue at 77 × 51 = 3,927, (240, 240, 255). Column 4 is under a mask of 0.
+    const page = masked('/Third gs /Fm Do', {
+      states: '/Third<</ca 0.3>>',
+      resources: '/XObject<</Fm 102 0 R>>',
+      objects: [form(102, '/Group<</S/Transparency>>', '1 0 0 rg 1 0 3 1 re f 0 0 1 rg 3 0 2 1 re f')],
+    });
+    expect(pixelsOf(page)).toStrictEqual([WHITE, [255, 209, 209, 255], [255, 209, 209, 255], [240, 240, 255, 255], WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+});
+
+describe('which paints a mask stays on', () => {
+  // A second mask whose group fills 0.2 (51) over columns 0 and 1 and 0.6 (153) over column 5.
+  const OTHER = form(102, inSpace('/DeviceGray'), '0.2 g 0 0 2 1 re f 0.6 g 5 0 1 1 re f');
+  const states = '/Sm2<</SMask<</S/Luminosity/G 102 0 R>>>>/None<</SMask/None>>';
+
+  it('leaves the paints after Q unmasked', () => {
+    const page = render({ content: `q /Sm gs ${RED_FILL} Q 0 0 1 rg 4 0 2 1 re f`, resources: `/ExtGState<<${SM}>>`, objects: [PAINT_MASK] });
+    expect(pixelsOf(page)).toStrictEqual([red(153), red(153), red(153), red(51), BLUE, BLUE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('masks the paints after another gs by its mask alone', () => {
+    const page = masked(`/Sm2 gs ${RED_FILL}`, { states, objects: [OTHER] });
+    expect(pixelsOf(page)).toStrictEqual([red(51), red(51), WHITE, WHITE, WHITE, red(153)]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws the paints after a gs whose SMask is None unmasked', () => {
+    const page = masked('1 0 0 rg 0 0 3 1 re f /None gs 0 0 1 rg 3 0 3 1 re f', { states });
+    expect(pixelsOf(page)).toStrictEqual([red(153), red(153), red(153), BLUE, BLUE, BLUE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('masks the paints after a mask set in marked content that optional content hides', () => {
+    // ISO 32000-1:2008, 8.11.3.1: hidden content paints nothing, but its graphics state operators still apply.
+    const page = render({
+      content: `/OC /Off BDC /Sm gs EMC ${RED_FILL}`,
+      resources: `/ExtGState<<${SM}>>/Properties<</Off 103 0 R>>`,
+      objects: [PAINT_MASK, { number: 103, body: '<</Type/OCG/Name(Off)>>' }],
+      catalog: '/OCProperties<</OCGs[103 0 R]/D<</OFF[103 0 R]>>>>',
+    });
+    expect(pixelsOf(page)).toStrictEqual(MASKED_RED);
+    expect(page.warnings).toStrictEqual([]);
+  });
+});
+
+// A failing mask `/Bad` is set first and paints columns 0 and 1 unmasked; PAINT_MASK is then set and masks the fill of columns 2 to 5 as it would on a page of its own, which it does only once the frames the failure pushed are popped.
+const after = (states: string, objects: ReadonlyArray<TestObject>): RenderedPage =>
+  render({
+    content: '/Bad gs 1 0 0 rg 0 0 2 1 re f /Sm gs 2 0 4 1 re f',
+    resources: `/ExtGState<<${SM}${states}>>`,
+    objects: [PAINT_MASK, ...objects],
+  });
+const AFTER: ReadonlyArray<Pixel> = [RED, RED, red(153), red(51), WHITE, WHITE];
+
+describe('masks that fail as they begin', () => {
+  it.each([
+    // FunctionType 7 is no function type, an error that carries no reason.
+    ['of no function type', '<</FunctionType 7/Domain[0 1]>>', undefined],
+    // The calculator program has a brace too many, which building the function rejects.
+    ['whose program cannot be parsed', streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 } }'), 'calculator-syntax'],
+    // The calculator program leaves no output, which evaluating it at 0 rejects.
+    ['whose evaluation fails', streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }'), 'calculator-dimension'],
+  ] as const)('draws the paints unmasked, with one warning, when TR is a function %s', (_, transfer, reason) => {
+    const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R/TR 130 0 R>>>>', [
+      form(102, inSpace('/DeviceGray'), '0.6 g 0 0 6 1 re f'),
+      { number: 130, body: transfer },
+    ]);
+    expect(pixelsOf(page)).toStrictEqual(AFTER);
+    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), reason)]);
+  });
+
+  it("draws the paints unmasked when the group's Group dictionary cannot be read", () => {
+    // Object 140 ends before its dictionary does: the content interpreter reports it, and the mask is not applied.
+    const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', [
+      form(102, '/Group 140 0 R', '0.6 g 0 0 6 1 re f'),
+      { number: 140, body: '<</S/Transparency/CS' },
+    ]);
+    expect(pixelsOf(page)).toStrictEqual(AFTER);
+    expect(page.warnings).toStrictEqual([
+      warned(failed('102 0 R')),
+      { kind: 'content-unreadable', detail: 'an object cannot be read: unexpected keyword endobj' },
+    ]);
+  });
+});
+
+const flate = (number: number, dictionary: string, samples: ReadonlyArray<number>): TestObject =>
+  imageObject(number, `${dictionary}/BitsPerComponent 8/Filter/FlateDecode`, deflateZlib(Uint8Array.from(samples)));
+
+const round = (value: number): number => Math.floor(value + 0.5);
+
+// 11.3.6 source-over of a byte colour at alpha `source` out of 65,025 onto a pixel, each result rounded half up.
+const over = ([r = 0, g = 0, b = 0, a = 0]: Pixel, source: number, [sr = 0, sg = 0, sb = 0]: Pixel): Pixel => {
+  const sourceWeight = source * 255;
+  const backdropWeight = a * (65_025 - source);
+  const weight = sourceWeight + backdropWeight;
+  return [
+    round((sr * sourceWeight + r * backdropWeight) / weight),
+    round((sg * sourceWeight + g * backdropWeight) / weight),
+    round((sb * sourceWeight + b * backdropWeight) / weight),
+    round(weight / 65_025),
+  ];
+};
+
+describe('a layer drawn as Illustrator writes it', () => {
+  // The page's own Group is not read. The layer is a non-isolated, non-knockout group drawn under ca 0.6 and a luminosity mask whose DeviceGray group draws a DeviceGray image; inside the layer an RGB image over columns 0 to 3 and a CMYK image over columns 2 to 5 overlap in columns 2 and 3, each through an SMask of its own size. Every image is FlateDecode.
+  const MASK_SAMPLES = [230, 180, 120, 60, 20, 255];
+  const RGB = [200, 30, 60, 20, 120, 220, 250, 200, 40, 90, 10, 160];
+  const RGB_ALPHA = [255, 200, 150, 90];
+  const CMYK = [0, 255, 255, 0, 255, 0, 40, 30, 20, 10, 200, 0, 60, 0, 120, 80];
+  const CMYK_ALPHA = [100, 180, 255, 60];
+  const objects = (cmykMask: string): Array<TestObject> => [
+    form(101, `${inSpace('/DeviceGray')}/Resources<</XObject<</G 120 0 R>>>>`, '6 0 0 1 0 0 cm /G Do'),
+    flate(120, '/Width 6/Height 1/ColorSpace/DeviceGray', MASK_SAMPLES),
+    form(102, '/Group<</S/Transparency/I false/K false>>/Resources<</XObject<</R 121 0 R/C 123 0 R>>>>', 'q 4 0 0 1 0 0 cm /R Do Q q 4 0 0 1 2 0 cm /C Do Q'),
+    flate(121, '/Width 4/Height 1/ColorSpace/DeviceRGB/SMask 122 0 R', RGB),
+    flate(122, '/Width 4/Height 1/ColorSpace/DeviceGray', RGB_ALPHA),
+    flate(123, `/Width 4/Height 1/ColorSpace/DeviceCMYK${cmykMask}`, CMYK),
+    flate(124, '/Width 4/Height 1/ColorSpace/DeviceGray', CMYK_ALPHA),
+  ];
+  const layer = (entries: string): RenderedPage =>
+    render({
+      content: '/L gs /Layer Do',
+      resources: '/ExtGState<</L<</ca 0.6/SMask<</S/Luminosity/G 101 0 R>>>>>>/XObject<</Layer 102 0 R>>',
+      objects: objects('/SMask 124 0 R'),
+      entries,
+    });
+
+  it('composites the layer through its mask at 0.6, the images inside it through their own masks', () => {
+    // The CMYK samples convert through the page's CMYK profile; their sRGB is read from the same image drawn opaque, with no SMask, on a 4 by 1 page.
+    const cmyk = pixelsOf(render({ content: '4 0 0 1 0 0 cm /C Do', resources: '/XObject<</C 123 0 R>>', objects: objects(''), box: '0 0 4 1' }));
+    const page = layer('/Group<</S/Transparency/CS/DeviceCMYK/I false/K false>>');
+    // In the layer's buffer, transparent at first, the RGB image at its SMask alpha a is its colour at a; the CMYK image then goes over it at its own SMask alpha. The buffer is composited at 153 × m × a / 255 of 65,025 over white, m the grey image's sample (11.5.3: grey g has luminosity g).
+    const buffer = Array.from({ length: 6 }, (_, column) => {
+      const rgb: Pixel = column < 4 ? [RGB[column * 3] ?? 0, RGB[column * 3 + 1] ?? 0, RGB[column * 3 + 2] ?? 0, RGB_ALPHA[column] ?? 0] : [0, 0, 0, 0];
+      return column < 2 ? rgb : over(rgb, 255 * (CMYK_ALPHA[column - 2] ?? 0), cmyk[column - 2] ?? []);
+    });
+    const expected = buffer.map((pixel, column) => over(WHITE, (153 * (MASK_SAMPLES[column] ?? 0) * (pixel[3] ?? 0)) / 255, pixel));
+    expect(pixelsOf(page)).toStrictEqual(expected);
+    expect(page.warnings).toStrictEqual([]);
+    // Without the page's Group the page is drawn the same.
+    expect(pixelsOf(layer(''))).toStrictEqual(expected);
+  });
+});
+
+describe('properties', () => {
+  it('masks an opaque red fill by exactly the grey g a DeviceGray group fills', () => {
+    // g / 255 to six places converts back to g, of luminosity ⌊(100 g + 50) / 100⌋ = g, and the identity TR keeps it; the fill's coverage of 255 becomes ⌊(255 × g + 127) / 255⌋ = g.
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 255 }), grey => {
+        const page = render({
+          content: `/Sm gs ${RED_FILL}`,
+          resources: `/ExtGState<<${SM}>>`,
+          objects: [form(101, inSpace('/DeviceGray'), `${(grey / 255).toFixed(6)} g 0 0 6 1 re f`)],
+        });
+        expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => red(grey)));
+      }),
+    );
+  });
+});
