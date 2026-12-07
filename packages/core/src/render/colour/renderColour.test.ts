@@ -2348,6 +2348,26 @@ describe('luminosity groups', () => {
     ]);
   });
 
+  it('gives a BC that is absent all components 0 for an ICCBased space of 4 components, and 0 0 0 1 for a DeviceCMYK that a Default space replaces', () => {
+    // ISO 32000-1:2008, 8.6.5.5 and Table 74. An ICCBased N 4 space whose profile cannot be used converts as the page's DeviceCMYK, through the built-in profile, where 0 0 0 0 is paper white. The DefaultCMYK profile converts 0 0 0 1 to its black and 0 0 0 0 to white; each backdrop is that of the BC written out.
+    const fogra = [iccStream(100, 4, fograBytes)];
+    const replaced = '/ColorSpace<</DefaultCMYK[/ICCBased 100 0 R]>>';
+    const backdrops = [
+      groupOf('[/ICCBased 100 0 R]', undefined, '', [{ number: 100, body: streamBody('/N 4', '0000') }]),
+      groupOf('[/ICCBased 100 0 R]', undefined, '', fogra),
+      groupOf('/DeviceCMYK', undefined, replaced, fogra),
+      groupOf('/DeviceCMYK', '[0 0 0 1]', replaced, fogra),
+      groupOf('/DeviceCMYK', '[0 0 0 0]', replaced, fogra),
+    ].map(group => [group.mode, group.backdropReading, group.backdrop]);
+    expect(backdrops).toStrictEqual([
+      ['page', 'absent', [255, 255, 255]],
+      ['page', 'absent', [255, 255, 255]],
+      ['page', 'absent', [32, 30, 31]],
+      ['page', 'read', [32, 30, 31]],
+      ['page', 'read', [255, 255, 255]],
+    ]);
+  });
+
   it('clamps BC components to the ranges of the space', () => {
     expect([groupOf('/DeviceRGB', '[1.5 -0.5 0.3]'), groupOf('/DeviceCMYK', '[-1 2 0 0]')].map(group => group.backdrop)).toStrictEqual([
       [255, 0, 77],
