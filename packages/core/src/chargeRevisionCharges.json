@@ -149,6 +149,7 @@
     "renderPage.luminosityMask": 5296,
     "renderPage.iccLuminosityMask": 12105,
     "renderPage.defaultGrayMask": 10139,
+    "renderPage.d1MaskUnion": 12464,
     "renderPage.transferFunction": 84944,
     "renderPage.failedTransfer": 70790,
     "renderPage.stackLimitTransfer": 221712,

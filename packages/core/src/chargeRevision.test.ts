@@ -160,6 +160,7 @@ const expectedInputs = {
   filteredTransferSource: 'ee6e774827d983907d2564c3e4bb943545a9036d45c7482f5817f50c040a2af2',
   refusedDirectTransferSource: 'fa852a1afa181d268a6454187b314fbabae1886599bd568483dd84ef8f3fbecf',
   defaultGrayMaskSource: 'ae403072921321738c04c3483975b845b41f29a09cdec32c1b2b2d652d3d9aa4',
+  d1MaskUnionSource: 'f5bf0d2d890e83e446dea9badeb477d360e35b38b38079a91c7ab15720be3d50',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1197,6 +1198,17 @@ const emptyGroupSource = (): Uint8Array<ArrayBuffer> =>
     { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[100 100 130 120]/Group<</S/Transparency>>', '0 0 1 rg 105 106 10 7 re f') },
   ]);
 
+// A Type 3 glyph described with d1, shown at 10 points from (2, 3) under the alpha mask, whose four rectangles cover 15, 24, 14 and 6 pixels and widen the union of its paths to 15, 54, 108 and 156 pixels: each band charged as it is united and the union each time it grows, beside drawing each rectangle and compositing the union through the mask once.
+const d1MaskUnionSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(`/ExtGState<<${ALPHA_MASK}>>/Font<</T 10 0 R>>`, '/Sm gs 0.2 0.6 0.4 rg BT /T 10 Tf 2 3 Td (a) Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 12 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<<>>>>',
+    },
+    ALPHA_MASK_FORM,
+    { number: 12, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 500 300 re f 300 200 600 400 re f 100 500 200 700 re f 1000 1000 300 200 re f') },
+  ]);
+
 // An alpha soft mask whose Type 3 transfer function stitches two direct Type 2 functions that both name object 14, an array, as C0: the build charges what object 14 counts each time a function reads it, twice, and then the 256 evaluations.
 const stitchedTransferSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
@@ -1758,6 +1770,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     filteredTransferSource: filteredTransferSource(),
     refusedDirectTransferSource: refusedDirectTransferSource(),
     defaultGrayMaskSource: defaultGrayMaskSource(),
+    d1MaskUnionSource: d1MaskUnionSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -2082,6 +2095,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.filteredTransfer': drawn(inputs.filteredTransferSource),
     'renderPage.refusedDirectTransfer': rendered(inputs.refusedDirectTransferSource),
     'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
+    'renderPage.d1MaskUnion': drawn(inputs.d1MaskUnionSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
