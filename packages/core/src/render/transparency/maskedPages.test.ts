@@ -1,6 +1,7 @@
+import type { LoadOptions } from '../../document/loadDocument.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { RenderMemory } from '../renderMemory.ts';
-import type { RenderedPage } from '../renderPage.ts';
+import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -791,5 +792,90 @@ describe('the reason a mask fails with', () => {
         reason: 'max-render-bytes',
       },
     ]);
+  });
+});
+
+// What a render under a budget of its own gave: the page's pixels and warnings, or what the call threw, and the processed bytes it charged.
+interface Budgeted {
+  readonly pixels?: Array<Pixel>;
+  readonly warnings?: RenderedPage['warnings'];
+  readonly error?: unknown;
+  readonly charged: number;
+}
+
+// Renders a 20 by 12 page at 72 pixels per inch under a budget of its own.
+const underBudget = (
+  { content, resources, objects, root = '' }: { content: string; resources?: string; objects: ReadonlyArray<TestObject>; root?: string },
+  options: RenderPageOptions,
+  documentOptions: LoadOptions = {},
+): Budgeted => {
+  const entries = '/CropBox[0 0 20 12]';
+  const document = loadDocument(
+    textPdfBytes({ pages: [resources === undefined ? { content, entries } : { content, resources, entries }], objects, root }),
+    documentOptions,
+  );
+  const budget = createBudget([document]);
+  try {
+    const page = budget.run(() => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 }, ...options }));
+    return { pixels: pixelsOf(page), warnings: page.warnings, charged: budget.processedBytes.spent };
+  } catch (error: unknown) {
+    return { error, charged: budget.processedBytes.spent };
+  }
+};
+
+describe('a mask under a clip that fails', () => {
+  // On the 20 by 12 page the triangle's clip holds more than the 2,000 bytes maxRenderBytes allows as it is built, so it fails with max-render-bytes; only the green fill over columns 18 and 19 of rows 0 and 1, outside it, is drawn.
+  const TRIANGLE = '0 0 m 20 0 l 0 12 l h W n';
+  const GREEN: Pixel = [0, 255, 0, 255];
+  const ONLY_GREEN = Array.from({ length: 240 }, (_, index) => (index % 20 >= 18 && index < 40 ? GREEN : WHITE));
+  const PAST_RENDER_BYTES = 'The live render buffers exceed the render byte limit.';
+  const LIMITED: RenderPageOptions = { maxRenderBytes: 2000 };
+
+  // Read, the mask would warn that its group has no CS, which a luminosity mask requires; TR 130 0 R is a sampled function, whose build is charged, the TR /Foo a name that is warned of, and BC 140 0 R ends before its dictionary does, so reading it is charged and warned of.
+  const UNREAD = [
+    form(103, '/Group<</S/Transparency>>', '0.6 g 0 0 20 12 re f', '0 0 20 12'),
+    { number: 130, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[3]/BitsPerSample 8/Filter/ASCIIHexDecode', '00C8FF>') },
+    { number: 140, body: '<</S/Transparency/CS' },
+  ];
+  const underTriangle = (before: string, mask: string) => ({
+    content: `0 1 0 rg 18 10 2 2 re f q ${TRIANGLE} ${before}/M gs 0 0 1 rg 0 0 20 12 re f Q`,
+    resources: `/ExtGState<</M<</SMask<<${mask}>>>>>>`,
+    objects: UNREAD,
+  });
+
+  // The clip fails at the red fill, paint 2, or, with no fill before the mask, as the mask, event 2, begins. Either way nothing under the clip is drawn, and the mask is lost with it before its TR, its group's CS or its BC is read: the page warns only of the clip, and charges what it charges with TR and BC removed.
+  it.each([
+    [
+      'at a paint before the mask',
+      'a function',
+      '1 0 0 rg 0 0 20 12 re f ',
+      '130 0 R',
+      { kind: 'paint-not-drawn', detail: `paint 2 is not drawn: ${PAST_RENDER_BYTES}`, reason: 'max-render-bytes' },
+      4730,
+    ],
+    [
+      'at a paint before the mask',
+      'a name other than Identity and Default',
+      '1 0 0 rg 0 0 20 12 re f ',
+      '/Foo',
+      { kind: 'paint-not-drawn', detail: `paint 2 is not drawn: ${PAST_RENDER_BYTES}`, reason: 'max-render-bytes' },
+      4730,
+    ],
+    [
+      'as the mask begins',
+      'a function',
+      '',
+      '130 0 R',
+      {
+        kind: 'paint-not-drawn',
+        detail: `soft mask 2 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
+        reason: 'max-render-bytes',
+      },
+      4641,
+    ],
+  ])('reads neither TR, CS nor BC of a mask whose clip fails %s, its TR %s', (_where, _transfer, before, transfer, first, charged) => {
+    const lost = underBudget(underTriangle(before, `/S/Luminosity/G 103 0 R/TR ${transfer}/BC 140 0 R`), LIMITED);
+    const plain = underBudget(underTriangle(before, '/S/Luminosity/G 103 0 R'), LIMITED);
+    expect({ ...lost, plain: plain.charged }).toStrictEqual({ pixels: ONLY_GREEN, warnings: [first], charged, plain: charged });
   });
 });
