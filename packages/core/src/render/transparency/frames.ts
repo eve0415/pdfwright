@@ -37,7 +37,7 @@ export const FILL_HEADROOM_BYTES = 9;
  */
 export const FILL_RECORD_BYTES: number = 4 * SUBPATH_POINT_BYTES + 5 * SUBPATH_RECORD_BYTES + FLAT_SUBPATH_BYTES + 3 * HELD_SEGMENT_BYTES;
 
-/** An alpha constant clamped to 0 to 1, the domain over which ISO 32000-1:2008, Table 58 defines its effect; a value that is not a number is 0. */
+/** An alpha constant clamped to 0 to 1, the range ISO 32000-1:2008, 11.3.7.2 gives every shape and opacity input; a value that is not a number is 0. */
 export const clampAlpha = (alpha: number): number => (alpha > 0 ? Math.min(alpha, 1) : 0);
 
 /** An alpha from 0 to 1, clamped, as a byte from 0 to 255. */
