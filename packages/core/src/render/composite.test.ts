@@ -147,6 +147,17 @@ const filled = (box: Bounds, pixel: ReadonlyArray<number>): Raster =>
     box,
     Array.from({ length: (box.right - box.left) * (box.bottom - box.top) }, () => pixel),
   );
+// The pixels of a buffer that lie inside `box`, as a buffer over `box`.
+const crop = (from: Raster, box: Bounds): Raster => {
+  const pixels: Array<ReadonlyArray<number>> = [];
+  for (let y = box.top; y < box.bottom; y++) {
+    for (let x = box.left; x < box.right; x++) {
+      const at = ((y - from.box.top) * (from.box.right - from.box.left) + x - from.box.left) * 4;
+      pixels.push(Array.from(from.rgba.subarray(at, at + 4)));
+    }
+  }
+  return raster(box, pixels);
+};
 const mask = (box: Bounds, bytes: ReadonlyArray<number>, outside: number): CoverageMask => ({ bytes: Uint8Array.from(bytes), box, outside });
 const row = (left: number, right: number, top = 0): Bounds => ({ left, top, right, bottom: top + 1 });
 
@@ -171,6 +182,12 @@ describe('compositeArea', () => {
     expect(compositeArea(box, band, mask({ left: 1, top: 0, right: 2, bottom: 2 }, [255, 255], 1))).toStrictEqual({ left: 0, top: 1, right: 3, bottom: 3 });
   });
 
+  it("skips a band wholly outside the mask's box only when the mask is 0 outside it", () => {
+    const outsideMask = { left: 3, top: 2, right: 4, bottom: 3 };
+    expect(compositeArea(box, row(0, 2), mask(outsideMask, [255], 0))).toMatchObject({ left: 3, right: 3 });
+    expect(compositeArea(box, row(0, 2), mask(outsideMask, [255], 153))).toStrictEqual(row(0, 2));
+  });
+
   it('gives ordered empty bounds when the band misses the box', () => {
     const area = compositeArea(box, { left: 5, top: 4, right: 7, bottom: 6 }, undefined);
     expect(area.right - area.left).toBe(0);
@@ -179,7 +196,7 @@ describe('compositeArea', () => {
 });
 
 describe('compositeBandIn', () => {
-  // Opaque white at full colour alpha over transparent black leaves the masked coverage as the alpha: ⌊(c × m + 127) / 255⌋.
+  // Colour 200 100 20 at full colour alpha over transparent black leaves the masked coverage as the alpha: ⌊(c × m + 127) / 255⌋.
   // 1 × 127 = 127 gives 0 and 1 × 128 = 128 gives 1; 13 × 49 = 637 = 2 × 255 + 127 gives 2 and 13 × 206 = 2678 = 10 × 255 + 128 gives 11; 255 leaves the coverage as it is and 0 draws nothing.
   it('multiplies each coverage byte by the mask, rounding half up on both sides of each boundary', () => {
     const target = filled(row(0, 6), [0, 0, 0, 0]);
@@ -426,24 +443,25 @@ describe('masked and buffered compositing properties', () => {
     );
   });
 
-  it('composites a knockout as compositeKnockout does with no mask and under a mask of 255', () => {
+  it('composites a knockout into a buffer over any box as compositeKnockout does on the page there, with no mask and under a mask of 255', () => {
     fc.assert(
       fc.property(
         pagePixels,
+        bandIn,
         banded,
         banded,
         pixel,
         pixel,
         opaqueMask,
-        (pixels, [fillBand, fillCoverage], [strokeBand, strokeCoverage], fillColour, strokeColour, masked) => {
+        (pixels, box, [fillBand, fillCoverage], [strokeBand, strokeCoverage], fillColour, strokeColour, masked) => {
           const fill = { band: fillBand, coverage: fillCoverage, colour: fillColour };
           const stroke = { band: strokeBand, coverage: strokeCoverage, colour: strokeColour };
           const expected = pageOf(pixels);
           compositeKnockout(expected.rgba, 5, fill, stroke);
           for (const under of [undefined, masked]) {
-            const actual = pageOf(pixels);
+            const actual = crop(pageOf(pixels), box);
             compositeKnockoutIn(actual, fill, stroke, under);
-            expect([...actual.rgba]).toStrictEqual([...expected.rgba]);
+            expect([...actual.rgba]).toStrictEqual([...crop(expected, box).rgba]);
           }
         },
       ),
