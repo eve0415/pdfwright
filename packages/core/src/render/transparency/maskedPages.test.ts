@@ -6,6 +6,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { imageObject } from '../../testing/imagePage.ts';
@@ -30,6 +31,14 @@ const render = ({ content, resources = '', objects = [], catalog = '', entries =
   renderPage(loadDocument(textPdfBytes({ pages: [{ content, resources, entries: `/CropBox[${box}]${entries}` }], objects, catalog })), 0, {
     size: { kind: 'resolution', pixelsPerInch: 72 },
   });
+
+// The processed bytes one render of the page charges.
+const charged = ({ content, resources = '', objects = [], catalog = '', entries = '', box = '0 0 6 1' }: Spec): number => {
+  const document = loadDocument(textPdfBytes({ pages: [{ content, resources, entries: `/CropBox[${box}]${entries}` }], objects, catalog }));
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }));
+  return budget.processedBytes.spent;
+};
 
 // Every pixel of the page as its red, green, blue and alpha, in reading order.
 const pixelsOf = (page: RenderedPage): Array<Pixel> =>
@@ -347,6 +356,13 @@ describe('the paints a mask applies to', () => {
   });
 });
 
+// A group whose BBox is the page, filling the rectangle `fill` red, drawn through a mask whose group BBox covers columns 0 and 1 alone.
+const inMaskBox = (fill: string): Spec => ({
+  content: '/Sm gs /Fm Do',
+  resources: `/ExtGState<<${SM}>>/XObject<</Fm 102 0 R>>`,
+  objects: [form(101, inSpace('/DeviceGray'), '1 g 0 0 2 1 re f', '0 0 2 1'), form(102, '/Group<</S/Transparency>>', `1 0 0 rg ${fill} re f`)],
+});
+
 describe('masks and groups', () => {
   it('builds a mask whose group draws through a mask of its own', () => {
     // The outer group fills 0.2 (51) over column 4, then white over the page through the inner mask, 153 over columns 0 to 2 and 0 elsewhere: white at 153 over the black backdrop is 153, and the outer mask is 153, 153, 153, 0, 51 and 0. Without the inner mask the white would make it 255 everywhere.
@@ -376,6 +392,16 @@ describe('masks and groups', () => {
     });
     expect(pixelsOf(page)).toStrictEqual([WHITE, [255, 209, 209, 255], [255, 209, 209, 255], [240, 240, 255, 255], WHITE, WHITE]);
     expect(page.warnings).toStrictEqual([]);
+  });
+
+  it("buffers a group, and scans the fills in it, over the mask's box alone where the mask is 0 outside it", () => {
+    // ISO 32000-1:2008, 11.6.5.2: the mask's group BBox covers columns 0 and 1, which it fills white, so the mask is 255 there and the luminosity of the black backdrop, 0, beyond. The group, whose BBox is the page, fills either the whole page or columns 0 and 1 red, which shows in columns 0 and 1 alone; it is buffered over those two columns and either fill is scanned over them, so both pages are charged alike, though the first fill covers three times the pixels.
+    for (const fill of ['0 0 6 1', '0 0 2 1']) {
+      const page = render(inMaskBox(fill));
+      expect(pixelsOf(page)).toStrictEqual([RED, RED, WHITE, WHITE, WHITE, WHITE]);
+      expect(page.warnings).toStrictEqual([]);
+    }
+    expect(charged(inMaskBox('0 0 6 1'))).toBe(charged(inMaskBox('0 0 2 1')));
   });
 });
 
