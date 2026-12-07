@@ -950,3 +950,25 @@ describe('a mask under a clip that fails', () => {
     expect(result.error).toBeInstanceOf(ResourceLimitError);
   });
 });
+
+describe("the page's resources a mask's group is drawn against", () => {
+  // ISO 32000-1:2008, 7.8.3: the 20 mask groups have no Resources, so each is drawn against the page's, inherited from the page tree as the indirect object 150. The document keeps no parsed object (parsedObjectCacheBytes 0), so each read of the page's resources would parse them again and be charged again; they are read once for the call.
+  it('reads the inherited page resources once for every mask group with no Resources of its own', () => {
+    const masks = Array.from({ length: 20 }, (_, index) => index);
+    const page = underBudget(
+      {
+        content: masks.map(index => `/M${String(index)} gs 0 0 1 rg 0 0 20 12 re f`).join(' '),
+        root: '/Resources 150 0 R',
+        objects: [
+          { number: 150, body: '<</ExtGState 151 0 R/ColorSpace 152 0 R>>' },
+          { number: 151, body: `<<${masks.map(index => `/M${String(index)}<</SMask<</S/Luminosity/G 160 0 R/BC[${String((index % 5) / 5)}]>>>>`).join('')}>>` },
+          { number: 152, body: '<</DefaultGray[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]>>' },
+          form(160, inSpace('/DeviceGray'), '/DefaultGray cs 0.5 sc 0 0 10 12 re f', '0 0 20 12'),
+        ],
+      },
+      {},
+      { parsedObjectCacheBytes: 0 },
+    );
+    expect({ warnings: page.warnings, charged: page.charged }).toStrictEqual({ warnings: [], charged: 729_820 });
+  });
+});
