@@ -227,6 +227,8 @@ A call charges its processed bytes to the document operation it runs in, as ever
 - one byte for each UTF-16 code unit of the detail of each warning the content interpreter raises of a kind a render warning reports, repeats included;
 - 16 bytes for each step a widget's Parent chain takes to a parent field, whether a direct dictionary or one read through a reference, as the field type of a NoView widget with no appearance is looked for to tell whether it is an invisible signature; a parent whose field type is kept, one of the first 1,024 read through a reference, ends the chain without a charge.
 
+Each time a path of a `d1` glyph under a soft mask widens the union of the glyph's paths, the union is copied into a larger buffer, whose pixels are charged as the list above gives, so a glyph of many paths that each widen it, such as a diagonal run of small squares, is charged for every copy, far more than the pixels its paths cover.
+
 Work a limit ends is charged as work that completes is: a paint that meets a limit pays for the segments, dash steps, mode test steps and glyph points it had reached. The fraction of a byte the cells and visits leave over carries to the next charge, so that many small paths are charged their total. `encodePng` runs outside any document operation and charges nothing.
 
 ## Warnings
