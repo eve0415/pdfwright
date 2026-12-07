@@ -70,6 +70,27 @@ export const coveredColumns = (toDevice: Matrix, row: number, tolerance: number)
   return { first: Math.ceil(from - 0.5) + 0, end: Math.ceil(to - 0.5) + 0 };
 };
 
+/**
+ * Whether the device pixel centre `centre` lies on the side of the line through `p` and `q` towards which a coordinate grows that changes by `gx` for each device pixel along x and by `gy` along y, the line placed as coveredColumns places a side of the square: each end's y within `tolerance` of a pixel centre moved onto it, a line whose ends then lie at one y running along device x, and the line's crossing with the centre's row within `tolerance` of the centre moved onto it, from the line's upper end. A centre on the line lies on the side to its device right, or below it where it runs along device x, as a centre on a side of the square lies in the image to its right or below.
+ * A line between two corners of the square placed so is that side of it, so that a boundary between an image's samples decides a centre near it as the image's edges decide one, whatever arithmetic reached the centre's coordinate.
+ */
+export const pastLine = (p: Point, q: Point, centre: Point, gx: number, gy: number, tolerance: number): boolean => {
+  // Halved, as halfCorners halves the corners, so that the differences never overflow.
+  const first = { x: p.x * 0.5, y: onCentre(p.y, tolerance) * 0.5 };
+  const second = { x: q.x * 0.5, y: onCentre(q.y, tolerance) * 0.5 };
+  const at = centre.y * 0.5;
+  const grows = gy > 0;
+  if (first.y === second.y) {
+    return at === first.y ? grows : at > first.y === grows;
+  }
+  const [upper, lower] = first.y < second.y ? [first, second] : [second, first];
+  if (at < upper.y || at > lower.y) {
+    return at > lower.y === grows;
+  }
+  const along = upper.x + ((at - upper.y) / (lower.y - upper.y)) * (lower.x - upper.x);
+  return centre.x >= onCentre(2 * along, tolerance) === gx > 0;
+};
+
 const clamp = (value: number, size: number): number => Math.min(size, Math.max(0, value));
 
 /**

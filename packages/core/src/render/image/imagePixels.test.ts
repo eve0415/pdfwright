@@ -640,6 +640,21 @@ const strip = (height: number, count: number, f: string): Array<number> => [
   ).rgba,
 ];
 
+// A number as a PDF real, written out in full, since a PDF number has no exponent (ISO 32000-1:2008, 7.3.3).
+const real = (value: number): string => value.toFixed(20).replace(/0+$/, '').replace(/\.$/, '');
+
+// The pixels [column, row] each grey value is drawn in, on a page `width` pixels wide.
+const pixelsOf = (rgba: ReadonlyArray<number>, width: number): Map<number, Array<readonly [number, number]>> => {
+  const found = new Map<number, Array<readonly [number, number]>>();
+  for (let index = 0; index * 4 < rgba.length; index++) {
+    const value = rgba[index * 4] ?? 0;
+    if ((rgba[index * 4 + 3] ?? 0) !== 0) {
+      found.set(value, [...(found.get(value) ?? []), [index % width, Math.floor(index / width)]]);
+    }
+  }
+  return found;
+};
+
 describe('images drawn at their size with an edge on a pixel centre', () => {
   it('draws each sample row once for an image whose top edge lies on a row centre by other arithmetic', () => {
     // On a page 10 by 16.44, 3 0 0 5 2.5 1.94 cm puts the image from page y 1.94 to 6.94, device y 9.5 to 14.5, the top edge reached as 16.44 − 1.94 − 5, a few units in the last place off 9.5, and from x 2.5 to 5.5.
@@ -788,11 +803,34 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     expect([...page.rgba]).toStrictEqual(rgbaRows([grey(0)], [grey(0)], [grey(255)], [grey(255)], [CLEAR]));
   });
 
+  it('draws each sample row once for an image whose sides along device x are turned by less than the tolerance, or by more', () => {
+    // 5 b 0 4 100.5 100.5 cm on a page 200 by 200, whose tolerance is 2 × 10^-7 of a pixel, puts the image's top corners at device (100.5, 95.5) and (105.5, 95.5 − b) and its bottom corners 4 lower: its left side and top side pass through pixel centres, and so does every boundary between its sample rows, at device y 96.5 to 98.5.
+    // For |b| of 1.5 × 10^-8, 4.37 × 10^-8 and 10^-7, within the tolerance, each side along device x has both ends on one row's centre line and runs along it: rows 95 to 98 hold sample rows 0 to 3, each taking the sample below its boundary, and columns 100 to 104 hold sample columns 0 to 4.
+    // For b = −10^-6 the sides fall 10^-6 over the image's width, past the tolerance, so every centre right of the left side lies above the side or boundary through its row: row 95 is clear, and rows 96 to 99 hold sample rows 0 to 3. For b = 10^-6 they rise, every such centre lies below, and row 99 is clear.
+    const data = Uint8Array.from({ length: 20 }, (_, index) => 10 + 10 * index);
+    const placed = (firstRow: number): Array<number> =>
+      rgbaRows(
+        ...Array.from({ length: 200 }, (_, y) =>
+          Array.from({ length: 200 }, (_, x) =>
+            y >= firstRow && y < firstRow + 4 && x >= 100 && x < 105 ? grey(data[(y - firstRow) * 5 + x - 100] ?? 0) : CLEAR,
+          ),
+        ),
+      );
+    const tilts = ['-0.000000015', '0.000000015', '-0.0000000437', '-0.0000001', '0.0000001', '-0.000001', '0.000001'];
+    expect(
+      tilts.map(b => ({
+        b,
+        rgba: [...drawn(200, 200, `q 5 ${b} 0 4 100.5 100.5 cm /Im1 Do Q`, '/Width 5/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8', data).rgba],
+      })),
+    ).toStrictEqual(tilts.map(b => ({ b, rgba: placed(b === '-0.000001' ? 96 : 95) })));
+  });
+
   describe('properties', () => {
-    it('draws each sample of an image at its size once, in its place, at any offset in hundredths in any quarter turn or flip', () => {
+    it('draws each sample of an image at its size once, in its place, at any offset in hundredths in any quarter turn or flip, and once within a pixel of its place when turned from it by 10^-12 to 10^-6', () => {
       // A DeviceGray image 3 by 4 whose sample at column c and row r is 10 + 20 × (3r + c), drawn through [3a 3b 4c 4d e f] for a quarter turn or flip [a b c d], on a page 12 wide and between 12.01 and 14 tall.
       // Its footprint is the device box from `left` to `top`, both in hundredths and either any hundredth or on a pixel centre, the top edge reached by the device matrix as height − f − the image's own extent, and its pixels are those whose centres lie in it (ISO 32000-1:2008, 10.6.4).
       // Each device cell of the footprint holds one sample, which the pixel whose centre it holds takes: the cell of sample (c, r) is found by mapping its centre, u = (c + 0.5) / 3 and v = 1 − (r + 0.5) / 4, through the orientation.
+      // The two entries the orientation leaves 0 may instead be 10^-12 to 10^-6 of the image's extent, which turns or skews it a little. Where each such entry is at most 6 × 10^-9, half the page's tolerance of at least 1.2 × 10^-8, every side whose ends lie on one row's centre stays on it and the page is the one drawn with the entries 0. Past that, a side through a pixel centre can leave the centre outside, and the samples move by a pixel together, so each sample is still drawn once, at most one pixel from its place.
       const orientation = fc.constantFrom(
         [1, 0, 0, 1],
         [0, 1, -1, 0],
@@ -804,19 +842,24 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
         [0, -1, -1, 0],
       );
       const fraction = fc.oneof(fc.constant(50), fc.integer({ min: 0, max: 99 }));
+      const tilt = fc.tuple(fc.double({ min: -12, max: -6, noNaN: true }), fc.boolean()).map(([exponent, negative]) => (negative ? -1 : 1) * 10 ** exponent);
       const placement = fc.record({
         orientation,
         left: fc.tuple(fc.integer({ min: 1, max: 5 }), fraction).map(([whole, part]) => whole * 100 + part),
         top: fc.tuple(fc.integer({ min: 1, max: 5 }), fraction).map(([whole, part]) => whole * 100 + part),
         height: fc.integer({ min: 1201, max: 1400 }),
+        tilts: fc.oneof(fc.constant([0, 0] as const), fc.tuple(fc.oneof(fc.constant(0), tilt), tilt)),
       });
       const data = Uint8Array.from({ length: 12 }, (_, index) => 10 + 20 * index);
       fc.assert(
-        fc.property(placement, ({ orientation: [a, b, c, d], left, top, height }) => {
+        fc.property(placement, ({ orientation: [a, b, c, d], left, top, height, tilts: [first, second] }) => {
           const e = left - Math.min(0, 300 * a) - Math.min(0, 400 * c);
           const raised = Math.max(0, 300 * b) + Math.max(0, 400 * d);
           const f = height - top - raised;
-          const matrix = [300 * a, 300 * b, 400 * c, 400 * d, e, f].map(value => (value / 100).toFixed(2)).join(' ');
+          const entries = [3 * a, 3 * b, 4 * c, 4 * d];
+          const zeros = [0, 1, 2, 3].filter(index => entries[index] === 0);
+          const turned = entries.map((value, index) => (index === zeros[0] ? first : index === zeros[1] ? second : 0) * (index < 2 ? 3 : 4) + value);
+          const matrix = [...turned.map(value => real(value)), (e / 100).toFixed(2), (f / 100).toFixed(2)].join(' ');
           const page = drawn(12, height / 100, `q ${matrix} cm /Im1 Do Q`, '/Width 3/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8', data);
           const placed = new Map<string, number>();
           for (let index = 0; index < 12; index++) {
@@ -834,7 +877,19 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
               return value === undefined ? CLEAR : grey(value);
             }),
           );
-          expect([...page.rgba]).toStrictEqual(rgbaRows(...expected));
+          const rgba = [...page.rgba];
+          // Within half the tolerance, the page itself; past it, where each sample is drawn: the count of its pixels and whether the first lies within a pixel of its place.
+          const within = Math.max(Math.abs(first), Math.abs(second)) * 4 <= 6e-9;
+          const drawnAt = pixelsOf(rgba, 12);
+          const placedAt = pixelsOf(rgbaRows(...expected), 12);
+          const where = (value: number) => {
+            const [x = -9, y = -9] = drawnAt.get(value)?.[0] ?? [];
+            const [px = 0, py = 0] = placedAt.get(value)?.[0] ?? [];
+            return { value, pixels: drawnAt.get(value)?.length ?? 0, near: Math.abs(x - px) <= 1 && Math.abs(y - py) <= 1 };
+          };
+          expect(within ? rgba : { values: [...drawnAt.keys()].toSorted((x, y) => x - y), samples: [...data].map(value => where(value)) }).toStrictEqual(
+            within ? rgbaRows(...expected) : { values: [...data], samples: [...data].map(value => ({ value, pixels: 1, near: true })) },
+          );
         }),
       );
     });
