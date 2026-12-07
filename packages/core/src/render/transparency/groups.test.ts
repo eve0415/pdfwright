@@ -446,6 +446,33 @@ describe('what a group at alpha below 1 that gets no buffer charges', () => {
   });
 });
 
+// A circle 6 points across at the left edge of the page, 3 points from the bottom: a clip by curves, covered by a mask over the 6 by 6 pixels of its bounds.
+const SMALL_CIRCLE_CLIP = '6 6 m 6 7.7 4.7 9 3 9 c 1.3 9 0 7.7 0 6 c 0 4.3 1.3 3 3 3 c 4.7 3 6 4.3 6 6 c h W n ';
+
+// A pixel of the circle: red at ca 0.5 over white with the level of green and blue the clip's coverage leaves.
+const pink = (level: number): Pixel => [255, level, level, 255];
+
+describe('a group at alpha below 1 under a curved clip', () => {
+  // The group's box is the 6 by 6 pixels of the clip's bounds, 36 pixels, not the 240 pixels of the page: the frame is charged a quarter byte for each pixel of the box and a quarter byte for each it painted, so that 204 pixels less are 51 bytes less.
+  it('composites a group of the whole page over the clip, and charges for the pixels of the clip alone', () => {
+    const spec = halfPage(SMALL_CIRCLE_CLIP, [form(100, GROUP, '1 0 0 rg 0 0 20 12 re f', '0 0 20 12')]);
+    const page = render(spec);
+    const ring = [251, 184, 140, 140, 184, 251].map(pink);
+    const side = [184, 127, 127, 127, 127, 184].map(pink);
+    const middle = [140, 127, 127, 127, 127, 140].map(pink);
+    const row = (left: ReadonlyArray<Pixel>): Array<Pixel> => [...left, ...Array.from({ length: 14 }, () => WHITE)];
+    expect({ pixels: pixelsOf(page), warnings: page.warnings, charged: charged(spec) }).toStrictEqual({
+      pixels: [
+        ...Array.from({ length: 3 * 20 }, () => WHITE),
+        ...[ring, side, middle, middle, side, ring].flatMap(row),
+        ...Array.from({ length: 3 * 20 }, () => WHITE),
+      ],
+      warnings: [],
+      charged: 4927,
+    });
+  });
+});
+
 // Over an opaque backdrop, two roundings of a product of alphas differ by at most one level in a channel.
 const withinOne = (grouped: RenderedPage, direct: RenderedPage): Array<boolean> =>
   Array.from(grouped.rgba, (level, index) => Math.abs(level - (direct.rgba[index] ?? -1)) <= 1);
