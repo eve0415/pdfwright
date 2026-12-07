@@ -1128,7 +1128,7 @@ const luminosityMaskSource = (space: string, objects: ReadonlyArray<TestObject> 
     ...objects,
   ]);
 
-// Two graphics states whose alpha soft masks share one Type 2 transfer function, object 13, charged for its build and for each of its 256 evaluations as a tint transform is, once, the second mask reading the table kept.
+// Two graphics states whose alpha soft masks share one Type 2 transfer function, object 13, charged once for its build, what its object counts as it is read, and for each of its 256 evaluations as a tint transform's are, the second mask reading the table kept.
 const transferFunctionSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/ExtGState<</A<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>/B<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>',
@@ -1136,13 +1136,13 @@ const transferFunctionSource = (): Uint8Array<ArrayBuffer> =>
     [ALPHA_MASK_FORM, { number: 13, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' }],
   );
 
-// An alpha soft mask whose Type 2 transfer function is a direct dictionary, charged for its build, the values of the dictionary, and for each of its 256 evaluations.
+// An alpha soft mask whose Type 2 transfer function is a direct dictionary, charged for its build, what the dictionary counts, before the build, and for each of its 256 evaluations.
 const directTransferSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
     ALPHA_MASK_FORM,
   ]);
 
-// An alpha soft mask whose transfer function's program leaves no output, so that its first evaluation fails, charged for its build, all 256 of its evaluations before the first runs and FAILED_EVALUATION_BYTES beside them, and the mask fails, the fill drawn unmasked.
+// An alpha soft mask whose transfer function's program leaves no output, so that its first evaluation fails, charged for its build, what its object and its data count as they are read, all 256 of its evaluations before the first runs and FAILED_EVALUATION_BYTES beside them, and the mask fails, the fill drawn unmasked.
 const failedTransferSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
     ALPHA_MASK_FORM,
@@ -1164,7 +1164,7 @@ const PAST_BYTES_TRANSFER = `<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Pad[$
 const directTransferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR${PAST_BYTES_TRANSFER}>>>>>>`, '/Sm gs 0 0 1 rg 4 5 17 9 re f', [ALPHA_MASK_FORM]);
 
-// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as object 13, refused as the build reads it and charged what the build counted, so that the mask fails, the fill drawn unmasked.
+// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as object 13, charged what the object counts as the build reads it and then refused, so that the mask fails, the fill drawn unmasked.
 const transferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
     ALPHA_MASK_FORM,

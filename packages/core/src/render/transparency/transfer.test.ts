@@ -5,6 +5,7 @@ import type { TransferReading } from './transfer.ts';
 import { describe, expect, it } from 'vitest';
 
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
+import { createBudget } from '../../document/budget.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../../document/operation.ts';
@@ -20,9 +21,9 @@ import { renderPage } from '../renderPage.ts';
 
 import { KEPT_TRANSFER_TABLES, TransferTables } from './transfer.ts';
 
-// A document of `objects`, each of them parsed already, so that no reading charges for parsing.
+// A document of `objects`, each of them parsed already and kept in a parsed-object cache of 1 GiB, so that no reading charges for parsing.
 const documentOver = (objects: ReadonlyArray<TestObject>) => {
-  const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+  const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects }), { parsedObjectCacheBytes: 1024 * 1024 * 1024 }));
   if (internals === undefined) {
     throw new Error('the document has no internals');
   }
@@ -263,29 +264,29 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
     expect(ended).toBeInstanceOf(ResourceLimitError);
     expect(ended).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
     expect(tables.size).toBe(0);
-    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(11 + 256 * 288);
+    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(2135 + 1 + 256 * 288);
   });
 });
 
 describe('what TransferTables.read charges', () => {
-  it('charges a direct exponential function its 11 values and 256 evaluations of 288 bytes, and a second reading nothing', () => {
+  it('charges a direct exponential function what its object counts and 256 evaluations of 288 bytes, and a second reading nothing', () => {
     const internals = documentOver(functions);
     const tables = new TransferTables(internals);
     const direct = dictionaryAt(internals, 100);
     const first = charged(tables, direct);
     const second = charged(tables, direct);
-    // INVERT's dictionary, FunctionType, Domain and its 2 numbers, C0 and C1 and a number each, and N, are 10 values and the walk of its evaluation cost one more; an evaluation charges 192 and 96 for the one output.
-    expect(first.bytes).toBe(11 + 256 * 288);
+    // INVERT's object counts 2,135: its dictionary 352, its 5 keys 343 and its 9 values 1,440, FunctionType, Domain and its 2 numbers, C0 and C1 and a number each, and N; the walk of its evaluation cost charges 1, and an evaluation 192 and 96 for the one output.
+    expect(first.bytes).toBe(2135 + 1 + 256 * 288);
     expect(second.bytes).toBe(0);
     expect(tableOf(second.reading)).toStrictEqual(tableOf(first.reading));
     expect(second.reading.kind === 'table' && first.reading.kind === 'table' && second.reading.table === first.reading.table).toBe(true);
     expect(tables.size).toBe(1);
   });
 
-  it('charges a function read through a reference the values of its object once and its evaluations, and a second reading nothing', () => {
+  it('charges a function read through a reference what its object counts and its evaluations, and a second reading nothing', () => {
     const tables = new TransferTables(documentOver(functions));
     const first = charged(tables, pdfReference(100, 0));
-    expect(first.bytes).toBe(11 + 256 * 288);
+    expect(first.bytes).toBe(2135 + 1 + 256 * 288);
     expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
   });
 
@@ -362,7 +363,7 @@ describe('the transfer tables kept', () => {
     expect(tables.size).toBe(256);
   });
 
-  it('keeps the table of a direct function whose build counts 4 MiB at 512 bytes and what its object counts, and refuses one whose build counts a byte more, charging what it counted', () => {
+  it('keeps the table of a direct function whose build counts 4 MiB at 512 bytes and what its object counts, and refuses one whose build counts a byte more, charging what its object counts before the build', () => {
     // Building INVERT counts what its object counts and 3,072 bytes for its one function object.
     const fits = paddedInvert(4_194_304 - 3072 - countedObject(paddedInvert(0)).bytes);
     const tables = new TransferTables(documentOver([]));
@@ -372,8 +373,8 @@ describe('the transfer tables kept', () => {
     expect(charged(tables, fits).bytes).toBe(0);
     const over = paddedInvert(4_194_304 - 3072 - countedObject(paddedInvert(0)).bytes + 1);
     const refused = charged(tables, over);
-    // The refusal charges the 4 MiB and one byte the build counted, its values charged before the build among them.
-    expect(refused).toStrictEqual({ reading: functionFailed('ResourceLimitError', 'shading-function-bytes'), bytes: 4_194_304 + 1 });
+    // The object, charged what it counts before the build, and the walk of the evaluation cost, 1; the function object, counted at 3,072 bytes once built, takes the count past 4 MiB and is not charged.
+    expect(refused).toStrictEqual({ reading: functionFailed('ResourceLimitError', 'shading-function-bytes'), bytes: 4_194_304 + 1 - 3072 + 1 });
     expect(charged(tables, over)).toStrictEqual({ reading: refused.reading, bytes: 0 });
     expect([tables.size, tables.keptBytes]).toStrictEqual([1, 512 + 4_194_304 - 3072]);
   });
@@ -431,15 +432,16 @@ describe('the transfer tables kept', () => {
   });
 
   it('builds a direct function whose object counts 4 MiB before refusing it for what the build counts besides, and refuses one whose object counts a byte more before building it', () => {
-    const tables = new TransferTables(documentOver([NO_OUTPUT]));
+    const internals = documentOver([NO_OUTPUT]);
+    const tables = new TransferTables(internals);
     const atLimit = failingStitch(4_194_304 - countedObject(failingStitch(0)).bytes);
     const past = failingStitch(4_194_304 - countedObject(failingStitch(0)).bytes + 1);
     expect([countedObject(atLimit).bytes, countedObject(past).bytes]).toStrictEqual([4_194_304, 4_194_304 + 1]);
     const pastBytes = functionFailed('ResourceLimitError', 'shading-function-bytes');
-    // The build reads NO_OUTPUT and counts its two function objects, at 3,072 bytes each, before the count passes 4 MiB, and the refusal charges all it counted.
+    // The build charges the object before it starts and NO_OUTPUT, its object and its 7 bytes of data, as it reads it, besides the 7 bytes decoding the data charges; then the walk of the evaluation cost charges 3, for the two function objects and the entry of Functions, and the two function objects, counted at 3,072 bytes each once built, take the count past 4 MiB, uncharged.
+    const noOutput = inOperation(() => internals.objects.deref(pdfReference(NO_OUTPUT.number, 0)));
     const built = charged(tables, atLimit);
-    expect(built.reading).toStrictEqual(pastBytes);
-    expect(built.bytes).toBeGreaterThan(4_194_304 + 2 * 3072);
+    expect(built).toStrictEqual({ reading: pastBytes, bytes: 4_194_304 + (noOutput === undefined ? Number.NaN : countedObject(noOutput).bytes) + 7 + 7 + 3 });
     // Refused before the build, which reads nothing, charging what the object counts.
     expect(charged(tables, past)).toStrictEqual({ reading: pastBytes, bytes: 4_194_304 + 1 });
   });
@@ -493,14 +495,14 @@ describe('the transfer tables kept', () => {
       internals.objects.set(pdfReference(100, 0), dictionaryAt(internals, 101));
     });
     const after = charged(tables, pdfReference(100, 0));
-    expect(after.bytes).toBe(11 + 256 * 288);
+    expect(after.bytes).toBe(2135 + 1 + 256 * 288);
     expect(tableOf(after.reading)).toStrictEqual(tableOf(other.reading));
     expect(tableOf(after.reading)).not.toStrictEqual(tableOf(before.reading));
     // The two tables kept before the edit no longer count: only the one read since, at 512 bytes.
     expect([tables.size, tables.keptBytes]).toStrictEqual([1, 512]);
     // The table read since the edit is kept: a read of it again builds and charges nothing.
     expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
-    expect(charged(tables, pdfReference(101, 0)).bytes).toBe(11 + 256 * 288);
+    expect(charged(tables, pdfReference(101, 0)).bytes).toBe(2135 + 1 + 256 * 288);
   });
 });
 
@@ -539,7 +541,7 @@ describe('what building a transfer function may count', () => {
     const tables = new TransferTables(past);
     expect(charged(tables, pdfReference(100, 0)).reading).toStrictEqual(functionFailed('ResourceLimitError', 'shading-function-bytes'));
     expect([tables.size, tables.keptBytes]).toStrictEqual([1, 256]);
-    // The build charges the values of each object it reads for the first time, far less than it counts; the refusal charges the rest of what it counted, 4 MiB and one byte in all.
+    // The build charges each object it reads at what it counts as it reads it, and the walk of the evaluation cost a byte for each function object and each entry of Functions; the PARTS + 1 function objects, counted at 3,072 bytes each once built, take the count past 4 MiB and are not charged, so that the refusal charges nothing more.
     const build = inOperation(() => {
       try {
         chargedFunction(past, pdfReference(100, 0));
@@ -548,7 +550,7 @@ describe('what building a transfer function may count', () => {
       }
       return undefined;
     });
-    expect(build).toStrictEqual({ reason: 'shading-function-bytes', bytes: 4_194_304 + 1 });
+    expect(build).toStrictEqual({ reason: 'shading-function-bytes', bytes: 4_194_304 + 1 - (PARTS + 1) * 3072 + PARTS + 1 + PARTS });
   });
 
   // Object 100 is a sampled function of SAMPLES zeros behind ASCIIHexDecode and FlateDecode, with an entry the function reader ignores, a string of `pad` bytes.
@@ -576,9 +578,10 @@ describe('what building a transfer function may count', () => {
     expect(tableOf(charged(new TransferTables(atLimit), pdfReference(100, 0)).reading)).toStrictEqual(Array.from({ length: 256 }, () => 0));
     const past = documentOver(sampled(pad + 1));
     expect(sampledCount(past)).toBe(4_194_304 + 1);
+    // The build charges the object what it counts and each byte the filters write as they write it, decoding charges the 2 × compressed + 1 bytes of hex data it reads, and the walk of the evaluation cost 1; the function object, counted at 3,072 bytes once built, takes the count past 4 MiB, uncharged.
     expect(charged(new TransferTables(past), pdfReference(100, 0))).toStrictEqual({
       reading: functionFailed('ResourceLimitError', 'shading-function-bytes'),
-      bytes: 4_194_304 + 1,
+      bytes: 4_194_304 + 1 - 3072 + 2 * compressed.length + 1 + 1,
     });
   });
 });
@@ -623,5 +626,36 @@ describe('soft masks that share a transfer function that fails', () => {
         reason: 'calculator-syntax',
       },
     ]);
+  });
+});
+
+// What rendering a page charges, whose ExtGState /Sm, given in the page's resources, sets an alpha soft mask with the TR `transfer`, and whose content sets /Sm and fills under it `times` times; each mask fails, so that every fill is drawn unmasked.
+const repeatedMaskCharge = (transfer: string, times: number): number => {
+  const document = loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          content: Array.from({ length: times }, () => '/Sm gs 1 0 0 rg 0 0 1 1 re f').join(' '),
+          resources: `/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR ${transfer}>>>>>>`,
+          entries: '/CropBox[0 0 2 1]',
+        },
+      ],
+      objects: [{ number: 11, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 2 1]/Group<</S/Transparency>>', '0 g 0 0 2 1 re f') }],
+    }),
+  );
+  const budget = createBudget([document]);
+  budget.run(() => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }));
+  return budget.processedBytes.spent;
+};
+
+// What setting /Sm and filling under it a second and a third time add to what rendering the page charges, with the TR `transfer`.
+const further = (transfer: string): Array<number> => [2, 3].map(times => repeatedMaskCharge(transfer, times) - repeatedMaskCharge(transfer, 1));
+
+describe('a graphics state set again with a direct transfer function refused for its build bytes', () => {
+  it('finds the refusal kept for the function and charges no build again', () => {
+    // A Type 2 function with an entry the function reader ignores, an array of 26,300 zeros, which alone count 4,208,000 bytes, more than the 4 MiB building a transfer function may count.
+    const pastBytes = `<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Pad[${'0 '.repeat(26_300)}]>>`;
+    // A number, which is no function, is refused without a build, so that each further gs of the control charges only what setting the mask and filling under it charge.
+    expect(further(pastBytes)).toStrictEqual(further('5'));
   });
 });

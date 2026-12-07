@@ -1992,21 +1992,21 @@ describe('chargedFunction', () => {
       return { charged: currentMeter().used - before, cost, outputs: [fn([0.2]), fn([0.6])] };
     });
 
-  it('charges each value of a direct function before its build, and one evaluation as the content interpreter does', () => {
-    // 101's 10 values, its dictionary, FunctionType, Domain and its 2 numbers, C0 and C1 and a number each, and N; and 1 for the one function object the evaluation cost walks. An evaluation charges 192 and 96 for its one output.
+  it('charges a direct function what its object counts before its build, and one evaluation as the content interpreter does', () => {
+    // 101 counts 2,135: its dictionary 352; its keys 343, 64 each and their 12, 6, 2, 2 and 1 bytes; and its values 1,440, 160 each for 2, Domain and its 2 numbers, C0 and C1 and a number each, and N. The walk of the evaluation cost charges 1 for its one function object. An evaluation charges 192 and 96 for its one output.
     expect(built(internals => objectAt(internals, 101))).toStrictEqual({
-      charged: 11,
+      charged: 2135 + 1,
       cost: 288,
       outputs: [[0.2], [0.6]],
     });
   });
 
-  it('charges the values of each object read through a reference once, however often the function names it', () => {
-    // 100's 15 values, its dictionary, FunctionType, Domain and 2 numbers, Functions and 2 references, Bounds and a number, Encode and 4 numbers; 101's 10 the first time it is read and nothing the second; and 4 for the walk of the evaluation cost, 100, its 2 subfunctions and 101 once. An evaluation charges 192, 16 for the stitching function and 5 for each of its 2 subfunctions, and 288 − 192 for the costlier one.
-    expect(built(() => pdfReference(100, 0))).toStrictEqual({ charged: 15 + 10 + 4, cost: 192 + 16 + 10 + 96, outputs: [[0.4], [0.8]] });
+  it('charges an object read through a reference what it counts, and a function object named twice once, since the reader builds it once', () => {
+    // 100 counts 2,951: its dictionary 352, its keys 359 and its 14 values 2,240, 160 each for 3, Domain and 2 numbers, Functions and 2 references, Bounds and a number, Encode and 4 numbers; 101 counts 2,135, read once; and the walk of the evaluation cost charges 4, for 100, its 2 subfunctions and 101 once. An evaluation charges 192, 16 for the stitching function and 5 for each of its 2 subfunctions, and 288 − 192 for the costlier one.
+    expect(built(() => pdfReference(100, 0))).toStrictEqual({ charged: 2951 + 2135 + 4, cost: 192 + 16 + 10 + 96, outputs: [[0.4], [0.8]] });
   });
 
-  it('charges the values of an array that two subfunctions name as C1 once, however often the reader reads it', () => {
+  it('charges an array that two subfunctions name as C1 what it counts each time the reader reads it', () => {
     // 100 stitches the exponential functions 101 and 102, which both name the array 103 as C1, so that 0.25 gives 0.5 and 0.75 gives 0.625.
     const objects: ReadonlyArray<TestObject> = [
       { number: 100, body: '<</FunctionType 3/Domain[0 1]/Functions[101 0 R 102 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>' },
@@ -2026,8 +2026,8 @@ describe('chargedFunction', () => {
       const { fn } = chargedFunction(internals, pdfReference(100, 0));
       return { charged: currentMeter().used - before, outputs: [fn([0.25]), fn([0.75])] };
     });
-    // 100's 15 values, 101's and 102's 10 each, and 103's array and its number, 2, once; and 3 for the walk of the evaluation cost, one for each function object.
-    expect(result).toStrictEqual({ charged: 15 + 10 + 10 + 2 + 3, outputs: [[0.5], [0.625]] });
+    // 100 counts 2,951; 101 and 102 1,975 each, 2,135 less the 160 of the array C1 names; and 103, an array and its number, 320 each of the 2 times it is read; and 5 for the walk of the evaluation cost, for 100, its 2 subfunctions, 101 and 102.
+    expect(result).toStrictEqual({ charged: 2951 + 2 * 1975 + 2 * 320 + 5, outputs: [[0.5], [0.625]] });
   });
 
   it('throws a ParseError for a function object it cannot read', () => {

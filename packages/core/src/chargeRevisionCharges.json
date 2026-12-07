@@ -146,10 +146,10 @@
     "renderPage.emptyMask": 4536,
     "renderPage.luminosityMask": 5296,
     "renderPage.iccLuminosityMask": 12105,
-    "renderPage.transferFunction": 82819,
-    "renderPage.failedTransfer": 68875,
-    "renderPage.directTransfer": 78694,
-    "renderPage.keptFailedTransfer": 70057,
+    "renderPage.transferFunction": 84944,
+    "renderPage.failedTransfer": 70790,
+    "renderPage.directTransfer": 80819,
+    "renderPage.keptFailedTransfer": 71972,
     "renderPage.directTransferPastBytes": 4214250,
     "renderPage.transferPastBytes": 7635495
   }
