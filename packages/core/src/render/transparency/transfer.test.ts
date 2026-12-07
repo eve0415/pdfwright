@@ -381,6 +381,18 @@ describe('the transfer tables kept', () => {
     expect(tables.size).toBe(256);
   });
 
+  it('moves a table read again to the most recently used when only two are kept, so that the other of the two is the one dropped', () => {
+    const tables = new TransferTables(documentOver(many));
+    // Functions 100 and 101 are A and B; A is read again, so that B is the least recently used.
+    const [a, b] = [pdfReference(100, 0), pdfReference(101, 0)];
+    [a, b, a].forEach(value => charged(tables, value));
+    // 255 other functions fill the 256 and drop one: B, and not A.
+    readAll(tables, 2, COUNT);
+    expect(tables.size).toBe(256);
+    // A is kept and charges nothing; B is built again, for what a build of one of these functions charges, 2,135 and 1 and 256 evaluations of 288 bytes.
+    expect([a, b].map(value => charged(tables, value).bytes)).toStrictEqual([0, 75_864]);
+  });
+
   it('keeps the table of a direct function whose build counts 4 MiB at 512 bytes and what its object counts, and refuses one whose build counts a byte more, charging what its object counts before the build', () => {
     // Building INVERT counts what its object counts and 3,072 bytes for its one function object.
     const fits = paddedInvert(4_194_304 - 3072 - countedObject(paddedInvert(0)).bytes);
