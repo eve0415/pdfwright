@@ -678,6 +678,30 @@ describe('failed clip nodes', () => {
     expect([chain.failureOf(geometry), chain.failureOf(inside)]).toStrictEqual([undefined, undefined]);
   });
 
+  // On a 20 by 12 page a rectangle clip holds no mask, and a circle clip under it, whose mask passes the 1,550 bytes maxRenderBytes allows, fails at the green fill under it. The soft mask set after Q has an empty BBox and BC 1, so it is 255 everywhere and masks nothing; looking up its group's clip, which has no parent, retires the rectangle's node, so the blue fill after it builds that node again, beside the failed circle, and is drawn.
+  it('draws a paint under the built parent of a failed node after another chain has retired that parent', () => {
+    const circle = '10 6 m 10 9.3 7.3 12 4 12 c 0.7 12 -2 9.3 -2 6 c -2 2.7 0.7 0 4 0 c 7.3 0 10 2.7 10 6 c h W n';
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          {
+            content: `1 1 18 10 re W n q ${circle} 0 1 0 rg 0 0 5 5 re f Q /M gs 0 0 1 rg 2 2 3 3 re f`,
+            resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 101 0 R/BC[1]>>>>>>',
+            entries: '/CropBox[0 0 20 12]',
+          },
+        ],
+        objects: [{ number: 101, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 0 0]/Group<</S/Transparency/CS/DeviceGray>>', '0 g 0 0 20 12 re f') }],
+      }),
+    );
+    const page = renderPage(document, 0, { size: PPI_72, maxRenderBytes: 1550 });
+    expect(drawn(page)).toStrictEqual({
+      warnings: [
+        { kind: 'paint-not-drawn', detail: 'paint 2 is not drawn: The live render buffers exceed the render byte limit.', reason: 'max-render-bytes' },
+      ],
+      rows: Array.from({ length: 12 }, (_, row) => (row >= 7 && row <= 9 ? '..BBB...............' : '....................')),
+    });
+  });
+
   // The square's node is built under the root clip after a sibling chain failed, so a failure marks only its own chain.
   it('builds a chain beside a failed node', () => {
     const { chain } = chainOf();
