@@ -167,6 +167,25 @@ describe('drop-soft-mask', () => {
     ]);
   });
 
+  it('gives no drop at a Q that restores a state holding the same mask', () => {
+    expect(maskEvents('/A gs q 0 0 1 1 re f Q 0 0 9 9 re f')).toStrictEqual([...built(0, 110), '3 paint', '4 paint', '5 drop-soft-mask 0']);
+  });
+
+  it('drops the inner mask at the inner Q and the outer one at the outer Q of nested q and Q', () => {
+    expect(maskEvents('q /A gs q /B gs Q 0 0 9 9 re f Q 0 0 9 9 re f')).toStrictEqual([
+      ...built(0, 110),
+      ...built(3, 111),
+      '6 drop-soft-mask 3',
+      '7 paint',
+      '8 drop-soft-mask 0',
+      '9 paint',
+    ]);
+  });
+
+  it('drops the masks of the current state and of the states q saved and Q never restored when the page ends, innermost first', () => {
+    expect(maskEvents('/A gs q /B gs')).toStrictEqual([...built(0, 110), ...built(3, 111), '6 drop-soft-mask 3', '7 drop-soft-mask 0']);
+  });
+
   it('drops a mask set inside q at the Q that restores the state without it', () => {
     expect(maskEvents('q /A gs Q 0 0 9 9 re f')).toStrictEqual([...built(0, 110), '3 drop-soft-mask 0', '4 paint']);
   });
@@ -226,6 +245,42 @@ describe('drop-soft-mask', () => {
         '/XObject<</F 120 0 R>>',
       ),
     ).toStrictEqual([...built(0, 110), ...built(3, 111), '6 paint', '7 drop-soft-mask 3', '8 paint', '9 drop-soft-mask 0']);
+  });
+
+  it('gives no drop at the end of a form or glyph procedure for the mask it inherits', () => {
+    expect(
+      maskEvents(
+        '/A gs /F Do BT /T3 10 Tf (a) Tj ET 0 0 9 9 re f',
+        [
+          form(120, '', '0 0 8 8 re f'),
+          {
+            number: 121,
+            body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 122 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]>>',
+          },
+          { number: 122, body: streamBody('', '1000 0 d0 0 0 500 700 re f') },
+        ],
+        '/XObject<</F 120 0 R>>/Font<</T3 121 0 R>>',
+      ),
+    ).toStrictEqual([...built(0, 110), '3 paint', '4 paint', '5 paint', '6 drop-soft-mask 0']);
+  });
+
+  it('drops the masks a form leaves in its state and the states it saved when it ends, and keeps the one it inherits', () => {
+    expect(
+      maskEvents(
+        '/A gs /F Do 0 0 9 9 re f',
+        [form(120, '/Resources<</ExtGState<</B<</SMask<</S/Alpha/G 111 0 R>>>>/C<</SMask<</S/Alpha/G 112 0 R>>>>>>>>', 'q /B gs q /C gs 0 0 8 8 re f')],
+        '/XObject<</F 120 0 R>>',
+      ),
+    ).toStrictEqual([
+      ...built(0, 110),
+      ...built(3, 111),
+      ...built(6, 112),
+      '9 paint',
+      '10 drop-soft-mask 6',
+      '11 drop-soft-mask 3',
+      '12 paint',
+      '13 drop-soft-mask 0',
+    ]);
   });
 
   it('drops a mask a transparency group sets before the group ends', () => {
