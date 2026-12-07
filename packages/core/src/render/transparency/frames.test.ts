@@ -665,6 +665,21 @@ describe('render memory', () => {
     expect(refuse).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
     expect(scene.memory.usedBytes).toBe(0);
   });
+
+  it('gives back the reservation when charging the pixels of compositing the group back throws', () => {
+    // The group's box is 4 pixels, one byte at a quarter byte a pixel, charged once when it is begun and once when it is composited back.
+    const scene = sceneOf({ maxProcessedBytes: 1 });
+    scene.begin(BOX, 128);
+    scene.paint(BOX, RED);
+    const held = scene.memory.usedBytes;
+    expect(scene.end).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect({ held, used: scene.memory.usedBytes, depth: scene.frames.depth, page: scene.page() }).toStrictEqual({
+      held: RESERVED,
+      used: 0,
+      depth: 0,
+      page: pixels([]),
+    });
+  });
 });
 
 describe('release', () => {
@@ -944,6 +959,27 @@ describe('limits', () => {
       ],
       held: [0],
     });
+  });
+
+  // A page of 20 by 12 pixels with one group at ca 0.5 painting red over 10 by 6 of them. The page charges 3,844 bytes in all, and compositing the group back charges the last 15 of them, a quarter byte for each of its 60 painted pixels, so that maxProcessedBytes 3,829 to 3,843 ends the page inside that charge.
+  const painted: Spec = {
+    content: '/Half gs /Fm Do',
+    resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Half<</ca 0.5>>>>',
+    objects: [form(100, GROUP, '1 0 0 rg 2 2 10 6 re f', '0 0 20 12')],
+    mediaBox: '0 0 20 12',
+  };
+
+  // A document charges what it reads once, so each call renders a document of its own.
+  it.each([3829, 3843])('gives back the buffer of a group when maxProcessedBytes %i ends the page as it is composited back', limit => {
+    const scene = rendered(painted, { size: PPI_72, maxProcessedBytes: limit });
+    expect(scene.render).toThrow(expect.objectContaining({ name: 'ResourceLimitError', reason: 'max-processed-bytes' }));
+    expect(scene.held()).toStrictEqual([0]);
+  });
+
+  it('draws that page at maxProcessedBytes 3,844, the least that composites the group back', () => {
+    const scene = rendered(painted, { size: PPI_72, maxProcessedBytes: 3844 });
+    const page = scene.render();
+    expect({ warnings: page.warnings, held: scene.held() }).toStrictEqual({ warnings: [], held: [0] });
   });
 
   // A page of 2 by 1 pixels that draws `count` forms, each a transparency group at ca 254 / 255, each drawing the next, the last drawing red over both pixels.
