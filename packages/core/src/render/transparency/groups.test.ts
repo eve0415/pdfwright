@@ -452,6 +452,9 @@ const SMALL_CIRCLE_CLIP = '6 6 m 6 7.7 4.7 9 3 9 c 1.3 9 0 7.7 0 6 c 0 4.3 1.3 3
 // A pixel of the circle: red at ca 0.5 over white with the level of green and blue the clip's coverage leaves.
 const pink = (level: number): Pixel => [255, level, level, 255];
 
+// The six pixels of a row across the circle, then the white of the rest of the 20 pixels.
+const circleRow = (left: ReadonlyArray<Pixel>): Array<Pixel> => [...left, ...Array.from({ length: 14 }, () => WHITE)];
+
 describe('a group at alpha below 1 under a curved clip', () => {
   // The group's box is the 6 by 6 pixels of the clip's bounds, 36 pixels, not the 240 pixels of the page: the frame is charged a quarter byte for each pixel of the box and a quarter byte for each it painted, so that 204 pixels less are 51 bytes less.
   it('composites a group of the whole page over the clip, and charges for the pixels of the clip alone', () => {
@@ -460,11 +463,10 @@ describe('a group at alpha below 1 under a curved clip', () => {
     const ring = [251, 184, 140, 140, 184, 251].map(pink);
     const side = [184, 127, 127, 127, 127, 184].map(pink);
     const middle = [140, 127, 127, 127, 127, 140].map(pink);
-    const row = (left: ReadonlyArray<Pixel>): Array<Pixel> => [...left, ...Array.from({ length: 14 }, () => WHITE)];
     expect({ pixels: pixelsOf(page), warnings: page.warnings, charged: charged(spec) }).toStrictEqual({
       pixels: [
         ...Array.from({ length: 3 * 20 }, () => WHITE),
-        ...[ring, side, middle, middle, side, ring].flatMap(row),
+        ...[ring, side, middle, middle, side, ring].flatMap(circleRow),
         ...Array.from({ length: 3 * 20 }, () => WHITE),
       ],
       warnings: [],
