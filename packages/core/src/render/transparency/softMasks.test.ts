@@ -1,0 +1,477 @@
+import type { SoftMask } from '../../content/interpreter.ts';
+import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { CoverageMask } from '../composite.ts';
+import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../../document/loadDocument.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
+import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
+import { RenderMemory } from '../renderMemory.ts';
+import { renderPage, renderPageObserved } from '../renderPage.ts';
+
+import { reduceMask, SoftMasks } from './softMasks.ts';
+
+const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
+
+type Pixel = readonly [red: number, green: number, blue: number, alpha: number];
+
+// A soft mask object as the content interpreter makes one at a gs; the registry keys on its identity alone.
+const softMask = (subtype: string): SoftMask => ({ dictionary: new PdfDictionaryEntries(), subtype, group: undefined, ctm: [1, 0, 0, 1, 0, 0] });
+
+// A mask's values over a box `width` pixels wide at the origin, one row.
+const coverage = (bytes: ReadonlyArray<number>, outside: number): CoverageMask => ({
+  bytes: Uint8Array.from(bytes),
+  box: { left: 0, top: 0, right: bytes.length, bottom: 1 },
+  outside,
+});
+
+// A transfer table that is neither the identity nor its own inverse: k maps to 100 + ⌊k / 2⌋.
+const HALVING = Uint8Array.from({ length: 256 }, (_, k) => 100 + Math.floor(k / 2));
+const IDENTITY = Uint8Array.from({ length: 256 }, (_, k) => k);
+
+// Reduces `pixels` through `table`, one output byte a pixel.
+const reduced = (pixels: ReadonlyArray<Pixel>, table: Uint8Array, luminosity: boolean): Array<number> => {
+  const bytes = new Uint8Array(pixels.length);
+  reduceMask(Uint8ClampedArray.from(pixels.flat()), bytes, table, luminosity);
+  return [...bytes];
+};
+
+describe('reduceMask', () => {
+  // Each pixel's luminosity differs from its alpha, and the second is transparent with a green colour.
+  const PIXELS: ReadonlyArray<Pixel> = [
+    [200, 10, 50, 30],
+    [0, 255, 0, 0],
+    [90, 90, 90, 7],
+    [255, 0, 0, 255],
+  ];
+
+  it('reduces S Alpha to each pixel alpha mapped through the table, whatever its colour', () => {
+    // Alphas 30, 0, 7 and 255 map to 100 + 15, 100 + 0, 100 + 3 and 100 + 127.
+    expect(reduced(PIXELS, HALVING, false)).toStrictEqual([115, 100, 103, 227]);
+  });
+
+  it('reduces S Luminosity to each pixel luminosity mapped through the table, whatever its alpha', () => {
+    // ISO 32000-1:2008, 11.5.3: ⌊(30 R + 59 G + 11 B + 50) / 100⌋ gives ⌊7,190 / 100⌋ = 71, ⌊15,095 / 100⌋ = 150, ⌊9,050 / 100⌋ = 90 and ⌊7,700 / 100⌋ = 77, which map to 100 + 35, 100 + 75, 100 + 45 and 100 + 38.
+    expect(reduced(PIXELS, HALVING, true)).toStrictEqual([135, 175, 145, 138]);
+  });
+
+  it('gives pure red, green and blue the weights 30, 59 and 11 rounded half up, and every grey its own value', () => {
+    // Red ⌊(7,650 + 50) / 100⌋ = 77, where flooring 76.5 would give 76; green ⌊(15,045 + 50) / 100⌋ = 150; blue ⌊(2,805 + 50) / 100⌋ = 28; a grey g gives ⌊(100 g + 50) / 100⌋ = g.
+    const pixels: ReadonlyArray<Pixel> = [
+      [255, 0, 0, 255],
+      [0, 255, 0, 255],
+      [0, 0, 255, 255],
+      [0, 0, 0, 255],
+      [1, 1, 1, 255],
+      [128, 128, 128, 255],
+      [254, 254, 254, 255],
+      [255, 255, 255, 255],
+    ];
+    expect(reduced(pixels, IDENTITY, true)).toStrictEqual([77, 150, 28, 0, 1, 128, 254, 255]);
+  });
+});
+
+// A registry over a memory of 1,000 bytes.
+const registry = () => {
+  const memory = new RenderMemory({ maxPixels: 100, maxRenderBytes: 1000 });
+  return { memory, masks: new SoftMasks(memory) };
+};
+
+describe('SoftMasks', () => {
+  it('reserves what it holds on the render memory, up to the limit and not one byte past it, holding nothing it is refused', () => {
+    const { memory, masks } = registry();
+    const first = softMask('Alpha');
+    const refused = softMask('Luminosity');
+    const last = softMask('Luminosity');
+    masks.hold(1, first, 300);
+    expect(() => {
+      masks.hold(2, refused, 701);
+    }).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+    expect(() => {
+      masks.hold(2, refused, 701);
+    }).toThrow(ResourceLimitError);
+    expect({ used: memory.usedBytes, size: masks.size, refused: masks.stateOf(refused) }).toStrictEqual({ used: 300, size: 1, refused: undefined });
+    masks.hold(3, last, 700);
+    expect({ used: memory.usedBytes, size: masks.size, first: masks.stateOf(first), last: masks.stateOf(last) }).toStrictEqual({
+      used: 1000,
+      size: 2,
+      first: { kind: 'building' },
+      last: { kind: 'building' },
+    });
+  });
+
+  it('gives the coverage a mask is kept with as its state, and keeps nothing for a sequence it does not hold', () => {
+    const { memory, masks } = registry();
+    const mask = softMask('Luminosity');
+    const values = coverage([12, 200, 7], 31);
+    masks.hold(4, mask, 259);
+    masks.keep(5, coverage([1], 2));
+    expect(masks.stateOf(mask)).toStrictEqual({ kind: 'building' });
+    masks.keep(4, values);
+    expect({ state: masks.stateOf(mask), used: memory.usedBytes, size: masks.size }).toStrictEqual({
+      state: { kind: 'built', coverage: values },
+      used: 259,
+      size: 1,
+    });
+  });
+
+  it('releases what a mask that fails holds, and keeps it as failed with its reason until it is dropped', () => {
+    const { memory, masks } = registry();
+    const held = softMask('Alpha');
+    const never = softMask('Alpha');
+    masks.hold(6, held, 410);
+    masks.hold(7, softMask('Alpha'), 90);
+    masks.fail(6, held, 'max-render-bytes');
+    // A mask that fails before anything is held, as one refused at its begin, holds nothing either.
+    masks.fail(8, never, undefined);
+    expect({ used: memory.usedBytes, size: masks.size, held: masks.stateOf(held), never: masks.stateOf(never) }).toStrictEqual({
+      used: 90,
+      size: 3,
+      held: { kind: 'failed', reason: 'max-render-bytes' },
+      never: { kind: 'failed', reason: undefined },
+    });
+    masks.drop(6);
+    expect({ used: memory.usedBytes, size: masks.size, held: masks.stateOf(held) }).toStrictEqual({ used: 90, size: 2, held: undefined });
+  });
+
+  it('releases and forgets the mask a drop names, leaving the others, and does nothing for a sequence it does not hold', () => {
+    const { memory, masks } = registry();
+    const dropped = softMask('Alpha');
+    const kept = softMask('Luminosity');
+    masks.hold(9, dropped, 120);
+    masks.hold(10, kept, 340);
+    masks.keep(10, coverage([5], 6));
+    masks.drop(11);
+    expect({ used: memory.usedBytes, size: masks.size }).toStrictEqual({ used: 460, size: 2 });
+    masks.drop(9);
+    expect({ used: memory.usedBytes, size: masks.size, dropped: masks.stateOf(dropped), kept: masks.stateOf(kept) }).toStrictEqual({
+      used: 340,
+      size: 1,
+      dropped: undefined,
+      kept: { kind: 'built', coverage: coverage([5], 6) },
+    });
+    masks.drop(9);
+    expect({ used: memory.usedBytes, size: masks.size }).toStrictEqual({ used: 340, size: 1 });
+  });
+
+  it('releases and forgets every mask at once', () => {
+    const { memory, masks } = registry();
+    const all = [softMask('Alpha'), softMask('Luminosity'), softMask('Alpha')] as const;
+    masks.hold(12, all[0], 100);
+    masks.hold(13, all[1], 200);
+    masks.keep(13, coverage([9], 0));
+    masks.hold(14, all[2], 300);
+    masks.hold(15, softMask('Alpha'), 400);
+    masks.fail(14, all[2], undefined);
+    masks.release();
+    expect({ used: memory.usedBytes, size: masks.size, states: all.map(mask => masks.stateOf(mask)) }).toStrictEqual({
+      used: 0,
+      size: 0,
+      states: [undefined, undefined, undefined],
+    });
+  });
+
+  it('follows the latest begin of a mask object begun twice, and forgets it only once that begin is dropped', () => {
+    const { memory, masks } = registry();
+    const mask = softMask('Luminosity');
+    const later = coverage([70, 80], 90);
+    masks.hold(15, mask, 150);
+    masks.keep(15, coverage([10], 20));
+    masks.hold(16, mask, 250);
+    masks.keep(16, later);
+    expect({ used: memory.usedBytes, size: masks.size, state: masks.stateOf(mask) }).toStrictEqual({
+      used: 400,
+      size: 2,
+      state: { kind: 'built', coverage: later },
+    });
+    masks.drop(15);
+    expect({ used: memory.usedBytes, size: masks.size, state: masks.stateOf(mask) }).toStrictEqual({
+      used: 250,
+      size: 1,
+      state: { kind: 'built', coverage: later },
+    });
+    masks.drop(16);
+    expect({ used: memory.usedBytes, size: masks.size, state: masks.stateOf(mask) }).toStrictEqual({ used: 0, size: 0, state: undefined });
+  });
+});
+
+const form = (number: number, dictionary: string, content: string, box: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[${box}]${dictionary}`, content),
+});
+
+interface Spec {
+  readonly content: string;
+  readonly resources: string;
+  readonly objects: ReadonlyArray<TestObject>;
+  readonly box: string;
+}
+
+const documentOf = ({ content, resources, objects, box }: Spec) =>
+  loadDocument(textPdfBytes({ pages: [{ content, resources, entries: `/CropBox[${box}]` }], objects }));
+
+const render = (spec: Spec, options: RenderPageOptions = {}): RenderedPage => renderPage(documentOf(spec), 0, { size: PPI_72, ...options });
+
+// The page's rows, top to bottom, each as its pixels' bytes.
+const rowsOf = (page: RenderedPage): Array<Array<number>> =>
+  Array.from({ length: page.height }, (_, index) => Array.from(page.rgba.subarray(index * page.width * 4, (index + 1) * page.width * 4)));
+
+// A row of runs, each a count of pixels in one colour.
+const across = (...runs: ReadonlyArray<readonly [count: number, pixel: Pixel]>): Array<number> =>
+  runs.flatMap(([count, pixel]) => Array.from({ length: count }, () => pixel).flat());
+
+// Opaque red over white through coverage 255 multiplied by mask value m: ⌊(255 m + 127) / 255⌋ = m, so green and blue are 255 × (65,025 − 255 m) / 65,025 = 255 − m.
+const redAt = (m: number): Pixel => [255, 255 - m, 255 - m, 255];
+
+const WHITE: Pixel = [255, 255, 255, 255];
+const BLUE: Pixel = [0, 0, 255, 255];
+
+// The transfer function 1 − x, whose table maps k to 255 − k.
+const INVERTED = '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>';
+
+// The page is 10 by 6 points, one pixel a point, device row r covering y 5 − r to 6 − r, and the mask's group has the BBox [1 2 5 5]: columns 1 to 4 of rows 1 to 3. Its content paints grey 0.2 over y 0 to 3, which the BBox cuts to columns 1 to 4 of row 3, and grey 0.4 over columns 1 and 2 from y 3 to 6, which it cuts to rows 1 and 2; columns 3 and 4 of rows 1 and 2 keep the backdrop.
+// ISO 32000-1:2008, 11.6.5.2: inside the BBox the mask is the transfer function of the luminosity of the group drawn over the backdrop BC; outside it, the transfer function of the backdrop's luminosity.
+// In DeviceGray grey g is the sRGB byte round(255 g) in each component, whose luminosity is itself: 0.2 is 51, 0.4 is 102 and BC 0.7 is round(178.5) = 179.
+const luminosity = (tr: string): Spec => ({
+  content: '/Sm gs 1 0 0 rg 0 0 10 6 re f',
+  resources: `/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.7]${tr}>>>>>>`,
+  objects: [form(101, '/Group<</S/Transparency/CS/DeviceGray>>', '0.2 g 0 0 10 3 re f 0.4 g 1 3 2 3 re f', '1 2 5 5')],
+  box: '0 0 10 6',
+});
+
+describe('the value of a soft mask outside its group', () => {
+  it('is the luminosity of the backdrop BC outside the BBox of a luminosity mask whose transfer function is the identity', () => {
+    const page = render(luminosity(''));
+    const outside = redAt(179);
+    expect({ rows: rowsOf(page), warnings: page.warnings }).toStrictEqual({
+      rows: [
+        across([10, outside]),
+        across([1, outside], [2, redAt(102)], [7, outside]),
+        across([1, outside], [2, redAt(102)], [7, outside]),
+        across([1, outside], [4, redAt(51)], [5, outside]),
+        across([10, outside]),
+        across([10, outside]),
+      ],
+      warnings: [],
+    });
+  });
+
+  it('is the transfer function of the luminosity of BC outside the BBox of a luminosity mask, 255 − 179 = 76 for 1 − x', () => {
+    const page = render(luminosity(`/TR ${INVERTED}`));
+    const outside = redAt(76);
+    expect({ rows: rowsOf(page), warnings: page.warnings }).toStrictEqual({
+      rows: [
+        across([10, outside]),
+        across([1, outside], [2, redAt(153)], [7, outside]),
+        across([1, outside], [2, redAt(153)], [7, outside]),
+        across([1, outside], [4, redAt(204)], [5, outside]),
+        across([10, outside]),
+        across([10, outside]),
+      ],
+      warnings: [],
+    });
+  });
+
+  it('is the transfer function of 0 outside the BBox of an alpha mask, so that under 1 − x the paint shows whole there', () => {
+    // The group paints opaque black over y 0 to 3, cut to columns 1 to 4 of row 3, and then black at ca 0.4, alpha round(0.4 × 255) = 102, over columns 1 and 2 of rows 1 and 2. Inside the BBox an alpha a gives 255 − a: 0 under the opaque black, which hides the red, 153 under the black at 0.4, and 255 where nothing was painted; outside it, 255 − 0 = 255.
+    const page = render({
+      content: '/Sm gs 1 0 0 rg 0 0 10 6 re f',
+      resources: `/ExtGState<</Sm<</SMask<</S/Alpha/G 101 0 R/TR ${INVERTED}>>>>>>`,
+      objects: [form(101, '/Group<</S/Transparency>>/Resources<</ExtGState<</Light<</ca 0.4>>>>>>', '0 g 0 0 10 3 re f /Light gs 1 3 2 3 re f', '1 2 5 5')],
+      box: '0 0 10 6',
+    });
+    const red = redAt(255);
+    expect({ rows: rowsOf(page), warnings: page.warnings }).toStrictEqual({
+      rows: [
+        across([10, red]),
+        across([1, red], [2, redAt(153)], [7, red]),
+        across([1, red], [2, redAt(153)], [7, red]),
+        across([1, red], [4, WHITE], [5, red]),
+        across([10, red]),
+        across([10, red]),
+      ],
+      warnings: [],
+    });
+  });
+});
+
+// A page 50 by 20 points, 1,000 pixels at 72 pixels an inch, whose luminosity mask's group paints grey 0.6 over the whole page, and under which red is painted over the whole page; after Q restores a state without the mask, blue is painted over columns 0 to 9.
+const FULL_PAGE: Spec = {
+  content: 'q /Sm gs 1 0 0 rg 0 0 50 20 re f Q 0 0 1 rg 0 0 10 20 re f',
+  resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>>>',
+  objects: [form(101, '/Group<</S/Transparency/CS/DeviceGray>>', '0.6 g 0 0 50 20 re f', '0 0 50 20')],
+  box: '0 0 50 20',
+};
+
+// Renders `spec` and gives the call's render memory, read after the call, which is also after it throws.
+const observed = (spec: Spec, options: RenderPageOptions) => {
+  const document = documentOf(spec);
+  const memories: Array<RenderMemory> = [];
+  const call = (): RenderedPage =>
+    renderPageObserved(document, 0, { size: PPI_72, ...options }, memory => {
+      memories.push(memory);
+    });
+  return { call, used: (): Array<number> => memories.map(memory => memory.usedBytes), peak: (): Array<number> => memories.map(memory => memory.peakBytes) };
+};
+
+describe('the render bytes a soft mask is granted', () => {
+  // The mask's box is the page, 1,000 pixels. Its frame is granted only with 4 × 1,000 + 256 free for its buffer and record, 1,000 + 256 for the byte a pixel and the record it is kept in, and 9 × 1,000 + 1,288 for a rectangle filled over the whole box: 14 × 1,000 + 256 + 256 + 1,288 = 15,800. Nothing else is reserved when it begins, since the page has no clip and the mask's BBox clip is a rectangle, which holds no mask.
+  // Grey 0.6 is the byte 153 and its luminosity 153, so the red is drawn at 153 of 255: green and blue 255 − 153 = 102.
+  const GRANTED = 15_800;
+
+  it('builds the mask at the least maxRenderBytes that grants its frame, and gives back every byte', () => {
+    const scene = observed(FULL_PAGE, { maxRenderBytes: GRANTED });
+    const page = scene.call();
+    expect({ rows: rowsOf(page), warnings: page.warnings, used: scene.used() }).toStrictEqual({
+      rows: Array.from({ length: 20 }, () => across([10, BLUE], [40, redAt(153)])),
+      warnings: [],
+      used: [0],
+    });
+  });
+
+  it('draws the paints under the mask unmasked one byte under, with one warning naming the limit, and draws on after it', () => {
+    const scene = observed(FULL_PAGE, { maxRenderBytes: GRANTED - 1 });
+    const page = scene.call();
+    expect({ rows: rowsOf(page), warnings: page.warnings, used: scene.used() }).toStrictEqual({
+      rows: Array.from({ length: 20 }, () => across([10, BLUE], [40, redAt(255)])),
+      warnings: [
+        {
+          kind: 'transparency-approximated',
+          detail: 'a soft mask is not applied, and the paints under the mask whose group is 101 0 R are drawn unmasked',
+          reason: 'max-render-bytes',
+        },
+      ],
+      used: [0],
+    });
+  });
+});
+
+// The page executes q, gs, rg, re, f, Q, rg, re and f, and the mask's group, drawn at the gs, 0.6 g, re and f: 12 operations.
+const throwsAt = (maxOperations: number) => {
+  const scene = observed(FULL_PAGE, { maxOperations });
+  expect(scene.call).toThrow(ResourceLimitError);
+  expect(scene.call).toThrow(expect.objectContaining({ reason: 'max-operations' }));
+  return { used: scene.used(), peak: scene.peak() };
+};
+
+describe('the render bytes a soft mask holds once the call ends', () => {
+  it('holds nothing after a call whose mask is built, kept and dropped, at the maxOperations of its 12 operations, one more than ends it', () => {
+    expect(throwsAt(11).used).toStrictEqual([0, 0]);
+    const scene = observed(FULL_PAGE, { maxOperations: 12 });
+    const page = scene.call();
+    expect({ rows: rowsOf(page), used: scene.used() }).toStrictEqual({
+      rows: Array.from({ length: 20 }, () => across([10, BLUE], [40, redAt(153)])),
+      used: [0],
+    });
+  });
+
+  it('holds nothing after a limit ends the page while the mask group is drawn', () => {
+    // The third operation is the group's 0.6 g or re, whichever order the gs and the group are counted in. The mask's frame, 4 × 1,000 + 256 bytes, and its kept bytes, 1,000 + 256, are held then, and the group's fill has held nothing yet: the most held is 5,512.
+    expect(throwsAt(2)).toStrictEqual({ used: [0, 0], peak: [5512, 5512] });
+  });
+
+  it('holds nothing after a limit ends the page while the mask is kept and not yet dropped', () => {
+    // The eighth operation is the f under the mask, after the mask's group has ended and before Q drops the mask; the most held, while the group's fill was drawn, is what a whole call holds at most.
+    const whole = observed(FULL_PAGE, {});
+    whole.call();
+    const [peak] = whole.peak();
+    expect(throwsAt(7)).toStrictEqual({ used: [0, 0], peak: [peak, peak] });
+  });
+});
+
+// C's contour runs between (0, 0) and (300, 0) in 12,000 quadratic arches whose off-curve point is (150, 600), drawn back over each other, so the glyph encloses no area; A is a box 300 by 200 units, 4 flattened segments, and B a contour of 3 points on one line, 3 flattened segments.
+const ARCHES = Array.from({ length: 12_000 }, (_, index): ReadonlyArray<readonly [number, number, boolean]> => [
+  [index % 2 === 0 ? 0 : 300, 0, true],
+  [150, 600, false],
+]).flat();
+
+const PROGRAM = syntheticTrueType({
+  name: 'Clip',
+  unitsPerEm: 1000,
+  glyphs: [
+    { advance: 500 },
+    { advance: 300, box: [0, 0, 300, 200] },
+    {
+      advance: 300,
+      box: [0, 100, 300, 100],
+      contours: [
+        [
+          [0, 100, true],
+          [300, 100, true],
+          [150, 100, true],
+        ],
+      ],
+    },
+    { advance: 300, box: [0, 0, 300, 300], contours: [ARCHES] },
+  ],
+  characters: [
+    [0x41, 1],
+    [0x42, 2],
+    [0x43, 3],
+  ],
+});
+
+const FONT_OBJECTS: ReadonlyArray<TestObject> = [
+  {
+    number: 100,
+    body: '<</Type/Font/Subtype/TrueType/BaseFont/Clip/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 67/Widths[300 300 300]/FontDescriptor 102 0 R>>',
+  },
+  { number: 102, body: '<</Type/FontDescriptor/FontName/Clip/Flags 32/Ascent 800/Descent -200/FontFile2 103 0 R>>' },
+  { number: 103, body: streamBody('', latin1Text(PROGRAM)) },
+];
+
+describe('a text clip built glyph by glyph around a soft mask', () => {
+  // On a 16 by 8 page at 10 points an A is 3 by 2 pixels: A1 at (0.5, 0.5) cuts its edge pixels in half and its corners in quarters, and A2 at (10.5, 0.5) is the same box 10 pixels right; 3 Bs and 16,380 As stacked on whole pixels at (6, 5), each advance cancelled by −3 of character spacing, bring the glyphs to 4 + 9 + 65,520 + 4 = 65,537 segments, one past the 65,536 one path holds, so the clip is built glyph by glyph.
+  // Blue is filled under the clip over columns 0 to 7, then the gs sets a luminosity mask whose group, drawn from the initial clip and its own BBox, paints white: the mask is 255 everywhere, and the clip chain leaves the text clip while the group is drawn. Blue is then filled under the text clip over columns 8 to 15, which builds the text clip again.
+  const LEGEND: ReadonlyMap<string, string> = new Map([
+    ['255,255,255,255', '.'],
+    ['0,0,255,255', 'B'],
+    // Blue at half coverage, 128, over white: 255 − 128 = 127.
+    ['127,127,255,255', 'h'],
+    // Blue at a quarter, 64: 255 − 64 = 191.
+    ['191,191,255,255', 'q'],
+  ]);
+
+  const symbols = (page: RenderedPage): Array<string> =>
+    Array.from({ length: page.height }, (_, y) =>
+      Array.from({ length: page.width }, (_, x) => {
+        const pixel = [...page.rgba.subarray((y * page.width + x) * 4, (y * page.width + x) * 4 + 4)].join();
+        return LEGEND.get(pixel) ?? `[${pixel}]`;
+      }).join(''),
+    );
+
+  it('reports the clip once when the paint after the mask builds it again', () => {
+    const clip = `BT /F1 10 Tf 7 Tr 1 0 0 1 0.5 0.5 Tm (A) Tj 1 0 0 1 6 5 Tm -3 Tc (BBB${'A'.repeat(16_380)}) Tj 0 Tc 1 0 0 1 10.5 0.5 Tm (A) Tj ET`;
+    const page = render({
+      content: `${clip} 0 0 1 rg 0 0 8 8 re f /Sm gs 8 0 8 8 re f`,
+      resources: '/Font<</F1 100 0 R>>/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>>>',
+      objects: [...FONT_OBJECTS, form(101, '/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 16 8 re f', '0 0 16 8')],
+      box: '0 0 16 8',
+    });
+    expect({ warnings: page.warnings, rows: symbols(page) }).toStrictEqual({
+      warnings: [
+        {
+          kind: 'clip-approximated',
+          detail:
+            'text clip number 1 built glyph by glyph on the page: its 16385 glyphs flatten to more than 65536 segments together, so glyphs sharing a pixel can leave a seam or cover it more than their area, and opposite windings do not cancel',
+          reason: 'render-path-segments',
+        },
+      ],
+      rows: [
+        '................',
+        '......BBB.......',
+        '......BBB.......',
+        '................',
+        '................',
+        'qhhq......qhhq..',
+        'hBBh......hBBh..',
+        'qhhq......qhhq..',
+      ],
+    });
+  });
+});
