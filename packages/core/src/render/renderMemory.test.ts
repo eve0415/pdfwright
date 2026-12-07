@@ -102,3 +102,21 @@ it('keeps the most bytes reserved at once, through releases and a refusal', () =
   // The peak is the 90 bytes of 40 and 50 held together, not the 70 before nor the 101 refused.
   expect([memory.usedBytes, memory.peakBytes]).toStrictEqual([0, 90]);
 });
+
+it('ensures bytes up to what is left beside the reservations and refuses one byte more, counting nothing either way', () => {
+  const memory = new RenderMemory({ maxRenderBytes: 30 });
+  memory.reserve(12);
+  memory.ensure(18);
+  expect(memory.usedBytes).toBe(12);
+  expect(memory.peakBytes).toBe(12);
+  const over = (): void => {
+    memory.ensure(19);
+  };
+  expect(over).toThrow(ResourceLimitError);
+  expect(over).toThrow(expect.objectContaining({ reason: 'max-render-bytes' }));
+  expect(memory.usedBytes).toBe(12);
+  expect(memory.peakBytes).toBe(12);
+  expect(() => {
+    memory.ensure(-1);
+  }).toThrow(RangeError);
+});
