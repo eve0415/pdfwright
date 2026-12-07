@@ -15,7 +15,7 @@ import {
   compositeKnockoutIn,
   compositeLayer,
 } from '../composite.ts';
-import { bandPixels } from '../path.ts';
+import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
 /** The bytes a buffered frame's record is reserved at beside its pixels. */
 export const RECORD_BYTES = 256;
@@ -23,8 +23,14 @@ export const RECORD_BYTES = 256;
 /** The processed bytes charged for each frame that takes a buffer, before its clip is looked up: its record, its reservation and the lookup. */
 export const FRAME_CHARGE_BYTES = 256;
 
-/** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves, which a buffer is granted only with free beside it over its whole box; the records of the fill's path are not among them, so a fill near the whole box can still be refused at that margin. */
+/** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves, which a buffer is granted only with free beside it over its whole box, with FILL_RECORD_BYTES more. */
 export const FILL_HEADROOM_BYTES = 9;
+
+/**
+ * The most bytes the records of a rectangle filled over a whole box hold, which a buffer is granted only with free beside its FILL_HEADROOM_BYTES a pixel: 1,288, the four points and five records of its path (4 × SUBPATH_POINT_BYTES + 5 × SUBPATH_RECORD_BYTES), held while it is flattened, and its flattened subpath and the three points it keeps (FLAT_SUBPATH_BYTES + 3 × HELD_SEGMENT_BYTES), held while it is scanned.
+ * A fill of more segments holds more, so it can still be refused inside a buffer granted at that margin.
+ */
+export const FILL_RECORD_BYTES: number = 4 * SUBPATH_POINT_BYTES + 5 * SUBPATH_RECORD_BYTES + FLAT_SUBPATH_BYTES + 3 * HELD_SEGMENT_BYTES;
 
 /** An alpha constant clamped to 0 to 1, the domain over which ISO 32000-1:2008, Table 58 defines its effect; a value that is not a number is 0. */
 export const clampAlpha = (alpha: number): number => (alpha > 0 ? Math.min(alpha, 1) : 0);
@@ -174,13 +180,13 @@ export class Frames {
   }
 
   /**
-   * A group's buffer over `box`, composited back at `alpha` from 0 to 255: granted only when its four bytes a pixel and its record fit on the render memory with FILL_HEADROOM_BYTES a pixel still free beside them, then reserved, its pixels charged as composited, and allocated fully transparent.
+   * A group's buffer over `box`, composited back at `alpha` from 0 to 255: granted only when its four bytes a pixel and its record fit on the render memory with FILL_HEADROOM_BYTES a pixel and FILL_RECORD_BYTES still free beside them, then reserved, its pixels charged as composited, and allocated fully transparent.
    * Throws ResourceLimitError `max-render-bytes` when the memory refuses, having reserved nothing, and releases its reservation when anything after it throws.
    */
   groupEntry(box: Bounds, alpha: number): FrameEntry {
     const pixels = bandPixels(box);
     const reserved = 4 * pixels + RECORD_BYTES;
-    this.memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels);
+    this.memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
     this.memory.reserve(reserved);
     try {
       this.charges.cells(pixels);
