@@ -440,18 +440,15 @@ export class PageDrawer {
       outside = table[luminosityByte(backdrop[0], backdrop[1], backdrop[2])] ?? 0;
     }
     // Every paint and group the mask applies to lies inside the clip in force at the gs that set it, and nothing of its group lies outside the group's own clip.
-    const where = chain.clipFor(event.clip);
-    if (where === 'failed') {
-      masks.fail(sequence, mask, chain.failureOf(event.clip));
-      return DISCARD;
+    let box = frames.box;
+    for (const node of [event.clip, event.state.drawClip]) {
+      const clip = chain.clipFor(node);
+      if (clip === 'failed') {
+        masks.fail(sequence, mask, chain.failureOf(node));
+        return DISCARD;
+      }
+      box = intersectBounds(box, clipBounds(clip));
     }
-    const bounds = clipBounds(where);
-    const own = chain.clipFor(event.state.drawClip);
-    if (own === 'failed') {
-      masks.fail(sequence, mask, chain.failureOf(event.state.drawClip));
-      return DISCARD;
-    }
-    const box = intersectBounds(intersectBounds(bounds, clipBounds(own)), frames.box);
     const build: MaskBuild = { mask, begin: sequence, luminosity, table, outside, backdrop, colourMode };
     if (bandPixels(box) === 0) {
       currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
