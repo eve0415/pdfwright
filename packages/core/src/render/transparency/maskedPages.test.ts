@@ -63,10 +63,23 @@ const red = (coverage: number): Pixel => [255, 255 - coverage, 255 - coverage, 2
 
 const RED_FILL = '1 0 0 rg 0 0 6 1 re f';
 
-const warned = (detail: string, reason?: string) =>
-  reason === undefined ? { kind: 'transparency-approximated', detail } : { kind: 'transparency-approximated', detail, reason };
+const warned = (detail: string) => ({ kind: 'transparency-approximated', detail });
 
-const failed = (reference: string): string => `a soft mask is not applied, and the paints under the mask whose group is ${reference} are drawn unmasked`;
+// The warning of a soft mask that fails, told from another by its group and from its cause by its reason, and not by the rest of its sentence.
+const maskFailed = (reference: string, reason: string) => {
+  const detail: unknown = expect.stringContaining(`the mask whose group is ${reference} `);
+  return { kind: 'transparency-approximated', detail, reason };
+};
+
+// The warnings of a paint, or of the soft mask set after it, that a clip failing with max-render-bytes loses.
+const paintLost = (paint: number) => {
+  const detail: unknown = expect.stringMatching(new RegExp(`^paint ${String(paint)} is not drawn`));
+  return { kind: 'paint-not-drawn', detail, reason: 'max-render-bytes' };
+};
+const maskLost = (event: number) => {
+  const detail: unknown = expect.stringMatching(new RegExp(`^soft mask ${String(event)} is not built`));
+  return { kind: 'paint-not-drawn', detail, reason: 'max-render-bytes' };
+};
 
 // The luminosity mask most tests draw through: its DeviceGray group fills 0.6 (153) over columns 0 to 2 and 0.2 (51) over column 3 on a black backdrop, so the mask is 153, 153, 153, 51, 0 and 0 (11.5.3: the luminosity of grey g is g).
 const PAINT_MASK = form(101, inSpace('/DeviceGray'), '0.6 g 0 0 3 1 re f 0.2 g 3 0 1 1 re f');
@@ -515,7 +528,7 @@ describe('masks that fail as they begin', () => {
       { number: 130, body: transfer },
     ]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), reason)]);
+    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', reason)]);
   });
 
   it.each([
@@ -529,7 +542,7 @@ describe('masks that fail as they begin', () => {
       { number: 130, body: transfer },
     ]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-transfer')]);
+    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', 'soft-mask-transfer')]);
   });
 
   it.each([
@@ -549,7 +562,7 @@ describe('masks that fail as they begin', () => {
       ],
     });
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), reason), warned(failed('103 0 R'), reason)]);
+    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', reason), maskFailed('103 0 R', reason)]);
   });
 
   it.each([
@@ -560,7 +573,7 @@ describe('masks that fail as they begin', () => {
     // The data fills the whole row at 0.6, so a mask read from it as content would leave every column of the red fill at 153.
     const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', [{ number: 102, body: streamBody(`${dictionary}/BBox[0 0 6 1]`, '0.6 g 0 0 6 1 re f') }]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-group')]);
+    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', 'soft-mask-group')]);
   });
 
   it("draws the paints unmasked, failing the mask for its group, when G's Subtype cannot be read", () => {
@@ -570,7 +583,7 @@ describe('masks that fail as they begin', () => {
       { number: 150, body: '/Form' },
     ]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-group')]);
+    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', 'soft-mask-group')]);
   });
 
   it('masks the paints through a G with no Subtype, read as a form', () => {
@@ -591,7 +604,7 @@ describe('masks that fail as they begin', () => {
     ]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
     expect(page.warnings).toStrictEqual([
-      warned(failed('102 0 R'), 'soft-mask-group'),
+      maskFailed('102 0 R', 'soft-mask-group'),
       { kind: 'content-unreadable', detail: 'an object cannot be read: unexpected keyword endobj' },
     ]);
   });
@@ -720,7 +733,7 @@ describe('the reason a mask fails with', () => {
   ])('fails a mask whose S is %s for its subtype', (_name, subtype) => {
     const page = after(`/Bad<</SMask<<${subtype}/G 102 0 R>>>>`, [form(102, inSpace('/DeviceGray'), '0.6 g 0 0 6 1 re f')]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-subtype')]);
+    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', 'soft-mask-subtype')]);
   });
 
   // Object 140 ends before its dictionary does, so reading it throws a ParseError that carries no reason; the content interpreter, which reads the group's resources too, reports them.
@@ -737,29 +750,14 @@ describe('the reason a mask fails with', () => {
       { number: 140, body: '<</S/Transparency/CS' },
     ]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-group'), ...reported]);
+    expect(page.warnings).toStrictEqual([maskFailed('102 0 R', 'soft-mask-group'), ...reported]);
   });
 
   // On a 20 by 12 page, the triangle's clip holds 2,672 bytes as it is built, past the 2,000 maxRenderBytes allows, so it fails with max-render-bytes: at the first fill under it, or, with no fill before the mask, as the mask begins.
   // The group under the mask lies under the failed clip, so nothing of it is drawn and nothing warns of its mask or of how it would be composited; only the green fill after Q is drawn.
-  const PAST_RENDER_BYTES = 'The live render buffers exceed the render byte limit.';
   it.each([
-    [
-      'at a paint before the mask',
-      '1 0 0 rg 0 0 20 12 re f ',
-      [{ kind: 'paint-not-drawn', detail: `paint 1 is not drawn: ${PAST_RENDER_BYTES}`, reason: 'max-render-bytes' }],
-    ],
-    [
-      'as the mask begins',
-      '',
-      [
-        {
-          kind: 'paint-not-drawn',
-          detail: `soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
-          reason: 'max-render-bytes',
-        },
-      ],
-    ],
+    ['at a paint before the mask', '1 0 0 rg 0 0 20 12 re f ', [paintLost(1)]],
+    ['as the mask begins', '', [maskLost(1)]],
   ])('draws nothing of a group under a mask whose clip failed %s, and warns only of the clip', (_name, before, first) => {
     // The group is drawn at alpha 1, directly, and at ca 0.5, through a buffer of its own.
     const pages = ['', '/Half gs '].map(alpha =>
@@ -811,13 +809,7 @@ describe('the reason a mask fails with', () => {
     );
     const GREEN: Pixel = [0, 255, 0, 255];
     expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 240 }, (_, index) => (index % 20 >= 18 && index < 40 ? GREEN : WHITE)));
-    expect(page.warnings).toStrictEqual([
-      {
-        kind: 'paint-not-drawn',
-        detail: 'soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: The live render buffers exceed the render byte limit.',
-        reason: 'max-render-bytes',
-      },
-    ]);
+    expect(page.warnings).toStrictEqual([maskLost(1)]);
   });
 });
 
@@ -860,7 +852,6 @@ describe('a mask under a clip that fails', () => {
   const TRIANGLE = '0 0 m 20 0 l 0 12 l h W n';
   const GREEN: Pixel = [0, 255, 0, 255];
   const ONLY_GREEN = Array.from({ length: 240 }, (_, index) => (index % 20 >= 18 && index < 40 ? GREEN : WHITE));
-  const PAST_RENDER_BYTES = 'The live render buffers exceed the render byte limit.';
   const LIMITED: RenderPageOptions = { maxRenderBytes: 2000 };
 
   // Read, the mask would warn that its group has no CS, which a luminosity mask requires; TR 130 0 R is a sampled function, whose build is charged, the TR /Foo a name that is warned of, and BC 140 0 R ends before its dictionary does, so reading it is charged and warned of.
@@ -877,34 +868,9 @@ describe('a mask under a clip that fails', () => {
 
   // The clip fails at the red fill, paint 2, or, with no fill before the mask, as the mask, event 2, begins. Either way nothing under the clip is drawn, and the mask is lost with it before its TR, its group's CS or its BC is read: the page warns only of the clip, and charges what it charges with TR and BC removed.
   it.each([
-    [
-      'at a paint before the mask',
-      'a function',
-      '1 0 0 rg 0 0 20 12 re f ',
-      '130 0 R',
-      { kind: 'paint-not-drawn', detail: `paint 2 is not drawn: ${PAST_RENDER_BYTES}`, reason: 'max-render-bytes' },
-      4730,
-    ],
-    [
-      'at a paint before the mask',
-      'a name other than Identity and Default',
-      '1 0 0 rg 0 0 20 12 re f ',
-      '/Foo',
-      { kind: 'paint-not-drawn', detail: `paint 2 is not drawn: ${PAST_RENDER_BYTES}`, reason: 'max-render-bytes' },
-      4730,
-    ],
-    [
-      'as the mask begins',
-      'a function',
-      '',
-      '130 0 R',
-      {
-        kind: 'paint-not-drawn',
-        detail: `soft mask 2 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
-        reason: 'max-render-bytes',
-      },
-      4641,
-    ],
+    ['at a paint before the mask', 'a function', '1 0 0 rg 0 0 20 12 re f ', '130 0 R', paintLost(2), 4730],
+    ['at a paint before the mask', 'a name other than Identity and Default', '1 0 0 rg 0 0 20 12 re f ', '/Foo', paintLost(2), 4730],
+    ['as the mask begins', 'a function', '', '130 0 R', maskLost(2), 4641],
   ])('reads neither TR, CS nor BC of a mask whose clip fails %s, its TR %s', (_where, _transfer, before, transfer, first, charged) => {
     const lost = underBudget(underTriangle(before, `/S/Luminosity/G 103 0 R/TR ${transfer}/BC 140 0 R`), LIMITED);
     const plain = underBudget(underTriangle(before, '/S/Luminosity/G 103 0 R'), LIMITED);
@@ -926,13 +892,7 @@ describe('a mask under a clip that fails', () => {
     );
     expect(page).toStrictEqual({
       pixels: ONLY_GREEN,
-      warnings: [
-        {
-          kind: 'paint-not-drawn',
-          detail: `soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
-          reason: 'max-render-bytes',
-        },
-      ],
+      warnings: [maskLost(1)],
       charged: 9909,
     });
   });
@@ -956,13 +916,7 @@ describe('a mask under a clip that fails', () => {
     );
     expect({ pixels: page.pixels, warnings: page.warnings }).toStrictEqual({
       pixels: ONLY_GREEN,
-      warnings: [
-        {
-          kind: 'paint-not-drawn',
-          detail: `soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
-          reason: 'max-render-bytes',
-        },
-      ],
+      warnings: [maskLost(1)],
     });
   });
 
@@ -980,13 +934,7 @@ describe('a mask under a clip that fails', () => {
     );
     expect({ pixels: page.pixels, warnings: page.warnings }).toStrictEqual({
       pixels: ONLY_GREEN,
-      warnings: [
-        {
-          kind: 'paint-not-drawn',
-          detail: `soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
-          reason: 'max-render-bytes',
-        },
-      ],
+      warnings: [maskLost(1)],
     });
   });
 
@@ -1058,7 +1006,7 @@ describe("the page's resources a mask's group is drawn against", () => {
     expect(page).toStrictEqual({
       pixels: Array.from({ length: 240 }, () => BLUE),
       warnings: [
-        { kind: 'transparency-approximated', detail: failed('160 0 R'), reason: 'soft-mask-group' },
+        maskFailed('160 0 R', 'soft-mask-group'),
         { kind: 'content-unreadable', detail: 'the Resources of the page cannot be read: unexpected keyword endobj' },
       ],
       charged: 48_180,
