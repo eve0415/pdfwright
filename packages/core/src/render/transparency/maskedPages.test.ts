@@ -906,6 +906,35 @@ describe('a mask under a clip that fails', () => {
     });
   });
 
+  // S /Foo is neither Alpha nor Luminosity, and G 104 is an image, whose Subtype is not Form, so either fails the mask once it is read, and the group under it would be warned of as drawn unmasked. The clip in force at the gs is looked up before both and fails as the mask begins, so the mask is lost with it: the fill and the groups under it, at alpha 1 and 0.5, draw nothing, and the page warns only of the clip, under the mask's begin event.
+  it.each([
+    ['an S that is neither Alpha nor Luminosity', '/S/Foo/G 102 0 R'],
+    ['a group whose Subtype is not Form', '/S/Luminosity/G 104 0 R'],
+  ])('looks up the clip in force at the gs before it reads %s', (_what, mask) => {
+    const page = underBudget(
+      {
+        content: `q ${TRIANGLE} /M gs 0 0 1 rg 0 0 20 12 re f /H Do /Half gs /H Do Q 0 1 0 rg 18 10 2 2 re f`,
+        resources: `/ExtGState<</M<</SMask<<${mask}>>>>/Half<</ca 0.5>>>>/XObject<</H 103 0 R>>`,
+        objects: [
+          form(102, inSpace('/DeviceGray'), '0.6 g 0 0 20 12 re f', '0 0 20 12'),
+          form(103, '/Group<</S/Transparency>>', '1 0 1 rg 2 2 8 8 re f', '0 0 20 12'),
+          { number: 104, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', ' ') },
+        ],
+      },
+      LIMITED,
+    );
+    expect({ pixels: page.pixels, warnings: page.warnings }).toStrictEqual({
+      pixels: ONLY_GREEN,
+      warnings: [
+        {
+          kind: 'paint-not-drawn',
+          detail: `soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
+          reason: 'max-render-bytes',
+        },
+      ],
+    });
+  });
+
   it('draws nothing of a group at ca 0 under a mask lost with its clip, and warns only of the clip', () => {
     const page = underBudget(
       {
