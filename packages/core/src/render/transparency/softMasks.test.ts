@@ -5,6 +5,7 @@ import type { RenderedPage, RenderPageOptions } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
@@ -389,6 +390,25 @@ describe('the render bytes a soft mask holds once the call ends', () => {
     whole.call();
     const [peak] = whole.peak();
     expect(throwsAt(7)).toStrictEqual({ used: [0, 0], peak: [peak, peak] });
+  });
+});
+
+describe('masks set and restored in turn', () => {
+  // Ten times, q sets an alpha mask whose group fills columns 0 to 9 of the 20 by 12 page, blue is filled over the page through it and Q restores the state without it. Each mask is dropped at its Q, so the masks held at once stay one, within the 6,000 bytes maxRenderBytes allows, and every one of them is built.
+  it('builds each mask within the render bytes the one before it gave back at its Q', () => {
+    const document = documentOf({
+      content: 'q /M gs 0 0 1 rg 0 0 20 12 re f Q '.repeat(10),
+      resources: '/ExtGState<</M<</SMask<</S/Alpha/G 101 0 R>>>>>>',
+      objects: [form(101, '/Group<</S/Transparency>>', '0 0 10 12 re f', '0 0 20 12')],
+      box: '0 0 20 12',
+    });
+    const budget = createBudget([document]);
+    const page = budget.run(() => renderPage(document, 0, { size: PPI_72, maxRenderBytes: 6000 }));
+    expect({ rows: rowsOf(page), warnings: page.warnings, charged: budget.processedBytes.spent }).toStrictEqual({
+      rows: Array.from({ length: 12 }, () => across([10, BLUE], [10, WHITE])),
+      warnings: [],
+      charged: 20_722,
+    });
   });
 });
 
