@@ -13,7 +13,12 @@
  * - `spotSoftMask` draws a Separation image with an SMask of another size over a fill.
  * - `stencilMask` paints the fill colour through a stencil mask.
  * - `jpegImage` draws a baseline grey JPEG.
+ * - `groupAlpha` draws a pair of overlapping fills in a transparency group at ca 0.3, composited as a unit.
+ * - `nestedGroups` draws a group at ca 0.6 holding a group at ca 0.5 and a group at alpha 1.
+ * - `luminosityMask` draws through a luminosity soft mask with a backdrop colour, a transfer function and a group colour space, over a bounding box smaller than the page.
+ * - `alphaMask` draws through an alpha soft mask whose group paints at three alphas.
+ * - `maskedImages` draws a layer group at ca 0.6 under a luminosity mask holding a DeviceRGB and a DeviceGray image with SMasks, as Illustrator writes it.
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 2;
+export const RENDER_REVISION: number = 3;
