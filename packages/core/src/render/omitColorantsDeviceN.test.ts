@@ -1,0 +1,156 @@
+import type { TestObject } from '../testing/pdfBuilder.ts';
+import type { RenderWarning } from './page/renderWarnings.ts';
+import type { ColorantName } from './renderPage.ts';
+
+import { describe, expect, it } from 'vitest';
+
+import { loadDocument } from '../document/loadDocument.ts';
+import { streamBody } from '../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../testing/textPdf.ts';
+
+import { renderPage } from './renderPage.ts';
+
+// Drawn at 72 pixels per inch, the 4 by 2 point CropBox is 4 by 2 pixels.
+const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
+
+interface Outcome {
+  readonly rgba: Array<number>;
+  readonly warnings: ReadonlyArray<RenderWarning>;
+}
+
+// The page painted green, then filled by `content` with the colour spaces `spaces` as resources.
+const outcome = (content: string, spaces: string, omitColorants?: ReadonlyArray<ColorantName>, objects: ReadonlyArray<TestObject> = []): Outcome => {
+  const bytes = textPdfBytes({
+    pages: [{ content: `0 1 0 rg 0 0 4 2 re f ${content}`, resources: `/ColorSpace<<${spaces}>>`, entries: '/CropBox[0 0 4 2]' }],
+    objects,
+  });
+  const page = renderPage(loadDocument(bytes), 0, omitColorants === undefined ? { size: PPI_72 } : { size: PPI_72, omitColorants });
+  return { rgba: [...page.rgba], warnings: page.warnings };
+};
+
+// Every pixel of the 4 by 2 page in the opaque colour `rgb`.
+const uniform = (rgb: readonly [number, number, number]): Array<number> => Array.from({ length: 8 }, () => [...rgb, 255]).flat();
+
+// Columns 0 and 1 in `left` and columns 2 and 3 in `right`, each opaque, on both rows.
+const halves = (left: readonly [number, number, number], right: readonly [number, number, number]): Array<number> =>
+  Array.from({ length: 8 }, (_, index) => [...(index % 4 < 2 ? left : right), 255]).flat();
+
+const GREEN = [0, 255, 0] as const;
+
+// ISO 32000-1:2008, 7.10.5: a PostScript calculator function over `domain` giving three outputs in 0 to 1.
+const calculator = (domain: string, program: string): string =>
+  `<</FunctionType 4/Domain[${domain}]/Range[0 1 0 1 0 1]/Length ${String(program.length)}>>\nstream\n${program}\nendstream`;
+// Three inputs (a, b, c) giving the DeviceRGB colour (1 − a, 1 − b, 1 − c), each output depending on one input alone.
+const THREE = calculator('0 1 0 1 0 1', '{ 1 exch sub 3 1 roll 1 exch sub 3 1 roll 1 exch sub 3 1 roll }');
+// Two inputs (a, b) giving (1 − a, 1 − b, 1 − b), over the Domain `domain`.
+const two = (domain = '0 1 0 1'): string => calculator(domain, '{ 1 exch sub exch 1 exch sub exch dup }');
+
+// At tints 0.6, 0.4 and 0.2 the three-input space gives (0.4, 0.6, 0.8), so (102, 153, 204); at 0.6 and 0.4 the two-input space gives (0.4, 0.6, 0.6), so (102, 153, 153).
+const DRAWN_THREE = [102, 153, 204] as const;
+const DRAWN_TWO = [102, 153, 153] as const;
+
+// The attributes of an NChannel space whose Process dictionary has the ColorSpace `space` and the Components `components`.
+const process = (space: string, components: string): string => `<</Subtype/NChannel/Process<</ColorSpace ${space}/Components[${components}]>>>>`;
+const RGB = '/Red/Green/Blue';
+const CMYK = '/Cyan/Magenta/Yellow/Black';
+// An ICCBased stream of `n` components with no profile data, which only its N describes here.
+const icc = (number: number, n: number): TestObject => ({ number, body: streamBody(`/N ${String(n)}`, '') });
+
+describe('DeviceN spaces whose components are all named', () => {
+  it('leaves out a space whose every component is named and draws one whose components are not', () => {
+    const spaces = '/N0[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]/N1[/DeviceN[/Third/Fourth]/DeviceRGB 100 0 R]';
+    const objects = [{ number: 100, body: two() }];
+    const content = '/N0 cs 0.6 0.4 scn 0 0 2 2 re f /N1 cs 0.6 0.4 scn 2 0 2 2 re f';
+    expect(outcome(content, spaces, ['Spot', 'Other'], objects)).toStrictEqual({ rgba: halves(GREEN, DRAWN_TWO), warnings: [] });
+    expect(outcome(content, spaces, undefined, objects)).toStrictEqual({ rgba: halves(DRAWN_TWO, DRAWN_TWO), warnings: [] });
+  });
+
+  it('leaves out a space whose every component other than None is named', () => {
+    const spaces = '/N[/DeviceN[/Spot/Other/None]/DeviceRGB 100 0 R]';
+    const objects = [{ number: 100, body: THREE }];
+    expect(outcome('/N cs 0.6 0.4 0.2 scn 0 0 4 2 re f', spaces, ['Spot', 'Other'], objects)).toStrictEqual({ rgba: uniform(GREEN), warnings: [] });
+  });
+
+  it('never counts a component named All as named', () => {
+    // ISO 32000-1:2008, 8.6.6.5 does not allow All in a DeviceN space, so naming it leaves Spot alone named, and the space is drawn with Spot at 0.
+    const spaces = '/N[/DeviceN[/Spot/All]/DeviceRGB 100 0 R]';
+    const objects = [{ number: 100, body: two() }];
+    expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaces, ['Spot', 'All'], objects)).toStrictEqual({ rgba: uniform([255, 153, 153]), warnings: [] });
+  });
+});
+
+describe('DeviceN spaces only some of whose components are named', () => {
+  const spaces = '/N[/DeviceN[/Spot/Other/None]/DeviceRGB 100 0 R]';
+  const objects = [{ number: 100, body: THREE }];
+
+  it.each([
+    ['Spot', [255, 153, 204]],
+    ['Other', [102, 255, 204]],
+  ] as const)('draws the colour the tint transform gives with %s at 0 and the other components as given', (name, rgb) => {
+    // Naming a component sets its tint to 0 before the transform, which leaves the None component's 0.2 as it is: (1 − 0, 0.6, 0.8) or (0.4, 1 − 0, 0.8).
+    expect(outcome('/N cs 0.6 0.4 0.2 scn 0 0 4 2 re f', spaces, [name], objects)).toStrictEqual({ rgba: uniform(rgb), warnings: [] });
+    expect(outcome('/N cs 0.6 0.4 0.2 scn 0 0 4 2 re f', spaces, undefined, objects)).toStrictEqual({ rgba: uniform(DRAWN_THREE), warnings: [] });
+  });
+
+  describe('NChannel spaces', () => {
+    it('draws a space whose RGB Process lists the named component as written, with one warning naming it, and zeroes a named component the Process does not list', () => {
+      // N1 lists Red as a component of DeviceRGB, whose values are in their natural form (ISO 32000-1:2008, 8.6.6.5), so 0 would be full red; N2's Varnish is a spot colorant, which 0 leaves out.
+      const both = `/N1[/DeviceN[/Red/Spot]/DeviceRGB 100 0 R ${process('/DeviceRGB', RGB)}]/N2[/DeviceN[/Varnish/Spot]/DeviceRGB 100 0 R ${process('/DeviceRGB', RGB)}]`;
+      const content = '/N1 cs 0.6 0.4 scn 0 0 1 2 re f /N2 cs 0.6 0.4 scn 2 0 2 2 re f /N1 cs 0.6 0.4 scn 1 0 1 2 re f';
+      const detail: unknown = expect.stringMatching(/\/N1\b.*Red|Red.*\/N1\b/u);
+      expect(outcome(content, both, ['Red', 'Varnish'], [{ number: 100, body: two() }])).toStrictEqual({
+        rgba: halves(DRAWN_TWO, [255, 153, 153]),
+        warnings: [{ kind: 'colorant-not-omitted', detail }],
+      });
+    });
+
+    it.each([
+      ['DeviceRGB as a name', '/DeviceRGB', []],
+      ['DeviceGray as a name', '/DeviceGray', []],
+      ['an array of DeviceCMYK and more', '[/DeviceCMYK/DeviceCMYK]', []],
+      ['an ICCBased space whose N is 3', '[/ICCBased 101 0 R]', [icc(101, 3)]],
+    ] as const)('draws a space as written, with a warning, when its Process ColorSpace listing the named component is %s', (_name, space, extra) => {
+      const spaceList = `/N[/DeviceN[/Cyan/Spot]/DeviceRGB 100 0 R ${process(space, CMYK)}]`;
+      const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Cyan'], [{ number: 100, body: two() }, ...extra]);
+      expect(page.rgba).toStrictEqual(uniform(DRAWN_TWO));
+      expect(page.warnings.map(warning => warning.kind)).toStrictEqual(['colorant-not-omitted']);
+    });
+
+    it.each([
+      ['DeviceCMYK as a name', '/DeviceCMYK', []],
+      ['an array of DeviceCMYK alone', '[/DeviceCMYK]', []],
+      ['an ICCBased space whose N is 4', '[/ICCBased 101 0 R]', [icc(101, 4)]],
+    ] as const)('draws a space whose Process ColorSpace is %s with the named process component at 0', (_name, space, extra) => {
+      const spaceList = `/N[/DeviceN[/Cyan/Spot]/DeviceRGB 100 0 R ${process(space, CMYK)}]`;
+      expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Cyan'], [{ number: 100, body: two() }, ...extra])).toStrictEqual({
+        rgba: uniform([255, 153, 153]),
+        warnings: [],
+      });
+    });
+
+    it('zeroes a named component of an NChannel space with no Process dictionary', () => {
+      // ISO 32000-1:2008, 8.6.6.5: "Any component not specified in the process dictionary shall be considered to be a spot colorant".
+      const spaceList = '/N[/DeviceN[/Red/Spot]/DeviceRGB 100 0 R<</Subtype/NChannel>>]';
+      expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Red'], [{ number: 100, body: two() }])).toStrictEqual({
+        rgba: uniform([255, 153, 153]),
+        warnings: [],
+      });
+    });
+  });
+
+  it('draws a space whose attributes are not a dictionary as written, with a warning', () => {
+    const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R[1]]', ['Spot'], [{ number: 100, body: two() }]);
+    expect(page.rgba).toStrictEqual(uniform(DRAWN_TWO));
+    expect(page.warnings.map(warning => warning.kind)).toStrictEqual(['colorant-not-omitted']);
+  });
+
+  it.each([
+    ['Spot', 'its minimum is above 0', uniform(DRAWN_TWO), ['colorant-not-omitted']],
+    ['Other', 'the minimum of another component is above 0', uniform([102, 255, 255]), []],
+  ] as const)("decides by the tint transform's Domain for a named %s when %s", (name, _case, rgba, kinds) => {
+    // Domain gives Spot a minimum of 0.2, to which 0 would be clipped (ISO 32000-1:2008, 7.10.1); Other's minimum is 0, so Other at 0 gives (0.4, 1, 1).
+    const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]', [name], [{ number: 100, body: two('0.2 1 0 1') }]);
+    expect(page.rgba).toStrictEqual(rgba);
+    expect(page.warnings.map(warning => warning.kind)).toStrictEqual(kinds);
+  });
+});
