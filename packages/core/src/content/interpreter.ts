@@ -450,7 +450,7 @@ export type DrawEvent =
       readonly kind: 'begin-soft-mask';
       readonly mask: SoftMask;
       readonly form: PdfStream;
-      /** The state the mask group's content starts in, with the group's matrix and its BBox clip, which has no parent: the group is drawn in a context of its own (11.6.5.2). */
+      /** The state the mask group's content starts in, with the group's matrix and its BBox clip (8.10.1, c), which has no parent: the group is drawn in a context of its own (11.6.5.2). */
       readonly state: GraphicsState;
       /** The clip in force where gs set the mask, which bounds every paint and group the mask can apply to. */
       readonly clip: DrawClip | undefined;
@@ -2262,7 +2262,7 @@ class Interpreter {
           this.ambiguity(`${step.where}: Q has no saved state to restore`);
         }
       }
-      // A mask that only the state Q discards holds is dropped: a mask enters a state only from the state before it or by gs, so a saved state deeper than the restored one cannot hold it.
+      // 8.4.2: Q restores "the entire graphics state to its former value", the soft mask among it (Table 52), so a mask that only the state Q discards holds is dropped: a mask enters a state only from the state before it or by gs, so a saved state deeper than the restored one cannot hold it.
       if (this.draw !== undefined && saved !== undefined && this.state.softMask !== saved.softMask) {
         this.dropMask(this.state.softMask);
       }
@@ -2516,7 +2516,7 @@ class Interpreter {
         ctm: this.state.ctm,
       };
     }
-    // The replaced mask is dropped, before its successor is drawn, unless the nearest saved state holds it: the states holding a mask are the current one and a run of those saved last, outside the stream as well, where `enclosing` stands for them.
+    // Table 58, SMask: gs "completely replaces the old value with the new one", so the replaced mask is dropped, before its successor is drawn, unless the nearest saved state holds it: the states holding a mask are the current one and a run of those saved last, outside the stream as well, where `enclosing` stands for them.
     if (this.draw !== undefined && softMask !== replaced && (this.stack.at(-1) ?? this.enclosing)?.softMask !== replaced) {
       this.dropMask(replaced);
     }
