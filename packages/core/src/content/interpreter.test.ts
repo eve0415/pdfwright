@@ -656,6 +656,20 @@ describe('transparency', () => {
     ]).toStrictEqual([0.5, 0.25, 'Multiply', 'Luminosity', { kind: 'reference', objectNumber: 110, generation: 0 }, undefined, 'Normal', 'Screen']);
   });
 
+  it('reads a soft mask S of Alpha or Luminosity, and any other name, a value that is not a name and an absent S as neither', () => {
+    const named = ['Alpha', 'Luminosity', 'Alphabet', 'Alph', 'alpha', 'A'.repeat(65_000)].map(
+      (name, index) => `/M${String(index)}<</SMask<</S/${name}/G 110 0 R>>>>`,
+    );
+    const resources = `/ExtGState<<${named.join('')}/M6<</SMask<</S 1/G 110 0 R>>>>/M7<</SMask<</G 110 0 R>>>>>>`;
+    const content = Array.from({ length: 8 }, (_, index) => `/M${String(index)} gs (A) Tj`).join(' ');
+    const { texts } = textRun(`BT /F1 10 Tf ${content} ET`, [GROUP], resources);
+    expect(texts.map(({ state }) => [state.softMask?.group?.objectNumber, state.softMask?.subtype])).toStrictEqual([
+      [110, 'Alpha'],
+      [110, 'Luminosity'],
+      ...Array.from({ length: 6 }, () => [110, undefined]),
+    ]);
+  });
+
   it('reads Compatible as Normal, a blend mode array with no recognised name as Normal, and keeps the blend mode when BM is absent', () => {
     const resources = `${STATES.slice(0, -2)}/Compat<</BM/Compatible>>/Unlisted<</BM[/NoSuchMode]>>>>`;
     const { texts } = textRun(

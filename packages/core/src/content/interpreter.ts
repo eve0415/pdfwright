@@ -180,8 +180,8 @@ export interface ColorSpaceUse {
 /** A soft mask set by a graphics state parameter dictionary's SMask entry (ISO 32000-1:2008, 11.6.5.2, Table 144). */
 export interface SoftMask {
   readonly dictionary: PdfDictionaryEntries;
-  /** S: `Alpha` or `Luminosity`. */
-  readonly subtype: string | undefined;
+  /** S, compared by its bytes and never decoded: `Alpha` or `Luminosity`, or undefined when S is absent, not a name, or any other name (ISO 32000-1:2008, 11.6.5.2, Table 144). */
+  readonly subtype: 'Alpha' | 'Luminosity' | undefined;
   /** G: the transparency group XObject whose rendering defines the mask. */
   readonly group: PdfReference | undefined;
   /** 11.6.5.2: the group's Matrix concatenated with "the current transformation matrix at the moment the soft mask is established in the graphics state with the gs operator" defines the mask's coordinate system. */
@@ -2510,7 +2510,8 @@ class Interpreter {
       const group = maskDictionary.get(MASK_GROUP);
       softMask = {
         dictionary: maskDictionary,
-        subtype: subtype?.kind === 'name' ? latin1(subtype.bytes) : undefined,
+        subtype:
+          subtype?.kind !== 'name' ? undefined : nameIs(subtype.bytes, 'Alpha') ? 'Alpha' : nameIs(subtype.bytes, 'Luminosity') ? 'Luminosity' : undefined,
         group: group?.kind === 'reference' ? group : undefined,
         ctm: this.state.ctm,
       };
