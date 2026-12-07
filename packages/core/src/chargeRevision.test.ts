@@ -149,6 +149,7 @@ const expectedInputs = {
   iccLuminosityMaskSource: 'fdcb436c582649110639ea15360f34a1b77c987f48498a8b39efad8487a41828',
   transferFunctionSource: '24278d5faf54030e070d0696e7886fb1d51ea00369d2b04390e40843348a4a2a',
   failedTransferSource: '6952a9aff273bcde9978b1d308c2eb80a93b20c32bebfbedbd0866f2fcf8a7b7',
+  directTransferSource: 'e76f12e5bc421864e2c0beb0b80d08e8b64c5933350cfc2268dffcec122f894d',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1132,6 +1133,12 @@ const transferFunctionSource = (): Uint8Array<ArrayBuffer> =>
     [ALPHA_MASK_FORM, { number: 13, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' }],
   );
 
+// An alpha soft mask whose Type 2 transfer function is a direct dictionary, charged for its build, the values of the dictionary, and for each of its 256 evaluations.
+const directTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+  ]);
+
 // An alpha soft mask whose transfer function's program leaves no output, so that its first evaluation fails, charged FAILED_EVALUATION_BYTES beside it, and the mask fails, the fill drawn unmasked.
 const failedTransferSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
@@ -1650,6 +1657,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     iccLuminosityMaskSource: luminosityMaskSource('[/ICCBased 14 0 R]', [{ number: 14, body: flate('/N 3', srgbProfileBytes()) }]),
     transferFunctionSource: transferFunctionSource(),
     failedTransferSource: failedTransferSource(),
+    directTransferSource: directTransferSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -1963,6 +1971,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.iccLuminosityMask': drawn(inputs.iccLuminosityMaskSource),
     'renderPage.transferFunction': drawn(inputs.transferFunctionSource),
     'renderPage.failedTransfer': rendered(inputs.failedTransferSource),
+    'renderPage.directTransfer': drawn(inputs.directTransferSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
