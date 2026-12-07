@@ -275,9 +275,9 @@ interface DeviceOutline {
 
 /**
  * The device-space outline of a stroke of a path given in user space, mapped to device space by `toDevice`, with the line parameters of the graphics state (ISO 32000-1:2008, 8.4.3), and the coverage mode its overlaps need, or undefined when it draws nothing.
- * The pen is round in user space (8.4.3.2), so under a matrix that is not a similarity the path is stroked in user space scaled by s, the largest singular value of the matrix's 2 × 2 part A, and the outline mapped by A / s and the translation as each of its points is kept; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
- * A width of 0 is the thinnest line the device can render, one pixel wide (8.4.3.2): the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at the stroker's hairline width.
- * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (w × s / 2) × max(miter limit, √2) for miter joins and (w × s / 2) × √2 otherwise, or half a pixel for a hairline, misses the guard box draws and charges nothing; the control box is read from the path without mapping it into records.
+ * The pen is round in user space (8.4.3.2), so in device space it is an ellipse whose diameters are w × s and w × t, where s ≥ t are the singular values of the matrix's 2 × 2 part A. A pen whose smaller diameter w × t is at least one pixel is used as it is: the path is stroked in user space scaled by s, and the outline mapped by A / s and the translation as each of its points is kept; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
+ * Any thinner pen, a width of 0 included, which is the thinnest line the device can render (8.4.3.2), has each diameter raised to at least one pixel on the same axes, max(w × s, 1) along the larger and 1 along the smaller, a deliberate departure from the true width of every other such pen, and the stroke is otherwise not adjusted (10.6.5): its centre line keeps its position. When w × s is at most 1 the pen is a circle one pixel across in device space, and the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at width 1. Otherwise, with A = U Σ Vᵀ, the path is stroked at width k = w × s in the space that x ↦ (s V₁·x, k t V₂·x) maps user space into, a dashed line's runs being cut in scaled user space and mapped there, and the outline is mapped back by p ↦ U₁ p.x + U₂ p.y / k, which stretches nothing, and the translation.
+ * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (max(w × s, 1) / 2) × max(miter limit, √2) for miter joins and (max(w × s, 1) / 2) × √2 otherwise, misses the guard box draws and charges nothing; the control box is read from the path without mapping it into records.
  * A miter limit below 1 reads as 1, which changes no join, since the miter ratio is never below 1.
  * The segments flattening and stroking emit and the dash steps taken are added to `work`, which the caller charges at 16 bytes each, a throw of a limit included; the flattened path, the lines and dash runs of the subpath being stroked and the outline are taken through `work.held` as strokePath and the source make them.
  */
@@ -291,21 +291,25 @@ const strokeOutline = (surface: FillSurface, source: StrokeSource, toDevice: Mat
   if (largest === 0) {
     return undefined;
   }
-  const [na, nb, nc, nd] = [a / largest, b / largest, c / largest, d / largest];
+  const normalised: Matrix = [a / largest, b / largest, c / largest, d / largest, 0, 0];
+  const [na, nb, nc, nd] = normalised;
   const determinant = na * nd - nb * nc;
   const sum = na * na + nb * nb + nc * nc + nd * nd;
-  const s = largest * Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * determinant * determinant))) / 2);
+  const major = Math.sqrt((sum + Math.sqrt(Math.max(0, sum * sum - 4 * determinant * determinant))) / 2);
+  const s = largest * major;
   if (determinant === 0 || s === 0) {
     return undefined;
   }
   if (!Number.isFinite(s)) {
     throw new RangeError('The stroke matrix must have a finite scale.');
   }
+  // The product of the singular values is the determinant's magnitude.
+  const t = largest * (Math.abs(determinant) / major);
   const box = source.box(toDevice);
   const { width, miterLimit } = line;
   const join = JOINS[line.join] ?? 'miter';
   const cap = CAPS[line.cap] ?? 'butt';
-  const reach = width === 0 ? 0.5 : ((width * s) / 2) * (join === 'miter' ? Math.max(miterLimit, SQRT2) : SQRT2);
+  const reach = (Math.max(width * s, 1) / 2) * (join === 'miter' ? Math.max(miterLimit, SQRT2) : SQRT2);
   const { guard } = surface;
   if (
     box === undefined ||
@@ -328,16 +332,41 @@ const strokeOutline = (surface: FillSurface, source: StrokeSource, toDevice: Mat
       work.segments += centreWork.segments;
     }
   };
-  const outline = strokeCentre(flatten, toDevice, s, line, { width, cap, join, miterLimit: limit, dashed }, work);
+  const outline = strokeCentre(flatten, toDevice, normalised, { s, t }, line, { width, cap, join, miterLimit: limit, dashed }, work);
   centre.releaseAll();
   return { path: outline, mode: outline.coverageMode };
 };
 
-// The outline strokeOutline makes of the centre line `flatten` gives, at the scale `s` of the matrix `toDevice`.
+/**
+ * The unit user-space direction along which the matrix whose 2 × 2 part `normalised` holds shrinks most, its right singular vector of the smaller singular value.
+ * With Aᵀ A = [[p, q], [q, r]] and its eigenvalues λ₁ ≥ λ₂, the projection onto it is v vᵀ = (λ₁ I − Aᵀ A) / (λ₁ − λ₂); each diagonal entry is taken in whichever of its two forms subtracts nothing of like sign, so that neither cancels, and v is read from the larger.
+ */
+const minorDirection = ([a, b, c, d]: Matrix): Point => {
+  const p = a * a + b * b;
+  const r = c * c + d * d;
+  const q = a * c + b * d;
+  const difference = p - r;
+  const spread = Math.sqrt(difference * difference + 4 * q * q);
+  if (spread === 0) {
+    // A similarity shrinks every direction alike.
+    return { x: 0, y: 1 };
+  }
+  if (difference >= 0) {
+    const yy = (spread + difference) / (2 * spread);
+    const y = Math.sqrt(yy);
+    return { x: -q / spread / y, y };
+  }
+  const xx = (spread - difference) / (2 * spread);
+  const x = Math.sqrt(xx);
+  return { x, y: -q / spread / x };
+};
+
+// The outline strokeOutline makes of the centre line `flatten` gives, under the matrix `toDevice`, whose 2 × 2 part divided by its largest entry is `normalised` and whose singular values are s ≥ t.
 const strokeCentre = (
   flatten: (matrix: Matrix) => FlatPath,
   toDevice: Matrix,
-  s: number,
+  normalised: Matrix,
+  { s, t }: { readonly s: number; readonly t: number },
   line: LineStyle,
   {
     width,
@@ -355,23 +384,54 @@ const strokeCentre = (
   work: GeometryWork,
 ): ReturnType<typeof strokePath> => {
   const [a, b, c, d, e, f] = toDevice;
-  if (width === 0 && !dashed) {
-    return strokePath(flatten(toDevice), { width: 0, cap, join, miterLimit: limit }, work);
+  if (width * t >= 1) {
+    const scaled = flatten([s, 0, 0, s, 0, 0]);
+    const unscale: Matrix = [a / s, b / s, c / s, d / s, e, f];
+    const toPixels = ({ x, y }: Point): Point => mapPoint(unscale, { x, y });
+    const dash = line.dash.map(length => length * s);
+    return strokePath(scaled, { width: width * s, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, pointMap: toPixels }, work);
   }
-  const scaled = flatten([s, 0, 0, s, 0, 0]);
-  const unscale: Matrix = [a / s, b / s, c / s, d / s, e, f];
-  const toPixels = ({ x, y }: Point): Point => mapPoint(unscale, { x, y });
-  const dash = line.dash.map(length => length * s);
-  if (width === 0) {
+  // A pen less than a pixel across is widened to a pixel across, a deliberate departure from true widths for every width but 0, which ISO 32000-1:2008, 8.4.3.2 makes the thinnest line the device can render.
+  const k = width * s;
+  if (k <= 1) {
+    if (!dashed) {
+      return strokePath(flatten(toDevice), { width: 1, cap, join, miterLimit: limit }, work);
+    }
+    const scaled = flatten([s, 0, 0, s, 0, 0]);
+    const unscale: Matrix = [a / s, b / s, c / s, d / s, e, f];
+    const dash = line.dash.map(length => length * s);
     // The runs are cut in scaled user space and stroked in device space, each zero-length run keeping its direction, so that a square cap orients its dot along the path (8.4.3.6 and 8.5.3.2).
     const linear: Matrix = [unscale[0], unscale[1], unscale[2], unscale[3], 0, 0];
     const mapRun = ({ points, closed, direction }: StrokeRun): StrokeRun =>
       direction === undefined
-        ? { points: points.map(toPixels), closed }
-        : { points: points.map(toPixels), closed, direction: unitOf(mapPoint(linear, direction)) };
-    return strokePath(scaled, { width: 0, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap: mapRun }, work);
+        ? { points: points.map(point => mapPoint(unscale, point)), closed }
+        : { points: points.map(point => mapPoint(unscale, point)), closed, direction: unitOf(mapPoint(linear, direction)) };
+    return strokePath(scaled, { width: 1, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap: mapRun }, work);
   }
-  return strokePath(scaled, { width: width * s, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, pointMap: toPixels }, work);
+  if (!Number.isFinite(k)) {
+    throw new RangeError('Invalid stroke width or miter limit.');
+  }
+  // The pen is a circle of diameter k in a space whose axes are the singular directions: user space goes there by x ↦ (s V₁·x, k t V₂·x) and comes back by p ↦ U₁ p.x + U₂ p.y / k, so that k multiplies only what t has made small, and the pen comes back k across along U₁ and 1 across along U₂.
+  const minor = minorDirection(normalised);
+  const major = { x: minor.y, y: -minor.x };
+  const [na, nb, nc, nd] = normalised;
+  const along = unitOf({ x: na * major.x + nc * major.y, y: nb * major.x + nd * major.y });
+  const turn = na * nd - nb * nc > 0 ? 1 : -1;
+  const across = { x: -along.y * turn, y: along.x * turn };
+  const toPen: Matrix = [s * major.x, k * t * minor.x, s * major.y, k * t * minor.y, 0, 0];
+  const fromPen: Matrix = [along.x, along.y, across.x / k, across.y / k, e, f];
+  const pointMap = (point: Point): Point => mapPoint(fromPen, point);
+  if (!dashed) {
+    return strokePath(flatten(toPen), { width: k, cap, join, miterLimit: limit, pointMap }, work);
+  }
+  const scaled = flatten([s, 0, 0, s, 0, 0]);
+  const dash = line.dash.map(length => length * s);
+  const runToPen: Matrix = [major.x, width * t * minor.x, major.y, width * t * minor.y, 0, 0];
+  const runMap = ({ points, closed, direction }: StrokeRun): StrokeRun =>
+    direction === undefined
+      ? { points: points.map(point => mapPoint(runToPen, point)), closed }
+      : { points: points.map(point => mapPoint(runToPen, point)), closed, direction: unitOf(mapPoint(runToPen, direction)) };
+  return strokePath(scaled, { width: k, cap, join, miterLimit: limit, dash, phase: line.dashPhase * s, runMap, pointMap }, work);
 };
 
 /** The fill of one paint: a device-space path, the coverage mode its winding allows or undefined to decide it, and an sRGB colour with an alpha from 0 to 255. */
