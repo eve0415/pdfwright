@@ -420,11 +420,15 @@ describe('painting in a group buffer', () => {
     expect({ page: scene.page(), added: scene.charged() - before, used: scene.memory.usedBytes }).toStrictEqual({ page: pixels([]), added: 0, used: 0 });
   });
 
+  // The outer group is composited back at 128 and the inner at 77, and blue is painted in the outer group only, so that taking one group's alpha for the other's gives other bytes.
+  // The opaque red of the inner buffer goes onto the transparent outer buffer at 77, (255, 0, 0, 77), and that onto white at 128: a source alpha of 128 × 77 / 255 = 38.65 of 255, green and blue 255 × (255 − 38.65) / 255 = 216.35, so 216.
+  // The opaque blue of the outer buffer goes onto white at 128: red and green 255 × (255 − 128) / 255 = 127, where 77 would give 178.
   it('composites a group inside another onto the outer buffer, and the outer onto the page when it ends', () => {
     const scene = sceneOf();
     scene.begin(PAGE, 128);
     const outer = scene.frames.frame;
-    scene.begin(BOX, 128);
+    scene.paint({ left: 0, top: 0, right: 1, bottom: 1 }, BLUE);
+    scene.begin(BOX, 77);
     scene.paint({ left: 1, top: 1, right: 3, bottom: 2 }, RED);
     scene.end();
     const middle = { page: scene.page(), outer: [...outer.raster.rgba], dirty: outer.dirty, current: scene.frames.frame === outer };
@@ -434,17 +438,19 @@ describe('painting in a group buffer', () => {
         page: pixels([]),
         outer: pixels(
           [
-            [1, 1, [255, 0, 0, 128]],
-            [2, 1, [255, 0, 0, 128]],
+            [0, 0, BLUE],
+            [1, 1, [255, 0, 0, 77]],
+            [2, 1, [255, 0, 0, 77]],
           ],
           CLEAR,
         ),
-        dirty: { left: 1, top: 1, right: 3, bottom: 2 },
+        dirty: { left: 0, top: 0, right: 3, bottom: 2 },
         current: true,
       },
       page: pixels([
-        [1, 1, [255, 191, 191, 255]],
-        [2, 1, [255, 191, 191, 255]],
+        [0, 0, [127, 127, 255, 255]],
+        [1, 1, [255, 216, 216, 255]],
+        [2, 1, [255, 216, 216, 255]],
       ]),
     });
   });
