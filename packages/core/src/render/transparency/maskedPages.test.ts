@@ -670,14 +670,21 @@ describe('the reason a mask fails with', () => {
     expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-subtype')]);
   });
 
-  // Object 140 ends before its dictionary does, so reading it throws a ParseError that carries no reason.
+  // Object 140 ends before its dictionary does, so reading it throws a ParseError that carries no reason; the content interpreter, which reads the group's resources too, reports them.
   it.each([
-    ['its group colour space', '/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', '/Group<</S/Transparency/CS 140 0 R>>'],
-    ["its group's resources", '/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', `${inSpace('/DeviceGray')}/Resources 140 0 R`],
-  ])('fails a luminosity mask for its group when %s cannot be read', (_name, state, dictionary) => {
-    const page = after(state, [form(102, dictionary, '0.6 g 0 0 6 1 re f'), { number: 140, body: '<</S/Transparency/CS' }]);
+    ['its group colour space', '/Group<</S/Transparency/CS 140 0 R>>', []],
+    [
+      "its group's resources",
+      `${inSpace('/DeviceGray')}/Resources 140 0 R`,
+      [{ kind: 'content-unreadable', detail: 'an object cannot be read: unexpected keyword endobj' }],
+    ],
+  ])('fails a luminosity mask for its group when %s cannot be read', (_name, dictionary, reported) => {
+    const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', [
+      form(102, dictionary, '0.6 g 0 0 6 1 re f'),
+      { number: 140, body: '<</S/Transparency/CS' },
+    ]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
-    expect(page.warnings.filter(({ kind }) => kind === 'transparency-approximated')).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-group')]);
+    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-group'), ...reported]);
   });
 
   // On a 20 by 12 page, the triangle's clip holds 2,672 bytes as it is built, past the 2,000 maxRenderBytes allows, so it fails with max-render-bytes: at the first fill under it, or, with no fill before the mask, as the mask begins.
