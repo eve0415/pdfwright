@@ -140,6 +140,15 @@ const expectedInputs = {
   nullDecodeParmsSource: '0344794d50b69b532afea3eeaba728e4852c972890412fe05414778681309992',
   uncoveredImageSource: '88e9d4eace5be66f789479d55233f8205e52dffb04fbcc91e1952cb9ae19337b',
   tintTransformBuildsSource: '86cde3488089d3ec77e4a4852e67b9378c2d2baa07988ae0911e7e11004617ea',
+  groupBufferSource: '672b40e2efaaac92f77d037d06db9a37d3727bb094e3c44dccbb777b76644272',
+  maskedGroupSource: '5e5b431d245fb9d7fbd8910d8daf15185bdac894249373f85ea5bc40490d2a39',
+  alphaMaskSource: '3925c949e6fa0595778861605f86e1ac8f3116a54efe48b05d1917672abd4453',
+  maskedKnockoutSource: 'c6946d1c514be283c4e4519fc877eaf8a4c863e05da841572752f4923e4ec913',
+  emptyMaskSource: 'd3db0345fb007873b10c58f21a0a24df5518ad7600efb4b1e2f58291be9c02b6',
+  luminosityMaskSource: 'a1636099ddaf5014276af4f16e09606ac92adaa3e374887651191fbe158d3a6e',
+  iccLuminosityMaskSource: 'fdcb436c582649110639ea15360f34a1b77c987f48498a8b39efad8487a41828',
+  transferFunctionSource: '24278d5faf54030e070d0696e7886fb1d51ea00369d2b04390e40843348a4a2a',
+  failedTransferSource: '6952a9aff273bcde9978b1d308c2eb80a93b20c32bebfbedbd0866f2fcf8a7b7',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1078,6 +1087,58 @@ const tintTransformBuildsSource = (): Uint8Array<ArrayBuffer> =>
     ),
   ]);
 
+// A transparency group form whose BBox [2 3 32 23] is 30 by 20 pixels, filling a rectangle of 10 by 7 in it.
+const GROUP_FORM: TestObject = {
+  number: 10,
+  body: streamBody('/Type/XObject/Subtype/Form/BBox[2 3 32 23]/Group<</S/Transparency>>', '0 0 1 rg 5 6 10 7 re f'),
+};
+
+// An alpha soft mask whose group's BBox [0 0 36 25] is 36 by 25 pixels, opaque over its left 20 columns.
+const ALPHA_MASK = '/Sm<</SMask<</S/Alpha/G 11 0 R>>>>';
+const ALPHA_MASK_FORM: TestObject = {
+  number: 11,
+  body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 36 25]/Group<</S/Transparency>>', '0 g 0 0 20 25 re f'),
+};
+
+// The group drawn at ca 0.5, composited as a unit: its frame charged 256 bytes, its buffer over the BBox's 600 pixels charged as composited as it is allocated, and its dirty box, the fill's 70 pixels, as it is composited back.
+const groupBufferSource = (): Uint8Array<ArrayBuffer> => renderSource('/ExtGState<</Half<</ca 0.5>>>>/XObject<</Fm 10 0 R>>', '/Half gs /Fm Do', [GROUP_FORM]);
+
+// The group drawn at alpha 1 under the alpha mask, which buffers it: the charges of `groupBufferSource` and of the mask in `alphaMaskSource`, and the dirty box charged a second time as it is composited back, for its multiplication by the mask.
+const maskedGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(`/ExtGState<<${ALPHA_MASK}>>/XObject<</Fm 10 0 R>>`, '/Sm gs /Fm Do', [GROUP_FORM, ALPHA_MASK_FORM]);
+
+// A fill of 17 by 9 under the alpha mask: the mask's frame charged 256 bytes, its buffer of 900 pixels charged as composited as it is allocated and again as it is reduced to bytes, 256 bytes for the mask kept, and the fill's band of 153 pixels charged once more for its multiplication by the mask.
+const alphaMaskSource = (): Uint8Array<ArrayBuffer> => renderSource(`/ExtGState<<${ALPHA_MASK}>>`, '/Sm gs 0 0 1 rg 4 5 17 9 re f', [ALPHA_MASK_FORM]);
+
+// A rectangle filled and stroked 2 wide under the alpha mask and knocked out, the union of the fill's and the stroke's bands charged once more for its multiplication by the mask.
+const maskedKnockoutSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(`/ExtGState<<${ALPHA_MASK}>>`, '/Sm gs 1 0 0 rg 0 0 1 RG 2 w 6 6 14 10 re B', [ALPHA_MASK_FORM]);
+
+// The alpha mask set under a clip off the page, so that its box holds no pixel: its frame charged and 256 bytes for the mask kept with no bytes, its group's content discarded.
+const emptyMaskSource = (): Uint8Array<ArrayBuffer> => renderSource(`/ExtGState<<${ALPHA_MASK}>>`, 'q 45 5 5 5 re W n /Sm gs Q', [ALPHA_MASK_FORM]);
+
+// A luminosity soft mask whose group in `space` fills grey over part of its BBox [1 1 33 23], its buffer of 704 pixels filled with the backdrop BC first, under a fill of 30 by 20 whose 600 pixels are all multiplied by the mask, since BC's luminosity is not 0 outside the BBox. Converting BC charges nothing; an ICCBased space charges its profile as the colour resolver does.
+const luminosityMaskSource = (space: string, objects: ReadonlyArray<TestObject> = []): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Lm<</SMask<</S/Luminosity/G 12 0 R/BC[0.2 0.4 0.6]>>>>>>', '/Lm gs 0 0 1 rg 3 2 30 20 re f', [
+    { number: 12, body: streamBody(`/Type/XObject/Subtype/Form/BBox[1 1 33 23]/Group<</S/Transparency/CS${space}>>`, '0.8 0.8 0.8 rg 2 2 12 12 re f') },
+    ...objects,
+  ]);
+
+// Two graphics states whose alpha soft masks share one Type 2 transfer function, object 13, charged for its build and for each of its 256 evaluations as a tint transform is, once, the second mask reading the table kept.
+const transferFunctionSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</A<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>/B<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>',
+    '/A gs 0 0 1 rg 4 5 17 9 re f /B gs 6 6 4 4 re f',
+    [ALPHA_MASK_FORM, { number: 13, body: '<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>' }],
+  );
+
+// An alpha soft mask whose transfer function's program leaves no output, so that its first evaluation fails, charged FAILED_EVALUATION_BYTES beside it, and the mask fails, the fill drawn unmasked.
+const failedTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') },
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1580,6 +1641,15 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     nullDecodeParmsSource: nullDecodeParmsSource(),
     uncoveredImageSource: uncoveredImageSource(),
     tintTransformBuildsSource: tintTransformBuildsSource(),
+    groupBufferSource: groupBufferSource(),
+    maskedGroupSource: maskedGroupSource(),
+    alphaMaskSource: alphaMaskSource(),
+    maskedKnockoutSource: maskedKnockoutSource(),
+    emptyMaskSource: emptyMaskSource(),
+    luminosityMaskSource: luminosityMaskSource('/DeviceRGB'),
+    iccLuminosityMaskSource: luminosityMaskSource('[/ICCBased 14 0 R]', [{ number: 14, body: flate('/N 3', srgbProfileBytes()) }]),
+    transferFunctionSource: transferFunctionSource(),
+    failedTransferSource: failedTransferSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -1884,6 +1954,15 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.nullDecodeParms': drawn(inputs.nullDecodeParmsSource),
     'renderPage.uncoveredImage': drawn(inputs.uncoveredImageSource),
     'renderPage.tintTransformBuilds': rendered(inputs.tintTransformBuildsSource),
+    'renderPage.groupBuffer': drawn(inputs.groupBufferSource),
+    'renderPage.maskedGroup': drawn(inputs.maskedGroupSource),
+    'renderPage.alphaMask': drawn(inputs.alphaMaskSource),
+    'renderPage.maskedKnockout': drawn(inputs.maskedKnockoutSource),
+    'renderPage.emptyMask': drawn(inputs.emptyMaskSource),
+    'renderPage.luminosityMask': drawn(inputs.luminosityMaskSource),
+    'renderPage.iccLuminosityMask': drawn(inputs.iccLuminosityMaskSource),
+    'renderPage.transferFunction': drawn(inputs.transferFunctionSource),
+    'renderPage.failedTransfer': rendered(inputs.failedTransferSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

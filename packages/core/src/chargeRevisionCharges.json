@@ -1,5 +1,5 @@
 {
-  "revision": 5,
+  "revision": 6,
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
@@ -138,6 +138,15 @@
     "renderPage.nonNameFilter": 3053,
     "renderPage.nullDecodeParms": 11408,
     "renderPage.uncoveredImage": 2501,
-    "renderPage.tintTransformBuilds": 23903
+    "renderPage.tintTransformBuilds": 23903,
+    "renderPage.groupBuffer": 3940,
+    "renderPage.maskedGroup": 8211,
+    "renderPage.alphaMask": 4955,
+    "renderPage.maskedKnockout": 6717,
+    "renderPage.emptyMask": 4536,
+    "renderPage.luminosityMask": 5296,
+    "renderPage.iccLuminosityMask": 12105,
+    "renderPage.transferFunction": 82819,
+    "renderPage.failedTransfer": 6400
   }
 }
