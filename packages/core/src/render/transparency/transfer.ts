@@ -192,7 +192,7 @@ export class TransferTables {
       try {
         table[index] = outputByte(fn(input)[0]);
       } catch (error: unknown) {
-        if (!(error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof InvalidArgumentError)) {
+        if (!(isFunctionFailure(error) || error instanceof InvalidArgumentError)) {
           throw error;
         }
         meter.charge(FAILED_EVALUATION_BYTES);

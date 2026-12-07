@@ -221,22 +221,29 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
     expect(again).toStrictEqual({ reading, bytes: 0 });
   });
 
-  it('refuses a function whose first evaluation fails, with the reason of its error, and charges the failure on top of all 256 evaluations, once', () => {
-    const underflow = { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop pop }') };
-    const internals = documentOver([underflow]);
-    const tables = new TransferTables(internals);
-    const { reading, bytes } = charged(tables, pdfReference(100, 0));
-    expect(reading).toStrictEqual(functionFailed('ParseError', 'calculator-stack-underflow'));
-    const build = inOperation(() => {
-      const { cost } = chargedFunction(internals, pdfReference(100, 0));
-      return { cost, bytes: currentMeter().used };
-    });
-    // The 256 evaluations are charged before the first runs, so that a function failing at its first pays for the whole table.
-    expect(bytes).toBe(build.bytes + 256 * build.cost + FAILED_EVALUATION_BYTES);
-    // The refusal is kept, counted at 256 bytes, so that reading again builds and charges nothing.
-    expect([tables.size, tables.keptBytes]).toStrictEqual([1, 256]);
-    expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading, bytes: 0 });
-  });
+  it.each([
+    ['ParseError', 'calculator-stack-underflow', '{ pop pop }'],
+    // The input and 100 values more pass the calculator's stack limit (ISO 32000-1:2008, 7.10.5.1).
+    ['ResourceLimitError', 'calculator-stack-values', `{${' 1'.repeat(100)} }`],
+  ] as const)(
+    'refuses a function whose first evaluation fails with a %s, with its reason, and charges the failure on top of all 256 evaluations, once',
+    (errorClass, reason, program) => {
+      const failing = { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', program) };
+      const internals = documentOver([failing]);
+      const tables = new TransferTables(internals);
+      const { reading, bytes } = charged(tables, pdfReference(100, 0));
+      expect(reading).toStrictEqual(functionFailed(errorClass, reason));
+      const build = inOperation(() => {
+        const { cost } = chargedFunction(internals, pdfReference(100, 0));
+        return { cost, bytes: currentMeter().used };
+      });
+      // The 256 evaluations are charged before the first runs, so that a function failing at its first pays for the whole table.
+      expect(bytes).toBe(build.bytes + 256 * build.cost + FAILED_EVALUATION_BYTES);
+      // The refusal is kept, counted at 256 bytes, so that reading again builds and charges nothing.
+      expect([tables.size, tables.keptBytes]).toStrictEqual([1, 256]);
+      expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading, bytes: 0 });
+    },
+  );
 
   it('refuses a function stream with an unknown filter as a ParseError, the class its decode fails with, and not as the UnsupportedFeatureError the filter throws', () => {
     const unknownFilter = { number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[4]/BitsPerSample 8/Filter/Foo', 'abcd') };

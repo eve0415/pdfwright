@@ -149,6 +149,7 @@ const expectedInputs = {
   iccLuminosityMaskSource: 'fdcb436c582649110639ea15360f34a1b77c987f48498a8b39efad8487a41828',
   transferFunctionSource: '24278d5faf54030e070d0696e7886fb1d51ea00369d2b04390e40843348a4a2a',
   failedTransferSource: '6952a9aff273bcde9978b1d308c2eb80a93b20c32bebfbedbd0866f2fcf8a7b7',
+  stackLimitTransferSource: '7b9518a3d3829dc18cab0dd3b39883fb882a6ab49acebb4c3a29da66dcbce69a',
   directTransferSource: 'e76f12e5bc421864e2c0beb0b80d08e8b64c5933350cfc2268dffcec122f894d',
   keptFailedTransferSource: '752571acc94317bb9b8a33888759db0ea4431dd5758f42a63f0b8f90ab4c3d48',
   directTransferPastBytesSource: '06c2f49432f47b434a85e9971c722ab0d30a50c16a01024dfb32dcf8d39dfd47',
@@ -1155,6 +1156,13 @@ const failedTransferSource = (): Uint8Array<ArrayBuffer> =>
     { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') },
   ]);
 
+// An alpha soft mask whose transfer function's program pushes 100 values onto the input, past the calculator's stack limit, so that its first evaluation fails with `calculator-stack-values`, charged for its build, what its object and its data count as they are read, all 256 of its evaluations before the first runs and FAILED_EVALUATION_BYTES beside them, and the mask fails, the fill drawn unmasked.
+const stackLimitTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', `{${' 1'.repeat(100)} }`) },
+  ]);
+
 // Two alpha soft masks sharing the transfer function of failedTransferSource, the first charged for its build, its 256 evaluations and FAILED_EVALUATION_BYTES, and the second refused by the failure kept, building and charging nothing more.
 const keptFailedTransferSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -1739,6 +1747,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     iccLuminosityMaskSource: luminosityMaskSource('[/ICCBased 14 0 R]', [{ number: 14, body: flate('/N 3', srgbProfileBytes()) }]),
     transferFunctionSource: transferFunctionSource(),
     failedTransferSource: failedTransferSource(),
+    stackLimitTransferSource: stackLimitTransferSource(),
     directTransferSource: directTransferSource(),
     keptFailedTransferSource: keptFailedTransferSource(),
     directTransferPastBytesSource: directTransferPastBytesSource(),
@@ -2062,6 +2071,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.iccLuminosityMask': drawn(inputs.iccLuminosityMaskSource),
     'renderPage.transferFunction': drawn(inputs.transferFunctionSource),
     'renderPage.failedTransfer': rendered(inputs.failedTransferSource),
+    'renderPage.stackLimitTransfer': rendered(inputs.stackLimitTransferSource),
     'renderPage.directTransfer': drawn(inputs.directTransferSource),
     'renderPage.keptFailedTransfer': rendered(inputs.keptFailedTransferSource),
     'renderPage.directTransferPastBytes': rendered(inputs.directTransferPastBytesSource),

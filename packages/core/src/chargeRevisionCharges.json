@@ -151,6 +151,7 @@
     "renderPage.defaultGrayMask": 10139,
     "renderPage.transferFunction": 84944,
     "renderPage.failedTransfer": 70790,
+    "renderPage.stackLimitTransfer": 221712,
     "renderPage.directTransfer": 80819,
     "renderPage.stitchedTransfer": 98920,
     "renderPage.filteredTransfer": 79321,
