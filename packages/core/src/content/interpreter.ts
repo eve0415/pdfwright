@@ -714,6 +714,9 @@ export const STROKING_MODES: ReadonlySet<number> = new Set([1, 2, 5, 6]);
  */
 export const paintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => alphaOf(kind, state, index);
 
+/** The alpha constant of a paint event's space at an index, chosen as `paintAlpha` chooses it, before the alpha of the enclosing transparency groups is applied: what a renderer compositing each group as a unit paints the space at inside the group (ISO 32000-1:2008, 11.6.4.4). */
+export const ownPaintAlpha = ({ kind, state }: Pick<PaintEvent, 'kind' | 'state'>, index: number): number => ownAlpha(kind, state, index);
+
 // The alpha constant of the space at an index, before the enclosing groups' alpha is applied.
 const ownAlpha = (kind: PaintKind, state: GraphicsState, index: number): number => {
   let strokes = kind === 'stroke';
