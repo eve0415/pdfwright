@@ -16,13 +16,29 @@ const WHITE_MASK: TestObject = {
   number: 101,
   body: streamBody('/Type/XObject/Subtype/Form/BBox[-1000 -1000 3000 3000]/Group<</S/Transparency/CS/DeviceGray>>', '1 g -1000 -1000 4000 4000 re f'),
 };
+// A luminosity mask's group of grey `grey` over the whole page with no rectangle for a BBox, none at all or a number, which is read as no BBox: the group's content then runs under no clip node.
+const unboxedMask = (bbox: string, grey: 0 | 1): TestObject => ({
+  number: 101,
+  body: streamBody(`/Type/XObject/Subtype/Form${bbox}/Group<</S/Transparency/CS/DeviceGray>>`, `${String(grey)} g -1000 -1000 4000 4000 re f`),
+});
+const UNBOXED = [
+  { unboxed: 'no BBox', bbox: '' },
+  { unboxed: 'a BBox of 5', bbox: '/BBox 5' },
+] as const;
 const STATES = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>/None<</SMask/None>>>>';
 
 // A red fill 100 points past the page on every side.
 const RED_FILL = '1 0 0 rg -100 -100 300 300 re f';
 
-const render = (content: string, mediaBox: string, entries: string, pixelsPerInch: number, background: Background): RenderedPage =>
-  renderPage(loadDocument(textPdfBytes({ pages: [{ content, mediaBox, entries, resources: STATES }], objects: [WHITE_MASK] })), 0, {
+const render = (
+  content: string,
+  mediaBox: string,
+  entries: string,
+  pixelsPerInch: number,
+  background: Background,
+  mask: TestObject = WHITE_MASK,
+): RenderedPage =>
+  renderPage(loadDocument(textPdfBytes({ pages: [{ content, mediaBox, entries, resources: STATES }], objects: [mask] })), 0, {
     size: { kind: 'resolution', pixelsPerInch },
     background,
   });
@@ -105,6 +121,20 @@ describe('soft masks at the page edge', () => {
       const masked = render(`/Sm gs ${RED_FILL}`, mediaBox, entries, pixelsPerInch, background);
       expect(masked.rgba).toStrictEqual(plain.rgba);
       expect(masked.warnings).toStrictEqual([]);
+    },
+  );
+
+  // A group with no BBox clip starts under the page's whole pixels too, so the page edge counts once; a black group, which masks every paint out, shows the mask is built and applied rather than dropped.
+  it.each(UNBOXED.flatMap(unboxed => MATRIX.map(page => ({ ...page, ...unboxed }))))(
+    'draws the page edge once under a white mask whose group has $unboxed, on $name at $pixelsPerInch ppi on a $background background',
+    ({ mediaBox, entries, pixelsPerInch, background, bbox }) => {
+      const plain = render(RED_FILL, mediaBox, entries, pixelsPerInch, background);
+      const masked = render(`/Sm gs ${RED_FILL}`, mediaBox, entries, pixelsPerInch, background, unboxedMask(bbox, 1));
+      expect(masked.rgba).toStrictEqual(plain.rgba);
+      expect(masked.warnings).toStrictEqual([]);
+      const hidden = render(`/Sm gs ${RED_FILL}`, mediaBox, entries, pixelsPerInch, background, unboxedMask(bbox, 0));
+      expect(hidden.rgba).toStrictEqual(render('', mediaBox, entries, pixelsPerInch, background).rgba);
+      expect(hidden.warnings).toStrictEqual([]);
     },
   );
 
