@@ -359,38 +359,39 @@ describe('the transfer tables kept', () => {
     expect(tables.size).toBe(256);
   });
 
-  it('counts a table kept by a direct function at 512 bytes and what its object counts, keeping one of 4 MiB and not one a byte more', () => {
-    const atCap = new TransferTables(documentOver([]));
-    const fits = directCounting(4_194_304);
-    const first = charged(atCap, fits);
+  it('keeps the table of a direct function whose build counts 4 MiB at 512 bytes and what its object counts, and refuses one whose build counts a byte more', () => {
+    // Building INVERT counts what its object counts and 3,072 bytes for its one function object.
+    const fits = paddedInvert(4_194_304 - 3072 - countedObject(paddedInvert(0)).bytes);
+    const tables = new TransferTables(documentOver([]));
+    const first = charged(tables, fits);
     expect(tableOf(first.reading)).toStrictEqual(Array.from({ length: 256 }, (_, byte) => 255 - byte));
-    expect([atCap.size, atCap.keptBytes]).toStrictEqual([1, 4_194_304]);
-    expect(charged(atCap, fits).bytes).toBe(0);
-    const past = new TransferTables(documentOver([]));
-    const over = directCounting(4_194_304 + 1);
-    const once = charged(past, over);
-    expect([past.size, past.keptBytes]).toStrictEqual([0, 0]);
-    // A function not kept is built and charged again at each read.
-    expect(charged(past, over).bytes).toBe(once.bytes);
+    expect([tables.size, tables.keptBytes]).toStrictEqual([1, 512 + 4_194_304 - 3072]);
+    expect(charged(tables, fits).bytes).toBe(0);
+    const over = paddedInvert(4_194_304 - 3072 - countedObject(paddedInvert(0)).bytes + 1);
+    const refused = charged(tables, over);
+    expect(refused.reading).toStrictEqual(functionFailed('ResourceLimitError', 'shading-function-bytes'));
+    expect(charged(tables, over)).toStrictEqual({ reading: refused.reading, bytes: 0 });
+    expect([tables.size, tables.keptBytes]).toStrictEqual([1, 512 + 4_194_304 - 3072]);
   });
 
   it('drops the least recently used tables while the kept ones would count more than 4 MiB', () => {
     const tables = new TransferTables(documentOver(functions));
-    const direct = directCounting(4_194_304 - 512);
-    charged(tables, pdfReference(100, 0));
-    charged(tables, pdfReference(101, 0));
-    expect(tables.keptBytes).toBe(1024);
+    // The largest table of a direct function a build allows: building it counts 4 MiB, and its entry 2,560 bytes less.
+    const direct = directCounting(4_194_304 - 2560);
+    const builds = functions.map(({ number }) => charged(tables, pdfReference(number, 0)).bytes);
+    expect(tables.keptBytes).toBe(6 * 512);
     // 100 used again, so that 101 is the least recently used and the only one dropped for the direct function.
     expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
     charged(tables, direct);
-    expect([tables.size, tables.keptBytes]).toStrictEqual([2, 4_194_304]);
-    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
+    expect([tables.size, tables.keptBytes]).toStrictEqual([6, 4_194_304]);
+    expect([100, 102].map(number => charged(tables, pdfReference(number, 0)).bytes)).toStrictEqual([0, 0]);
     expect(charged(tables, direct).bytes).toBe(0);
-    // 100 is now the least recently used, so that 101 read again drops it.
-    expect(charged(tables, pdfReference(101, 0)).bytes).toBe(11 + 256 * 288);
-    expect([tables.size, tables.keptBytes]).toStrictEqual([2, 4_194_304]);
+    // 103 is now the least recently used, so that 101 read again drops it.
+    expect(charged(tables, pdfReference(101, 0)).bytes).toBe(builds[1]);
+    expect([tables.size, tables.keptBytes]).toStrictEqual([6, 4_194_304]);
+    expect([100, 102].map(number => charged(tables, pdfReference(number, 0)).bytes)).toStrictEqual([0, 0]);
     expect(charged(tables, direct).bytes).toBe(0);
-    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(11 + 256 * 288);
+    expect(charged(tables, pdfReference(103, 0)).bytes).toBe(builds[3]);
   });
 
   it('counts the tables of functions that are indirect objects at 512 bytes each', () => {
@@ -399,9 +400,9 @@ describe('the transfer tables kept', () => {
     expect(tables.keptBytes).toBe(256 * 512);
   });
 
-  it('keeps the refusals of direct functions apart from the bounds, however much their objects count', () => {
+  it('refuses a direct function whose object counts more than 4 MiB before building it, charging its values, and keeps the refusal apart from the bounds', () => {
     const tables = new TransferTables(documentOver([NO_OUTPUT]));
-    // Each counts more than 4 MiB: a function refused at its first evaluation, and FunctionType 7, which building refuses.
+    // Each would be refused otherwise: a function refused at its first evaluation, and FunctionType 7, which building refuses.
     const refusedFunction = failingStitch(4_194_304);
     const unsupported = padded(
       [
@@ -410,14 +411,16 @@ describe('the transfer tables kept', () => {
       ],
       4_194_304,
     );
-    const refused = charged(tables, refusedFunction);
-    expect(refused.reading).toStrictEqual(functionFailed('ParseError', 'calculator-dimension'));
-    expect(refused.bytes).toBeGreaterThan(FAILED_EVALUATION_BYTES);
-    const unbuilt = charged(tables, unsupported);
-    expect(unbuilt.reading).toStrictEqual(functionFailed('UnsupportedFeatureError', undefined));
+    const pastBytes = functionFailed('ResourceLimitError', 'shading-function-bytes');
+    expect([charged(tables, refusedFunction), charged(tables, unsupported)]).toStrictEqual([
+      { reading: pastBytes, bytes: countedObject(refusedFunction).values },
+      { reading: pastBytes, bytes: countedObject(unsupported).values },
+    ]);
     expect([tables.size, tables.keptBytes]).toStrictEqual([0, 0]);
-    expect(charged(tables, refusedFunction)).toStrictEqual({ reading: refused.reading, bytes: 0 });
-    expect(charged(tables, unsupported)).toStrictEqual({ reading: unbuilt.reading, bytes: 0 });
+    expect([charged(tables, refusedFunction), charged(tables, unsupported)]).toStrictEqual([
+      { reading: pastBytes, bytes: 0 },
+      { reading: pastBytes, bytes: 0 },
+    ]);
     // A table of a direct function is still counted and kept within the bounds.
     charged(tables, paddedInvert(0));
     expect(tables.size).toBe(1);
@@ -463,6 +466,44 @@ describe('the transfer tables kept', () => {
     // The table read since the edit is kept: a read of it again builds and charges nothing.
     expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
     expect(charged(tables, pdfReference(101, 0)).bytes).toBe(11 + 256 * 288);
+  });
+});
+
+describe('what building a transfer function may count', () => {
+  // Object 100 is a stitching function of PARTS functions, objects 101 on, each an indirect object, with an entry the function reader ignores, a string of `pad` bytes; part n is 1 - x over [n / PARTS, (n + 1) / PARTS], so that the whole is 1 - x.
+  const PARTS = 512;
+  const stitched = (pad: number): ReadonlyArray<TestObject> => {
+    const ends = Array.from({ length: PARTS + 1 }, (_, index) => String(index / PARTS));
+    return [
+      {
+        number: 100,
+        body: `<</FunctionType 3/Domain[0 1]/Functions[${Array.from({ length: PARTS }, (_, index) => `${String(101 + index)} 0 R`).join(' ')}]/Bounds[${ends.slice(1, PARTS).join(' ')}]/Encode[${ends
+          .slice(0, PARTS)
+          .map((end, index) => `${end} ${ends[index + 1] ?? '1'}`)
+          .join(' ')}]/Pad<${'00'.repeat(pad)}>>>`,
+      },
+      ...Array.from({ length: PARTS }, (_, index) => ({ number: 101 + index, body: INVERT })),
+    ];
+  };
+  // What building object 100 counts: each object read through a reference at what it is counted as holding, and each of the PARTS + 1 function objects at 3,072 bytes.
+  const counted = (internals: ReturnType<typeof documentOver>): number =>
+    inOperation(() =>
+      Array.from({ length: PARTS + 1 }, (_, index) => internals.objects.deref(pdfReference(100 + index, 0))).reduce(
+        (sum, object) => sum + (object === undefined ? Number.NaN : countedObject(object).bytes),
+        (PARTS + 1) * 3072,
+      ),
+    );
+
+  it('builds a function of many indirect parts whose build counts 4 MiB, and refuses one whose build counts a byte more with shading-function-bytes', () => {
+    const pad = 4_194_304 - counted(documentOver(stitched(0)));
+    const atLimit = documentOver(stitched(pad));
+    expect(counted(atLimit)).toBe(4_194_304);
+    expect(tableOf(charged(new TransferTables(atLimit), pdfReference(100, 0)).reading)).toStrictEqual(Array.from({ length: 256 }, (_, byte) => 255 - byte));
+    const past = documentOver(stitched(pad + 1));
+    expect(counted(past)).toBe(4_194_304 + 1);
+    const tables = new TransferTables(past);
+    expect(charged(tables, pdfReference(100, 0)).reading).toStrictEqual(functionFailed('ResourceLimitError', 'shading-function-bytes'));
+    expect([tables.size, tables.keptBytes]).toStrictEqual([1, 256]);
   });
 });
 

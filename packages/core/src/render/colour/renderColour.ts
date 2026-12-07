@@ -25,6 +25,7 @@ import { colorSpaceChannels } from '../../icc/iccStructure.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
+import { KEPT_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';
 import { quotedName } from '../page/renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
@@ -1421,21 +1422,39 @@ const builtFunction = (value: PdfObject, source: FunctionSource): ChargedFunctio
   return { fn, cost };
 };
 
+// Thrown once building a function with `chargedFunction` counts more than FUNCTION_BUILD_BYTES.
+const pastBuildBytes = (): ResourceLimitError =>
+  new ResourceLimitError('shading-function-bytes', `the function counts more than ${String(FUNCTION_BUILD_BYTES)} bytes while it is built`);
+
 /**
  * The function object `value` (ISO 32000-1:2008, 7.10) built by core's function reader from `document`'s objects, charging the running operation as a tint transform built with TintBuilds `charged` is charged: one processed byte for each value of `value`, when it is not an indirect object, before the build, and for each value of each object read through a reference the first time it is read, before the reader builds from it, besides what decoding a stream charges.
- * `cost` is what one evaluation charges. What reading or building throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit or the operation's budget.
+ * The build counts what the colour resolver counts for a tint transform: each function object at 3,072 bytes and each byte of a calculator program at 23 once the function reader has built them, each object read through a reference at what it is counted as holding (`countedObject`) each time a function object reads it, the decoded bytes of each stream, an unfiltered one at its own length and a filtered one at its whole decoded buffer, and `value`, when it is not an indirect object, at what it is counted as holding. It refuses the function with ResourceLimitError `shading-function-bytes` once that count passes 4 MiB, the bound a shading's functions are built under: as each object is read and each stream decoded, once the function objects are counted, and, for a `value` that is not an indirect object and alone counts more, before the build, after charging its values. A stream is decoded whole, under the document's maxDecodedBytes, before its bytes are counted.
+ * `cost` is what one evaluation charges. What reading or building throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit, the bound above or the operation's budget.
  */
-export const chargedFunction = (document: FontSource, value: PdfObject): ChargedFunction =>
-  builtFunction(value, {
+export const chargedFunction = (document: FontSource, value: PdfObject): ChargedFunction => {
+  if (value.kind !== 'reference') {
+    const direct = countedObject(value);
+    if (direct.bytes > FUNCTION_BUILD_BYTES) {
+      currentMeter().charge(direct.values);
+      throw pastBuildBytes();
+    }
+  }
+  const held = { bytes: 0 };
+  return builtFunction(value, {
     read: object => {
       const read = object.kind === 'reference' ? document.objects.deref(object) : object;
       return read?.kind === 'null' ? undefined : read;
     },
     decoded: stream => decodedOrThrown(document, stream),
     charges: true,
-    held: { bytes: 0 },
-    check: () => undefined,
+    held,
+    check: () => {
+      if (held.bytes > FUNCTION_BUILD_BYTES) {
+        throw pastBuildBytes();
+      }
+    },
   });
+};
 
 // A stream's decoded data, or a ParseError for a stream that cannot be decoded.
 const decodedOrThrown = (document: FontSource, stream: PdfObject & { readonly kind: 'stream' }): Uint8Array => {

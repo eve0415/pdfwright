@@ -66,7 +66,7 @@ const isFunctionFailure = (error: unknown): error is Error =>
 
 // The shadings one call keeps the colour of, and the bytes the kept entries and the build running may count together; what an entry of evaluated outputs is counted as holding besides 8 bytes for each number it keeps, and what an entry of an error is.
 const KEPT_SHADINGS = 64;
-const KEPT_BYTES = 4_194_304;
+export const KEPT_BYTES = 4_194_304;
 const EVALUATED_BYTES = 256;
 const NUMBER_BYTES = 8;
 const FAILED_BYTES = 256;
