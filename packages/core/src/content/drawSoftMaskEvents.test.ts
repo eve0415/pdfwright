@@ -183,7 +183,15 @@ describe('drop-soft-mask', () => {
   });
 
   it('drops the masks of the current state and of the states q saved and Q never restored when the page ends, innermost first', () => {
-    expect(maskEvents('/A gs q /B gs')).toStrictEqual([...built(0, 110), ...built(3, 111), '6 drop-soft-mask 3', '7 drop-soft-mask 0']);
+    // Three masks, so that the order of the drops tells the current state's mask, then the innermost saved one, then the outermost: begins 6, 3 and 0.
+    expect(maskEvents('/A gs q /B gs q /C gs')).toStrictEqual([
+      ...built(0, 110),
+      ...built(3, 111),
+      ...built(6, 112),
+      '9 drop-soft-mask 6',
+      '10 drop-soft-mask 3',
+      '11 drop-soft-mask 0',
+    ]);
   });
 
   it('drops a mask once when the page ends, though the current state and two states q saved and Q never restored all hold it', () => {
