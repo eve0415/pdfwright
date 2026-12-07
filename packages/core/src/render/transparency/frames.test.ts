@@ -1,15 +1,21 @@
+import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { ColourMode } from '../colour/renderColour.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { Bounds } from '../path.ts';
+import type { RenderedPage } from '../renderPage.ts';
 import type { FrameEntry } from './frames.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { loadDocument } from '../../document/loadDocument.ts';
 import { operationBudgets, withBudgets } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { streamBody } from '../../testing/pdfBuilder.ts';
+import { textPdfBytes } from '../../testing/textPdf.ts';
 import { compositeBand, compositeColours, compositeKnockout } from '../composite.ts';
 import { RenderCharges } from '../page/renderCharges.ts';
 import { RenderMemory } from '../renderMemory.ts';
+import { renderPageObserved } from '../renderPage.ts';
 
 import { alphaByte, clampAlpha, DISCARD, FILL_HEADROOM_BYTES, FRAME_CHARGE_BYTES, Frames, RECORD_BYTES } from './frames.ts';
 
@@ -745,5 +751,186 @@ describe('pop with nothing pushed', () => {
     scene.frames.pop();
     scene.frames.pop();
     expect({ depth: scene.frames.depth, discarding: scene.frames.discarding }).toStrictEqual({ depth: 0, discarding: false });
+  });
+});
+
+// A form XObject over `box`.
+const form = (number: number, dictionary: string, content: string, box: string): TestObject => ({
+  number,
+  body: streamBody(`/Type/XObject/Subtype/Form/BBox[${box}]${dictionary}`, content),
+});
+
+// A row of runs, each a count of pixels in one colour.
+const across = (...runs: ReadonlyArray<readonly [count: number, pixel: ReadonlyArray<number>]>): Array<number> =>
+  runs.flatMap(([count, pixel]) => Array.from({ length: count }, () => pixel).flat());
+const rowsOf = (page: RenderedPage): Array<Array<number>> =>
+  Array.from({ length: page.height }, (_, index) => Array.from(page.rgba.subarray(index * page.width * 4, (index + 1) * page.width * 4)));
+
+const drawnDirectly = (detail: string) => ({
+  kind: 'transparency-approximated',
+  detail: `the transparency group 100 0 R is drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes${detail}`,
+  reason: 'max-render-bytes',
+});
+
+interface Spec {
+  readonly content: string;
+  readonly resources: string;
+  readonly objects: ReadonlyArray<TestObject>;
+  readonly mediaBox: string;
+}
+
+// A page 50 by 20 pixels with a group over the whole of it, drawn after /Third gs, holding red over columns 0 to 29 and then blue over columns 20 to 49, both opaque, and then a green pixel at the top left drawn outside the group at alpha 1.
+// The group's box is 50 × 20 = 1,000 pixels, so its frame is granted at 13 × 1,000 + 256 = 13,256 bytes: 4 × 1,000 + 256 = 4,256 reserved, and 9 × 1,000 = 9,000 kept free beside them, which holds the 600 pixels each fill covers with the 8 bytes a cell its scan reserves and the path it flattens.
+const pair = (group: string, before = ''): Spec => ({
+  content: `q ${before}/Third gs /Fm Do Q 0 1 0 rg 0 19 1 1 re f`,
+  resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Third<</ca 0.3>>/Mul<</BM/Multiply>>>>',
+  objects: [form(100, group, '1 0 0 rg 0 0 30 20 re f 0 0 1 rg 20 0 30 20 re f', '0 0 50 20')],
+  mediaBox: '0 0 50 20',
+});
+
+// Renders page 0 and gives the pages' render memories, read after the call, which is also after it throws.
+const rendered = (spec: Spec, options: Parameters<typeof renderPageObserved>[2]) => {
+  const { content, resources, objects, mediaBox } = spec;
+  const document = loadDocument(textPdfBytes({ pages: [{ content, resources, mediaBox }], objects }));
+  const memories: Array<RenderMemory> = [];
+  const render = (): RenderedPage =>
+    renderPageObserved(document, 0, options, memory => {
+      memories.push(memory);
+    });
+  return { render, held: (): Array<number> => memories.map(memory => memory.usedBytes) };
+};
+
+describe('limits', () => {
+  const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
+  const GROUP = '/Group<</S/Transparency>>';
+  const KNOCKOUT = '/Group<</S/Transparency/K true>>';
+
+  const GREEN = [0, 255, 0, 255];
+  // Red over white at 77 of 255 (round(0.3 × 255)) is (255, 178, 178), and blue over white (178, 178, 255).
+  const RED_OVER = [255, 178, 178, 255];
+  const BLUE_OVER = [178, 178, 255, 255];
+  // Blue at 77 of 255 over (255, 178, 178): red 255 × 178 / 255 = 178, green 178 × 178 / 255 = 124.25 and blue (255 × 77 + 178 × 178) / 255 = 201.25.
+  const BOTH_OVER = [178, 124, 201, 255];
+
+  // The group composited as one unit: the blue, drawn last, replaces the red in columns 20 to 29.
+  const UNIT_ROW = across([20, RED_OVER], [30, BLUE_OVER]);
+  const UNIT_TOP_ROW = across([1, GREEN], [19, RED_OVER], [30, BLUE_OVER]);
+  // The group drawn directly: each rectangle at 0.3 over what is below it, so columns 20 to 29 hold blue over red over white.
+  const DIRECT_ROW = across([20, RED_OVER], [10, BOTH_OVER], [20, BLUE_OVER]);
+  const DIRECT_TOP_ROW = across([1, GREEN], [19, RED_OVER], [10, BOTH_OVER], [20, BLUE_OVER]);
+
+  it('composites a group as a unit with the least maxRenderBytes that grants its frame, 13 bytes a pixel of its box and 256 for its record, and warns of nothing', () => {
+    const scene = rendered(pair(GROUP), { size: PPI_72, maxRenderBytes: 13_256 });
+    const page = scene.render();
+    expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
+      rows: [UNIT_TOP_ROW, ...Array.from({ length: 19 }, () => UNIT_ROW)],
+      warnings: [],
+      held: [0],
+    });
+  });
+
+  it('draws a group directly at one byte less, each paint at the folded alpha, with one warning, draws on after it and gives back what it held', () => {
+    const scene = rendered(pair(GROUP), { size: PPI_72, maxRenderBytes: 13_255 });
+    const page = scene.render();
+    expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
+      rows: [DIRECT_TOP_ROW, ...Array.from({ length: 19 }, () => DIRECT_ROW)],
+      warnings: [drawnDirectly('')],
+      held: [0],
+    });
+  });
+
+  it.each([
+    ['knockout', KNOCKOUT, '', ', as a non-knockout group'],
+    ['the blend mode Multiply', GROUP, '/Mul gs ', ', under Normal in place of the blend mode Multiply'],
+    ['knockout and the blend mode Multiply', KNOCKOUT, '/Mul gs ', ', as a non-knockout group, under Normal in place of the blend mode Multiply'],
+  ])('names %s of a group it draws directly in the warning, as it names it of a group composited as a unit', (_name, group, before, items) => {
+    const scene = rendered(pair(group, before), { size: PPI_72, maxRenderBytes: 13_255 });
+    const page = scene.render();
+    expect(page.warnings).toStrictEqual([drawnDirectly(items)]);
+    expect(scene.held()).toStrictEqual([0]);
+  });
+
+  // A page of 595.5 by 842 points, about A4, is 1,191 by 1,684 pixels at 144 pixels an inch, 2,005,644 pixels, over which each group of the page below has a box: the form boxes lie beyond the page, so that the page is the group's box.
+  // The outer group reserves 4 × 2,005,644 + 256 = 8,022,832 bytes, and is granted with 13 × 2,005,644 + 256 = 26,073,628 free of the 33,554,432 bytes allowed.
+  // The inner group would need 8,022,832 + 26,073,628 = 34,096,460 free, which are not.
+  it('draws the inner of two nested full-page groups at ca 0.5 directly into the buffer of the outer, which the default maxRenderBytes grants', () => {
+    const box = '-1 -1 600 850';
+    const scene = rendered(
+      {
+        content: '/Half gs /Outer Do',
+        resources: '/XObject<</Outer 100 0 R>>/ExtGState<</Half<</ca 0.5>>>>',
+        objects: [
+          form(100, `${GROUP}/Resources<</XObject<</Inner 101 0 R>>/ExtGState<</Half<</ca 0.5>>>>>>`, '/Half gs /Inner Do', box),
+          form(101, GROUP, '1 0 0 rg -1 -1 600 850 re f', box),
+        ],
+        mediaBox: '0 0 595.5 842',
+      },
+      { size: { kind: 'resolution', pixelsPerInch: 144 } },
+    );
+    const page = scene.render();
+    // The inner fill goes into the outer buffer at round(0.5 × 255) = 128 of 255, (255, 0, 0, 128). The outer buffer is composited at 128 over opaque white: the source alpha is 128 × 128 / 255 = 64.25 of 255, green and blue 255 × (255 - 64.25) / 255 = 190.75, and so 191.
+    const pixel = [255, 191, 191, 255];
+    const rows = rowsOf(page);
+    const wrong = page.rgba.reduce((count, value, index) => (value === pixel[index % 4] ? count : count + 1), 0);
+    expect({
+      size: [page.width, page.height],
+      first: rows[0],
+      middle: rows[842],
+      last: rows[1683],
+      wrong,
+      warnings: page.warnings,
+      held: scene.held(),
+    }).toStrictEqual({
+      size: [1191, 1684],
+      first: Array.from({ length: 1191 }, () => pixel).flat(),
+      middle: Array.from({ length: 1191 }, () => pixel).flat(),
+      last: Array.from({ length: 1191 }, () => pixel).flat(),
+      wrong: 0,
+      warnings: [
+        {
+          kind: 'transparency-approximated',
+          detail: 'the transparency group 101 0 R is drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes',
+          reason: 'max-render-bytes',
+        },
+      ],
+      held: [0],
+    });
+  });
+
+  // A page of 2 by 1 pixels that draws `count` forms, each a transparency group at ca 254 / 255, each drawing the next, the last drawing red over both pixels.
+  const chain = (count: number): Spec => {
+    return {
+      content: '/A gs /Next Do',
+      resources: '/XObject<</Next 100 0 R>>/ExtGState<</A<</ca 0.996078431372549>>>>',
+      objects: Array.from({ length: count }, (_, index) =>
+        index === count - 1
+          ? form(100 + index, GROUP, '1 0 0 rg 0 0 2 1 re f', '0 0 2 1')
+          : form(
+              100 + index,
+              `${GROUP}/Resources<</XObject<</Next ${String(101 + index)} 0 R>>/ExtGState<</A<</ca 0.996078431372549>>>>>>`,
+              '/A gs /Next Do',
+              '0 0 2 1',
+            ),
+      ),
+      mediaBox: '0 0 2 1',
+    };
+  };
+
+  // ISO 32000-1:2008, 11.3.6: the red fill is opaque in the innermost buffer, alpha 255. Each of the 64 groups composites its buffer at 254 over the buffer below, which is transparent, so that its alpha is round(254 × a / 255) from the alpha a of the buffer: 255 gives 254, 254 gives 253, and each step takes one more away, to 255 - 64 = 191 on the page.
+  it('draws the deepest chain of 64 groups at ca 254 / 255 the content nesting allows, each composite rounded to a byte', () => {
+    const scene = rendered(chain(64), { size: PPI_72, background: 'transparent' });
+    const page = scene.render();
+    expect({ pixels: [...page.rgba], warnings: page.warnings, held: scene.held() }).toStrictEqual({
+      pixels: [255, 0, 0, 191, 255, 0, 0, 191],
+      warnings: [],
+      held: [0],
+    });
+  });
+
+  it('ends the page with ResourceLimitError content-stream-depth one group deeper, giving back every buffer', () => {
+    const scene = rendered(chain(65), { size: PPI_72, background: 'transparent' });
+    expect(scene.render).toThrow(ResourceLimitError);
+    expect(scene.render).toThrow(expect.objectContaining({ reason: 'content-stream-depth' }));
+    expect(scene.held()).toStrictEqual([0, 0]);
   });
 });

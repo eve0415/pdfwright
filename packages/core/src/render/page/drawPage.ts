@@ -221,8 +221,28 @@ export class PageDrawer {
     if (bandPixels(box) === 0) {
       return DISCARD;
     }
-    const entry = frames.groupEntry(box, alphaByte(frames.folded * event.alpha));
-    const approximated = this.groupApproximations(event);
+    let entry: FrameEntry;
+    try {
+      entry = frames.groupEntry(box, alphaByte(frames.folded * event.alpha));
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      // Drawn directly, the group's alpha folded into its paints: Normal source-over is associative, so only overlaps inside the group differ.
+      const [subject, group] = groupNames(event);
+      const also = this.groupApproximations(event, false)
+        .map(words => `, ${words}`)
+        .join('');
+      warn(
+        'transparency-approximated',
+        `${subject}:buffer`,
+        `${group} drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes${also}`,
+        skip.reason,
+      );
+      return { kind: 'direct', alpha: event.alpha };
+    }
+    const approximated = this.groupApproximations(event, true);
     if (approximated.length > 0) {
       const [subject, group] = groupNames(event);
       warn('transparency-approximated', subject, `${group} composited as a unit at its alpha, ${approximated.join(', ')}`);
@@ -231,7 +251,7 @@ export class PageDrawer {
   }
 
   // What drawing a group composited as a unit approximates: a knockout group drawn as a non-knockout one (11.4.6), a blend mode drawn as Normal (11.3.5) and a soft mask not applied.
-  private groupApproximations(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): Array<string> {
+  private groupApproximations(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>, masked: boolean): Array<string> {
     const approximated: Array<string> = [];
     if (event.knockout) {
       approximated.push('as a non-knockout group');
@@ -239,7 +259,7 @@ export class PageDrawer {
     if (event.blendMode !== 'Normal') {
       approximated.push(`under Normal in place of the blend mode ${event.blendMode}`);
     }
-    if (event.softMask !== undefined) {
+    if (masked && event.softMask !== undefined) {
       approximated.push('without its soft mask');
     }
     return approximated;

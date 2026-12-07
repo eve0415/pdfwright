@@ -23,7 +23,7 @@ export const RECORD_BYTES = 256;
 /** The processed bytes charged for each frame that takes a buffer, before its clip is looked up: its record, its reservation and the lookup. */
 export const FRAME_CHARGE_BYTES = 256;
 
-/** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves, which a buffer is granted only with free beside it, over its whole box. */
+/** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves, which a buffer is granted only with free beside it over its whole box; the records of the fill's path are not among them, so a fill near the whole box can still be refused at that margin. */
 export const FILL_HEADROOM_BYTES = 9;
 
 /** An alpha constant clamped to 0 to 1, the domain over which ISO 32000-1:2008, Table 58 defines its effect; a value that is not a number is 0. */
