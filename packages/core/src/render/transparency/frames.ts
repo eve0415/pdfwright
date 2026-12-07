@@ -124,7 +124,7 @@ const union = (a: Bounds | undefined, b: Bounds): Bounds =>
  */
 export class Frames {
   readonly target: CompositeTarget;
-  /** The target through which a paint is composited without `paintMask`, as an image whose own mask overrides the graphics state's is. */
+  /** The target through which a paint is composited without `paintMask`, as an image with its own SMask is (ISO 32000-1:2008, Table 89). */
   readonly unmasked: CompositeTarget;
   /** The soft masks kept, which `release` releases with the frames. */
   readonly masks: SoftMasks;
