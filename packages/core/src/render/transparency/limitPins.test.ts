@@ -215,7 +215,7 @@ describe('a group under a luminosity mask that is 255 outside its box', () => {
         ...Array.from({ length: 2 }, () => unmasked),
       ],
       warnings: [],
-      // The group's buffer covers the page's 200 pixels; cut to the box's 12 pixels, it would charge 7,752 bytes and hold at most 3,396.
+      // The group's buffer covers the page's 200 pixels, not only the box's 12, and the charge and the peak include all of them.
       records: [{ charged: 8034, peak: [5268], used: [0] }],
     });
   });
