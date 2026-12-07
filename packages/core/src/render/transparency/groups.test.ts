@@ -179,11 +179,11 @@ describe('transparency groups below alpha 1', () => {
     expect(page.warnings).toStrictEqual([warned(groupDetail('100 0 R'))]);
   });
 
-  it('draws nothing for a group at ca 0, which it warns is drawn directly, and charges nothing for drawing it', () => {
+  it('draws nothing for a group at ca 0, with no warning, and charges nothing for drawing it', () => {
     // The group's content is `f` in one page and `n` in the other, a paint that ends the path without drawing it, so that the content is the same length and the interpreter charges the same, and only drawing could charge the difference.
     const page = render(zeroGroup('f'));
     expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => WHITE));
-    expect(page.warnings).toStrictEqual([warned(groupDetail('100 0 R'))]);
+    expect(page.warnings).toStrictEqual([]);
     expect(charged(zeroGroup('f'))).toBe(charged(zeroGroup('n')));
   });
 
@@ -266,14 +266,14 @@ describe('alpha constants outside 0 to 1', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('draws nothing for a group at ca -0.5, as for a group at alpha 0, and warns that it is drawn directly', () => {
+  it('draws nothing for a group at ca -0.5, as for a group at alpha 0, with no warning', () => {
     const page = render({
       content: '/Negative gs /Fm Do',
       resources: `/XObject<</Fm 100 0 R>>${ALPHAS}`,
       objects: [form(100, GROUP, '1 0 0 rg 1 0 3 1 re f')],
     });
     expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => WHITE));
-    expect(page.warnings).toStrictEqual([warned(groupDetail('100 0 R'))]);
+    expect(page.warnings).toStrictEqual([]);
   });
 
   it('draws a paint at ca 2 in a group at ca 0.5 as at ca 1 in the buffer, and composites the group at 0.5', () => {
@@ -395,13 +395,13 @@ describe('what a group at alpha below 1 charges', () => {
   });
 
   it.each([
-    ['that optional content hides', hiddenGroup, []],
-    ['inside a group at ca 0', groupInZeroGroup, [warned(groupDetail('100 0 R'))]],
-  ] as const)('charges and warns nothing for a group %s, whatever its alpha', (_name, spec, warnings) => {
+    ['that optional content hides', hiddenGroup],
+    ['inside a group at ca 0', groupInZeroGroup],
+  ] as const)('charges and warns nothing for a group %s, whatever its alpha', (_name, spec) => {
     for (const alpha of ['0.0', '0.5']) {
       const page = render(spec(alpha));
       expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => WHITE));
-      expect(page.warnings).toStrictEqual(warnings);
+      expect(page.warnings).toStrictEqual([]);
       expect(charged(spec(alpha))).toBe(charged(spec('1.0')));
     }
   });
