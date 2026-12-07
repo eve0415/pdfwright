@@ -27,13 +27,13 @@ import { deviceSpace } from './page/deviceSpace.ts';
 import { PageDrawer } from './page/drawPage.ts';
 import { FontProviderError, TextDrawer } from './page/drawText.ts';
 import { MissingAppearances } from './page/missingAppearances.ts';
-import { pageTarget } from './page/pageRender.ts';
 import { PaintColours } from './page/paintColour.ts';
 import { RenderCharges } from './page/renderCharges.ts';
 import { PendingWarnings, RenderWarnings } from './page/renderWarnings.ts';
 import { MAX_PATH_SEGMENTS } from './path.ts';
 import { readPageGeometry } from './readPageGeometry.ts';
 import { RenderMemory } from './renderMemory.ts';
+import { Frames } from './transparency/frames.ts';
 
 export type { MissingFontReason } from './page/drawText.ts';
 
@@ -386,10 +386,12 @@ const render = (
   const warn = warnings.add.bind(warnings);
   const { outputIntent, defaultCmykProfile } = settings;
   const colours = new RenderColours(parts, defaultCmykProfile === undefined ? { outputIntent } : { outputIntent, defaultCmykProfile });
+  const charges = new RenderCharges();
+  const frames = new Frames({ rgba, width, height, memory, charges, colours });
   const surface = {
-    target: pageTarget(rgba, width, height),
+    target: frames.target,
     memory,
-    charges: new RenderCharges(),
+    charges,
     guard: { left: -1, top: -1, right: width + 1, bottom: height + 1 },
   };
   const root = { rect: device.page };
@@ -398,6 +400,7 @@ const render = (
   const paints = new PaintColours(colours, parts, warn);
   const drawer = new PageDrawer({
     surface,
+    frames,
     device: device.matrix,
     root,
     chain,
@@ -434,7 +437,11 @@ const render = (
       },
     });
   } finally {
-    chain.release();
+    try {
+      frames.release();
+    } finally {
+      chain.release();
+    }
   }
   paints.drain();
   pending.addTo(warnings);

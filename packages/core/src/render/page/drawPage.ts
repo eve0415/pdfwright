@@ -4,13 +4,14 @@ import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { Clip } from '../clip.ts';
 import type { RenderColours } from '../colour/renderColour.ts';
 import type { DevicePath, PathSegment, Point } from '../path.ts';
+import type { FrameEntry, Frames } from '../transparency/frames.ts';
 import type { ClipChain } from './clipChain.ts';
 import type { TextDrawer } from './drawText.ts';
 import type { FillSurface, PageRender } from './pageRender.ts';
 import type { PaintColours, Srgb } from './paintColour.ts';
 import type { RenderWarningKind } from './renderWarnings.ts';
 
-import { FILLING_MODES, STROKING_MODES, paintAlpha } from '../../content/interpreter.ts';
+import { FILLING_MODES, STROKING_MODES, ownPaintAlpha } from '../../content/interpreter.ts';
 import { multiply } from '../../content/matrix.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
@@ -19,6 +20,7 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { drawImage } from '../image/drawImage.ts';
 import { ImageReads } from '../image/imageReads.ts';
 import { inverse } from '../inverseMatrix.ts';
+import { DISCARD } from '../transparency/frames.ts';
 
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
@@ -88,6 +90,8 @@ interface GlyphPaint {
 /** What the draw handler of one renderPage call draws with. */
 export interface PageDrawerParts {
   readonly surface: FillSurface;
+  /** The call's frames, whose target is the surface's. */
+  readonly frames: Frames;
   readonly device: Matrix;
   readonly root: Clip;
   readonly chain: ClipChain;
@@ -108,7 +112,6 @@ export interface PageDrawerParts {
 export class PageDrawer {
   readonly page: PageRender;
   private readonly parts: PageDrawerParts;
-  private suppressed = 0;
   private clip: Clip;
 
   constructor(parts: PageDrawerParts) {
@@ -138,36 +141,66 @@ export class PageDrawer {
 
   /** Handles one draw event; never stops the interpretation. */
   draw(event: DrawEvent): undefined {
-    const { warn } = this.parts;
+    const { frames } = this.parts;
     switch (event.kind) {
       case 'paint':
-        if (this.suppressed === 0 && !event.event.hidden) {
+        if (!frames.discarding && !event.event.hidden) {
           this.paint(event.event, event.shape, event.sequence);
         }
         return undefined;
-      case 'begin-group':
-        if (this.suppressed === 0 && !event.hidden && (event.alpha < 1 || event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout)) {
-          // The event names no stream that holds the group, so the groups with no object number are one subject.
-          const [subject, group] =
-            event.reference === undefined
-              ? ['group', 'transparency groups with no object number are']
-              : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
-          warn('transparency-approximated', subject, `${group} drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`);
+      case 'begin-group': {
+        // Every begin event pushes exactly one entry, whatever deciding it throws, so that its end event pops it.
+        let entry: FrameEntry = DISCARD;
+        try {
+          entry = this.groupEntry(event);
+        } finally {
+          frames.push(entry);
         }
         return undefined;
+      }
       // A soft mask's group makes the mask and never paints the page (ISO 32000-1:2008, 11.6.5.2), so discarding it approximates nothing; each visible paint under the mask is warned of as it is drawn unmasked.
       case 'begin-soft-mask':
       case 'begin-tiling':
-        this.suppressed++;
+        frames.push(DISCARD);
         return undefined;
+      case 'end-group':
       case 'end-soft-mask':
       case 'end-tiling':
-        this.suppressed--;
+        frames.pop();
         return undefined;
       default:
-        // A clip is built at the next paint under it; the end of a group changes nothing drawn.
+        // A clip is built at the next paint under it.
         return undefined;
     }
+  }
+
+  // The entry a group pushes: nothing drawn for a group optional content hides or inside discarded content, else the group drawn directly into the current frame with its alpha folded into its paints.
+  private groupEntry(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): FrameEntry {
+    if (this.parts.frames.discarding || event.hidden) {
+      return DISCARD;
+    }
+    if (event.alpha < 1 || event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout) {
+      this.groupWarning(event);
+    }
+    return { kind: 'direct', alpha: event.alpha };
+  }
+
+  // The event names no stream that holds the group, so the groups with no object number are one subject.
+  private groupWarning(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): void {
+    const [subject, group] =
+      event.reference === undefined
+        ? ['group', 'transparency groups with no object number are']
+        : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
+    this.parts.warn(
+      'transparency-approximated',
+      subject,
+      `${group} drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout`,
+    );
+  }
+
+  // The alpha a paint's space at an index is drawn at: its own alpha constant times the alpha folded since the innermost frame with a buffer (ISO 32000-1:2008, 11.6.4.4).
+  private alphaOf(event: Pick<PaintEvent, 'kind' | 'state'>, index: number): number {
+    return ownPaintAlpha(event, index) * this.parts.frames.folded;
   }
 
   private paint(event: PaintEvent, shape: DrawShape, sequence: number): void {
@@ -248,7 +281,7 @@ export class PageDrawer {
           paint: event,
           shape,
           toDevice: multiply(state.ctm, device),
-          alpha: byte(paintAlpha(event, 0)),
+          alpha: byte(this.alphaOf(event, 0)),
           fill: event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined,
         });
         return;
@@ -263,7 +296,7 @@ export class PageDrawer {
         const { width, height } = surface.target;
         const area = box === undefined ? quad([1, 0, 0, 1, 0, 0], [0, 0, width, height]) : quad(multiply(state.ctm, device), box);
         this.shadingWarning(event, shape);
-        fillDevicePath(surface, area, undefined, clip, colour, byte(paintAlpha(event, 0)));
+        fillDevicePath(surface, area, undefined, clip, colour, byte(this.alphaOf(event, 0)));
         return;
       }
     }
@@ -290,14 +323,14 @@ export class PageDrawer {
   // ISO 32000-1:2008, 9.6.5, Table 113: a d1 glyph's colour "shall be determined by the graphics state in effect each time this glyph is painted by a text-showing operator", so a stroke in a d1 glyph procedure, and in the forms and glyph procedures it runs, is drawn with the text's fill colour at the fill alpha, as Ghostscript 10.05.1 and Poppler 25.03 draw it in every render mode and MuPDF 1.25.1 in render mode 0, and its stroke space is not resolved.
   private partsOf(event: PaintEvent, fills: boolean, strokeIndex: number | undefined): PaintParts {
     const { paints } = this.parts;
-    const fill = fills ? part(paints.colourOf(event, 0), paintAlpha(event, 0)) : undefined;
+    const fill = fills ? part(paints.colourOf(event, 0), this.alphaOf(event, 0)) : undefined;
     if (strokeIndex === undefined) {
       return { fill, stroke: undefined };
     }
     if (event.context.colour !== 'd1-glyph') {
-      return { fill, stroke: part(paints.colourOf(event, strokeIndex), paintAlpha(event, strokeIndex)) };
+      return { fill, stroke: part(paints.colourOf(event, strokeIndex), this.alphaOf(event, strokeIndex)) };
     }
-    return { fill, stroke: fills ? fill : part(paints.fillOf(event), paintAlpha({ kind: 'fill', state: event.state }, 0)) };
+    return { fill, stroke: fills ? fill : part(paints.fillOf(event), this.alphaOf({ kind: 'fill', state: event.state }, 0)) };
   }
 
   // ISO 32000-1:2008, 9.3.6, Table 106: render modes 0, 2, 4 and 6 fill, 1, 2, 5 and 6 stroke, and 2 and 6 fill and stroke each glyph as one object (11.7.4.4).
