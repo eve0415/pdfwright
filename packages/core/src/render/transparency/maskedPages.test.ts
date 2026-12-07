@@ -184,6 +184,22 @@ describe('luminosity masks of calibrated groups', () => {
     expect(pixelsOf(page)).toStrictEqual([WHITE, red(mask), red(mask), red(mask), red(device), WHITE]);
     expect(page.warnings).toStrictEqual([]);
   });
+
+  // ISO 32000-1:2008, 8.6.5.6: the page's DefaultGray, here a CalGray space, replaces the DeviceGray the group names as its colour space, since the group has no Resources and is drawn against the page's (7.8.3); so the group is calibrated, and its DeviceCMYK fill converts as the page converts it.
+  it("reads a group with no Resources in the page's DefaultGray, its DeviceCMYK converted as the page converts it", () => {
+    const cmyk = '0.5 0 0 0.3 k';
+    const [mask = 0] = pixelsOf(render({ content: `${cmyk} 0 0 6 1 re f` })).map(pixel => luminosity(pixel));
+    // The luminosity read without calibration, which a group in DeviceGray would give, is 152.
+    expect(mask).not.toBe(152);
+    const page = render({
+      content: '/Sm gs 0 0 1 rg 0 0 6 1 re f',
+      resources: `/ColorSpace<</DefaultGray[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]>>/ExtGState<<${SM}>>`,
+      objects: [form(101, inSpace('/DeviceGray'), `${cmyk} 0 0 6 1 re f`)],
+    });
+    // Opaque blue drawn at coverage m over white is (255 − m, 255 − m, 255).
+    expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => [255 - mask, 255 - mask, 255, 255]));
+    expect(page.warnings).toStrictEqual([]);
+  });
 });
 
 // A red fill under a luminosity mask whose TR is `transfer`: its DeviceGray group fills 0.6 (153) over columns 1 to 3 of a BBox over columns 0 to 4 on black.
