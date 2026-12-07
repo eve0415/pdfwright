@@ -75,7 +75,7 @@ These differences raise no warning:
 These parts of the graphics state and of the page change nothing drawn, and raise no warning:
 
 - the rendering intent (`ri`, `RI`): every ICC conversion is relative colorimetric;
-- `AIS`, the alpha source flag (ISO 32000-1:2008, Table 58): outside a knockout group, shape and opacity multiply alike in Normal source-over (11.3.7), and knockout groups are composited as non-knockout ones, so it would change nothing drawn, except for a path filled and stroked as one object and a glyph in render modes 2 and 6, each composited as a knockout group (11.7.4.4), in which with `AIS` true a stroke at an alpha below 1 knocks the fill out only in part (11.4.6): over an opaque red fill, a blue stroke at `CA` 0.5 covering a pixel draws half blue over half the backdrop, as `AIS` false gives and as drawn here, where `AIS` true gives half red, a quarter blue and a quarter backdrop;
+- `AIS`, the alpha source flag (ISO 32000-1:2008, Table 58): outside a knockout group, shape and opacity multiply alike in Normal source-over (11.3.7), and knockout groups are composited as non-knockout ones, so it would change nothing drawn, except for a path filled and stroked as one object and a glyph in render modes 2 and 6, each composited as a knockout group (11.7.4.4), in which with `AIS` true a stroke at an alpha below 1 knocks the fill out only in part (11.4.6);
 - flatness (`i`, `FL`): curves are flattened to a tenth of a pixel whatever it says;
 - overprint (`OP`, `op`, `OPM`): overprint is not simulated;
 - the graphics state's transfer functions (`TR`, `TR2`), not to be confused with a soft mask's `TR`, which is applied, and halftones (`HT`).
