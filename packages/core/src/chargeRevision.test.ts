@@ -1140,14 +1140,14 @@ const directTransferSource = (): Uint8Array<ArrayBuffer> =>
     ALPHA_MASK_FORM,
   ]);
 
-// An alpha soft mask whose transfer function's program leaves no output, so that its first evaluation fails, charged FAILED_EVALUATION_BYTES beside it, and the mask fails, the fill drawn unmasked.
+// An alpha soft mask whose transfer function's program leaves no output, so that its first evaluation fails, charged for its build, all 256 of its evaluations before the first runs and FAILED_EVALUATION_BYTES beside them, and the mask fails, the fill drawn unmasked.
 const failedTransferSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
     ALPHA_MASK_FORM,
     { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') },
   ]);
 
-// Two alpha soft masks sharing the transfer function of failedTransferSource, the first charged for its build and its failed evaluation and the second refused by the failure kept, building and charging nothing more.
+// Two alpha soft masks sharing the transfer function of failedTransferSource, the first charged for its build, its 256 evaluations and FAILED_EVALUATION_BYTES, and the second refused by the failure kept, building and charging nothing more.
 const keptFailedTransferSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
     '/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>/Sn<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>',

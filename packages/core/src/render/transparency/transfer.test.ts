@@ -198,7 +198,7 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
     expect(again).toStrictEqual({ reading, bytes: 0 });
   });
 
-  it('refuses a function whose evaluation fails, with the reason of its error, and charges the failure on top of one evaluation, once', () => {
+  it('refuses a function whose first evaluation fails, with the reason of its error, and charges the failure on top of all 256 evaluations, once', () => {
     const underflow = { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop pop }') };
     const internals = documentOver([underflow]);
     const tables = new TransferTables(internals);
@@ -208,7 +208,8 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
       const { cost } = chargedFunction(internals, pdfReference(100, 0));
       return { cost, bytes: currentMeter().used };
     });
-    expect(bytes).toBe(build.bytes + build.cost + FAILED_EVALUATION_BYTES);
+    // The 256 evaluations are charged before the first runs, so that a function failing at its first pays for the whole table.
+    expect(bytes).toBe(build.bytes + 256 * build.cost + FAILED_EVALUATION_BYTES);
     // The refusal is kept, counted at 256 bytes and two for each character of its text and reason, so that reading again builds and charges nothing.
     expect([tables.size, tables.keptBytes]).toStrictEqual([
       1,

@@ -81,7 +81,7 @@ export class TransferTables {
 
   /**
    * Reads TR: absent or any name is the identity (Identity and Default name it, and any other is read as it, with `named` set); a function object of one input (7.10) is evaluated at the 256 inputs k / 255, its first output taken, clamped to 0 to 1 and rounded to a byte. A value of another kind, a function that takes other than one input and an evaluation that fails are refused.
-   * Building a function charges what the colour resolver charges for building a tint transform (`chargedFunction`), and each evaluation what the content interpreter charges for one, before it runs; an evaluation that fails charges FAILED_EVALUATION_BYTES more. A function read again while its entry is kept charges nothing. What dereferencing TR or building the function throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit or the operation's budget; each but the last is kept for the function, whose next read throws it again.
+   * Building a function charges what the colour resolver charges for building a tint transform (`chargedFunction`), and its 256 evaluations what the content interpreter charges for as many, all before the first runs, so that a function that fails at any of them has paid for all; an evaluation that fails charges FAILED_EVALUATION_BYTES more. A function that takes other than one input is evaluated and charged for none. A function read again while its entry is kept charges nothing. What dereferencing TR or building the function throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit or the operation's budget; each but the last is kept for the function, whose next read throws it again.
    */
   read(value: PdfDirectObject | undefined): TransferReading {
     const { document } = this;
@@ -166,11 +166,12 @@ export class TransferTables {
       return { kind: 'refused', why: `its TR takes ${String(fn.domain.length / 2)} inputs, not 1`, reason: undefined };
     }
     const meter = currentMeter();
+    // The 256 evaluations are charged before the first runs, so that a function that fails at its first has paid for the table it was to give.
+    meter.charge(256 * cost);
     const table = new Uint8Array(256);
     const input = [0];
     for (let index = 0; index < 256; index++) {
       input[0] = index / 255;
-      meter.charge(cost);
       try {
         table[index] = outputByte(fn(input)[0]);
       } catch (error: unknown) {
