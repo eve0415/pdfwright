@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import displayP3Bytes from '../../../../../tests/fixtures/icc/DisplayP3-v4.icc?icc-bytes';
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { imageObject } from '../../testing/imagePage.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
@@ -927,5 +928,25 @@ describe('a mask under a clip that fails', () => {
         },
       ],
     });
+  });
+
+  // With no maxRenderBytes the triangle's clip is built as the mask begins. From maxProcessedBytes 3,962 to 4,075 the processed bytes run out while it is built, and the call ends there, having charged 3,968 or 4,076: running out of the call's budget ends the call rather than losing the paints under the clip. At 3,961 they run out before the clip is built, and at 4,076 after it.
+  it.each([
+    [3961, 3962],
+    [3962, 3968],
+    [4075, 4076],
+    [4076, 4136],
+  ])('ends the call at maxProcessedBytes %i with max-processed-bytes, having charged %i', (limit, charged) => {
+    const result = underBudget(
+      {
+        content: `q ${TRIANGLE} /M gs 1 0 0 rg 0 0 20 12 re f Q`,
+        resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 102 0 R>>>>>>',
+        objects: [form(102, inSpace('/DeviceGray'), '0.6 g 0 0 20 12 re f', '0 0 20 12')],
+      },
+      { maxProcessedBytes: limit },
+    );
+    const error: unknown = expect.objectContaining({ reason: 'max-processed-bytes' });
+    expect(result).toStrictEqual({ error, charged });
+    expect(result.error).toBeInstanceOf(ResourceLimitError);
   });
 });
