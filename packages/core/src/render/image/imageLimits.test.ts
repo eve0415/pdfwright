@@ -761,4 +761,18 @@ describe('images that cannot be drawn as written', () => {
     expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, CLEAR]));
     expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail: 'paint 0 is not drawn: The image matrix must be finite and invertible.' }]);
   });
+
+  it('skips an image whose matrix is all zeros, though its square has no extent', () => {
+    // 0 0 0 0 1 1 cm sends the whole unit square to one point, which the interpreter accepts as a CTM. A square with no extent and a matrix that is not singular would draw nothing silently; this matrix has no largest entry to divide by, so it is singular and the paint is skipped with paint-not-drawn.
+    const page = renderImagePage({
+      width: 4,
+      height: 4,
+      content: 'q 0 0 0 0 1 1 cm /Im1 Do Q',
+      objects: [imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(9))],
+    });
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({
+      rgba: rgbaRows(...Array.from({ length: 4 }, () => Array.from({ length: 4 }, () => CLEAR))),
+      warnings: [{ kind: 'paint-not-drawn', detail: 'paint 0 is not drawn: The image matrix must be finite and invertible.' }],
+    });
+  });
 });
