@@ -95,7 +95,7 @@ import { PdfwrightError } from './pdfwrightError.ts';
  * - `render-path-segments` — Line and close segments in a flattened path or stroke outline, at most 65,536.
  * - `repeated-values` — Values copied or written again because an array or dictionary occurs more than once in one value, at most 16,777,216 for a write once the value has passed 4,194,304 values, or 65,536 for a copy once it has passed 1,000,000.
  * - `sampled-function-entries` — Entries in the sample table of a PDF function.
- * - `shading-function-bytes` — Bytes renderPage counts the Functions of one shading as holding while it builds them to find the shading's flat colour, at most 4 MiB.
+ * - `shading-function-bytes` — Bytes renderPage counts the Functions of one shading as holding while it builds them to find the shading's flat colour, or the transfer function of one soft mask while it builds it, at most 4 MiB.
  * - `stream-resolution-depth` — Parses and object-stream decodes nested in one another while resolving streams' Length, Filter or DecodeParms, at most 32.
  * - `type3-glyph-read-steps` — Type 3 glyph procedure read steps during PDF/X page preparation, with maxDecodedBytes as the step limit.
  * - `visibility-expression-depth` — Nested arrays of one optional content visibility expression.

@@ -39,7 +39,7 @@ export type Srgb = readonly [red: number, green: number, blue: number];
 /** The flat colour a coloured tiling pattern and a mesh shading without Background are drawn in. */
 export const MIDDLE_GREY: Srgb = [128, 128, 128];
 
-/** The reasons of the limits that bound one PDF function rather than the call, and of the bound on what building the functions of one shading may count: a function past one cannot be built or evaluated, and the shading that names it is skipped. */
+/** The reasons of the limits that bound one PDF function rather than the call, and of the bound on what building the functions of one shading, or one soft mask's transfer function, may count: a function past one cannot be built or evaluated, and the shading that names it is skipped, or the soft mask that names it fails. */
 export const FUNCTION_LIMITS: ReadonlySet<string> = new Set([
   'function-cycle',
   'function-depth',
@@ -101,7 +101,7 @@ const settled = (error: Error): Error => {
 const pastBuildBytes = (): ResourceLimitError =>
   new ResourceLimitError('shading-function-bytes', `the functions of the shading count more than ${String(KEPT_BYTES)} bytes while they are built`);
 
-// The meter a function stream's filters charge their output to while a shading's functions are built: it charges the running operation's meter too, and refuses with `shading-function-bytes` once the output would pass `room`, what the build has left, before a filter writes it, keeping the operation meter's own error where that meter has no more room.
+// The meter a function stream's filters charge their output to while a shading's functions, or a soft mask's transfer function, are built: it charges the running operation's meter too, and refuses with `shading-function-bytes` once the output would pass `room`, what the build has left, before a filter writes it, keeping the operation meter's own error where that meter has no more room.
 class BuildOutputMeter implements WorkMeter {
   used = 0;
   private readonly room: number;
