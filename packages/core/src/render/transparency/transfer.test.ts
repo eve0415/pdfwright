@@ -296,20 +296,37 @@ const readAll = (tables: TransferTables, from: number, to: number): void => {
   }
 };
 
-// INVERT as a direct dictionary with an entry the function reader ignores, a string of `pad` bytes, so that its object counts `pad` bytes more.
-const paddedInvert = (pad: number) =>
+// A direct function dictionary of `entries` and an entry the function reader ignores, a string of `pad` bytes, so that its object counts `pad` bytes more.
+const padded = (entries: ReadonlyArray<readonly [string, PdfDirectObject]>, pad: number) =>
   pdfDictionary(
-    new PdfDictionaryEntries([
-      [pdfName('FunctionType').bytes, pdfInteger(2)],
-      [pdfName('Domain').bytes, pdfArray([pdfInteger(0), pdfInteger(1)])],
-      [pdfName('C0').bytes, pdfArray([pdfInteger(1)])],
-      [pdfName('C1').bytes, pdfArray([pdfInteger(0)])],
-      [pdfName('N').bytes, pdfInteger(1)],
-      [pdfName('Pad').bytes, pdfString(new Uint8Array(pad))],
-    ]),
+    new PdfDictionaryEntries([...entries.map(([key, value]) => [pdfName(key).bytes, value] as const), [pdfName('Pad').bytes, pdfString(new Uint8Array(pad))]]),
   );
+const INVERT_ENTRIES = [
+  ['FunctionType', pdfInteger(2)],
+  ['Domain', pdfArray([pdfInteger(0), pdfInteger(1)])],
+  ['C0', pdfArray([pdfInteger(1)])],
+  ['C1', pdfArray([pdfInteger(0)])],
+  ['N', pdfInteger(1)],
+] as const;
+// INVERT as a direct dictionary padded with `pad` bytes.
+const paddedInvert = (pad: number) => padded(INVERT_ENTRIES, pad);
 // A padded INVERT whose entry counts `bytes` in all: 512 and what its object counts.
 const directCounting = (bytes: number) => paddedInvert(bytes - 512 - countedObject(paddedInvert(0)).bytes);
+
+// A calculator function that leaves no output, so that its first evaluation fails.
+const NO_OUTPUT: TestObject = { number: 200, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') };
+// A direct stitching function of NO_OUTPUT alone, padded with `pad` bytes, which is refused at its first evaluation.
+const failingStitch = (pad: number) =>
+  padded(
+    [
+      ['FunctionType', pdfInteger(3)],
+      ['Domain', pdfArray([pdfInteger(0), pdfInteger(1)])],
+      ['Functions', pdfArray([pdfReference(200, 0)])],
+      ['Bounds', pdfArray([])],
+      ['Encode', pdfArray([pdfInteger(0), pdfInteger(1)])],
+    ],
+    pad,
+  );
 
 describe('the transfer tables kept', () => {
   const COUNT = KEPT_TRANSFER_TABLES + 1;
@@ -374,6 +391,42 @@ describe('the transfer tables kept', () => {
     const tables = new TransferTables(documentOver(many));
     readAll(tables, 0, KEPT_TRANSFER_TABLES);
     expect(tables.keptBytes).toBe(256 * 512);
+  });
+
+  it('keeps the refusal and the error of a direct function apart from the bounds, however much its object counts', () => {
+    const tables = new TransferTables(documentOver([NO_OUTPUT]));
+    // Each counts more than 4 MiB: a function refused at its first evaluation, and FunctionType 7, which building throws.
+    const refusedFunction = failingStitch(4_194_304);
+    const unsupported = padded(
+      [
+        ['FunctionType', pdfInteger(7)],
+        ['Domain', pdfArray([pdfInteger(0), pdfInteger(1)])],
+      ],
+      4_194_304,
+    );
+    const refused = charged(tables, refusedFunction);
+    expect(refused.reading).toStrictEqual(refusedFor('evaluated', 'calculator-dimension'));
+    expect(refused.bytes).toBeGreaterThan(FAILED_EVALUATION_BYTES);
+    const thrown = thrownBy(tables, unsupported);
+    expect(thrown.error).toBeInstanceOf(UnsupportedFeatureError);
+    expect([tables.size, tables.keptBytes]).toStrictEqual([0, 0]);
+    expect(charged(tables, refusedFunction)).toStrictEqual({ reading: refused.reading, bytes: 0 });
+    expect(thrownBy(tables, unsupported)).toStrictEqual({ error: thrown.error, bytes: 0 });
+    // A table of a direct function is still counted and kept within the bounds.
+    charged(tables, paddedInvert(0));
+    expect(tables.size).toBe(1);
+  });
+
+  it('drops the refusals of direct functions when the document objects are edited', () => {
+    const internals = documentOver([NO_OUTPUT, ...functions]);
+    const tables = new TransferTables(internals);
+    const refusedFunction = failingStitch(0);
+    const first = charged(tables, refusedFunction);
+    expect(charged(tables, refusedFunction).bytes).toBe(0);
+    inOperation(() => {
+      internals.objects.set(pdfReference(100, 0), dictionaryAt(internals, 101));
+    });
+    expect(charged(tables, refusedFunction)).toStrictEqual(first);
   });
 
   it('drops every table when the document objects are edited', () => {

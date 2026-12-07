@@ -53,11 +53,14 @@ const outputByte = (value: number | undefined): number => {
 
 /**
  * The transfer tables of one renderPage call: a soft mask's TR read as a table of 256 bytes, built once for each transfer function and kept, so that a mask set again with the same TR builds and charges nothing. A function that cannot be used is kept as well, as its refusal or the error that building it threw, so that a mask set again with it is refused again, or throws the same error, without building or charging anything.
- * An entry is kept by the reference of a function that is an indirect object, and by the parsed object of a direct one, which the entry keeps alive while it is kept. A table is counted at TRANSFER_TABLE_BYTES (512); a refusal at TRANSFER_FAILURE_BYTES (256) and two bytes for each character of its text and reason, and an error at 256 and two bytes for each character of its message and stack, read once so that it holds a string rather than the frames it was thrown through; and an entry kept by a direct function also at what that function's object is counted as holding (`countedObject`). At most KEPT_TRANSFER_TABLES (256) entries are kept, counted at KEPT_TRANSFER_BYTES (4 MiB) at most together, the least recently used dropped first past either bound, and an entry that alone counts more than 4 MiB is not kept, so that a direct function that large is built and charged again at each read. Everything kept is dropped when the document's objects are edited, and when the call ends with the cache.
+ * A table, and the refusal or error of a function that is an indirect object, is kept by the function's reference, and a table of a direct function by its parsed object, which the entry keeps alive while it is kept. A table is counted at TRANSFER_TABLE_BYTES (512), and one kept by a direct function also at what that function's object is counted as holding (`countedObject`); a refusal at TRANSFER_FAILURE_BYTES (256) and two bytes for each character of its text and reason, and an error at 256 and two bytes for each character of its message and stack, read once so that it holds a string rather than the frames it was thrown through. At most KEPT_TRANSFER_TABLES (256) of these entries are kept, counted at KEPT_TRANSFER_BYTES (4 MiB) at most together, the least recently used dropped first past either bound, and an entry that alone counts more than 4 MiB is not kept, so that a direct function that large is built and charged again at each read.
+ * The refusal or error of a direct function is kept apart, under its parsed object in a WeakMap, which does not keep the object alive: it is held only while something else holds that object, such as the document's objects or a graphics state, and it counts against neither bound. Everything kept is dropped when the document's objects are edited, and when the call ends with the cache.
  */
 export class TransferTables {
   private readonly document: DocumentInternals;
   private tables = new Map<PdfObject | string, Kept>();
+  // The refusal or error of each direct function read, by its parsed object.
+  private failures = new WeakMap<PdfObject, Kept>();
   private heldBytes = 0;
   private revision: number;
 
@@ -66,7 +69,7 @@ export class TransferTables {
     this.revision = document.objects.objectRevision;
   }
 
-  /** The entries kept. */
+  /** The entries kept by reference or counted, which leave out the refusals and errors of direct functions. */
   get size(): number {
     return this.tables.size;
   }
@@ -95,14 +98,16 @@ export class TransferTables {
     if (document.objects.objectRevision !== this.revision) {
       this.revision = document.objects.objectRevision;
       this.tables = new Map();
+      this.failures = new WeakMap();
       this.heldBytes = 0;
     }
     const direct = value === undefined || value.kind !== 'reference';
     const key = direct ? object : `${String(value.objectNumber)} ${String(value.generation)}`;
-    const known = this.tables.get(key);
+    const failed = direct ? this.failures.get(object) : undefined;
+    const known = failed ?? this.tables.get(key);
     if (known !== undefined) {
       // Most recently used last.
-      if (this.tables.size > 1) {
+      if (failed === undefined && this.tables.size > 1) {
         this.tables.delete(key);
         this.tables.set(key, known);
       }
@@ -121,15 +126,21 @@ export class TransferTables {
       // The stack read once, so that the error holds it as a string.
       const { stack } = error;
       const kept = stack === undefined ? error : Object.assign(error, { stack });
-      this.keep(key, {
-        kind: 'thrown',
-        error: kept,
-        bytes: TRANSFER_FAILURE_BYTES + textBytes(error.message, stack) + (direct ? countedObject(object).bytes : 0),
-      });
+      const entry: Kept = { kind: 'thrown', error: kept, bytes: TRANSFER_FAILURE_BYTES + textBytes(error.message, stack) };
+      if (direct) {
+        this.failures.set(object, entry);
+      } else {
+        this.keep(key, entry);
+      }
       throw error;
     }
-    const bytes = built.kind === 'table' ? TRANSFER_TABLE_BYTES : TRANSFER_FAILURE_BYTES + textBytes(built.why, built.reason);
-    this.keep(key, { kind: 'read', reading: built, bytes: bytes + (direct ? countedObject(object).bytes : 0) });
+    if (built.kind === 'table') {
+      this.keep(key, { kind: 'read', reading: built, bytes: TRANSFER_TABLE_BYTES + (direct ? countedObject(object).bytes : 0) });
+    } else if (direct) {
+      this.failures.set(object, { kind: 'read', reading: built, bytes: 0 });
+    } else {
+      this.keep(key, { kind: 'read', reading: built, bytes: TRANSFER_FAILURE_BYTES + textBytes(built.why, built.reason) });
+    }
     return built;
   }
 
