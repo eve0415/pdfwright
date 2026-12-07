@@ -34,7 +34,7 @@ export const reduceMask = (rgba: Uint8ClampedArray, bytes: Uint8Array, table: Ui
 
 /**
  * The soft masks of one renderPage call, each by the `SoftMask` object the content interpreter makes at the gs that sets it, which every state holding the mask holds, and by the sequence of its `begin-soft-mask` event.
- * A mask is held from its begin event until its `drop-soft-mask` event or `release`: its byte buffer and its record, reserved on the render memory when it is held, are released then, so that the masks kept are bounded by the memory, and by the graphics states that can still hold them, which the content interpreter's drops follow. A mask that failed holds nothing.
+ * A mask is held from its begin event until its `drop-soft-mask` event or `release`: its byte buffer and its record, reserved on the render memory when it is held, are released then, so that the masks kept are bounded by the memory, and by the graphics states that can still hold them, which the content interpreter's drops follow. A mask that failed reserves nothing but holds its record, with its state and reason, about 185 bytes of heap on Node, until it is dropped or the call ends: only a graphics state can hold it, so no more than 4,160 are held at once, one for each of the 65 graphics states of each of the 64 content streams that can nest, about 0.73 MiB.
  */
 export class SoftMasks {
   private readonly memory: RenderMemory;
@@ -69,7 +69,7 @@ export class SoftMasks {
     }
   }
 
-  /** Marks `mask`, begun at `begin`, failed, releasing what it holds. */
+  /** Marks `mask`, begun at `begin`, failed, releasing what it holds and keeping its record unreserved. */
   fail(begin: number, mask: SoftMask, reason: string | undefined): void {
     this.drop(begin);
     this.add(begin, { mask, state: { kind: 'failed', reason }, reserved: 0 });
