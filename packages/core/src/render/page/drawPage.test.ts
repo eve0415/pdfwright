@@ -66,10 +66,9 @@ const approximated = (count: number, text: string): Array<{ readonly kind: strin
 };
 
 describe('transparency groups', () => {
-  it('draws a group drawn under ca 0.5 at the product of its alpha and each paint, and warns once for the group however often it is drawn', () => {
-    // ISO 32000-1:2008, 11.6.4.4: the group is composited at 0.5 and its paint, whose own alpha is 0.3, is drawn directly at 0.5 × 0.3 = 0.15, which is round(0.15 × 255) = round(38.25) = 38 of 255.
-    // The fold comes before the rounding: 128 × 77 / 255 would be 39, and 0.5 alone 128 or 0.3 alone 77.
-    // Red at 38 of 255 over white: red stays 255 and green and blue are 255 - 38 = 217.
+  it('composites a group drawn under ca 0.5 as a unit at its alpha, its paint at its own alpha inside, with no warning however often it is drawn', () => {
+    // ISO 32000-1:2008, 11.4.8 and 11.6.4.4: the paint, whose own alpha is 0.3, is drawn into the group's transparent buffer at round(0.3 × 255) = 77 of 255, leaving red at alpha 77; the buffer is composited at round(0.5 × 255) = 128 of 255, a source alpha of 128 × 77 / 255 out of 255, 9,856 out of 65,025.
+    // Over white the result is opaque, and green and blue are round(255 × (65,025 − 9,856) / 65,025) = round(216.35) = 216, where drawing the paint directly at 0.5 × 0.3 = 0.15, 38 of 255, would give 217.
     // The rectangle 1 4 2 2 is columns 1 and 2, rows 0 and 1, and the second Do is moved 4 right, to columns 5 and 6.
     const page = render({
       content: '/Half gs /Fm Do 1 0 0 1 4 0 cm /Fm Do',
@@ -77,14 +76,12 @@ describe('transparency groups', () => {
       objects: [form(100, GROUP, '1 0 0 rg /Third gs 1 4 2 2 re f')],
     });
     expect(ink(page)).toStrictEqual(
-      [...block(1, 0, 2, 2, [255, 217, 217]), ...block(5, 0, 2, 2, [255, 217, 217])].toSorted((a, b) => a[1] - b[1] || a[0] - b[0]),
+      [...block(1, 0, 2, 2, [255, 216, 216]), ...block(5, 0, 2, 2, [255, 216, 216])].toSorted((a, b) => a[1] - b[1] || a[0] - b[0]),
     );
-    expect(page.warnings).toStrictEqual(approximated(1, 'transparency group'));
+    expect(page.warnings).toStrictEqual([]);
   });
 
   it.each([
-    // Red at alpha 128 of 255 over white: green and blue are 255 - 128 = 127.
-    ['an alpha constant', '/Half gs /Fm Do', GROUP, [255, 127, 127]],
     ['a blend mode', '/Mul gs /Fm Do', GROUP, [255, 0, 0]],
     ['knockout', '/Fm Do', '/Group<</S/Transparency/K true>>', [255, 0, 0]],
   ] as const)('warns once for a group drawn with %s, and draws its paints directly', (_name, content, group, colour) => {
@@ -99,8 +96,8 @@ describe('transparency groups', () => {
 
   it('names each transparency group by its reference', () => {
     const page = render({
-      content: '/Half gs /Fm Do /Fm2 Do /Fm Do',
-      resources: '/XObject<</Fm 100 0 R/Fm2 101 0 R>>/ExtGState<</Half<</ca 0.5>>>>',
+      content: '/Mul gs /Fm Do /Fm2 Do /Fm Do',
+      resources: '/XObject<</Fm 100 0 R/Fm2 101 0 R>>/ExtGState<</Mul<</BM/Multiply>>>>',
       objects: [form(100, GROUP, '1 0 0 rg 1 4 2 2 re f'), form(101, GROUP, '1 0 0 rg 5 4 2 2 re f')],
     });
     expect(page.warnings).toStrictEqual([
@@ -131,7 +128,7 @@ describe('transparency groups', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('draws a group an optional content group hides as nothing, with no warning, and draws and warns of it when optional content is ignored', () => {
+  it('draws a group an optional content group hides as nothing, with no warning, and draws it when optional content is ignored', () => {
     // The form's OC entry names an optional content group that the default configuration turns off (ISO 32000-1:2008, 8.11.3.3).
     const spec: Spec = {
       content: '/Half gs /Fm Do',
@@ -141,9 +138,10 @@ describe('transparency groups', () => {
     };
     const hidden = render(spec);
     expect([ink(hidden), hidden.warnings]).toStrictEqual([[], []]);
+    // The opaque red fill in the group composited at 0.5, 128 of 255, over white: green and blue are 255 - 128 = 127.
     const shown = render(spec, { optionalContent: 'ignore' });
     expect(ink(shown)).toStrictEqual(block(1, 0, 2, 2, [255, 127, 127]));
-    expect(shown.warnings).toStrictEqual(approximated(1, 'transparency group'));
+    expect(shown.warnings).toStrictEqual([]);
   });
 
   it('draws a group in hidden marked content as nothing, with no warning', () => {

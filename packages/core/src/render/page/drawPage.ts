@@ -20,7 +20,8 @@ import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts'
 import { drawImage } from '../image/drawImage.ts';
 import { ImageReads } from '../image/imageReads.ts';
 import { inverse } from '../inverseMatrix.ts';
-import { DISCARD } from '../transparency/frames.ts';
+import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
+import { DISCARD, FRAME_CHARGE_BYTES, alphaByte } from '../transparency/frames.ts';
 
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
@@ -64,6 +65,12 @@ const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [
 };
 
 const byte = (alpha: number): number => Math.round(alpha * 255);
+
+// The subject a group is warned of under and the words that name it: the event names no stream that holds the group, so the groups with no object number are one subject.
+const groupNames = (event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): readonly [subject: string, group: string] =>
+  event.reference === undefined
+    ? ['group', 'transparency groups with no object number are']
+    : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
 
 // A colour and its alpha from 0 to 255.
 interface Part {
@@ -174,23 +181,72 @@ export class PageDrawer {
     }
   }
 
-  // The entry a group pushes: nothing drawn for a group optional content hides or inside discarded content, else the group drawn directly into the current frame with its alpha folded into its paints.
+  // The entry a group pushes (ISO 32000-1:2008, 11.4): nothing drawn for a group optional content hides, inside discarded content or at alpha 0; a group at alpha 1 drawn directly into the current frame, which Normal source-over, being associative, draws as compositing it would; any other a buffer of its own over the pixels its clip leaves, composited back at its alpha times the alpha folded since the innermost buffer.
+  // Only a group that takes a buffer looks its clip up or is charged, so that a page whose groups are all drawn directly is drawn and charged as without frames.
   private groupEntry(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): FrameEntry {
-    if (this.parts.frames.discarding || event.hidden) {
+    const { frames, chain, warn } = this.parts;
+    if (frames.discarding || event.hidden) {
       return DISCARD;
     }
-    if (event.alpha < 1 || event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout) {
+    if (event.alpha <= 0) {
       this.groupWarning(event);
+      return DISCARD;
     }
-    return { kind: 'direct', alpha: event.alpha };
+    if (event.alpha >= 1) {
+      if (event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout) {
+        this.groupWarning(event);
+      }
+      return { kind: 'direct', alpha: event.alpha };
+    }
+    currentMeter().charge(FRAME_CHARGE_BYTES);
+    let clip: Clip | 'failed';
+    try {
+      clip = chain.clipFor(event.state.drawClip);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      const detail = `group ${String(event.sequence)} is not drawn: ${error instanceof Error ? error.message : String(error)}`;
+      warn('paint-not-drawn', String(event.sequence), detail, skip.reason);
+      return DISCARD;
+    }
+    if (clip === 'failed') {
+      return DISCARD;
+    }
+    let box = intersectBounds(pixelBounds(clip.rect), frames.box);
+    if (clip.mask !== undefined) {
+      box = intersectBounds(box, clip.mask.bounds);
+    }
+    if (bandPixels(box) === 0) {
+      return DISCARD;
+    }
+    const entry = frames.groupEntry(box, alphaByte(frames.folded * event.alpha));
+    const approximated = this.groupApproximations(event);
+    if (approximated.length > 0) {
+      const [subject, group] = groupNames(event);
+      warn('transparency-approximated', subject, `${group} composited as a unit at its alpha, ${approximated.join(', ')}`);
+    }
+    return entry;
   }
 
-  // The event names no stream that holds the group, so the groups with no object number are one subject.
+  // What drawing a group composited as a unit approximates: a knockout group drawn as a non-knockout one (11.4.6), a blend mode drawn as Normal (11.3.5) and a soft mask not applied.
+  private groupApproximations(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): Array<string> {
+    const approximated: Array<string> = [];
+    if (event.knockout) {
+      approximated.push('as a non-knockout group');
+    }
+    if (event.blendMode !== 'Normal') {
+      approximated.push(`under Normal in place of the blend mode ${event.blendMode}`);
+    }
+    if (event.softMask !== undefined) {
+      approximated.push('without its soft mask');
+    }
+    return approximated;
+  }
+
   private groupWarning(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): void {
-    const [subject, group] =
-      event.reference === undefined
-        ? ['group', 'transparency groups with no object number are']
-        : [referenceSubject(event.reference), `the transparency group ${referenceSubject(event.reference)} is`];
+    const [subject, group] = groupNames(event);
     this.parts.warn(
       'transparency-approximated',
       subject,
