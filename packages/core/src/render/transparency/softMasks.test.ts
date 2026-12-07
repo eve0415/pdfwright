@@ -494,6 +494,16 @@ describe('the render bytes a mask kept over an empty box holds', () => {
     box: '0 0 50 20',
   };
 
+  // What two renders of OFF_PAGE drawing `content` charge, one after the other on one document.
+  const charges = (content: string): Array<number> => {
+    const document = documentOf({ ...OFF_PAGE, content });
+    return [0, 1].map(() => {
+      const budget = createBudget([document]);
+      budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+      return budget.processedBytes.spent;
+    });
+  };
+
   it('reserves 1,024 bytes for the record, granted at exactly that and gives them back at its Q', () => {
     const scene = observed(OFF_PAGE, { maxRenderBytes: 1024 });
     const page = scene.call();
@@ -510,6 +520,12 @@ describe('the render bytes a mask kept over an empty box holds', () => {
       used: [0],
       warnings: [],
     });
+  });
+
+  it('charges for the gs that sets it its frame, the mask kept and what its group reads', () => {
+    // The page without the gs pads its content with spaces to the same length. On a second render, which reads no object again, the gs costs 256 bytes for the mask's frame, 256 for the mask kept, 24 for decoding the group's content, 544 for keeping its BBox clip and 64 for recording each of its two rectangles, the BBox and the one it fills: 1,208. A first render reads the group's object as well, for 2,557 bytes more.
+    const [masked, plain] = [charges('q /Sm gs Q'), charges('q        Q')];
+    expect(masked.map((charged, index) => charged - (plain[index] ?? 0))).toStrictEqual([3765, 1208]);
   });
 });
 
