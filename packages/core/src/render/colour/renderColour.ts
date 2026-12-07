@@ -1429,32 +1429,46 @@ const pastBuildBytes = (): ResourceLimitError =>
 
 /**
  * The function object `value` (ISO 32000-1:2008, 7.10) built by core's function reader from `document`'s objects, charging the running operation as a tint transform built with TintBuilds `charged` is charged: one processed byte for each value of `value`, when it is not an indirect object, before the build, and for each value of each object read through a reference the first time it is read, before the reader builds from it, besides what decoding a stream charges.
- * The build counts what the colour resolver counts for a tint transform: each function object at 3,072 bytes and each byte of a calculator program at 23 once the function reader has built them, each object read through a reference at what it is counted as holding (`countedObject`) each time a function object reads it, the data of each stream, an unfiltered one at its own length and a filtered one at every byte its filters wrote, or its whole decoded buffer where that is more (`functionStreamBytes`), and `value`, when it is not an indirect object, at what it is counted as holding. It refuses the function with ResourceLimitError `shading-function-bytes` once that count passes 4 MiB, the bound a shading's functions are built under: as each object is read, before a filter writes output that would pass what the build has left (`meteredFunctionStream`, the document's maxDecodedBytes still applying), once the function objects are counted, and, for a `value` that is not an indirect object and alone counts more, before the build, after charging its values.
+ * The build counts what the colour resolver counts for a tint transform: each function object at 3,072 bytes and each byte of a calculator program at 23 once the function reader has built them, each object read through a reference at what it is counted as holding (`countedObject`) each time a function object reads it, the data of each stream, an unfiltered one at its own length and a filtered one at every byte its filters wrote, or its whole decoded buffer where that is more (`functionStreamBytes`), and `value`, when it is not an indirect object, at what it is counted as holding. It refuses the function with ResourceLimitError `shading-function-bytes` once that count passes 4 MiB, the bound a shading's functions are built under: as each object is read, before a filter writes output that would pass what the build has left (`meteredFunctionStream`, the document's maxDecodedBytes still applying), once the function objects are counted, and, for a `value` that is not an indirect object and alone counts more, before the build. A refused build is charged, before the refusal propagates, what it counted less what it has charged already, at least 4 MiB in all, since a build that reads an object again counts it again but charges it only once; a build that is not refused charges only what is described above.
  * `cost` is what one evaluation charges. What reading or building throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit, the bound above or the operation's budget.
  */
 export const chargedFunction = (document: FontSource, value: PdfObject): ChargedFunction => {
+  const meter = currentMeter();
+  const start = meter.used;
+  // The refusal of a build whose count reached `counted`, after charging it that count less what it has charged already: a build that reads objects it has read before counts them again and charges them once, so that without this a refusal would cost far less than the count that refused it.
+  const refused = (counted: number): ResourceLimitError => {
+    meter.charge(Math.max(0, counted - (meter.used - start)));
+    return pastBuildBytes();
+  };
   if (value.kind !== 'reference') {
     const direct = countedObject(value);
     if (direct.bytes > FUNCTION_BUILD_BYTES) {
-      currentMeter().charge(direct.values);
-      throw pastBuildBytes();
+      throw refused(direct.bytes);
     }
   }
   const held = { bytes: 0 };
-  return builtFunction(value, {
-    read: object => {
-      const read = object.kind === 'reference' ? document.objects.deref(object) : object;
-      return read?.kind === 'null' ? undefined : read;
-    },
-    decoded: stream => meteredFunctionStream(document, stream, FUNCTION_BUILD_BYTES - held.bytes),
-    charges: true,
-    held,
-    check: () => {
-      if (held.bytes > FUNCTION_BUILD_BYTES) {
-        throw pastBuildBytes();
-      }
-    },
-  });
+  try {
+    return builtFunction(value, {
+      read: object => {
+        const read = object.kind === 'reference' ? document.objects.deref(object) : object;
+        return read?.kind === 'null' ? undefined : read;
+      },
+      decoded: stream => meteredFunctionStream(document, stream, FUNCTION_BUILD_BYTES - held.bytes),
+      charges: true,
+      held,
+      check: () => {
+        if (held.bytes > FUNCTION_BUILD_BYTES) {
+          throw pastBuildBytes();
+        }
+      },
+    });
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError && error.reason === 'shading-function-bytes') {
+      // A filter's output that the metered decode refused would have taken the count past the bound, so the count reached at least 4 MiB.
+      throw refused(Math.max(held.bytes, FUNCTION_BUILD_BYTES));
+    }
+    throw error;
+  }
 };
 
 // Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding to `source.held` what each object read through a reference is counted as holding (`countedObject`, the values the built function copies from it) and its decoded bytes, and recording each stream's data in `streams`. `resolve`, which the function reader uses, counts an object again each time it reads it again, since the reader reads each entry of a function object once and builds an indirect function object once, and a function object built from an array that several of them name copies it for itself; `quiet`, which finding the evaluation cost uses, gives what was read without counting it again.

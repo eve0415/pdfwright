@@ -1160,11 +1160,11 @@ const keptFailedTransferSource = (): Uint8Array<ArrayBuffer> =>
 // A Type 2 transfer function with an entry the function reader ignores, an array of 26,300 zeros, which alone count 4,208,000 bytes, more than the 4 MiB building a transfer function may count.
 const PAST_BYTES_TRANSFER = `<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Pad[${'0 '.repeat(26_300)}]>>`;
 
-// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as a direct dictionary, refused before it is built and charged the values of the dictionary, so that the mask fails, the fill drawn unmasked.
+// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as a direct dictionary, refused before it is built and charged what the dictionary counts, so that the mask fails, the fill drawn unmasked.
 const directTransferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(`/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR${PAST_BYTES_TRANSFER}>>>>>>`, '/Sm gs 0 0 1 rg 4 5 17 9 re f', [ALPHA_MASK_FORM]);
 
-// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as object 13, refused as the build reads it, after charging the values of the object, so that the mask fails, the fill drawn unmasked.
+// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as object 13, refused as the build reads it and charged what the build counted, so that the mask fails, the fill drawn unmasked.
 const transferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
     ALPHA_MASK_FORM,
