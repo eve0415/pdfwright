@@ -584,6 +584,40 @@ describe('processed bytes charged', () => {
   });
 });
 
+// Begins a group over the whole page composited back at 255 through `mask`, paints red over the whole of it and ends it: the page, the processed bytes the end charged, and the page's dirty area.
+const throughMask = (mask: CoverageMask) => {
+  const scene = sceneOf();
+  scene.enter(scene.run(() => scene.frames.groupEntry(PAGE, 255, mask)));
+  scene.paint(PAGE, RED);
+  const before = scene.charged();
+  scene.end();
+  return { page: scene.page(), added: scene.charged() - before, dirty: scene.frames.frame.dirty };
+};
+
+describe('compositing a group back through its soft mask', () => {
+  // The group's 12 pixels are charged 3 bytes when it begins, with nothing left over. The end composites the 1 pixel of the mask's box and charges it a quarter byte as composited and a quarter byte as intersected with the mask, half a byte, which is carried rather than charged; the whole box would be charged 12 + 12 pixels, 6 bytes.
+  it('composites only the box of a mask that is 0 outside it, and charges only its pixels', () => {
+    expect(throughMask({ bytes: Uint8Array.of(255), box: boxOf(1, 1), outside: 0 })).toStrictEqual({
+      page: pixels([[0, 0, RED]]),
+      added: 0,
+      dirty: boxOf(1, 1),
+    });
+  });
+
+  // The end composites the 4 pixels of the mask's box and charges 1 byte for compositing them and 1 for intersecting them with the mask. Red composited at the mask's value m over white has green and blue 255 × (255 − m) / 255 = 255 − m.
+  it('charges the pixels of the mask box once as composited and once as intersected with the mask', () => {
+    expect(throughMask({ bytes: Uint8Array.of(255, 128, 0, 200), box: boxOf(2, 2), outside: 0 })).toStrictEqual({
+      page: pixels([
+        [0, 0, RED],
+        [1, 0, [255, 127, 127, 255]],
+        [1, 1, [255, 55, 55, 255]],
+      ]),
+      added: 2,
+      dirty: boxOf(2, 2),
+    });
+  });
+});
+
 describe('render memory', () => {
   const BOX: Bounds = { left: 1, top: 1, right: 3, bottom: 3 };
   const RESERVED = 4 * 4 + 1024;
