@@ -1956,3 +1956,31 @@ describe('reads from inside beforeRead', () => {
     expect(outcomes).toStrictEqual(['read-observer-reentry']);
   });
 });
+
+describe('cache hits', () => {
+  // Moving an entry to the end of a Map by deleting and setting it costs time that grows with the Map; a hit only relinks the entry, so it adds and deletes no Map entry at any size.
+  it('adds and deletes no Map entry on a hit of a parsed object or a joined stream, whatever the cache holds', () => {
+    const changesOnHits = (objects: number): ReadonlyArray<number> => {
+      const { store } = storeOf(
+        Array.from({ length: objects }, (_, index) => ({ number: index + 1, body: `[${String(index)}]` })),
+        { parsedObjectCacheBytes: 16_777_216 },
+      );
+      const data = streamBytesFromSpans([Uint8Array.of(2, 3), Uint8Array.of(5, 7, 11)], 5);
+      for (let number = 1; number <= objects; number++) {
+        store.resolve(number, 0);
+      }
+      return inOperation(() => {
+        const joined = store.joinStream(data);
+        using set = vi.spyOn(Map.prototype, 'set');
+        using deleted = vi.spyOn(Map.prototype, 'delete');
+        const hits = [1, Math.ceil(objects / 2), objects].flatMap(number => [store.load(number), store.loadWithoutData(number), store.load(number)]);
+        const join = store.joinStream(data);
+        return [set.mock.calls.length, deleted.mock.calls.length, hits.filter(hit => hit?.value.kind === 'array').length, join === joined ? 1 : 0];
+      });
+    };
+    expect([changesOnHits(3), changesOnHits(4000)]).toStrictEqual([
+      [0, 0, 9, 1],
+      [0, 0, 9, 1],
+    ]);
+  });
+});
