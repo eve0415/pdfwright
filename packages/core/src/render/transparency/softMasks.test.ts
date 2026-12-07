@@ -307,6 +307,35 @@ describe('the value of a soft mask outside its group', () => {
   });
 });
 
+describe('the backdrop of a luminosity mask', () => {
+  it('converts a DeviceCMYK backdrop with K below 0 as K 0, without calibration', () => {
+    // ISO 32000-1:2008, 11.5.3, NOTE 3: in DeviceCMYK the group's colour is ((1 − C)(1 − K), (1 − M)(1 − K), (1 − Y)(1 − K)), each component clamped to 0 to 1 first. BC 0.5 0 0 −0.5 is read with K 0: red (1 − 0.5) × 1 = 0.5 is the byte round(127.5) = 128, green and blue 255, whose luminosity is ⌊(30 × 128 + 59 × 255 + 11 × 255 + 50) / 100⌋ = ⌊21,740 / 100⌋ = 217.
+    // Read with K −0.5, red would be 0.5 × 1.5 = 0.75, the byte 191, and the luminosity ⌊23,630 / 100⌋ = 236. The group paints nothing, so the mask is the backdrop's luminosity inside its BBox, the whole page, as it is outside.
+    const page = render({
+      content: '/Sm gs 1 0 0 rg 0 0 6 1 re f',
+      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.5 0 0 -0.5]>>>>>>',
+      objects: [form(101, '/Group<</S/Transparency/CS/DeviceCMYK>>', '', '0 0 6 1')],
+      box: '0 0 6 1',
+    });
+    expect({ rows: rowsOf(page), warnings: page.warnings }).toStrictEqual({ rows: [across([6, redAt(217)])], warnings: [] });
+  });
+
+  it('keeps the red and blue of the backdrop apart, inside the BBox where the group paints nothing and outside it alike', () => {
+    // ISO 32000-1:2008, 11.6.5.2. BC 0.2 0.4 0.9 in DeviceRGB is the sRGB bytes 51, 102 and round(229.5) = 230, whose luminosity is ⌊(30 × 51 + 59 × 102 + 11 × 230 + 50) / 100⌋ = ⌊10,128 / 100⌋ = 101; with red and blue exchanged it would be ⌊13,529 / 100⌋ = 135.
+    // The BBox [1 0 4 1] holds columns 1 to 3, and the group paints white, luminosity 255, over column 1 alone: columns 2 and 3 keep the backdrop the group starts from, and columns 0, 4 and 5 take the value outside the BBox, which is computed from BC apart from that buffer.
+    const page = render({
+      content: '/Sm gs 1 0 0 rg 0 0 6 1 re f',
+      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R/BC[0.2 0.4 0.9]>>>>>>',
+      objects: [form(101, '/Group<</S/Transparency/CS/DeviceRGB>>', '1 1 1 rg 1 0 1 1 re f', '1 0 4 1')],
+      box: '0 0 6 1',
+    });
+    expect({ rows: rowsOf(page), warnings: page.warnings }).toStrictEqual({
+      rows: [across([1, redAt(101)], [1, redAt(255)], [4, redAt(101)])],
+      warnings: [],
+    });
+  });
+});
+
 // A page 50 by 20 points, 1,000 pixels at 72 pixels an inch, whose luminosity mask's group paints grey 0.6 over the whole page, and under which red is painted over the whole page; after Q restores a state without the mask, blue is painted over columns 0 to 9.
 const FULL_PAGE: Spec = {
   content: 'q /Sm gs 1 0 0 rg 0 0 50 20 re f Q 0 0 1 rg 0 0 10 20 re f',
