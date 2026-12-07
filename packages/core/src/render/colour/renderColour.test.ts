@@ -2407,6 +2407,16 @@ describe('luminosity groups', () => {
     ]);
   });
 
+  // ISO 32000-1:2008, 11.5.3, NOTE 3: the device CMYK conversion clamps each component to 0 to 1 before it multiplies by 1 - K, so K = -0.5 is 0 and C = 0.5 gives (0.5, 1, 1), that is 128 for 127.5 and 255 twice; an unclamped K would give 1.5 and a red of 191.
+  it('clamps the K of a CMYK BC to 0 before it scales the other components', () => {
+    expect(groupOf('/DeviceCMYK', '[0.5 0 0 -0.5]')).toStrictEqual({
+      mode: 'device-luminosity',
+      colourSpace: 'usable',
+      backdrop: [128, 255, 255],
+      backdropReading: 'read',
+    });
+  });
+
   it('clamps BC components to the ranges of the space', () => {
     expect([groupOf('/DeviceRGB', '[1.5 -0.5 0.3]'), groupOf('/DeviceCMYK', '[-1 2 0 0]')].map(group => group.backdrop)).toStrictEqual([
       [255, 0, 77],
