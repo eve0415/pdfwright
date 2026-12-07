@@ -123,8 +123,9 @@ describe('alpha constants', () => {
     expect([1.5, -0.5, Number.NaN, 0.3, 0, 1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY].map(clampAlpha)).toStrictEqual([1, 0, 0, 0.3, 0, 1, 1, 0]);
   });
 
+  // 0.001 × 255 = 0.255, 0.26 × 255 = 66.3 and 0.25 × 255 = 63.75 round to 0, 66 and 64, where rounding up would give 1, 67 and 64 and rounding down 0, 66 and 63.
   it('rounds a clamped alpha to a byte', () => {
-    expect([0.3, 1.5, -1, Number.NaN, 0.5, 1, 0].map(alphaByte)).toStrictEqual([77, 255, 0, 0, 128, 255, 0]);
+    expect([0.3, 1.5, -1, Number.NaN, 0.5, 1, 0, 0.001, 0.26, 0.25].map(alphaByte)).toStrictEqual([77, 255, 0, 0, 128, 255, 0, 0, 66, 64]);
   });
 });
 
