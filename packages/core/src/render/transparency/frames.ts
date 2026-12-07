@@ -238,7 +238,7 @@ export class Frames {
   }
 
   /**
-   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, Normal source-over at its alpha through its soft mask (ISO 32000-1:2008, 11.3.6, 11.4.8, 11.6.4.3); a soft mask's buffer is reduced to the mask's bytes, charged as composited first, and kept with the soft masks, the mask's processed bytes KEPT_MASK_CHARGE_BYTES charged; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
+   * Pops the innermost entry: a group's buffer is composited back onto the frame below, over its dirty area, charged as composited first, Normal source-over at its alpha through its soft mask (ISO 32000-1:2008, 11.3.6, 11.4.8, 11.6.4.3); a soft mask's buffer is reduced to the mask's bytes and kept with the soft masks, charged first as composited and KEPT_MASK_CHARGE_BYTES for the mask kept; the buffer's reservation is released whether or not that throws. Nothing is popped below the page.
    */
   pop(): void {
     const level = this.levels.pop();
@@ -300,11 +300,12 @@ export class Frames {
   }
 
   private keep({ rgba, box }: Raster, build: MaskBuild): void {
-    const bytes = new Uint8Array(bandPixels(box));
-    this.charges.cells(bytes.length);
+    const pixels = bandPixels(box);
+    this.charges.cells(pixels);
+    currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
+    const bytes = new Uint8Array(pixels);
     reduceMask(rgba, bytes, build.table, build.luminosity);
     this.masks.keep(build.begin, { bytes, box, outside: build.outside });
-    currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
   }
 
   private targetOf(rgba: Uint8ClampedArray, width: number, height: number, masked: boolean): CompositeTarget {

@@ -442,9 +442,9 @@ export class PageDrawer {
     const box = intersectBounds(intersectBounds(bounds, clipBounds(own)), frames.box);
     const build: MaskBuild = { mask, begin: sequence, luminosity, table, outside, backdrop, colourMode };
     if (bandPixels(box) === 0) {
+      currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
       masks.hold(sequence, mask, RECORD_BYTES);
       masks.keep(sequence, { bytes: new Uint8Array(0), box, outside });
-      currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
       return DISCARD;
     }
     return frames.maskEntry(box, build);
