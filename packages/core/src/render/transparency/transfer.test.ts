@@ -4,13 +4,14 @@ import type { TransferReading } from './transfer.ts';
 
 import { describe, expect, it } from 'vitest';
 
-import { FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
+import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
-import { pdfArray, pdfInteger, pdfLiteralString, pdfName, pdfReference } from '../../object/pdfObject.ts';
+import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -252,6 +253,21 @@ const readAll = (tables: TransferTables, from: number, to: number): void => {
   }
 };
 
+// INVERT as a direct dictionary with an entry the function reader ignores, a string of `pad` bytes, so that its object counts `pad` bytes more.
+const paddedInvert = (pad: number) =>
+  pdfDictionary(
+    new PdfDictionaryEntries([
+      [pdfName('FunctionType').bytes, pdfInteger(2)],
+      [pdfName('Domain').bytes, pdfArray([pdfInteger(0), pdfInteger(1)])],
+      [pdfName('C0').bytes, pdfArray([pdfInteger(1)])],
+      [pdfName('C1').bytes, pdfArray([pdfInteger(0)])],
+      [pdfName('N').bytes, pdfInteger(1)],
+      [pdfName('Pad').bytes, pdfString(new Uint8Array(pad))],
+    ]),
+  );
+// A padded INVERT whose entry counts `bytes` in all: 512 and what its object counts.
+const directCounting = (bytes: number) => paddedInvert(bytes - 512 - countedObject(paddedInvert(0)).bytes);
+
 describe('the transfer tables kept', () => {
   const COUNT = KEPT_TRANSFER_TABLES + 1;
   // Object 100 + n is 0.5 + n / 1000 minus x, each its own function.
@@ -275,6 +291,46 @@ describe('the transfer tables kept', () => {
     expect(rebuilt.bytes).toBeGreaterThan(0);
     expect(tableOf(rebuilt.reading)).toStrictEqual(byByte(unit => 0.5 + (0.001 - 0.5) * unit));
     expect(tables.size).toBe(256);
+  });
+
+  it('counts a table kept by a direct function at 512 bytes and what its object counts, keeping one of 4 MiB and not one a byte more', () => {
+    const atCap = new TransferTables(documentOver([]));
+    const fits = directCounting(4_194_304);
+    const first = charged(atCap, fits);
+    expect(tableOf(first.reading)).toStrictEqual(Array.from({ length: 256 }, (_, byte) => 255 - byte));
+    expect([atCap.size, atCap.keptBytes]).toStrictEqual([1, 4_194_304]);
+    expect(charged(atCap, fits).bytes).toBe(0);
+    const past = new TransferTables(documentOver([]));
+    const over = directCounting(4_194_304 + 1);
+    const once = charged(past, over);
+    expect([past.size, past.keptBytes]).toStrictEqual([0, 0]);
+    // A function not kept is built and charged again at each read.
+    expect(charged(past, over).bytes).toBe(once.bytes);
+  });
+
+  it('drops the least recently used tables while the kept ones would count more than 4 MiB', () => {
+    const tables = new TransferTables(documentOver(functions));
+    const direct = directCounting(4_194_304 - 512);
+    charged(tables, pdfReference(100, 0));
+    charged(tables, pdfReference(101, 0));
+    expect(tables.keptBytes).toBe(1024);
+    // 100 used again, so that 101 is the least recently used and the only one dropped for the direct function.
+    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
+    charged(tables, direct);
+    expect([tables.size, tables.keptBytes]).toStrictEqual([2, 4_194_304]);
+    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
+    expect(charged(tables, direct).bytes).toBe(0);
+    // 100 is now the least recently used, so that 101 read again drops it.
+    expect(charged(tables, pdfReference(101, 0)).bytes).toBe(11 + 256 * 288);
+    expect([tables.size, tables.keptBytes]).toStrictEqual([2, 4_194_304]);
+    expect(charged(tables, direct).bytes).toBe(0);
+    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(11 + 256 * 288);
+  });
+
+  it('counts the tables of functions that are indirect objects at 512 bytes each', () => {
+    const tables = new TransferTables(documentOver(many));
+    readAll(tables, 0, KEPT_TRANSFER_TABLES);
+    expect(tables.keptBytes).toBe(256 * 512);
   });
 
   it('drops every table when the document objects are edited', () => {
