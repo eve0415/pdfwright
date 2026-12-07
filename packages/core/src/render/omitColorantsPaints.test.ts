@@ -112,17 +112,20 @@ const clippedText = (mode: number): string =>
 // Helvetica's A at (1, 1) under the alpha of /A, in the colours and render mode `mode` sets.
 const boxText = (mode: string): string => `${GROUND} /A gs BT /F2 4 Tf ${mode} 1 1 Td (A) Tj ET`;
 
-// A Type 3 font, object 160, whose glyph a is `procedure` with the resources `resources`; under FontMatrix 0.01 at size 1 it covers 4 by 4 points from the origin. Object 162 is an image that is not a mask.
-const type3 = (procedure: string, resources: string): ReadonlyArray<TestObject> => [
+// A Type 3 font, object `number`, whose glyph a is `procedure`, object `number` + 1, with the resources `resources`; under FontMatrix 0.01 at size 1 it covers 4 by 4 points from the origin. Object `number` + 2 is an image that is not a mask, which the resources may name.
+const type3 = (number: number, procedure: string, resources: string): ReadonlyArray<TestObject> => [
   {
-    number: 160,
-    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 400 400]/FontMatrix[0.01 0 0 0.01 0 0]/CharProcs<</a 161 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[400]/Resources<<${resources}>>>>`,
+    number,
+    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 400 400]/FontMatrix[0.01 0 0 0.01 0 0]/CharProcs<</a ${String(number + 1)} 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[400]/Resources<<${resources}>>>>`,
   },
-  { number: 161, body: streamBody('', procedure) },
-  { number: 162, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0000') },
+  { number: number + 1, body: streamBody('', procedure) },
+  { number: number + 2, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', '\u0000') },
 ];
-// Glyph a of the Type 3 font at (x, 1) in the colour `colour` sets.
-const shownType3 = (colour: string, x: number): string => `BT /T3 1 Tf ${colour} ${String(x)} 1 Td (a) Tj ET`;
+// Glyph a of the Type 3 font `font` at (x, 1) in the colour `colour` sets.
+const shownType3 = (font: string, colour: string, x: number): string => `BT /${font} 1 Tf ${colour} ${String(x)} 1 Td (a) Tj ET`;
+
+// A warning's kind and the object reference its detail names.
+const kindAndObject = (warning: RenderWarning): string => `${warning.kind} ${/\(\d+ 0 R\)/u.exec(warning.detail)?.[0] ?? ''}`;
 
 // The image `name` over columns x to x + 2 of rows 1 to 4.
 const placed = (name: string, x: number): string => `q 3 0 0 4 ${String(x)} 1 cm /${name} Do Q`;
@@ -239,15 +242,15 @@ describe('text', () => {
 
   describe('in a Type 3 font', () => {
     it('draws and warns of nothing in a d1 glyph shown in a named colour, the image it may not paint included', () => {
-      // A d1 glyph is painted in the text's fill colour (ISO 32000-1:2008, 9.6.5), and an image that is not a mask is not drawn in one, with an image-damaged warning.
-      const objects = type3('400 0 0 0 400 400 d1 0 0 400 400 re f /Im Do', '/XObject<</Im 162 0 R>>');
-      const twin = outcome({ content: `${GROUND} ${shownType3('/O cs 1 scn', 6)}`, resources: '/Font<</T3 160 0 R>>', objects });
-      expect(twin.warnings.map(warning => warning.kind)).toStrictEqual(['image-damaged']);
-      expect(
-        drawnBoth({ content: `${GROUND} ${shownType3('/S cs 1 scn', 1)} ${shownType3('/O cs 1 scn', 6)}`, resources: '/Font<</T3 160 0 R>>', objects }, [
-          'Spot',
-        ]),
-      ).toStrictEqual(asTwin({ content: `${GROUND} ${shownType3('/O cs 1 scn', 6)}`, resources: '/Font<</T3 160 0 R>>', objects }));
+      // A d1 glyph is painted in the text's fill colour (ISO 32000-1:2008, 9.6.5), and an image that is not a mask is not drawn in one, with an image-damaged warning; each text has its own font and image, so that each warns of its own image.
+      const glyph = '400 0 0 0 400 400 d1 0 0 400 400 re f /Im Do';
+      const objects = [...type3(160, glyph, '/XObject<</Im 162 0 R>>'), ...type3(170, glyph, '/XObject<</Im 172 0 R>>')];
+      const resources = '/Font<</T0 160 0 R/T1 170 0 R>>';
+      const spec = { content: `${GROUND} ${shownType3('T0', '/S cs 1 scn', 1)} ${shownType3('T1', '/O cs 1 scn', 6)}`, resources, objects };
+      const twin = { content: `${GROUND} ${shownType3('T1', '/O cs 1 scn', 6)}`, resources, objects };
+      expect(outcome(spec).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (162 0 R)', 'image-damaged (172 0 R)']);
+      expect(outcome(twin).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (172 0 R)']);
+      expect(drawnBoth(spec, ['Spot'])).toStrictEqual(asTwin(twin));
     });
 
     it("decides each paint of a d0 glyph by its own colour, not the text's", () => {
@@ -256,17 +259,17 @@ describe('text', () => {
       expect(
         drawnBoth(
           {
-            content: `${GROUND} ${shownType3('/S cs 1 scn', 1)}`,
+            content: `${GROUND} ${shownType3('T3', '/S cs 1 scn', 1)}`,
             resources: '/Font<</T3 160 0 R>>',
-            objects: type3('400 0 d0 /S cs 1 scn 0 0 200 400 re f /O cs 1 scn 200 0 200 400 re f', colours),
+            objects: type3(160, '400 0 d0 /S cs 1 scn 0 0 200 400 re f /O cs 1 scn 200 0 200 400 re f', colours),
           },
           ['Spot'],
         ),
       ).toStrictEqual(
         asTwin({
-          content: `${GROUND} ${shownType3('/S cs 1 scn', 1)}`,
+          content: `${GROUND} ${shownType3('T3', '/S cs 1 scn', 1)}`,
           resources: '/Font<</T3 160 0 R>>',
-          objects: type3('400 0 d0 /O cs 1 scn 200 0 200 400 re f', colours),
+          objects: type3(160, '400 0 d0 /O cs 1 scn 200 0 200 400 re f', colours),
         }),
       );
     });
