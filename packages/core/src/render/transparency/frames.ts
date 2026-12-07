@@ -20,10 +20,10 @@ import {
 } from '../composite.ts';
 import { bandPixels, FLAT_SUBPATH_BYTES, HELD_SEGMENT_BYTES, SUBPATH_POINT_BYTES, SUBPATH_RECORD_BYTES } from '../path.ts';
 
-import { KEPT_MASK_CHARGE_BYTES, reduceMask } from './softMasks.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask } from './softMasks.ts';
 
-/** The bytes a buffered frame's record is reserved at beside its pixels. */
-export const RECORD_BYTES = 256;
+/** The bytes a buffered frame's record is reserved at beside its pixels: the frame, its raster, its box, the wrapper of its pixel array without the pixels, the entry and level that hold it, and for a soft mask's frame what it is reduced with. Measured at 430 to 500 bytes of heap on Node for a group's, and about 50 more for a soft mask's. */
+export const BUFFER_RECORD_BYTES = 1024;
 
 /** The processed bytes charged for its record, its reservation and its clip's lookup for each frame pushed for a soft mask begun outside discarded content, and for a transparency group drawn below alpha 1 or through a soft mask that is built, granted a buffer or not: charged before the lookup, it is paid too when the clip fails, the box is empty, the mask fails or the buffer would pass maxRenderBytes. A group hidden, discarded, at alpha 0, or at alpha 1 with no mask built is charged nothing. */
 export const FRAME_CHARGE_BYTES = 256;
@@ -178,7 +178,7 @@ export class Frames {
    */
   groupEntry(box: Bounds, alpha: number, mask?: CoverageMask): FrameEntry {
     const pixels = bandPixels(box);
-    const reserved = 4 * pixels + RECORD_BYTES;
+    const reserved = 4 * pixels + BUFFER_RECORD_BYTES;
     this.memory.ensure(reserved + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
     this.memory.reserve(reserved);
     try {
@@ -197,8 +197,8 @@ export class Frames {
    */
   maskEntry(box: Bounds, build: MaskBuild): FrameEntry {
     const pixels = bandPixels(box);
-    const reserved = 4 * pixels + RECORD_BYTES;
-    const kept = pixels + RECORD_BYTES;
+    const reserved = 4 * pixels + BUFFER_RECORD_BYTES;
+    const kept = pixels + KEPT_MASK_RECORD_BYTES;
     this.memory.ensure(reserved + kept + FILL_HEADROOM_BYTES * pixels + FILL_RECORD_BYTES);
     this.masks.hold(build.begin, build.mask, kept);
     this.memory.reserve(reserved);

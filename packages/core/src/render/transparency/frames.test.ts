@@ -17,7 +17,7 @@ import { RenderCharges } from '../page/renderCharges.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPageObserved } from '../renderPage.ts';
 
-import { alphaByte, clampAlpha, DISCARD, FILL_HEADROOM_BYTES, FILL_RECORD_BYTES, FRAME_CHARGE_BYTES, Frames, RECORD_BYTES } from './frames.ts';
+import { alphaByte, clampAlpha, DISCARD, FILL_HEADROOM_BYTES, FILL_RECORD_BYTES, FRAME_CHARGE_BYTES, Frames, BUFFER_RECORD_BYTES } from './frames.ts';
 import { SoftMasks } from './softMasks.ts';
 
 type Pixel = readonly [red: number, green: number, blue: number, alpha: number];
@@ -109,8 +109,8 @@ const boxOf = (width: number, height: number): Bounds => ({ left: 0, top: 0, rig
 
 describe('constants', () => {
   it('names the bytes a buffered frame reserves and charges and the headroom its box leaves free', () => {
-    expect({ RECORD_BYTES, FRAME_CHARGE_BYTES, FILL_HEADROOM_BYTES, FILL_RECORD_BYTES }).toStrictEqual({
-      RECORD_BYTES: 256,
+    expect({ BUFFER_RECORD_BYTES, FRAME_CHARGE_BYTES, FILL_HEADROOM_BYTES, FILL_RECORD_BYTES }).toStrictEqual({
+      BUFFER_RECORD_BYTES: 1024,
       FRAME_CHARGE_BYTES: 256,
       FILL_HEADROOM_BYTES: 9,
       FILL_RECORD_BYTES: 1288,
@@ -585,7 +585,7 @@ describe('processed bytes charged', () => {
 
 describe('render memory', () => {
   const BOX: Bounds = { left: 1, top: 1, right: 3, bottom: 3 };
-  const RESERVED = 4 * 4 + 256;
+  const RESERVED = 4 * 4 + 1024;
   // Four bytes a pixel and the record reserved, and nine bytes a pixel and 1,288 for a rectangle's records free beside them.
   const NEEDED = RESERVED + 9 * 4 + 1288;
 
@@ -607,7 +607,7 @@ describe('render memory', () => {
         raster: { rgba: new Uint8ClampedArray(16), box: BOX },
         dirty: undefined,
         alpha: 77,
-        reserved: 272,
+        reserved: 1040,
         colourMode: 'page',
         mask: undefined,
         build: undefined,
@@ -653,7 +653,7 @@ describe('render memory', () => {
     scene.end();
     const inner = scene.memory.usedBytes;
     scene.end();
-    expect({ held, inner, outer: scene.memory.usedBytes }).toStrictEqual({ held: RESERVED + 4 * 12 + 256, inner: RESERVED, outer: 0 });
+    expect({ held, inner, outer: scene.memory.usedBytes }).toStrictEqual({ held: RESERVED + 4 * 12 + 1024, inner: RESERVED, outer: 0 });
   });
 
   it('gives back the reservation when charging the pixels throws', () => {
@@ -705,7 +705,7 @@ describe('release', () => {
       kind: frames.frame.kind,
       mode: scene.colours.mode,
     }).toStrictEqual({
-      held: { used: 4 * 12 + 256 + 4 * 4 + 256, depth: 4, discarding: true },
+      held: { used: 4 * 12 + 1024 + 4 * 4 + 1024, depth: 4, discarding: true },
       page: pixels([]),
       used: 0,
       depth: 0,
@@ -804,7 +804,7 @@ interface Spec {
 }
 
 // A page 50 by 20 pixels with a group over the whole of it, drawn after /Third gs, holding red over columns 0 to 29 and then blue over columns 20 to 49, both opaque, and then a green pixel at the top left drawn outside the group at alpha 1.
-// The group's box is 50 × 20 = 1,000 pixels, so its frame is granted at 13 × 1,000 + 256 + 1,288 = 14,544 bytes: 4 × 1,000 + 256 = 4,256 reserved, and 9 × 1,000 + 1,288 = 10,288 kept free beside them, which holds a rectangle filled over the whole box, its coverage byte and the 8 bytes a cell its scan reserves for each pixel and the 1,288 bytes of its path's records.
+// The group's box is 50 × 20 = 1,000 pixels, so its frame is granted at 13 × 1,000 + 1,024 + 1,288 = 15,312 bytes: 4 × 1,000 + 1,024 = 5,024 reserved, and 9 × 1,000 + 1,288 = 10,288 kept free beside them, which holds a rectangle filled over the whole box, its coverage byte and the 8 bytes a cell its scan reserves for each pixel and the 1,288 bytes of its path's records.
 const pair = (group: string, before = '', fills = '1 0 0 rg 0 0 30 20 re f 0 0 1 rg 20 0 30 20 re f'): Spec => ({
   content: `q ${before}/Third gs /Fm Do Q 0 1 0 rg 0 19 1 1 re f`,
   resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Third<</ca 0.3>>/Mul<</BM/Multiply>>>>',
@@ -843,8 +843,8 @@ describe('limits', () => {
   const DIRECT_ROW = across([20, RED_OVER], [10, BOTH_OVER], [20, BLUE_OVER]);
   const DIRECT_TOP_ROW = across([1, GREEN], [19, RED_OVER], [10, BOTH_OVER], [20, BLUE_OVER]);
 
-  it('composites a group as a unit with the least maxRenderBytes that grants its frame, 13 bytes a pixel of its box, 256 for its record and 1,288 for the records of a fill, and warns of nothing', () => {
-    const scene = rendered(pair(GROUP), { size: PPI_72, maxRenderBytes: 14_544 });
+  it('composites a group as a unit with the least maxRenderBytes that grants its frame, 13 bytes a pixel of its box, 1,024 for its record and 1,288 for the records of a fill, and warns of nothing', () => {
+    const scene = rendered(pair(GROUP), { size: PPI_72, maxRenderBytes: 15_312 });
     const page = scene.render();
     expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
       rows: [UNIT_TOP_ROW, ...Array.from({ length: 19 }, () => UNIT_ROW)],
@@ -854,7 +854,7 @@ describe('limits', () => {
   });
 
   it('draws a group directly at one byte less, each paint at the folded alpha, with one warning, draws on after it and gives back what it held', () => {
-    const scene = rendered(pair(GROUP), { size: PPI_72, maxRenderBytes: 14_543 });
+    const scene = rendered(pair(GROUP), { size: PPI_72, maxRenderBytes: 15_311 });
     const page = scene.render();
     expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
       rows: [DIRECT_TOP_ROW, ...Array.from({ length: 19 }, () => DIRECT_ROW)],
@@ -864,7 +864,7 @@ describe('limits', () => {
   });
 
   it('fills a rectangle over the whole box of a group granted at the least maxRenderBytes, so that the fill is not refused for its records', () => {
-    const scene = rendered(pair(GROUP, '', '1 0 0 rg 0 0 50 20 re f'), { size: PPI_72, maxRenderBytes: 14_544 });
+    const scene = rendered(pair(GROUP, '', '1 0 0 rg 0 0 50 20 re f'), { size: PPI_72, maxRenderBytes: 15_312 });
     const page = scene.render();
     expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
       rows: [across([1, GREEN], [49, RED_OVER]), ...Array.from({ length: 19 }, () => across([50, RED_OVER]))],
@@ -878,7 +878,7 @@ describe('limits', () => {
     ['the blend mode Multiply', GROUP, '/Mul gs ', ', under Normal in place of the blend mode Multiply'],
     ['knockout and the blend mode Multiply', KNOCKOUT, '/Mul gs ', ', as a non-knockout group, under Normal in place of the blend mode Multiply'],
   ])('names %s of a group it draws directly in the warning, as it names it of a group composited as a unit', (_name, group, before, items) => {
-    const scene = rendered(pair(group, before), { size: PPI_72, maxRenderBytes: 14_543 });
+    const scene = rendered(pair(group, before), { size: PPI_72, maxRenderBytes: 15_311 });
     const page = scene.render();
     expect(page.warnings).toStrictEqual([drawnDirectly(items)]);
     expect(scene.held()).toStrictEqual([0]);
@@ -893,7 +893,7 @@ describe('limits', () => {
         resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Third<</ca 0.3>>/Bad<</SMask<</S/Foo/G 101 0 R>>>>>>',
         objects: [...spec.objects, form(101, '/Group<</S/Transparency/CS/DeviceGray>>', '0.5 g 0 0 50 20 re f', '0 0 50 20')],
       },
-      { size: PPI_72, maxRenderBytes: 14_543 },
+      { size: PPI_72, maxRenderBytes: 15_311 },
     );
     const page = scene.render();
     expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
@@ -915,8 +915,8 @@ describe('limits', () => {
   });
 
   // A page of 595.5 by 842 points, about A4, is 1,191 by 1,684 pixels at 144 pixels an inch, 2,005,644 pixels, over which each group of the page below has a box: the form boxes lie beyond the page, so that the page is the group's box.
-  // The outer group reserves 4 × 2,005,644 + 256 = 8,022,832 bytes, and is granted with 13 × 2,005,644 + 256 = 26,073,628 free of the 33,554,432 bytes allowed.
-  // The inner group would need 8,022,832 + 26,073,628 = 34,096,460 free, which are not.
+  // The outer group reserves 4 × 2,005,644 + 1,024 = 8,023,600 bytes, and is granted with 13 × 2,005,644 + 1,024 = 26,074,396 free of the 33,554,432 bytes allowed.
+  // The inner group would need 8,023,600 + 26,074,396 = 34,097,996 free, which are not.
   it('draws the inner of two nested full-page groups at ca 0.5 directly into the buffer of the outer, which the default maxRenderBytes grants', () => {
     const box = '-1 -1 600 850';
     const scene = rendered(

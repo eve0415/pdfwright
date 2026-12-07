@@ -7,6 +7,9 @@ import { luminosityByte } from '../composite.ts';
 /** The processed bytes charged for each soft mask kept: its entry in the registry, found again at each paint under it, and its release when it is dropped. */
 export const KEPT_MASK_CHARGE_BYTES = 256;
 
+/** The bytes a soft mask kept is reserved at beside its byte a pixel: its registry entry and state, its coverage, its box, the wrapper of its byte array without the bytes, and its entries in the registry's two maps and in the content interpreter's map by mask. Measured at 450 to 550 bytes of heap on Node, and 790 to 940 in a render that holds 3,969 masks at once, which also holds each mask's own object. */
+export const KEPT_MASK_RECORD_BYTES = 1024;
+
 /** How the paints under a soft mask are drawn: through the mask once it is built, or unmasked because it failed, with the reason of the error or limit behind it where there is one. */
 export type MaskState =
   | { readonly kind: 'building' }

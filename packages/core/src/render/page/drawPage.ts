@@ -30,8 +30,8 @@ import { drawImage } from '../image/drawImage.ts';
 import { ImageReads } from '../image/imageReads.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
-import { DISCARD, FRAME_CHARGE_BYTES, RECORD_BYTES, alphaByte, clampAlpha } from '../transparency/frames.ts';
-import { KEPT_MASK_CHARGE_BYTES } from '../transparency/softMasks.ts';
+import { DISCARD, FRAME_CHARGE_BYTES, alphaByte, clampAlpha } from '../transparency/frames.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES } from '../transparency/softMasks.ts';
 
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
@@ -467,7 +467,7 @@ export class PageDrawer {
     const build: MaskBuild = { mask, begin: sequence, luminosity, table, outside, backdrop, colourMode };
     if (bandPixels(box) === 0) {
       currentMeter().charge(KEPT_MASK_CHARGE_BYTES);
-      masks.hold(sequence, mask, RECORD_BYTES);
+      masks.hold(sequence, mask, KEPT_MASK_RECORD_BYTES);
       masks.keep(sequence, { bytes: new Uint8Array(0), box, outside });
       return DISCARD;
     }

@@ -15,7 +15,7 @@ import { textPdfBytes } from '../../testing/textPdf.ts';
 import { RenderMemory } from '../renderMemory.ts';
 import { renderPage, renderPageObserved } from '../renderPage.ts';
 
-import { reduceMask, SoftMasks } from './softMasks.ts';
+import { KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES, reduceMask, SoftMasks } from './softMasks.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
 
@@ -74,6 +74,12 @@ describe('reduceMask', () => {
       [255, 255, 255, 255],
     ];
     expect(reduced(pixels, IDENTITY, true)).toStrictEqual([77, 150, 28, 0, 1, 128, 254, 255]);
+  });
+});
+
+describe('constants', () => {
+  it('names the bytes a mask kept is charged and the bytes its record is reserved at', () => {
+    expect({ KEPT_MASK_CHARGE_BYTES, KEPT_MASK_RECORD_BYTES }).toStrictEqual({ KEPT_MASK_CHARGE_BYTES: 256, KEPT_MASK_RECORD_BYTES: 1024 });
   });
 });
 
@@ -321,9 +327,9 @@ const observed = (spec: Spec, options: RenderPageOptions) => {
 };
 
 describe('the render bytes a soft mask is granted', () => {
-  // The mask's box is the page, 1,000 pixels. Its frame is granted only with 4 × 1,000 + 256 free for its buffer and record, 1,000 + 256 for the byte a pixel and the record it is kept in, and 9 × 1,000 + 1,288 for a rectangle filled over the whole box: 14 × 1,000 + 256 + 256 + 1,288 = 15,800. Nothing else is reserved when it begins, since the page has no clip and the mask's BBox clip is a rectangle, which holds no mask.
+  // The mask's box is the page, 1,000 pixels. Its frame is granted only with 4 × 1,000 + 1,024 free for its buffer and record, 1,000 + 1,024 for the byte a pixel and the record it is kept in, and 9 × 1,000 + 1,288 for a rectangle filled over the whole box: 14 × 1,000 + 1,024 + 1,024 + 1,288 = 17,336. Nothing else is reserved when it begins, since the page has no clip and the mask's BBox clip is a rectangle, which holds no mask.
   // Grey 0.6 is the byte 153 and its luminosity 153, so the red is drawn at 153 of 255: green and blue 255 − 153 = 102.
-  const GRANTED = 15_800;
+  const GRANTED = 17_336;
 
   it('builds the mask at the least maxRenderBytes that grants its frame, and gives back every byte', () => {
     const scene = observed(FULL_PAGE, { maxRenderBytes: GRANTED });
@@ -360,6 +366,22 @@ const throwsAt = (maxOperations: number) => {
   return { used: scene.used(), peak: scene.peak() };
 };
 
+describe('the render bytes a mask kept over an empty box holds', () => {
+  // The mask's group lies wholly off the page, so no frame is built and the mask is kept at once, its record reserved at 1,024 bytes beside no bytes a pixel, and nothing is painted under it.
+  const OFF_PAGE: Spec = {
+    content: 'q /Sm gs Q',
+    resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>>>',
+    objects: [form(101, '/Group<</S/Transparency/CS/DeviceGray>>', '0.6 g -30 -30 10 10 re f', '-30 -30 -10 -10')],
+    box: '0 0 50 20',
+  };
+
+  it('reserves 1,024 bytes for the record, granted at exactly that and gives them back at its Q', () => {
+    const scene = observed(OFF_PAGE, { maxRenderBytes: 1024 });
+    const page = scene.call();
+    expect({ peak: scene.peak(), used: scene.used(), warnings: page.warnings }).toStrictEqual({ peak: [1024], used: [0], warnings: [] });
+  });
+});
+
 describe('the render bytes a soft mask holds once the call ends', () => {
   it('holds nothing after a call whose mask is built, kept and dropped, at the maxOperations of its 12 operations, one more than ends it', () => {
     expect(throwsAt(11).used).toStrictEqual([0, 0]);
@@ -372,12 +394,12 @@ describe('the render bytes a soft mask holds once the call ends', () => {
   });
 
   it('holds nothing after a limit ends the page while the mask group is drawn', () => {
-    // The third operation is the group's 0.6 g or re, whichever order the gs and the group are counted in. The mask's frame, 4 × 1,000 + 256 bytes, and its kept bytes, 1,000 + 256, are held then, and the group's fill has held nothing yet: the most held is 5,512.
-    expect(throwsAt(2)).toStrictEqual({ used: [0, 0], peak: [5512, 5512] });
+    // The third operation is the group's 0.6 g or re, whichever order the gs and the group are counted in. The mask's frame, 4 × 1,000 + 1,024 bytes, and its kept bytes, 1,000 + 1,024, are held then, and the group's fill has held nothing yet: the most held is 7,048.
+    expect(throwsAt(2)).toStrictEqual({ used: [0, 0], peak: [7048, 7048] });
   });
 
   it('holds nothing after the processed bytes run out as the mask frame is set up', () => {
-    // From 3,369 to 3,618 bytes the call, the first on the document, runs out as the mask's frame charges the 1,000 pixels it fills, 250 bytes, after the frame has reserved its buffer and record, 4 × 1,000 + 256 bytes, beside the 1,000 + 256 the mask is kept in: the most held is 5,512.
+    // From 3,369 to 3,618 bytes the call, the first on the document, runs out as the mask's frame charges the 1,000 pixels it fills, 250 bytes, after the frame has reserved its buffer and record, 4 × 1,000 + 1,024 bytes, beside the 1,000 + 1,024 the mask is kept in: the most held is 7,048.
     const scene = observed(FULL_PAGE, { maxProcessedBytes: 3490 });
     let thrown: unknown;
     try {
@@ -387,7 +409,7 @@ describe('the render bytes a soft mask holds once the call ends', () => {
     }
     expect(thrown).toBeInstanceOf(ResourceLimitError);
     expect(thrown).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    expect({ used: scene.used(), peak: scene.peak() }).toStrictEqual({ used: [0], peak: [5512] });
+    expect({ used: scene.used(), peak: scene.peak() }).toStrictEqual({ used: [0], peak: [7048] });
   });
 
   it('holds nothing after a limit ends the page while the mask is kept and not yet dropped', () => {
@@ -400,7 +422,7 @@ describe('the render bytes a soft mask holds once the call ends', () => {
 });
 
 describe('masks set and restored in turn', () => {
-  // Ten times, q sets an alpha mask whose group fills columns 0 to 9 of the 20 by 12 page, blue is filled over the page through it and Q restores the state without it. Each mask is dropped at its Q, so the masks held at once stay one, within the 6,000 bytes maxRenderBytes allows, and every one of them is built.
+  // Ten times, q sets an alpha mask whose group fills columns 0 to 9 of the 20 by 12 page, blue is filled over the page through it and Q restores the state without it. Each mask is dropped at its Q, so the masks held at once stay one, within the 6,696 bytes maxRenderBytes allows, which are 14 × 240 + 1,024 + 1,024 + 1,288 for the frame and kept bytes of one mask over the page's 240 pixels, so that a second mask held beside the first would not be granted, and every one of them is built.
   it('builds each mask within the render bytes the one before it gave back at its Q', () => {
     const document = documentOf({
       content: 'q /M gs 0 0 1 rg 0 0 20 12 re f Q '.repeat(10),
@@ -409,11 +431,25 @@ describe('masks set and restored in turn', () => {
       box: '0 0 20 12',
     });
     const budget = createBudget([document]);
-    const page = budget.run(() => renderPage(document, 0, { size: PPI_72, maxRenderBytes: 6000 }));
+    const page = budget.run(() => renderPage(document, 0, { size: PPI_72, maxRenderBytes: 6696 }));
     expect({ rows: rowsOf(page), warnings: page.warnings, charged: budget.processedBytes.spent }).toStrictEqual({
       rows: Array.from({ length: 12 }, () => across([10, BLUE], [10, WHITE])),
       warnings: [],
       charged: 20_722,
+    });
+  });
+
+  it('draws the paints unmasked one byte under what the first mask needs, with one warning naming the limit', () => {
+    const document = documentOf({
+      content: 'q /M gs 0 0 1 rg 0 0 20 12 re f Q '.repeat(10),
+      resources: '/ExtGState<</M<</SMask<</S/Alpha/G 101 0 R>>>>>>',
+      objects: [form(101, '/Group<</S/Transparency>>', '0 0 10 12 re f', '0 0 20 12')],
+      box: '0 0 20 12',
+    });
+    const page = renderPage(document, 0, { size: PPI_72, maxRenderBytes: 6695 });
+    expect({ rows: rowsOf(page), reasons: page.warnings.map(({ reason }) => reason) }).toStrictEqual({
+      rows: Array.from({ length: 12 }, () => across([20, BLUE])),
+      reasons: ['max-render-bytes'],
     });
   });
 });

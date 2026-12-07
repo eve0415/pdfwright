@@ -288,7 +288,7 @@ describe('alpha constants outside 0 to 1', () => {
   });
 
   it('draws a paint at ca 2 in a group at ca 0.5 that is drawn directly at the folded alpha 0.5, not at 1', () => {
-    // The group's box is 50 by 20 pixels, 1,000, whose frame is granted at 13 × 1,000 + 256 + 1,288 = 14,544 bytes, so one byte less draws it directly.
+    // The group's box is 50 by 20 pixels, 1,000, whose frame is granted at 13 × 1,000 + 1,024 + 1,288 = 15,312 bytes, so one byte less draws it directly.
     const page = render(
       {
         content: '/Half gs /Fm Do',
@@ -296,7 +296,7 @@ describe('alpha constants outside 0 to 1', () => {
         objects: [form(100, `${GROUP}/Resources<<${ALPHAS}>>`, '/Twice gs 1 0 0 rg 0 0 30 20 re f', '0 0 50 20')],
         box: '0 0 50 20',
       },
-      { maxRenderBytes: 14_543 },
+      { maxRenderBytes: 15_311 },
     );
     expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 1000 }, (_, index) => (index % 50 < 30 ? HALF_RED : WHITE)));
     expect(page.warnings).toStrictEqual([
