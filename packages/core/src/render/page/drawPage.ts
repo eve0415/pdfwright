@@ -446,6 +446,12 @@ export class PageDrawer {
           `${subject}:CS`,
           `${maskWords(mask)} has no group colour space, which a luminosity mask requires, so its group is read in DeviceGray, DeviceRGB and DeviceCMYK without calibration`,
         );
+      } else if (read.colourSpace === 'unusable') {
+        warn(
+          'transparency-approximated',
+          `${subject}:CS`,
+          `${maskWords(mask)} has a group colour space that a luminosity mask's group cannot use, so its group is read in DeviceGray, DeviceRGB and DeviceCMYK without calibration and its backdrop colour as one grey`,
+        );
       }
       if (read.backdropReading === 'ignored') {
         warn(
