@@ -904,4 +904,28 @@ describe('a mask under a clip that fails', () => {
       charged: 9909,
     });
   });
+
+  it('draws nothing of a group at ca 0 under a mask lost with its clip, and warns only of the clip', () => {
+    const page = underBudget(
+      {
+        content: `q ${TRIANGLE} /M gs /Zero gs /H Do Q 0 1 0 rg 18 10 2 2 re f`,
+        resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 102 0 R>>>>/Zero<</ca 0>>>>/XObject<</H 103 0 R>>',
+        objects: [
+          form(102, inSpace('/DeviceGray'), '0.6 g 0 0 20 12 re f', '0 0 20 12'),
+          form(103, '/Group<</S/Transparency>>', '1 0 1 rg 2 2 8 8 re f', '0 0 20 12'),
+        ],
+      },
+      LIMITED,
+    );
+    expect({ pixels: page.pixels, warnings: page.warnings }).toStrictEqual({
+      pixels: ONLY_GREEN,
+      warnings: [
+        {
+          kind: 'paint-not-drawn',
+          detail: `soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
+          reason: 'max-render-bytes',
+        },
+      ],
+    });
+  });
 });
