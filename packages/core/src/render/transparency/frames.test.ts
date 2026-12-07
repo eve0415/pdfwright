@@ -956,16 +956,16 @@ describe('limits', () => {
   });
 
   // A page of 595.5 by 842 points, about A4, is 1,191 by 1,684 pixels at 144 pixels an inch, 2,005,644 pixels, over which each group of the page below has a box: the form boxes lie beyond the page, so that the page is the group's box.
-  // The outer group reserves 4 × 2,005,644 + 1,024 = 8,023,600 bytes, and is granted with 13 × 2,005,644 + 1,024 = 26,074,396 free of the 33,554,432 bytes allowed.
-  // The inner group would need 8,023,600 + 26,074,396 = 34,097,996 free, which are not.
-  it('draws the inner of two nested full-page groups at ca 0.5 directly into the buffer of the outer, which the default maxRenderBytes grants', () => {
+  // The outer group reserves 4 × 2,005,644 + 1,024 = 8,023,600 bytes, and is granted with 9 × 2,005,644 + 1,288 = 18,052,084 more free beside them, 26,075,684 of the 33,554,432 bytes allowed.
+  // The inner group would need 26,075,684 free beside the 8,023,600 the outer holds, 34,099,284 in all, which are not.
+  it('draws the inner of two nested full-page groups, at ca 0.3 in one at ca 0.5, directly into the buffer of the outer, which the default maxRenderBytes grants', () => {
     const box = '-1 -1 600 850';
     const scene = rendered(
       {
         content: '/Half gs /Outer Do',
         resources: '/XObject<</Outer 100 0 R>>/ExtGState<</Half<</ca 0.5>>>>',
         objects: [
-          form(100, `${GROUP}/Resources<</XObject<</Inner 101 0 R>>/ExtGState<</Half<</ca 0.5>>>>>>`, '/Half gs /Inner Do', box),
+          form(100, `${GROUP}/Resources<</XObject<</Inner 101 0 R>>/ExtGState<</Third<</ca 0.3>>>>>>`, 'q /Third gs /Inner Do Q 0 0 1 rg 0 0 1 1 re f', box),
           form(101, GROUP, '1 0 0 rg -1 -1 600 850 re f', box),
         ],
         mediaBox: '0 0 595.5 842',
@@ -973,10 +973,16 @@ describe('limits', () => {
       { size: { kind: 'resolution', pixelsPerInch: 144 } },
     );
     const page = scene.render();
-    // The inner fill goes into the outer buffer at round(0.5 × 255) = 128 of 255, (255, 0, 0, 128). The outer buffer is composited at 128 over opaque white: the source alpha is 128 × 128 / 255 = 64.25 of 255, green and blue 255 × (255 - 64.25) / 255 = 190.75, and so 191.
-    const pixel = [255, 191, 191, 255];
+    // The inner fill goes into the outer buffer at round(0.3 × 255) = 77 of 255, (255, 0, 0, 77). The outer buffer is composited at round(0.5 × 255) = 128 over opaque white: the source alpha is 128 × 77 / 255 = 38.65 of 255, green and blue 255 × (255 − 38.65) / 255 = 216.35, and so 216, where the inner at the outer's 128 would give 191 and the two alphas folded before rounding, round(0.15 × 255) = 38, would give 217.
+    const red = [255, 216, 216, 255];
+    // The blue square of 1 point, drawn in the outer group only and opaque there, covers columns 0 and 1 of rows 1,682 and 1,683, and is composited at 128 over white: red and green 255 × (255 − 128) / 255 = 127, where 77 would give 178.
+    const blue = [127, 127, 255, 255];
+    const expected = (index: number): number | undefined => {
+      const at = Math.floor(index / 4);
+      return (at % 1191 < 2 && at >= 1682 * 1191 ? blue : red)[index % 4];
+    };
     const rows = rowsOf(page);
-    const wrong = page.rgba.reduce((count, value, index) => (value === pixel[index % 4] ? count : count + 1), 0);
+    const wrong = page.rgba.reduce((count, value, index) => (value === expected(index) ? count : count + 1), 0);
     expect({
       size: [page.width, page.height],
       first: rows[0],
@@ -987,9 +993,9 @@ describe('limits', () => {
       held: scene.held(),
     }).toStrictEqual({
       size: [1191, 1684],
-      first: Array.from({ length: 1191 }, () => pixel).flat(),
-      middle: Array.from({ length: 1191 }, () => pixel).flat(),
-      last: Array.from({ length: 1191 }, () => pixel).flat(),
+      first: Array.from({ length: 1191 }, () => red).flat(),
+      middle: Array.from({ length: 1191 }, () => red).flat(),
+      last: [...blue, ...blue, ...Array.from({ length: 1189 }, () => red).flat()],
       wrong: 0,
       warnings: [
         {
