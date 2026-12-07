@@ -464,6 +464,26 @@ describe('masks that fail as they begin', () => {
   });
 
   it.each([
+    ['of no function type', '<</FunctionType 7/Domain[0 1]>>', 'soft-mask-transfer'],
+    ['whose program cannot be parsed', streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 } }'), 'calculator-syntax'],
+    ['whose evaluation fails', streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }'), 'calculator-dimension'],
+    ['of two inputs', '<</FunctionType 2/Domain[0 1 0 1]/C0[0]/C1[1]/N 1>>', 'soft-mask-transfer'],
+  ] as const)('fails each mask that TR fails, with a warning for each group, when two masks share a TR %s', (_, transfer, reason) => {
+    const page = render({
+      content: '/Bad gs 1 0 0 rg 0 0 1 1 re f /Bad2 gs 1 0 1 1 re f /Sm gs 2 0 4 1 re f',
+      resources: `/ExtGState<<${SM}/Bad<</SMask<</S/Luminosity/G 102 0 R/TR 130 0 R>>>>/Bad2<</SMask<</S/Alpha/G 103 0 R/TR 130 0 R>>>>>>`,
+      objects: [
+        PAINT_MASK,
+        form(102, inSpace('/DeviceGray'), '0.6 g 0 0 6 1 re f'),
+        form(103, inSpace('/DeviceGray'), '0.6 g 0 0 6 1 re f'),
+        { number: 130, body: transfer },
+      ],
+    });
+    expect(pixelsOf(page)).toStrictEqual(AFTER);
+    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), reason), warned(failed('103 0 R'), reason)]);
+  });
+
+  it.each([
     ['an image', '/Type/XObject/Subtype/Image/Width 6/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8'],
     ['a name other than Form', '/Type/XObject/Subtype/PS'],
     ['not a name', '/Type/XObject/Subtype 1'],

@@ -7,8 +7,9 @@ import { describe, expect, it } from 'vitest';
 import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransform.ts';
 import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
-import { currentMeter } from '../../document/operation.ts';
+import { currentMeter, withOperation } from '../../document/operation.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
@@ -160,30 +161,41 @@ describe('TransferTables.read of a function', () => {
   });
 });
 
-const refusal = (objects: ReadonlyArray<TestObject>, value: PdfDirectObject): TransferReading => {
-  const tables = new TransferTables(documentOver(objects));
-  const { reading } = charged(tables, value);
-  expect(tables.size).toBe(0);
-  return reading;
-};
+const refusal = (objects: ReadonlyArray<TestObject>, value: PdfDirectObject): TransferReading =>
+  charged(new TransferTables(documentOver(objects)), value).reading;
 
-describe('TransferTables.read of what cannot be a transfer function', () => {
-  it('refuses a number, a string and an array', () => {
-    const readings = [pdfInteger(1), pdfLiteralString('Identity'), pdfArray([pdfName('Identity')])].map(value => refusal([], value));
-    expect(readings).toStrictEqual(Array.from({ length: 3 }, () => refusedFor('neither a name nor a function', undefined)));
+// Reads `value`, which must throw, in an operation of its own, and gives the error with the processed bytes the read charged.
+const thrownBy = (tables: TransferTables, value: PdfDirectObject): { readonly error: unknown; readonly bytes: number } =>
+  inOperation(() => {
+    try {
+      tables.read(value);
+    } catch (error: unknown) {
+      return { error, bytes: currentMeter().used };
+    }
+    throw new Error('the read did not throw');
   });
 
-  it('refuses a function of two inputs, with no reason, after charging only its build', () => {
+describe('TransferTables.read of what cannot be a transfer function', () => {
+  it('refuses a number, a string and an array, keeping nothing', () => {
+    const tables = new TransferTables(documentOver([]));
+    const readings = [pdfInteger(1), pdfLiteralString('Identity'), pdfArray([pdfName('Identity')])].map(value => charged(tables, value).reading);
+    expect(readings).toStrictEqual(Array.from({ length: 3 }, () => refusedFor('neither a name nor a function', undefined)));
+    expect(tables.size).toBe(0);
+  });
+
+  it('refuses a function of two inputs, with no reason, after charging only its build, and keeps the refusal', () => {
     const twoInputs = { number: 100, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1]', '{ add 2 div }') };
     const internals = documentOver([twoInputs]);
     const tables = new TransferTables(internals);
     const { reading, bytes } = charged(tables, pdfReference(100, 0));
     expect(reading).toStrictEqual(refusedFor('2 inputs', undefined));
     expect(bytes).toBe(inOperation(() => (chargedFunction(internals, pdfReference(100, 0)), currentMeter().used)));
-    expect(tables.size).toBe(0);
+    expect(tables.size).toBe(1);
+    const again = charged(tables, pdfReference(100, 0));
+    expect(again).toStrictEqual({ reading, bytes: 0 });
   });
 
-  it('refuses a function whose evaluation fails, with the reason of its error, and charges the failure on top of one evaluation', () => {
+  it('refuses a function whose evaluation fails, with the reason of its error, and charges the failure on top of one evaluation, once', () => {
     const underflow = { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop pop }') };
     const internals = documentOver([underflow]);
     const tables = new TransferTables(internals);
@@ -194,9 +206,12 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
       return { cost, bytes: currentMeter().used };
     });
     expect(bytes).toBe(build.bytes + build.cost + FAILED_EVALUATION_BYTES);
-    expect(tables.size).toBe(0);
-    // A table that could not be built is not kept, so reading again charges the build and the failure again.
-    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(bytes);
+    // The refusal is kept, counted at 256 bytes and two for each character of its text and reason, so that reading again builds and charges nothing.
+    expect([tables.size, tables.keptBytes]).toStrictEqual([
+      1,
+      256 + 2 * ((reading.kind === 'refused' ? reading.why.length : 0) + 'calculator-stack-underflow'.length),
+    ]);
+    expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading, bytes: 0 });
   });
 
   it('refuses a function whose output has the wrong dimension', () => {
@@ -204,18 +219,46 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
     expect(refusal([none], pdfReference(100, 0))).toStrictEqual(refusedFor('evaluated', 'calculator-dimension'));
   });
 
-  it('lets what building the function throws propagate', () => {
+  it('lets what building the function throws propagate, and throws it again from a read of the function again without building it', () => {
     const tables = new TransferTables(
       documentOver([
         { number: 100, body: '<</FunctionType 7/Domain[0 1]>>' },
         { number: 101, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 } }') },
+        // A stitching function that names itself.
+        { number: 102, body: '<</FunctionType 3/Domain[0 1]/Functions[102 0 R]/Bounds[]/Encode[0 1]>>' },
       ]),
     );
-    expect(() => charged(tables, pdfReference(100, 0))).toThrow(UnsupportedFeatureError);
-    expect(() => charged(tables, pdfReference(101, 0))).toThrow(ParseError);
-    const syntax: unknown = expect.objectContaining({ reason: 'calculator-syntax' });
-    expect(() => charged(tables, pdfReference(101, 0))).toThrow(syntax);
+    const unsupported = thrownBy(tables, pdfReference(100, 0));
+    expect(unsupported.error).toBeInstanceOf(UnsupportedFeatureError);
+    expect(unsupported.bytes).toBeGreaterThan(0);
+    const syntax = thrownBy(tables, pdfReference(101, 0));
+    expect(syntax.error).toBeInstanceOf(ParseError);
+    expect(syntax.error).toStrictEqual(expect.objectContaining({ reason: 'calculator-syntax' }));
+    const cycle = thrownBy(tables, pdfReference(102, 0));
+    expect(cycle.error).toBeInstanceOf(ResourceLimitError);
+    expect(cycle.error).toStrictEqual(expect.objectContaining({ reason: 'function-cycle' }));
+    expect(tables.size).toBe(3);
+    expect([100, 101, 102].map(number => thrownBy(tables, pdfReference(number, 0)))).toStrictEqual([
+      { error: unsupported.error, bytes: 0 },
+      { error: syntax.error, bytes: 0 },
+      { error: cycle.error, bytes: 0 },
+    ]);
+  });
+
+  it('keeps nothing for a read the operation budget ends', () => {
+    const tables = new TransferTables(documentOver(functions));
+    const ended = withOperation([], { maxProcessedBytes: 100, maxImageBytes: Number.MAX_SAFE_INTEGER }, () => {
+      try {
+        tables.read(pdfReference(100, 0));
+      } catch (error: unknown) {
+        return error;
+      }
+      return undefined;
+    });
+    expect(ended).toBeInstanceOf(ResourceLimitError);
+    expect(ended).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
     expect(tables.size).toBe(0);
+    expect(charged(tables, pdfReference(100, 0)).bytes).toBe(11 + 256 * 288);
   });
 });
 

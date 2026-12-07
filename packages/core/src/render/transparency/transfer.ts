@@ -5,9 +5,11 @@ import { countedObject, FAILED_EVALUATION_BYTES } from '../../content/tintTransf
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { ParseError } from '../../error/parseError.ts';
+import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../../error/unsupportedFeatureError.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { chargedFunction } from '../colour/renderColour.ts';
+import { FUNCTION_LIMITS } from '../page/paintColour.ts';
 
 /** The most transfer tables one renderPage call keeps. */
 export const KEPT_TRANSFER_TABLES = 256;
@@ -18,11 +20,20 @@ export const KEPT_TRANSFER_BYTES = 4_194_304;
 /** What a kept table is counted as holding besides its key: the table of 256 bytes, the entry and a key that is a reference. */
 export const TRANSFER_TABLE_BYTES = 512;
 
-// A table kept and the bytes it is counted as holding.
-interface KeptTable {
-  readonly table: Uint8Array;
-  readonly bytes: number;
-}
+/** What a kept refusal or error is counted as holding besides its key and its text, which counts two bytes a character. */
+export const TRANSFER_FAILURE_BYTES = 256;
+
+// What reading a transfer function gave: its table or its refusal, or the error that building it threw, which a read of it again throws again; and the bytes the entry is counted as holding.
+type Kept =
+  | { readonly kind: 'read'; readonly reading: TransferReading; readonly bytes: number }
+  | { readonly kind: 'thrown'; readonly error: Error; readonly bytes: number };
+
+// Errors that mean the function cannot be used, whatever the call goes on to do.
+const isFunctionFailure = (error: unknown): error is Error =>
+  error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
+
+// The bytes `texts` count, two a character.
+const textBytes = (...texts: ReadonlyArray<string | undefined>): number => texts.reduce((sum, text) => sum + 2 * (text?.length ?? 0), 0);
 
 /** The table of the identity transfer function: each byte maps to itself. */
 const IDENTITY: Uint8Array = Uint8Array.from({ length: 256 }, (_, index) => index);
@@ -41,12 +52,12 @@ const outputByte = (value: number | undefined): number => {
 };
 
 /**
- * The transfer tables of one renderPage call: a soft mask's TR read as a table of 256 bytes, built once for each transfer function and kept, so that a mask set again with the same TR builds and charges nothing.
- * A table is kept by the reference of a function that is an indirect object, and by the parsed object of a direct one, which the entry keeps alive while it is kept. Each entry is counted at TRANSFER_TABLE_BYTES (512), and one kept by a direct function also at what that function's object is counted as holding (`countedObject`). At most KEPT_TRANSFER_TABLES (256) entries are kept, counted at KEPT_TRANSFER_BYTES (4 MiB) at most together, the least recently used dropped first past either bound, and an entry that alone counts more than 4 MiB is not kept, so that a direct function that large is built and charged again at each read. Everything kept is dropped when the document's objects are edited, and when the call ends with the cache. A table that could not be built is not kept.
+ * The transfer tables of one renderPage call: a soft mask's TR read as a table of 256 bytes, built once for each transfer function and kept, so that a mask set again with the same TR builds and charges nothing. A function that cannot be used is kept as well, as its refusal or the error that building it threw, so that a mask set again with it is refused again, or throws the same error, without building or charging anything.
+ * An entry is kept by the reference of a function that is an indirect object, and by the parsed object of a direct one, which the entry keeps alive while it is kept. A table is counted at TRANSFER_TABLE_BYTES (512); a refusal at TRANSFER_FAILURE_BYTES (256) and two bytes for each character of its text and reason, and an error at 256 and two bytes for each character of its message and stack, read once so that it holds a string rather than the frames it was thrown through; and an entry kept by a direct function also at what that function's object is counted as holding (`countedObject`). At most KEPT_TRANSFER_TABLES (256) entries are kept, counted at KEPT_TRANSFER_BYTES (4 MiB) at most together, the least recently used dropped first past either bound, and an entry that alone counts more than 4 MiB is not kept, so that a direct function that large is built and charged again at each read. Everything kept is dropped when the document's objects are edited, and when the call ends with the cache.
  */
 export class TransferTables {
   private readonly document: DocumentInternals;
-  private tables = new Map<PdfObject | string, KeptTable>();
+  private tables = new Map<PdfObject | string, Kept>();
   private heldBytes = 0;
   private revision: number;
 
@@ -55,19 +66,19 @@ export class TransferTables {
     this.revision = document.objects.objectRevision;
   }
 
-  /** The tables kept. */
+  /** The entries kept. */
   get size(): number {
     return this.tables.size;
   }
 
-  /** The bytes the kept tables are counted as holding: at most KEPT_TRANSFER_BYTES. */
+  /** The bytes the kept entries are counted as holding: at most KEPT_TRANSFER_BYTES. */
   get keptBytes(): number {
     return this.heldBytes;
   }
 
   /**
    * Reads TR: absent or any name is the identity (Identity and Default name it, and any other is read as it, with `named` set); a function object of one input (7.10) is evaluated at the 256 inputs k / 255, its first output taken, clamped to 0 to 1 and rounded to a byte. A value of another kind, a function that takes other than one input and an evaluation that fails are refused.
-   * Building a function charges what the colour resolver charges for building a tint transform (`chargedFunction`), and each evaluation what the content interpreter charges for one, before it runs; an evaluation that fails charges FAILED_EVALUATION_BYTES more. What dereferencing TR or building the function throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit or the operation's budget.
+   * Building a function charges what the colour resolver charges for building a tint transform (`chargedFunction`), and each evaluation what the content interpreter charges for one, before it runs; an evaluation that fails charges FAILED_EVALUATION_BYTES more. A function read again while its entry is kept charges nothing. What dereferencing TR or building the function throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit or the operation's budget; each but the last is kept for the function, whose next read throws it again.
    */
   read(value: PdfDirectObject | undefined): TransferReading {
     const { document } = this;
@@ -95,17 +106,35 @@ export class TransferTables {
         this.tables.delete(key);
         this.tables.set(key, known);
       }
-      return { kind: 'table', table: known.table, named: false };
+      if (known.kind === 'thrown') {
+        throw known.error;
+      }
+      return known.reading;
     }
-    const built = this.build(value ?? object);
-    if (built.kind === 'table') {
-      this.keep(key, { table: built.table, bytes: TRANSFER_TABLE_BYTES + (direct ? countedObject(object).bytes : 0) });
+    let built: TransferReading;
+    try {
+      built = this.build(value ?? object);
+    } catch (error: unknown) {
+      if (!isFunctionFailure(error)) {
+        throw error;
+      }
+      // The stack read once, so that the error holds it as a string.
+      const { stack } = error;
+      const kept = stack === undefined ? error : Object.assign(error, { stack });
+      this.keep(key, {
+        kind: 'thrown',
+        error: kept,
+        bytes: TRANSFER_FAILURE_BYTES + textBytes(error.message, stack) + (direct ? countedObject(object).bytes : 0),
+      });
+      throw error;
     }
+    const bytes = built.kind === 'table' ? TRANSFER_TABLE_BYTES : TRANSFER_FAILURE_BYTES + textBytes(built.why, built.reason);
+    this.keep(key, { kind: 'read', reading: built, bytes: bytes + (direct ? countedObject(object).bytes : 0) });
     return built;
   }
 
   // Keeps the entry under `key`, after dropping the least recently used entries while there would be more than KEPT_TRANSFER_TABLES or they would count more than KEPT_TRANSFER_BYTES; an entry that alone counts more is not kept.
-  private keep(key: PdfObject | string, entry: KeptTable): void {
+  private keep(key: PdfObject | string, entry: Kept): void {
     if (entry.bytes > KEPT_TRANSFER_BYTES) {
       return;
     }
