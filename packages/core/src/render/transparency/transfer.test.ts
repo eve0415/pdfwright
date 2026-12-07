@@ -218,6 +218,14 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
     expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading, bytes: 0 });
   });
 
+  it('refuses a function stream with an unknown filter as a ParseError, the class its decode fails with, and not as the UnsupportedFeatureError the filter throws', () => {
+    const unknownFilter = { number: 100, body: streamBody('/FunctionType 0/Domain[0 1]/Range[0 1]/Size[4]/BitsPerSample 8/Filter/Foo', 'abcd') };
+    const tables = new TransferTables(documentOver([unknownFilter]));
+    const first = charged(tables, pdfReference(100, 0));
+    expect(first.reading).toStrictEqual(functionFailed('ParseError', undefined));
+    expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading: first.reading, bytes: 0 });
+  });
+
   it('refuses a function whose output has the wrong dimension', () => {
     const none = { number: 100, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') };
     expect(refusal([none], pdfReference(100, 0))).toStrictEqual(functionFailed('ParseError', 'calculator-dimension'));
