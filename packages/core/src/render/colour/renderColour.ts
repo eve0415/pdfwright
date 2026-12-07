@@ -1186,26 +1186,22 @@ export class RenderColours {
     const alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
     const alternateConverter = alternate.converter;
     const functionBytes = { bytes: 0 };
-    const streams = new WeakMap<PdfObject, Uint8Array>();
     // What the space holds so far, checked as the function's objects are read, and again once its function objects are counted, which happens only once they are built.
     const held = (): void => {
       this.check(alternate.bytes + functionBytes.bytes);
     };
-    const { resolve, quiet } = this.functionResolver(functionBytes, streams, held);
     let tint: PdfFunction | undefined;
     let cost = 0;
     try {
       const transform = items[3];
       if (transform !== undefined) {
-        const direct = transform.kind === 'reference' ? undefined : countedObject(transform);
-        if (direct !== undefined && this.builds === 'charged') {
-          currentMeter().charge(direct.values);
-        }
-        tint = createPdfFunctionReader(resolve)(transform);
-        // The function objects and calculator programs built, and the values of a direct transform, counted as the content interpreter's tint transforms count each function object and value they read, with the objects read through references and the decoded streams already in `functionBytes`.
-        cost = functionEvaluationCost(transform, quiet, streams, functionBytes);
-        functionBytes.bytes += direct?.bytes ?? 0;
-        held();
+        ({ fn: tint, cost } = builtFunction(transform, {
+          read: value => this.read(value),
+          decoded: stream => this.decoded(stream),
+          charges: this.builds === 'charged',
+          held: functionBytes,
+          check: held,
+        }));
       }
     } catch (error: unknown) {
       if (!unusable(error)) {
@@ -1258,57 +1254,115 @@ export class RenderColours {
     };
     return { space: colourSpace(converter, this.converted), converter, bytes: alternate.bytes + functionBytes.bytes, profiles: alternate.profiles };
   }
-
-  // Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding to `held`, which the space keeps, what each object read through a reference is counted as holding (`countedObject`, the values the built function copies from it) and its decoded bytes, and recording each stream's data in `streams`. `resolve`, which the function reader uses, counts an object again each time it reads it again, since the reader reads each entry of a function object once and builds an indirect function object once, and a function object built from an array that several of them name copies it for itself; `quiet`, which finding the evaluation cost uses, gives what was read without counting it again.
-  private functionResolver(held: { bytes: number }, streams: WeakMap<PdfObject, Uint8Array>, check: () => void): FunctionReads {
-    const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
-    const first = (value: PdfObject, key: string | undefined): PdfObject => {
-      const object = this.read(value);
-      if (object === undefined) {
-        throw new ParseError('a function object cannot be read', 0);
-      }
-      const counted = key === undefined ? undefined : countedObject(object);
-      const bytes = counted?.bytes ?? 0;
-      // A build that charges charges the values of an object read through a reference the first time it is read, before the function reader, which builds each such object once, builds from it; a direct object's values are its holder's.
-      if (counted !== undefined && this.builds === 'charged') {
-        currentMeter().charge(counted.values);
-      }
-      held.bytes += bytes;
-      check();
-      let result = object;
-      if (object.kind === 'stream') {
-        const data = this.decoded(object);
-        // An unfiltered stream's data is a view of the document's own bytes, which the document holds whatever the space does, so it counts as its own length.
-        held.bytes += this.read(object.dictionary.get(FILTER)) === undefined ? data.byteLength : retained(data);
-        check();
-        result = { kind: 'stream', dictionary: object.dictionary, data };
-        streams.set(result, data);
-      }
-      if (key !== undefined) {
-        read.set(key, { object: result, bytes });
-      }
-      return result;
-    };
-    return {
-      resolve: value => {
-        const key = keyOf(value);
-        const known = key === undefined ? undefined : read.get(key);
-        if (known === undefined) {
-          return first(value, key);
-        }
-        held.bytes += known.bytes;
-        check();
-        return known.object;
-      },
-      quiet: value => {
-        const key = keyOf(value);
-        return (key === undefined ? undefined : read.get(key)?.object) ?? first(value, key);
-      },
-    };
-  }
 }
 
-/** What `functionResolver` returns: `resolve` counts an object each time it is read, `quiet` only the first time. */
+/** A function object built by core's function reader, with the processed bytes one evaluation of it charges. */
+export interface ChargedFunction {
+  readonly fn: PdfFunction;
+  /** What one evaluation charges, as the content interpreter charges one (`functionEvaluationCost`); an evaluation that fails charges FAILED_EVALUATION_BYTES more. */
+  readonly cost: number;
+}
+
+// How building a function reads its objects: `read` gives the object a value names, undefined for none; `decoded` a stream's data; `charges` whether the build charges the running operation for the values it reads; `held` gains what the built function is counted as holding, and `check` is called each time it grows.
+interface FunctionSource {
+  readonly read: (value: PdfObject) => PdfObject | undefined;
+  readonly decoded: (stream: PdfObject & { readonly kind: 'stream' }) => Uint8Array;
+  readonly charges: boolean;
+  readonly held: { bytes: number };
+  readonly check: () => void;
+}
+
+// Builds the function `value` through `source`, charging the values of a direct one before the build when `source` charges, and adding to `source.held` the function objects and calculator programs built and the values of a direct one, as the content interpreter's tint transforms count each function object and value they read, the objects read through references and the decoded streams already among it. What reading or building throws propagates.
+const builtFunction = (value: PdfObject, source: FunctionSource): ChargedFunction => {
+  const streams = new WeakMap<PdfObject, Uint8Array>();
+  const { resolve, quiet } = functionReads(source, streams);
+  const direct = value.kind === 'reference' ? undefined : countedObject(value);
+  if (direct !== undefined && source.charges) {
+    currentMeter().charge(direct.values);
+  }
+  const fn = createPdfFunctionReader(resolve)(value);
+  const cost = functionEvaluationCost(value, quiet, streams, source.held);
+  source.held.bytes += direct?.bytes ?? 0;
+  source.check();
+  return { fn, cost };
+};
+
+/**
+ * The function object `value` (ISO 32000-1:2008, 7.10) built by core's function reader from `document`'s objects, charging the running operation as a tint transform built with TintBuilds `charged` is charged: one processed byte for each value of `value`, when it is not an indirect object, before the build, and for each value of each object read through a reference the first time it is read, before the reader builds from it, besides what decoding a stream charges.
+ * `cost` is what one evaluation charges. What reading or building throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit or the operation's budget.
+ */
+export const chargedFunction = (document: FontSource, value: PdfObject): ChargedFunction =>
+  builtFunction(value, {
+    read: object => {
+      const read = object.kind === 'reference' ? document.objects.deref(object) : object;
+      return read?.kind === 'null' ? undefined : read;
+    },
+    decoded: stream => decodedOrThrown(document, stream),
+    charges: true,
+    held: { bytes: 0 },
+    check: () => undefined,
+  });
+
+// A stream's decoded data, or a ParseError for a stream that cannot be decoded.
+const decodedOrThrown = (document: FontSource, stream: PdfObject & { readonly kind: 'stream' }): Uint8Array => {
+  const data = decodedData(document, stream);
+  if (typeof data === 'string') {
+    throw new ParseError(`the stream cannot be decoded: ${data}`, 0);
+  }
+  return data;
+};
+
+// Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding to `source.held` what each object read through a reference is counted as holding (`countedObject`, the values the built function copies from it) and its decoded bytes, and recording each stream's data in `streams`. `resolve`, which the function reader uses, counts an object again each time it reads it again, since the reader reads each entry of a function object once and builds an indirect function object once, and a function object built from an array that several of them name copies it for itself; `quiet`, which finding the evaluation cost uses, gives what was read without counting it again.
+const functionReads = (source: FunctionSource, streams: WeakMap<PdfObject, Uint8Array>): FunctionReads => {
+  const { held, check } = source;
+  const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
+  const first = (value: PdfObject, key: string | undefined): PdfObject => {
+    const object = source.read(value);
+    if (object === undefined) {
+      throw new ParseError('a function object cannot be read', 0);
+    }
+    const counted = key === undefined ? undefined : countedObject(object);
+    const bytes = counted?.bytes ?? 0;
+    // A build that charges charges the values of an object read through a reference the first time it is read, before the function reader, which builds each such object once, builds from it; a direct object's values are its holder's.
+    if (counted !== undefined && source.charges) {
+      currentMeter().charge(counted.values);
+    }
+    held.bytes += bytes;
+    check();
+    let result = object;
+    if (object.kind === 'stream') {
+      const data = source.decoded(object);
+      // An unfiltered stream's data is a view of the document's own bytes, which the document holds whatever the space does, so it counts as its own length.
+      const filter = object.dictionary.get(FILTER);
+      held.bytes += (filter === undefined ? undefined : source.read(filter)) === undefined ? data.byteLength : retained(data);
+      check();
+      result = { kind: 'stream', dictionary: object.dictionary, data };
+      streams.set(result, data);
+    }
+    if (key !== undefined) {
+      read.set(key, { object: result, bytes });
+    }
+    return result;
+  };
+  return {
+    resolve: value => {
+      const key = keyOf(value);
+      const known = key === undefined ? undefined : read.get(key);
+      if (known === undefined) {
+        return first(value, key);
+      }
+      held.bytes += known.bytes;
+      check();
+      return known.object;
+    },
+    quiet: value => {
+      const key = keyOf(value);
+      return (key === undefined ? undefined : read.get(key)?.object) ?? first(value, key);
+    },
+  };
+};
+
+/** What `functionReads` returns: `resolve` counts an object each time it is read, `quiet` only the first time. */
 interface FunctionReads {
   readonly resolve: FunctionResolver;
   readonly quiet: FunctionResolver;

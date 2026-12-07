@@ -1,3 +1,4 @@
+import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
@@ -20,6 +21,7 @@ import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter } from '../../document/operation.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
 import { InvalidProfileError } from '../../error/invalidProfileError.ts';
+import { ParseError } from '../../error/parseError.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 import { deflateZlib } from '../../flate/deflate.ts';
 import { parseIccProfile } from '../../icc/iccProfile.ts';
@@ -31,7 +33,7 @@ import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
-import { RenderColours, rowCacheSlots } from './renderColour.ts';
+import { chargedFunction, RenderColours, rowCacheSlots } from './renderColour.ts';
 
 // LittleCMS 2.16 values below come from `transicc -i <profile> -o tests/fixtures/icc/sRGB2014.icc -t 1 -b -n` (relative colorimetric with black point compensation), CMYK entered in percent and RGB and gray from 0 to 255, each rounded to the nearest level.
 // CMYK 30 60 10 5 through each candidate profile, and the formula of ISO 32000-1:2008, 10.3.5 (R = 1 − min(1, C + K) and so on), differ by more than two levels in some channel between any two of them.
@@ -1954,5 +1956,56 @@ describe('options', () => {
     const options = { defaultCmykProfile: parseIccProfile(displayP3Bytes) };
     expect(() => paintsOf({ pages: [{ content: paintC1 }] }, options)).toThrow(InvalidProfileError);
     expect(() => paintsOf({ pages: [{ content: paintC1 }] }, options)).toThrow(expect.objectContaining({ reason: 'channel-mismatch' }));
+  });
+});
+
+// The object numbered `number`, parsed.
+const objectAt = (internals: DocumentInternals, number: number): PdfObject => {
+  const object = internals.objects.deref(pdfReference(number, 0));
+  if (object === undefined) {
+    throw new Error('the object is missing');
+  }
+  return object;
+};
+
+describe('chargedFunction', () => {
+  // Object 100 is a stitching function of two parts, both the exponential function 101, the second encoded backwards, so that 0.2 gives 0.4 and 0.6 gives 0.8.
+  const functionObjects: ReadonlyArray<TestObject> = [
+    { number: 100, body: '<</FunctionType 3/Domain[0 1]/Functions[101 0 R 101 0 R]/Bounds[0.5]/Encode[0 1 1 0]>>' },
+    { number: 101, body: '<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>' },
+  ];
+  // Builds `value` from the objects above, each parsed before, and gives what the build charged, the evaluation cost and the outputs at 0.2 and 0.6.
+  const built = (
+    value: (internals: DocumentInternals) => PdfObject,
+  ): { readonly charged: number; readonly cost: number; readonly outputs: Array<Array<number>> } =>
+    inOperation(() => {
+      const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: functionObjects })));
+      if (internals === undefined) {
+        throw new Error('the document has no internals');
+      }
+      const object = value(internals);
+      internals.objects.deref(pdfReference(100, 0));
+      internals.objects.deref(pdfReference(101, 0));
+      const before = currentMeter().used;
+      const { fn, cost } = chargedFunction(internals, object);
+      return { charged: currentMeter().used - before, cost, outputs: [fn([0.2]), fn([0.6])] };
+    });
+
+  it('charges each value of a direct function before its build, and one evaluation as the content interpreter does', () => {
+    // 101's 10 values, its dictionary, FunctionType, Domain and its 2 numbers, C0 and C1 and a number each, and N; and 1 for the one function object the evaluation cost walks. An evaluation charges 192 and 96 for its one output.
+    expect(built(internals => objectAt(internals, 101))).toStrictEqual({
+      charged: 11,
+      cost: 288,
+      outputs: [[0.2], [0.6]],
+    });
+  });
+
+  it('charges the values of each object read through a reference once, however often the function names it', () => {
+    // 100's 15 values, its dictionary, FunctionType, Domain and 2 numbers, Functions and 2 references, Bounds and a number, Encode and 4 numbers; 101's 10 the first time it is read and nothing the second; and 4 for the walk of the evaluation cost, 100, its 2 subfunctions and 101 once. An evaluation charges 192, 16 for the stitching function and 5 for each of its 2 subfunctions, and 288 − 192 for the costlier one.
+    expect(built(() => pdfReference(100, 0))).toStrictEqual({ charged: 15 + 10 + 4, cost: 192 + 16 + 10 + 96, outputs: [[0.4], [0.8]] });
+  });
+
+  it('throws a ParseError for a function object it cannot read', () => {
+    expect(() => built(() => pdfReference(999, 0))).toThrow(ParseError);
   });
 });
