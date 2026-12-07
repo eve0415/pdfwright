@@ -439,7 +439,7 @@ export class PageDrawer {
       backdrop = [(read.backdrop >> 16) & 0xff, (read.backdrop >> 8) & 0xff, read.backdrop & 0xff];
       outside = table[luminosityByte(backdrop[0], backdrop[1], backdrop[2])] ?? 0;
     }
-    // Every paint and group the mask applies to lies inside the clip in force at the gs that set it, and nothing of its group lies outside the group's own clip, its BBox (ISO 32000-1:2008, 8.10.1, c), outside which the mask takes its outside value (11.6.5.2).
+    // Every paint and group the mask applies to lies inside the clip in force at the gs that set it, and nothing of its group lies outside the group's own clip, its BBox (ISO 32000-1:2008, 8.10.2, Table 95), outside which the mask takes its outside value (11.6.5.2).
     let box = frames.box;
     for (const [node, applied] of [
       [event.clip, true],

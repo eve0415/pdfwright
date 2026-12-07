@@ -450,7 +450,7 @@ export type DrawEvent =
       readonly kind: 'begin-soft-mask';
       readonly mask: SoftMask;
       readonly form: PdfStream;
-      /** The state the mask group's content starts in, with the group's matrix and its BBox clip (8.10.1, c), which has no parent: the group is drawn in a context of its own (11.6.5.2). */
+      /** The state the mask group's content starts in, with the group's matrix and its BBox clip (8.10.2, Table 95, BBox: the boundaries "shall be used to clip the form XObject", which a transparency group is, 11.6.6), which has no parent: the group is drawn in a context of its own (11.6.5.2). */
       readonly state: GraphicsState;
       /** The clip in force where gs set the mask, which bounds every paint and group the mask can apply to. */
       readonly clip: DrawClip | undefined;
