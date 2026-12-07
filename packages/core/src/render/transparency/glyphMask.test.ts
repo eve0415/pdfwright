@@ -41,6 +41,10 @@ const PIXELS = new Map<string, Pixel>([
   ['w', [96, 175, 136, 255]],
   // h, then coverage 255 of a second object: 107.8, 181.4 and 144.8.
   ['x', [108, 181, 145, 255]],
+  // Coverage 64, a quarter pixel, masked once: s = ⌊(9,792 + 127) / 255⌋ = 38, giving 224.6, 239.8 and 232.2.
+  ['c', [225, 240, 232, 255]],
+  // Coverage Union(128, 64) = 128 + ⌊(64 × 127 + 127) / 255⌋ = 160, masked once: s = ⌊(24,480 + 127) / 255⌋ = 96, giving 178.2, 216.6 and 197.4.
+  ['r', [178, 217, 197, 255]],
 ]);
 
 // Unmasked at alpha 153, with no union: coverage 255 is F and twice T, as masked; coverage 191 composites at 153 × 191 = 29,223 of 65,025, not at 115 × 255 = 29,325, and 128 at 19,584, not at 19,635.
@@ -83,15 +87,25 @@ const pixelsOf = (page: RenderedPage): Array<Pixel> =>
   Array.from({ length: page.width * page.height }, (_, index) => Array.from(page.rgba.subarray(index * 4, index * 4 + 4)));
 
 // A Type 3 font, object 110, with FontMatrix 0.001, so that at 10 points a glyph unit u is u / 100 points: `sq` (code A) fills the rectangles 0 0 550 300 and 300 125 600 275, which shown from (1, 0) cover x 1 to 6.5, y 0 to 3 and x 4 to 10, y 1.25 to 4; `one` (code B) fills the first alone; `ln` (code C) fills the first and strokes the line x 300 from y 0 to 400, 100 units wide, which covers x 3.5 to 4.5, y 0 to 4.
+// `kb` (code D) fills the first and then fills and strokes, with B, the rectangle 300 100 200 200 at a width of 100 units, whose fill covers x 4 to 6, y 1 to 3 and whose stroke x 3.5 to 6.5, y 0.5 to 3.5 but its inner square; `nest` (code E) fills the first and shows code A of the d1 font 130, whose `in` fills 0 0 400 400, at 1,000 units from 50 0 in its own glyph space, which covers x 1.5 to 5.5, y 0 to 4; `halves` (code F) fills 0 0 50 400 and 50 0 50 400, which cover the left and the right half of column 1; `far` (code G) fills 0 0 200 200, 59700 300 100 100 and 100 100 200 200, which cover x 1 to 3, y 0 to 2, x 598 to 599, y 3 to 4 and x 2 to 4, y 1 to 3, so that the second widens the union of the first's 4 pixels to the 598 by 4 pixels around both, 2,392, and the third overlaps the first in one pixel.
 // Each procedure begins with d1, so it determines only the glyph's shape and the text's colour paints it (ISO 32000-1:2008, 9.6.5, Table 113).
 const FONT: ReadonlyArray<TestObject> = [
   {
     number: 110,
-    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</sq 111 0 R/one 112 0 R/ln 113 0 R>>/Encoding<</Type/Encoding/Differences[65/sq/one/ln]>>/FirstChar 65/LastChar 67/Widths[1000 1000 1000]/Resources<<>>>>',
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</sq 111 0 R/one 112 0 R/ln 113 0 R/kb 114 0 R/nest 115 0 R/halves 116 0 R/far 117 0 R>>/Encoding<</Type/Encoding/Differences[65/sq/one/ln/kb/nest/halves/far]>>/FirstChar 65/LastChar 71/Widths[1000 1000 1000 1000 1000 1000 1000]/Resources<</Font<</G 130 0 R>>>>>>',
   },
   { number: 111, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 550 300 re f 300 125 600 275 re f') },
   { number: 112, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 550 300 re f') },
   { number: 113, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 550 300 re f 100 w 300 0 m 300 400 l S') },
+  { number: 114, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 550 300 re f 100 w 300 100 200 200 re B') },
+  { number: 115, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 550 300 re f BT /G 1000 Tf 50 0 Td (A) Tj ET') },
+  { number: 116, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 50 400 re f 50 0 50 400 re f') },
+  { number: 117, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 200 200 re f 59700 300 100 100 re f 100 100 200 200 re f') },
+  {
+    number: 130,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</in 131 0 R>>/Encoding<</Type/Encoding/Differences[65/in]>>/FirstChar 65/LastChar 65/Widths[1000]/Resources<<>>>>',
+  },
+  { number: 131, body: streamBody('', '1000 0 0 0 1000 1000 d1 0 0 400 400 re f') },
 ];
 
 // The luminosity mask's group, object 100, fills grey 0.6 over the whole page: the mask is 153 everywhere (11.5.3: the luminosity of grey g is g).
@@ -100,14 +114,28 @@ const MASK_GROUP: TestObject = {
   body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 16 4]/Group<</S/Transparency/CS/DeviceGray>>', '0.6 g 0 0 16 4 re f'),
 };
 
-const STATES = '/ExtGState<</M<</SMask<</S/Luminosity/G 100 0 R>>>>/H<</ca 0.6>>>>';
+// The alpha mask's group, object 102, paints nothing inside a BBox of one pixel, so its mask is its transfer function's constant 0.6 everywhere, 153 (11.6.5.2), held in one byte.
+const EMPTY_GROUP: TestObject = {
+  number: 102,
+  body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Group<</S/Transparency>>', ''),
+};
+
+// The white mask's group, object 101, fills white over the whole page: the mask is 255 everywhere, so a paint's alpha is its coverage.
+const WHITE_GROUP: TestObject = {
+  number: 101,
+  body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 16 4]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 0 16 4 re f'),
+};
+
+// M sets the luminosity mask of 153, C the alpha mask of 153, W the white mask, Bad a mask whose S is neither Alpha nor Luminosity, which fails (ISO 32000-1:2008, Table 144), and H the fill alpha 0.6.
+const STATES =
+  '/ExtGState<</M<</SMask<</S/Luminosity/G 100 0 R>>>>/C<</SMask<</S/Alpha/G 102 0 R/TR<</FunctionType 2/Domain[0 1]/C0[0.6]/C1[0.6]/N 1>>>>>>/W<</SMask<</S/Luminosity/G 101 0 R>>>>/Bad<</SMask<</S/Bogus/G 100 0 R>>>>/H<</ca 0.6>>>>';
 const RESOURCES = `/Font<</F 110 0 R>>${STATES}`;
 const FILL = '0.2 0.6 0.4 rg';
 
 const pageBytes = (content: string, width = 12, objects: ReadonlyArray<TestObject> = []): Uint8Array =>
   textPdfBytes({
     pages: [{ content, resources: `${RESOURCES}/XObject<</G 120 0 R>>`, entries: `/CropBox[0 0 ${String(width)} 4]` }],
-    objects: [MASK_GROUP, ...FONT, ...objects],
+    objects: [MASK_GROUP, EMPTY_GROUP, WHITE_GROUP, ...FONT, ...objects],
   });
 
 const render = (content: string, width?: number, objects?: ReadonlyArray<TestObject>): RenderedPage =>
@@ -176,6 +204,46 @@ describe('a d1 glyph under a soft mask', () => {
       warnings: [],
     });
   });
+
+  // ISO 32000-1:2008, 11.7.4.4: B fills and strokes one object, whose two parts here take the fill colour and join the union with the rectangle before them, so the three are masked once. Row 0 holds the stroke's top, a quarter of columns 3 and 6 (c) and half of 4 and 5 (h); in rows 1 and 2 the first rectangle's half of column 6 unites with the stroke's, Union(128, 128) = 192, masked to s = ⌊(29,376 + 127) / 255⌋ = 115 (q); in row 3 it unites with the stroke's quarter, 160 (r).
+  it('unites both parts of a path filled and stroked in a glyph with the paths before it', () => {
+    const page = render(`/M gs ${shown('D')}`);
+    expect({ pixels: pixelsOf(page), warnings: page.warnings }).toStrictEqual({
+      pixels: grid(PIXELS, '...chhc.....', '.FFFFFq.....', '.FFFFFq.....', '.FFFFFr.....'),
+      warnings: [],
+    });
+  });
+
+  // The glyph that `nest` shows is a paint of the same showing of `nest`, the outermost d1 glyph, so its square, x 1.5 to 5.5, unites with the first rectangle and the mask applies once where they overlap; masked twice, columns 2 to 4 of rows 1 to 3 would be T.
+  it('unites what a d1 glyph shown inside a d1 glyph paints with the outer glyph', () => {
+    const page = render(`/M gs ${shown('E')}`);
+    expect({ pixels: pixelsOf(page), warnings: page.warnings }).toStrictEqual({
+      pixels: grid(PIXELS, '.hFFFh......', '.FFFFFh.....', '.FFFFFh.....', '.FFFFFh.....'),
+      warnings: [],
+    });
+  });
+
+  // ISO 32000-1:2008, 11.3.7.3: the halves of column 1 cover 128 each, and Union(128, 128) = 128 + 128 − 128 × 128 / 255 = 191.75, rounded half up to 192; under the white mask the black fill composites at s = 192 over white, 255 − 192 = 63, where rounding down would give 191 and 64.
+  it('rounds the union of two coverages half up', () => {
+    const page = render('/W gs 0 g BT /F 10 Tf 1 0 Td (F) Tj ET');
+    const pixels = new Map<string, Pixel>([
+      ['.', [255, 255, 255, 255]],
+      ['m', [63, 63, 63, 255]],
+    ]);
+    expect({ pixels: pixelsOf(page), warnings: page.warnings }).toStrictEqual({
+      pixels: grid(pixels, '.m..........', '.m..........', '.m..........', '.m..........'),
+      warnings: [],
+    });
+  });
+
+  // ISO 32000-1:2008, Table 144: S /Bogus is neither Alpha nor Luminosity, so the mask fails and the glyph's paints are drawn unmasked, each on its own at the fill alpha 0.6 as with no mask set, with one warning naming the failure.
+  it("draws a glyph's paints each on its own under a soft mask that fails", () => {
+    const page = render(`/H gs /Bad gs ${shown('A')}`);
+    expect({ pixels: pixelsOf(page), warnings: page.warnings.map(({ kind, reason }) => ({ kind, reason })) }).toStrictEqual({
+      pixels: grid(ALPHA_PIXELS, '....FFFFFF..', '.FFFTTxFFF..', '.FFFyyZqqq..', '.FFFFFz.....'),
+      warnings: [{ kind: 'transparency-approximated', reason: 'soft-mask-subtype' }],
+    });
+  });
 });
 
 // Renders `bytes` with at most `limit` content operations, the glyph's procedure and the mask's group counted, and reads what stays reserved after the call.
@@ -195,7 +263,30 @@ const outcome = (bytes: Uint8Array, limit: number): Outcome => {
   }
 };
 
+// The rows of the 600-point page that shows `far`, top to bottom: the second rectangle in column 598 of row 0, the third in columns 2 and 3 of rows 1 and 2, and the first in columns 1 and 2 of rows 2 and 3, `overlap` being column 2 of row 2, where the first and the third meet, and `third` whether the third is drawn.
+const farRows = (overlap: string, third: boolean): Array<string> => [
+  `${'.'.repeat(598)}F.`,
+  third ? `..FF${'.'.repeat(596)}` : '.'.repeat(600),
+  third ? `.F${overlap}F${'.'.repeat(596)}` : `.FF${'.'.repeat(597)}`,
+  `.FF${'.'.repeat(597)}`,
+];
+
 describe('the render memory of a d1 glyph under a soft mask', () => {
+  // When the second rectangle is drawn the memory holds the alpha mask kept, 1 byte and its record of 1,024, the union of the first, 4 bytes, and the second's coverage, 1 byte, so widening the union to 2,392 bytes needs 3,422 (rendering.md, Limits). At 3,421 the union so far is composited and starts again at the second, which the third then joins, so the first and the third are two objects and their overlap is masked twice (T). At 3,422 the union widens, and the third, whose records reserve 1,288 bytes beside the 2,392 the union holds, is skipped until 4,705, as the guide says a path of such a glyph can be.
+  it('starts the union again at a path it cannot be widened to, and widens it at one byte more', () => {
+    const bytes = pageBytes(`/C gs ${shown('G')}`, 600);
+    const drawn = (maxRenderBytes: number) => {
+      const page = renderPage(loadDocument(bytes), 0, { size: PPI_72, maxRenderBytes });
+      return { pixels: pixelsOf(page), warnings: page.warnings.map(({ kind, reason }) => ({ kind, reason })) };
+    };
+    expect([drawn(3421), drawn(3422), drawn(4704), drawn(4705)]).toStrictEqual([
+      { pixels: grid(PIXELS, ...farRows('T', true)), warnings: [] },
+      { pixels: grid(PIXELS, ...farRows('F', false)), warnings: [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }] },
+      { pixels: grid(PIXELS, ...farRows('F', false)), warnings: [{ kind: 'paint-not-drawn', reason: 'max-render-bytes' }] },
+      { pixels: grid(PIXELS, ...farRows('F', true)), warnings: [] },
+    ]);
+  });
+
   // The page of the first glyph test runs 20 operations: 12 in its content, 5 in the glyph's procedure and 3 in the mask's group. Every limit below 20 ends the call at the operation past it, one of them at the procedure's second re, between the glyph's first and second paint, and none leaves bytes reserved.
   it('gives back every byte after a call that completes and after each call that maxOperations ends', () => {
     const bytes = pageBytes(`q /M gs ${shown('A')} Q 0 0 1 rg 11 0 1 4 re f`);
