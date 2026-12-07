@@ -818,6 +818,19 @@ describe('images drawn at their size with an edge on a pixel centre', () => {
     expect([...page.rgba]).toStrictEqual(rgbaRows([CLEAR, ...[10, 80, 150, 220].flatMap(value => Array.from({ length: 4 }, () => grey(value)))]));
   });
 
+  it('decides a pixel centre whose sample coordinate is computed twice the tolerance from a boundary between samples against the boundary itself', () => {
+    // 36028798 0 0 1 −18014398.5 0 cm on a page 1 by 1, whose tolerance is 10^-9 of a pixel, puts the boundary between the two samples at device x 36028798 × 0.5 − 18014398.5 = 0.5, on column 0's centre, which takes the sample to its right: the pixel is blue.
+    // Through the inverse matrix, about 1 / 36028798 = 2.7755574859866264 × 10^-8 of the image's width a device pixel, the centre's position is computed as 1 − 2^-53 cells, not 1: 2^-53 / (2 × 2.7755574859866264 × 10^-8) = 2.00000005 × 10^-9 of a pixel before the boundary, just over twice the tolerance. A centre within four times the tolerance of a boundary is decided against the boundary placed as the image's sides are. A margin of twice the tolerance, 2 × 10^-9 × 2 × 2.7755574859866264 × 10^-8 = 1.11022299 × 10^-16 cells, is less than 2^-53 = 1.11022302 × 10^-16, so under it the centre would be decided by its computed position and take the first sample, red.
+    const page = drawn(
+      1,
+      1,
+      'q 36028798 0 0 1 -18014398.5 0 cm /Im1 Do Q',
+      '/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8',
+      Uint8Array.of(255, 0, 0, 0, 0, 255),
+    );
+    expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: rgbaRows([[0, 0, 255, 255]]), warnings: [] });
+  });
+
   it('takes the side of a quarter turn for an axis turned from it by exactly the grid tolerance', () => {
     // 0 −4 1 −10^-9 0 4.5 cm on a page 1 by 5 sends the unit square to device [0 4 1 10^-9 0 0.5]: u runs down from row 0's centre to row 4's, and v across the one column, falling 10^-9 of a pixel over it.
     // Its inverse has u changing by 0.25 for each device pixel down and by −2.5 × 10^-10, exactly 10^-9 of that, for each pixel right, which counts as no change: u runs down, so row 2, whose centre lies on the boundary between the samples 0 and 255, takes the one below it. Taking the side from the change along x, u falling to the right, would give row 2 the sample above it.
