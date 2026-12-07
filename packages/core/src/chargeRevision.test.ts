@@ -153,6 +153,12 @@ const expectedInputs = {
   keptFailedTransferSource: '752571acc94317bb9b8a33888759db0ea4431dd5758f42a63f0b8f90ab4c3d48',
   directTransferPastBytesSource: '06c2f49432f47b434a85e9971c722ab0d30a50c16a01024dfb32dcf8d39dfd47',
   transferPastBytesSource: '7afcbcc7f886ba1d8efceb4b30b9b9234bf578992b7ed6c0105615fd7f3fabe7',
+  lostMaskSource: '8ca761275d5b73cb0cf4b8278618591b47ea85b367f8de57d903289d37732052',
+  emptyGroupSource: 'c9275a81217b89bf839f6068f375a8df3c48d4e18889437fe2b8ab9aaa71a7e5',
+  stitchedTransferSource: '1e56fe5fa834385e2144bc597fee4333d6c128990cd2e1ca5cf5eee399d68dbf',
+  filteredTransferSource: 'ee6e774827d983907d2564c3e4bb943545a9036d45c7482f5817f50c040a2af2',
+  refusedDirectTransferSource: 'fa852a1afa181d268a6454187b314fbabae1886599bd568483dd84ef8f3fbecf',
+  defaultGrayMaskSource: 'ae403072921321738c04c3483975b845b41f29a09cdec32c1b2b2d652d3d9aa4',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1171,6 +1177,57 @@ const transferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
     { number: 13, body: PAST_BYTES_TRANSFER },
   ]);
 
+// A luminosity soft mask set under a triangular clip whose mask maxRenderBytes 2000 refuses: the mask's frame charged 256 bytes before that clip is looked up, nothing more of the mask read and nothing under the clip drawn, then a fill of 3 by 3 outside the clip.
+const lostMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</M<</SMask<</S/Luminosity/G 12 0 R>>>>>>', 'q 0 0 m 40 0 l 0 30 l h W n /M gs 1 0 0 rg 0 0 40 30 re f Q 0 1 0 rg 36 26 3 3 re f', [
+    { number: 12, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 40 30]/Group<</S/Transparency/CS/DeviceGray>>', '0.6 g 0 0 40 30 re f') },
+  ]);
+
+// The group of `groupBufferSource` at ca 0.5 with its BBox and fill moved off the page, so that its box holds no pixel: its frame charged 256 bytes before its clip is looked up, and no buffer granted.
+const emptyGroupSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Half<</ca 0.5>>>>/XObject<</Fm 10 0 R>>', '/Half gs /Fm Do', [
+    { number: 10, body: streamBody('/Type/XObject/Subtype/Form/BBox[100 100 130 120]/Group<</S/Transparency>>', '0 0 1 rg 105 106 10 7 re f') },
+  ]);
+
+// An alpha soft mask whose Type 3 transfer function stitches two direct Type 2 functions that both name object 14, an array, as C0: the build charges what object 14 counts each time a function reads it, twice, and then the 256 evaluations.
+const stitchedTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    {
+      number: 13,
+      body: '<</FunctionType 3/Domain[0 1]/Functions[<</FunctionType 2/Domain[0 1]/C0 14 0 R/C1[0]/N 1>> <</FunctionType 2/Domain[0 1]/C0 14 0 R/C1[0.5]/N 1>>]/Bounds[0.5]/Encode[0 1 0 1]>>',
+    },
+    { number: 14, body: '[1]' },
+  ]);
+
+// An alpha soft mask whose Type 4 transfer function's program is ASCIIHexDecode data: the build charges the bytes the filter writes as it writes them and what the stream counts beyond them, then the 256 evaluations.
+const filteredTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]/Filter/ASCIIHexDecode', `${latin1Bytes('{ 1 exch sub }').toHex()}>`) },
+  ]);
+
+// An alpha soft mask whose transfer function is a direct Type 2 dictionary of two inputs, set twice through one graphics state: the first read charges what the dictionary counts and refuses it, evaluating nothing, and the second finds the refusal kept and charges nothing more, both fills drawn unmasked.
+const refusedDirectTransferSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(
+    '/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR<</FunctionType 2/Domain[0 1 0 1]/C0[1]/C1[0]/N 1>>>>>>>>',
+    '/Sm gs 0 0 1 rg 4 5 17 9 re f /Sm gs 4 15 17 9 re f',
+    [ALPHA_MASK_FORM],
+  );
+
+// A luminosity soft mask whose group is in DeviceGray, with a DefaultGray in the group's own resources that is a Separation whose tint transform is a Type 2 function, object 15: the group's space resolved through it, the transform's build charged as object 15 is read, and BC [0.3] converted through it, charged as one evaluation.
+const defaultGrayMaskSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Lm<</SMask<</S/Luminosity/G 12 0 R/BC[0.3]>>>>>>', '/Lm gs 0 0 1 rg 3 2 30 20 re f', [
+    {
+      number: 12,
+      body: streamBody(
+        '/Type/XObject/Subtype/Form/BBox[1 1 33 23]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</ColorSpace<</DefaultGray[/Separation/Spot/DeviceRGB 15 0 R]>>>>',
+        '0.8 g 2 2 12 12 re f',
+      ),
+    },
+    { number: 15, body: '<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0 0.5 1]/N 1>>' },
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1686,6 +1743,12 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     keptFailedTransferSource: keptFailedTransferSource(),
     directTransferPastBytesSource: directTransferPastBytesSource(),
     transferPastBytesSource: transferPastBytesSource(),
+    lostMaskSource: lostMaskSource(),
+    emptyGroupSource: emptyGroupSource(),
+    stitchedTransferSource: stitchedTransferSource(),
+    filteredTransferSource: filteredTransferSource(),
+    refusedDirectTransferSource: refusedDirectTransferSource(),
+    defaultGrayMaskSource: defaultGrayMaskSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -2003,6 +2066,12 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.keptFailedTransfer': rendered(inputs.keptFailedTransferSource),
     'renderPage.directTransferPastBytes': rendered(inputs.directTransferPastBytesSource),
     'renderPage.transferPastBytes': rendered(inputs.transferPastBytesSource),
+    'renderPage.lostMask': rendered(inputs.lostMaskSource, { maxRenderBytes: 2000 }),
+    'renderPage.emptyGroup': drawn(inputs.emptyGroupSource),
+    'renderPage.stitchedTransfer': drawn(inputs.stitchedTransferSource),
+    'renderPage.filteredTransfer': drawn(inputs.filteredTransferSource),
+    'renderPage.refusedDirectTransfer': rendered(inputs.refusedDirectTransferSource),
+    'renderPage.defaultGrayMask': drawn(inputs.defaultGrayMaskSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;
