@@ -151,6 +151,8 @@ const expectedInputs = {
   failedTransferSource: '6952a9aff273bcde9978b1d308c2eb80a93b20c32bebfbedbd0866f2fcf8a7b7',
   directTransferSource: 'e76f12e5bc421864e2c0beb0b80d08e8b64c5933350cfc2268dffcec122f894d',
   keptFailedTransferSource: '752571acc94317bb9b8a33888759db0ea4431dd5758f42a63f0b8f90ab4c3d48',
+  directTransferPastBytesSource: '06c2f49432f47b434a85e9971c722ab0d30a50c16a01024dfb32dcf8d39dfd47',
+  transferPastBytesSource: '7afcbcc7f886ba1d8efceb4b30b9b9234bf578992b7ed6c0105615fd7f3fabe7',
 };
 
 // A one-page PDF: catalog 1, page tree 2, page 3 with content stream 4, then `objects`.
@@ -1155,6 +1157,20 @@ const keptFailedTransferSource = (): Uint8Array<ArrayBuffer> =>
     [ALPHA_MASK_FORM, { number: 13, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') }],
   );
 
+// A Type 2 transfer function with an entry the function reader ignores, an array of 26,300 zeros, which alone count 4,208,000 bytes, more than the 4 MiB building a transfer function may count.
+const PAST_BYTES_TRANSFER = `<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1/Pad[${'0 '.repeat(26_300)}]>>`;
+
+// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as a direct dictionary, refused before it is built and charged the values of the dictionary, so that the mask fails, the fill drawn unmasked.
+const directTransferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource(`/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR${PAST_BYTES_TRANSFER}>>>>>>`, '/Sm gs 0 0 1 rg 4 5 17 9 re f', [ALPHA_MASK_FORM]);
+
+// An alpha soft mask whose transfer function is PAST_BYTES_TRANSFER as object 13, refused as the build reads it, after charging the values of the object, so that the mask fails, the fill drawn unmasked.
+const transferPastBytesSource = (): Uint8Array<ArrayBuffer> =>
+  renderSource('/ExtGState<</Sm<</SMask<</S/Alpha/G 11 0 R/TR 13 0 R>>>>>>', '/Sm gs 0 0 1 rg 4 5 17 9 re f', [
+    ALPHA_MASK_FORM,
+    { number: 13, body: PAST_BYTES_TRANSFER },
+  ]);
+
 // An ASCIIHexDecode DeviceGray image of 5 by 3 samples, decoded as chunks as its rows are read, each chunk charged as it is decoded.
 const hexImageSource = (): Uint8Array<ArrayBuffer> =>
   renderSource('/XObject<</Im 10 0 R>>', 'q 20 0 0 12 6 9 cm /Im Do Q', [
@@ -1668,6 +1684,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     failedTransferSource: failedTransferSource(),
     directTransferSource: directTransferSource(),
     keptFailedTransferSource: keptFailedTransferSource(),
+    directTransferPastBytesSource: directTransferPastBytesSource(),
+    transferPastBytesSource: transferPastBytesSource(),
     clipPathsGlyphsSource: clipPathsSource(28_772),
     clipPathsNodeSource: clipPathsSource(
       28_771,
@@ -1983,6 +2001,8 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'renderPage.failedTransfer': rendered(inputs.failedTransferSource),
     'renderPage.directTransfer': drawn(inputs.directTransferSource),
     'renderPage.keptFailedTransfer': rendered(inputs.keptFailedTransferSource),
+    'renderPage.directTransferPastBytes': rendered(inputs.directTransferPastBytesSource),
+    'renderPage.transferPastBytes': rendered(inputs.transferPastBytesSource),
   };
   charges['placePage.structureBytes'] = placed.structureBytes;
   charges['placePage.partsStructureBytes'] = placed.partsStructureBytes;

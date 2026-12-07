@@ -149,6 +149,8 @@
     "renderPage.transferFunction": 82819,
     "renderPage.failedTransfer": 68875,
     "renderPage.directTransfer": 78694,
-    "renderPage.keptFailedTransfer": 70057
+    "renderPage.keptFailedTransfer": 70057,
+    "renderPage.directTransferPastBytes": 30199,
+    "renderPage.transferPastBytes": 3451444
   }
 }

@@ -426,6 +426,20 @@ describe('the transfer tables kept', () => {
     expect(tables.size).toBe(1);
   });
 
+  it('builds a direct function whose object counts 4 MiB before refusing it for what the build counts besides, and refuses one whose object counts a byte more before building it', () => {
+    const tables = new TransferTables(documentOver([NO_OUTPUT]));
+    const atLimit = failingStitch(4_194_304 - countedObject(failingStitch(0)).bytes);
+    const past = failingStitch(4_194_304 - countedObject(failingStitch(0)).bytes + 1);
+    expect([countedObject(atLimit).bytes, countedObject(past).bytes]).toStrictEqual([4_194_304, 4_194_304 + 1]);
+    const pastBytes = functionFailed('ResourceLimitError', 'shading-function-bytes');
+    // The build reads NO_OUTPUT, charging its values, before its function objects take the count past 4 MiB.
+    const built = charged(tables, atLimit);
+    expect(built.reading).toStrictEqual(pastBytes);
+    expect(built.bytes).toBeGreaterThan(countedObject(atLimit).values);
+    // Refused before the build, which reads nothing.
+    expect(charged(tables, past)).toStrictEqual({ reading: pastBytes, bytes: countedObject(past).values });
+  });
+
   it('leaves the refusal of a direct function read again out of the kept tables beside it', () => {
     const tables = new TransferTables(documentOver([NO_OUTPUT, ...functions]));
     charged(tables, pdfReference(100, 0));
