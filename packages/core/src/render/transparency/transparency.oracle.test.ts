@@ -644,7 +644,7 @@ const imagePage = (drawn: (add: Add) => string, paint = ''): Uint8Array =>
 const redImage = (add: Add, entries = ''): string => image(add, 1, 1, `/ColorSpace/DeviceRGB${entries}`, [255, 0, 0]);
 
 describe('images under a soft mask', () => {
-  // ISO 32000-1:2008, 11.6.4.3: "Either form of mask in the image dictionary shall override the current soft mask in the graphics state", so an image with an SMask, a Mask stream or a colour key Mask array is drawn on both halves, and any other image or a stencil mask on the left half only.
+  // ISO 32000-1:2008, 8.9.5, Table 89, SMask: "If present, this entry shall override the current soft mask in the graphics state", and "If SMask is absent, the image shall have no associated soft mask (although the current soft mask in the graphics state may still apply)". A Mask stream or a colour key Mask array is part of the image's shape instead (11.6.4.2: "the shape shall be 1.0 inside the image rectangle and 0.0 outside it. This may be further modified by an explicit or colour key mask"), which the graphics state's mask multiplies. So an image with an SMask is drawn on both halves, and any other image, a stencil mask included, on the left half only.
   const LEFT: readonly [number, number] = [30, 30];
   const RIGHT: readonly [number, number] = [90, 30];
 
@@ -682,33 +682,25 @@ describe('images under a soft mask', () => {
         { label: 'right half', at: RIGHT, hand: onPaper(RED, 128 / 255), engines: ENGINES, wrong: WHITE },
       ],
     },
-  ] satisfies Array<Fixture>)('draws $name as every renderer does, within 2 levels', async fixture => {
-    expect(await misses(fixture, DEVICE)).toStrictEqual(NO_MISSES);
-  });
-
-  // For a Mask stream MuPDF follows 11.6.4.3, while Ghostscript and Poppler apply the graphics state's mask and leave the right half as paper.
-  it('draws an image with a Mask stream on both halves as MuPDF does, where Ghostscript and Poppler apply the graphics state mask', async () => {
-    const fixture: Fixture = {
-      name: 'Mask stream',
+    {
+      // MuPDF lets a Mask stream override the graphics state's mask and draws the right half red, so it is held to what it was observed to draw there.
+      name: 'an image with a Mask stream',
       pdf: imagePage(add => redImage(add, `/Mask ${stencil(add)}`)),
       samples: [
         { label: 'left half', at: LEFT, hand: RED, engines: ENGINES },
-        { label: 'right half', at: RIGHT, hand: RED, engines: ['mutool'], wrong: WHITE, observed: { gs: WHITE, pdftoppm: WHITE } },
+        { label: 'right half', at: RIGHT, hand: WHITE, engines: ['gs', 'pdftoppm'], wrong: RED, observed: { mutool: RED } },
       ],
-    };
-    expect(await misses(fixture, DEVICE)).toStrictEqual(NO_MISSES);
-  });
-
-  // For a colour key Mask array all three renderers apply the graphics state's mask, against 11.6.4.3. The key range [0 0 0 0 255 255] masks no sample of the red image.
-  it('draws an image with a colour key Mask on both halves, where every renderer applies the graphics state mask', async () => {
-    const fixture: Fixture = {
-      name: 'colour key',
+    },
+    {
+      // The key range [0 0 0 0 255 255] masks no sample of the red image.
+      name: 'an image with a colour key Mask',
       pdf: imagePage(add => redImage(add, '/Mask[0 0 0 0 255 255]')),
       samples: [
         { label: 'left half', at: LEFT, hand: RED, engines: ENGINES },
-        { label: 'right half', at: RIGHT, hand: RED, engines: [], wrong: WHITE, observed: { gs: WHITE, mutool: WHITE, pdftoppm: WHITE } },
+        { label: 'right half', at: RIGHT, hand: WHITE, engines: ENGINES, wrong: RED },
       ],
-    };
+    },
+  ] satisfies Array<Fixture>)('draws $name within 2 levels of the renderers', async fixture => {
     expect(await misses(fixture, DEVICE)).toStrictEqual(NO_MISSES);
   });
 });

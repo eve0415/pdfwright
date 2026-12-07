@@ -314,10 +314,10 @@ describe('the paints a mask applies to', () => {
 
   // Six RGB samples: red in columns 0 to 4 and green in column 5.
   const SAMPLES = Uint8Array.of(255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0);
-  const image = (dictionary: string, objects: ReadonlyArray<TestObject> = []): RenderedPage =>
+  const image = (dictionary: string, objects: ReadonlyArray<TestObject> = [], samples = SAMPLES): RenderedPage =>
     masked('q 6 0 0 1 0 0 cm /Im1 Do Q', {
       resources: '/XObject<</Im1 100 0 R>>',
-      objects: [imageObject(100, `/Width 6/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8${dictionary}`, SAMPLES), ...objects],
+      objects: [imageObject(100, `/Width 6/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8${dictionary}`, samples), ...objects],
     });
 
   it('masks an image with no mask of its own', () => {
@@ -327,7 +327,7 @@ describe('the paints a mask applies to', () => {
   });
 
   it('draws an image with an SMask through that mask alone', () => {
-    // ISO 32000-1:2008, 11.6.4.3: either form of mask in the image dictionary overrides the soft mask of the graphics state. The SMask is 255 over columns 0 to 4 and 128 over column 5, where the green is drawn at 128.
+    // ISO 32000-1:2008, 8.9.5, Table 89, SMask: "If present, this entry shall override the current soft mask in the graphics state". The SMask is 255 over columns 0 to 4 and 128 over column 5, where the green is drawn at 128.
     const page = image('/SMask 102 0 R', [
       imageObject(102, '/Width 6/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(255, 255, 255, 255, 255, 128)),
     ]);
@@ -335,17 +335,42 @@ describe('the paints a mask applies to', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('draws an image with a Mask stream through that mask alone', () => {
-    // ISO 32000-1:2008, 8.9.6.3: the 1 sample of column 5 masks the green out, and the 0 samples paint.
-    const page = image('/Mask 102 0 R', [imageObject(102, '/Width 6/Height 1/ImageMask true/BitsPerComponent 1', Uint8Array.of(0x04))]);
-    expect(pixelsOf(page)).toStrictEqual([RED, RED, RED, RED, RED, WHITE]);
+  // ISO 32000-1:2008, 8.9.5, Table 89, SMask: "If SMask is absent, the image shall have no associated soft mask (although the current soft mask in the graphics state may still apply)". A Mask stream (8.9.6.3) or a colour key (8.9.6.4) is part of the image's shape instead, 1 where a sample paints and 0 where it is masked out (11.6.4.2: "This may be further modified by an explicit or colour key mask"), so the graphics state's mask multiplies with it: the coverage is 255 × shape × m / 255 = m where the sample paints and 0 where it is masked out.
+  // Six RGB samples: red in every column but column 1, which is green.
+  const KEYED = Uint8Array.of(255, 0, 0, 0, 255, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0);
+
+  it('draws an image with a Mask stream through that mask and the graphics state mask both', () => {
+    // The 1 sample of column 1 masks the red there out under a mask of 153, and the 0 samples paint: red at 153 in columns 0 and 2 and at 51 in column 3, and the red of column 4 and the green of column 5 under a mask of 0 leave the paper.
+    // The Mask stream alone, overriding the graphics state's mask, would give RED, WHITE, RED, RED, RED and green (0, 255, 0); the graphics state's mask alone, the Mask stream dropped, would give red(153) in column 1 as well.
+    const page = image('/Mask 102 0 R', [imageObject(102, '/Width 6/Height 1/ImageMask true/BitsPerComponent 1', Uint8Array.of(0x40))]);
+    expect(pixelsOf(page)).toStrictEqual([red(153), WHITE, red(153), red(51), WHITE, WHITE]);
     expect(page.warnings).toStrictEqual([]);
   });
 
-  it('draws an image with a colour key Mask through that key alone', () => {
-    // ISO 32000-1:2008, 8.9.6.4: the key masks out the green of column 5.
-    const page = image('/Mask[0 0 255 255 0 0]');
-    expect(pixelsOf(page)).toStrictEqual([RED, RED, RED, RED, RED, WHITE]);
+  it('draws an image with a colour key Mask through that key and the graphics state mask both', () => {
+    // The key masks out the green of column 1 under a mask of 153, and the red samples paint: red at 153 in columns 0 and 2 and at 51 in column 3, and the red of columns 4 and 5 under a mask of 0 leaves the paper.
+    // The key alone, overriding the graphics state's mask, would give RED, WHITE, RED, RED, RED and RED; the graphics state's mask alone, the key dropped, would give green at 153 in column 1, (102, 255, 102).
+    const page = image('/Mask[0 0 255 255 0 0]', [], KEYED);
+    expect(pixelsOf(page)).toStrictEqual([red(153), WHITE, red(153), red(51), WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it.each([
+    ['a Mask stream', '/Mask 102 0 R', [imageObject(102, '/Width 6/Height 1/ImageMask true/BitsPerComponent 1', Uint8Array.of(0x40))]],
+    ['a colour key Mask', '/Mask[0 0 255 255 0 0]', []],
+  ] as const)('draws an image with %s under a mask of 1 on the left half and 0 on the right as the product of both', (_, dictionary, objects) => {
+    // The mask's DeviceGray group fills white, 1 g, over columns 0 to 2 on a black backdrop, so the mask is 255, 255, 255, 0, 0 and 0 (11.5.3: the luminosity of grey g is g). The image's own mask removes the green of column 1, so its shape is 1, 0, 1, 1, 1 and 1, and the coverage, 255 × shape × m / 255, is 255, 0, 255, 0, 0 and 0: red in columns 0 and 2 and the paper elsewhere.
+    // The image's own mask alone would give RED, WHITE, RED, RED, RED and RED; the graphics state's mask alone would give RED, green, RED, WHITE, WHITE and WHITE.
+    const page = render({
+      content: '/Half gs q 6 0 0 1 0 0 cm /Im1 Do Q',
+      resources: '/ExtGState<</Half<</SMask<</S/Luminosity/G 101 0 R>>>>>>/XObject<</Im1 100 0 R>>',
+      objects: [
+        form(101, inSpace('/DeviceGray'), '1 g 0 0 3 1 re f'),
+        imageObject(100, `/Width 6/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8${dictionary}`, KEYED),
+        ...objects,
+      ],
+    });
+    expect(pixelsOf(page)).toStrictEqual([RED, WHITE, RED, WHITE, WHITE, WHITE]);
     expect(page.warnings).toStrictEqual([]);
   });
 

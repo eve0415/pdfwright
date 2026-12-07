@@ -296,9 +296,9 @@ const sampleAlpha = (plane: Plane, u: number, v: number, axes: Axes, x: number, 
 };
 
 /**
- * Whether an image's own mask overrides the soft mask of the graphics state: an SMask, a Mask stream or a colour key Mask its plan honours, an entry ignored as written not counting (ISO 32000-1:2008, 11.6.4.3: "Either form of mask in the image dictionary shall override the current soft mask in the graphics state"). A stencil mask and an image with none of them are composited through the graphics state's soft mask.
+ * Whether an image's own mask overrides the soft mask of the graphics state: only an SMask its plan honours, an entry ignored as written not counting (ISO 32000-1:2008, Table 89, SMask: "If present, this entry shall override the current soft mask in the graphics state"). A Mask stream and a colour key Mask are part of the image's shape (11.6.4.2), multiplied with the graphics state's soft mask, through which they, a stencil mask and an image with no mask are composited.
  */
-export const ownMaskOverrides = (plan: Pick<ImagePlan, 'mask' | 'colourKey'>): boolean => plan.mask !== undefined || plan.colourKey !== undefined;
+export const ownMaskOverrides = (plan: Pick<ImagePlan, 'mask'>): boolean => plan.mask !== undefined && !plan.mask.stencil;
 
 // Samples the planes at each pixel centre of the coverage band through the inverse of the image matrix and composites each row at the paint's alpha through the coverage, charging the band's pixels first as cells, into `target`; a stencil mask's colour is `fill`.
 const composite = (
