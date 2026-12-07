@@ -806,11 +806,17 @@ interface Budgeted {
 
 // Renders a 20 by 12 page at 72 pixels per inch under a budget of its own.
 const underBudget = (
-  { content, resources, objects, root = '' }: { content: string; resources?: string; objects: ReadonlyArray<TestObject>; root?: string },
+  {
+    content,
+    resources,
+    objects,
+    root = '',
+    annotations = '',
+  }: { content: string; resources?: string; objects: ReadonlyArray<TestObject>; root?: string; annotations?: string },
   options: RenderPageOptions,
   documentOptions: LoadOptions = {},
 ): Budgeted => {
-  const entries = '/CropBox[0 0 20 12]';
+  const entries = `/CropBox[0 0 20 12]${annotations === '' ? '' : `/Annots[${annotations}]`}`;
   const document = loadDocument(
     textPdfBytes({ pages: [resources === undefined ? { content, entries } : { content, resources, entries }], objects, root }),
     documentOptions,
@@ -999,5 +1005,38 @@ describe("the page's resources a mask's group is drawn against", () => {
       { parsedObjectCacheBytes: 0 },
     );
     expect({ warnings: page.warnings, charged: page.charged }).toStrictEqual({ warnings: [], charged: 729_820 });
+  });
+
+  // The page's resources, inherited as object 150, end before their dictionary does, so they cannot be read: the 5 masks set in the annotation's appearance, whose group 160 has no Resources, each fail with soft-mask-group, and their blue fills are drawn unmasked over the whole page, warned of once. The document keeps no parsed object, so each read of 150 would parse it again and be charged again; it is read once for the call, and what reading it threw is given again to each later mask.
+  it('reads inherited page resources that cannot be read once for every mask group with no Resources of its own', () => {
+    const masks = Array.from({ length: 5 }, (_, index) => index);
+    const page = underBudget(
+      {
+        content: '',
+        root: '/Resources 150 0 R',
+        annotations: '200 0 R',
+        objects: [
+          { number: 150, body: '<</ExtGState' },
+          { number: 200, body: '<</Type/Annot/Subtype/Square/F 4/Rect[0 0 20 12]/AP<</N 201 0 R>>>>' },
+          form(
+            201,
+            `/Resources<</ExtGState<<${masks.map(index => `/M${String(index)}<</SMask<</S/Luminosity/G 160 0 R>>>>`).join('')}>>>>`,
+            masks.map(index => `/M${String(index)} gs 0 0 1 rg 0 0 20 12 re f`).join(' '),
+            '0 0 20 12',
+          ),
+          form(160, inSpace('/DeviceGray'), '0.5 g 0 0 10 12 re f', '0 0 20 12'),
+        ],
+      },
+      {},
+      { parsedObjectCacheBytes: 0 },
+    );
+    expect(page).toStrictEqual({
+      pixels: Array.from({ length: 240 }, () => BLUE),
+      warnings: [
+        { kind: 'transparency-approximated', detail: failed('160 0 R'), reason: 'soft-mask-group' },
+        { kind: 'content-unreadable', detail: 'the Resources of the page cannot be read: unexpected keyword endobj' },
+      ],
+      charged: 48_180,
+    });
   });
 });
