@@ -1,4 +1,5 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
+import type { RenderMemory } from '../renderMemory.ts';
 import type { RenderedPage } from '../renderPage.ts';
 
 import fc from 'fast-check';
@@ -11,7 +12,7 @@ import { imageObject } from '../../testing/imagePage.ts';
 import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
-import { renderPage } from '../renderPage.ts';
+import { renderPage, renderPageObserved } from '../renderPage.ts';
 
 type Pixel = ReadonlyArray<number>;
 
@@ -389,6 +390,14 @@ describe('which paints a mask stays on', () => {
     expect(page.warnings).toStrictEqual([]);
   });
 
+  it('masks the paints inside q by the mask set there and those after Q by the mask it restores', () => {
+    // Inside q, blue through the second mask: 51 over columns 0 and 1 gives (204, 204, 255), 153 over column 5 gives (102, 102, 255).
+    // After Q, red through the first mask, 153 over columns 0 to 2 and 51 over column 3: over (204, 204, 255) red is (255 × 153 + 204 × 102) / 255 = 234.6 and green 204 × 102 / 255 = 81.6 and blue 255 × 102 / 255 = 102, so (235, 82, 102).
+    const page = masked(`q /Sm2 gs 0 0 1 rg 0 0 6 1 re f Q ${RED_FILL}`, { states, objects: [OTHER] });
+    expect(pixelsOf(page)).toStrictEqual([[235, 82, 102, 255], [235, 82, 102, 255], red(153), red(51), WHITE, [102, 102, 255, 255]]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it('masks the paints after another gs by its mask alone', () => {
     const page = masked(`/Sm2 gs ${RED_FILL}`, { states, objects: [OTHER] });
     expect(pixelsOf(page)).toStrictEqual([red(51), red(51), WHITE, WHITE, WHITE, red(153)]);
@@ -536,5 +545,35 @@ describe('properties', () => {
         expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => red(grey)));
       }),
     );
+  });
+});
+
+describe('a mask whose group lies wholly off the page', () => {
+  // ISO 32000-1:2008, 11.6.5.2: the BBox 10 0 12 1 leaves no pixel of the page, so every pixel is outside it and takes the outside value.
+  const OFF_PAGE = form(101, inSpace('/DeviceGray'), '0.6 g 10 0 2 1 re f', '10 0 12 1');
+
+  it.each([
+    // The luminosity of BC 0.7 is round(178.5) = 179 everywhere.
+    ['BC [0.7]', '/BC[0.7]', Array.from({ length: 6 }, () => red(179))],
+    // With no BC the backdrop is black, whose luminosity 0 draws nothing.
+    ['no BC', '', Array.from({ length: 6 }, () => WHITE)],
+  ])('masks a paint by the outside value everywhere with %s and gives back every byte', (_name, backdrop, pixels) => {
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [
+          { content: `/Sm gs ${RED_FILL}`, resources: `/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R${backdrop}>>>>>>`, entries: '/CropBox[0 0 6 1]' },
+        ],
+        objects: [OFF_PAGE],
+      }),
+    );
+    const memories: Array<RenderMemory> = [];
+    const page = renderPageObserved(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }, memory => {
+      memories.push(memory);
+    });
+    expect({ pixels: pixelsOf(page), warnings: page.warnings, held: memories.map(memory => memory.usedBytes) }).toStrictEqual({
+      pixels,
+      warnings: [],
+      held: [0],
+    });
   });
 });
