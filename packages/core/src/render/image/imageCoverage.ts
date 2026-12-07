@@ -1,5 +1,5 @@
 import type { Matrix } from '../../content/matrix.ts';
-import type { PageRender, PartCoverage } from '../page/pageRender.ts';
+import type { CompositeTarget, PageRender, PartCoverage } from '../page/pageRender.ts';
 import type { Bounds, Point } from '../path.ts';
 
 import { clipCoverage } from '../clip.ts';
@@ -209,9 +209,15 @@ const coverCentres = (toDevice: Matrix, band: Bounds, coverage: Uint8Array, tole
 };
 
 /**
- * Sets each pixel of `band` that a hairline covers to 255 in `coverage`, and returns whether it set any. The line covers one pixel in each device column it spans, or each device row where it runs more down than across: the columns whose centres lie on its span by the centre rule, a centre at its left or top end in and one at its right or bottom end out, an end within `tolerance` of a centre moved onto it; in each, the pixel its centre line passes through at the column's centre, the one below or to the right where it passes along a pixel edge within `tolerance`. A line whose span holds no centre covers the pixel holding its midpoint.
+ * Sets each pixel of `band` that a hairline covers to 255 in `coverage`, and returns whether it set any. The line covers one pixel in each device column it spans, or each device row where it runs more down than across: the columns whose centres lie on its span by the centre rule, a centre at its left or top end in and one at its right or bottom end out, an end within `tolerance` of a centre moved onto it; in each, the pixel its centre line passes through at the column's centre, the one below or to the right where it passes along a pixel edge within `tolerance`, or the one above or to the left where that edge is the bottom or right edge of `page`, the target `width` by `height` pixels, which holds no pixel after it. A line whose span holds no centre covers the pixel holding its midpoint.
  */
-export const coverHairline = (line: Hairline, band: Bounds, coverage: Uint8Array, tolerance: number): boolean => {
+export const coverHairline = (
+  line: Hairline,
+  band: Bounds,
+  coverage: Uint8Array,
+  tolerance: number,
+  page: Pick<CompositeTarget, 'width' | 'height'>,
+): boolean => {
   const { start, direction } = line;
   const across = Math.abs(direction.x) >= Math.abs(direction.y);
   // The line's coordinate along its long device axis, and across it.
@@ -220,7 +226,8 @@ export const coverHairline = (line: Hairline, band: Bounds, coverage: Uint8Array
   const width = band.right - band.left;
   let covered = false;
   const cover = (major: number, minorCoordinate: number): void => {
-    const minor = Math.floor(gridLine(minorCoordinate, tolerance) ?? minorCoordinate);
+    const edge = gridLine(minorCoordinate, tolerance);
+    const minor = edge !== undefined && edge === (across ? page.height : page.width) ? edge - 1 : Math.floor(edge ?? minorCoordinate);
     const [x, y] = across ? [major, minor] : [minor, major];
     if (x >= band.left && x < band.right && y >= band.top && y < band.bottom) {
       coverage[(y - band.top) * width + x - band.left] = 255;
@@ -257,7 +264,7 @@ export const withImageCoverage = <T>(page: PageRender, toDevice: Matrix, use: (p
     const coverage = new Uint8Array(pixels);
     const tolerance = gridTolerance(page);
     const line = hairlineOf(toDevice);
-    const covered = line === undefined ? coverCentres(toDevice, band, coverage, tolerance) : coverHairline(line, band, coverage, tolerance);
+    const covered = line === undefined ? coverCentres(toDevice, band, coverage, tolerance) : coverHairline(line, band, coverage, tolerance, page.target);
     if (!covered) {
       return use(undefined);
     }

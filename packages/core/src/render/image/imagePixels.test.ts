@@ -928,7 +928,12 @@ const paintedAt = (width: number, height: number, painted: ReadonlyArray<readonl
 const stepped = (x: number, y: number, count: number, across: number, down: number): Array<readonly [number, number]> =>
   Array.from({ length: count }, (_, index) => [x + across * index, y + down * index] as const);
 
-// ISO 32000-1:2008, 10.6.4 paints the pixels whose centres lie inside an image's square, which leaves a square less than one device pixel across broken or undrawn; such a square is drawn instead as its centre line, one pixel wide: one pixel in each column it spans, or each row where it runs more down than across, the columns chosen by the centre rule on its ends, and in each the pixel its centre line passes through at the column's centre, the lower or right one on a pixel edge. A line spanning no centre covers the pixel holding its midpoint.
+// The page `width` by `height` drawing a 1 by 1 grey image of 77 through `matrix`.
+const grey77 = (width: number, height: number, matrix: string): Array<number> => [
+  ...drawn(width, height, `q ${matrix} cm /Im1 Do Q`, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(77)).rgba,
+];
+
+// ISO 32000-1:2008, 10.6.4 paints the pixels whose centres lie inside an image's square, which leaves a square less than one device pixel across broken or undrawn; such a square is drawn instead as its centre line, one pixel wide: one pixel in each column it spans, or each row where it runs more down than across, the columns chosen by the centre rule on its ends, and in each the pixel its centre line passes through at the column's centre, the lower or right one on a pixel edge, the upper or left one on the page's bottom or right edge. A line spanning no centre covers the pixel holding its midpoint.
 describe('images less than a pixel across', () => {
   // Each square, drawn as a 1 by 1 grey image of 77 and as a 1 by 1 stencil mask whose sample 0 paints the fill 0 0 1, and the pixels [column, row] it paints.
   const HAIRLINES: ReadonlyArray<{
@@ -977,6 +982,15 @@ describe('images less than a pixel across', () => {
     expect([[...image.rgba], [...mask.rgba]]).toStrictEqual([
       paintedAt(width, height, painted, () => grey(77)),
       paintedAt(width, height, painted, () => [0, 0, 255, 255]),
+    ]);
+  });
+
+  it("draws a line along the page's right or bottom edge in the last column or row the page holds", () => {
+    // 0.3 0 0 10 9.85 5 cm on a page 10 by 20 puts the image from x 9.85 to 10.15 and device y 5 to 15: its centre line runs down the page's right edge, x 10, and covers column 9 in rows 5 to 14, the column after the edge lying off the page.
+    // 10 0 0 0.3 5 −0.15 cm on a page 20 by 10 puts it from x 5 to 15 and device y 9.85 to 10.15: its centre line runs along the page's bottom edge, y 10, and covers row 9 in columns 5 to 14.
+    expect([grey77(10, 20, '0.3 0 0 10 9.85 5'), grey77(20, 10, '10 0 0 0.3 5 -0.15')]).toStrictEqual([
+      paintedAt(10, 20, stepped(9, 5, 10, 0, 1), () => grey(77)),
+      paintedAt(20, 10, stepped(5, 9, 10, 1, 0), () => grey(77)),
     ]);
   });
 

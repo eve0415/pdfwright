@@ -230,7 +230,7 @@ describe('coveredColumns', () => {
 const hairlinePixels = (line: Hairline, band: Bounds = { left: 0, top: 0, right: 30, bottom: 30 }) => {
   const width = band.right - band.left;
   const coverage = new Uint8Array(width * (band.bottom - band.top));
-  const covered = coverHairline(line, band, coverage, TOLERANCE);
+  const covered = coverHairline(line, band, coverage, TOLERANCE, { width: 30, height: 30 });
   const pixels: Array<readonly [number, number]> = [];
   coverage.forEach((value, index) => {
     if (value !== 0) {
@@ -336,6 +336,26 @@ describe('coverHairline', () => {
       { covered: true, pixels: rowPixels(10, 2, 21) },
       { covered: true, pixels: rowPixels(10, 2, 21) },
       { covered: true, pixels: columnPixels(5, 3, 17) },
+    ]);
+  });
+
+  it("takes the pixel above or to the left of the page's bottom or right edge a line runs along, which holds no pixel after it, within the tolerance", () => {
+    // On the page 30 by 30: along x 30 or 30 − 10^-12 from y 3 to 18, column 29 in rows 3 to 17; along y 30 + 10^-12 from x 2 to 22, row 29 in columns 2 to 21. Along x 30 + 10^-6, past the tolerance, the line lies off the page and covers nothing.
+    // Along x 0, the page's left edge, column 0 as on any other pixel edge; along x 20, the right edge of a band of columns 0 to 19 that is not the page's, column 20, which the band leaves out.
+    expect([
+      hairlinePixels({ start: { x: 30, y: 3 }, direction: { x: 0, y: 15 } }),
+      hairlinePixels({ start: { x: 29.999999999999, y: 3 }, direction: { x: 0, y: 15 } }),
+      hairlinePixels({ start: { x: 2, y: 30.000000000001 }, direction: { x: 20, y: 0 } }),
+      hairlinePixels({ start: { x: 30.000001, y: 3 }, direction: { x: 0, y: 15 } }),
+      hairlinePixels({ start: { x: 0, y: 3 }, direction: { x: 0, y: 15 } }),
+      hairlinePixels({ start: { x: 20, y: 3 }, direction: { x: 0, y: 15 } }, { left: 0, top: 0, right: 20, bottom: 30 }),
+    ]).toStrictEqual([
+      { covered: true, pixels: columnPixels(29, 3, 17) },
+      { covered: true, pixels: columnPixels(29, 3, 17) },
+      { covered: true, pixels: rowPixels(29, 2, 21) },
+      { covered: false, pixels: [] },
+      { covered: true, pixels: columnPixels(0, 3, 17) },
+      { covered: false, pixels: [] },
     ]);
   });
 
