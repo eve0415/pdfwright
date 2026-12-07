@@ -1,9 +1,10 @@
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { IccProfile } from '../../icc/iccProfile.ts';
+import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfObject } from '../../object/pdfObject.ts';
 import type { TestObject } from '../../testing/pdfBuilder.ts';
 import type { TextPdf } from '../../testing/textPdf.ts';
-import type { RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
+import type { ColourMode, RenderColourWarning, RenderColoursOptions, RenderSpace } from './renderColour.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
@@ -2007,5 +2008,355 @@ describe('chargedFunction', () => {
 
   it('throws a ParseError for a function object it cannot read', () => {
     expect(() => built(() => pdfReference(999, 0))).toThrow(ParseError);
+  });
+});
+
+interface SpaceUse {
+  readonly space: PdfObject | undefined;
+  readonly resources: PdfDictionaryEntries | undefined;
+  readonly components: ReadonlyArray<number>;
+}
+
+// Runs `work` in one operation over the fill space of each paint of the page and a resolver of the document, the spaces not yet resolved.
+const withUses = <T>(
+  input: TextPdf,
+  work: (uses: ReadonlyArray<SpaceUse>, colours: RenderColours, internals: DocumentInternals) => T,
+  options?: RenderColoursOptions,
+): T =>
+  inOperation(() => {
+    const internals = internalsOf(loadDocument(textPdfBytes(input)));
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const uses: Array<SpaceUse> = [];
+    interpretPage(internals, 0, {
+      paint: event => {
+        const [use] = event.colorSpaces;
+        if (use !== undefined) {
+          uses.push({ space: use.space, resources: event.resources, components: use.components });
+        }
+        return undefined;
+      },
+    });
+    return work(uses, new RenderColours(internals, options), internals);
+  });
+
+// `use` resolved in `mode` and its colour converted, as sRGB levels or the kind of space that paints no colour.
+const shownIn = (colours: RenderColours, mode: ColourMode, use: SpaceUse | undefined): Array<number> | string => {
+  colours.mode = mode;
+  const space = colours.resolve(use?.space, use?.resources);
+  return space.kind === 'colour' ? rgb(space.toSrgb(use?.components ?? [])) : space.kind;
+};
+
+// Each fill of `content` resolved in device mode, as `fills` gives them in page mode.
+const deviceFills = (content: string, resources = '', objects: ReadonlyArray<TestObject> = [], catalog = ''): Array<Array<number> | string> =>
+  withUses({ pages: [{ content, resources }], objects, catalog }, (uses, colours) => uses.map(use => shownIn(colours, 'device-luminosity', use)));
+
+// A gray profile of gamma 1.8, which gives 0.3 as 95.
+const grayProfile = iccProfileBytes({ profileClass: 'mntr', colorSpace: 'GRAY', pcs: 'XYZ ', tags: [['kTRC', gammaCurveTag(1.8)]] });
+
+// After `count` Lab spaces resolved in page mode and then in device mode, whether L0 in device mode is the space kept for it in page mode, and whether L0 in page mode still is.
+const turns = (count: number): Array<boolean> =>
+  withUses(
+    {
+      pages: [
+        {
+          content: Array.from({ length: count }, (_, index) => `/L${String(index)} cs 50 0 0 sc 0 0 1 1 re f`).join(' '),
+          resources: `/ColorSpace<<${Array.from({ length: count }, (_, index) => `/L${String(index)}[/Lab<</WhitePoint[0.9642 1 0.8249]>>]`).join('')}>>`,
+        },
+      ],
+    },
+    (uses, colours) => {
+      const [first] = uses;
+      colours.mode = 'page';
+      const kept = colours.resolve(first?.space, first?.resources);
+      for (const mode of ['page', 'device-luminosity'] as const) {
+        colours.mode = mode;
+        for (const use of uses) {
+          colours.resolve(use.space, use.resources);
+        }
+      }
+      colours.mode = 'device-luminosity';
+      const device = colours.resolve(first?.space, first?.resources);
+      colours.mode = 'page';
+      return [device === kept, colours.resolve(first?.space, first?.resources) === kept];
+    },
+  );
+
+// What converting MAGENTA's first colour again in page mode charges, after 512 colours in page mode and `inDevice` in device mode, its tint transform charging 288 bytes for each colour it converts.
+const firstCharge = (inDevice: number): number =>
+  withUses({ pages: [{ content: '/A cs 0 sc 0 0 1 1 re f', resources: `/ColorSpace<</A${MAGENTA}>>` }] }, (uses, colours) => {
+    const [use] = uses;
+    colours.mode = 'page';
+    const page = colours.resolve(use?.space, use?.resources);
+    colours.mode = 'device-luminosity';
+    const device = colours.resolve(use?.space, use?.resources);
+    if (page.kind !== 'colour' || device.kind !== 'colour' || page === device) {
+      throw new Error('the modes share a space');
+    }
+    for (let index = 0; index < 512; index++) {
+      page.toSrgb([index / 10_000]);
+    }
+    for (let index = 0; index < inDevice; index++) {
+      device.toSrgb([index / 10_000]);
+    }
+    const before = currentMeter().used;
+    page.toSrgb([0]);
+    return currentMeter().used - before;
+  });
+
+describe('device mode', () => {
+  it('converts device colours without the output intent: grey to equal levels, RGB as written and CMYK by NOTE 3 of 11.5.3', () => {
+    // CMYK 0.5 0.2 0.1 0.25 is ((1 − 0.5) × 0.75, 0.8 × 0.75, 0.9 × 0.75) = (0.375, 0.6, 0.675), 95.6 153 172.1 of 255; 1 − min(1, C + K) would give 64 140 166.
+    const content = '0.3 g 0 0 1 1 re f 0.3 0.6 0.1 rg 0 0 1 1 re f 0.5 0.2 0.1 0.25 k 0 0 1 1 re f';
+    const gray = iccStream(100, 1, grayProfile);
+    const p3 = iccStream(101, 3, displayP3Bytes);
+    const fogra = iccStream(102, 4, fograBytes);
+    expect([gray, p3, fogra].map(intent => fills(content, '', [intent], outputIntents(['GTS_PDFX', intent.number]))[intent.number - 100])).toStrictEqual([
+      [95, 95, 95],
+      P3_COLOUR,
+      fills('0.5 0.2 0.1 0.25 k 0 0 1 1 re f', '', [fogra], outputIntents(['GTS_PDFX', 102]))[0],
+    ]);
+    expect(fills('0.5 0.2 0.1 0.25 k 0 0 1 1 re f', '', [fogra], outputIntents(['GTS_PDFX', 102]))[0]).not.toStrictEqual([96, 153, 172]);
+    expect([gray, p3, fogra].map(intent => deviceFills(content, '', [intent], outputIntents(['GTS_PDFX', intent.number])))).toStrictEqual(
+      Array.from({ length: 3 }, () => [
+        [77, 77, 77],
+        [77, 153, 26],
+        [96, 153, 172],
+      ]),
+    );
+  });
+
+  it('converts DeviceCMYK without the built-in profile or the caller profile', () => {
+    expect(fills(`${C1} k 0 0 1 1 re f`)).toStrictEqual([C1_BUILT_IN]);
+    // (0.7 × 0.95, 0.4 × 0.95, 0.9 × 0.95) = (0.665, 0.38, 0.855): 169.6 96.9 218.0.
+    expect(deviceFills(`${C1} k 0 0 1 1 re f`)).toStrictEqual([[170, 97, 218]]);
+    const options = { defaultCmykProfile: parseIccProfile(syntheticBytes) };
+    expect(
+      withUses(
+        { pages: [{ content: `${C1} k 0 0 1 1 re f` }] },
+        (uses, colours) => [shownIn(colours, 'page', uses[0]), shownIn(colours, 'device-luminosity', uses[0])],
+        options,
+      ),
+    ).toStrictEqual([C1_SYNTHETIC, [170, 97, 218]]);
+  });
+
+  it('clamps each CMYK component to 0 to 1 before it multiplies them', () => {
+    // C 2 and K 2 clamp to 1 and give black; multiplied as written, (1 − 2)(1 − 2) would give red 1.
+    expect(deviceFills('2 0 0 2 k 0 0 1 1 re f 1.5 -0.5 0.3 rg 0 0 1 1 re f')).toStrictEqual([
+      [0, 0, 0],
+      [255, 0, 77],
+    ]);
+  });
+
+  it('converts image samples in the mode their space was resolved in', () => {
+    // Samples 128 51 26 64 are C 0.502, M 0.2, Y 0.102 and K 0.251: (0.498 × 0.749, 0.8 × 0.749, 0.898 × 0.749) = 95.1 152.8 171.5.
+    const rows = withUses({ pages: [{ content: '0 0 0 1 k 0 0 1 1 re f' }] }, (uses, colours) => {
+      colours.mode = 'device-luminosity';
+      const device = colours.resolve(uses[0]?.space, uses[0]?.resources);
+      colours.mode = 'page';
+      return [device, colours.resolve(uses[0]?.space, uses[0]?.resources)];
+    });
+    const [device, page] = rows;
+    if (device?.kind !== 'colour' || page?.kind !== 'colour') {
+      throw new Error('the spaces convert no colours');
+    }
+    expect([row(device, undefined, 8, [128, 51, 26, 64]), row(page, undefined, 8, [0, 0, 0, 0])]).toStrictEqual([[[95, 153, 172, 7]], [[255, 255, 255, 7]]]);
+    expect(row(page, undefined, 8, [128, 51, 26, 64])).not.toStrictEqual([[95, 153, 172, 7]]);
+  });
+
+  it('applies a Default space in device mode, and the device conversion to the base of an Indexed space and the alternate of a Separation space', () => {
+    // DefaultRGB as CAL_RGB gives 0.3 0.6 0.1 as 95 154 13; the Indexed entry 80 33 1a 40 and the Separation at tint 1 are CMYK.
+    const resources =
+      '/ColorSpace<</I[/Indexed/DeviceCMYK 0<80331a40>]/M[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[0.5 0.2 0.1 0.25]/N 1>>]>>';
+    expect(deviceFills('/I cs 0 sc 0 0 1 1 re f /M cs 1 sc 0 0 1 1 re f', resources)).toStrictEqual([
+      [95, 153, 172],
+      [96, 153, 172],
+    ]);
+    expect(deviceFills('0.3 0.6 0.1 rg 0 0 1 1 re f', `/ColorSpace<</DefaultRGB${CAL_RGB}>>`)).toStrictEqual([[95, 154, 13]]);
+  });
+
+  it('keeps the spaces of each mode apart, a colour resolved in either order giving its own mode', () => {
+    const resources = '/ColorSpace<</I[/Indexed/DeviceCMYK 0<80331a40>]>>';
+    const content = `${C1} k 0 0 1 1 re f /I cs 0 sc 0 0 1 1 re f`;
+    const pageFirst = withUses({ pages: [{ content, resources }] }, (uses, colours) =>
+      uses.flatMap(use => [shownIn(colours, 'page', use), shownIn(colours, 'device-luminosity', use), shownIn(colours, 'page', use)]),
+    );
+    const deviceFirst = withUses({ pages: [{ content, resources }] }, (uses, colours) =>
+      uses.flatMap(use => [shownIn(colours, 'device-luminosity', use), shownIn(colours, 'page', use), shownIn(colours, 'device-luminosity', use)]),
+    );
+    const indexedPage = fills('/I cs 0 sc 0 0 1 1 re f', resources)[0];
+    expect([pageFirst, deviceFirst]).toStrictEqual([
+      [C1_BUILT_IN, [170, 97, 218], C1_BUILT_IN, indexedPage, [95, 153, 172], indexedPage],
+      [[170, 97, 218], C1_BUILT_IN, [170, 97, 218], [95, 153, 172], indexedPage, [95, 153, 172]],
+    ]);
+  });
+
+  it('counts the spaces of both modes against one bound of 256 kept spaces', () => {
+    // 128 Lab spaces in each mode fill the 256 kept, so L0 in page mode is still the space kept; 129 in each drop them all.
+    expect([turns(128), turns(129)]).toStrictEqual([
+      [false, true],
+      [false, false],
+    ]);
+  });
+
+  it('keeps 1,024 colours for the spaces of both modes together and drops them all for one more', () => {
+    // 512 colours in page mode and 512 in device mode fill the bound, so page mode's first is still kept, and a 513th in device mode drops every colour.
+    expect([firstCharge(512), firstCharge(513)]).toStrictEqual([0, 288]);
+  });
+});
+
+// The group of a luminosity soft mask whose Group dictionary has CS `space` and whose BC is `backdrop`, each written as PDF and left out when undefined, read against the page's resources.
+const groupOf = (
+  space: string | undefined,
+  backdrop: string | undefined,
+  resources = '',
+  objects: ReadonlyArray<TestObject> = [],
+  catalog = '',
+): { readonly mode: ColourMode; readonly colourSpace: string; readonly backdrop: Array<number>; readonly backdropReading: string } =>
+  withUses(
+    {
+      pages: [{ content: '0 0 1 1 re f', resources }],
+      objects: [...objects, { number: 200, body: `<<${space === undefined ? '' : `/CS ${space}`}${backdrop === undefined ? '' : `/BC ${backdrop}`}>>` }],
+      catalog,
+    },
+    (uses, colours, internals) => {
+      const holder = objectAt(internals, 200);
+      const entries = holder.kind === 'dictionary' ? holder.entries : undefined;
+      const group = colours.luminosityGroup(entries?.get(pdfName('CS').bytes), uses[0]?.resources, entries?.get(pdfName('BC').bytes));
+      return { ...group, backdrop: rgb(group.backdrop) };
+    },
+  );
+
+describe('luminosity groups', () => {
+  const p3 = iccStream(100, 3, displayP3Bytes);
+  const p3Intent = outputIntents(['GTS_PDFX', 100]);
+
+  it('reads a device group space with no Default space in device mode, its BC converted without the output intent', () => {
+    expect([
+      groupOf('/DeviceGray', '[0.3]', '', [iccStream(100, 1, grayProfile)], p3Intent),
+      groupOf('/DeviceRGB', '[0.3 0.6 0.1]', '', [p3], p3Intent),
+      groupOf('/DeviceCMYK', '[0.5 0.2 0.1 0.25]', '', [iccStream(100, 4, fograBytes)], p3Intent),
+    ]).toStrictEqual([
+      { mode: 'device-luminosity', colourSpace: 'usable', backdrop: [77, 77, 77], backdropReading: 'read' },
+      { mode: 'device-luminosity', colourSpace: 'usable', backdrop: [77, 153, 26], backdropReading: 'read' },
+      { mode: 'device-luminosity', colourSpace: 'usable', backdrop: [96, 153, 172], backdropReading: 'read' },
+    ]);
+  });
+
+  it('reads a device group space that a Default space replaces in page mode, and one whose Default cannot be used in device mode', () => {
+    expect([
+      groupOf('/DeviceRGB', '[0.3 0.6 0.1]', `/ColorSpace<</DefaultRGB${CAL_RGB}>>`),
+      groupOf('/DeviceRGB', '[0.3 0.6 0.1]', '/ColorSpace<</DefaultRGB/DeviceGray>>'),
+      groupOf('/DeviceRGB', '[0.3 0.6 0.1]', '/ColorSpace<</DefaultRGB/DeviceRGB>>', [p3], p3Intent),
+    ]).toStrictEqual([
+      { mode: 'page', colourSpace: 'usable', backdrop: [95, 154, 13], backdropReading: 'read' },
+      { mode: 'device-luminosity', colourSpace: 'usable', backdrop: [77, 153, 26], backdropReading: 'read' },
+      { mode: 'device-luminosity', colourSpace: 'usable', backdrop: [77, 153, 26], backdropReading: 'read' },
+    ]);
+  });
+
+  it('reads ICCBased, CalGray and CalRGB group spaces in page mode', () => {
+    expect([
+      groupOf('[/ICCBased 100 0 R]', '[0.3 0.6 0.1]', '', [p3]),
+      groupOf('[/CalGray<</WhitePoint[0.9505 1 1.089]/Gamma 2.2>>]', '[0.3]'),
+      groupOf(CAL_RGB, '[0.3 0.6 0.1]'),
+    ]).toStrictEqual([
+      { mode: 'page', colourSpace: 'usable', backdrop: P3_COLOUR, backdropReading: 'read' },
+      { mode: 'page', colourSpace: 'usable', backdrop: [75, 75, 75], backdropReading: 'read' },
+      { mode: 'page', colourSpace: 'usable', backdrop: [95, 154, 13], backdropReading: 'read' },
+    ]);
+  });
+
+  it('reads a group with no CS, or one of an excluded family, the wrong kind or no colours, in device mode as DeviceGray, BC its first item', () => {
+    const spaces = [
+      undefined,
+      '/Pattern',
+      '[/Indexed/DeviceRGB 0<ff0000>]',
+      MAGENTA,
+      '[/DeviceN[/A/B]/DeviceRGB<</FunctionType 2/Domain[0 1 0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>]',
+      '[/Lab<</WhitePoint[0.9642 1 0.8249]>>]',
+      '/Unknown',
+      '5',
+      '[5]',
+      '[/ICCBased 100 0 R]',
+    ];
+    const read = spaces.map(space => groupOf(space, '[0.7 0.2 0.2]', '', [iccStream(100, 2, grayProfile)]));
+    expect(read).toStrictEqual(
+      spaces.map(space => ({
+        mode: 'device-luminosity',
+        colourSpace: space === undefined ? 'absent' : 'unusable',
+        backdrop: [179, 179, 179],
+        backdropReading: 'read',
+      })),
+    );
+  });
+
+  it('reads a CS that is null as absent', () => {
+    expect(groupOf('null', undefined)).toStrictEqual({ mode: 'device-luminosity', colourSpace: 'absent', backdrop: [0, 0, 0], backdropReading: 'absent' });
+  });
+
+  it('reads BC only to as many items as the space has components', () => {
+    // A name past the components is never read.
+    expect(
+      [groupOf('/DeviceGray', '[0.7 /X]'), groupOf('/DeviceRGB', '[0.7 0.2 0.3 /X]'), groupOf(undefined, '[0.7 /X]')].map(group => [
+        group.backdrop,
+        group.backdropReading,
+      ]),
+    ).toStrictEqual([
+      [[179, 179, 179], 'read'],
+      [[179, 51, 77], 'read'],
+      [[179, 179, 179], 'read'],
+    ]);
+  });
+
+  it('gives the initial colour of the space for a BC that is absent, and flags one shorter, not an array or holding a non-number', () => {
+    // The initial colour of DeviceCMYK is 0 0 0 1, black; all components 0 there would be white.
+    expect(
+      [
+        groupOf('/DeviceCMYK', undefined),
+        groupOf('/DeviceGray', undefined),
+        groupOf('/DeviceRGB', 'null'),
+        groupOf('/DeviceRGB', '[0.7 0.2]'),
+        groupOf('/DeviceRGB', '[0.7]'),
+        groupOf('/DeviceRGB', '0.7'),
+        groupOf('/DeviceRGB', '[0.7 /X 0.2]'),
+        groupOf('/DeviceCMYK', '[0 0 0]'),
+        groupOf('/DeviceRGB', '999 0 R'),
+      ].map(group => [group.backdrop, group.backdropReading]),
+    ).toStrictEqual([
+      [[0, 0, 0], 'absent'],
+      [[0, 0, 0], 'absent'],
+      [[0, 0, 0], 'absent'],
+      [[0, 0, 0], 'ignored'],
+      [[0, 0, 0], 'ignored'],
+      [[0, 0, 0], 'ignored'],
+      [[0, 0, 0], 'ignored'],
+      [[0, 0, 0], 'ignored'],
+      [[0, 0, 0], 'absent'],
+    ]);
+  });
+
+  it('clamps BC components to the ranges of the space', () => {
+    expect([groupOf('/DeviceRGB', '[1.5 -0.5 0.3]'), groupOf('/DeviceCMYK', '[-1 2 0 0]')].map(group => group.backdrop)).toStrictEqual([
+      [255, 0, 77],
+      [255, 0, 255],
+    ]);
+  });
+});
+
+describe('luminosity group errors', () => {
+  it('propagates a ParseError from reading CS, and from reading the family of a CS array', () => {
+    expect(() => groupOf('300 0 R', '[0.7]', '', [{ number: 300, body: '<</A' }])).toThrow(ParseError);
+    expect(() => groupOf('[300 0 R]', '[0.7]', '', [{ number: 300, body: '<</A' }])).toThrow(ParseError);
+  });
+
+  it('ignores a BC it cannot read', () => {
+    expect(groupOf('/DeviceGray', '300 0 R', '', [{ number: 300, body: '<</A' }])).toStrictEqual({
+      mode: 'device-luminosity',
+      colourSpace: 'usable',
+      backdrop: [0, 0, 0],
+      backdropReading: 'ignored',
+    });
   });
 });

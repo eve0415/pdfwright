@@ -376,6 +376,8 @@ interface KeptSpaces {
 }
 
 const keptSpaces = (): KeptSpaces => ({ spaces: new Map(), refused: new WeakSet() });
+const keptByMode = (): Record<ColourMode, WeakMap<PdfDictionaryEntries, KeptSpaces>> => ({ page: new WeakMap(), 'device-luminosity': new WeakMap() });
+const keptWithoutResourcesByMode = (): Record<ColourMode, KeptSpaces> => ({ page: keptSpaces(), 'device-luminosity': keptSpaces() });
 
 const UNREADABLE: Resolved = { space: { kind: 'unreadable' }, converter: undefined, bytes: 0, profiles: [] };
 // A space that paints nothing, of `components` components, whose samples are indices into a lookup when `readsIndices`.
@@ -407,6 +409,24 @@ export interface SpaceNaming {
   readonly stream?: (() => string) | undefined;
 }
 
+/**
+ * How a `RenderColours` converts DeviceGray, DeviceRGB and DeviceCMYK colours that no Default space replaces: `page` as the page draws them, through the output intent, the `defaultCmykProfile` option or the built-in profile; `device-luminosity` without calibration, as inside the group of a luminosity soft mask whose group colour space is a device space (ISO 32000-1:2008, 11.5.3: "with no compensation for gamma or other colour calibration"), grey g as (g, g, g), RGB as written and CMYK as ((1 − C)(1 − K), (1 − M)(1 − K), (1 − Y)(1 − K)), each component clamped to 0 to 1 first, so that the luminosity of the result is that of 11.5.3, NOTE 3's DeviceRGB and DeviceCMYK formulas.
+ * A space is converted in the mode it was resolved in, whatever the mode is when its colours are converted.
+ */
+export type ColourMode = 'page' | 'device-luminosity';
+
+/** The group of a luminosity soft mask as `RenderColours.luminosityGroup` reads it. */
+export interface LuminosityGroup {
+  /** The mode the group's content is drawn in. */
+  readonly mode: ColourMode;
+  /** `usable`: CS converts in `mode`; `absent`: there is no CS, which Table 144 requires for Luminosity, and the group is read in device mode as DeviceGray; `unusable`: CS is not a colour space the group can use, of the wrong kind, of a family Table 147 excludes (Pattern, Indexed, Separation, DeviceN, Lab) or one that resolves to no colours, and the group is read in device mode as DeviceGray. */
+  readonly colourSpace: 'usable' | 'absent' | 'unusable';
+  /** The backdrop colour, BC, as 8-bit sRGB packed as `ColourConverter.toSrgb` packs it, converted in `mode`. */
+  readonly backdrop: number;
+  /** `read`: BC was read; `absent`: there is no BC, and the backdrop is the default; `ignored`: BC is not an array of at least as many numbers as the space has components, and the backdrop is the default. */
+  readonly backdropReading: 'read' | 'absent' | 'ignored';
+}
+
 /** How a `RenderColours` treats the document's output intent and which CMYK profile it falls back to. */
 export interface RenderColoursOptions {
   /** `honour` (the default) reads the document's output intent; `ignore` reads none, for DeviceGray, DeviceRGB and DeviceCMYK alike. */
@@ -428,16 +448,19 @@ export class RenderColours {
   readonly warnings: Array<RenderColourWarning> = [];
   private readonly warned = new Set<string>();
   private readonly converted = new ConvertedColours();
-  // The kept spaces by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none.
-  private kept = new WeakMap<PdfDictionaryEntries, KeptSpaces>();
-  private keptWithoutResources = keptSpaces();
+  /** The mode the spaces `resolve` resolves convert in, `page` unless the caller sets another. */
+  mode: ColourMode = 'page';
+  // The kept spaces of each mode by the resources they were resolved with, held weakly so that the resolver keeps no resources dictionary alive, and those resolved with none; the modes share one count and one bound.
+  private kept = keptByMode();
+  private keptWithoutResources = keptWithoutResourcesByMode();
   private keptSpaces = 0;
   private counted = 0;
   // The ICC conversions the kept spaces hold, by the reference of their profile stream and their Range, so that spaces naming one stream, or one space parsed again, parse it once; dropped with the kept spaces, whose bytes count their profiles.
   private iccKept = new Map<string, SharedProfile>();
   private srgbProfile: IccProfile | undefined;
   private intent: { readonly family: DeviceFamily; readonly converter: Converter } | undefined | 'unread';
-  private readonly devices = new Map<DeviceFamily, Converter>();
+  private cmyk: Converter | undefined;
+  private readonly uncalibratedDevices = new Map<DeviceFamily, Converter>();
   // What the kept space being built has read so far, while one is.
   private reading: Reading | undefined;
   // What gives the name the warnings raised while a space is resolved give it, while one is resolved with a name.
@@ -467,6 +490,98 @@ export class RenderColours {
    * `naming`, when given, gives the words a warning names the space by, such as `/CS1 (12 0 R)`: every warning resolving it raises, and every warning its tint transforms raise as its colours are converted, has a detail that starts `colour space ` and the name, so that two spaces refused alike give two warnings; a Default space that replaces a device space is named instead by its key, `/DefaultCMYK`, with its reference where it has one, or else with the content stream whose resources list it, as `stream` names it, `/DefaultCMYK, which has no object number, in form /Fm1 (103 0 R)`, so that Default spaces of two streams give two warnings; and the output intent by no name. Each function is called only when a warning is raised, and `name` when a Separation or DeviceN space is built, whose tint transform keeps the name as a string. A space resolved again, or met again while kept, raises nothing.
    */
   resolve(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, naming?: SpaceNaming, builds: TintBuilds = 'free'): RenderSpace {
+    return this.resolution(space, resources, naming, builds).space;
+  }
+
+  /**
+   * Reads the group of a luminosity soft mask (ISO 32000-1:2008, 11.6.5.2, Table 144), whose content is then drawn with `mode` set to the mode it gives: `space` is CS of the group's Group dictionary (Table 147), `resources` the resources its content is drawn against, whose Default spaces apply (8.6.5.6), and `backdrop` the soft mask's BC; `naming` names CS in the warnings resolving it raises, as for `resolve`.
+   * The mode is `device-luminosity` when CS is DeviceGray, DeviceRGB or DeviceCMYK with no Default space replacing it by another conversion, and when CS is absent or unusable (`LuminosityGroup.colourSpace`); it is `page` when CS is ICCBased, CalGray or CalRGB, or a device space a Default space replaces, whose colours convert as the page's do (11.5.3 takes their luminosity from CIE 1931 Y, which the caller approximates by the sRGB the conversion gives).
+   * BC is read only to as many items as the space has components, one for a CS absent or unusable, read as DeviceGray, and converted in the group's mode, its components clamped as a fill colour's are; where it is absent or ignored, the backdrop is the space's initial colour (8.6.8, Table 74), black in a device space: 0, 0 0 0, or 0 0 0 1 for DeviceCMYK.
+   * Every family name is compared by its length and bytes. What dereferencing CS or the family name of an array throws propagates, a ParseError among it, and so does what resolving it throws, a ResourceLimitError for a space nested too deep or the operation's budget; anything else CS cannot be read for makes it unusable.
+   */
+  luminosityGroup(
+    space: PdfObject | undefined,
+    resources: PdfDictionaryEntries | undefined,
+    backdrop: PdfObject | undefined,
+    naming?: SpaceNaming,
+  ): LuminosityGroup {
+    const value = this.strict(space);
+    const familyObject = value?.kind === 'array' ? this.strict(value.items[0]) : value;
+    const family = familyObject?.kind === 'name' ? familyName(familyObject.bytes) : undefined;
+    let converter: Converter | undefined;
+    let mode: ColourMode = 'device-luminosity';
+    if (family === 'DeviceGray' || family === 'DeviceRGB' || family === 'DeviceCMYK') {
+      converter = this.resolvedIn('device-luminosity', space, resources, naming).converter;
+      // A Default space replaces the device space only when it converts otherwise: one that cannot be used, or is itself that device space, leaves its uncalibrated conversion.
+      if (converter !== undefined && converter !== this.uncalibrated(family)) {
+        mode = 'page';
+        converter = this.resolvedIn('page', space, resources, naming).converter;
+      }
+    } else if (family === 'ICCBased' || family === 'CalGray' || family === 'CalRGB') {
+      mode = 'page';
+      converter = this.resolvedIn('page', space, resources, naming).converter;
+    }
+    if (converter === undefined) {
+      mode = 'device-luminosity';
+    }
+    const used = converter ?? this.uncalibrated('DeviceGray');
+    // Table 74: the initial colour of DeviceCMYK is 0 0 0 1, and of every other space that can be a group's all components 0, which the conversion clamps into the space's ranges.
+    const initial = Array.from({ length: used.components }, (_, index) => (converter !== undefined && family === 'DeviceCMYK' && index === 3 ? 1 : 0));
+    const read = this.backdropComponents(backdrop, used.components);
+    return {
+      mode,
+      colourSpace: value === undefined ? 'absent' : converter === undefined ? 'unusable' : 'usable',
+      backdrop: used.convert(typeof read === 'string' ? initial : read),
+      backdropReading: typeof read === 'string' ? read : 'read',
+    };
+  }
+
+  // BC's first `components` items as numbers, reading no item past them; `absent` for no BC or a null one, and `ignored` for one that cannot be read, is not an array, is shorter or holds anything but a number among those items.
+  private backdropComponents(backdrop: PdfObject | undefined, components: number): Array<number> | 'absent' | 'ignored' {
+    let value: PdfObject | undefined;
+    try {
+      value = this.strict(backdrop);
+    } catch (error: unknown) {
+      if (!unreadable(error)) {
+        throw error;
+      }
+      return 'ignored';
+    }
+    if (value === undefined) {
+      return 'absent';
+    }
+    if (value.kind !== 'array' || value.items.length < components) {
+      return 'ignored';
+    }
+    const read: Array<number> = [];
+    for (let index = 0; index < components; index++) {
+      const item = numberOf(this.uncounted(value.items[index]));
+      if (item === undefined) {
+        return 'ignored';
+      }
+      read.push(item);
+    }
+    return read;
+  }
+
+  // The object `value` names, undefined for a null one, with what dereferencing it throws propagating.
+  private strict(value: PdfObject | undefined): PdfObject | undefined {
+    const object = value?.kind === 'reference' ? this.document.objects.deref(value) : value;
+    return object?.kind === 'null' ? undefined : object;
+  }
+
+  // `space` resolved in `mode`, whatever the mode is now, with its tint transforms' builds charged, as an image paint's spaces are.
+  private resolvedIn(mode: ColourMode, space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, naming: SpaceNaming | undefined): Resolved {
+    const outer = this.mode;
+    this.mode = mode;
+    try {
+      return this.resolution(space, resources, naming, 'charged');
+    } finally {
+      this.mode = outer;
+    }
+  }
+
+  private resolution(space: PdfObject | undefined, resources: PdfDictionaryEntries | undefined, naming: SpaceNaming | undefined, builds: TintBuilds): Resolved {
     // An edit of the document's objects can change what a kept space, a profile reference or the output intent reads, so it drops them all.
     if (this.document.objects.objectRevision !== this.revision) {
       this.revision = this.document.objects.objectRevision;
@@ -477,7 +592,7 @@ export class RenderColours {
     this.stream = naming?.stream;
     this.builds = builds;
     try {
-      return this.named(naming?.name, () => this.resolved(space, resources, { depth: 0, defaults: true })).space;
+      return this.named(naming?.name, () => this.resolved(space, resources, { depth: 0, defaults: true }));
     } finally {
       this.stream = outer;
     }
@@ -495,8 +610,8 @@ export class RenderColours {
   }
 
   private dropKept(): void {
-    this.kept = new WeakMap();
-    this.keptWithoutResources = keptSpaces();
+    this.kept = keptByMode();
+    this.keptWithoutResources = keptWithoutResourcesByMode();
     this.iccKept = new Map();
     this.keptSpaces = 0;
     this.counted = 0;
@@ -695,22 +810,41 @@ export class RenderColours {
     return undefined;
   }
 
-  // A device space without a Default space: the output intent's profile when it is one of this family and honoured, else sRGB, sRGB's grey axis, or the caller's CMYK profile, else the built-in one; what building a transform from the caller's profile throws propagates, since the caller vouches for it.
+  // A device space without a Default space: in `device-luminosity` mode its uncalibrated conversion, reading no output intent and building no profile transform; else the output intent's profile when it is one of this family and honoured, else sRGB, sRGB's grey axis, or the caller's CMYK profile, else the built-in one; what building a transform from the caller's profile throws propagates, since the caller vouches for it.
   private device(family: DeviceFamily): Converter {
+    if (this.mode === 'device-luminosity') {
+      return this.uncalibrated(family);
+    }
     const intent = this.outputIntent();
     if (intent?.family === family) {
       return intent.converter;
     }
-    let converter = this.devices.get(family);
+    if (family !== 'DeviceCMYK') {
+      return this.uncalibrated(family);
+    }
+    this.cmyk ??= this.transform({ kind: 'icc', profile: this.options.defaultCmykProfile ?? defaultCmykProfile() }, 4, unitRanges(4));
+    return this.cmyk;
+  }
+
+  // A device space converted without calibration, built once: grey and RGB as sRGB takes them, and CMYK by ISO 32000-1:2008, 11.5.3, NOTE 3, each component clamped to 0 to 1 before it is multiplied.
+  private uncalibrated(family: DeviceFamily): Converter {
+    let converter = this.uncalibratedDevices.get(family);
     if (converter === undefined) {
       if (family === 'DeviceGray') {
         converter = { components: 1, ranges: unitRanges(1), convert: values => packed(values[0] ?? 0, values[0] ?? 0, values[0] ?? 0) };
       } else if (family === 'DeviceRGB') {
         converter = { components: 3, ranges: unitRanges(3), convert: values => packed(values[0] ?? 0, values[1] ?? 0, values[2] ?? 0) };
       } else {
-        converter = this.transform({ kind: 'icc', profile: this.options.defaultCmykProfile ?? defaultCmykProfile() }, 4, unitRanges(4));
+        converter = {
+          components: 4,
+          ranges: unitRanges(4),
+          convert: values => {
+            const white = 1 - unit(values[3] ?? 0);
+            return packed((1 - unit(values[0] ?? 0)) * white, (1 - unit(values[1] ?? 0)) * white, (1 - unit(values[2] ?? 0)) * white);
+          },
+        };
       }
-      this.devices.set(family, converter);
+      this.uncalibratedDevices.set(family, converter);
     }
     return converter;
   }
@@ -884,20 +1018,20 @@ export class RenderColours {
     return UNREADABLE;
   }
 
-  // The space kept, or remembered as refused, under `key` and `resources`.
+  // The space kept, or remembered as refused, under `key` and `resources` in the current mode.
   private known(key: PdfObject | string, resources: PdfDictionaryEntries | undefined): Resolved | undefined {
-    const kept = resources === undefined ? this.keptWithoutResources : this.kept.get(resources);
+    const kept = resources === undefined ? this.keptWithoutResources[this.mode] : this.kept[this.mode].get(resources);
     return typeof key !== 'string' && kept?.refused.has(key) === true ? UNREADABLE : kept?.spaces.get(key);
   }
 
   private keptFor(resources: PdfDictionaryEntries | undefined): KeptSpaces {
     if (resources === undefined) {
-      return this.keptWithoutResources;
+      return this.keptWithoutResources[this.mode];
     }
-    let kept = this.kept.get(resources);
+    let kept = this.kept[this.mode].get(resources);
     if (kept === undefined) {
       kept = keptSpaces();
-      this.kept.set(resources, kept);
+      this.kept[this.mode].set(resources, kept);
     }
     return kept;
   }
