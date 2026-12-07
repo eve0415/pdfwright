@@ -65,9 +65,11 @@ type ShadingColour =
 const isFunctionFailure = (error: unknown): error is Error =>
   error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
 
-// The shadings one call keeps the colour of, and the bytes the kept entries and the build running may count together; what an entry of evaluated outputs is counted as holding besides 8 bytes for each number it keeps, and what an entry of an error is.
+// The shadings one call keeps the colour of.
 const KEPT_SHADINGS = 64;
+/** What the kept shading colours and the shading build running may count together, and what building the functions of one shading, or a soft mask's transfer function (`chargedFunction`), may count before it is refused with `shading-function-bytes`: 4 MiB. */
 export const KEPT_BYTES = 4_194_304;
+// What an entry of evaluated outputs is counted as holding besides 8 bytes for each number it keeps, and what an entry of an error is.
 const EVALUATED_BYTES = 256;
 const NUMBER_BYTES = 8;
 const FAILED_BYTES = 256;
