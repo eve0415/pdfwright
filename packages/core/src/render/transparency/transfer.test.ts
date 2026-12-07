@@ -170,7 +170,9 @@ describe('TransferTables.read of a function', () => {
     const first = charged(tables, pdfReference(100, 0));
     expect(tableOf(first.reading)).toStrictEqual(Array.from({ length: 256 }, (_, byte) => 255 - byte));
     expect(charged(tables, pdfReference(100, 0)).bytes).toBe(0);
+    // The offset is that of object 100 in the document the fixture writes.
     expect(() => charged(tables, pdfReference(100, 1))).toThrow(GenerationMismatchError);
+    expect(() => charged(tables, pdfReference(100, 1))).toThrow(expect.objectContaining({ offset: 239 }));
     expect(tables.size).toBe(1);
   });
 
