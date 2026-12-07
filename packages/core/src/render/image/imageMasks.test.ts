@@ -294,9 +294,18 @@ describe('soft masks', () => {
     ['Separation', '/ColorSpace[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]'],
     ['Separation of the colorant None', '/ColorSpace[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
     ['DeviceN of one colorant', '/ColorSpace[/DeviceN[/Spot]/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
+    // A space that paints nothing still has its one component (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5), however its family name or colorants are reached.
+    ['DeviceN of the one colorant None', '/ColorSpace[/DeviceN[/None]/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
+    ['DeviceN of the one colorant None held in an indirect array', '/ColorSpace[/DeviceN 105 0 R/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
+    ['Separation of the colorant None named through an indirect object', '/ColorSpace[104 0 R/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>]'],
   ])('reads the samples of an SMask whose ColorSpace is %s, a space of one component, as grey codes with one warning', (_name, space) => {
     // Converted through the space, the samples would give other alphas: CalGray of gamma 2.2 makes 77 about 18, and the Separation's sRGB red has no grey.
-    const page = drawMasked('/SMask 101 0 R', [maskIn(space), streamObject(102, '/N 1', GREY_PROFILE)]);
+    const page = drawMasked('/SMask 101 0 R', [
+      maskIn(space),
+      streamObject(102, '/N 1', GREY_PROFILE),
+      { number: 104, body: '/Separation' },
+      { number: 105, body: '[/None]' },
+    ]);
     expect({ rgba: [...page.rgba], warnings: page.warnings }).toStrictEqual({ rgba: READ_AS_GREY, warnings: [READ_AS_GREY_WARNING] });
   });
 
@@ -327,6 +336,13 @@ describe('soft masks', () => {
     ['DeviceRGB', '/ColorSpace/DeviceRGB', []],
     ['Lab, of three components', '/ColorSpace[/Lab<</WhitePoint[0.9505 1 1.089]>>]', []],
     ['DeviceN of two colorants', '/ColorSpace[/DeviceN[/A/B]/DeviceGray 103 0 R]', []],
+    // A DeviceN space of two None colorants paints nothing, as one of one does, but has two components.
+    ['DeviceN of two colorants None', '/ColorSpace[/DeviceN[/None/None]/DeviceGray 103 0 R]', []],
+    [
+      'Indexed on a Separation of the colorant None',
+      '/ColorSpace[/Indexed[/Separation/None/DeviceGray<</FunctionType 2/Domain[0 1]/C0[1]/C1[0]/N 1>>] 1<00FF>]',
+      [],
+    ],
     // An Indexed space has one component, but its samples are indices into a lookup rather than values.
     ['Indexed', '/ColorSpace[/Indexed/DeviceGray 1<00FF>]', []],
     ['Pattern', '/ColorSpace/Pattern', []],

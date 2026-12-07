@@ -79,12 +79,12 @@ export interface ColourConverter {
 }
 
 /**
- * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2); `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4); `unreadable` for a space that cannot be read, which the resolver warns of.
+ * What a colour space paints: colours converted to sRGB; a Pattern space, whose paint the caller draws from the pattern, with the space an uncoloured tiling pattern is painted in (ISO 32000-1:2008, 8.6.6.2); `none` for a Separation space whose colorant is None, which "shall never produce any visible output" (8.6.6.4), a DeviceN space of None colorants alone (8.6.6.5) and an Indexed space on either, with its components and whether its samples are indices, as a space that paints has them; `unreadable` for a space that cannot be read, which the resolver warns of.
  */
 export type RenderSpace =
   | ColourConverter
   | { readonly kind: 'pattern'; readonly underlying: ColourConverter | undefined }
-  | { readonly kind: 'none' }
+  | { readonly kind: 'none'; readonly components: number; readonly readsIndices: boolean }
   | { readonly kind: 'unreadable' };
 
 // A colour space's conversion before memoising: components in their ranges to packed 8-bit sRGB.
@@ -378,7 +378,13 @@ interface KeptSpaces {
 const keptSpaces = (): KeptSpaces => ({ spaces: new Map(), refused: new WeakSet() });
 
 const UNREADABLE: Resolved = { space: { kind: 'unreadable' }, converter: undefined, bytes: 0, profiles: [] };
-const NONE: Resolved = { space: { kind: 'none' }, converter: undefined, bytes: 0, profiles: [] };
+// A space that paints nothing, of `components` components, whose samples are indices into a lookup when `readsIndices`.
+const none = (components: number, readsIndices: boolean): Resolved => ({
+  space: { kind: 'none', components, readsIndices },
+  converter: undefined,
+  bytes: 0,
+  profiles: [],
+});
 const holdingNothing = (converter: Converter, converted: ConvertedColours): Resolved => ({
   space: colourSpace(converter, converted),
   converter,
@@ -1082,7 +1088,7 @@ export class RenderColours {
     // ISO 32000-1:2008, 8.6.6.3: [/Indexed base hival lookup]; the base's Default space applies (8.6.5.6).
     const base = this.resolved(items[1], resources, { depth: scope.depth + 1, defaults: scope.defaults });
     if (base.space.kind === 'none') {
-      return NONE;
+      return none(1, true);
     }
     const hival = this.read(items[2]);
     const lookup = this.read(items[3]);
@@ -1161,7 +1167,7 @@ export class RenderColours {
     if (family === 'Separation') {
       // ISO 32000-1:2008, 8.6.6.4: None "shall never produce any visible output", and All applies the tint "to all available colorants at once", the alternate space and tint transform ignored for both; on sRGB, every colorant at the tint is the grey 1 − tint, as Ghostscript 10.05.1 draws it.
       if (colorants[0] === 'None') {
-        return NONE;
+        return none(1, false);
       }
       if (colorants[0] === 'All') {
         const converter: Converter = {
@@ -1174,7 +1180,7 @@ export class RenderColours {
     }
     // 8.6.6.5: a None component "shall never be painted", so a DeviceN space of None components alone paints nothing, as a Separation None does.
     if (colorants.every(name => name === 'None')) {
-      return NONE;
+      return none(colorants.length, false);
     }
     // 8.6.6.4 and 8.6.6.5: a device without the colorants paints the alternate space's colour the tint transform gives, which compositing in sRGB always does; the alternate's Default space then applies, the alternate being "actually selected" (8.6.5.6).
     const alternate = this.resolved(items[2], resources, { depth: scope.depth + 1, defaults: scope.defaults });
