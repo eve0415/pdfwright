@@ -15,6 +15,7 @@ import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 
 import { describeImage, readImageEntries } from './imageDescription.ts';
+import { ImageReads } from './imageReads.ts';
 
 const internalsWith = (objects: ReadonlyArray<TestObject>): DocumentInternals => {
   const internals = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
@@ -246,6 +247,41 @@ describe('readImageEntries and describeImage', () => {
     expect([own, soft.mask]).toStrictEqual([
       { kind: 'undecodable', filter: spelled },
       { kind: 'undecodable-mask', of: 'soft-mask', filter: spelled },
+    ]);
+  });
+
+  it('keeps one spelling of the filter names that name no filter in an image and in its mask, the first, which its warning quotes', () => {
+    // Two names of 301 bytes that differ in their first byte, X then Y, in the image's own Filter and after FlateDecode in its soft mask's: the reading kept for the rest of the call holds the first cut to its first 256 bytes, and nothing of the second.
+    const names = `/X${'B'.repeat(300)}/Y${'C'.repeat(300)}`;
+    const spelled = `X${'B'.repeat(255)}`;
+    const kept = inOperation(() => {
+      const internals = internalsWith([
+        image(`/Width 1/Height 1/BitsPerComponent 8/Filter[${names}]`, 100),
+        image('/Width 4/Height 3/BitsPerComponent 8/SMask 102 0 R', 101),
+        image(`/Filter[/FlateDecode${names}]`, 102),
+      ]);
+      const reads = new ImageReads(internals);
+      return [100, 101].map(number => {
+        const object = internals.objects.deref(pdfReference(number, 0));
+        if (object?.kind !== 'stream') {
+          throw new Error(`object ${String(number)} is not a stream`);
+        }
+        return reads.read(pdfReference(number, 0), object.dictionary, object.data, false, false);
+      });
+    });
+    expect(kept).toStrictEqual([
+      { kind: 'undecodable', filter: spelled },
+      {
+        kind: 'entries',
+        filters: [],
+        stencil: false,
+        width: 4,
+        height: 3,
+        bitsPerComponent: 8,
+        interpolate: false,
+        mask: { kind: 'undecodable-mask', of: 'soft-mask', filter: spelled },
+        ignoredMasks: [],
+      },
     ]);
   });
 
