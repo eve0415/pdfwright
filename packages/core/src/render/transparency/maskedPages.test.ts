@@ -155,17 +155,23 @@ describe('luminosity masks of calibrated groups', () => {
     ['CalRGB', '[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 2.2 2.4]/Matrix[0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505]>>]', []],
     ['ICCBased', '[/ICCBased 120 0 R]', [{ number: 120, body: streamBody('/N 3', latin1Text(displayP3Bytes)) }]],
   ] as const)('masks a red fill by the luminosity of the page sRGB of a %s colour', (_, space, objects) => {
+    // The group also fills DeviceCMYK over column 4, which a calibrated group converts as the page does too, through the page's CMYK profile.
     const colour = '/C cs 0.2 0.6 0.8 sc';
-    const alone = render({ content: `${colour} 0 0 6 1 re f`, resources: `/ColorSpace<</C${space}>>`, objects });
-    const mask = luminosity(pixelsOf(alone)[0] ?? []);
-    // The calibrated colour is not the device RGB 0.2 0.6 0.8 of luminosity 128, so this mask is not the device mode's.
+    const cmyk = '0.1 0.3 0.5 0.2 k';
+    const alone = render({ content: `${colour} 0 0 3 1 re f ${cmyk} 3 0 3 1 re f`, resources: `/ColorSpace<</C${space}>>`, objects });
+    const [mask = 0, , , device = 0] = pixelsOf(alone).map(pixel => luminosity(pixel));
+    // Neither is the luminosity read without calibration, 128 for RGB 0.2 0.6 0.8 and 151 for the CMYK, so these masks are not the device mode's.
     expect(mask).not.toBe(128);
+    expect(device).not.toBe(151);
     const page = render({
       content: `/Sm gs ${RED_FILL}`,
       resources: `/ExtGState<<${SM}>>`,
-      objects: [...objects, form(101, `/Group<</S/Transparency/CS${space}>>/Resources<</ColorSpace<</C${space}>>>>`, `${colour} 1 0 3 1 re f`, '0 0 5 1')],
+      objects: [
+        ...objects,
+        form(101, `/Group<</S/Transparency/CS${space}>>/Resources<</ColorSpace<</C${space}>>>>`, `${colour} 1 0 3 1 re f ${cmyk} 4 0 1 1 re f`, '0 0 5 1'),
+      ],
     });
-    expect(pixelsOf(page)).toStrictEqual([WHITE, red(mask), red(mask), red(mask), WHITE, WHITE]);
+    expect(pixelsOf(page)).toStrictEqual([WHITE, red(mask), red(mask), red(mask), red(device), WHITE]);
     expect(page.warnings).toStrictEqual([]);
   });
 });
@@ -240,17 +246,17 @@ describe('the paints a mask applies to', () => {
   it('masks the fill and the stroke of B as one object', () => {
     // ISO 32000-1:2008, 11.7.4.4 and 11.6.4.3: B fills red and strokes blue at CA 0.3 (77) as one object through the mask. The rectangle spans x 1 to 4, and its 1 wide stroke covers half of each of columns 0, 1, 3 and 4, a coverage fs of round(127.5) = 128.
     // With fillPart = (255 − fs) × 255 × fill coverage, strokePart = fs × 77 × 255 and the mask m, the weights out of 255² × 65,025 are 255 m fillPart for red, 255 m strokePart for blue and 255 × (255² × 65,025 − m (fillPart + strokePart)) for the white, and the result their mean, rounded half up.
-    // Column 0, the stroke alone at m 153: blue weight 255 × 153 × 2,513,280 = 98,053,619,200 of 4,228,250,625 × 255, so (232, 232, 255).
-    // Column 1, the stroke over the fill at m 153: fillPart 127 × 65,025 = 8,258,175, so the red weight is 322,186,697,625, the blue weight 98,053,619,200 and the white 667,983,592,550 × 255 / 255, giving (232, 156, 179).
+    // Column 0, the stroke alone at m 153: strokePart 128 × 77 × 255 = 2,513,280, the blue weight 255 × 153 × 2,513,280 = 98,055,619,200 and the white 255 × (4,228,250,625 − 153 × 2,513,280) = 980,148,290,175, so red and green 255 × 980,148,290,175 / 1,078,203,909,375 = 231.8, (232, 232, 255).
+    // Column 1, the stroke over the fill at m 153: fillPart 127 × 65,025 = 8,258,175, so the red weight is 255 × 153 × 8,258,175 = 322,192,697,625, the blue weight 98,055,619,200 and the white 255 × (4,228,250,625 − 153 × 10,771,455) = 657,955,592,550, of 1,078,203,909,375 in all: green 155.6 and blue 178.8, (232, 156, 179).
     // Column 2, the fill alone at 153: (255, 102, 102). Column 3, the stroke over the fill at m 51: (247, 222, 230). Column 4 lies under a mask of 0.
-    // Drawing the fill and then the stroke each through the mask would put the red at full coverage under column 1 and give (232, 107, 159) there instead.
+    // Drawing the fill and then the stroke each through the mask would give (232, 93, 116) in column 1 and (247, 198, 206) in column 3 instead.
     const page = masked('1 0 0 rg 0 0 1 RG 1 w /Stroke gs 1 -1 3 3 re B', { states: '/Stroke<</CA 0.3>>' });
     expect(pixelsOf(page)).toStrictEqual([[232, 232, 255, 255], [232, 156, 179, 255], red(153), [247, 222, 230, 255], WHITE, WHITE]);
     expect(page.warnings).toStrictEqual([]);
   });
 
   it('masks text drawn in mode 0', () => {
-    // The two unit squares at 3 points cover columns 2 to 4 and more; the mask leaves 153, 51 and 0 of them.
+    // At a font size of 1 the two unit squares cover columns 2 and 3, under the mask's 153 and 51.
     const page = masked('1 0 0 rg BT /F1 1 Tf 2 0 Td (AA) Tj ET', { resources: '/Font<</F1 110 0 R>>', objects: squareFont() });
     expect(pixelsOf(page)).toStrictEqual([WHITE, WHITE, red(153), red(51), WHITE, WHITE]);
     expect(page.warnings).toStrictEqual([]);
@@ -435,7 +441,7 @@ describe('masks that fail as they begin', () => {
   });
 
   it("draws the paints unmasked when the group's Group dictionary cannot be read", () => {
-    // Object 140 ends before its dictionary does: the content interpreter reports it, and the mask is not applied.
+    // Object 140 ends before its dictionary does: the content interpreter reports it, and reading it again as the mask begins throws a ParseError that carries no reason, so the mask fails.
     const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', [
       form(102, '/Group 140 0 R', '0.6 g 0 0 6 1 re f'),
       { number: 140, body: '<</S/Transparency/CS' },
@@ -446,25 +452,22 @@ describe('masks that fail as they begin', () => {
       { kind: 'content-unreadable', detail: 'an object cannot be read: unexpected keyword endobj' },
     ]);
   });
+
+  it('draws the paints after a group under the mask whose clip cannot be built', () => {
+    // 1e200 × 1e200 overflows, so the second cm makes the clip path's points not finite and its node fails to build as the group, buffered because the mask is built, begins; its blue is not drawn, and the red after Q is drawn through the mask.
+    const cm = `1${'0'.repeat(200)}. 0 0 1${'0'.repeat(200)}. 0 0 cm`;
+    const page = masked(`q ${cm} ${cm} 0 0 1 1 re W n /Fm Do Q ${RED_FILL}`, {
+      resources: '/XObject<</Fm 102 0 R>>',
+      objects: [form(102, '/Group<</S/Transparency>>', '0 0 1 rg 0 0 6 1 re f')],
+    });
+    expect(pixelsOf(page)).toStrictEqual(MASKED_RED);
+    const detail: unknown = expect.stringMatching(/^group \d+ is not drawn: /);
+    expect(page.warnings).toStrictEqual([{ kind: 'paint-not-drawn', detail }]);
+  });
 });
 
 const flate = (number: number, dictionary: string, samples: ReadonlyArray<number>): TestObject =>
   imageObject(number, `${dictionary}/BitsPerComponent 8/Filter/FlateDecode`, deflateZlib(Uint8Array.from(samples)));
-
-const round = (value: number): number => Math.floor(value + 0.5);
-
-// 11.3.6 source-over of a byte colour at alpha `source` out of 65,025 onto a pixel, each result rounded half up.
-const over = ([r = 0, g = 0, b = 0, a = 0]: Pixel, source: number, [sr = 0, sg = 0, sb = 0]: Pixel): Pixel => {
-  const sourceWeight = source * 255;
-  const backdropWeight = a * (65_025 - source);
-  const weight = sourceWeight + backdropWeight;
-  return [
-    round((sr * sourceWeight + r * backdropWeight) / weight),
-    round((sg * sourceWeight + g * backdropWeight) / weight),
-    round((sb * sourceWeight + b * backdropWeight) / weight),
-    round(weight / 65_025),
-  ];
-};
 
 describe('a layer drawn as Illustrator writes it', () => {
   // The page's own Group is not read. The layer is a non-isolated, non-knockout group drawn under ca 0.6 and a luminosity mask whose DeviceGray group draws a DeviceGray image; inside the layer an RGB image over columns 0 to 3 and a CMYK image over columns 2 to 5 overlap in columns 2 and 3, each through an SMask of its own size. Every image is FlateDecode.
@@ -491,15 +494,28 @@ describe('a layer drawn as Illustrator writes it', () => {
     });
 
   it('composites the layer through its mask at 0.6, the images inside it through their own masks', () => {
-    // The CMYK samples convert through the page's CMYK profile; their sRGB is read from the same image drawn opaque, with no SMask, on a 4 by 1 page.
-    const cmyk = pixelsOf(render({ content: '4 0 0 1 0 0 cm /C Do', resources: '/XObject<</C 123 0 R>>', objects: objects(''), box: '0 0 4 1' }));
+    // The CMYK samples convert through the page's CMYK profile; their sRGB, read from the same image drawn opaque with no SMask on a page of its own, is the input to the arithmetic below.
+    const cmyk = render({ content: '4 0 0 1 0 0 cm /C Do', resources: '/XObject<</C 123 0 R>>', objects: objects(''), box: '0 0 4 1' });
+    expect(pixelsOf(cmyk)).toStrictEqual([
+      [237, 28, 36, 255],
+      [0, 155, 191, 255],
+      [240, 226, 89, 255],
+      [145, 166, 120, 255],
+    ]);
+    // ISO 32000-1:2008, 11.3.6, 11.4.8 and 11.6.4.3. In the layer's buffer, transparent at first, the RGB image is its colour at its SMask alpha, and the CMYK image goes over it at its own; the buffer is then composited over white at 153 × m × a / 255 of 65,025, m the grey image's sample (11.5.3: grey g has luminosity g) and a the buffer's alpha.
+    // Column 0: (200, 30, 60) at 255 and m 230, at 35,190, so (200 × 35,190 + 255 × 29,835) / 65,025 = 225.2 and likewise 133.2 and 149.5: (225, 133, 149).
+    // Column 2: (237, 28, 36) at 100 over (250, 200, 40) at 150 weighs 255 × 25,500 = 6,502,500 against 150 × 39,525 = 5,928,750, so the buffer is (243.2, 110.0, 37.9) at 191.2, (243, 110, 38, 191); at m 120 it goes over white at 153 × 120 × 191 / 255 = 13,752: (252.5, 224.3, 209.1), (252, 224, 209).
+    // Column 3: (0, 155, 191) at 180 over (90, 10, 160) at 90 is (12, 136, 187, 206), and at m 60 it goes over white at 7,416: (227, 241, 247).
+    // Column 1: (20, 120, 220) at 200 and m 180, at 21,600: (177, 210, 243). Column 4: (240, 226, 89) opaque and m 20, at 3,060: (254, 254, 247). Column 5: (145, 166, 120) at 60 and m 255, at 9,180: (239, 242, 236).
+    const expected: ReadonlyArray<Pixel> = [
+      [225, 133, 149, 255],
+      [177, 210, 243, 255],
+      [252, 224, 209, 255],
+      [227, 241, 247, 255],
+      [254, 254, 247, 255],
+      [239, 242, 236, 255],
+    ];
     const page = layer('/Group<</S/Transparency/CS/DeviceCMYK/I false/K false>>');
-    // In the layer's buffer, transparent at first, the RGB image at its SMask alpha a is its colour at a; the CMYK image then goes over it at its own SMask alpha. The buffer is composited at 153 × m × a / 255 of 65,025 over white, m the grey image's sample (11.5.3: grey g has luminosity g).
-    const buffer = Array.from({ length: 6 }, (_, column) => {
-      const rgb: Pixel = column < 4 ? [RGB[column * 3] ?? 0, RGB[column * 3 + 1] ?? 0, RGB[column * 3 + 2] ?? 0, RGB_ALPHA[column] ?? 0] : [0, 0, 0, 0];
-      return column < 2 ? rgb : over(rgb, 255 * (CMYK_ALPHA[column - 2] ?? 0), cmyk[column - 2] ?? []);
-    });
-    const expected = buffer.map((pixel, column) => over(WHITE, (153 * (MASK_SAMPLES[column] ?? 0) * (pixel[3] ?? 0)) / 255, pixel));
     expect(pixelsOf(page)).toStrictEqual(expected);
     expect(page.warnings).toStrictEqual([]);
     // Without the page's Group the page is drawn the same.
