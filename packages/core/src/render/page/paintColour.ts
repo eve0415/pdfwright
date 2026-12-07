@@ -1,6 +1,7 @@
 import type { ColorSpaceUse, PaintEvent } from '../../content/interpreter.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { WorkMeter } from '../../error/workBudget.ts';
+import type { FontSource } from '../../font/fontValues.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
 import type { PdfDictionaryEntries, PdfDirectObject, PdfObject, PdfReference } from '../../object/pdfObject.ts';
 import type { ColourConverter, RenderColours, RenderSpace, TintBuilds } from '../colour/renderColour.ts';
@@ -132,11 +133,42 @@ class BuildOutputMeter implements WorkMeter {
   }
 }
 
-// A function stream's decoded data and the bytes its filters wrote.
-interface DecodedStream {
+/** A function stream's decoded data and the bytes its filters wrote, 0 where they wrote none or where their output was not metered. */
+export interface DecodedStream {
   readonly data: Uint8Array;
   readonly written: number;
 }
+
+/**
+ * A function stream decoded under `document`'s limits, its filters' output charged to the running operation through a meter that refuses with ResourceLimitError `shading-function-bytes` once that output would pass `room`, what the build has left of KEPT_BYTES, before a filter writes it; a stream that cannot be decoded throws a ParseError.
+ */
+export const meteredFunctionStream = (document: FontSource, object: PdfObject & { readonly kind: 'stream' }, room: number): DecodedStream => {
+  const { objects, maxDecodedBytes } = document;
+  const meter = currentMeter();
+  const outputMeter = new BuildOutputMeter(room, meter);
+  try {
+    const data = decodeStream(object, {
+      maxDecodedBytes,
+      joinIdentity: objects.store.joinStream,
+      meter,
+      outputMeter,
+      warn: (): void => {
+        // Flate trailer warnings leave the decoded data usable; the function reader reports what it lacks.
+      },
+      deref: value => objects.deref(value),
+    });
+    return { data, written: outputMeter.used };
+  } catch (error: unknown) {
+    if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
+      throw new ParseError(`a function stream cannot be decoded: ${error.message}`, 0);
+    }
+    throw error;
+  }
+};
+
+/** What building a function counts for a stream it decoded: an unfiltered stream its own length, and a filtered one every byte its filters wrote, the output of each filter in its chain and of each predictor, so that a chain whose middle output is larger than its last counts both, or the whole buffer its data is a view of where that is more, as where no filter wrote it. */
+export const functionStreamBytes = (filtered: boolean, { data, written }: DecodedStream): number =>
+  filtered ? Math.max(written, data.buffer.byteLength) : data.byteLength;
 
 // How the functions of a shading are read: `resolve` counts an object each time it is read, `quiet` only the first time.
 interface FunctionReads {
@@ -522,30 +554,6 @@ export class PaintColours {
       }
       this.makeRoom(bytes);
     });
-    // A stream is decoded under the document's limits, its filters' output charged through a meter that refuses the build once that output and what the build has counted would pass KEPT_BYTES, before a filter writes it; it gives the data and the bytes its filters wrote.
-    const decode = (object: PdfObject & { readonly kind: 'stream' }): DecodedStream => {
-      const { objects, maxDecodedBytes } = this.document;
-      const meter = currentMeter();
-      const outputMeter = new BuildOutputMeter(KEPT_BYTES - held.bytes, meter);
-      try {
-        const data = decodeStream(object, {
-          maxDecodedBytes,
-          joinIdentity: objects.store.joinStream,
-          meter,
-          outputMeter,
-          warn: (): void => {
-            // Flate trailer warnings leave the decoded data usable; the function reader reports what it lacks.
-          },
-          deref: value => objects.deref(value),
-        });
-        return { data, written: outputMeter.used };
-      } catch (error: unknown) {
-        if (error instanceof ParseError || error instanceof UnsupportedFeatureError) {
-          throw new ParseError(`a function stream cannot be decoded: ${error.message}`, 0);
-        }
-        throw error;
-      }
-    };
     // The function reader reads through `resolve` and finding the evaluation cost through `quiet`.
     const readsFrom = (streams: WeakMap<PdfObject, Uint8Array>): FunctionReads => {
       const read = new Map<string, { readonly object: PdfObject; readonly bytes: number }>();
@@ -559,9 +567,10 @@ export class PaintColours {
         held.bytes += bytes;
         let result = object;
         if (object.kind === 'stream') {
-          const { data, written } = decode(object);
-          // An unfiltered stream counts its own length. A filtered one counts every byte its filters wrote, the output of each filter in its chain and of each predictor, or the whole buffer its data is a view of where no filter wrote it, as with an empty Filter array.
-          held.bytes += this.read(object.dictionary.get(FILTER)) === undefined ? data.byteLength : Math.max(written, data.buffer.byteLength);
+          const decoded = meteredFunctionStream(this.document, object, KEPT_BYTES - held.bytes);
+          const { data } = decoded;
+          // An empty Filter array is filtered here: no filter writes its data, so it counts the whole buffer its data is a view of.
+          held.bytes += functionStreamBytes(this.read(object.dictionary.get(FILTER)) !== undefined, decoded);
           result = { kind: 'stream', dictionary: object.dictionary, data };
           streams.set(result, data);
         }

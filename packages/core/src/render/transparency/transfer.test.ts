@@ -9,6 +9,7 @@ import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../../document/operation.ts';
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
+import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
@@ -518,6 +519,34 @@ describe('what building a transfer function may count', () => {
     const tables = new TransferTables(past);
     expect(charged(tables, pdfReference(100, 0)).reading).toStrictEqual(functionFailed('ResourceLimitError', 'shading-function-bytes'));
     expect([tables.size, tables.keptBytes]).toStrictEqual([1, 256]);
+  });
+
+  // Object 100 is a sampled function of SAMPLES zeros behind ASCIIHexDecode and FlateDecode, with an entry the function reader ignores, a string of `pad` bytes.
+  const SAMPLES = 4_000_000;
+  const compressed = deflateZlib(new Uint8Array(SAMPLES));
+  const sampled = (pad: number): ReadonlyArray<TestObject> => [
+    {
+      number: 100,
+      body: streamBody(
+        `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(SAMPLES)}]/BitsPerSample 8/Filter[/ASCIIHexDecode/FlateDecode]/Pad<${'00'.repeat(pad)}>`,
+        `${[...compressed].map(byte => byte.toString(16).padStart(2, '0')).join('')}>`,
+      ),
+    },
+  ];
+  // What building object 100 counts: what its object is counted as holding, every byte its filters write, the compressed bytes ASCIIHexDecode writes and the samples FlateDecode writes, and its function object at 3,072 bytes.
+  const sampledCount = (internals: ReturnType<typeof documentOver>): number => {
+    const object = inOperation(() => internals.objects.deref(pdfReference(100, 0)));
+    return (object === undefined ? Number.NaN : countedObject(object).bytes) + compressed.length + SAMPLES + 3072;
+  };
+
+  it('counts every byte the filters of a function stream write, building one whose build counts 4 MiB and refusing one a byte more', () => {
+    const pad = 4_194_304 - sampledCount(documentOver(sampled(0)));
+    const atLimit = documentOver(sampled(pad));
+    expect(sampledCount(atLimit)).toBe(4_194_304);
+    expect(tableOf(charged(new TransferTables(atLimit), pdfReference(100, 0)).reading)).toStrictEqual(Array.from({ length: 256 }, () => 0));
+    const past = documentOver(sampled(pad + 1));
+    expect(sampledCount(past)).toBe(4_194_304 + 1);
+    expect(charged(new TransferTables(past), pdfReference(100, 0)).reading).toStrictEqual(functionFailed('ResourceLimitError', 'shading-function-bytes'));
   });
 });
 

@@ -5,6 +5,7 @@ import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.t
 import type { IccProfile } from '../../icc/iccProfile.ts';
 import type { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject } from '../../object/pdfObject.ts';
+import type { DecodedStream } from '../page/paintColour.ts';
 
 import { adapt } from '../../color/calibratedSource.ts';
 import { createColorTransform } from '../../color/createColorTransform.ts';
@@ -25,7 +26,7 @@ import { colorSpaceChannels } from '../../icc/iccStructure.ts';
 import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { functionEvaluationCost } from '../functionEvaluationCost.ts';
-import { KEPT_BYTES as FUNCTION_BUILD_BYTES } from '../page/paintColour.ts';
+import { functionStreamBytes, KEPT_BYTES as FUNCTION_BUILD_BYTES, meteredFunctionStream } from '../page/paintColour.ts';
 import { quotedName } from '../page/renderWarnings.ts';
 
 import { defaultCmykProfile } from './defaultCmykProfile.ts';
@@ -1332,7 +1333,7 @@ export class RenderColours {
       if (transform !== undefined) {
         ({ fn: tint, cost } = builtFunction(transform, {
           read: value => this.read(value),
-          decoded: stream => this.decoded(stream),
+          decoded: stream => ({ data: this.decoded(stream), written: 0 }),
           charges: this.builds === 'charged',
           held: functionBytes,
           check: held,
@@ -1398,10 +1399,10 @@ export interface ChargedFunction {
   readonly cost: number;
 }
 
-// How building a function reads its objects: `read` gives the object a value names, undefined for none; `decoded` a stream's data; `charges` whether the build charges the running operation for the values it reads; `held` gains what the built function is counted as holding, and `check` is called each time it grows.
+// How building a function reads its objects: `read` gives the object a value names, undefined for none; `decoded` a stream's data, with the bytes its filters wrote where it meters them and 0 where it does not; `charges` whether the build charges the running operation for the values it reads; `held` gains what the built function is counted as holding, and `check` is called each time it grows.
 interface FunctionSource {
   readonly read: (value: PdfObject) => PdfObject | undefined;
-  readonly decoded: (stream: PdfObject & { readonly kind: 'stream' }) => Uint8Array;
+  readonly decoded: (stream: PdfObject & { readonly kind: 'stream' }) => DecodedStream;
   readonly charges: boolean;
   readonly held: { bytes: number };
   readonly check: () => void;
@@ -1428,7 +1429,7 @@ const pastBuildBytes = (): ResourceLimitError =>
 
 /**
  * The function object `value` (ISO 32000-1:2008, 7.10) built by core's function reader from `document`'s objects, charging the running operation as a tint transform built with TintBuilds `charged` is charged: one processed byte for each value of `value`, when it is not an indirect object, before the build, and for each value of each object read through a reference the first time it is read, before the reader builds from it, besides what decoding a stream charges.
- * The build counts what the colour resolver counts for a tint transform: each function object at 3,072 bytes and each byte of a calculator program at 23 once the function reader has built them, each object read through a reference at what it is counted as holding (`countedObject`) each time a function object reads it, the decoded bytes of each stream, an unfiltered one at its own length and a filtered one at its whole decoded buffer, and `value`, when it is not an indirect object, at what it is counted as holding. It refuses the function with ResourceLimitError `shading-function-bytes` once that count passes 4 MiB, the bound a shading's functions are built under: as each object is read and each stream decoded, once the function objects are counted, and, for a `value` that is not an indirect object and alone counts more, before the build, after charging its values. A stream is decoded whole, under the document's maxDecodedBytes, before its bytes are counted.
+ * The build counts what the colour resolver counts for a tint transform: each function object at 3,072 bytes and each byte of a calculator program at 23 once the function reader has built them, each object read through a reference at what it is counted as holding (`countedObject`) each time a function object reads it, the data of each stream, an unfiltered one at its own length and a filtered one at every byte its filters wrote, or its whole decoded buffer where that is more (`functionStreamBytes`), and `value`, when it is not an indirect object, at what it is counted as holding. It refuses the function with ResourceLimitError `shading-function-bytes` once that count passes 4 MiB, the bound a shading's functions are built under: as each object is read, before a filter writes output that would pass what the build has left (`meteredFunctionStream`, the document's maxDecodedBytes still applying), once the function objects are counted, and, for a `value` that is not an indirect object and alone counts more, before the build, after charging its values.
  * `cost` is what one evaluation charges. What reading or building throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit, the bound above or the operation's budget.
  */
 export const chargedFunction = (document: FontSource, value: PdfObject): ChargedFunction => {
@@ -1445,7 +1446,7 @@ export const chargedFunction = (document: FontSource, value: PdfObject): Charged
       const read = object.kind === 'reference' ? document.objects.deref(object) : object;
       return read?.kind === 'null' ? undefined : read;
     },
-    decoded: stream => decodedOrThrown(document, stream),
+    decoded: stream => meteredFunctionStream(document, stream, FUNCTION_BUILD_BYTES - held.bytes),
     charges: true,
     held,
     check: () => {
@@ -1454,15 +1455,6 @@ export const chargedFunction = (document: FontSource, value: PdfObject): Charged
       }
     },
   });
-};
-
-// A stream's decoded data, or a ParseError for a stream that cannot be decoded.
-const decodedOrThrown = (document: FontSource, stream: PdfObject & { readonly kind: 'stream' }): Uint8Array => {
-  const data = decodedData(document, stream);
-  if (typeof data === 'string') {
-    throw new ParseError(`the stream cannot be decoded: ${data}`, 0);
-  }
-  return data;
 };
 
 // Reads a function's objects, each once and each stream decoded, so that the function reader builds it and its evaluation cost is found, adding to `source.held` what each object read through a reference is counted as holding (`countedObject`, the values the built function copies from it) and its decoded bytes, and recording each stream's data in `streams`. `resolve`, which the function reader uses, counts an object again each time it reads it again, since the reader reads each entry of a function object once and builds an indirect function object once, and a function object built from an array that several of them name copies it for itself; `quiet`, which finding the evaluation cost uses, gives what was read without counting it again.
@@ -1484,10 +1476,11 @@ const functionReads = (source: FunctionSource, streams: WeakMap<PdfObject, Uint8
     check();
     let result = object;
     if (object.kind === 'stream') {
-      const data = source.decoded(object);
-      // An unfiltered stream's data is a view of the document's own bytes, which the document holds whatever the space does, so it counts as its own length.
+      const decoded = source.decoded(object);
+      const { data } = decoded;
+      // An unfiltered stream's data is a view of the document's own bytes, which the document holds whatever the space does, so it counts as its own length; a filtered one counts at least its whole buffer, which is all a decode that does not meter its filters' output gives.
       const filter = object.dictionary.get(FILTER);
-      held.bytes += (filter === undefined ? undefined : source.read(filter)) === undefined ? data.byteLength : retained(data);
+      held.bytes += functionStreamBytes((filter === undefined ? undefined : source.read(filter)) !== undefined, decoded);
       check();
       result = { kind: 'stream', dictionary: object.dictionary, data };
       streams.set(result, data);
