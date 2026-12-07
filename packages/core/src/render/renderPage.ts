@@ -4,6 +4,7 @@ import type { DocumentInternals } from '../document/documentInternals.ts';
 import type { LoadedDocument } from '../document/loadDocument.ts';
 import type { CMapProvider } from '../font/cmap/cmapProvider.ts';
 import type { IccProfile } from '../icc/iccProfile.ts';
+import type { PdfDictionaryEntries } from '../object/pdfObject.ts';
 import type { RenderSize } from './page/deviceSpace.ts';
 import type { FontProvider } from './page/drawText.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
@@ -363,6 +364,26 @@ const forwarded = (code: InspectWarningCode, detail: string): Forwarded | undefi
   }
 };
 
+// The page's resources, own or inherited (ISO 32000-1:2008, 7.8.3), read at the first call and given again, what reading them threw included, at each later one, so that the page tree is walked for them once per renderPage call however many soft mask groups have no Resources of their own.
+const pageResourcesOnce = (parts: DocumentInternals, pageIndex: number): (() => PdfDictionaryEntries | undefined) => {
+  let read: { readonly resources: PdfDictionaryEntries | undefined } | { readonly error: unknown } | undefined;
+  return () => {
+    if (read === undefined) {
+      try {
+        const page = parts.pages[pageIndex];
+        const found = page === undefined ? undefined : inherited(parts.objects, page, { key: RESOURCES });
+        read = { resources: dictionaryOf(found === undefined ? undefined : parts.objects.deref(found.value)) };
+      } catch (error: unknown) {
+        read = { error };
+      }
+    }
+    if ('error' in read) {
+      throw read.error;
+    }
+    return read.resources;
+  };
+};
+
 const render = (
   parts: DocumentInternals,
   document: LoadedDocument,
@@ -419,11 +440,7 @@ const render = (
     maxCoefficientBytes: settings.maxCoefficientBytes,
     masks: frames.masks,
     transfers: new TransferTables(parts),
-    pageResources: () => {
-      const page = parts.pages[pageIndex];
-      const found = page === undefined ? undefined : inherited(parts.objects, page, { key: RESOURCES });
-      return dictionaryOf(found === undefined ? undefined : parts.objects.deref(found.value));
-    },
+    pageResources: pageResourcesOnce(parts, pageIndex),
   });
   const missing = new MissingAppearances(parts, pageIndex);
   const pending = new PendingWarnings();
