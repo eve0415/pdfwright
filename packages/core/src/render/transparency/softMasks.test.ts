@@ -377,11 +377,17 @@ describe('the render bytes a soft mask holds once the call ends', () => {
   });
 
   it('holds nothing after the processed bytes run out as the mask frame is set up', () => {
-    // At 3,369 bytes the call runs out as the mask's frame charges the 1,000 pixels it fills, after the frame has reserved its buffer and record, 4 × 1,000 + 256 bytes.
-    const scene = observed(FULL_PAGE, { maxProcessedBytes: 3369 });
-    expect(scene.call).toThrow(ResourceLimitError);
-    expect(scene.call).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    expect(scene.used()).toStrictEqual([0, 0]);
+    // From 3,369 to 3,618 bytes the call, the first on the document, runs out as the mask's frame charges the 1,000 pixels it fills, 250 bytes, after the frame has reserved its buffer and record, 4 × 1,000 + 256 bytes, beside the 1,000 + 256 the mask is kept in: the most held is 5,512.
+    const scene = observed(FULL_PAGE, { maxProcessedBytes: 3490 });
+    let thrown: unknown;
+    try {
+      scene.call();
+    } catch (error: unknown) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(ResourceLimitError);
+    expect(thrown).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    expect({ used: scene.used(), peak: scene.peak() }).toStrictEqual({ used: [0], peak: [5512] });
   });
 
   it('holds nothing after a limit ends the page while the mask is kept and not yet dropped', () => {
