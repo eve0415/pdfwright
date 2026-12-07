@@ -233,7 +233,7 @@ export class PageDrawer {
   }
 
   // The entry a group pushes (ISO 32000-1:2008, 11.4): nothing drawn for a group optional content hides, inside discarded content or at alpha 0; a group at alpha 1 drawn directly into the current frame, which Normal source-over, being associative, draws as compositing it would; any other a buffer of its own over the pixels its clip leaves, composited back at its alpha times the alpha folded since the innermost buffer.
-  // Only a group that takes a buffer looks its clip up or is charged, so that a page whose groups are all drawn directly is drawn and charged as without frames.
+  // Every group that reaches a buffer's decision, below alpha 1 or through a built mask, is charged FRAME_CHARGE_BYTES before its clip is looked up, granted a buffer or not: one whose clip fails, whose box is empty or whose buffer would pass maxRenderBytes is charged too. A group hidden, discarded, at alpha 0, or at alpha 1 with no mask built looks nothing up and is charged nothing, so that a page whose groups are all of those is drawn and charged as without frames.
   private groupEntry(event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): FrameEntry {
     const { frames, chain, warn } = this.parts;
     if (frames.discarding || event.hidden) {

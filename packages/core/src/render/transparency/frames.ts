@@ -25,7 +25,7 @@ import { KEPT_MASK_CHARGE_BYTES, reduceMask } from './softMasks.ts';
 /** The bytes a buffered frame's record is reserved at beside its pixels. */
 export const RECORD_BYTES = 256;
 
-/** The processed bytes charged for each frame that takes a buffer, before its clip is looked up: its record, its reservation and the lookup. */
+/** The processed bytes charged for its record, its reservation and its clip's lookup for each frame pushed for a soft mask begun outside discarded content, and for a transparency group drawn below alpha 1 or through a soft mask that is built, granted a buffer or not: charged before the lookup, it is paid too when the clip fails, the box is empty, the mask fails or the buffer would pass maxRenderBytes. A group hidden, discarded, at alpha 0, or at alpha 1 with no mask built is charged nothing. */
 export const FRAME_CHARGE_BYTES = 256;
 
 /** The bytes a pixel a fill holds while it is scanned, its coverage byte and the eight bytes a cell the accumulating scan reserves, which a buffer is granted only with free beside it over its whole box, with FILL_RECORD_BYTES more. */
