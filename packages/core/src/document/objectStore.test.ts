@@ -508,6 +508,37 @@ describe('object store', () => {
     ]);
   });
 
+  it('promotes a cached object loaded again before evicting the least recently read object', () => {
+    const { store } = storeOf(
+      [
+        { number: 1, body: '(aa)' },
+        { number: 2, body: '(bb)' },
+        { number: 3, body: '(cc)' },
+      ],
+      { parsedObjectCacheBytes: 576 },
+    );
+    const first = store.load(1);
+    const second = store.load(2);
+    const visited = store.load(1);
+    store.load(3);
+    expect([visited === first, store.load(1) === first, store.load(2) === second]).toStrictEqual([true, true, false]);
+  });
+
+  it('promotes a joined stream joined again before evicting the least recently joined one', () => {
+    const { store } = storeOf([], { parsedObjectCacheBytes: 600 });
+    const split = (value: number) => streamBytesFromSpans([Uint8Array.of(value, value), Uint8Array.of(value, value, value)], 5);
+    const [one, two, three] = [split(2), split(3), split(5)];
+    const reused = inOperation(() => {
+      const first = store.joinStream(one);
+      const second = store.joinStream(two);
+      const again = store.joinStream(one);
+      // Two joins of five bytes cost 261 bytes each and fit the budget; a third evicts the one joined least recently.
+      store.joinStream(three);
+      return [again === first, store.joinStream(one) === first, store.joinStream(two) === second];
+    });
+    expect(reused).toStrictEqual([true, true, false]);
+  });
+
   it('promotes a cached object read without stream data before evicting the least recently read object', () => {
     const { store } = storeOf(
       [
