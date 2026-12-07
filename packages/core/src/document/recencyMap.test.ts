@@ -168,6 +168,22 @@ const command: fc.Arbitrary<Command> = fc.oneof(
   fc.record({ op: fc.constant('budget'), budget: fc.integer({ min: 0, max: 160 }) }),
 );
 
+// The Map entries added and deleted while a RecencyMap of `size` entries makes three of them the newest three times, and the key left oldest.
+const changesOnMoves = (size: number): ReadonlyArray<number> => {
+  const map = new RecencyMap<number, number>();
+  for (let index = 0; index < size; index++) {
+    map.set(index, index);
+  }
+  using set = vi.spyOn(Map.prototype, 'set');
+  using deleted = vi.spyOn(Map.prototype, 'delete');
+  for (let round = 0; round < 3; round++) {
+    for (const index of [0, size - 1, Math.floor(size / 2)]) {
+      map.setNewest(index, index + round);
+    }
+  }
+  return [set.mock.calls.length, deleted.mock.calls.length, map.oldest()?.key ?? -1];
+};
+
 describe('RecencyMap', () => {
   it('keeps a key that is set again in its place and moves a key set as the newest to the end', () => {
     const map = new RecencyMap<string, number>();
@@ -213,20 +229,6 @@ describe('RecencyMap', () => {
 
   // Deleting a key and setting it again in a Map costs time that grows with the Map; setNewest only relinks the entry.
   it('adds and deletes no Map entry when it makes a present entry the newest, whatever it holds', () => {
-    const changesOnMoves = (size: number): ReadonlyArray<number> => {
-      const map = new RecencyMap<number, number>();
-      for (let index = 0; index < size; index++) {
-        map.set(index, index);
-      }
-      using set = vi.spyOn(Map.prototype, 'set');
-      using deleted = vi.spyOn(Map.prototype, 'delete');
-      for (let round = 0; round < 3; round++) {
-        for (const index of [0, size - 1, Math.floor(size / 2)]) {
-          map.setNewest(index, index + round);
-        }
-      }
-      return [set.mock.calls.length, deleted.mock.calls.length, map.oldest()?.key ?? -1];
-    };
     expect([changesOnMoves(4), changesOnMoves(20_000)]).toStrictEqual([
       [0, 0, 1],
       [0, 0, 1],
