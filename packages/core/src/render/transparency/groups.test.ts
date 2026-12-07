@@ -35,10 +35,10 @@ const bytesOf = ({ content, resources, objects = [], entries = '', catalog = '',
 const render = (spec: Spec, options: RenderPageOptions = {}): RenderedPage => renderPage(loadDocument(bytesOf(spec)), 0, { size: PPI_72, ...options });
 
 // The processed bytes one render of the page charges.
-const charged = (spec: Spec): number => {
+const charged = (spec: Spec, options: RenderPageOptions = {}): number => {
   const document = loadDocument(bytesOf(spec));
   const budget = createBudget([document]);
-  budget.run(() => renderPage(document, 0, { size: PPI_72 }));
+  budget.run(() => renderPage(document, 0, { size: PPI_72, ...options }));
   return budget.processedBytes.spent;
 };
 
@@ -404,6 +404,45 @@ describe('what a group at alpha below 1 charges', () => {
       expect(page.warnings).toStrictEqual(warnings);
       expect(charged(spec(alpha))).toBe(charged(spec('1.0')));
     }
+  });
+});
+
+// A page of 20 by 12 points that draws one group at ca 0.5 after `before`, the group painting red over 10 by 6 and then blue over 10 by 6 of them.
+const halfPage = (
+  before: string,
+  objects: ReadonlyArray<TestObject> = [form(100, GROUP, '1 0 0 rg 2 2 10 6 re f 0 0 1 rg 6 4 10 6 re f', '0 0 20 12')],
+): Spec => ({
+  content: `${before}/Half gs /Fm Do`,
+  resources: '/XObject<</Fm 100 0 R>>/ExtGState<</Half<</ca 0.5>>>>',
+  objects,
+  box: '0 0 20 12',
+});
+
+// A clip by a path of Bézier curves, which is covered by a mask in place of a rectangle: a circle 12 points across, 4 beyond the left and the top edges and 2 beyond the right and the bottom.
+const CIRCLE_CLIP = '10 6 m 10 9.3 7.3 12 4 12 c 0.7 12 -2 9.3 -2 6 c -2 2.7 0.7 0 4 0 c 7.3 0 10 2.7 10 6 c h W n ';
+
+describe('what a group at alpha below 1 that gets no buffer charges', () => {
+  // Every group at ca 0.5 pays 256 bytes before its clip is looked up (ISO 32000-1:2008, 11.4), the buffer granted or not, so that each figure below holds those 256 bytes, whether the group is drawn directly, not drawn at all or composited as a unit.
+  it.each([
+    ['whose buffer would pass maxRenderBytes', halfPage(''), { maxRenderBytes: 1500 }, 3959, [['transparency-approximated', 'max-render-bytes']]],
+    [
+      'whose curved clip cannot be covered within maxRenderBytes',
+      halfPage(CIRCLE_CLIP),
+      { maxRenderBytes: 100 },
+      4600,
+      [['paint-not-drawn', 'max-render-bytes']],
+    ],
+    [
+      'under a clip that failed at an earlier paint',
+      halfPage(`${CIRCLE_CLIP}0 1 0 rg 0 0 5 5 re f `),
+      { maxRenderBytes: 100 },
+      4686,
+      [['paint-not-drawn', 'max-render-bytes']],
+    ],
+    ['under a clip that leaves nothing of its box', halfPage('30 30 2 2 re W n '), {}, 4378, []],
+  ] as const)('charges the 256 bytes of a group %s', (_name, spec, options, bytes, reasons) => {
+    expect(charged(spec, options)).toBe(bytes);
+    expect(render(spec, options).warnings.map(({ kind, reason }) => [kind, reason])).toStrictEqual(reasons);
   });
 });
 
