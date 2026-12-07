@@ -635,6 +635,45 @@ describe('what building a transfer function from a stream whose decoded samples 
   });
 });
 
+describe('what building a transfer function refused at the read that takes its count past 4 MiB charges', () => {
+  // Object 100 is a sampled function of 4 MiB of zeros, 4,194,304 samples of a byte each, with no filter: its data counts as its own length, which with what its object counts passes the 4 MiB the build may count as the data is read. Decoding the stream charges the 4,194,304 bytes it reads, and the build charges what the object and the data count.
+  it('charges the data of an unfiltered stream that takes the count past 4 MiB before it refuses the function', () => {
+    const SAMPLES = 4_194_304;
+    const internals = documentOver([
+      { number: 100, body: streamBody(`/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(SAMPLES)}]/BitsPerSample 8`, latin1Text(new Uint8Array(SAMPLES))) },
+    ]);
+    const object = inOperation(() => internals.objects.deref(pdfReference(100, 0)));
+    const counted = object === undefined ? Number.NaN : countedObject(object).bytes;
+    expect(charged(new TransferTables(internals), pdfReference(100, 0))).toStrictEqual({
+      reading: functionFailed('ResourceLimitError', 'shading-function-bytes'),
+      bytes: counted + SAMPLES + SAMPLES,
+    });
+  });
+
+  // Object 100 is a stitching function of PARTS direct exponential functions of 2,000 outputs, each naming the array 101 of 2,000 zeros as both /C0 and /C1. The build counts 101 each time a function object reads it, and charges each read as it counts it, so that the read that takes the count past 4 MiB, a read of 101 again, is charged before the function is refused.
+  it('charges the read of an object read again that takes the count past 4 MiB before it refuses the function', () => {
+    const PARTS = 16;
+    const ends = Array.from({ length: PARTS + 1 }, (_, index) => String(index / PARTS));
+    const internals = documentOver([
+      {
+        number: 100,
+        body: `<</FunctionType 3/Domain[0 1]/Functions[${Array.from({ length: PARTS }, () => '<</FunctionType 2/Domain[0 1]/C0 101 0 R/C1 101 0 R/N 1>>').join(' ')}]/Bounds[${ends.slice(1, PARTS).join(' ')}]/Encode[${Array.from({ length: PARTS }, () => '0 1').join(' ')}]>>`,
+      },
+      { number: 101, body: `[${Array.from({ length: 2000 }, () => '0').join(' ')}]` },
+    ]);
+    const [stitching, array] = inOperation(() => [100, 101].map(number => internals.objects.deref(pdfReference(number, 0))));
+    const first = stitching === undefined ? Number.NaN : countedObject(stitching).bytes;
+    const each = array === undefined ? Number.NaN : countedObject(array).bytes;
+    // The count passes 4 MiB at the read of 101 numbered `reads`, which is one of the 2 × PARTS reads the parts make.
+    const reads = Math.floor((4_194_304 - first) / each) + 1;
+    expect(reads).toBeLessThan(2 * PARTS);
+    expect(charged(new TransferTables(internals), pdfReference(100, 0))).toStrictEqual({
+      reading: functionFailed('ResourceLimitError', 'shading-function-bytes'),
+      bytes: first + reads * each,
+    });
+  });
+});
+
 // /A and /B both name the luminosity mask object 12, whose DeviceGray group 11 fills the 2 by 1 page at 0.5 and whose TR is `transfer`; each fails, so the red fill under /A, column 0, and under /B, column 1, are drawn unmasked.
 const maskedPage = (transfer: string) =>
   renderPage(
