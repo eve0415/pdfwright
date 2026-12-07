@@ -45,7 +45,6 @@ const IMAGE_LIMITS: ReadonlySet<string> = new Set([
   'max-row-bytes',
   'max-decode-steps',
   'max-scans',
-  'max-output-bytes',
   'max-render-bytes',
   'render-filter-stages',
 ]);
