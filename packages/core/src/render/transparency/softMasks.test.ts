@@ -545,18 +545,38 @@ describe('the render bytes a soft mask holds once the call ends', () => {
     expect(throwsAt(2)).toStrictEqual({ used: [0, 0], peak: [7048, 7048] });
   });
 
-  it('holds nothing after the processed bytes run out as the mask frame is set up', () => {
-    // From 3,369 to 3,618 bytes the call, the first on the document, runs out as the mask's frame charges the 1,000 pixels it fills, 250 bytes, after the frame has reserved its buffer and record, 4 × 1,000 + 1,024 bytes, beside the 1,000 + 1,024 the mask is kept in: the most held is 7,048.
-    const scene = observed(FULL_PAGE, { maxProcessedBytes: 3490 });
+  // The call, the first on the document, has charged 3,113 bytes when the mask begins. It charges 256 for the mask's frame before anything is reserved; 250 for the 1,000 pixels the frame fills, after the frame has reserved its buffer and record, 4 × 1,000 + 1,024 bytes, beside the 1,000 + 1,024 the mask is kept in, 7,048 held; and then 544 as the mask's group keeps its BBox clip, with nothing more held.
+  // So from 3,369 to 3,618 bytes it runs out as the mask's frame is set up, having charged 3,619 with the bytes it was refused; one byte under, it runs out at the frame's 256 bytes, holding nothing, and one byte over at the clip, having charged 4,163.
+  it.each([
+    [3368, 3369, 0],
+    [3369, 3619, 7048],
+    [3618, 3619, 7048],
+    [3619, 4163, 7048],
+  ])('holds nothing after the processed bytes run out at %i, charging %i with most held %i', (maxProcessedBytes, charged, peak) => {
+    const document = documentOf(FULL_PAGE);
+    const budget = createBudget([document]);
+    const memories: Array<RenderMemory> = [];
     let thrown: unknown;
     try {
-      scene.call();
+      budget.run(() =>
+        renderPageObserved(document, 0, { size: PPI_72, maxProcessedBytes }, memory => {
+          memories.push(memory);
+        }),
+      );
     } catch (error: unknown) {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(ResourceLimitError);
     expect(thrown).toStrictEqual(expect.objectContaining({ reason: 'max-processed-bytes' }));
-    expect({ used: scene.used(), peak: scene.peak() }).toStrictEqual({ used: [0], peak: [7048] });
+    expect({
+      charged: budget.processedBytes.spent,
+      used: memories.map(memory => memory.usedBytes),
+      peak: memories.map(memory => memory.peakBytes),
+    }).toStrictEqual({
+      charged,
+      used: [0],
+      peak: [peak],
+    });
   });
 
   it('holds nothing after a limit ends the page while the mask is kept and not yet dropped', () => {
