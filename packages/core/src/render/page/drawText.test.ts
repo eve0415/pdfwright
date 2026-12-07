@@ -932,24 +932,26 @@ describe('glyph outline limits', () => {
   });
 });
 
-describe('the fonts a page keeps while it uses more than 1,024', () => {
-  // 1,025 simple fonts, object 100 + i, each with no program and a Differences array of `length(i)` entries, shown in the order `order` names, each by one glyph.
-  const fontsShown = (length: (index: number) => number, order: ReadonlyArray<number>): LoadedDocument =>
-    pageDocument({
-      content: `BT ${order.map(index => `/F${String(index)} 1 Tf (A) Tj`).join(' ')} ET`,
-      fonts: Array.from({ length: 1025 }, (_, index) => `/F${String(index)} ${String(100 + index)} 0 R`).join(''),
-      box: '0 0 20 12',
-      objects: Array.from({ length: 1025 }, (_, index) => ({
-        number: 100 + index,
-        body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]/Encoding<</Differences[65${Array.from({ length: length(index) }, (_, name) => `/N${String(name)}`).join('')}]>>>>`,
-      })),
-    });
-  const range = (from: number, to: number): Array<number> => Array.from({ length: to - from }, (_, index) => from + index);
+const range = (from: number, to: number): Array<number> => Array.from({ length: to - from }, (_, index) => from + index);
+// The length of each font's Differences array: `first` for F0, `second` for F1 and 1 for every other.
+const lengths = (first: number, second: number) => (index: number) => (index === 0 ? first : index === 1 ? second : 1);
 
+// 1,025 simple fonts, object 100 + i, each with no program and a Differences array of `length(i)` entries, shown in the order `order` names, each by one glyph.
+const fontsShown = (length: (index: number) => number, order: ReadonlyArray<number>): LoadedDocument =>
+  pageDocument({
+    content: `BT ${order.map(index => `/F${String(index)} 1 Tf (A) Tj`).join(' ')} ET`,
+    fonts: Array.from({ length: 1025 }, (_, index) => `/F${String(index)} ${String(100 + index)} 0 R`).join(''),
+    box: '0 0 20 12',
+    objects: Array.from({ length: 1025 }, (_, index) => ({
+      number: 100 + index,
+      body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]/Encoding<</Differences[65${Array.from({ length: length(index) }, (_, name) => `/N${String(name)}`).join('')}]>>>>`,
+    })),
+  });
+
+describe('the fonts a page keeps while it uses more than 1,024', () => {
   it('reads again the font used least recently, the first of two fonts used alternately and not the last, once 1,025 fonts have been used', () => {
     // F0, F1, F0 and F1 make F0 the least recently used; F2 to F1024 fill the 1,024 kept, and F1024 drops F0, so that F1 stays kept and F0 is read again at the end. A font read again is charged the entries of its Differences array, 1 for a short array and 100 for a long one, so the page costs 99 more with F0 long than with F1 long; had F1 been dropped in its place, both pages would cost 2,906,676, the same.
     const used = [0, 1, 0, 1, ...range(2, 1025), 1, 0];
-    const lengths = (first: number, second: number) => (index: number) => (index === 0 ? first : index === 1 ? second : 1);
     expect([lengths(100, 1), lengths(1, 100)].map(length => charged(fontsShown(length, used)))).toStrictEqual([2_906_674, 2_906_575]);
   });
 });

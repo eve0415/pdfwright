@@ -2129,6 +2129,9 @@ const firstCharge = (inDevice: number): number =>
     return currentMeter().used - before;
   });
 
+// A DeviceCMYK fill with the operands of sc given.
+const cmykFill = (operands: string): string => `/DeviceCMYK cs ${operands} sc 0 0 1 1 re f `;
+
 describe('device mode', () => {
   it('converts device colours without the output intent: grey to equal levels, RGB as written and CMYK by NOTE 3 of 11.5.3', () => {
     // CMYK 0.5 0.2 0.1 0.25 is ((1 − 0.5) × 0.75, 0.8 × 0.75, 0.9 × 0.75) = (0.375, 0.6, 0.675), 95.6 153 172.1 of 255; 1 − min(1, C + K) would give 64 140 166.
@@ -2167,8 +2170,7 @@ describe('device mode', () => {
 
   it('converts a DeviceCMYK colour of fewer than four components with each component it lacks 0', () => {
     // sc and scn pass the converter the operands they were given. Each prefix of 0.2 0.4 0.6 lacks one more component, which is 0 and not 1: C 0.2 alone is (0.8, 1, 1), and a K of 1 would leave no white.
-    const fill = (operands: string): string => `/DeviceCMYK cs ${operands} sc 0 0 1 1 re f `;
-    expect(deviceFills(['', '0.2', '0.2 0.4', '0.2 0.4 0.6', '0.2 0.4 0.6 0.5'].map(fill).join(''))).toStrictEqual([
+    expect(deviceFills(['', '0.2', '0.2 0.4', '0.2 0.4 0.6', '0.2 0.4 0.6 0.5'].map(cmykFill).join(''))).toStrictEqual([
       [255, 255, 255],
       [204, 255, 255],
       [204, 153, 255],
