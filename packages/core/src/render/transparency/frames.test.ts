@@ -1026,7 +1026,14 @@ describe('limits', () => {
   it('draws that page at maxProcessedBytes 3,844, the least that composites the group back', () => {
     const scene = rendered(painted, { size: PPI_72, maxProcessedBytes: 3844 });
     const page = scene.render();
-    expect({ warnings: page.warnings, held: scene.held() }).toStrictEqual({ warnings: [], held: [0] });
+    // The fill 2 2 10 6 re covers columns 2 to 11 and, the y axis flipped on a page 12 pixels tall, rows 12 − 8 = 4 to 12 − 2 − 1 = 9. Its red, opaque in the group's buffer, is composited onto white at round(0.5 × 255) = 128: green and blue 255 × (255 − 128) / 255 = 127.
+    const blank = across([20, WHITE]);
+    const inside = across([2, WHITE], [10, [255, 127, 127, 255]], [8, WHITE]);
+    expect({ rows: rowsOf(page), warnings: page.warnings, held: scene.held() }).toStrictEqual({
+      rows: [...Array.from({ length: 4 }, () => blank), ...Array.from({ length: 6 }, () => inside), ...Array.from({ length: 2 }, () => blank)],
+      warnings: [],
+      held: [0],
+    });
   });
 
   // A page of 2 by 1 pixels that draws `count` forms, each a transparency group at ca 254 / 255, each drawing the next, the last drawing red over both pixels.
