@@ -2141,6 +2141,18 @@ describe('device mode', () => {
     ).toStrictEqual([C1_SYNTHETIC, [170, 97, 218]]);
   });
 
+  it('converts a DeviceCMYK colour of fewer than four components with each component it lacks 0', () => {
+    // sc and scn pass the converter the operands they were given. Each prefix of 0.2 0.4 0.6 lacks one more component, which is 0 and not 1: C 0.2 alone is (0.8, 1, 1), and a K of 1 would leave no white.
+    const fill = (operands: string): string => `/DeviceCMYK cs ${operands} sc 0 0 1 1 re f `;
+    expect(deviceFills(['', '0.2', '0.2 0.4', '0.2 0.4 0.6', '0.2 0.4 0.6 0.5'].map(fill).join(''))).toStrictEqual([
+      [255, 255, 255],
+      [204, 255, 255],
+      [204, 153, 255],
+      [204, 153, 102],
+      [102, 77, 51],
+    ]);
+  });
+
   it('clamps each CMYK component to 0 to 1 before it multiplies them', () => {
     // C 2 and K 2 clamp to 1 and give black; multiplied as written, (1 − 2)(1 − 2) would give red 1.
     expect(deviceFills('2 0 0 2 k 0 0 1 1 re f 1.5 -0.5 0.3 rg 0 0 1 1 re f')).toStrictEqual([
