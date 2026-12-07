@@ -164,6 +164,9 @@ describe('TransferTables.read of a function', () => {
 const refusal = (objects: ReadonlyArray<TestObject>, value: PdfDirectObject): TransferReading =>
   charged(new TransferTables(documentOver(objects)), value).reading;
 
+// What a kept error counts: 256 bytes and two for each character of its message and stack.
+const errorBytes = (error: unknown): number => (error instanceof Error ? 256 + 2 * (error.message.length + (error.stack?.length ?? 0)) : Number.NaN);
+
 // Reads `value`, which must throw, in an operation of its own, and gives the error with the processed bytes the read charged.
 const thrownBy = (tables: TransferTables, value: PdfDirectObject): { readonly error: unknown; readonly bytes: number } =>
   inOperation(() => {
@@ -238,6 +241,7 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
     expect(cycle.error).toBeInstanceOf(ResourceLimitError);
     expect(cycle.error).toStrictEqual(expect.objectContaining({ reason: 'function-cycle' }));
     expect(tables.size).toBe(3);
+    expect(tables.keptBytes).toBe(errorBytes(unsupported.error) + errorBytes(syntax.error) + errorBytes(cycle.error));
     expect([100, 101, 102].map(number => thrownBy(tables, pdfReference(number, 0)))).toStrictEqual([
       { error: unsupported.error, bytes: 0 },
       { error: syntax.error, bytes: 0 },
@@ -417,6 +421,16 @@ describe('the transfer tables kept', () => {
     expect(tables.size).toBe(1);
   });
 
+  it('leaves the refusal of a direct function read again out of the kept tables beside it', () => {
+    const tables = new TransferTables(documentOver([NO_OUTPUT, ...functions]));
+    charged(tables, pdfReference(100, 0));
+    charged(tables, pdfReference(101, 0));
+    const refusedFunction = failingStitch(0);
+    const first = charged(tables, refusedFunction);
+    expect(charged(tables, refusedFunction)).toStrictEqual({ reading: first.reading, bytes: 0 });
+    expect([tables.size, tables.keptBytes]).toStrictEqual([2, 1024]);
+  });
+
   it('drops the refusals of direct functions when the document objects are edited', () => {
     const internals = documentOver([NO_OUTPUT, ...functions]);
     const tables = new TransferTables(internals);
@@ -442,7 +456,8 @@ describe('the transfer tables kept', () => {
     expect(after.bytes).toBe(11 + 256 * 288);
     expect(tableOf(after.reading)).toStrictEqual(tableOf(other.reading));
     expect(tableOf(after.reading)).not.toStrictEqual(tableOf(before.reading));
-    expect(tables.size).toBe(1);
+    // The two tables kept before the edit no longer count: only the one read since, at 512 bytes.
+    expect([tables.size, tables.keptBytes]).toStrictEqual([1, 512]);
     expect(charged(tables, pdfReference(101, 0)).bytes).toBe(11 + 256 * 288);
   });
 });
