@@ -434,8 +434,8 @@ const AFTER: ReadonlyArray<Pixel> = [RED, RED, red(153), red(51), WHITE, WHITE];
 
 describe('masks that fail as they begin', () => {
   it.each([
-    // FunctionType 7 is no function type, an error that carries no reason.
-    ['of no function type', '<</FunctionType 7/Domain[0 1]>>', undefined],
+    // FunctionType 7 is no function type, an error that carries no reason, so the mask fails for its TR.
+    ['of no function type', '<</FunctionType 7/Domain[0 1]>>', 'soft-mask-transfer'],
     // The calculator program has a brace too many, which building the function rejects.
     ['whose program cannot be parsed', streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ 1 } }'), 'calculator-syntax'],
     // The calculator program leaves no output, which evaluating it at 0 rejects.
@@ -449,15 +449,50 @@ describe('masks that fail as they begin', () => {
     expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), reason)]);
   });
 
+  it.each([
+    // A number is neither a name nor a function.
+    ['a number', '5'],
+    // A function of two inputs, where Table 144 asks for one.
+    ['a function of two inputs', '<</FunctionType 2/Domain[0 1 0 1]/C0[0]/C1[1]/N 1>>'],
+  ])('draws the paints unmasked, failing the mask for its TR, when TR is %s', (_, transfer) => {
+    const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R/TR 130 0 R>>>>', [
+      form(102, inSpace('/DeviceGray'), '0.6 g 0 0 6 1 re f'),
+      { number: 130, body: transfer },
+    ]);
+    expect(pixelsOf(page)).toStrictEqual(AFTER);
+    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-transfer')]);
+  });
+
+  it.each([
+    ['an image', '/Type/XObject/Subtype/Image/Width 6/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8'],
+    ['a name other than Form', '/Type/XObject/Subtype/PS'],
+    ['not a name', '/Type/XObject/Subtype 1'],
+  ])('draws the paints unmasked, failing the mask for its group, when G has a Subtype that is %s', (_, dictionary) => {
+    // The data fills the whole row at 0.6, so a mask read from it as content would leave every column of the red fill at 153.
+    const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', [{ number: 102, body: streamBody(`${dictionary}/BBox[0 0 6 1]`, '0.6 g 0 0 6 1 re f') }]);
+    expect(pixelsOf(page)).toStrictEqual(AFTER);
+    expect(page.warnings).toStrictEqual([warned(failed('102 0 R'), 'soft-mask-group')]);
+  });
+
+  it('masks the paints through a G with no Subtype, read as a form', () => {
+    const page = render({
+      content: `/Sm gs ${RED_FILL}`,
+      resources: `/ExtGState<<${SM}>>`,
+      objects: [{ number: 101, body: streamBody(`/Type/XObject/BBox[0 0 6 1]${inSpace('/DeviceGray')}`, '0.6 g 0 0 3 1 re f 0.2 g 3 0 1 1 re f') }],
+    });
+    expect(pixelsOf(page)).toStrictEqual(MASKED_RED);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
   it("draws the paints unmasked when the group's Group dictionary cannot be read", () => {
-    // Object 140 ends before its dictionary does: the content interpreter reports it, and reading it again as the mask begins throws a ParseError that carries no reason, so the mask fails.
+    // Object 140 ends before its dictionary does: the content interpreter reports it, and reading it again as the mask begins throws a ParseError that carries no reason, so the mask fails for its group.
     const page = after('/Bad<</SMask<</S/Luminosity/G 102 0 R>>>>', [
       form(102, '/Group 140 0 R', '0.6 g 0 0 6 1 re f'),
       { number: 140, body: '<</S/Transparency/CS' },
     ]);
     expect(pixelsOf(page)).toStrictEqual(AFTER);
     expect(page.warnings).toStrictEqual([
-      warned(failed('102 0 R')),
+      warned(failed('102 0 R'), 'soft-mask-group'),
       { kind: 'content-unreadable', detail: 'an object cannot be read: unexpected keyword endobj' },
     ]);
   });

@@ -36,7 +36,7 @@ export type RenderWarningKind =
   | 'annotation-not-drawn'
   | 'warnings-truncated';
 
-/** Something renderPage drew otherwise than the page describes, or did not draw: its kind, a detail for a person, and for a colour warning the reason of the error behind it, where it carries one, or `color-space-bytes` for a `colour-space-unreadable` space refused because it counts more than the colour resolver's bound, with no error behind it, for `paint-not-drawn` the limit or error reason that skipped the object, for `clip-approximated` the limit that made the clip approximated, or for `annotation-not-drawn` the reason its appearance is not drawn as it stands. */
+/** Something renderPage drew otherwise than the page describes, or did not draw: its kind, a detail for a person, and for a colour warning the reason of the error behind it, where it carries one, or `color-space-bytes` for a `colour-space-unreadable` space refused because it counts more than the colour resolver's bound, with no error behind it, for `paint-not-drawn` the limit or error reason that skipped the object, for `clip-approximated` the limit that made the clip approximated, for `transparency-approximated` of a soft mask that failed the limit or error reason behind it, else `soft-mask-group` for a mask group that is not a form XObject or whose Group dictionary cannot be read and `soft-mask-transfer` for a TR that cannot be used, or for `annotation-not-drawn` the reason its appearance is not drawn as it stands. */
 export interface RenderWarning {
   readonly kind: RenderWarningKind;
   readonly detail: string;
