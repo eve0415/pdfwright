@@ -260,7 +260,7 @@ export class Frames {
     parent.dirty = union(parent.dirty, area);
   }
 
-  // Composites one band: into the page as before when the page is the innermost buffer and no mask applies, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.
+  // Composites one band: into the page through the page kernels when the page is the innermost buffer and no mask applies, else into the innermost buffer over the band cut to its box, and to the mask's box where the mask is 0 outside it, extending the buffer's dirty area.
   private route(band: Bounds, onPage: () => void, inFrame: (raster: Raster, mask: CoverageMask | undefined) => void): void {
     const { frame, paintMask: mask } = this;
     if (frame.kind === 'page' && mask === undefined) {
