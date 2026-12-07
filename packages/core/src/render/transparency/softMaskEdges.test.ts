@@ -3,6 +3,7 @@ import type { RenderedPage } from '../renderPage.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
@@ -156,4 +157,22 @@ describe('soft masks at the page edge', () => {
       expect(masked.warnings).toStrictEqual([]);
     },
   );
+
+  // The page is 10.8 points wide, so its last pixel column, x 10 to 11, lies partly outside it. A clip from x 10.85 to 10.95 leaves no pixel of the page, as one from x 20.85 to 20.95 does, so the mask set under either is built over no pixel and the fill under it draws nothing: the two pages charge the same processed bytes. Looked up under the page's whole pixels, as the mask's own group is, the first clip would hold part of column 10 and build the mask there.
+  it('looks the clip in force at a gs up under the page edge, not under its whole pixels', () => {
+    const drawn = (left: string) => {
+      const document = loadDocument(
+        textPdfBytes({
+          pages: [{ content: `${left} 0 0.1 5 re W n /Sm gs ${RED_FILL}`, mediaBox: MEDIA_BOX.mediaBox, resources: STATES }],
+          objects: [WHITE_MASK],
+        }),
+      );
+      const budget = createBudget([document]);
+      const page = budget.run(() => renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } }));
+      return { rgba: page.rgba, warnings: page.warnings, spent: budget.processedBytes.spent };
+    };
+    const near = drawn('10.85');
+    expect(near.rgba).toStrictEqual(render('', MEDIA_BOX.mediaBox, '', 72, 'paper').rgba);
+    expect(near).toStrictEqual(drawn('20.85'));
+  });
 });
