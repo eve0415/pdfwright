@@ -5,6 +5,7 @@ import type { WorkMeter } from '../error/workBudget.ts';
 import type { CodespaceBudget } from '../font/cmap/cmap.ts';
 import type { FontGlyph, FontModel, FontString } from '../font/fontModel.ts';
 import type { PdfStream } from '../font/fontValues.ts';
+import type { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import type { PdfDirectObject, PdfObject, PdfReference } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 import type { IrregularToken } from '../parse/lexer.ts';
@@ -26,7 +27,7 @@ import { shownValue } from '../error/shownValue.ts';
 import { decodedBytes, dictionaryOf, latin1, numberOf, numbersOf } from '../font/fontValues.ts';
 import { FontCache, fontKey, fontResourceOwner, graphicsStateFontOwner, pageResourcesOwner } from '../font/loadFont.ts';
 import { nameIs } from '../object/nameBytes.ts';
-import { nullEntriesOf, PdfDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
+import { nullEntriesOf, parsedDictionaryEntries, repeatsKeys, storesNull } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 import { streamSpans } from '../object/streamBytes.ts';
 import { annotationFlags } from '../resourceGraph/annotationFlags.ts';
@@ -898,6 +899,9 @@ const INLINE_KEYS: ReadonlyMap<string, string> = new Map([
   ['I', 'Interpolate'],
   ['W', 'Width'],
 ]);
+
+// The bytes of the longest abbreviation, BPC.
+const LONGEST_INLINE_KEY = 3;
 
 // 7.8.3, Table 33: what each resource category holds.
 const RESOURCE_KINDS: ReadonlyMap<string, ReadonlyArray<PdfObject['kind']>> = new Map<string, ReadonlyArray<PdfObject['kind']>>([
@@ -3528,17 +3532,18 @@ class Interpreter {
   }
 }
 
-// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays.
+// An inline image with its parameters under their full key names (Table 93), copied, since the reader reuses its operand arrays. A key the table does not abbreviate keeps its own bytes, which need not make a name a writer may write (7.3.5, Annex C, Table C.1), so that such a key is ignored as any unknown key is.
 const inlineShape = (image: InlineImage<StreamBytes>): DrawShape => {
   const entries: Array<readonly [Uint8Array, PdfDirectObject]> = [];
   for (let index = 0; index + 1 < image.parameters.length; index += 2) {
     const key = image.parameters[index];
     const value = image.parameters[index + 1];
     if (key?.kind === 'name' && value !== undefined && value.kind !== 'stray-delimiter') {
-      entries.push([pdfName(INLINE_KEYS.get(latin1(key.bytes)) ?? latin1(key.bytes)).bytes, value]);
+      const full = key.bytes.length <= LONGEST_INLINE_KEY ? INLINE_KEYS.get(latin1(key.bytes)) : undefined;
+      entries.push([full === undefined ? key.bytes.slice() : pdfName(full).bytes, value]);
     }
   }
-  return { kind: 'inline-image', image: { ...image, parameters: [...image.parameters] }, parameters: new PdfDictionaryEntries(entries) };
+  return { kind: 'inline-image', image: { ...image, parameters: [...image.parameters] }, parameters: parsedDictionaryEntries(entries) };
 };
 
 interface PageResources {
