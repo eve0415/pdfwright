@@ -15,7 +15,7 @@ import { deflateZlib } from '../../flate/deflate.ts';
 import { PdfDictionaryEntries } from '../../object/pdfDictionaryEntries.ts';
 import { pdfArray, pdfDictionary, pdfInteger, pdfLiteralString, pdfName, pdfReference, pdfString } from '../../object/pdfObject.ts';
 import { inOperation } from '../../testing/inOperation.ts';
-import { streamBody } from '../../testing/pdfBuilder.ts';
+import { latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { chargedFunction } from '../colour/renderColour.ts';
 import { renderPage } from '../renderPage.ts';
@@ -613,6 +613,25 @@ describe('what building a transfer function may count', () => {
       reading: functionFailed('ResourceLimitError', 'shading-function-bytes'),
       bytes: 4_194_304 + 1 - 3072 + 2 * compressed.length + 1 + 1,
     });
+  });
+});
+
+describe('what building a transfer function from a stream whose decoded samples pass what the build has left charges', () => {
+  // Object 100 is a Flate sampled function of 4 MiB of zeros, 4,194,304 samples of a byte each, read by reference: its object counts a few thousand bytes of the 4 MiB the build may count, and what its filter writes passes what is left.
+  const SAMPLES = 4_194_304;
+  const flated: TestObject = {
+    number: 100,
+    body: streamBody(
+      `/FunctionType 0/Domain[0 1]/Range[0 1]/Size[${String(SAMPLES)}]/BitsPerSample 8/Filter/FlateDecode`,
+      latin1Text(deflateZlib(new Uint8Array(SAMPLES))),
+    ),
+  };
+
+  it('refuses it with shading-function-bytes after charging what its object counts and the bytes the filter wrote before the refusal, once', () => {
+    const tables = new TransferTables(documentOver([flated]));
+    const first = charged(tables, pdfReference(100, 0));
+    expect(first).toStrictEqual({ reading: functionFailed('ResourceLimitError', 'shading-function-bytes'), bytes: 4_198_320 });
+    expect(charged(tables, pdfReference(100, 0))).toStrictEqual({ reading: first.reading, bytes: 0 });
   });
 });
 
