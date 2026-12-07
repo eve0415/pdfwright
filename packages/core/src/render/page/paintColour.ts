@@ -307,7 +307,7 @@ export class PaintColours {
   }
 
   /**
-   * The colour space at `index` of a paint in sRGB, or undefined when it paints nothing: a space that resolves to none or cannot be read, a Pattern space with no pattern or one that is neither a tiling nor a shading pattern.
+   * The colour space at `index` of a paint in sRGB, or undefined when it paints nothing: a space that resolves to none, is left out or cannot be read, a Pattern space with no pattern or one that is neither a tiling nor a shading pattern.
    * A pattern warning's subject is the pattern's reference, or for a pattern that is not an indirect object the content stream that holds the paint.
    */
   colourOf(event: PaintEvent, index: number): Srgb | undefined {

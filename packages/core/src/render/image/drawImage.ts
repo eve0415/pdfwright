@@ -444,9 +444,9 @@ const makeConverter = (page: PageRender, plan: ImagePlan, space: ColourConverter
 const readingBytes = (cells: number, channels: number, samples: number, packedRow: number): number =>
   BoxReducer.bytes(cells, channels) + samples * (channels + 8) + 2 * packedRow;
 
-// Whether a soft mask's ColorSpace, resolved as `resolved`, has one component whose samples are values rather than indices into a lookup; a space that paints nothing, such as a Separation space whose colorant is None or a DeviceN space of one None colorant, has its components as every such space does (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5).
+// Whether a soft mask's ColorSpace, resolved as `resolved`, has one component whose samples are values rather than indices into a lookup; a space that paints nothing, such as a Separation space whose colorant is None or a DeviceN space of one None colorant, and a space whose colorants are left out, have their components as every such space does (ISO 32000-1:2008, 8.6.6.4 and 8.6.6.5), so that a soft mask is read alike whichever colorants are left out.
 const oneComponent = (resolved: RenderSpace): boolean =>
-  (resolved.kind === 'colour' || resolved.kind === 'none') && resolved.components === 1 && !resolved.readsIndices;
+  (resolved.kind === 'colour' || resolved.kind === 'none' || resolved.kind === 'omitted') && resolved.components === 1 && !resolved.readsIndices;
 
 /**
  * Draws an image (ISO 32000-1:2008, 8.9), an inline image (8.9.7) or a stencil mask (8.9.6.2) through `toDevice`.
@@ -524,7 +524,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
       placeholder(page, toDevice, alpha);
       return;
     }
-    // A space that cannot be read is warned of by the resolver; a None Separation paints nothing (8.6.6.4), nor does a Pattern space, which no image may use.
+    // A space that cannot be read is warned of by the resolver; a None Separation paints nothing (8.6.6.4), nor does a space whose colorants are left out or a Pattern space, which no image may use.
     if (resolved.kind !== 'colour') {
       return;
     }
