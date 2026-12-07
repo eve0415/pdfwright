@@ -20,30 +20,50 @@ export const KEPT_TRANSFER_BYTES = 4_194_304;
 /** What a kept table is counted as holding besides its key: the table of 256 bytes, the entry and a key that is a reference. */
 export const TRANSFER_TABLE_BYTES = 512;
 
-/** What a kept refusal or error is counted as holding besides its key and its text, which counts two bytes a character. */
+/** What a kept refusal is counted as holding, the entry and a key that is a reference included: the same for each, since a refusal holds only names the library defines and no text read from the document or from an error's message. */
 export const TRANSFER_FAILURE_BYTES = 256;
 
-// What reading a transfer function gave: its table or its refusal, or the error that building it threw, which a read of it again throws again; and the bytes the entry is counted as holding.
-type Kept =
-  | { readonly kind: 'read'; readonly reading: TransferReading; readonly bytes: number }
-  | { readonly kind: 'thrown'; readonly error: Error; readonly bytes: number };
+// What reading a transfer function gave and the bytes the entry is counted as holding.
+interface Kept {
+  readonly reading: TransferReading;
+  readonly bytes: number;
+}
 
-// Errors that mean the function cannot be used, whatever the call goes on to do.
-const isFunctionFailure = (error: unknown): error is Error =>
+// The errors a function's build or evaluation fails with that mean the function cannot be used, whatever the call goes on to do.
+type FunctionFailure = ParseError | UnsupportedFeatureError | ResourceLimitError | InvalidArgumentError;
+
+const isFunctionFailure = (error: unknown): error is FunctionFailure =>
   error instanceof ParseError || error instanceof UnsupportedFeatureError || (error instanceof ResourceLimitError && FUNCTION_LIMITS.has(error.reason));
 
-// The bytes `texts` count, two a character.
-const textBytes = (...texts: ReadonlyArray<string | undefined>): number => texts.reduce((sum, text) => sum + 2 * (text?.length ?? 0), 0);
+// The refusal of a function that failed with `error`: the error's class name and its reason, and nothing of its message or stack.
+const failed = (error: FunctionFailure): TransferReading => ({
+  kind: 'refused',
+  why: 'function-failed',
+  errorClass:
+    error instanceof ParseError
+      ? 'ParseError'
+      : error instanceof UnsupportedFeatureError
+        ? 'UnsupportedFeatureError'
+        : error instanceof ResourceLimitError
+          ? 'ResourceLimitError'
+          : 'InvalidArgumentError',
+  reason: error.reason,
+});
 
 /** The table of the identity transfer function: each byte maps to itself. */
 const IDENTITY: Uint8Array = Uint8Array.from({ length: 256 }, (_, index) => index);
 
 /**
- * What a soft mask's TR (ISO 32000-1:2008, 11.6.5.2, Table 144) gives: a table of 256 bytes, the transfer function applied to each byte k read as k / 255, with `named` set when TR is a name other than Identity and Default, read as the identity; or why it cannot be used, with the reason of the error behind it where there is one.
+ * What a soft mask's TR (ISO 32000-1:2008, 11.6.5.2, Table 144) gives: a table of 256 bytes, the transfer function applied to each byte k read as k / 255, with `named` set when TR is a name other than Identity and Default, read as the identity; or why it cannot be used: `not-a-function` for a value that is neither a name nor a function, `inputs` for a function that takes other than one input, and `function-failed` for a function whose build or evaluation failed, with the class name of the error and its reason, where it carries one.
  */
 export type TransferReading =
   | { readonly kind: 'table'; readonly table: Uint8Array; readonly named: boolean }
-  | { readonly kind: 'refused'; readonly why: string; readonly reason: string | undefined };
+  | {
+      readonly kind: 'refused';
+      readonly why: 'not-a-function' | 'inputs' | 'function-failed';
+      readonly errorClass: 'ParseError' | 'UnsupportedFeatureError' | 'ResourceLimitError' | 'InvalidArgumentError' | undefined;
+      readonly reason: string | undefined;
+    };
 
 // A function's output as a byte: clamped to 0 to 1, a value that is not a number read as 0, and rounded.
 const outputByte = (value: number | undefined): number => {
@@ -52,15 +72,15 @@ const outputByte = (value: number | undefined): number => {
 };
 
 /**
- * The transfer tables of one renderPage call: a soft mask's TR read as a table of 256 bytes, built once for each transfer function and kept, so that a mask set again with the same TR builds and charges nothing. A function that cannot be used is kept as well, as its refusal or the error that building it threw, so that a mask set again with it is refused again, or throws the same error, without building or charging anything.
- * A table, and the refusal or error of a function that is an indirect object, is kept by the function's reference, and a table of a direct function by its parsed object, which the entry keeps alive while it is kept. A table is counted at TRANSFER_TABLE_BYTES (512), and one kept by a direct function also at what that function's object is counted as holding (`countedObject`); a refusal at TRANSFER_FAILURE_BYTES (256) and two bytes for each character of its text and reason, and an error at 256 and two bytes for each character of its message and stack, read once so that it holds a string rather than the frames it was thrown through. At most KEPT_TRANSFER_TABLES (256) of these entries are kept, counted at KEPT_TRANSFER_BYTES (4 MiB) at most together, the least recently used dropped first past either bound, and an entry that alone counts more than 4 MiB is not kept, so that a direct function that large is built and charged again at each read.
- * The refusal or error of a direct function is kept apart, under its parsed object in a WeakMap, which does not keep the object alive: it is held only while something else holds that object, such as the document's objects or a graphics state, and it counts against neither bound. Everything kept is dropped when the document's objects are edited, and when the call ends with the cache.
+ * The transfer tables of one renderPage call: a soft mask's TR read as a table of 256 bytes, built once for each transfer function and kept, so that a mask set again with the same TR builds and charges nothing. A function that cannot be used is kept as well, as its refusal, so that a mask set again with it is refused again, with the same reading, without building or charging anything. A refusal holds the kind of refusal, the class name of the error behind it and that error's reason, never the error itself, its message or its stack.
+ * A table, and the refusal of a function that is an indirect object, is kept by the function's reference, and a table of a direct function by its parsed object, which the entry keeps alive while it is kept. A table is counted at TRANSFER_TABLE_BYTES (512), and one kept by a direct function also at what that function's object is counted as holding (`countedObject`); a refusal at TRANSFER_FAILURE_BYTES (256), whatever its function or error. At most KEPT_TRANSFER_TABLES (256) of these entries are kept, counted at KEPT_TRANSFER_BYTES (4 MiB) at most together, the least recently used dropped first past either bound, and an entry that alone counts more than 4 MiB is not kept, so that a direct function that large is built and charged again at each read.
+ * The refusal of a direct function is kept apart, under its parsed object in a WeakMap, which does not keep the object alive: it is held only while something else holds that object, such as the document's objects or a graphics state, and it counts against neither bound, each refusal being of the same fixed size. Everything kept is dropped when the document's objects are edited, and when the call ends with the cache.
  */
 export class TransferTables {
   private readonly document: DocumentInternals;
   private tables = new Map<PdfObject | string, Kept>();
-  // The refusal or error of each direct function read, by its parsed object.
-  private failures = new WeakMap<PdfObject, Kept>();
+  // The refusal of each direct function read, by its parsed object.
+  private failures = new WeakMap<PdfObject, TransferReading>();
   private heldBytes = 0;
   private revision: number;
 
@@ -69,7 +89,7 @@ export class TransferTables {
     this.revision = document.objects.objectRevision;
   }
 
-  /** The entries kept by reference or counted, which leave out the refusals and errors of direct functions. */
+  /** The entries kept by reference or counted, which leave out the refusals of direct functions. */
   get size(): number {
     return this.tables.size;
   }
@@ -80,8 +100,8 @@ export class TransferTables {
   }
 
   /**
-   * Reads TR: absent or any name is the identity (Identity and Default name it, and any other is read as it, with `named` set); a function object of one input (7.10) is evaluated at the 256 inputs k / 255, its first output taken, clamped to 0 to 1 and rounded to a byte. A value of another kind, a function that takes other than one input and an evaluation that fails are refused.
-   * Building a function charges what the colour resolver charges for building a tint transform (`chargedFunction`), and its 256 evaluations what the content interpreter charges for as many, all before the first runs, so that a function that fails at any of them has paid for all; an evaluation that fails charges FAILED_EVALUATION_BYTES more. A function that takes other than one input is evaluated and charged for none. A function read again while its entry is kept charges nothing. What dereferencing TR or building the function throws propagates: a ParseError or UnsupportedFeatureError for an object that cannot be read or used, a ResourceLimitError for a function limit or the operation's budget; each but the last is kept for the function, whose next read throws it again.
+   * Reads TR: absent or any name is the identity (Identity and Default name it, and any other is read as it, with `named` set); a function object of one input (7.10) is evaluated at the 256 inputs k / 255, its first output taken, clamped to 0 to 1 and rounded to a byte. A value of another kind, a function that takes other than one input and a function whose build or evaluation fails are refused.
+   * Building a function charges what the colour resolver charges for building a tint transform (`chargedFunction`), and its 256 evaluations what the content interpreter charges for as many, all before the first runs, so that a function that fails at any of them has paid for all; an evaluation that fails charges FAILED_EVALUATION_BYTES more. A function that takes other than one input is evaluated and charged for none. A function read again while its entry is kept charges nothing. A function whose build or evaluation throws a ParseError or UnsupportedFeatureError, a ResourceLimitError for a function limit, or, from an evaluation, an InvalidArgumentError, is refused with `function-failed`, and that refusal kept for it, so that its first read and every later one give the same reading. Any other error, such as the operation's budget ending or what dereferencing TR throws, propagates and keeps nothing.
    */
   read(value: PdfDirectObject | undefined): TransferReading {
     const { document } = this;
@@ -93,7 +113,7 @@ export class TransferTables {
       return { kind: 'table', table: IDENTITY, named: !nameIs(object.bytes, 'Identity') && !nameIs(object.bytes, 'Default') };
     }
     if (object.kind !== 'dictionary' && object.kind !== 'stream') {
-      return { kind: 'refused', why: 'its TR is neither a name nor a function', reason: undefined };
+      return { kind: 'refused', why: 'not-a-function', errorClass: undefined, reason: undefined };
     }
     if (document.objects.objectRevision !== this.revision) {
       this.revision = document.objects.objectRevision;
@@ -103,16 +123,16 @@ export class TransferTables {
     }
     const direct = value === undefined || value.kind !== 'reference';
     const key = direct ? object : `${String(value.objectNumber)} ${String(value.generation)}`;
-    const failed = direct ? this.failures.get(object) : undefined;
-    const known = failed ?? this.tables.get(key);
+    const refusal = direct ? this.failures.get(object) : undefined;
+    if (refusal !== undefined) {
+      return refusal;
+    }
+    const known = this.tables.get(key);
     if (known !== undefined) {
       // Most recently used last.
-      if (failed === undefined && this.tables.size > 1) {
+      if (this.tables.size > 1) {
         this.tables.delete(key);
         this.tables.set(key, known);
-      }
-      if (known.kind === 'thrown') {
-        throw known.error;
       }
       return known.reading;
     }
@@ -123,23 +143,14 @@ export class TransferTables {
       if (!isFunctionFailure(error)) {
         throw error;
       }
-      // The stack read once, so that the error holds it as a string.
-      const { stack } = error;
-      const kept = stack === undefined ? error : Object.assign(error, { stack });
-      const entry: Kept = { kind: 'thrown', error: kept, bytes: TRANSFER_FAILURE_BYTES + textBytes(error.message, stack) };
-      if (direct) {
-        this.failures.set(object, entry);
-      } else {
-        this.keep(key, entry);
-      }
-      throw error;
+      built = failed(error);
     }
     if (built.kind === 'table') {
-      this.keep(key, { kind: 'read', reading: built, bytes: TRANSFER_TABLE_BYTES + (direct ? countedObject(object).bytes : 0) });
+      this.keep(key, { reading: built, bytes: TRANSFER_TABLE_BYTES + (direct ? countedObject(object).bytes : 0) });
     } else if (direct) {
-      this.failures.set(object, { kind: 'read', reading: built, bytes: 0 });
+      this.failures.set(object, built);
     } else {
-      this.keep(key, { kind: 'read', reading: built, bytes: TRANSFER_FAILURE_BYTES + textBytes(built.why, built.reason) });
+      this.keep(key, { reading: built, bytes: TRANSFER_FAILURE_BYTES });
     }
     return built;
   }
@@ -163,7 +174,7 @@ export class TransferTables {
   private build(value: PdfObject): TransferReading {
     const { fn, cost } = chargedFunction(this.document, value);
     if (fn.domain.length !== 2) {
-      return { kind: 'refused', why: `its TR takes ${String(fn.domain.length / 2)} inputs, not 1`, reason: undefined };
+      return { kind: 'refused', why: 'inputs', errorClass: undefined, reason: undefined };
     }
     const meter = currentMeter();
     // The 256 evaluations are charged before the first runs, so that a function that fails at its first has paid for the table it was to give.
@@ -179,11 +190,7 @@ export class TransferTables {
           throw error;
         }
         meter.charge(FAILED_EVALUATION_BYTES);
-        return {
-          kind: 'refused',
-          why: `its TR cannot be evaluated: ${error.message}`,
-          reason: 'reason' in error && typeof error.reason === 'string' ? error.reason : undefined,
-        };
+        return failed(error);
       }
     }
     return { kind: 'table', table, named: false };
