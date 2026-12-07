@@ -146,6 +146,26 @@ describe('the fonts whose entries a TextDrawer keeps', () => {
     expect(kept).toStrictEqual([range(0, 1024).map(fillerKey), [...range(1, 1024), 0].map(fillerKey), [...range(2, 1024), 0, 1024].map(fillerKey)]);
   });
 
+  it('keeps the order of use when a font is drawn again after another font is made, and when the font last used is drawn again', () => {
+    const { source } = documentOf(3, []);
+    const orders = drawing(source, [100, 101, 102], undefined, (draw, drawer) => {
+      draw(100);
+      draw(101);
+      // Font 100 moves behind 101, and font 102 is made behind it; drawing 100 again must move it behind 102, though it was the last font drawn before 102 was made.
+      draw(100);
+      draw(102);
+      draw(100);
+      const behind = drawer.keptFonts;
+      // Drawing the last font again changes nothing.
+      draw(100);
+      return [behind, drawer.keptFonts];
+    });
+    expect(orders).toStrictEqual([
+      [fillerKey(1), fillerKey(2), fillerKey(0)],
+      [fillerKey(1), fillerKey(2), fillerKey(0)],
+    ]);
+  });
+
   it('charges an entry made while 1,024 are kept 1 for each entry of its Differences array, and one made beside fewer nothing', () => {
     const { source } = documentOf(1024, [DIFFERENCES]);
     const fonts = [...range(0, 1024).map(index => 100 + index), 30];
