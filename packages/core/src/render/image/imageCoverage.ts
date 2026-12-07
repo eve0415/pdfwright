@@ -124,29 +124,39 @@ export const imageBand = (page: PageRender, toDevice: Matrix): Bounds => {
 const PROJECTION_ROUNDING = 1 / 1_099_511_627_776;
 
 /**
- * Whether the unit square `toDevice` maps may cover a pixel of `band`, the pixels imageBand gives, which bounds the square's box: false only when the line along one of the square's sides separates the square from the band by more than `tolerance` device pixels (gridTolerance), the separating axis test of two convex shapes, whose other axes, the band's sides, imageBand has tested. Each side is compared with a margin of the tolerance, by which coverage moves a position onto a grid line, and of the rounding of the projections, so that a square that may reach the band counts as meeting it; a projection that overflows or is not a number separates nothing.
+ * Whether the unit square `toDevice` maps may cover a pixel of `band`, the pixels imageBand gives, which bounds the square's box: false only when the line along one of the square's sides separates the square from the band by more than `tolerance` device pixels (gridTolerance), the separating axis test of two convex shapes, whose other axes, the band's sides, imageBand has tested. Each side is compared with a margin of the tolerance, by which coverage moves a position onto a grid line, and of the rounding of the projections, so that a square that may reach the band counts as meeting it.
+ * The corners are divided by the largest of their coordinates and each side's normal by its larger entry before they are projected, which keeps every comparison, since both are positive, and keeps each projection within a few units, so that none overflows however large the matrix's entries.
  */
 export const squareMeetsBand = ([a, b, c, d, e, f]: Matrix, band: Bounds, tolerance: number): boolean => {
-  const square = [
+  const corners = [
     [e, f],
     [a + e, b + f],
     [a + c + e, b + d + f],
     [c + e, d + f],
   ] as const;
-  const pixels = [
+  const bandCorners = [
     [band.left, band.top],
     [band.right, band.top],
     [band.right, band.bottom],
     [band.left, band.bottom],
   ] as const;
-  const size = Math.max(...[...square, ...pixels].map(([x, y]) => Math.max(Math.abs(x), Math.abs(y))));
-  for (const [nx, ny] of [
+  const size = Math.max(...[...corners, ...bandCorners].map(([x, y]) => Math.max(Math.abs(x), Math.abs(y))));
+  const scaled = (points: ReadonlyArray<readonly [number, number]>): ReadonlyArray<readonly [number, number]> =>
+    points.map(([x, y]) => [x / size, y / size] as const);
+  const [square, pixels] = [scaled(corners), scaled(bandCorners)];
+  for (const [bx, by] of [
     [-b, a],
     [-d, c],
   ] as const) {
+    const larger = Math.max(Math.abs(bx), Math.abs(by));
+    // A side of no length separates nothing.
+    if (larger === 0) {
+      continue;
+    }
+    const [nx, ny] = [bx / larger, by / larger];
     const along = (points: ReadonlyArray<readonly [number, number]>): ReadonlyArray<number> => points.map(([x, y]) => nx * x + ny * y);
     const [squareAlong, pixelsAlong] = [along(square), along(pixels)];
-    const margin = (Math.abs(nx) + Math.abs(ny)) * (tolerance + 2 * size * PROJECTION_ROUNDING);
+    const margin = (Math.abs(nx) + Math.abs(ny)) * (tolerance / size + 2 * PROJECTION_ROUNDING);
     if (Math.max(...squareAlong) + margin < Math.min(...pixelsAlong) || Math.min(...squareAlong) - margin > Math.max(...pixelsAlong)) {
       return false;
     }

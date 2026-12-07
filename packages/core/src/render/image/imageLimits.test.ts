@@ -708,6 +708,48 @@ describe('images that cannot be drawn as written', () => {
     expect(page.warnings).toStrictEqual([{ kind: 'image-damaged', detail: "an inline image in the page's content is damaged: it has no colour space" }]);
   });
 
+  it('reads nothing of an image whose turned square of entries past 10^155 misses the page, and reads one whose square covers it', () => {
+    // On a page 64 by 64, the square is turned 45° about the page's centre (32, 32) and scaled by 10^200, whose products of two entries overflow. Moved by (−1.1, −0.5) before the scale, it spans u from −1.1 to −0.1 of its own axes about the centre, so the page, within 32√2 pixels of the centre, lies about 0.1 × 10^200 off its side, though its turned box covers the page: nothing is read and the page stays clear.
+    // Moved by (−0.5, −0.5), the square holds the centre and reaches about 0.5 × 10^200 beyond it every way, covering all 4,096 pixels: its dictionary is read, its JPXDecode filter is not decoded, and it draws the placeholder everywhere.
+    const scale = `${'1000000000000000 0 0 1000000000000000 0 0 cm '.repeat(13)}100000 0 0 100000 0 0 cm`;
+    const drawnBy = (move: string) => {
+      const page = renderImagePage({
+        width: 64,
+        height: 64,
+        content: `q 1 0 0 1 32 32 cm 0.7071067811865476 0.7071067811865476 -0.7071067811865476 0.7071067811865476 0 0 cm ${scale} ${move} cm /Im1 Do Q`,
+        objects: [imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', Uint8Array.of(9))],
+      });
+      return { rgba: [...page.rgba], warnings: page.warnings };
+    };
+    expect([drawnBy('1 0 0 1 -1.1 -0.5'), drawnBy('1 0 0 1 -0.5 -0.5')]).toStrictEqual([
+      { rgba: rgbaRows(...Array.from({ length: 64 }, () => Array.from({ length: 64 }, () => CLEAR))), warnings: [] },
+      {
+        rgba: rgbaRows(...Array.from({ length: 64 }, () => Array.from({ length: 64 }, () => PLACEHOLDER))),
+        warnings: [{ kind: 'image-not-drawn', detail: 'image /Im1 (100 0 R) is not drawn: its JPXDecode filter is not decoded' }],
+      },
+    ]);
+  });
+
+  it('reads nothing of an image 10^-308 wide, which has no extent at device x 5.3, and skips one at device x 0, whose inverse is not finite', () => {
+    // At x 5.3 the width is lost when added to 5.3, so the square's corners lie on one vertical line and its box holds no pixel: nothing is read and nothing warned of, though its inverse, whose first entry would be 10^308, is not finite as it is computed.
+    // At x 0 the square spans 10^-308 of a pixel, which the device coordinates hold, so its box holds column 0; its inverse is not finite, and the paint is skipped with paint-not-drawn.
+    const thin = `0.${'0'.repeat(307)}1`;
+    const drawnAt = (x: string) => {
+      const page = renderImagePage({
+        width: 20,
+        height: 20,
+        content: `q ${thin} 0 0 10 ${x} 5 cm /Im1 Do Q`,
+        objects: [imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/JPXDecode', Uint8Array.of(9))],
+      });
+      return { rgba: [...page.rgba], warnings: page.warnings };
+    };
+    const clear = rgbaRows(...Array.from({ length: 20 }, () => Array.from({ length: 20 }, () => CLEAR)));
+    expect([drawnAt('5.3'), drawnAt('0')]).toStrictEqual([
+      { rgba: clear, warnings: [] },
+      { rgba: clear, warnings: [{ kind: 'paint-not-drawn', detail: 'paint 0 is not drawn: The image matrix must be finite and invertible.' }] },
+    ]);
+  });
+
   it('skips an image whose matrix is singular', () => {
     // 1 0 2 0 0 0 sends the unit square onto a line, which the interpreter accepts as a CTM.
     const page = renderImagePage({

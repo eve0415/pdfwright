@@ -264,8 +264,11 @@ describe('squareMeetsBand', () => {
     // Half-diagonals of 1.9985 leave the side facing (2, 0) 0.0015 short of it in |dx| + |dy|, within twice the tolerance 0.001, which the projection on the side's normal (−h, h) scales by |−h| + |h| = 2h; 1.997 leaves it 0.003 short.
     ['a square within the tolerance of the band', diamond(1.9985, 3, -1), true],
     ['a square past the tolerance of the band', diamond(1.997, 3, -1), false],
-    // Its corners are finite, but their projections overflow and are not numbers, which separate nothing.
-    ['a square whose projections overflow', diamond(1e200, 3e200, -1e200), true],
+    // Entries of 10^200, whose products of two would overflow: centred on (3 × 10^200, −10^200), the square lies 3 × 10^200 from the band's corner (0, 0) in |dx| + |dy|, past its half-diagonal of 10^200, and its first side faces the band; centred on (1, 1), it holds the band.
+    ['a square of entries past 10^155 past the line of its first side', diamond(1e200, 3e200, -1e200), false],
+    ['a square of entries past 10^155 holding the band', diamond(1e200, 1, 1), true],
+    // Entries of 1.5 × 10^308, whose sum of two would overflow: the square runs from (−10^300, 10^300) along (1, 1) and 1 across along (−1, 1), so its points have y − x from 2 × 10^300 to 2 × 10^300 + 2, while the band's have at most 2: its first side's line separates them by about 2 × 10^300, far past the rounding of corners of 1.5 × 10^308.
+    ['a long square of entries past 10^308 past the line of its first side', [1.5e308, 1.5e308, -1, 1, -1e300, 1e300], false],
   ] as const)('judges %s', (_, matrix, meets) => {
     expect(squareMeetsBand(matrix, BAND_2, 0.001)).toBe(meets);
   });
