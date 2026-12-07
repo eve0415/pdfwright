@@ -318,6 +318,8 @@ const paddedInvert = (pad: number) => padded(INVERT_ENTRIES, pad);
 // A padded INVERT whose entry counts `bytes` in all: 512 and what its object counts.
 const directCounting = (bytes: number) => paddedInvert(bytes - 512 - countedObject(paddedInvert(0)).bytes);
 
+// A calculator function that leaves no output, so that its first evaluation fails, as object 101.
+const NO_OUTPUT_AT_101: TestObject = { number: 101, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') };
 // A calculator function that leaves no output, so that its first evaluation fails.
 const NO_OUTPUT: TestObject = { number: 200, body: streamBody('/FunctionType 4/Domain[0 1]/Range[0 1]', '{ pop }') };
 // A direct stitching function of object `number` alone, padded with `pad` bytes.
@@ -462,6 +464,23 @@ describe('the transfer tables kept', () => {
       internals.objects.set(pdfReference(100, 0), dictionaryAt(internals, 101));
     });
     expect(charged(tables, refusedFunction)).toStrictEqual(first);
+  });
+
+  it('finds the table or refusal kept for a function read through a reference without parsing the function again', () => {
+    // A parsed-object cache of 0 bytes keeps only the object parsed last, so that reading object 102 drops objects 100 and 101 from it.
+    const internals = internalsOf(
+      loadDocument(textPdfBytes({ pages: [{ content: '' }], objects: [{ number: 100, body: INVERT }, NO_OUTPUT_AT_101, { number: 102, body: QUADRATIC }] }), {
+        parsedObjectCacheBytes: 0,
+      }),
+    );
+    if (internals === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const tables = new TransferTables(internals);
+    const first = [charged(tables, pdfReference(100, 0)), charged(tables, pdfReference(101, 0))];
+    expect(first.map(({ reading }) => reading.kind)).toStrictEqual(['table', 'refused']);
+    inOperation(() => internals.objects.deref(pdfReference(102, 0)));
+    expect([charged(tables, pdfReference(100, 0)), charged(tables, pdfReference(101, 0))]).toStrictEqual(first.map(({ reading }) => ({ reading, bytes: 0 })));
   });
 
   it('drops every table when the document objects are edited', () => {

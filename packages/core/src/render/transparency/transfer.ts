@@ -101,10 +101,22 @@ export class TransferTables {
 
   /**
    * Reads TR: absent or any name is the identity (Identity and Default name it, and any other is read as it, with `named` set); a function object of one input (7.10) is evaluated at the 256 inputs k / 255, its first output taken, clamped to 0 to 1 and rounded to a byte. A value of another kind, a function that takes other than one input and a function whose build or evaluation fails are refused.
-   * Building a function charges what the colour resolver charges for building a tint transform, and is refused, with `function-failed` and the reason `shading-function-bytes`, once what it counts passes 4 MiB (`chargedFunction`). Its 256 evaluations charge what the content interpreter charges for as many, all before the first runs, so that a function that fails at any of them has paid for all; an evaluation that fails charges FAILED_EVALUATION_BYTES more. A function that takes other than one input is evaluated and charged for none. A function read again while its entry is kept charges nothing. A function whose build or evaluation throws a ParseError or UnsupportedFeatureError, a ResourceLimitError for a function limit, or, from an evaluation, an InvalidArgumentError, is refused with `function-failed`, and that refusal kept for it, so that its first read and every later one give the same reading. Any other error, such as the operation's budget ending or what dereferencing TR throws, propagates and keeps nothing.
+   * Building a function charges what the colour resolver charges for building a tint transform, and is refused, with `function-failed` and the reason `shading-function-bytes`, once what it counts passes 4 MiB (`chargedFunction`). Its 256 evaluations charge what the content interpreter charges for as many, all before the first runs, so that a function that fails at any of them has paid for all; an evaluation that fails charges FAILED_EVALUATION_BYTES more. A function that takes other than one input is evaluated and charged for none. A function read again while its entry is kept charges nothing, and one read through a reference is found by that reference before TR is dereferenced, so that it is not parsed again. A function whose build or evaluation throws a ParseError or UnsupportedFeatureError, a ResourceLimitError for a function limit, or, from an evaluation, an InvalidArgumentError, is refused with `function-failed`, and that refusal kept for it, so that its first read and every later one give the same reading. Any other error, such as the operation's budget ending or what dereferencing TR throws, propagates and keeps nothing.
    */
   read(value: PdfDirectObject | undefined): TransferReading {
     const { document } = this;
+    if (document.objects.objectRevision !== this.revision) {
+      this.revision = document.objects.objectRevision;
+      this.tables = new Map();
+      this.failures = new WeakMap();
+      this.heldBytes = 0;
+    }
+    // A function read through a reference is looked up by its reference before it is dereferenced, so that a kept table or refusal is found without parsing the function again once the document's cache has dropped it.
+    const reference = value?.kind === 'reference' ? `${String(value.objectNumber)} ${String(value.generation)}` : undefined;
+    const kept = reference === undefined ? undefined : this.recent(reference);
+    if (kept !== undefined) {
+      return kept;
+    }
     const object = value === undefined ? undefined : document.objects.deref(value);
     if (object === undefined || object.kind === 'null') {
       return { kind: 'table', table: IDENTITY, named: false };
@@ -115,26 +127,13 @@ export class TransferTables {
     if (object.kind !== 'dictionary' && object.kind !== 'stream') {
       return { kind: 'refused', why: 'not-a-function', errorClass: undefined, reason: undefined };
     }
-    if (document.objects.objectRevision !== this.revision) {
-      this.revision = document.objects.objectRevision;
-      this.tables = new Map();
-      this.failures = new WeakMap();
-      this.heldBytes = 0;
-    }
-    const direct = value === undefined || value.kind !== 'reference';
-    const key = direct ? object : `${String(value.objectNumber)} ${String(value.generation)}`;
-    const refusal = direct ? this.failures.get(object) : undefined;
-    if (refusal !== undefined) {
-      return refusal;
-    }
-    const known = this.tables.get(key);
-    if (known !== undefined) {
-      // Most recently used last.
-      if (this.tables.size > 1) {
-        this.tables.delete(key);
-        this.tables.set(key, known);
+    const direct = reference === undefined;
+    const key = reference ?? object;
+    if (direct) {
+      const known = this.failures.get(object) ?? this.recent(object);
+      if (known !== undefined) {
+        return known;
       }
-      return known.reading;
     }
     let built: TransferReading;
     try {
@@ -153,6 +152,16 @@ export class TransferTables {
       this.keep(key, { reading: built, bytes: TRANSFER_FAILURE_BYTES });
     }
     return built;
+  }
+
+  // The reading kept under `key`, made the most recently used, or undefined for none.
+  private recent(key: PdfObject | string): TransferReading | undefined {
+    const known = this.tables.get(key);
+    if (known !== undefined && this.tables.size > 1) {
+      this.tables.delete(key);
+      this.tables.set(key, known);
+    }
+    return known?.reading;
   }
 
   // Keeps the entry under `key`, after dropping the least recently used entries while there would be more than KEPT_TRANSFER_TABLES or they would count more than KEPT_TRANSFER_BYTES. No entry alone counts more: a refusal counts TRANSFER_FAILURE_BYTES, and the table of a direct function less than its build, which `chargedFunction` refuses past 4 MiB.
