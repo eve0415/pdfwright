@@ -336,6 +336,96 @@ describe('the backdrop of a luminosity mask', () => {
   });
 });
 
+// A luminosity mask's group over a page 6 by 1 points that paints grey 0.6, whose luminosity is 153, over the whole page, so that red under the mask is drawn at 153 of 255.
+const greyMask = (number: number): TestObject => form(number, '/Group<</S/Transparency/CS/DeviceGray>>', '0.6 g 0 0 6 1 re f', '0 0 6 1');
+
+const maskWarning = (group: string) => ({
+  kind: 'transparency-approximated',
+  detail: `a soft mask is not applied, and the paints under the mask whose group is ${group} are drawn unmasked`,
+  reason: 'max-render-bytes',
+});
+
+describe('the box a soft mask is built over', () => {
+  // A mask's frame over p pixels is granted with 4p + 1,024 for its buffer and record, p + 1,024 for the mask it is kept in, and 9p + 1,288 for a rectangle filled over it free: 14p + 3,336.
+  // While the mask's group fills its rectangle, the frame and kept mask are held with the most that fill holds, 1,288: its path of 4 points and 5 verbs, 4 × 80 + 5 × 72 = 680, its flattened subpath, 320, and the three points it keeps, 3 × 96.
+  describe('cut to the clip in force at its gs', () => {
+    // The clip `0 0 2 1 re W n` in force at the gs leaves columns 0 and 1, inside the page and the mask group's BBox, both 6 pixels: the mask is built over 2 pixels, 14 × 2 + 3,336 = 3,364, where over the BBox it would need 14 × 6 + 3,336 = 3,420.
+    const clipped: Spec = {
+      content: 'q 0 0 2 1 re W n /Sm gs 1 0 0 rg 0 0 6 1 re f Q',
+      resources: '/ExtGState<</Sm<</SMask<</S/Luminosity/G 101 0 R>>>>>>',
+      objects: [greyMask(101)],
+      box: '0 0 6 1',
+    };
+
+    it('builds the mask at 3,364 bytes, holding its frame, its kept bytes and its group fill at most', () => {
+      const scene = observed(clipped, { maxRenderBytes: 3364 });
+      const page = scene.call();
+      // 4 × 2 + 1,024 + 2 + 1,024 + 1,288 = 3,346.
+      expect({ rows: rowsOf(page), warnings: page.warnings, peak: scene.peak(), used: scene.used() }).toStrictEqual({
+        rows: [across([2, redAt(153)], [4, WHITE])],
+        warnings: [],
+        peak: [3346],
+        used: [0],
+      });
+    });
+
+    it('draws the red unmasked one byte under, holding only the fill of the red', () => {
+      const scene = observed(clipped, { maxRenderBytes: 3363 });
+      const page = scene.call();
+      expect({ rows: rowsOf(page), warnings: page.warnings, peak: scene.peak(), used: scene.used() }).toStrictEqual({
+        rows: [across([2, redAt(255)], [4, WHITE])],
+        warnings: [maskWarning('101 0 R')],
+        peak: [1288],
+        used: [0],
+      });
+    });
+  });
+
+  describe('cut to the buffer of the group it is set in', () => {
+    // An alpha mask whose group paints columns 0 and 1 of its BBox [0 0 2 1] is 0 outside them, so the group drawn under it gets a buffer of those 2 pixels alone, 4 × 2 + 1,024 = 1,032 bytes, beside the alpha mask kept in 2 + 1,024 = 1,026 (ISO 32000-1:2008, 11.6.5.2).
+    // Inside that group a luminosity mask is set under the clip `0 0 6 1 re W n` and over a BBox of 6 pixels each: it is built over the group's 2 pixels, granted with 14 × 2 + 3,336 = 3,364 free beside the 1,026 + 1,032 held, 5,422 in all, where over 6 pixels it would need 3,420 free, 5,478 in all.
+    const nested: Spec = {
+      content: '/A gs /G Do',
+      resources: '/XObject<</G 102 0 R>>/ExtGState<</A<</SMask<</S/Alpha/G 101 0 R>>>>>>',
+      objects: [
+        form(101, '/Group<</S/Transparency>>', '0 0 2 1 re f', '0 0 2 1'),
+        form(
+          102,
+          '/Group<</S/Transparency>>/Resources<</ExtGState<</L<</SMask<</S/Luminosity/G 103 0 R>>>>>>>>',
+          '0 0 6 1 re W n /L gs 1 0 0 rg 0 0 6 1 re f',
+          '0 0 6 1',
+        ),
+        greyMask(103),
+      ],
+      box: '0 0 6 1',
+    };
+
+    it('builds the inner mask at 5,422 bytes, holding both masks, the buffer and the inner group fill at most', () => {
+      const scene = observed(nested, { maxRenderBytes: 5422 });
+      const page = scene.call();
+      // The red is drawn into the group's buffer at 153 of 255, and the buffer composited back through the alpha mask, 255 in columns 0 and 1. The most held is 1,026 + 1,032 + 4 × 2 + 1,024 + 2 + 1,024 + 1,288 = 5,404.
+      expect({ rows: rowsOf(page), warnings: page.warnings, peak: scene.peak(), used: scene.used() }).toStrictEqual({
+        rows: [across([2, redAt(153)], [4, WHITE])],
+        warnings: [],
+        peak: [5404],
+        used: [0],
+      });
+    });
+
+    it('draws the red under the inner mask unmasked one byte under, the outer mask still applied', () => {
+      const scene = observed(nested, { maxRenderBytes: 5421 });
+      const page = scene.call();
+      // The most held is the alpha mask and its group's fill, or the buffer beside the alpha mask and the red's fill: 1,026 + 1,032 + 1,288 = 3,346.
+      expect({ rows: rowsOf(page), warnings: page.warnings, peak: scene.peak(), used: scene.used() }).toStrictEqual({
+        rows: [across([2, redAt(255)], [4, WHITE])],
+        warnings: [maskWarning('103 0 R')],
+        peak: [3346],
+        used: [0],
+      });
+    });
+  });
+});
+
 // A page 50 by 20 points, 1,000 pixels at 72 pixels an inch, whose luminosity mask's group paints grey 0.6 over the whole page, and under which red is painted over the whole page; after Q restores a state without the mask, blue is painted over columns 0 to 9.
 const FULL_PAGE: Spec = {
   content: 'q /Sm gs 1 0 0 rg 0 0 50 20 re f Q 0 0 1 rg 0 0 10 20 re f',
