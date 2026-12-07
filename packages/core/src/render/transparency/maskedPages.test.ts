@@ -689,10 +689,24 @@ describe('the reason a mask fails with', () => {
 
   // On a 20 by 12 page, the triangle's clip holds 2,672 bytes as it is built, past the 2,000 maxRenderBytes allows, so it fails with max-render-bytes: at the first fill under it, or, with no fill before the mask, as the mask begins.
   // The group under the mask, at alpha 1, is drawn directly with its paints under the failed clip; only the green fill after Q is drawn.
-  const notDrawn: unknown = expect.stringContaining('is not drawn');
+  const PAST_RENDER_BYTES = 'The live render buffers exceed the render byte limit.';
   it.each([
-    ['at a paint before the mask', '1 0 0 rg 0 0 20 12 re f ', [{ kind: 'paint-not-drawn', detail: notDrawn, reason: 'max-render-bytes' }]],
-    ['as the mask begins', '', []],
+    [
+      'at a paint before the mask',
+      '1 0 0 rg 0 0 20 12 re f ',
+      [{ kind: 'paint-not-drawn', detail: `paint 1 is not drawn: ${PAST_RENDER_BYTES}`, reason: 'max-render-bytes' }],
+    ],
+    [
+      'as the mask begins',
+      '',
+      [
+        {
+          kind: 'paint-not-drawn',
+          detail: `soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
+          reason: 'max-render-bytes',
+        },
+      ],
+    ],
   ])('fails a mask whose clip failed %s with the reason of the clip', (_name, before, first) => {
     const page = renderPage(
       loadDocument(
@@ -719,6 +733,35 @@ describe('the reason a mask fails with', () => {
       ...first,
       warned(failed('102 0 R'), 'max-render-bytes'),
       warned('the transparency group 103 0 R is drawn directly, the paints at the folded alpha, without the blend mode, soft mask or knockout'),
+    ]);
+  });
+
+  // The clip fails as the mask begins, so the red fill under the mask and the blue fill after the gs that removes it, both under the same clip, are lost, and that one warning says so; the green fill after Q is drawn.
+  it('warns, as the mask begins, that nothing under a clip failing there is drawn', () => {
+    const page = renderPage(
+      loadDocument(
+        textPdfBytes({
+          pages: [
+            {
+              content: 'q 0 0 m 20 0 l 0 12 l h W n /Bad gs 1 0 0 rg 0 0 20 12 re f /None gs 0 0 1 rg 0 0 20 12 re f Q 0 1 0 rg 18 10 2 2 re f',
+              resources: '/ExtGState<</Bad<</SMask<</S/Luminosity/G 102 0 R>>>>/None<</SMask/None>>>>',
+              entries: '/CropBox[0 0 20 12]',
+            },
+          ],
+          objects: [form(102, inSpace('/DeviceGray'), '0.6 g 0 0 20 12 re f', '0 0 20 12')],
+        }),
+      ),
+      0,
+      { size: { kind: 'resolution', pixelsPerInch: 72 }, maxRenderBytes: 2000 },
+    );
+    const GREEN: Pixel = [0, 255, 0, 255];
+    expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 240 }, (_, index) => (index % 20 >= 18 && index < 40 ? GREEN : WHITE)));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'paint-not-drawn',
+        detail: 'soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: The live render buffers exceed the render byte limit.',
+        reason: 'max-render-bytes',
+      },
     ]);
   });
 });

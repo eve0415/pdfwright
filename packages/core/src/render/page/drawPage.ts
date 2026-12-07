@@ -156,7 +156,7 @@ export interface PageDrawerParts {
  * The draw handler of one renderPage call: it draws each paint that optional content does not hide under its clip into the innermost frame (`Frames`). A transparency group whose alpha, clamped to 0 to 1, is below 1, or whose soft mask is built, is composited as a unit through a buffer of its own; one at alpha 1 with no soft mask built, or whose buffer the render memory refuses, is drawn directly with its alpha folded into its paints, the latter without its soft mask; one at alpha 0, one optional content hides, one whose clip node fails and one whose box holds no pixel draw nothing. It discards every event between `begin-tiling` and `end-tiling`, nesting included.
  * A soft mask (ISO 32000-1:2008, 11.6.5.2) is built where gs sets it: its group is drawn into a frame over the pixels the clip in force at the gs and the group's own clip leave, opaque in the backdrop colour BC for S Luminosity and transparent for S Alpha, and reduced at its end to a byte a pixel through its transfer function, which it keeps until the content interpreter drops it. Each paint and group under it is composited with its coverage multiplied by the mask (11.6.4.3), except an image whose own SMask, Mask stream or colour key overrides it. A mask fails, its content discarded and the paints and groups under it drawn unmasked, when its S is neither Alpha nor Luminosity, its group's Subtype is present and not Form, its TR cannot be used, a clip node it needs has failed, the render memory refuses its frame, or a limit bounding one object or a ParseError or UnsupportedFeatureError meets it as it begins; the reason it fails with is that of the limit or error where it carries one, for a clip node that failed before the reason that node failed with, `soft-mask-subtype` for its S, `soft-mask-transfer` for a TR that cannot be used, and else `soft-mask-group`, for a group that is not a form or whose Group dictionary, group colour space or resources cannot be read. A mask whose clip node failed with no reason of its own, such as for a device coordinate that is not finite, fails without one.
  * Groups, soft masks and blend modes it cannot composite are warned of with `transparency-approximated`, except in content optional content hides, a tiling cell holds or a group or a failed mask discards: a group as it begins, under its subject followed by `:buffer` when the render memory refuses its buffer, a soft mask that failed or was never built, and a blend mode, at each paint or group it applies to; a soft mask's group with no CS, a BC that cannot be read and a TR name other than Identity and Default as the mask begins, under the subject of the mask's group followed by `:CS`, `:BC` or `:TR`, which a mask set in a form that optional content hides and that is not a transparency group still raises, since such a mask is still built.
- * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason, and so is a group whose clip node fails so as it begins, under its begin event's sequence; everything else ends the call.
+ * A paint, or the clip node it needs, that passes a limit bounding one object, or meets a ParseError, an UnsupportedFeatureError or a RangeError a geometry module throws for its arguments (GeometryError), is skipped with `paint-not-drawn`, whose subject is the paint's draw event sequence and whose reason names the limit or the error's reason, and so is a group whose clip node fails so as it begins, under its begin event's sequence, and a soft mask whose clip in force at its gs fails so as the mask begins, under its begin event's sequence, the mask failing with the reason and nothing under that clip drawn; everything else ends the call.
  * Each glyph of a text paint is its own object: one that fails so is skipped alone and the other glyphs are drawn, with one `paint-not-drawn` for each reason glyphs of the paint were skipped for, whose subject is the paint's sequence and the position of the first glyph skipped for that reason, `<sequence>:<position>`. A glyph past a glyph outline limit is instead drawn as a box, with one `paint-not-drawn` per font key and glyph index in the program.
  */
 export class PageDrawer {
@@ -441,8 +441,14 @@ export class PageDrawer {
     }
     // Every paint and group the mask applies to lies inside the clip in force at the gs that set it, and nothing of its group lies outside the group's own clip.
     let box = frames.box;
-    for (const node of [event.clip, event.state.drawClip]) {
-      const clip = chain.clipFor(node);
+    for (const [node, applied] of [
+      [event.clip, true],
+      [event.state.drawClip, false],
+    ] as const) {
+      const clip = applied ? this.appliedClip(event) : chain.clipFor(node);
+      if (clip === undefined) {
+        return DISCARD;
+      }
       if (clip === 'failed') {
         masks.fail(sequence, mask, chain.failureOf(node));
         return DISCARD;
@@ -457,6 +463,23 @@ export class PageDrawer {
       return DISCARD;
     }
     return frames.maskEntry(box, build);
+  }
+
+  // The clip in force at the gs that set a soft mask, or undefined when its node fails as the mask begins, passing a limit bounding one object or meeting a ParseError, an UnsupportedFeatureError or a GeometryError: every paint and group the mask applies to lies under that node, so none of them is drawn or reaches a warning of its own, and this one warning, under the begin event's sequence, says so; the mask fails with the reason of the failure.
+  // The mask group's own clip is looked up apart: when it fails, the mask fails, and the paints under it are drawn unmasked with the warning of a failed mask.
+  private appliedClip(event: Extract<DrawEvent, { readonly kind: 'begin-soft-mask' }>): Clip | 'failed' | undefined {
+    try {
+      return this.parts.chain.clipFor(event.clip);
+    } catch (error: unknown) {
+      const skip = skipped(error);
+      if (skip === undefined) {
+        throw error;
+      }
+      const detail = `soft mask ${String(event.sequence)} is not built, and nothing under the clip in force where it is set is drawn: ${error instanceof Error ? error.message : String(error)}`;
+      this.parts.warn('paint-not-drawn', String(event.sequence), detail, skip.reason);
+      this.parts.masks.fail(event.sequence, event.mask, skip.reason);
+      return undefined;
+    }
   }
 
   // An entry of a soft mask's group, or, when it cannot be read, the reason the mask fails with: the error's own, else MASK_GROUP_REASON.
