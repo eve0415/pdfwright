@@ -499,6 +499,18 @@ describe('the render bytes a mask kept over an empty box holds', () => {
     const page = scene.call();
     expect({ peak: scene.peak(), used: scene.used(), warnings: page.warnings }).toStrictEqual({ peak: [1024], used: [0], warnings: [] });
   });
+
+  it('holds nothing for the record one byte under, the mask failing with nothing under it to warn of it', () => {
+    // The mask group's BBox clip, a rectangle path of 4 points and 5 verbs, holds 4 × 80 + 5 × 72 = 680 bytes while it is looked up, before the record is asked for and refused; the mask fails, and since nothing is painted under it, no warning names it.
+    const scene = observed(OFF_PAGE, { maxRenderBytes: 1023 });
+    const page = scene.call();
+    expect({ rows: rowsOf(page), peak: scene.peak(), used: scene.used(), warnings: page.warnings }).toStrictEqual({
+      rows: Array.from({ length: 20 }, () => across([50, WHITE])),
+      peak: [680],
+      used: [0],
+      warnings: [],
+    });
+  });
 });
 
 describe('the render bytes a soft mask holds once the call ends', () => {
