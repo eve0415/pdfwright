@@ -878,4 +878,30 @@ describe('a mask under a clip that fails', () => {
     const plain = underBudget(underTriangle(before, '/S/Luminosity/G 103 0 R'), LIMITED);
     expect({ ...lost, plain: plain.charged }).toStrictEqual({ pixels: ONLY_GREEN, warnings: [first], charged, plain: charged });
   });
+
+  // The mask's group is rotated by its Matrix, so its BBox clip is no rectangle on the page and needs a coverage mask of its own, which maxRenderBytes 2,000 refuses too. The triangle's clip, in force at the gs, is looked up first and fails as the mask begins, so the mask is lost with it: the paint and the groups under it, at alpha 1 and 0.5, draw nothing and warn of nothing.
+  it("looks up the clip in force at the mask's gs before its group's own clip", () => {
+    const page = underBudget(
+      {
+        content: `q ${TRIANGLE} /M gs 0 0 1 rg 0 0 20 12 re f /H Do /Half gs /H Do Q 0 1 0 rg 18 10 2 2 re f`,
+        resources: '/ExtGState<</M<</SMask<</S/Luminosity/G 102 0 R>>>>/Half<</ca 0.5>>>>/XObject<</H 103 0 R>>',
+        objects: [
+          form(102, `/Matrix[0.8 0.6 -0.6 0.8 8 0]${inSpace('/DeviceGray')}`, '0.6 g 0 0 10 10 re f', '0 0 10 10'),
+          form(103, '/Group<</S/Transparency>>', '1 0 1 rg 2 2 8 8 re f', '0 0 20 12'),
+        ],
+      },
+      LIMITED,
+    );
+    expect(page).toStrictEqual({
+      pixels: ONLY_GREEN,
+      warnings: [
+        {
+          kind: 'paint-not-drawn',
+          detail: `soft mask 1 is not built, and nothing under the clip in force where it is set is drawn: ${PAST_RENDER_BYTES}`,
+          reason: 'max-render-bytes',
+        },
+      ],
+      charged: 9909,
+    });
+  });
 });
