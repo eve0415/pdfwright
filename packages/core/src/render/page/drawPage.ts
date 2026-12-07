@@ -21,7 +21,7 @@ import { drawImage } from '../image/drawImage.ts';
 import { ImageReads } from '../image/imageReads.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
-import { DISCARD, FRAME_CHARGE_BYTES, alphaByte } from '../transparency/frames.ts';
+import { DISCARD, FRAME_CHARGE_BYTES, alphaByte, clampAlpha } from '../transparency/frames.ts';
 
 import { paintParts, paintRawPath } from './drawPath.ts';
 import { chargeOutlinePoints, glyphSubpaths, shapePath } from './drawText.ts';
@@ -64,8 +64,6 @@ const quad = ([a, b, c, d, e, f]: Matrix, [left, bottom, right, top]: readonly [
   return { subpaths: [{ start: at(left, bottom), segments: [edge(right, bottom), edge(right, top), edge(left, top)], closed: true }], fillRule: 'nonzero' };
 };
 
-const byte = (alpha: number): number => Math.round(alpha * 255);
-
 // The subject a group is warned of under and the words that name it: the event names no stream that holds the group, so the groups with no object number are one subject.
 const groupNames = (event: Extract<DrawEvent, { readonly kind: 'begin-group' }>): readonly [subject: string, group: string] =>
   event.reference === undefined
@@ -78,7 +76,7 @@ interface Part {
   readonly alpha: number;
 }
 
-const part = (colour: Srgb | undefined, alpha: number): Part | undefined => (colour === undefined ? undefined : { colour, alpha: byte(alpha) });
+const part = (colour: Srgb | undefined, alpha: number): Part | undefined => (colour === undefined ? undefined : { colour, alpha: alphaByte(alpha) });
 
 // The parts of a paint drawn, either of them undefined when the paint does not draw it.
 interface PaintParts {
@@ -188,15 +186,17 @@ export class PageDrawer {
     if (frames.discarding || event.hidden) {
       return DISCARD;
     }
-    if (event.alpha <= 0) {
+    // Table 58 defines an alpha constant's effect from 0 to 1, so the group's is clamped to that range.
+    const alpha = clampAlpha(event.alpha);
+    if (alpha === 0) {
       this.groupWarning(event);
       return DISCARD;
     }
-    if (event.alpha >= 1) {
+    if (alpha === 1) {
       if (event.blendMode !== 'Normal' || event.softMask !== undefined || event.knockout) {
         this.groupWarning(event);
       }
-      return { kind: 'direct', alpha: event.alpha };
+      return { kind: 'direct', alpha };
     }
     currentMeter().charge(FRAME_CHARGE_BYTES);
     let clip: Clip | 'failed';
@@ -223,7 +223,7 @@ export class PageDrawer {
     }
     let entry: FrameEntry;
     try {
-      entry = frames.groupEntry(box, alphaByte(frames.folded * event.alpha));
+      entry = frames.groupEntry(box, alphaByte(frames.folded * alpha));
     } catch (error: unknown) {
       const skip = skipped(error);
       if (skip === undefined) {
@@ -240,7 +240,7 @@ export class PageDrawer {
         `${group} drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes${also}`,
         skip.reason,
       );
-      return { kind: 'direct', alpha: event.alpha };
+      return { kind: 'direct', alpha };
     }
     const approximated = this.groupApproximations(event, true);
     if (approximated.length > 0) {
@@ -274,9 +274,9 @@ export class PageDrawer {
     );
   }
 
-  // The alpha a paint's space at an index is drawn at: its own alpha constant times the alpha folded since the innermost frame with a buffer (ISO 32000-1:2008, 11.6.4.4).
+  // The alpha a paint's space at an index is drawn at: its own alpha constant, clamped to 0 to 1 (Table 58), times the alpha folded since the innermost frame with a buffer (ISO 32000-1:2008, 11.6.4.4).
   private alphaOf(event: Pick<PaintEvent, 'kind' | 'state'>, index: number): number {
-    return ownPaintAlpha(event, index) * this.parts.frames.folded;
+    return clampAlpha(ownPaintAlpha(event, index)) * this.parts.frames.folded;
   }
 
   private paint(event: PaintEvent, shape: DrawShape, sequence: number): void {
@@ -357,7 +357,7 @@ export class PageDrawer {
           paint: event,
           shape,
           toDevice: multiply(state.ctm, device),
-          alpha: byte(this.alphaOf(event, 0)),
+          alpha: alphaByte(this.alphaOf(event, 0)),
           fill: event.kind === 'image-mask' || event.kind === 'inline-image-mask' ? paints.colourOf(event, 0) : undefined,
         });
         return;
@@ -372,7 +372,7 @@ export class PageDrawer {
         const { width, height } = surface.target;
         const area = box === undefined ? quad([1, 0, 0, 1, 0, 0], [0, 0, width, height]) : quad(multiply(state.ctm, device), box);
         this.shadingWarning(event, shape);
-        fillDevicePath(surface, area, undefined, clip, colour, byte(this.alphaOf(event, 0)));
+        fillDevicePath(surface, area, undefined, clip, colour, alphaByte(this.alphaOf(event, 0)));
         return;
       }
     }

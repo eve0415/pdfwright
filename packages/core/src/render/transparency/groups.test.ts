@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
+import { imageObject } from '../../testing/imagePage.ts';
 import { streamBody } from '../../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../../testing/textPdf.ts';
 import { renderPage } from '../renderPage.ts';
@@ -206,6 +207,98 @@ describe('transparency groups below alpha 1', () => {
     expect(pixelsOf(grouped)).toStrictEqual([WHITE, BLUE, BLUE, BLUE, WHITE, WHITE]);
     expect(grouped.rgba).toStrictEqual(plain.rgba);
     expect(grouped.warnings).toStrictEqual([]);
+  });
+});
+
+describe('alpha constants outside 0 to 1', () => {
+  // ISO 32000-1:2008, Table 58 defines the effect of ca and CA from 0 to 1, so a constant outside it is drawn as the nearer end.
+  const ALPHAS =
+    '/ExtGState<</Over<</ca 1.5>>/Under<</ca -0.5/CA -0.5>>/Exact<</ca 1>>/Third<</ca 0.3>>/Twice<</ca 2>>/Group<</ca 1.5>>/Negative<</ca -0.5>>/Half<</ca 0.5>>>>';
+
+  // A 1 by 1 red image whose soft mask is one sample of 0x80, drawn over the white 1 by 1 page.
+  const maskedImage = (state: string): Spec => ({
+    content: `${state} /Im Do`,
+    resources: `/XObject<</Im 100 0 R>>${ALPHAS}`,
+    objects: [
+      imageObject(100, '/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 101 0 R', Uint8Array.of(255, 0, 0)),
+      imageObject(101, '/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8', Uint8Array.of(0x80)),
+    ],
+    box: '0 0 1 1',
+  });
+
+  // The soft mask's 128 of 255 over white: green and blue are 255 - 128 = 127.
+  const HALF_RED: Pixel = [255, 127, 127, 255];
+
+  it('draws an image with a soft mask at ca 1.5 as it draws it at ca 1', () => {
+    expect(pixelsOf(render(maskedImage('/Exact gs')))).toStrictEqual([HALF_RED]);
+    expect(pixelsOf(render(maskedImage('/Over gs')))).toStrictEqual([HALF_RED]);
+  });
+
+  it('draws nothing for an image at ca -0.5', () => {
+    expect(pixelsOf(render(maskedImage('/Under gs')))).toStrictEqual([WHITE]);
+  });
+
+  it('draws a fill at ca 1.5 opaque', () => {
+    const page = render({ content: '/Over gs 1 0 0 rg 1 0 3 1 re f', resources: ALPHAS });
+    expect(pixelsOf(page)).toStrictEqual([WHITE, RED, RED, RED, WHITE, WHITE]);
+  });
+
+  it('draws nothing for a stroke at CA -0.5', () => {
+    const page = render({ content: '/Under gs 0 0 1 RG 1 w 0 0.5 m 6 0.5 l S', resources: ALPHAS });
+    expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => WHITE));
+  });
+
+  it('draws a group at ca 1.5 directly as at alpha 1, its paint at its own ca 0.3, with no warning', () => {
+    const page = render({
+      content: '/Group gs /Fm Do',
+      resources: `/XObject<</Fm 100 0 R>>${ALPHAS}`,
+      objects: [form(100, `${GROUP}/Resources<<${ALPHAS}>>`, '/Third gs 1 0 0 rg 1 0 3 1 re f')],
+    });
+    // Red at 77 of 255 over white, not at 1.5 × 0.3 = 0.45.
+    expect(pixelsOf(page)).toStrictEqual([WHITE, [255, 178, 178, 255], [255, 178, 178, 255], [255, 178, 178, 255], WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws nothing for a group at ca -0.5, as for a group at alpha 0, and warns that it is drawn directly', () => {
+    const page = render({
+      content: '/Negative gs /Fm Do',
+      resources: `/XObject<</Fm 100 0 R>>${ALPHAS}`,
+      objects: [form(100, GROUP, '1 0 0 rg 1 0 3 1 re f')],
+    });
+    expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 6 }, () => WHITE));
+    expect(page.warnings).toStrictEqual([warned(groupDetail('100 0 R'))]);
+  });
+
+  it('draws a paint at ca 2 in a group at ca 0.5 opaque in the buffer, and composites the group at 0.5', () => {
+    const page = render({
+      content: '/Half gs /Fm Do',
+      resources: `/XObject<</Fm 100 0 R>>${ALPHAS}`,
+      objects: [form(100, `${GROUP}/Resources<<${ALPHAS}>>`, '/Twice gs 1 0 0 rg 1 0 3 1 re f')],
+    });
+    // The group is composited at 128 of 255, so red over white gives green and blue 255 - 128 = 127.
+    expect(pixelsOf(page)).toStrictEqual([WHITE, HALF_RED, HALF_RED, HALF_RED, WHITE, WHITE]);
+    expect(page.warnings).toStrictEqual([]);
+  });
+
+  it('draws a paint at ca 2 in a group at ca 0.5 that is drawn directly at the folded alpha 0.5, not at 1', () => {
+    // The group's box is 50 by 20 pixels, 1,000, whose frame is granted at 13 × 1,000 + 256 = 13,256 bytes, so one byte less draws it directly.
+    const page = render(
+      {
+        content: '/Half gs /Fm Do',
+        resources: `/XObject<</Fm 100 0 R>>${ALPHAS}`,
+        objects: [form(100, `${GROUP}/Resources<<${ALPHAS}>>`, '/Twice gs 1 0 0 rg 0 0 30 20 re f', '0 0 50 20')],
+        box: '0 0 50 20',
+      },
+      { maxRenderBytes: 13_255 },
+    );
+    expect(pixelsOf(page)).toStrictEqual(Array.from({ length: 1000 }, (_, index) => (index % 50 < 30 ? HALF_RED : WHITE)));
+    expect(page.warnings).toStrictEqual([
+      {
+        kind: 'transparency-approximated',
+        detail: 'the transparency group 100 0 R is drawn directly at the folded alpha, unmasked, since its buffer would pass maxRenderBytes',
+        reason: 'max-render-bytes',
+      },
+    ]);
   });
 });
 
