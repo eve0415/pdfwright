@@ -1,3 +1,4 @@
+import type { LoadOptions } from '../document/loadDocument.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { RenderWarning } from './page/renderWarnings.ts';
 import type { ColorantName, RenderPageOptions } from './renderPage.ts';
@@ -32,13 +33,24 @@ const SPOT = '[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]
 const OTHER = '[/Separation/Other/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0 0 1]/N 1>>]';
 const GROUND = '0 1 0 rg 0 0 10 6 re f';
 
-// What renderPage draws, warns of and charges for the page `spec` over the green ground, with Spot as object 100 and Other as object 101, loaded afresh so that no object is parsed beforehand.
-const charged = ({ content, resources, objects }: Spec, omitColorants?: ReadonlyArray<ColorantName>, options: RenderPageOptions = {}): Charged => {
+// A cache of parsed objects too small to keep more than a few of them, so that an object read again after other objects are parsed is parsed and charged again.
+const SMALL_CACHE = { parsedObjectCacheBytes: 1000 } as const satisfies LoadOptions;
+
+// A clip, set in q, whose cubic spans 10^12 device pixels, past the depth to which a curve is flattened, so that it is not built and no paint under it is drawn; the scale is undone after it.
+const HUGE_CLIP = 'q 1000000 0 0 1000000 0 0 cm 0 0 m 1000000 0 1000000 1000000 0 1 c h W n 0.000001 0 0 0.000001 0 0 cm';
+
+// What renderPage draws, warns of and charges for the page `spec` over the green ground, with Spot as object 100 and Other as object 101, loaded afresh with `load` so that no object is parsed beforehand.
+const charged = (
+  { content, resources, objects }: Spec,
+  omitColorants?: ReadonlyArray<ColorantName>,
+  options: RenderPageOptions = {},
+  load: LoadOptions = {},
+): Charged => {
   const bytes = textPdfBytes({
     pages: [{ content: `${GROUND} ${content}`, resources, entries: '/CropBox[0 0 10 6]' }],
     objects: [{ number: 100, body: SPOT }, { number: 101, body: OTHER }, ...objects],
   });
-  const document = loadDocument(bytes);
+  const document = loadDocument(bytes, load);
   const budget = createBudget([document]);
   const page = budget.run(() =>
     renderPage(document, 0, omitColorants === undefined ? { size: PPI_72, ...options } : { size: PPI_72, ...options, omitColorants }),
@@ -150,6 +162,16 @@ describe('alternates nested 32 levels deep', () => {
       warnings: [{ kind: 'image-not-drawn', detail: 'image /Deep (111 0 R) is not drawn: its JPXDecode filter is not decoded' }],
     });
   });
+
+  it('leaves out a second fill in a space 32 levels above its named Separation from what the first kept, though the cache has dropped the Separation', () => {
+    // Both fills paint in the space the graphics state holds, object 120, whose named Separation, object 100, is 32 levels below it; parsing the image between them drops object 100 from a cache of 1,000 bytes, so deciding the second fill again would parse object 100 again.
+    const spec: Spec = {
+      content: '/T cs 1 scn 0 0 2 2 re f q 3 0 0 4 1 1 cm /Im Do Q 8 0 2 2 re f',
+      resources: '/ColorSpace<</T 120 0 R>>/XObject<</Im 110 0 R>>',
+      objects: [{ number: 120, body: nested(32, '100 0 R') }, jpx(110, '/DeviceGray')],
+    };
+    expect(charged(spec, ['Spot'], {}, SMALL_CACHE)).toStrictEqual({ ...PLACEHOLDER, processed: 96_965 });
+  });
 });
 
 describe('a space that cannot be decided', () => {
@@ -167,6 +189,33 @@ describe('a space that cannot be decided', () => {
     });
     // The second image's space is decided from what the first kept, so it costs no more than without the option.
     expect(charged(twice, ['Spot']).processed - charged(once, ['Spot']).processed).toBe(charged(twice).processed - charged(once).processed);
+  });
+
+  it('reads the colorant names of a space nested past 32 levels once, and its alternates once for each paint, under a clip that cannot be built', () => {
+    // Object 120 is a DeviceN space of Spot and Other, objects 51 and 52, whose alternate, object 121, nests 16 levels over object 122, which nests 17 more, so that no answer is kept for it. The clip, a cubic too large to flatten, is not built, so neither the text nor the path under it is drawn or has its space resolved, and each is decided again from the objects, which a cache of 1,000 bytes drops between reads: the text, in render mode 1, decides only its stroke, and the path takes what object 120's names decide from what the text kept.
+    const spec: Spec = {
+      content: `${HUGE_CLIP} BT /F 8 Tf 1 Tr /D CS 1 1 SCN 1 1 Td (A) Tj ET 0 0 m 4 4 l S Q`,
+      resources: '/ColorSpace<</D 120 0 R>>/Font<</F 140 0 R>>',
+      objects: [
+        { number: 120, body: '[/DeviceN[51 0 R 52 0 R]121 0 R<</FunctionType 2/Domain[0 1 0 1]/C0[0]/C1[1]/N 1>>]' },
+        { number: 121, body: nested(16, '122 0 R') },
+        { number: 122, body: nested(17, '/DeviceGray') },
+        { number: 51, body: '/Spot' },
+        { number: 52, body: '/Other' },
+        { number: 140, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      ],
+    };
+    expect(charged(spec, ['Spot'], {}, SMALL_CACHE)).toStrictEqual({
+      rgba: NOTHING.rgba,
+      warnings: [
+        {
+          kind: 'paint-not-drawn',
+          detail: 'paint 2 is not drawn: A cubic exceeds the flattening depth at a tolerance of one tenth of a pixel.',
+          reason: 'flatten-depth',
+        },
+      ],
+      processed: 177_506,
+    });
   });
 });
 
