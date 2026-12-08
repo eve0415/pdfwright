@@ -215,11 +215,11 @@ const usingUnavailable = (codespace: string): ReadonlyArray<TestObject> => [
   },
 ];
 
-// Each glyph's CID, text, reason and position, and whether the cmap-unavailable warnings name 90ms-RKSJ-H, for <0001> <8E52> <0001> shown in that font.
+// Each glyph's CID, text, reason, position and ToUnicode text, and whether the cmap-unavailable warnings name 90ms-RKSJ-H, for <0001> <8E52> <0001> shown in that font.
 const readUsingUnavailable = (codespace: string): Array<unknown> => {
   const text = extract({ content: 'BT /T 10 Tf <0001> Tj <8E52> Tj <0001> Tj ET', resources: '/Font<</T 105 0 R>>' }, usingUnavailable(codespace));
   return [
-    text.glyphs.map(glyph => [glyph.cid, glyph.text, glyph.reason, glyph.positionKnown]),
+    text.glyphs.map(glyph => [glyph.cid, glyph.text, glyph.reason, glyph.positionKnown, glyph.toUnicode]),
     text.warnings.filter(warning => warning.code === 'cmap-unavailable').map(warning => warning.detail.includes('90ms-RKSJ-H')),
   ];
 };
@@ -714,9 +714,9 @@ describe('text extraction', () => {
       // The embedded CMap maps codes 0–255 itself; other codes depend on 90ms-RKSJ-H, which its usecmap names and no provider supplies.
       const expected = [
         [
-          [1, '山', undefined, true],
-          [undefined, null, 'predefined-cmap-unavailable', true],
-          [1, '山', undefined, false],
+          [1, '山', undefined, true, '山'],
+          [undefined, null, 'predefined-cmap-unavailable', true, 'X'],
+          [1, '山', undefined, false, '山'],
         ],
         [true],
       ];

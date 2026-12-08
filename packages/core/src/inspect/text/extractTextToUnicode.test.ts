@@ -37,6 +37,14 @@ const spent = (document: ReturnType<typeof loadDocument>, run: (budget: Budget) 
 };
 
 describe('ToUnicode text', () => {
+  it('gives a glyph that selects the notdef glyph the text its ToUnicode CMap maps its code to', () => {
+    const page = extractText(pageOf('2 beginbfchar <0000> <0041> <0005> <0042> endbfchar', '00000005'), 0);
+    expect(page.glyphs.map(glyph => [glyph.cid, glyph.text, glyph.reason, glyph.toUnicode])).toStrictEqual([
+      [0, 'A', 'notdef', 'A'],
+      [5, 'B', undefined, 'B'],
+    ]);
+  });
+
   it('gives the text of a destination past 512 code units cut to its first 512, with one warning naming the font', () => {
     const page = extractText(pageOf(`1 beginbfchar <0001> <${unitsHex(ideographs(600))}> endbfchar`, '00010001'), 0);
     expect([page.glyphs.map(glyph => [glyph.text, glyph.toUnicode]), page.warnings.filter(warning => warning.code === 'to-unicode-unreadable')]).toStrictEqual([
