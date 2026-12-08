@@ -850,6 +850,43 @@ describe('function dictionaries whose entries a caller made', () => {
     expect(calls).toBe(0);
   });
 
+  it('reads get once for each entry it looks up, from an accessor the prototype of a subclass defines', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    class AccessorOnPrototype extends PdfDictionaryEntries {}
+    let reads = 0;
+    Object.defineProperty(AccessorOnPrototype.prototype, 'get', {
+      get: () => {
+        reads++;
+        return (nameBytes: Uint8Array) => quarter.get(nameBytes);
+      },
+    });
+    expect([builtEach(pdfDictionary(linear(new AccessorOnPrototype()))), reads]).toStrictEqual([
+      [
+        [[0.125], [0.25]],
+        [[0.125], [0.25]],
+        [[0.125], [0.25]],
+      ],
+      18,
+    ]);
+  });
+
+  it('reads the entries of an instance whose prototype is a proxy of the class prototype through that proxy alone', () => {
+    const traps: Array<string> = [];
+    // Records the name of each trap the engine looks up on the handler, and gives none, so that the target performs every operation.
+    const handler = new Proxy<ProxyHandler<PdfDictionaryEntries>>(
+      {},
+      {
+        get: (_handler, trap) => {
+          traps.push(String(trap));
+          return undefined;
+        },
+      },
+    );
+    const entries = linear(new PdfDictionaryEntries());
+    Object.setPrototypeOf(entries, new Proxy(PdfDictionaryEntries.prototype, handler));
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(entries))), traps]).toStrictEqual([[[0.5], [1]], Array(6).fill('get')]);
+  });
+
   it('reads a proxy of entries through its get, each name encoded', () => {
     const entries = new Proxy(linear(new PdfDictionaryEntries()), {});
     using encode = vi.spyOn(TextEncoder.prototype, 'encode');
