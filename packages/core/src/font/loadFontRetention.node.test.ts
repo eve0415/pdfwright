@@ -291,4 +291,28 @@ describe('the fonts the content interpreter keeps', () => {
     const [held, counted] = heldAndCounted(`<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[0${names}]>>>>`, 1000, () => undefined);
     expect([counted, held < counted]).toStrictEqual([64_934, true]);
   });
+
+  it('keeps nothing for the codes that the ToUnicode CMap of a dropped font does not map', () => {
+    const objects = [
+      { number: 20, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[101 0 R]/ToUnicode 22 0 R>>' },
+      { number: 101, body: DESCENDANT },
+      { number: 22, body: streamBody('', '1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0041> <0042> endbfchar') },
+      // 240,000 values count more than MAX_FONT_CACHE_BYTES, so that reading this font drops font 20.
+      { number: 21, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(240_000)}]>>` },
+    ];
+    const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects }), { maxObjectValues: 1_000_000 }));
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const cache = new FontCache(source, undefined, 'least-recently-used');
+    const font = readFont(cache, 20);
+    readFont(cache, 21);
+    const codes = Uint8Array.from({ length: 2 * 65_536 }, (_, index) => (index % 2 === 0 ? Math.floor(index / 512) : (index / 2) % 256));
+    const shown = inOperation(() => font.glyphs(codes, Number.POSITIVE_INFINITY, { checks: 0 }));
+    const glyphs = shown.kind === 'glyphs' ? shown.glyphs : [];
+    const before = heldBytes();
+    const mapped = inOperation(() => glyphs.filter(glyph => font.toUnicodeText(glyph) !== undefined).length);
+    // 65,536 entries of at least 28 bytes each would hold 1.8 MB.
+    expect([glyphs.length, mapped, heldBytes() - before < 500_000]).toStrictEqual([65_536, 1, true]);
+  });
 });

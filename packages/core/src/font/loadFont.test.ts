@@ -5,7 +5,7 @@ import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { currentMeter } from '../document/operation.ts';
+import { currentMeter, operationBudgets, withBudgets } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfDictionary, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -1411,6 +1411,61 @@ const WIDE_COUNTED = 74_604;
 const range = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
 
 describe('what the font cache counts', () => {
+  it('reuses within one string the glyph of a code a dropped composite font shows twice, apart', () => {
+    const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
+    const font = read(cache, 21);
+    read(cache, 22);
+    const glyphs = glyphsOf(font, codes(65, 66, 65));
+    expect([glyphs[0] === glyphs[2], glyphs[0] === glyphs[1], pick(glyphs, 'cid')]).toStrictEqual([true, false, [65, 66, 65]]);
+  });
+
+  it('gives a font a new identity when its CMap provider edits the document while the font loads', () => {
+    const document = uncached([{ number: 20, body: type0Font('/Test-H', CID_FONT_TYPE2) }, counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
+    let edits = 0;
+    const provider: CMapProvider = {
+      cmap: name => {
+        edits += 1;
+        document.objects.set(pdfReference(30, 0), { kind: 'integer', value: 1 + edits });
+        return name === 'Test-H' ? latin1Bytes(`${CODESPACE_2} 1 begincidrange <0000> <FFFF> 0 endcidrange`) : undefined;
+      },
+    };
+    const cache = new FontCache(document, provider, 'least-recently-used');
+    const first = read(cache, 20);
+    read(cache, 22);
+    const again = read(cache, 20);
+    expect([edits > 0, again.identity === first.identity]).toStrictEqual([true, false]);
+  });
+
+  it('charges a dropped font its count before it reads the font again, so that a budget too small for the count reads nothing', () => {
+    const reads: Array<number> = [];
+    const document = fontDocument([padded(20, 0), counting(22, MAX_FONT_CACHE_BYTES)], {
+      parsedObjectCacheBytes: 0,
+      maxObjectValues: 1_000_000,
+      beforeRead: read => {
+        if (read.kind === 'object') {
+          reads.push(read.objectNumber);
+        }
+      },
+    });
+    const run = (room: number): string => {
+      const budgets = operationBudgets({ maxProcessedBytes: Number.MAX_SAFE_INTEGER, maxImageBytes: Number.MAX_SAFE_INTEGER });
+      return withBudgets(budgets, () => {
+        const cache = new FontCacheOutsideOperation(document, undefined, 'least-recently-used');
+        cache.font(pdfReference(20, 0), '20.0');
+        cache.font(pdfReference(22, 0), '22.0');
+        reads.length = 0;
+        const limited = operationBudgets({ maxProcessedBytes: room, maxImageBytes: Number.MAX_SAFE_INTEGER });
+        try {
+          withBudgets(limited, () => cache.font(pdfReference(20, 0), '20.0'));
+          return 'read';
+        } catch (error: unknown) {
+          return error instanceof ResourceLimitError ? error.reason : String(error);
+        }
+      });
+    };
+    expect([run(PADDED_BYTES - 1), [...reads]]).toStrictEqual(['max-processed-bytes', []]);
+  });
+
   it('counts the W and W2 entries a font keeps in the bound, and leaves them out of what a reload is charged, since its load charges them', () => {
     const singles = range(50)
       .map(cid => `${String(2 * cid)} [500]`)
