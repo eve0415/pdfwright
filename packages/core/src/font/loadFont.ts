@@ -28,11 +28,13 @@ import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 import type { ProcedureSummary } from './type3Procedures.ts';
 
 import { unreadable } from '../content/unreadable.ts';
+import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { CMapResolver } from './cmap/cmapResolver.ts';
+import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
 import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
 import { readDescriptor, verticalExtent } from './fontDescriptor.ts';
@@ -153,6 +155,13 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
   for (const problem of result.problems) {
     context.warnings.push({ code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable', detail: problem.detail });
   }
+  const { truncated } = result.cmap;
+  if (truncated > 0) {
+    context.warnings.push({
+      code: 'to-unicode-unreadable',
+      detail: `${String(truncated)} ${truncated === 1 ? 'destination is' : 'destinations are'} longer than ${String(MAX_TO_UNICODE_UNITS)} code units and cut to ${truncated === 1 ? 'its' : 'their'} first ${String(MAX_TO_UNICODE_UNITS)}`,
+    });
+  }
   return { toUnicode: result.cmap, toUnicodeState: 'present' };
 };
 
@@ -187,6 +196,37 @@ const standardWidths = (metrics: Standard14Metrics | undefined, names: EncodingT
 // A standard 14 font without a descriptor takes its vertical extent from the FontBBox of its bundled metrics.
 const extentWithMetrics = (extent: VerticalExtent, metrics: Standard14Metrics | undefined): VerticalExtent =>
   extent.estimated && metrics !== undefined ? { descent: metrics.bbox[1], ascent: metrics.bbox[3], estimated: false } : extent;
+
+// The processed bytes reading one code's ToUnicode text charges: 2 for each UTF-16 code unit of the text and 96 for the string's headers and the entry that keeps it.
+// Measured in Node 26 over 8,192 to 65,536 distinct codes of one bfrange, and over 16,384 codes mapped one bfchar each or by bfranges of two codes, a text of one two-byte code unit held at most 84 bytes with its entry and a text of 512, flattened or not, at most 1,113 bytes: at most 0.86 and 0.99 bytes held for each byte charged.
+const TEXT_UNIT_BYTES = 2;
+const TEXT_ENTRY_BYTES = 96;
+
+// Each distinct code's ToUnicode text, charged when first asked for, built then from a string destination, and kept for the model's life.
+// A code the CMap does not map is looked up once and kept as null, uncharged: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, an entry held at most 73 bytes, and there is one for each distinct code read, as there is a glyph.
+const toUnicodeTextOf = (cmap: CMap | undefined): FontModel['toUnicodeText'] => {
+  const kept = new Map<number, string | null>();
+  return glyph => {
+    if (cmap === undefined) {
+      return undefined;
+    }
+    // Codes of different lengths are different codes (9.7.6.2), so the key carries the length, 1 to 4, below the value.
+    const key = glyph.code * 4 + glyph.bytes.length - 1;
+    const found = kept.get(key);
+    if (found !== undefined) {
+      return found ?? undefined;
+    }
+    const mapped = cmap.unicodeText({ value: glyph.code, length: glyph.bytes.length });
+    if (mapped === undefined) {
+      kept.set(key, null);
+      return undefined;
+    }
+    currentMeter().charge(TEXT_UNIT_BYTES * mapped.units + TEXT_ENTRY_BYTES);
+    const text = mapped.text();
+    kept.set(key, text);
+    return text;
+  };
+};
 
 // A value computed on the first call and kept.
 const once = <T>(compute: () => T): (() => T) => {
@@ -240,7 +280,7 @@ const simpleEncoding = (source: FontSource, value: PdfDirectObject | undefined, 
   return { kind: 'differences', base: base?.kind === 'name' ? base.bytes : undefined, differences };
 };
 
-const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'warnings'> => {
+const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings'> => {
   const { source } = context;
   const { dictionary, subtype } = loaded;
   const descriptor = readDescriptor(source, dictionary);
@@ -292,7 +332,6 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
       notdef: name === '.notdef' || missing,
       empty: summary?.paints === false,
       type3Box: summary?.box,
-      toUnicode: loaded.toUnicode?.unicode({ value: code, length: 1 }),
       encodingText: name === undefined ? undefined : glyphNameText(name, fontName),
       // Table 112: Type 3 widths "shall be interpreted in glyph space as specified by FontMatrix"; "If FontMatrix specifies a rotation, only the horizontal component of the transformed width shall be used."
       width: width === undefined ? undefined : width * glyphMatrix[0],
@@ -372,7 +411,6 @@ const collectionMapName = (source: FontSource, { result, encodingName, descendan
 
 interface CompositeParts {
   readonly cmap: CMap;
-  readonly toUnicode: CMap | undefined;
   readonly widths: ((cid: number) => number) | undefined;
   readonly vertical: ((cid: number, w0: number) => VerticalMetrics) | undefined;
   readonly gids: ((cid: number) => number) | undefined;
@@ -407,7 +445,6 @@ const compositeGlyph = (parts: CompositeParts, code: CMapCode, valid: boolean): 
     // 9.7.6.3: "the glyph for CID 0 (which shall be present)" is the substitute; in a CIDFontType2 font glyph index 0 is the TrueType .notdef glyph.
     notdef: cid === 0 || gid === 0,
     empty: false,
-    toUnicode: parts.toUnicode?.unicode(code),
     encodingText: cid === undefined ? undefined : parts.ucs2?.unicode({ value: cid, length: 2 }),
     width: width === undefined ? undefined : width / 1000,
     vertical: vertical === undefined ? undefined : { w1: vertical.w1 / 1000, vx: vertical.vx / 1000, vy: vertical.vy / 1000 },
@@ -492,7 +529,7 @@ const compositeEncoding = (
   return { kind: 'cmap', name, predefined: false, embedded: true, writingMode, available };
 };
 
-const compositeModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'warnings'> => {
+const compositeModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings'> => {
   const { source } = context;
   const encodingValue = loaded.dictionary.get(ENCODING);
   const encodingName = nameOf(source.objects.deref(encodingValue));
@@ -510,7 +547,6 @@ const compositeModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, k
     result.kind === 'cmap'
       ? {
           cmap: result.cmap,
-          toUnicode: loaded.toUnicode,
           widths: descendant === undefined ? undefined : cidWidths(source, descendant.dictionary),
           vertical: descendant === undefined ? undefined : cidVertical(source, descendant.dictionary),
           gids,
@@ -566,6 +602,7 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
       type3: undefined,
       ...embeddedTablesOf(source),
       warnings: [{ code: 'font-unreadable', detail: reason }],
+      toUnicodeText: () => undefined,
       glyphs: () => ({ kind: 'undecodable', reason }),
     };
   }
@@ -588,6 +625,7 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
     subtype,
     baseFont: loaded.baseFont,
     toUnicode: loaded.toUnicodeState,
+    toUnicodeText: toUnicodeTextOf(loaded.toUnicode),
     warnings: context.warnings,
     ...model,
   };

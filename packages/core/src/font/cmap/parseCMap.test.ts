@@ -321,6 +321,104 @@ const kept = (text: string): [number, number, number, Array<string>] => {
   return [parsed.codespaces.length, parsed.cids.length, parsed.unicode.length, parsed.problems.map(problem => problem.kind)];
 };
 
+// Distinct code units U+4E00 onwards, so that a text cut one unit early or late differs.
+const ideographs = (count: number): Array<number> => Array.from({ length: count }, (_, index) => 0x4e_00 + index);
+
+const unitsHex = (units: ReadonlyArray<number>): string => units.map(unit => unit.toString(16).padStart(4, '0')).join('');
+
+describe('destinations past MAX_TO_UNICODE_UNITS (512 code units)', () => {
+  it('keeps a destination of 512 code units whole and cuts one of 513 to its first 512, counting it', () => {
+    const atCap = parse(toUnicode(`1 beginbfchar <01> <${unitsHex(ideographs(512))}> endbfchar`));
+    const pastCap = parse(toUnicode(`1 beginbfchar <01> <${unitsHex(ideographs(513))}> endbfchar`));
+    expect([atCap.truncated, new CMap(atCap).unicode(code('01')), pastCap.truncated, new CMap(pastCap).unicode(code('01'))]).toStrictEqual([
+      0,
+      String.fromCharCode(...ideographs(512)),
+      1,
+      String.fromCharCode(...ideographs(512)),
+    ]);
+  });
+
+  it('cuts a destination one unit short where a surrogate pair straddles the cut, and keeps a pair that ends at the cap', () => {
+    const straddling = [...ideographs(511), 0xd8_3d, 0xde_00];
+    const ending = [...ideographs(510), 0xd8_3d, 0xde_00, 0x4e_00];
+    const cmap = cmapOf(toUnicode(`2 beginbfchar <01> <${unitsHex(straddling)}> <02> <${unitsHex(ending)}> endbfchar`));
+    expect([cmap.unicode(code('01')), cmap.unicode(code('02'))]).toStrictEqual([
+      String.fromCharCode(...ideographs(511)),
+      `${String.fromCharCode(...ideographs(510))}\u{1F600}`,
+    ]);
+  });
+
+  it('maps every code of a bfrange whose destination it cut to the units kept, incrementing none', () => {
+    const cmap = cmapOf(toUnicode(`1 beginbfrange <01> <02> <${unitsHex(ideographs(513))}> endbfrange`));
+    expect([cmap.unicode(code('01')), cmap.unicode(code('02'))]).toStrictEqual([
+      String.fromCharCode(...ideographs(512)),
+      String.fromCharCode(...ideographs(512)),
+    ]);
+  });
+
+  it('cuts each string of a bfrange array and counts each one cut', () => {
+    const parsed = parse(toUnicode(`1 beginbfrange <01> <03> [<${unitsHex(ideographs(513))}> <0041> <${unitsHex(ideographs(600))}>] endbfrange`));
+    const cmap = new CMap(parsed);
+    expect([parsed.truncated, cmap.unicode(code('01')), cmap.unicode(code('02')), cmap.unicode(code('03'))]).toStrictEqual([
+      2,
+      String.fromCharCode(...ideographs(512)),
+      'A',
+      String.fromCharCode(...ideographs(512)),
+    ]);
+  });
+
+  it('cuts one unit short only where a high surrogate before the cut meets a low surrogate after it, keeping a lone surrogate on either side', () => {
+    const lowAfterCut = [...ideographs(512), 0xdc_00];
+    const highBeforeCut = [...ideographs(511), 0xd8_00, 0x4e_00];
+    const cmap = cmapOf(toUnicode(`2 beginbfchar <01> <${unitsHex(lowAfterCut)}> <02> <${unitsHex(highBeforeCut)}> endbfchar`));
+    expect([cmap.unicode(code('01')), cmap.unicode(code('02'))]).toStrictEqual([
+      String.fromCharCode(...ideographs(512)),
+      `${String.fromCharCode(...ideographs(511))}\uFFFD`,
+    ]);
+  });
+
+  it('shows the first 512 code units of an odd-length destination, its leading byte one of them, in the detail of its unpaired surrogate', () => {
+    const parsed = parse(toUnicode(`1 beginbfchar <01> <41${unitsHex([...ideographs(610), 0xd8_00])}> endbfchar`));
+    expect(parsed.problems).toStrictEqual([
+      { kind: 'damaged', detail: `the destination <41${unitsHex(ideographs(511))}> (the first 512 of 612 code units) has an unpaired surrogate` },
+    ]);
+  });
+
+  it('counts a destination cut in the CMap at the end of a usecmap chain once in every CMap of the chain', () => {
+    const grandparent = cmapOf(toUnicode(`1 beginbfchar <01> <${unitsHex(ideographs(513))}> endbfchar`));
+    const parent = cmapOf(`/Grandparent usecmap ${toUnicode('')}`, grandparent);
+    const child = cmapOf(`/Parent usecmap ${toUnicode('')}`, parent);
+    expect([grandparent.truncated, parent.truncated, child.truncated]).toStrictEqual([1, 1, 1]);
+  });
+
+  it('counts the destinations cut in a CMap and the CMap its usecmap names', () => {
+    const parent = cmapOf(toUnicode(`1 beginbfchar <01> <${unitsHex(ideographs(513))}> endbfchar`));
+    const child = cmapOf(
+      `/Parent usecmap ${toUnicode(`2 beginbfchar <02> <${unitsHex(ideographs(513))}> <03> <${unitsHex(ideographs(512))}> endbfchar`)}`,
+      parent,
+    );
+    expect([parent.truncated, child.truncated]).toStrictEqual([1, 2]);
+  });
+
+  it('checks the whole of a long destination for unpaired surrogates and shows its first 512 code units and its length in the detail', () => {
+    const units = [...ideographs(600), 0xd8_00];
+    const parsed = parse(toUnicode(`1 beginbfchar <01> <${unitsHex(units)}> endbfchar`));
+    expect(parsed.problems).toStrictEqual([
+      { kind: 'damaged', detail: `the destination <${unitsHex(ideographs(512))}> (the first 512 of 601 code units) has an unpaired surrogate` },
+    ]);
+  });
+
+  it('shows a bfrange destination of 512 code units whole in its overflow detail and one of 513 cut', () => {
+    const atCap = [...ideographs(511), 0x00_ff];
+    const pastCap = [...ideographs(512), 0x00_ff];
+    const parsed = parse(toUnicode(`2 beginbfrange <01> <02> <${unitsHex(atCap)}> <03> <04> <${unitsHex(pastCap)}> endbfrange`));
+    expect(parsed.problems).toStrictEqual([
+      { kind: 'range-overflow', detail: `the bfrange <${unitsHex(atCap)}> passes byte 255 over 2 codes` },
+      { kind: 'range-overflow', detail: `the bfrange <${unitsHex(ideographs(512))}> (the first 512 of 513 code units) passes byte 255 over 2 codes` },
+    ]);
+  });
+});
+
 describe('damaged CMap entries', () => {
   it.each([
     { label: 'a codespace range without its upper bound', text: '2 begincodespacerange <00> <7F> <80> endcodespacerange', kept: [1, 0, 0, ['damaged']] },
