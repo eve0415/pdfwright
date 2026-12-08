@@ -353,7 +353,7 @@ describe('colour spaces', () => {
     const [coloured, uncoloured] = paints;
     expect(coloured?.space).toStrictEqual({ kind: 'pattern', underlying: undefined });
     const underlying = uncoloured?.space.kind === 'pattern' ? uncoloured.space.underlying : undefined;
-    expect(underlying === undefined ? undefined : rgb(underlying.toSrgb([0.2, 0.4, 0.6]))).toStrictEqual([51, 102, 153]);
+    expect(typeof underlying === 'object' ? rgb(underlying.toSrgb([0.2, 0.4, 0.6])) : underlying).toStrictEqual([51, 102, 153]);
   });
 });
 
@@ -614,7 +614,7 @@ describe('edges of the rules', () => {
     const { paints } = paintsOf({ pages: [{ content: '/P cs /T scn 0 0 1 1 re f', resources: `/ColorSpace<</DefaultRGB${CAL_RGB}/P[/Pattern/DeviceRGB]>>` }] });
     const space = paints[0]?.space;
     const underlying = space?.kind === 'pattern' ? space.underlying : undefined;
-    expect(underlying === undefined ? undefined : rgb(underlying.toSrgb([0.3, 0.6, 0.1]))).toStrictEqual([95, 154, 13]);
+    expect(typeof underlying === 'object' ? rgb(underlying.toSrgb([0.3, 0.6, 0.1])) : underlying).toStrictEqual([95, 154, 13]);
   });
 
   it('takes the first output intent with a profile, and warns once of a damaged one for every device family', () => {

@@ -524,7 +524,7 @@ export const drawImage = (page: PageRender, image: ImagePaint): void => {
       placeholder(page, toDevice, alpha);
       return;
     }
-    // A space that cannot be read is warned of by the resolver; a None Separation paints nothing (8.6.6.4), nor does a Pattern space, which no image may use.
+    // A space that cannot be read is warned of by the resolver; a None Separation paints nothing (8.6.6.4), nor does a space whose colorants are left out or a Pattern space, which no image may use.
     if (resolved.kind !== 'colour') {
       return;
     }

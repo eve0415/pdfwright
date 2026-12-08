@@ -1,9 +1,9 @@
 import type { TestObject } from '../../testing/pdfBuilder.ts';
-import type { ColourMode } from '../colour/renderColour.ts';
+import type { ColourMode, NamedColorants } from '../colour/renderColour.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderedPage } from '../renderPage.ts';
-import type { FrameEntry } from './frames.ts';
+import type { FrameEntry, FrameParts } from './frames.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -49,13 +49,14 @@ interface SceneOptions {
   readonly maxRenderBytes?: number;
   readonly maxProcessedBytes?: number;
   readonly mode?: ColourMode;
+  readonly paintColorants?: NamedColorants;
 }
 
 // A page of WIDTH by HEIGHT pixels in `paper`, its frames and the operation budgets the frames charge.
-const sceneOf = ({ paper = WHITE, maxRenderBytes, maxProcessedBytes = UNLIMITED, mode = 'page' }: SceneOptions = {}) => {
+const sceneOf = ({ paper = WHITE, maxRenderBytes, maxProcessedBytes = UNLIMITED, mode = 'page', paintColorants = 'left-out' }: SceneOptions = {}) => {
   const rgba = Uint8ClampedArray.from(pixels([], paper));
   const memory = new RenderMemory({ maxRenderBytes });
-  const colours = { mode };
+  const colours = { mode, paintColorants } satisfies FrameParts['colours'];
   const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: UNLIMITED });
   const frames = new Frames({ rgba, width: WIDTH, height: HEIGHT, memory, charges: new RenderCharges(), colours, masks: new SoftMasks(memory) });
   const run = <T>(work: () => T): T => withBudgets(budgets, work);
@@ -650,6 +651,7 @@ describe('render memory', () => {
         alpha: 77,
         reserved: 1040,
         colourMode: 'page',
+        colorants: 'left-out',
         mask: undefined,
         build: undefined,
       },
@@ -790,6 +792,37 @@ describe('colour mode', () => {
     scene.colours.mode = 'page';
     scene.frames.release();
     expect(scene.colours.mode).toBe('device-luminosity');
+  });
+});
+
+describe('paint colorants', () => {
+  it('gives a group the paint colorants of the frame it is begun in, which the page took when it was made', () => {
+    const scene = sceneOf({ paintColorants: 'drawn' });
+    scene.colours.paintColorants = 'left-out';
+    const entry = scene.run(() => scene.frames.groupEntry(PAGE, 255));
+    expect(entry.kind === 'buffer' ? entry.frame.colorants : undefined).toBe('drawn');
+  });
+
+  it('sets the paint colorants of a pushed group and restores those of the enclosing frame when it is popped', () => {
+    const scene = sceneOf({ paintColorants: 'drawn' });
+    scene.colours.paintColorants = 'left-out';
+    scene.begin(PAGE, 255);
+    const pushed = scene.colours.paintColorants;
+    scene.colours.paintColorants = 'left-out';
+    scene.end();
+    expect({ pushed, popped: scene.colours.paintColorants }).toStrictEqual({ pushed: 'drawn', popped: 'drawn' });
+  });
+
+  it.each([
+    ['drawn', 'left-out'],
+    ['left-out', 'drawn'],
+  ] as const)("restores the page's paint colorants, %s, when the frames are released with %s set", (page, set) => {
+    const scene = sceneOf({ paintColorants: page });
+    scene.begin(PAGE, 255);
+    scene.begin(PAGE, 255);
+    scene.colours.paintColorants = set;
+    scene.frames.release();
+    expect(scene.colours.paintColorants).toBe(page);
   });
 });
 

@@ -1,5 +1,5 @@
 import type { SoftMask } from '../../content/interpreter.ts';
-import type { ColourMode, RenderColours } from '../colour/renderColour.ts';
+import type { ColourMode, NamedColorants, RenderColours } from '../colour/renderColour.ts';
 import type { CoverageMask, Raster } from '../composite.ts';
 import type { CompositeTarget } from '../page/pageRender.ts';
 import type { RenderCharges } from '../page/renderCharges.ts';
@@ -56,6 +56,8 @@ export interface BufferFrame {
   readonly reserved: number;
   /** The colour mode the content inside the frame is resolved in. */
   readonly colourMode: ColourMode;
+  /** Whether the paints inside the frame leave out the colorants `omitColorants` names, `left-out`, or draw them, `drawn`, as inside a soft mask's group and every group it draws, since ISO 32000-1:2008, 11.7.3 makes no spot colorant available in a group that defines a soft mask. */
+  readonly colorants: NamedColorants;
   /** A group's soft mask, which the buffer is composited back through. */
   readonly mask: CoverageMask | undefined;
   /** A soft mask's group's: what reducing the buffer to the mask takes. */
@@ -104,8 +106,8 @@ export interface FrameParts {
   readonly height: number;
   readonly memory: RenderMemory;
   readonly charges: RenderCharges;
-  /** The call's colour resolver, whose mode follows the innermost buffer frame's. */
-  readonly colours: Pick<RenderColours, 'mode'>;
+  /** The call's colour resolver, whose mode and paint colorants follow the innermost buffer frame's. */
+  readonly colours: Pick<RenderColours, 'mode' | 'paintColorants'>;
   /** The call's soft masks, which each mask frame is kept in as it ends. */
   readonly masks: SoftMasks;
 }
@@ -134,7 +136,7 @@ export class Frames {
   private discards = 0;
   private readonly memory: RenderMemory;
   private readonly charges: RenderCharges;
-  private readonly colours: Pick<RenderColours, 'mode'>;
+  private readonly colours: Pick<RenderColours, 'mode' | 'paintColorants'>;
 
   constructor({ rgba, width, height, memory, charges, colours, masks }: FrameParts) {
     this.memory = memory;
@@ -142,7 +144,17 @@ export class Frames {
     this.colours = colours;
     this.masks = masks;
     const box = { left: 0, top: 0, right: width, bottom: height };
-    this.page = { kind: 'page', raster: { rgba, box }, dirty: undefined, alpha: 255, reserved: 0, colourMode: colours.mode, mask: undefined, build: undefined };
+    this.page = {
+      kind: 'page',
+      raster: { rgba, box },
+      dirty: undefined,
+      alpha: 255,
+      reserved: 0,
+      colourMode: colours.mode,
+      colorants: colours.paintColorants,
+      mask: undefined,
+      build: undefined,
+    };
     this.target = this.targetOf(rgba, width, height, true);
     this.unmasked = this.targetOf(rgba, width, height, false);
   }
@@ -184,7 +196,8 @@ export class Frames {
     try {
       this.charges.cells(pixels);
       const raster = { rgba: new Uint8ClampedArray(4 * pixels), box };
-      return { kind: 'buffer', frame: { kind: 'group', raster, dirty: undefined, alpha, reserved, colourMode: this.frame.colourMode, mask, build: undefined } };
+      const { colourMode, colorants } = this.frame;
+      return { kind: 'buffer', frame: { kind: 'group', raster, dirty: undefined, alpha, reserved, colourMode, colorants, mask, build: undefined } };
     } catch (error: unknown) {
       this.memory.release(reserved);
       throw error;
@@ -216,7 +229,17 @@ export class Frames {
       }
       return {
         kind: 'buffer',
-        frame: { kind: 'mask', raster: { rgba, box }, dirty: undefined, alpha: 255, reserved, colourMode: build.colourMode, mask: undefined, build },
+        frame: {
+          kind: 'mask',
+          raster: { rgba, box },
+          dirty: undefined,
+          alpha: 255,
+          reserved,
+          colourMode: build.colourMode,
+          colorants: 'drawn',
+          mask: undefined,
+          build,
+        },
       };
     } catch (error: unknown) {
       this.memory.release(reserved);
@@ -229,6 +252,7 @@ export class Frames {
     if (entry.kind === 'buffer') {
       this.levels.push({ entry, frame: entry.frame, folded: 1 });
       this.colours.mode = entry.frame.colourMode;
+      this.colours.paintColorants = entry.frame.colorants;
       return;
     }
     if (entry.kind === 'discard') {
@@ -263,6 +287,7 @@ export class Frames {
     } finally {
       this.memory.release(frame.reserved);
       this.colours.mode = this.frame.colourMode;
+      this.colours.paintColorants = this.frame.colorants;
     }
   }
 
@@ -276,6 +301,7 @@ export class Frames {
     this.discards = 0;
     this.paintMask = undefined;
     this.colours.mode = this.page.colourMode;
+    this.colours.paintColorants = this.page.colorants;
     this.masks.release();
   }
 
