@@ -1,11 +1,17 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { cidVertical, cidWidths } from './compositeFont.ts';
+import { inOperationOf } from '../testing/inOperation.ts';
+
+import { cidVertical as readVertical, cidWidths as readWidths } from './compositeFont.ts';
 import { objectIn } from './testing/fontDocument.ts';
 
+// The readers, each call made inside an operation, as loading a font makes it.
+const cidWidths = inOperationOf(readWidths);
+const cidVertical = inOperationOf(readVertical);
+
 // A CIDFont dictionary written as object 10, with its document.
-const cidFont = (body: string): Parameters<typeof cidWidths> => {
+const cidFont = (body: string): Parameters<typeof readWidths> => {
   const { document, object } = objectIn(body);
   if (object.kind !== 'dictionary') {
     throw new Error('object 10 is not a dictionary');
