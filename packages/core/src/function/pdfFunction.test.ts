@@ -2,7 +2,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -14,6 +14,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfReal, pdf
 import { createPdfFunction, createPdfFunctionReader, pdfFunctionReferences } from './pdfFunction.ts';
 
 const key = (name: string): Uint8Array => new TextEncoder().encode(name);
+const decode = (name: Uint8Array): string => new TextDecoder().decode(name);
 const numbers = (values: Array<number>): ReturnType<typeof pdfArray> => pdfArray(values.map(value => pdfReal(value)));
 const functionObject = (type: number, extra: Record<string, PdfDirectObject>): ReturnType<typeof pdfDictionary> => {
   const entries = new PdfDictionaryEntries();
@@ -76,7 +77,25 @@ const countingResolver = (objects: ReadonlyMap<number, PdfDirectObject>) => {
   return { resolved, resolve };
 };
 
+// The calls to TextEncoder's encode while a stitching function of `count` exponential subfunctions is built, and its output at 0.
+const encodesWhileBuilding = (count: number): ReadonlyArray<number> => {
+  const stitched = evenStitching(
+    Array.from({ length: count }, (_, index) => functionObject(2, { C0: numbers([index / count]), C1: numbers([1]), N: pdfInteger(1) })),
+  );
+  using encode = vi.spyOn(TextEncoder.prototype, 'encode');
+  const output = createPdfFunction(stitched)([0]);
+  return [encode.mock.calls.length, ...output];
+};
+
 describe('pdf functions', () => {
+  // A build looks each key up by its spelling, so it encodes no key however many subfunctions it reads.
+  it('encodes no dictionary key while it builds a function, whatever the number of subfunctions', () => {
+    expect([encodesWhileBuilding(2), encodesWhileBuilding(300)]).toStrictEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+  });
+
   it('interpolates packed samples with the first input varying fastest and clips domain and range', () => {
     const sampled = streamFunction(0, { Size: numbers([2]), BitsPerSample: pdfInteger(8), Range: numbers([0, 1]) }, Uint8Array.of(0, 255));
     const evaluate = createPdfFunction(sampled);
@@ -666,5 +685,222 @@ describe('properties', () => {
         },
       ),
     );
+  });
+});
+
+// A function's outputs at 0.5 and at 1.
+const atHalfAndOne = (evaluate: (inputs: ReadonlyArray<number>) => ReadonlyArray<number>): Array<ReadonlyArray<number>> => [evaluate([0.5]), evaluate([1])];
+
+// /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1, which gives its input.
+const LINEAR = new Map<string, PdfDirectObject>([
+  ['FunctionType', pdfInteger(2)],
+  ['Domain', numbers([0, 1])],
+  ['C0', numbers([0])],
+  ['C1', numbers([1])],
+  ['N', pdfInteger(1)],
+]);
+// `entries` with LINEAR's entries set in it.
+const linear = <T extends PdfDictionaryEntries>(entries: T): T => {
+  for (const [name, value] of LINEAR) {
+    entries.set(key(name), value);
+  }
+  return entries;
+};
+
+// The function a dictionary is, at 0.5 and 1, built three times, each by a reader of its own: alone, by a reader, and named through a reference by a stitching function.
+const builtEach = (dictionary: PdfObject): Array<Array<ReadonlyArray<number>>> => [
+  atHalfAndOne(createPdfFunction(dictionary)),
+  atHalfAndOne(createPdfFunctionReader()(dictionary)),
+  atHalfAndOne(createPdfFunction(evenStitching([pdfReference(1, 0)]), value => (value.kind === 'reference' ? dictionary : value))),
+];
+
+// Gives C1 as [0.25] whatever it stores, and zeroes each name it is given once it has read it, so that a name given again to a later lookup would name nothing.
+class OverridesGet extends PdfDictionaryEntries {
+  override get(nameBytes: Uint8Array): PdfDirectObject | undefined {
+    const name = decode(nameBytes);
+    nameBytes.fill(0);
+    return name === 'C1' ? numbers([0.25]) : super.get(key(name));
+  }
+}
+
+// Stores its entries in a map of its own, which the class's own get and entries never see.
+class StoresItself extends PdfDictionaryEntries {
+  readonly #own = new Map<string, PdfDirectObject>();
+  override set(nameBytes: Uint8Array, value: PdfDirectObject): this {
+    this.#own.set(decode(nameBytes), value);
+    return this;
+  }
+  override get(nameBytes: Uint8Array): PdfDirectObject | undefined {
+    return this.#own.get(decode(nameBytes));
+  }
+  override *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
+    for (const [name, value] of this.#own) {
+      yield [new TextEncoder().encode(name), value];
+    }
+  }
+}
+
+describe('function dictionaries whose entries a caller made', () => {
+  it('reads the entries of a subclass that overrides get through that get, a name newly spelled each time', () => {
+    expect(builtEach(pdfDictionary(linear(new OverridesGet())))).toStrictEqual([
+      [[0.125], [0.25]],
+      [[0.125], [0.25]],
+      [[0.125], [0.25]],
+    ]);
+  });
+
+  it('reads the entries of a subclass that stores them itself through its own get', () => {
+    expect(builtEach(pdfDictionary(linear(new StoresItself())))).toStrictEqual([
+      [[0.5], [1]],
+      [[0.5], [1]],
+      [[0.5], [1]],
+    ]);
+  });
+
+  it('reads get once for each entry it looks up, from an accessor an instance defines', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    const entries = linear(new PdfDictionaryEntries());
+    let reads = 0;
+    Object.defineProperty(entries, 'get', {
+      get: () => {
+        reads++;
+        return (nameBytes: Uint8Array) => quarter.get(nameBytes);
+      },
+    });
+    expect([builtEach(pdfDictionary(entries)), reads]).toStrictEqual([
+      [
+        [[0.125], [0.25]],
+        [[0.125], [0.25]],
+        [[0.125], [0.25]],
+      ],
+      18,
+    ]);
+  });
+
+  it('reads the entries through get when the get of the class is replaced after it is loaded', () => {
+    using get = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(linear(new PdfDictionaryEntries())))), get.mock.calls.length]).toStrictEqual([[[0.5], [1]], 6]);
+  });
+
+  it('calls an overriding get that carries a call method of its own, never that call', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    const entries = linear(new PdfDictionaryEntries());
+    const names: Array<string> = [];
+    let calls = 0;
+    const get = (nameBytes: Uint8Array): PdfDirectObject | undefined => {
+      names.push(decode(nameBytes));
+      return quarter.get(nameBytes);
+    };
+    entries.get = Object.assign(get, {
+      call: () => {
+        calls++;
+        return undefined;
+      },
+    });
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(entries))), names, calls]).toStrictEqual([
+      [[0.125], [0.25]],
+      ['FunctionType', 'Domain', 'Range', 'C0', 'C1', 'N'],
+      0,
+    ]);
+  });
+
+  it('calls an overriding get whose call is not a function', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    const entries = linear(new PdfDictionaryEntries());
+    entries.get = Object.assign((nameBytes: Uint8Array) => quarter.get(nameBytes), { call: 42 });
+    expect(atHalfAndOne(createPdfFunction(pdfDictionary(entries)))).toStrictEqual([[0.125], [0.25]]);
+  });
+
+  it('calls a proxy of a function given as get through its apply trap alone, reading nothing from it', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    const entries = linear(new PdfDictionaryEntries());
+    const traps: Array<string> = [];
+    type Get = (nameBytes: Uint8Array) => PdfDirectObject | undefined;
+    // Records the name of each trap the engine looks up on the handler, and the property a get trap is asked for, which it answers with undefined; it gives no other trap, so that the target performs every other operation.
+    const handler = new Proxy<ProxyHandler<Get>>(
+      {},
+      {
+        get: (_handler, trap) => {
+          traps.push(String(trap));
+          return trap === 'get'
+            ? (_target: Get, property: string | symbol): undefined => {
+                traps.push(`get ${String(property)}`);
+                return undefined;
+              }
+            : undefined;
+        },
+      },
+    );
+    entries.get = new Proxy<Get>((nameBytes: Uint8Array) => quarter.get(nameBytes), handler);
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(entries))), traps]).toStrictEqual([[[0.125], [0.25]], Array(6).fill('apply')]);
+  });
+
+  it('refuses a get that is not a function, though it has a call method', () => {
+    const entries = linear(new PdfDictionaryEntries());
+    let calls = 0;
+    Object.defineProperty(entries, 'get', {
+      value: {
+        call: () => {
+          calls++;
+          return undefined;
+        },
+      },
+    });
+    expect(() => createPdfFunction(pdfDictionary(entries))).toThrow(TypeError);
+    expect(calls).toBe(0);
+  });
+
+  it('reads get once for each entry it looks up, from an accessor the prototype of a subclass defines', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    class AccessorOnPrototype extends PdfDictionaryEntries {}
+    let reads = 0;
+    Object.defineProperty(AccessorOnPrototype.prototype, 'get', {
+      get: () => {
+        reads++;
+        return (nameBytes: Uint8Array) => quarter.get(nameBytes);
+      },
+    });
+    expect([builtEach(pdfDictionary(linear(new AccessorOnPrototype()))), reads]).toStrictEqual([
+      [
+        [[0.125], [0.25]],
+        [[0.125], [0.25]],
+        [[0.125], [0.25]],
+      ],
+      18,
+    ]);
+  });
+
+  it('reads the entries of an instance whose prototype is a proxy of the class prototype through that proxy alone', () => {
+    const traps: Array<string> = [];
+    // Records the name of each trap the engine looks up on the handler, and gives none, so that the target performs every operation.
+    const handler = new Proxy<ProxyHandler<PdfDictionaryEntries>>(
+      {},
+      {
+        get: (_handler, trap) => {
+          traps.push(String(trap));
+          return undefined;
+        },
+      },
+    );
+    const entries = linear(new PdfDictionaryEntries());
+    Object.setPrototypeOf(entries, new Proxy(PdfDictionaryEntries.prototype, handler));
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(entries))), traps]).toStrictEqual([[[0.5], [1]], Array(6).fill('get')]);
+  });
+
+  it('reads a proxy of entries through its get, each name encoded', () => {
+    const entries = new Proxy(linear(new PdfDictionaryEntries()), {});
+    using encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(entries))), encode.mock.calls.length]).toStrictEqual([[[0.5], [1]], 6]);
+  });
+
+  it('reads an object of entries that only has a get, from a caller without type checking, through that get', () => {
+    const entries = { get: (nameBytes: Uint8Array) => LINEAR.get(decode(nameBytes)) };
+    // @ts-expect-error -- a caller without type checking can pass any object with a get method as the entries.
+    const dictionary = pdfDictionary(entries);
+    expect(builtEach(dictionary)).toStrictEqual([
+      [[0.5], [1]],
+      [[0.5], [1]],
+      [[0.5], [1]],
+    ]);
   });
 });

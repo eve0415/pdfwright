@@ -4,6 +4,7 @@ import { optionalCurrentMeter } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { UnsupportedFeatureError } from '../error/unsupportedFeatureError.ts';
+import { entryNamed } from '../object/pdfDictionaryEntries.ts';
 import { contiguousStreamBytes } from '../object/streamBytes.ts';
 
 import { createCalculatorFunction } from './calculatorFunction.ts';
@@ -18,9 +19,7 @@ export interface PdfFunction {
 /** Turns an indirect reference in a function graph into the object it names, with a stream's data decoded; a function reader applies it to every reference it meets. */
 export type FunctionResolver = (value: PdfDirectObject) => PdfObject;
 
-const key = (name: string): Uint8Array => new TextEncoder().encode(name);
-
-/** Reads one entry of a function dictionary, following an indirect reference. */
+/** Reads one entry of a function dictionary, named in ASCII, following an indirect reference. */
 export type EntryReader = (name: string) => PdfObject | undefined;
 
 const direct = (value: PdfDirectObject | undefined, resolve: FunctionResolver): PdfObject | undefined => {
@@ -32,7 +31,7 @@ const direct = (value: PdfDirectObject | undefined, resolve: FunctionResolver): 
 export const entryReader =
   (entries: PdfDictionaryEntries, resolve: FunctionResolver): EntryReader =>
   name =>
-    direct(entries.get(key(name)), resolve);
+    direct(entryNamed(entries, name), resolve);
 
 export const numeric = (value: PdfObject | undefined, name: string): number => {
   if (value?.kind === 'integer') {
