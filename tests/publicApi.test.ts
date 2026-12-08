@@ -1,7 +1,7 @@
 import type { CreatedSaveOptions, EncodedStream, ObjectStreamMode, PdfObject, SaveOptions, SegmentedStreamBytes, StreamBytes } from '@pdfwright/core';
 import type { DecodedPng, PdfName, PdfString, PngIccProfile } from '@pdfwright/core';
 import type { ReadonlyPdfDictionary, ReadonlyPdfDirectObject, ReadonlyPdfObject } from '@pdfwright/core';
-import type { FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
+import type { ColorantName, FontProvider, MissingFont, MissingFontReason, RenderPageOptions } from '@pdfwright/core/render';
 import type { SpotColor } from '@pdfwright/illustrator';
 
 import {
@@ -799,6 +799,8 @@ it('declares newly allocated bytes with ArrayBuffer backing', () => {
   expectTypeOf<ReturnType<Render['renderPage']>['rgba']>().toEqualTypeOf<Uint8ClampedArray<ArrayBuffer>>();
   expectTypeOf<ReturnType<Render['encodePng']>>().toEqualTypeOf<Bytes>();
   expectTypeOf<NonNullable<RenderPageOptions['fontProvider']>>().toEqualTypeOf<FontProvider>();
+  expectTypeOf<NonNullable<RenderPageOptions['omitColorants']>>().toEqualTypeOf<ReadonlyArray<ColorantName>>();
+  expectTypeOf<ColorantName>().toEqualTypeOf<string | Uint8Array>();
   expectTypeOf<Parameters<FontProvider>[0]>().toEqualTypeOf<MissingFont>();
   expectTypeOf<MissingFont['reason']>().toEqualTypeOf<MissingFontReason>();
   expectTypeOf<MissingFontReason>().toEqualTypeOf<'not-embedded' | 'type1' | 'cff2' | 'unsupported-program' | 'damaged'>();
