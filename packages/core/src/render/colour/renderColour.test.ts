@@ -706,7 +706,23 @@ const keptAroundRefused = (count: number): { readonly kept: ReadonlyArray<number
     return { kept, one: alone.keptBytes };
   });
 
+// What the resolver keeps counted for a Lab space whose WhitePoint is `whitePoint`, where objects 21 and 22 are each the number 0.95.
+const labKept = (whitePoint: string): number =>
+  paintsOf({
+    pages: [{ content: '/L cs 50 0 0 sc 0 0 1 1 re f', resources: `/ColorSpace<</L[/Lab<</WhitePoint[${whitePoint}]>>]>>` }],
+    objects: [
+      { number: 21, body: '0.95' },
+      { number: 22, body: '0.95' },
+    ],
+  }).colours.keptBytes;
+
 describe('kept spaces', () => {
+  it('counts an object a space reads twice once, and two objects it reads once each', () => {
+    // A Lab space whose WhitePoint names object 21 twice counts it once, 160 bytes for the number, more than the same space with the numbers written in it, where naming objects 21 and 22 counts each.
+    const direct = labKept('0.95 1 0.95');
+    expect([labKept('21 0 R 1 21 0 R') - direct, labKept('21 0 R 1 22 0 R') - direct]).toStrictEqual([160, 320]);
+  });
+
   it('counts an Indexed space as at least what it read, its whole lookup stream, though it keeps only the bytes its entries use', () => {
     // 20 spaces of one entry over DeviceRGB, each lookup a stream of 65,536 bytes: each keeps 3 bytes of lookup and a 4-byte colour, but counts what it read, its array of 5 values and 16 bytes of names, 816 bytes, the lookup stream's dictionary of Filter and Length, 823, and the 65,536 bytes decoded. DeviceRGB, kept by name, holds nothing.
     const objects = Array.from({ length: 20 }, (_, index) => zeroStream(100 + index, '', 65_536));
