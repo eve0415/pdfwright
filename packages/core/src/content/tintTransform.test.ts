@@ -3,7 +3,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { TestObject } from '../testing/pdfBuilder.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
@@ -1262,7 +1262,32 @@ class YieldsOthers extends PdfDictionaryEntries {
   }
 }
 
+// Yields each entry it stores twice, read from the instance it is called on.
+class YieldsTwice extends PdfDictionaryEntries {
+  override *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
+    for (const entry of super.entries()) {
+      yield entry;
+      yield entry;
+    }
+  }
+}
+
 describe('objects counted', () => {
+  it('counts the entries a subclass yields from the instance it is called on', () => {
+    expect(countedObject(pdfDictionary(new YieldsTwice().set(key('A'), pdfInteger(1)).set(key('Longer'), pdfLiteralString('abc'))))).toStrictEqual({
+      bytes: 1460,
+      values: 5,
+    });
+  });
+
+  it('counts the entries through entries when the entries of the class is replaced after it is loaded', () => {
+    using entries = vi.spyOn(PdfDictionaryEntries.prototype, 'entries');
+    expect([countedObject(pdfDictionary(new PdfDictionaryEntries().set(key('A'), pdfInteger(1)))), entries.mock.calls.length]).toStrictEqual([
+      { bytes: 577, values: 2 },
+      1,
+    ]);
+  });
+
   it('counts the entries a subclass yields from entries, not those it stores', () => {
     const entries = new YieldsOthers().set(key('A'), pdfInteger(1));
     expect([countedObject(pdfDictionary(entries)), countedObject({ kind: 'stream', dictionary: entries, data: new Uint8Array() })]).toStrictEqual([
