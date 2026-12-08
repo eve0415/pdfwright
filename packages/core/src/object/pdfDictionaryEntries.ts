@@ -34,7 +34,7 @@ let ownGet: unknown;
 let ownEntries: unknown;
 
 // Whether an instance reads `name` as the class's own method `own`: the instance holds no property of that name and its prototype is the class's, which holds `own` there as a data property. Only property descriptors of the instance and of the class's prototype are read, both ordinary objects, so no getter, proxy trap or other code of a caller runs, and a subclass's prototype, which could be a proxy, is not read at all.
-const readsOwn = (instance: object, name: 'get' | 'entries', own: unknown): boolean => {
+const readsOwn = (instance: PdfDictionaryEntries, name: 'get' | 'entries', own: unknown): boolean => {
   if (Object.hasOwn(instance, name) || Object.getPrototypeOf(instance) !== ownPrototype || ownPrototype === undefined) {
     return false;
   }
