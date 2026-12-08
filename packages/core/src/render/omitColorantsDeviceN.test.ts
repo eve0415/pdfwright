@@ -128,6 +128,26 @@ describe('DeviceN spaces only some of whose components are named', () => {
       });
     });
 
+    it('decides from the length of Components alone, so a Components array larger than the kept colour spaces may count draws the space as written, with a warning', () => {
+      // 110,000 names would count about 17 MiB, more than the 16 MiB the colour resolver's kept spaces may count, were the attributes read whole; the array is longer than 4, so the space is drawn as written.
+      const bytes = textPdfBytes({
+        pages: [
+          {
+            content: '0 1 0 rg 0 0 4 2 re f /N cs 0.6 0.4 scn 0 0 4 2 re f',
+            resources: '/ColorSpace<</N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R 101 0 R]>>',
+            entries: '/CropBox[0 0 4 2]',
+          },
+        ],
+        objects: [
+          { number: 100, body: two() },
+          { number: 101, body: `<</Subtype/NChannel/Process<</ColorSpace/DeviceCMYK/Components[${'/P '.repeat(110_000)}]>>>>` },
+        ],
+      });
+      const page = renderPage(loadDocument(bytes, { maxObjectValues: 200_000 }), 0, { size: PPI_72, omitColorants: ['Spot'] });
+      expect([...page.rgba]).toStrictEqual(uniform(DRAWN_TWO));
+      expect(page.warnings.map(warning => warning.kind)).toStrictEqual(['colorant-not-omitted']);
+    });
+
     it('zeroes a named component of an NChannel space with no Process dictionary', () => {
       // ISO 32000-1:2008, 8.6.6.5: "Any component not specified in the process dictionary shall be considered to be a spot colorant".
       const spaceList = '/N[/DeviceN[/Red/Spot]/DeviceRGB 100 0 R<</Subtype/NChannel>>]';
