@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
+import { hostileSpan, spanKinds } from '../testing/hostileSpans.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { MAX_COLORANT_NAME_BYTES } from './colour/omittedColorants.ts';
@@ -136,6 +137,20 @@ describe('the omitColorants option', () => {
     expect(drawing(fourth(tooLong))).toThrow(InvalidArgumentError);
     expect(drawing(fourth(tooLong))).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.omitColorants[3]' }));
     expect(constructed).toBe(0);
+  });
+
+  it.each(spanKinds)('reads a Uint8Array whose %s is hostile by its own bytes, and refuses one of 128 bytes', kind => {
+    // hostileSpan gives a subclass whose own length, subarray or species misreports its bytes.
+    expect([...draw(['Other', hostileSpan(new TextEncoder().encode('Spot'), kind)]).rgba]).toStrictEqual([255, 255, 255, 255, 0, 0, 255, 255]);
+    const tooLong = hostileSpan(new Uint8Array(128).fill(0x41), kind);
+    expect(drawing(fourth(tooLong))).toThrow(InvalidArgumentError);
+    expect(drawing(fourth(tooLong))).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.omitColorants[3]' }));
+  });
+
+  it('refuses a hostile Uint8Array whose buffer is detached, naming the item', () => {
+    const name = hostileSpan(new TextEncoder().encode('Spot'), 'detached');
+    structuredClone(name.buffer, { transfer: [name.buffer] });
+    expect(drawing(fourth(name))).toThrow(expect.objectContaining({ reason: 'detached-input', argument: 'options.omitColorants[3]' }));
   });
 
   it('refuses a Uint8Array whose buffer is detached, naming the item, rather than reading it as the empty name', () => {
