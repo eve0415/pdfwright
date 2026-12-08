@@ -164,6 +164,7 @@ const CONTAINER_BYTES = 224;
 const BYTES_OBJECT_BYTES = 224;
 const ENTRY_BYTES = 112;
 const WIDTH_BYTES = 12;
+const NAME_BYTES = 32;
 const METRIC_BYTES = 144;
 const VERTICAL_METRIC_BYTES = 192;
 const SIMPLE_GLYPH_BYTES = 448;
@@ -396,7 +397,8 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   const { dictionary, subtype } = loaded;
   const descriptor = readDescriptor(source, dictionary);
   const input = { source, font: dictionary, subtype, descriptor };
-  const { names, differences, glyphIndexNames, problems } = simpleGlyphNames(input);
+  const { names, differences, glyphIndexNames, kept: keptNames, problems } = simpleGlyphNames(input);
+  context.held(keptNames.names * NAME_BYTES + keptNames.characters);
   for (const detail of problems) {
     context.warnings.push({ code: 'font-unreadable', detail });
   }

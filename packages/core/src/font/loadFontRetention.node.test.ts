@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { interpretPage } from '../content/interpreter.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { currentMeter } from '../document/operation.ts';
 import { pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
@@ -147,6 +148,38 @@ const glyphOf = (font: FontModel, string: Uint8Array): WeakRef<object> | undefin
   return glyph === undefined ? undefined : new WeakRef(glyph);
 };
 
+// The bytes held for each of `count` copies of the font `body`, read through one cache that keeps them all and used by `use`, with the parsed-object cache off so that each font holds its own dictionaries; and the bytes the cache counts for one copy, as a least-recently-used cache charges them when it reads the font again after another font, counting MAX_FONT_CACHE_BYTES, dropped it.
+const heldAndCounted = (body: string, count: number, use: (font: FontModel) => void): readonly [number, number] => {
+  const pad = { number: 999, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 72))}]>>` };
+  const objects = [...Array.from({ length: count }, (_, index) => ({ number: 1000 + index, body })), pad];
+  const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects }), { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 }));
+  if (source === undefined) {
+    throw new Error('the document has no internals');
+  }
+  const read = (cache: FontCache, number: number): FontModel => inOperation(() => cache.font(pdfReference(number, 0), `${String(number)}.0`));
+  const charged = (run: () => void): number =>
+    inOperation(() => {
+      const before = currentMeter().used;
+      run();
+      return currentMeter().used - before;
+    });
+  const dropping = new FontCache(source, undefined, 'least-recently-used');
+  use(read(dropping, 1000));
+  read(dropping, 999);
+  const reread = charged(() => read(dropping, 1000));
+  const fresh = new FontCache(source, undefined, 'whole-call');
+  read(fresh, 999);
+  const counted = reread - charged(() => read(fresh, 1000));
+  const before = heldBytes();
+  const cache = new FontCache(source, undefined, 'whole-call');
+  const models = Array.from({ length: count }, (_, index) => read(cache, 1000 + index));
+  for (const model of models) {
+    use(model);
+  }
+  const held = (heldBytes() - before) / count;
+  return [models.length === count ? held : 0, counted];
+};
+
 describe('the fonts the content interpreter keeps', () => {
   it('lets the glyphs a dropped font kept be collected while the font is still held', async () => {
     // A Type 3 font (20), a simple font (21) and a Type 0 font (22), shown first, then Type 0 fonts 30 and 31, whose glyphs of MAX_CACHED_CODES codes each take the cache past its bound.
@@ -240,5 +273,11 @@ describe('the fonts the content interpreter keeps', () => {
     const texts = readTexts(200_000);
     // Each read builds a text of 2 code units, kept only while it is read; 200,000 reads that each kept even a pointer more would hold 1.6 MB.
     expect([texts, heldBytes() - before < 1_000_000]).toStrictEqual([new Set(['fi']), true]);
+  });
+
+  it('holds no more than it counts for a font whose Encoding names 256 glyphs of 127 bytes each, none of them shown', () => {
+    const names = Array.from({ length: 256 }, (_, index) => `/u${index.toString(16).padStart(126, '0')}`).join('');
+    const [held, counted] = heldAndCounted(`<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[0${names}]>>>>`, 1000, () => undefined);
+    expect([counted, held < counted]).toStrictEqual([64_934, true]);
   });
 });

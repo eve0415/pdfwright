@@ -77,6 +77,11 @@ describe('Differences', () => {
     expect([read.names, read.differences, read.problems]).toStrictEqual([namesAt({ 0: 'o', 2: 'q', 253: 'x', 254: 'y', 255: 'z' }), 9, []]);
   });
 
+  it('reports the names it keeps for codes 0 to 255 and their characters, a name a later one replaces left out', () => {
+    const read = inOperation(() => simpleGlyphNames(symbolicFont('[65/Bee/C 65/Dd 300/Ignored]')));
+    expect([read.names, read.kept]).toStrictEqual([namesAt({ 65: 'Dd', 66: 'C' }), { names: 2, characters: 3 }]);
+  });
+
   it('reads a Differences array of 500,000 entries into one problem and the names of codes 0 to 255', () => {
     const malformed = '/a'.repeat(250_000);
     const pastLast = '/c'.repeat(249_997);
