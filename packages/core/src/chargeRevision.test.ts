@@ -136,6 +136,7 @@ const expectedInputs = {
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
   reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
+  reloadedProgramSource: 'd23110b0dcfecf416c9275c39ca6f1ef8c31c16e764f53e7b65048132f18b7b2',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
   rowCacheMissesSource: 'b66fc483b4b60fde3d7a943ce0839e9ea67dd833a76fa2cc111583be1d00e78d',
@@ -249,6 +250,30 @@ const reloadedFontSource = (): Uint8Array<ArrayBuffer> => {
   const content = `BT /A 10 Tf 10 10 Td (a) Tj ${pads.map(number => `/P${String(number)} 10 Tf (a) Tj`).join(' ')} /A 10 Tf (a) Tj ET`;
   return onePage(resources, content, [
     { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+  ]);
+};
+
+// A page whose text shows a glyph of a CIDFontType2 font that embeds a TrueType program and maps the glyph's code through a ToUnicode CMap, then selects six fonts of 90,000 values each, so that the content interpreter's font cache drops the first font, and shows the glyph again, so that the cache reads the font again, charges its counted bytes and builds its text again, while its program, kept by the cache, is not decoded again.
+const reloadedProgramSource = (): Uint8Array<ArrayBuffer> => {
+  const pads = [21, 22, 23, 24, 25, 26];
+  const resources = `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`;
+  const content = `BT /A 10 Tf 10 10 Td <0001> Tj ${pads.map(number => `/P${String(number)} 10 Tf (a) Tj`).join(' ')} /A 10 Tf <0001> Tj ET`;
+  return onePage(resources, content, [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[11 0 R]/ToUnicode 14 0 R>>' },
+    {
+      number: 11,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/FontDescriptor 12 0 R>>',
+    },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+    { number: 13, body: streamBody('', latin1Text(paddedTrueTypeProgram(0))) },
+    {
+      number: 14,
+      body: streamBody(
+        '',
+        '/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Boxes def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <0041> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end',
+      ),
+    },
     ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
 };
@@ -1893,6 +1918,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     clippedFillLimitSource: clippedFillLimitSource(),
     forwardedWarningsSource: forwardedWarningsSource(),
     reloadedFontSource: reloadedFontSource(),
+    reloadedProgramSource: reloadedProgramSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -1999,8 +2025,11 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     }),
     'extractText.clips': charged(text, document => extractText(document, 0)),
     'extractText.reloadedFont': charged(inputs.reloadedFontSource, document => extractText(document, 0)),
+    'extractText.reloadedProgram': charged(inputs.reloadedProgramSource, document => extractText(document, 0)),
     'listColorants.paints': charged(paints, document => listColorants(document)),
+    'listColorants.keptFonts': charged(inputs.reloadedFontSource, document => listColorants(document)),
     'listFonts.text': charged(text, document => listFonts(document)),
+    'listFonts.keptFonts': charged(inputs.reloadedFontSource, document => listFonts(document)),
     'placePage.paints': charged(paints, document => {
       placed.structureBytes = placePage(createDocument(), document, 0).placement.structureBytes;
     }),
