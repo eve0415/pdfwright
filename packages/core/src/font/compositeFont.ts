@@ -59,7 +59,7 @@ export interface MetricFormat<T> {
   readonly entryBytes: number;
 }
 
-// About the bytes one built entry of W holds, and one of W2, while the lookup table is built: the entry with its numbers, its slot in the list of entries, and its place in the table. On Node 26 a single held 110 to 160 bytes in W and 185 to 260 in W2, with integer or real metrics and the table more or less full, and a range less.
+// About the bytes one built entry of W holds, and one of W2, while the lookup table is built: the entry with its numbers, its slot in the list of entries, and its place in the table. On Node 26, measured by slope over tables of 16,385 to 65,536 entries with integer and real metrics, a single held about 100 to 176 bytes in W and 176 to 256 in W2, and a range less, so between about 0.5 and 1.4 bytes are held for each byte charged.
 const W_ENTRY_BYTES = 144;
 const W2_ENTRY_BYTES = 192;
 
