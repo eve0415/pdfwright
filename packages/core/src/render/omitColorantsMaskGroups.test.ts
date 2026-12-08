@@ -22,15 +22,16 @@ interface Outcome {
   readonly processed: number;
 }
 
-// Spot paints red at tint 1 and Other blue, each through DeviceRGB. Broken names Spot with a tint transform of a FunctionType no function has, so that drawing it raises colour-space-unreadable. N is a DeviceN space of Spot and Other through a function of two inputs (a, b) giving (1 − a, 1 − b, 1 − b): at tints 0.6 and 0.4 it is (0.4, 0.6, 0.6) drawn whole and (1, 0.6, 0.6) with Spot's tint taken as 0.
+// Spot paints red at tint 1 and Other blue, each through DeviceRGB. Broken names Spot with a tint transform of a FunctionType no function has, so that drawing it raises colour-space-unreadable. N is a DeviceN space of Spot and Other through a function of two inputs (a, b) giving (1 − a, 1 − b, 1 − b): at tints 0.6 and 0.4 it is (0.4, 0.6, 0.6) drawn whole and (1, 0.6, 0.6) with Spot's tint taken as 0. I is an Indexed space over N whose one entry, <9966>, is those tints.
 const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 100, body: '[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]' },
   { number: 101, body: '[/Separation/Other/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0 0 1]/N 1>>]' },
   { number: 102, body: streamBody('/FunctionType 4/Domain[0 1 0 1]/Range[0 1 0 1 0 1]', '{ 1 exch sub exch 1 exch sub exch dup }') },
   { number: 103, body: '[/DeviceN[/Spot/Other]/DeviceRGB 102 0 R]' },
   { number: 104, body: '[/Separation/Spot/DeviceRGB<</FunctionType 99>>]' },
+  { number: 105, body: '[/Indexed 103 0 R 0<9966>]' },
 ];
-const COLOUR_SPACES = '/ColorSpace<</S 100 0 R/O 101 0 R/N 103 0 R/X 104 0 R>>';
+const COLOUR_SPACES = '/ColorSpace<</S 100 0 R/O 101 0 R/N 103 0 R/X 104 0 R/I 105 0 R>>';
 // Lum and Alp set a luminosity and an alpha soft mask whose group is object 120, Bad one whose S is neither, which fails, its group object 126 filling the page in Spot, Inner a luminosity soft mask whose group is object 123, and Half the alpha 0.5.
 const STATES =
   '/ExtGState<</Lum<</SMask<</S/Luminosity/G 120 0 R>>>>/Alp<</SMask<</S/Alpha/G 120 0 R>>>>/Bad<</SMask<</S/Other/G 126 0 R>>>>/Inner<</SMask<</S/Luminosity/G 123 0 R>>>>/Half<</ca 0.5>>>>';
@@ -43,6 +44,8 @@ const form = (number: number, dictionary: string, content: string): TestObject =
 });
 // The group of the soft masks Lum, Alp and Bad, object 120, whose content is `content`, drawn against the page's resources.
 const maskGroup = (content: string): TestObject => form(120, '/Group<</S/Transparency/CS/DeviceRGB>>', content);
+// The same group in CalRGB, whose content is drawn in the colour mode of the page (RenderColours.luminosityGroup), so that its paints and the page's are kept as the spaces of one mode.
+const calMaskGroup = (content: string): TestObject => form(120, '/Group<</S/Transparency/CS[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>', content);
 const BAD_GROUP = form(126, '/Group<</S/Transparency/CS/DeviceRGB>>', '/S cs 1 scn 0 0 10 6 re f');
 
 // What renderPage draws, warns of and charges for page content `content` over the green ground, with the objects above and `objects`, loaded afresh.
@@ -214,6 +217,28 @@ describe("a DeviceN space only some of whose colorants are named, inside a soft 
     expect(drawn(named.content, named.objects)).not.toStrictEqual(drawn(twin.content, twin.objects));
     const zeroed = deviceNPage('1 0.6 0.6 rg', '1 0.6 0.6 rg');
     expect(drawn(zeroed.content, zeroed.objects)).not.toStrictEqual(drawn(twin.content, twin.objects));
+  });
+});
+
+// Row `row` filled half in N at tints 0.6 and 0.4 and half in I at its one entry, and the same row in (1, 0.6, 0.6), the colour both give with Spot at 0.
+const inNAndI = (row: number): string => `/N cs 0.6 0.4 scn 0 ${String(row)} 5 1 re f /I cs 0 scn 5 ${String(row)} 5 1 re f`;
+const inZeroed = (row: number): string => `1 0.6 0.6 rg 0 ${String(row)} 10 1 re f`;
+// The page content that fills row 5 as `outside` fills a row, sets Lum over a yellow fill, and then fills row 0 as `outside` fills it.
+const aroundLum = (outside: (row: number) => string): string => `${outside(5)} q /Lum gs 1 1 0 rg 0 1 10 4 re f Q ${outside(0)}`;
+
+describe("spaces only some of whose colorants are named, painted before, inside and after a soft mask's group in the page's colour mode", () => {
+  // N and I, the Indexed space over N, fill a row each half before the gs and after it, and the halves of the mask group, the same space objects under the same resources each time, so that each is met kept as the page's paints and the group's resolve it.
+  const GROUP_FILL = '/N cs 0.6 0.4 scn 0 0 5 6 re f /I cs 0 scn 5 0 5 6 re f';
+
+  it('draws them with every colorant in the group, and with the named one at 0 outside it, before and after', () => {
+    // The twin draws the colour N and I give with Spot at 0, (1, 0.6, 0.6), outside the group in DeviceRGB, and the group as without the option.
+    const twin = drawn(aroundLum(inZeroed), [calMaskGroup(GROUP_FILL)]);
+    const named = drawn(aroundLum(inNAndI), [calMaskGroup(GROUP_FILL)], ['Spot']);
+    expect(named).toStrictEqual(twin);
+    const row = Array.from({ length: 10 }, () => [255, 153, 153, 255]).flat();
+    expect([named.rgba.slice(0, 40), named.rgba.slice(200, 240)]).toStrictEqual([row, row]);
+    expect(drawn(aroundLum(inNAndI), [calMaskGroup(GROUP_FILL)])).not.toStrictEqual(twin);
+    expect(drawn(aroundLum(inZeroed), [calMaskGroup('1 0.6 0.6 rg 0 0 10 6 re f')])).not.toStrictEqual(twin);
   });
 });
 
