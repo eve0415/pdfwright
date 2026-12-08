@@ -5,8 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { interpretPage } from '../content/interpreter.ts';
 import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
-import { streamBody } from '../testing/pdfBuilder.ts';
+import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
 import { FontCache, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
@@ -132,7 +133,55 @@ const compositeFontsPage = (): Uint8Array => {
   return textPdfBytes({ pages: [{ content, resources: `/Font<<${fonts}>>/XObject<</S ${String(SENTINEL)} 0 R>>`, mediaBox: '0 0 10 10' }], objects });
 };
 
+const DESCENDANT = '<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500>>';
+const TYPE0 = '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[101 0 R]>>';
+
+// The bytes of MAX_CACHED_CODES distinct 2-byte codes, high byte first.
+const distinctCodes = (): Uint8Array =>
+  Uint8Array.from({ length: 2 * MAX_CACHED_CODES }, (_, index) => (index % 2 === 0 ? Math.floor(index / 512) : (index / 2) % 256));
+
+// A weak reference to the first glyph `font` makes for `string`.
+const glyphOf = (font: FontModel, string: Uint8Array): WeakRef<object> | undefined => {
+  const shown = inOperation(() => font.glyphs(string, Number.POSITIVE_INFINITY, { checks: 0 }));
+  const [glyph] = shown.kind === 'glyphs' ? shown.glyphs : [];
+  return glyph === undefined ? undefined : new WeakRef(glyph);
+};
+
 describe('the fonts the content interpreter keeps', () => {
+  it('lets the glyphs a dropped font kept be collected while the font is still held', async () => {
+    // A Type 3 font (20), a simple font (21) and a Type 0 font (22), shown first, then Type 0 fonts 30 and 31, whose glyphs of MAX_CACHED_CODES codes each take the cache past its bound.
+    const objects = [
+      {
+        number: 20,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 40 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[500]>>',
+      },
+      { number: 40, body: streamBody('', '500 0 d0') },
+      { number: 21, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      { number: 101, body: DESCENDANT },
+      ...[22, 30, 31].map(number => ({ number, body: TYPE0 })),
+    ];
+    const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects })));
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const cache = new FontCache(source, undefined);
+    const read = (number: number): FontModel => inOperation(() => cache.font(pdfReference(number, 0), `${String(number)}.0`));
+    const type3 = read(20);
+    const simple = read(21);
+    const composite = read(22);
+    const dropped = [glyphOf(type3, latin1Bytes('a')), glyphOf(simple, latin1Bytes('A')), glyphOf(composite, Uint8Array.of(0, 65))];
+    const kept = read(31);
+    glyphOf(read(30), distinctCodes());
+    const keptGlyph = glyphOf(kept, distinctCodes());
+    await collect();
+    // The test still holds the three dropped fonts, as a saved graphics state would.
+    expect([
+      [type3.subtype, simple.subtype, composite.subtype],
+      dropped.map(glyph => glyph?.deref() === undefined),
+      keptGlyph?.deref() === undefined,
+    ]).toStrictEqual([['Type3', 'Type1', 'Type0'], [true, true, true], false]);
+  });
+
   it('keeps no glyphs of the fonts it dropped while graphics states saved by q still hold them', () => {
     let held: number | undefined;
     const loaded = loadDocument(compositeFontsPage(), {
