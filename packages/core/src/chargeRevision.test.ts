@@ -136,7 +136,7 @@ const expectedInputs = {
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
   reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
-  reloadedProgramSource: 'd23110b0dcfecf416c9275c39ca6f1ef8c31c16e764f53e7b65048132f18b7b2',
+  reloadedProgramSource: '7d7aa95cf94e555dd7b27606e549272edb65ee459d5af7b3171ac108522733e9',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
@@ -255,7 +255,7 @@ const reloadedFontSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A page whose text shows a glyph of a CIDFontType2 font that embeds a TrueType program and maps the glyph's code through a ToUnicode CMap, then selects six fonts of 90,000 values each, so that the content interpreter's font cache drops the first font, and shows the glyph again, so that the cache reads the font again, charges its counted bytes and builds its text again, while its program, kept by the cache, is not decoded again.
+// A page whose text shows a glyph of a CIDFontType2 font that embeds a TrueType program, maps the glyph's code through a ToUnicode CMap and has a W array of three entries, then selects six fonts of 90,000 values each, so that the content interpreter's font cache drops the first font, and shows the glyph again, so that the cache reads the font again, charges its counted bytes but the W entries its load charges, and builds its text again, while its program, kept by the cache, is not decoded again.
 const reloadedProgramSource = (): Uint8Array<ArrayBuffer> => {
   const pads = [21, 22, 23, 24, 25, 26];
   const resources = `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`;
@@ -264,7 +264,7 @@ const reloadedProgramSource = (): Uint8Array<ArrayBuffer> => {
     { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Boxes/Encoding/Identity-H/DescendantFonts[11 0 R]/ToUnicode 14 0 R>>' },
     {
       number: 11,
-      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/FontDescriptor 12 0 R>>',
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Boxes/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500/W[1[600 650] 3 9 700]/FontDescriptor 12 0 R>>',
     },
     { number: 12, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 4/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
     { number: 13, body: streamBody('', latin1Text(paddedTrueTypeProgram(0))) },

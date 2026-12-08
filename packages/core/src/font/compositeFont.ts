@@ -60,8 +60,10 @@ export interface MetricFormat<T> {
 }
 
 // About the bytes one built entry of W holds, and one of W2, while the lookup table is built: the entry with its numbers, its slot in the list of entries, and its place in the table. On Node 26, measured by slope over tables of 16,385 to 65,536 entries with integer and real metrics, a single held about 100 to 176 bytes in W and 176 to 256 in W2, and a range less, so between about 0.5 and 1.4 bytes are held for each byte charged.
-const W_ENTRY_BYTES = 144;
-const W2_ENTRY_BYTES = 192;
+/** The processed bytes a built entry of W is charged, about what it holds (see `cidMetrics`). */
+export const W_ENTRY_BYTES: number = 144;
+/** The processed bytes a built entry of W2 is charged. */
+export const W2_ENTRY_BYTES: number = 192;
 
 // ISO 32000-1:2008, Annex C, Table C.1: 65,535 is the "Maximum value of a CID (character identifier)".
 const MAX_CID = 65_535;

@@ -1391,7 +1391,7 @@ interface CountedShape {
   readonly use?: (font: FontModel) => void;
 }
 
-// The counted bytes of font 20 of `shape` after its use: what reading it again after font 22 dropped it charges, less what loading it then charges.
+// What reading font 20 of `shape` again, after its use and after font 22 dropped it, charges beyond what loading it charges: its counted bytes, less those of the W and W2 entries it keeps, which its load charges.
 const countedOf = ({ font, objects = [], use }: CountedShape): number => {
   const document = uncached([{ number: 20, body: font }, ...objects, counting(22, MAX_FONT_CACHE_BYTES)]);
   const cache = new FontCache(document, undefined, 'least-recently-used');
@@ -1406,9 +1406,33 @@ const countedOf = ({ font, objects = [], use }: CountedShape): number => {
 
 const MINIMAL_CID_FONT = '/Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
 const HELVETICA = '/Type/Font/Subtype/Type1/BaseFont/Helvetica';
+// What the font cache counts for a Type 0 font with a W of 50 single CIDs and a W2 of 50 groups.
+const WIDE_COUNTED = 74_604;
 const range = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
 
 describe('what the font cache counts', () => {
+  it('counts the W and W2 entries a font keeps in the bound, and leaves them out of what a reload is charged, since its load charges them', () => {
+    const singles = range(50)
+      .map(cid => `${String(2 * cid)} [500]`)
+      .join(' ');
+    const groups = range(50)
+      .map(cid => `${String(2 * cid)} [-1000 500 880]`)
+      .join(' ');
+    const font = type0Font('/Identity-V', `${MINIMAL_CID_FONT}/W[${singles}]/W2[${groups}]`);
+    // 50 W entries of 144 bytes and 50 W2 entries of 192 beside the font's other counted bytes.
+    const counted = WIDE_COUNTED;
+    const kept = (pad: number): boolean => {
+      const cache = new FontCache(uncached([{ number: 20, body: font }, counting(21, pad)]), undefined, 'least-recently-used');
+      const first = read(cache, 20);
+      read(cache, 21);
+      return read(cache, 20) === first;
+    };
+    expect([kept(MAX_FONT_CACHE_BYTES - counted), kept(MAX_FONT_CACHE_BYTES - counted + 1), countedOf({ font })]).toStrictEqual([
+      true,
+      false,
+      counted - 50 * 144 - 50 * 192,
+    ]);
+  });
   it('counts each part of a font at its own literal', () => {
     const shapes: ReadonlyArray<readonly [string, CountedShape]> = [
       ['bare Helvetica', { font: `<<${HELVETICA}>>` }],
@@ -1499,9 +1523,9 @@ describe('what the font cache counts', () => {
       ['not a dictionary', 4096],
       ['minimal CIDFontType2, direct descendant', 5785],
       ['minimal CIDFontType2, indirect descendant', 5785],
-      ['W of 50 single CIDs', 35_394],
-      ['W of 50 ranges', 24_194],
-      ['W2 of 50 groups', 44_995],
+      ['W of 50 single CIDs', 28_194],
+      ['W of 50 ranges', 16_994],
+      ['W2 of 50 groups', 35_395],
       ['100 distinct codes kept', 63_385],
       ['CIDToGIDMap of 1,000 bytes', 6980],
       ['Type 3, nothing shown', 9507],

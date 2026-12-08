@@ -35,7 +35,7 @@ import { pdfName } from '../object/pdfObject.ts';
 
 import { CMapResolver } from './cmap/cmapResolver.ts';
 import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
-import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
+import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf, W2_ENTRY_BYTES, W_ENTRY_BYTES } from './compositeFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
 import { readDescriptor, verticalExtent } from './fontDescriptor.ts';
 import { decodedData, dictionaryOf, latin1, nameOf, numbersOf, withoutSubsetTag } from './fontValues.ts';
@@ -131,6 +131,8 @@ interface LoadContext {
   readonly warnings: Array<FontWarning>;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
+  // Reports bytes, already reported to `held`, that every load of the font charges itself, so that a load after the cache dropped the font is not charged them again.
+  readonly charged: (bytes: number) => void;
   readonly retention: Retention;
   // The embedded tables of the fonts the cache has read, by font key and object revision, and this model's key there.
   readonly tables: Map<string, EmbeddedTables>;
@@ -165,8 +167,6 @@ const BYTES_OBJECT_BYTES = 224;
 const ENTRY_BYTES = 112;
 const WIDTH_BYTES = 12;
 const NAME_BYTES = 32;
-const METRIC_BYTES = 144;
-const VERTICAL_METRIC_BYTES = 192;
 const SIMPLE_GLYPH_BYTES = 448;
 const GLYPH_STORE_BYTES = 256;
 const COMPOSITE_GLYPH_BYTES = 576;
@@ -691,7 +691,10 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   if (result.kind === 'cmap') {
     const widths = descendant === undefined ? undefined : cidWidths(source, descendant.dictionary);
     const vertical = descendant === undefined ? undefined : cidVertical(source, descendant.dictionary);
-    context.held((widths?.entries ?? 0) * METRIC_BYTES + (vertical?.entries ?? 0) * VERTICAL_METRIC_BYTES);
+    // Counted at the bytes each entry kept is charged as it is built, which every load of the font charges again.
+    const tables = (widths?.entries ?? 0) * W_ENTRY_BYTES + (vertical?.entries ?? 0) * W2_ENTRY_BYTES;
+    context.held(tables);
+    context.charged(tables);
     parts = { cmap: result.cmap, widths: widths?.width, vertical: vertical?.vertical, gids, ucs2 };
   }
   const cache = { cache: new Map<string, FontGlyph>(), held: context.held, retention: context.retention };
@@ -788,6 +791,8 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, { key, identity 
 // The counted bytes of one model, reported at load and as it grows.
 interface Counted {
   bytes: number;
+  // The part of `bytes` that loading the font charges.
+  charged: number;
 }
 
 /**
@@ -808,7 +813,7 @@ export class FontCache {
     string,
     { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention; readonly revision: number }
   >();
-  // Each dropped font's counted bytes when it was dropped, charged if it is read again, with the identity and object revision of its model.
+  // Each dropped font's counted bytes when it was dropped, less those its load charges, charged if it is read again, with the identity and object revision of its model.
   private readonly dropped = new Map<string, { readonly bytes: number; readonly identity: object; readonly revision: number }>();
   private readonly tables = new Map<string, EmbeddedTables>();
   private bytes = 0;
@@ -832,7 +837,7 @@ export class FontCache {
       currentMeter().charge(dropped.bytes);
       this.dropped.delete(key);
     }
-    const counted: Counted = { bytes: 0 };
+    const counted: Counted = { bytes: 0, charged: 0 };
     const held = (bytes: number): void => {
       counted.bytes += bytes;
       if (this.fonts.get(key)?.counted === counted) {
@@ -843,7 +848,18 @@ export class FontCache {
     const retention: Retention = { kept: true, onDrop: [] };
     const identity = dropped?.revision === revision ? dropped.identity : {};
     const model = loadFont(
-      { source: this.source, cmaps: this.cmaps, warnings: [], held, retention, tables: this.tables, tablesKey: `${key}@${String(revision)}` },
+      {
+        source: this.source,
+        cmaps: this.cmaps,
+        warnings: [],
+        held,
+        charged: bytes => {
+          counted.charged += bytes;
+        },
+        retention,
+        tables: this.tables,
+        tablesKey: `${key}@${String(revision)}`,
+      },
       value,
       { key, identity },
     );
@@ -865,7 +881,7 @@ export class FontCache {
       if (oldest !== key) {
         this.fonts.delete(oldest);
         this.bytes -= counted.bytes;
-        this.dropped.set(oldest, { bytes: counted.bytes, identity: model.identity, revision });
+        this.dropped.set(oldest, { bytes: counted.bytes - counted.charged, identity: model.identity, revision });
         retention.kept = false;
         for (const empty of retention.onDrop) {
           empty();
