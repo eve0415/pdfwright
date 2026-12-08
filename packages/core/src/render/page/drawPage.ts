@@ -28,7 +28,7 @@ import { nameIs } from '../../object/nameBytes.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { luminosityByte } from '../composite.ts';
 import { drawImage } from '../image/drawImage.ts';
-import { ImageReads } from '../image/imageReads.ts';
+import type { ImageReads } from '../image/imageReads.ts';
 import { inverse } from '../inverseMatrix.ts';
 import { bandPixels, intersectBounds, pixelBounds } from '../path.ts';
 import { DISCARD, FRAME_CHARGE_BYTES, alphaByte, clampAlpha } from '../transparency/frames.ts';
@@ -148,6 +148,8 @@ export interface PageDrawerParts {
   readonly document: DocumentInternals;
   readonly warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void;
   readonly maxCoefficientBytes: number;
+  /** The call's image readings, which every image XObject's dictionary is read through. */
+  readonly images: ImageReads;
   /** The call's soft masks, which the frames keep each mask built in. */
   readonly masks: SoftMasks;
   /** The call's transfer tables, which a soft mask's TR is read through. */
@@ -179,7 +181,7 @@ export class PageDrawer {
     this.parts = parts;
     this.clip = parts.root;
     this.glyphs = new GlyphUnion(parts.frames, parts.surface);
-    const { surface, colours, document, warn, paints, maxCoefficientBytes } = parts;
+    const { surface, colours, document, warn, paints, maxCoefficientBytes, images } = parts;
     // The getter reads the clip of the paint being drawn.
     const clipOf = (): Clip => this.clip;
     this.page = {
@@ -198,7 +200,7 @@ export class PageDrawer {
       paints,
       charges: surface.charges,
       maxCoefficientBytes,
-      images: new ImageReads(document),
+      images,
     };
   }
 

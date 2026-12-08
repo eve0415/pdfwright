@@ -17,8 +17,9 @@ import { pdfName } from '../../object/pdfObject.ts';
 import { coverageModeOf } from '../coverageMode.ts';
 import { OUTLINE_POINT_BYTES, fontOutlines } from '../glyph/fontOutlines.ts';
 import { DEFAULT_FONT_PROGRAM_BYTES, FontPrograms } from '../glyph/fontPrograms.ts';
-import { GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
+import { DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, GlyphOutlineCache } from '../glyph/glyphOutlineCache.ts';
 import { CLOSE, CUBIC, LINE, MOVE, QUADRATIC } from '../glyph/glyphPath.ts';
+import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from '../keptBytes.ts';
 
 import { chargeModeSteps } from './renderCharges.ts';
 
@@ -30,7 +31,7 @@ const ORDERING = pdfName('Ordering').bytes;
 const ENCODING = pdfName('Encoding').bytes;
 const DIFFERENCES = pdfName('Differences').bytes;
 
-// The most fonts whose entries a TextDrawer keeps at once.
+// The most fonts whose entries a TextDrawer keeps at once, at the default maxKeptBytes, which scales it.
 const MAX_KEPT_FONTS = 1024;
 
 /**
@@ -157,7 +158,7 @@ export const shapePath = (shape: GlyphShape, matrix: Matrix): DevicePath => {
  * Past that bound, the program the document embeds that was used least recently is dropped and read again, charged again to the processed-bytes meter as its first read was, when a glyph needs it, so the meter bounds the reads; a program from fontProvider is never dropped, since it cannot be read again without calling the provider again, and is counted once however many fonts it is given for (the same Uint8Array).
  * A program that alone counts more than the bound is not drawn and not held, whether the document embeds it or fontProvider gives it: the glyphs of its font are drawn as boxes with one `font-not-drawn` warning per font whose detail says what the program counts and the bound it passes. An embedded program is decoded under the smaller of the document's `maxDecodedBytes` and the bound, and one whose decoded data passes the bound is not held either, the detail saying so; one passing `maxDecodedBytes` is a decode limit, which ends the page. fontProvider is not asked for a font whose own program does not fit, and a provider's program that does not fit leaves its font drawn as its own program allows. The same holds for a program, or a part parsed from it, that fits alone but not beside the provider's programs already held; a component glyph that does not fit is not kept for reuse, and is read again, charged again, where it is placed again.
  * While a program is decoded and parsed, the programs already held stay until it is counted, unless its stream states its decoded length (Length1 of a FontFile2 stream, else DL), for which room is made first. A stated length is a claim the decode does not check, and a CFF program in FontFile3 rarely states one, so the call holds at most the bound plus one program being read, of at most the smaller of `maxDecodedBytes` and the bound (or the provider's program), with its parse, and as much again while the decode grows and copies its output.
- * Other bounds and lifetimes: the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font, and about 6.5 KiB for a font whose Differences array names all 256 codes, so at most about 6.5 MiB, since an entry keeps only the Flags and program references of the font's descriptor, not the descriptor itself.
+ * Other bounds and lifetimes, each figure at the default `keptBytes`, renderPage's `maxKeptBytes`, which scales the outline cache's bytes and the count of fonts (`scaledBound`, the count kept at least 1): the outline cache holds at most its default 4 MiB of outlines; the per-font map holds what each font needs to find its glyphs, but no program or part of one, for at most 1,024 fonts: about 1.1 to 1.6 KiB a font, and about 6.5 KiB for a font whose Differences array names all 256 codes, so at most about 6.5 MiB, since an entry keeps only the Flags and program references of the font's descriptor, not the descriptor itself.
  * Past 1,024 fonts the entry of the font used least recently is dropped, and made again when a glyph of its font is next drawn: its descriptor, Encoding and program location are read again from the document, its program is taken from the store, or read again, charged again, when the store has dropped it, a program that could not be drawn or kept included; its outlines are taken from the outline cache, and what fontProvider gave from what is kept for the call, so the provider is not asked again and its program is not charged again. An entry made while 1,024 are kept is charged 1 for each entry of the font's Differences array, which finding its glyphs walks again. A `font-not-drawn` warning is raised for each glyph drawn as a box and kept once per font key by the page's warnings, so an entry made again adds none.
  * The map and the cache are replaced, and the store's programs from the document dropped, when the document's object revision changes during the call, since font keys and stream references name objects of one revision. What fontProvider gave for each font key, a program kept in the store, the note of a program not used, whose bytes are not kept, or nothing, is kept for the whole call, a revision change included, so that the provider is called once per font: about 31 bytes a font beside a note's characters, which the count of fonts does not bound. Everything is dropped when the call returns.
  */
@@ -170,7 +171,10 @@ export class TextDrawer {
   // The coverage mode of each outline read, held only as long as the outline itself.
   private readonly modes = new WeakMap<GlyphPath, CoverageMode>();
   private readonly work: OutlineWork = { points: 0, components: 0 };
-  private cache = new GlyphOutlineCache();
+  // DEFAULT_GLYPH_OUTLINE_CACHE_BYTES and MAX_KEPT_FONTS scaled by `keptBytes`.
+  private readonly outlineBytes: number;
+  private readonly maxFonts: number;
+  private cache: GlyphOutlineCache;
   private fonts = new Map<string, FontEntry>();
   // The key of the entry last in the map's order, so that using it again moves nothing.
   private lastFont: string | undefined;
@@ -181,12 +185,16 @@ export class TextDrawer {
     provider: FontProvider | undefined,
     warn: (kind: RenderWarningKind, subject: string, detail: string, reason?: string) => void,
     maxProgramBytes: number = DEFAULT_FONT_PROGRAM_BYTES,
+    keptBytes: number = DEFAULT_KEPT_BYTES,
   ) {
     this.document = document;
     this.provider = provider;
     this.warn = warn;
     this.programs = new FontPrograms(maxProgramBytes);
     this.revision = document.objects.objectRevision;
+    this.outlineBytes = scaledBound(DEFAULT_GLYPH_OUTLINE_CACHE_BYTES, keptBytes);
+    this.maxFonts = scaledCount(MAX_KEPT_FONTS, keptBytes);
+    this.cache = new GlyphOutlineCache(this.outlineBytes);
   }
 
   /** Drops what was read under an earlier object revision; called before the fonts of each glyph paint or text clip are looked up. */
@@ -194,7 +202,7 @@ export class TextDrawer {
     const revision = this.document.objects.objectRevision;
     if (revision !== this.revision) {
       this.revision = revision;
-      this.cache = new GlyphOutlineCache();
+      this.cache = new GlyphOutlineCache(this.outlineBytes);
       this.fonts = new Map();
       this.lastFont = undefined;
       this.programs.dropUnpinned();
@@ -227,7 +235,7 @@ export class TextDrawer {
     };
   }
 
-  /** The keys of the fonts whose entries are kept, least recently used first: at most 1,024. */
+  /** The keys of the fonts whose entries are kept, least recently used first: at most 1,024 at the default maxKeptBytes. */
   get keptFonts(): ReadonlyArray<string> {
     return [...this.fonts.keys()];
   }
@@ -255,7 +263,7 @@ export class TextDrawer {
       }
       return known;
     }
-    if (this.fonts.size >= MAX_KEPT_FONTS) {
+    if (this.fonts.size >= this.maxFonts) {
       // An entry made in place of another may be one made before, so its walk of the Differences array is charged 1 for each entry, as the font's first read charges each entry.
       currentMeter().charge(this.differences(font));
       const oldest = this.fonts.keys().next();

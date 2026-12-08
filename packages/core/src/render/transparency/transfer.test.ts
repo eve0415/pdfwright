@@ -190,7 +190,7 @@ const buildOf = (objects: ReadonlyArray<TestObject>, value: PdfDirectObject): { 
   const internals = documentOver(objects);
   return inOperation(() => {
     try {
-      const { cost } = chargedFunction(internals, value);
+      const { cost } = chargedFunction(internals, value, 4_194_304);
       return { bytes: currentMeter().used, cost };
     } catch (error: unknown) {
       if (!(error instanceof ParseError || error instanceof UnsupportedFeatureError || error instanceof ResourceLimitError)) {
@@ -215,7 +215,7 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
     const tables = new TransferTables(internals);
     const { reading, bytes } = charged(tables, pdfReference(100, 0));
     expect(reading).toStrictEqual(INPUTS);
-    expect(bytes).toBe(inOperation(() => (chargedFunction(internals, pdfReference(100, 0)), currentMeter().used)));
+    expect(bytes).toBe(inOperation(() => (chargedFunction(internals, pdfReference(100, 0), 4_194_304), currentMeter().used)));
     expect(tables.size).toBe(1);
     const again = charged(tables, pdfReference(100, 0));
     expect(again).toStrictEqual({ reading, bytes: 0 });
@@ -234,7 +234,7 @@ describe('TransferTables.read of what cannot be a transfer function', () => {
       const { reading, bytes } = charged(tables, pdfReference(100, 0));
       expect(reading).toStrictEqual(functionFailed(errorClass, reason));
       const build = inOperation(() => {
-        const { cost } = chargedFunction(internals, pdfReference(100, 0));
+        const { cost } = chargedFunction(internals, pdfReference(100, 0), 4_194_304);
         return { cost, bytes: currentMeter().used };
       });
       // The 256 evaluations are charged before the first runs, so that a function failing at its first pays for the whole table.
@@ -623,7 +623,7 @@ describe('what building a transfer function may count', () => {
     // The build charges each object it reads at what it counts as it reads it, and the walk of the evaluation cost a byte for each function object and each entry of Functions; the PARTS + 1 function objects, counted at 3,072 bytes each once built, take the count past 4 MiB and are not charged, so that the refusal charges nothing more.
     const build = inOperation(() => {
       try {
-        chargedFunction(past, pdfReference(100, 0));
+        chargedFunction(past, pdfReference(100, 0), 4_194_304);
       } catch (error: unknown) {
         return { reason: error instanceof ResourceLimitError ? error.reason : undefined, bytes: currentMeter().used };
       }

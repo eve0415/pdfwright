@@ -7,6 +7,7 @@ import { currentMeter } from '../../document/operation.ts';
 import { dictionaryOf, nameOf, numberOf } from '../../font/fontValues.ts';
 import { pdfName } from '../../object/pdfObject.ts';
 import { annotationFlags } from '../../resourceGraph/annotationFlags.ts';
+import { DEFAULT_KEPT_BYTES, scaledCount } from '../keptBytes.ts';
 
 import { referenceSubject } from './warningSubject.ts';
 
@@ -27,7 +28,7 @@ const APPEARANCE_STATE = pdfName('AS').bytes;
 // The most distinct subtypes a warning names; the annotations of the rest are counted.
 const MAX_NAMED_SUBTYPES = 8;
 
-// The most parent fields whose field type is kept, about 65 bytes each.
+// The most parent fields whose field type is kept, about 65 bytes each, at the default maxKeptBytes, which scales it.
 const MAX_KEPT_FIELD_TYPES = 1024;
 
 // The processed bytes charged for each parent field a widget's Parent chain walks to.
@@ -63,12 +64,17 @@ export class MissingAppearances {
   // The field type of each parent field read, by its reference, undefined for one with none.
   private readonly fieldTypes = new Map<string, string | undefined>();
 
-  constructor(document: DocumentInternals, pageIndex: number) {
+  // MAX_KEPT_FIELD_TYPES scaled by `keptBytes`.
+  private readonly maxFieldTypes: number;
+
+  /** `keptBytes` is renderPage's `maxKeptBytes`, DEFAULT_KEPT_BYTES by default, which scales the 1,024 parent fields whose field type is kept (`scaledCount`). */
+  constructor(document: DocumentInternals, pageIndex: number, keptBytes: number = DEFAULT_KEPT_BYTES) {
     this.document = document;
     this.pageIndex = pageIndex;
+    this.maxFieldTypes = scaledCount(MAX_KEPT_FIELD_TYPES, keptBytes);
   }
 
-  /** The parent fields read to find the field types of widgets: each of the first 1,024 read through a reference once in a render however many widgets share it, and every other parent each time a widget's Parent chain reaches it. */
+  /** The parent fields read to find the field types of widgets: each of the first 1,024 at the default maxKeptBytes read through a reference once in a render however many widgets share it, and every other parent each time a widget's Parent chain reaches it. */
   get parentsRead(): number {
     return this.parentReads;
   }
@@ -227,7 +233,7 @@ export class MissingAppearances {
       field = dictionaryOf(this.read(parent));
     }
     for (const key of walked) {
-      if (this.fieldTypes.size >= MAX_KEPT_FIELD_TYPES) {
+      if (this.fieldTypes.size >= this.maxFieldTypes) {
         break;
       }
       this.fieldTypes.set(key, type);

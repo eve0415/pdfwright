@@ -2004,7 +2004,7 @@ describe('chargedFunction', () => {
       internals.objects.deref(pdfReference(100, 0));
       internals.objects.deref(pdfReference(101, 0));
       const before = currentMeter().used;
-      const { fn, cost } = chargedFunction(internals, object);
+      const { fn, cost } = chargedFunction(internals, object, 4_194_304);
       return { charged: currentMeter().used - before, cost, outputs: [fn([0.2]), fn([0.6])] };
     });
 
@@ -2039,7 +2039,7 @@ describe('chargedFunction', () => {
         internals.objects.deref(pdfReference(number, 0));
       }
       const before = currentMeter().used;
-      const { fn } = chargedFunction(internals, pdfReference(100, 0));
+      const { fn } = chargedFunction(internals, pdfReference(100, 0), 4_194_304);
       return { charged: currentMeter().used - before, outputs: [fn([0.25]), fn([0.75])] };
     });
     // 100 counts 2,951; 101 and 102 1,975 each, 2,135 less the 160 of the array C1 names; and 103, an array and its number, 320 each of the 2 times it is read; and 5 for the walk of the evaluation cost, for 100, its 2 subfunctions, 101 and 102.
