@@ -92,7 +92,8 @@ const STATE = {
   clip: undefined,
   fill: (state, memo) => String(memo.colour(state.fill)),
   stroke: (state, memo) => String(memo.colour(state.stroke)),
-  font: (state, memo) => String(memo.identity(state.font)),
+  // A font by the identity its cache gives the models of one key read at one object revision, so that a font dropped and read again with no edit in between is the same font.
+  font: (state, memo) => String(memo.identity(state.font?.identity)),
   fontSize: state => num(state.fontSize),
   characterSpacing: state => num(state.characterSpacing),
   wordSpacing: state => num(state.wordSpacing),
@@ -116,7 +117,7 @@ const STATE_FIELDS: ReadonlyArray<(state: GraphicsState, memo: FormMemo) => stri
 
 /**
  * The draws of forms a page interpretation has run, by the inputs that decide what a form paints, so that a later draw with equal inputs can be skipped.
- * A key compares colours, the streams a draw is in and the streams being drawn by value, and resource dictionaries and fonts by identity, which an object parsed again makes a miss rather than a wrong hit.
+ * A key compares colours, the streams a draw is in and the streams being drawn by value, resource dictionaries by identity, which an object parsed again makes a miss rather than a wrong hit, and fonts by the identity of their key and the object revision they were read at.
  * It holds at most `limits.entries` entries and `limits.characters` characters of keys and of the descriptions they share; past either, a draw is not stored, and a description is not kept but replaced by the identity of what it describes.
  */
 export class FormMemo {

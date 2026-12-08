@@ -387,7 +387,7 @@ const simpleEncoding = (source: FontSource, value: PdfDirectObject | undefined, 
 
 // The parts of a model its subtype decides, and the font descriptor its embedded tables keep.
 interface ModelParts {
-  readonly parts: Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings'>;
+  readonly parts: Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings' | 'identity'>;
   readonly descriptor: PdfDictionaryEntries | undefined;
 }
 
@@ -719,7 +719,7 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   };
 };
 
-const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): FontModel => {
+const loadFont = (context: LoadContext, value: PdfDirectObject, { key, identity }: { readonly key: string; readonly identity: object }): FontModel => {
   const { source } = context;
   const reference = value.kind === 'reference' ? value : undefined;
   const dictionary = dictionaryOf(source.objects.deref(value));
@@ -742,6 +742,7 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
       type3: undefined,
       ...embeddedTablesOf(context),
       warnings: [{ code: 'font-unreadable', detail: reason }],
+      identity,
       toUnicodeText: () => undefined,
       glyphs: () => ({ kind: 'undecodable', reason }),
     };
@@ -770,6 +771,7 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
     toUnicode: loaded.toUnicodeState,
     toUnicodeText: toUnicodeTextOf(context, loaded.toUnicode),
     warnings: context.warnings,
+    identity,
     ...parts,
   };
 };
@@ -793,9 +795,9 @@ export class FontCache {
   private readonly cmaps: CMapResolver;
   private readonly retention: FontRetention;
   // In order of use, least recent first.
-  private readonly fonts = new Map<string, { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention }>();
-  // The counted bytes of each dropped font when it was dropped, charged if it is read again.
-  private readonly dropped = new Map<string, number>();
+  private readonly fonts = new Map<string, { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention; readonly revision: number }>();
+  // Each dropped font's counted bytes when it was dropped, charged if it is read again, with the identity and object revision of its model.
+  private readonly dropped = new Map<string, { readonly bytes: number; readonly identity: object; readonly revision: number }>();
   private readonly tables = new Map<string, EmbeddedTables>();
   private bytes = 0;
 
@@ -813,9 +815,9 @@ export class FontCache {
       return kept.model;
     }
     const revision = this.source.objects.objectRevision;
-    const charge = this.dropped.get(key);
-    if (charge !== undefined) {
-      currentMeter().charge(charge);
+    const dropped = this.dropped.get(key);
+    if (dropped !== undefined) {
+      currentMeter().charge(dropped.bytes);
       this.dropped.delete(key);
     }
     const counted: Counted = { bytes: 0 };
@@ -827,12 +829,13 @@ export class FontCache {
       }
     };
     const retention: Retention = { kept: true, onDrop: [] };
+    const identity = dropped?.revision === revision ? dropped.identity : {};
     const model = loadFont(
       { source: this.source, cmaps: this.cmaps, warnings: [], held, retention, tables: this.tables, tablesKey: `${key}@${String(revision)}` },
       value,
-      key,
+      { key, identity },
     );
-    this.fonts.set(key, { model, counted, retention });
+    this.fonts.set(key, { model, counted, retention, revision });
     this.bytes += counted.bytes;
     this.drop(key);
     return model;
@@ -843,14 +846,14 @@ export class FontCache {
     if (this.retention === 'whole-call') {
       return;
     }
-    for (const [oldest, { counted, retention }] of this.fonts) {
+    for (const [oldest, { model, counted, retention, revision }] of this.fonts) {
       if (this.bytes <= MAX_FONT_CACHE_BYTES) {
         return;
       }
       if (oldest !== key) {
         this.fonts.delete(oldest);
         this.bytes -= counted.bytes;
-        this.dropped.set(oldest, counted.bytes);
+        this.dropped.set(oldest, { bytes: counted.bytes, identity: model.identity, revision });
         retention.kept = false;
         for (const empty of retention.onDrop) {
           empty();

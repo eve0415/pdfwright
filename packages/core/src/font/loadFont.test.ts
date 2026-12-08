@@ -1355,4 +1355,22 @@ describe('the bound on the font cache', () => {
     const [later] = glyphsOf(font, codes(MAX_CACHED_CODES));
     expect([atLimit === cached, past === later, past]).toStrictEqual([true, false, later]);
   });
+
+  it('gives a font read again after it was dropped the identity of the model it replaces, and a new one after an edit', () => {
+    const document = uncached([padded(20, 0), counting(22, MAX_FONT_CACHE_BYTES), { number: 30, body: '1' }]);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    read(cache, 22);
+    const again = read(cache, 20);
+    read(cache, 22);
+    document.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
+    const edited = read(cache, 20);
+    const other = read(new FontCache(document, undefined, 'least-recently-used'), 20);
+    expect([again === first, again.identity === first.identity, edited.identity === first.identity, other.identity === edited.identity]).toStrictEqual([
+      false,
+      true,
+      false,
+      false,
+    ]);
+  });
 });

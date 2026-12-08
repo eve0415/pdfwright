@@ -142,6 +142,8 @@ export interface FontModel {
   readonly collectionMap: { readonly name: string; readonly available: boolean } | undefined;
   readonly type3: Type3Parts | undefined;
   readonly warnings: ReadonlyArray<FontWarning>;
+  /** An object the models of one key read at one object revision share, so that a font its cache dropped and read again, with no edit in between, is known as the same font. */
+  readonly identity: object;
   /**
    * The Unicode `cmap` subtable of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), read on the first call; undefined for a font that embeds no such program.
    * For a simple TrueType font the descriptor is the font's own, for a Type 0 font its CIDFontType2 descendant's. The program and its tables are kept by the font's cache, so the models of one key read at one object revision decode the program once between them.
