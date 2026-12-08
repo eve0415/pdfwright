@@ -367,6 +367,30 @@ describe('destinations past MAX_TO_UNICODE_UNITS (512 code units)', () => {
     ]);
   });
 
+  it('cuts one unit short only where a high surrogate before the cut meets a low surrogate after it, keeping a lone surrogate on either side', () => {
+    const lowAfterCut = [...ideographs(512), 0xdc_00];
+    const highBeforeCut = [...ideographs(511), 0xd8_00, 0x4e_00];
+    const cmap = cmapOf(toUnicode(`2 beginbfchar <01> <${unitsHex(lowAfterCut)}> <02> <${unitsHex(highBeforeCut)}> endbfchar`));
+    expect([cmap.unicode(code('01')), cmap.unicode(code('02'))]).toStrictEqual([
+      String.fromCharCode(...ideographs(512)),
+      `${String.fromCharCode(...ideographs(511))}\uFFFD`,
+    ]);
+  });
+
+  it('shows the first 512 code units of an odd-length destination, its leading byte one of them, in the detail of its unpaired surrogate', () => {
+    const parsed = parse(toUnicode(`1 beginbfchar <01> <41${unitsHex([...ideographs(610), 0xd8_00])}> endbfchar`));
+    expect(parsed.problems).toStrictEqual([
+      { kind: 'damaged', detail: `the destination <41${unitsHex(ideographs(511))}> (the first 512 of 612 code units) has an unpaired surrogate` },
+    ]);
+  });
+
+  it('counts a destination cut in the CMap at the end of a usecmap chain once in every CMap of the chain', () => {
+    const grandparent = cmapOf(toUnicode(`1 beginbfchar <01> <${unitsHex(ideographs(513))}> endbfchar`));
+    const parent = cmapOf(`/Grandparent usecmap ${toUnicode('')}`, grandparent);
+    const child = cmapOf(`/Parent usecmap ${toUnicode('')}`, parent);
+    expect([grandparent.truncated, parent.truncated, child.truncated]).toStrictEqual([1, 1, 1]);
+  });
+
   it('counts the destinations cut in a CMap and the CMap its usecmap names', () => {
     const parent = cmapOf(toUnicode(`1 beginbfchar <01> <${unitsHex(ideographs(513))}> endbfchar`));
     const child = cmapOf(
