@@ -22,6 +22,7 @@ They throw `ResourceLimitError` past their limits.
 `extractText`, `listFonts`, `listColorants` and `walkPaints` take `maxOperations` and `maxContentBytes` as options, a non-negative safe integer each, and apply them to each page.
 An absent or `null` option is the default.
 `listFonts` checks them always, but they bound content only when `shownOn` has it interpret the pages.
+`walkPaints` and `extractText` also take `maxGlyphs`; `listFonts` and `listColorants` take no `maxGlyphs` option and count the glyphs each page shows, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000, `listFonts` only when `shownOn` has it interpret the pages.
 
 The same four take `maxProcessedBytes`, which caps the bytes the whole call processes below the document's own `maxProcessedBytes` and never raises it.
 See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
@@ -31,6 +32,7 @@ See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 The inspection functions bound content interpretation as follows.
 
 - A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts against `maxOperations` and `maxContentBytes` each time it is drawn, except a draw of a form that `walkPaints` with `forms: 'once-per-state'` skips, which counts only its `Do` operation.
+- The glyphs a page shows count against `maxGlyphs` in the same way, those a Type 3 glyph procedure shows included, although `extractText` does not extract them.
 - A form, soft-mask group or annotation appearance also counts against `maxProcessedBytes` what decoding its data charges each time it is drawn, although a page usually decodes it for its first two draws only ([processed bytes](../packages/core/README.md#processed-bytes) lists the exceptions).
 
 | Limit                                               |      Value | Configurable by   | Error                |
@@ -45,7 +47,7 @@ The inspection functions bound content interpretation as follows.
 | CMap definitions and array destinations             |     65,536 | Fixed             | `ResourceLimitError` |
 | Definitions across a resolved `usecmap` chain       |     65,536 | Fixed             | `ResourceLimitError` |
 | CMap codespace checks per page                      | 10,000,000 | Fixed             | `ResourceLimitError` |
-| Glyphs extracted per page                           |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
+| Glyphs shown per page                               |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
 | `matchText` comparisons and search steps            |  2,000,000 | Fixed             | `ResourceLimitError` |
 | Opaque-rectangle comparisons per page               |  4,000,000 | Fixed             | `ResourceLimitError` |
 | TrueType format 14 variation entries                |     16,384 | Fixed             | `ResourceLimitError` |
@@ -150,6 +152,9 @@ It is not read that way where it is the alternate space of a Separation or Devic
 
 Each glyph has its code, font key, CID and GID where known, and three layers of text: `toUnicode`, `encodingText` (from the glyph name or CID collection) and the ActualText span it lies in.
 `text` is the glyph's own text, its ToUnicode text else its encoding text, never ActualText; when it is null, `reason` says why.
+A ToUnicode destination longer than 512 UTF-16 code units, twice the 512 bytes ISO 32000-1:2008, 9.10.3 allows, is cut to its first 512 code units, or 511 where a surrogate pair would be split, every code of a `bfrange` with such a destination maps to that text, and the page's warnings carry one `to-unicode-unreadable` for the font that counts the destinations cut.
+`walkPaints` and `listColorants` report the same warning for a font that a text-showing operator uses, `listFonts` reports it among the problems of every font the pages reach, shown or not, and `renderPage` does not report it.
+The `to-unicode-range-overflow` warning and the warning for an unpaired surrogate describe the whole destination, so a cut destination can raise them though the text kept holds no increment or no U+FFFD.
 ActualText is a text string, decoded as the Info values `readMetadata` reports are, and a span's `language` is its first language escape, else its `Lang` entry.
 
 Positions are in the page's default user space, before `/Rotate` and `UserUnit`, and boxes are advance boxes, not ink bounds.
@@ -198,6 +203,7 @@ Neither mode matches one that hides some of it and draws the rest, as Ghostscrip
 ### CMaps
 
 `extractText`'s `cmapProvider` option supplies predefined CMaps.
+A CMap the provider returns keeps at most 512 UTF-16 code units of each destination too, with no warning of its own, so a glyph's `encodingText` from a UCS2 CMap with a longer destination is cut as a ToUnicode destination is; where it is the CMap that a ToUnicode CMap's `usecmap` operator or `UseCMap` entry names, the font's `to-unicode-unreadable` warning counts its cut destinations.
 Identity-H and Identity-V are built in, and without a provider a string in another CMap of ISO 32000-1 Table 118 has `reason: 'predefined-cmap-unavailable'`.
 A caller loads such files, for example from Adobe's `cmap-resources` and `mapping-resources-pdf` repositories, before extracting, since extraction is synchronous.
 

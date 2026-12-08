@@ -80,7 +80,7 @@ it.each([
     content: 'q 0.25 -1 1 0.1 50 90 cm BT /H 13 Tf [<002a> -35 <002a>] TJ ET Q BT /F 10 Tf 1 0.02 0.1 1 100 200 Tm [(AB) 24 (BA)] TJ ET',
     intended: '山山 ABBA',
     split: undefined,
-    expected: 'e6ac213c6901843da7c473e6494f196d13f59beda88a8240f1440af140df5d50',
+    expected: '73c960a1c489660b2e5fdd85a2284425b53d1691bf43005bf723d8fe2e945ca9',
   },
   {
     name: 'covers, clips and hidden optional content',
@@ -94,7 +94,7 @@ it.each([
     content: 'BT /V 1 Tf 0.69 -0.79 -10 0.001 139.56 170.53 Tm <002a> Tj /V 11.7 Tf 0.6 0.8 -0.8 0.6 253.17 384.93 Tm <002a> Tj ET',
     intended: '山山',
     split: undefined,
-    expected: '1c246f7d2ce4eedba946472a95c76be9b75ddf02b2e15fc88c949f8d6ea0f064',
+    expected: '44809db65331c1f0b959e5af4307dc7ab3b6de1000b42d0b35a21a4421cb9651',
   },
   {
     name: 'plain, escaped, nested and split literal strings',

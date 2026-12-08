@@ -42,17 +42,11 @@ const readValue = (bytes: Uint8Array, offset: number, length: number): number =>
   return value;
 };
 
-const unicodeOf = (mapping: UnicodeMapping, value: number): string | undefined => {
-  if ('strings' in mapping) {
-    return mapping.strings[value - mapping.low];
-  }
-  const units = [...mapping.units];
-  // ISO 32000-1:2008, 9.10.3: "the last byte of the string shall be incremented for each consecutive code in the source code range"; the last UTF-16 code unit is incremented as an integer, which gives the same result wherever the clause defines one.
-  if (units.length > 0) {
-    units[units.length - 1] = (units.at(-1) ?? 0) + (value - mapping.low);
-  }
-  return utf16Text(units.map(unit => (unit > 0xff_ff ? 0xff_fd : unit))).text;
-};
+/** A code's text, built when it is read from a string destination and decoded with the CMap from an array destination, and its length in UTF-16 code units, known before it is read. */
+export interface UnicodeText {
+  readonly units: number;
+  readonly text: () => string;
+}
 
 /**
  * A CMap ready for lookups: code splitting by codespace ranges, character codes to CIDs and to Unicode text, with the CMap a usecmap names as `parent`.
@@ -75,6 +69,10 @@ export class CMap {
   private readonly notdefs: MappingTable<CidMapping>;
   private readonly unicodes: MappingTable<UnicodeMapping>;
   private readonly shortest: number;
+  // The text of each mapping read whose destination was truncated, which every code of the mapping maps to, so that they share one string.
+  private readonly truncatedTexts = new Map<UnicodeMapping, string>();
+  /** How many destinations this CMap and the CMaps its usecmap chain names cut to MAX_TO_UNICODE_UNITS. */
+  readonly truncated: number;
 
   constructor(parsed: ParsedCMap, parent?: CMap, unavailable?: string) {
     this.name = parsed.name;
@@ -106,6 +104,7 @@ export class CMap {
     }
     this.unavailableParent = unavailable ?? parent?.unavailableParent;
     this.parent = parent;
+    this.truncated = parsed.truncated + (parent?.truncated ?? 0);
     this.cids = new MappingTable(parsed.cids);
     this.notdefs = new MappingTable(parsed.notdefs);
     this.unicodes = new MappingTable(parsed.unicode);
@@ -186,12 +185,50 @@ export class CMap {
     return this.mapped(code) ?? this.notdef(code) ?? 0;
   }
 
-  /** The text a ToUnicode CMap maps the code to (ISO 32000-1:2008, 9.10.3), or undefined when it has no mapping for it. */
-  unicode(code: CMapCode): string | undefined {
-    const mapping = this.unicodes.find(code);
-    if (mapping !== undefined) {
-      return unicodeOf(mapping, code.value);
+  private truncatedText(mapping: Extract<UnicodeMapping, { units: unknown }>): string {
+    let text = this.truncatedTexts.get(mapping);
+    if (text === undefined) {
+      text = utf16Text(mapping.units).text;
+      this.truncatedTexts.set(mapping, text);
     }
-    return this.parent?.unicode(code);
+    return text;
+  }
+
+  /**
+   * The text a ToUnicode CMap maps the code to (ISO 32000-1:2008, 9.10.3), with its length, here or in the CMap usecmap names; undefined when neither maps it.
+   * ISO 32000-1:2008, 9.10.3: "the last byte of the string shall be incremented for each consecutive code in the source code range"; the last UTF-16 code unit is incremented as an integer, which gives the same result wherever the clause defines one, and a unit past U+FFFF reads as U+FFFD.
+   * Each unit of a destination gives one code unit of the text, so the length is the destination's.
+   */
+  unicodeText(code: CMapCode): UnicodeText | undefined {
+    const mapping = this.unicodes.find(code);
+    if (mapping === undefined) {
+      return this.parent?.unicodeText(code);
+    }
+    if ('strings' in mapping) {
+      const text = mapping.strings[code.value - mapping.low];
+      return text === undefined ? undefined : { units: text.length, text: () => text };
+    }
+    const { units } = mapping;
+    return {
+      units: units.length,
+      // Each code's text is decoded flat in one pass rather than from a prefix the codes share, which a flattened text would copy, so that it holds no more than its own code units.
+      text: () => {
+        const offset = code.value - mapping.low;
+        if (mapping.truncated) {
+          return this.truncatedText(mapping);
+        }
+        if (offset === 0) {
+          return utf16Text(units).text;
+        }
+        const incremented = [...units];
+        incremented[incremented.length - 1] = (incremented.at(-1) ?? 0) + offset;
+        return utf16Text(incremented).text;
+      },
+    };
+  }
+
+  /** The text a ToUnicode CMap maps the code to, as `unicodeText` gives it, or undefined when it has no mapping for it. */
+  unicode(code: CMapCode): string | undefined {
+    return this.unicodeText(code)?.text();
   }
 }

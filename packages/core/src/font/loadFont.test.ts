@@ -2,7 +2,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -11,6 +11,7 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
+import { CMap } from './cmap/cmap.ts';
 import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
@@ -128,7 +129,11 @@ describe('simple fonts', () => {
       descriptorObject(32),
       { number: 12, body: toUnicode },
     ]);
-    expect([mapped.toUnicode, ...pick(glyphsOf(mapped, 'AB'), 'toUnicode')]).toStrictEqual(['present', 'fi', undefined]);
+    expect([mapped.toUnicode, ...glyphsOf(mapped, 'AB').map(glyph => inOperation(() => mapped.toUnicodeText(glyph)))]).toStrictEqual([
+      'present',
+      'fi',
+      undefined,
+    ]);
     const named = fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/ToUnicode/Identity-H${HELVETICA_WIDTHS}/FontDescriptor 11 0 R>>`, [descriptorObject(32)]);
     expect([named.toUnicode, ...named.warnings.map(warning => warning.code)]).toStrictEqual(['unreadable', 'to-unicode-unreadable']);
   });
@@ -432,6 +437,32 @@ describe('the font cache', () => {
 
 const warningCodes = (font: FontModel): Array<string> => font.warnings.map(warning => warning.code);
 
+// A ToUnicode or Encoding CMap stream with one bfchar for each count, mapping codes 0000 onwards to destinations of that many code units.
+const bfcharStream = (...counts: ReadonlyArray<number>): string =>
+  streamBody(
+    '',
+    `1 begincodespacerange <0000> <FFFF> endcodespacerange ${String(counts.length)} beginbfchar ${counts.map((count, index) => `<${String(index).padStart(4, '0')}> <${'4e00'.repeat(count)}>`).join(' ')} endbfchar`,
+  );
+const IDENTITY_ORDERING = '/Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
+const identityType0 = (entries: string): string => `<</Type/Font/Subtype/Type0/BaseFont/Test${entries}/DescendantFonts[<<${IDENTITY_ORDERING}>>]>>`;
+
+// A Type 0 font whose Encoding and ToUnicode CMaps share the codespace ranges, the Encoding mapping by cidrange and the ToUnicode by two bfchar entries.
+const codeLengthsFont = (codespaces: string, encodingRanges: string, toUnicodeChars: string): FontModel =>
+  fontOf(identityType0('/Encoding 13 0 R/ToUnicode 12 0 R'), [
+    { number: 12, body: streamBody('', `${codespaces} 2 beginbfchar ${toUnicodeChars} endbfchar`) },
+    { number: 13, body: streamBody('', `${codespaces} 2 begincidrange ${encodingRanges} endcidrange`) },
+  ]);
+
+// Each glyph's ToUnicode text as its font gives it, read in order in one operation, with the processed bytes that read charged.
+const chargedReads = (...reads: ReadonlyArray<readonly [FontModel, FontGlyph | undefined]>): Array<[string | undefined, number]> =>
+  inOperation(() =>
+    reads.map(([font, glyph]) => {
+      const before = currentMeter().used;
+      const text = glyph === undefined ? 'no glyph' : font.toUnicodeText(glyph);
+      return [text, currentMeter().used - before];
+    }),
+  );
+
 const SIMPLE_WIDTHS = `${HELVETICA_WIDTHS}/FontDescriptor 11 0 R`;
 const JAPAN1 = '/Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>';
 const CODESPACE_2 = '1 begincodespacerange <0000> <FFFF> endcodespacerange';
@@ -568,6 +599,104 @@ describe('simple font encodings and widths', () => {
     expect(fonts.map(font => [font.toUnicode, warningCodes(font)])).toStrictEqual([
       ['present', ['to-unicode-range-overflow']],
       ['present', ['to-unicode-unreadable']],
+    ]);
+  });
+
+  it("builds a code's ToUnicode text when it is first read, charging 2 bytes a code unit and 96 more, and nothing to read it again or for a code it does not map", () => {
+    const font = fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(3, 1) }]);
+    const [three, one, unmapped] = glyphsOf(font, Uint8Array.of(0x00, 0x00, 0x00, 0x01, 0x00, 0x02));
+    const reads = inOperation(() =>
+      [three, one, three, unmapped, one].map(glyph => {
+        const before = currentMeter().used;
+        const text = glyph === undefined ? 'no glyph' : font.toUnicodeText(glyph);
+        return [text, currentMeter().used - before];
+      }),
+    );
+    expect(reads).toStrictEqual([
+      ['\u4E00\u4E00\u4E00', 102],
+      ['\u4E00', 98],
+      ['\u4E00\u4E00\u4E00', 0],
+      [undefined, 0],
+      ['\u4E00', 0],
+    ]);
+  });
+
+  it('looks up each distinct code in the ToUnicode CMap once, however often its text is read, whether the CMap maps it or not', () => {
+    const font = fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(2) }]);
+    const [mapped, unmapped, other] = glyphsOf(font, Uint8Array.of(0x00, 0x00, 0x00, 0x05, 0x00, 0x06));
+    const lookups = vi.spyOn(CMap.prototype, 'unicodeText');
+    const reads = inOperation(() =>
+      [unmapped, mapped, unmapped, other, mapped, unmapped, other].map(glyph => {
+        const before = currentMeter().used;
+        const text = glyph === undefined ? 'no glyph' : font.toUnicodeText(glyph);
+        return [text, currentMeter().used - before];
+      }),
+    );
+    expect([reads, lookups.mock.calls.map(([code]) => code.value)]).toStrictEqual([
+      [
+        [undefined, 0],
+        ['\u4E00\u4E00', 100],
+        [undefined, 0],
+        [undefined, 0],
+        ['\u4E00\u4E00', 0],
+        [undefined, 0],
+        [undefined, 0],
+      ],
+      [5, 0, 6],
+    ]);
+  });
+
+  it('charges each code of a bfrange array destination for the code units of its own string, and an empty text once', () => {
+    const arrayStream = streamBody('', `${CODESPACE_2} 1 beginbfrange <0000> <0001> [<${'4e00'.repeat(5)}> <4e01>] endbfrange`);
+    const array = fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: arrayStream }]);
+    const empty = fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(0) }]);
+    const [five, one] = glyphsOf(array, Uint8Array.of(0x00, 0x00, 0x00, 0x01));
+    const [nothing] = glyphsOf(empty, Uint8Array.of(0x00, 0x00));
+    expect(chargedReads([array, five], [array, one], [array, five], [empty, nothing], [empty, nothing])).toStrictEqual([
+      ['\u4E00'.repeat(5), 106],
+      ['\u4E01', 98],
+      ['\u4E00'.repeat(5), 0],
+      ['', 96],
+      ['', 0],
+    ]);
+  });
+
+  it('keeps apart the ToUnicode texts of codes of different lengths whose bytes give one value or would collide in a narrower key', () => {
+    const oneAndTwo = codeLengthsFont(
+      '2 begincodespacerange <20> <7F> <0020> <007F> endcodespacerange',
+      '<20> <7F> 0 <0020> <007F> 100',
+      '<41> <0058> <0041> <0059>',
+    );
+    const fourAndOne = codeLengthsFont(
+      '2 begincodespacerange <20> <7F> <00000020> <0000007F> endcodespacerange',
+      '<20> <7F> 0 <00000020> <0000007F> 100',
+      '<00000041> <0058> <42> <0059>',
+    );
+    const [oneByte, twoBytes] = glyphsOf(oneAndTwo, Uint8Array.of(0x41, 0x00, 0x41));
+    const [fourBytes, oneByteNext] = glyphsOf(fourAndOne, Uint8Array.of(0x00, 0x00, 0x00, 0x41, 0x42));
+    expect(chargedReads([oneAndTwo, oneByte], [oneAndTwo, twoBytes], [fourAndOne, fourBytes], [fourAndOne, oneByteNext])).toStrictEqual([
+      ['X', 98],
+      ['Y', 98],
+      ['X', 98],
+      ['Y', 98],
+    ]);
+  });
+
+  // 513 and 600 code units are past MAX_TO_UNICODE_UNITS, and 512 is at it.
+  it('warns once for a ToUnicode CMap whose destinations it cut, counting them, and not for one cut nowhere or for an Encoding CMap', () => {
+    const fonts = [
+      fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(513, 512, 600) }]),
+      fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(513) }]),
+      fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(512) }]),
+      fontOf(identityType0('/Encoding 12 0 R'), [{ number: 12, body: bfcharStream(513) }]),
+      fontOf(identityType0('/Encoding 12 0 R/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(513) }]),
+    ];
+    expect(fonts.map(font => font.warnings)).toStrictEqual([
+      [{ code: 'to-unicode-unreadable', detail: '2 destinations are longer than 512 code units and cut to their first 512' }],
+      [{ code: 'to-unicode-unreadable', detail: '1 destination is longer than 512 code units and cut to its first 512' }],
+      [],
+      [],
+      [{ code: 'to-unicode-unreadable', detail: '1 destination is longer than 512 code units and cut to its first 512' }],
     ]);
   });
 });
@@ -901,6 +1030,12 @@ const codes = (...values: ReadonlyArray<number>): Uint8Array => Uint8Array.from(
 const shown = (font: FontModel): ReadonlyArray<FontGlyph> => (font.subtype === 'Type0' ? glyphsOf(font, codes(1, 65, 2)) : glyphsOf(font, 'ABC'));
 
 // The processed bytes showing `string` in `font` charges.
+// A font's shown glyphs with the ToUnicode text of each, and its warnings.
+const observed = (font: FontModel): { glyphs: ReadonlyArray<FontGlyph>; texts: Array<string | undefined>; warnings: FontModel['warnings'] } => {
+  const glyphs = shown(font);
+  return { glyphs, texts: glyphs.map(glyph => inOperation(() => font.toUnicodeText(glyph))), warnings: font.warnings };
+};
+
 const glyphCharge = (font: FontModel, string: Uint8Array | string): number =>
   inOperation(() => {
     const before = currentMeter().used;
@@ -1061,14 +1196,14 @@ describe('the bound on the font cache', () => {
     ]);
     const cache = new FontCache(document, undefined);
     const first = [20, 21].map(number => read(cache, number));
-    const before = first.map(font => ({ glyphs: shown(font), warnings: font.warnings }));
+    const before = first.map(observed);
     read(cache, 22);
     const again = [20, 21].map(number => read(cache, number));
-    expect([again.map((font, index) => font === first[index]), again.map(font => ({ glyphs: shown(font), warnings: font.warnings }))]).toStrictEqual([
+    expect([again.map((font, index) => font === first[index]), again.map(observed)]).toStrictEqual([
       [false, false],
       before,
     ]);
-    expect(before.map(({ glyphs, warnings }) => [pick(glyphs, 'gid'), pick(glyphs, 'width'), pick(glyphs, 'toUnicode'), warnings.length])).toStrictEqual([
+    expect(before.map(({ glyphs, texts, warnings }) => [pick(glyphs, 'gid'), pick(glyphs, 'width'), texts, warnings.length])).toStrictEqual([
       [[undefined, undefined, undefined], [0.4, 0.5, 0.6], ['b', undefined, 'c'], 1],
       [[5, 0, 3], [0.9, 0.5, 0.9], [undefined, undefined, undefined], 0],
     ]);
