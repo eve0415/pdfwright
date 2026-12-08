@@ -122,4 +122,15 @@ describe('names the page does not use', () => {
     expect(unset.warnings.map(kindOf)).toStrictEqual(['image-damaged read-as-grey']);
     expect(charged(content, resources, objects, ['Third'])).toStrictEqual(unset);
   });
+
+  it('charges a soft mask in a copy of that Separation for reading the copy and building its tint transform again', () => {
+    // Object 105 is a copy of Spot, which the soft mask resolves apart from the fill's space, reading it and building its tint transform a second time.
+    const content = `/S cs 1 scn 0 0 4 6 re f ${DRAWN}`;
+    const resources = '/ColorSpace<</S 100 0 R>>/XObject<</Im 110 0 R>>';
+    const shared = masked(110, '100 0 R');
+    const copied = [{ number: 105, body: SPOT }, ...masked(110, '105 0 R')];
+    const extra = (names?: ReadonlyArray<ColorantName>): number =>
+      charged(content, resources, copied, names).processed - charged(content, resources, shared, names).processed;
+    expect([extra(['Third']), extra()]).toStrictEqual([3059, 3059]);
+  });
 });
