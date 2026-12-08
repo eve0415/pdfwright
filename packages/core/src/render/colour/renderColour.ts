@@ -470,7 +470,7 @@ export interface RenderColoursOptions {
   readonly defaultCmykProfile?: IccProfile | undefined;
   /**
    * The colorants left out, by which a space resolved with NamedColorants `left-out` where Default spaces apply, as a paint names it, the base of an Indexed space, the underlying space of a Pattern space or the alternate of a Separation or DeviceN space among them, resolves to `omitted` when `OmittedColorants.omission` leaves it out whole, an Indexed space on an omitted base and a Separation or DeviceN space on an omitted alternate included; a Default space and an ICCBased space's Alternate are never left out.
-   * A DeviceN space left out in part converts its colours with each named component's tint taken as 0, the minimum amount of that colorant (ISO 32000-1:2008, 8.6.6.5), before its tint transform, so that the transform gives the file's own colour of the other colorants; it is drawn as written instead, with one `colorant-not-omitted` warning naming the space, where its attributes dictionary is present and not a dictionary, its Subtype is NChannel and its Process dictionary is present and not a dictionary, has Components that are not an array of at most 4 names, or lists a named component while its ColorSpace cannot be read or is not a CMYK space (DeviceCMYK, as a name or an array of that name alone, or an ICCBased space whose N is 4), since 8.6.6.5 gives process components of any other space in "their natural form", or where its tint transform's Domain gives a named component a minimum above 0, to which the 0 would be clipped (7.10.1). Those entries are read only for a space left out in part.
+   * A DeviceN space left out in part converts its colours with each named component's tint taken as 0, the minimum amount of that colorant (ISO 32000-1:2008, 8.6.6.5), before its tint transform, so that the transform gives the file's own colour of the other colorants; it is drawn as written instead, with one `colorant-not-omitted` warning naming the space, where its attributes dictionary is present and not a dictionary or its Subtype cannot be read, its Subtype is NChannel and its Process dictionary is present and not a dictionary, has Components that are not an array of at most 4 names, or lists a named component while its ColorSpace cannot be read or is not a CMYK space (DeviceCMYK, as a name or an array of that name alone, or an ICCBased space whose N is 4), since 8.6.6.5 gives process components of any other space in "their natural form", or where its tint transform's Domain for a named component does not contain 0, its minimum above 0 or its maximum below 0, to which the 0 would be clipped (7.10.1). Those entries are read only for a space left out in part.
    * A space resolved with NamedColorants `drawn`, as an image's soft mask's ColorSpace is and, while `paintColorants` is `drawn`, a paint's space is, is resolved as without the option; where it, or a part of it, names a colorant the option names, it is kept apart from the spaces resolved with `left-out`, and otherwise shares them.
    */
   readonly omitColorants?: OmittedColorants | undefined;
@@ -1533,7 +1533,10 @@ export class RenderColours {
     if (attributes === 'unreadable' || (attributes !== undefined && attributes.kind !== 'dictionary')) {
       return 'its attributes dictionary cannot be read';
     }
-    const subtype = this.uncounted(attributes?.entries.get(SUBTYPE_ENTRY));
+    const subtype = this.attempt(attributes?.entries.get(SUBTYPE_ENTRY));
+    if (subtype === 'unreadable') {
+      return "its attributes dictionary's Subtype cannot be read";
+    }
     if (attributes !== undefined && subtype?.kind === 'name' && nameIs(subtype.bytes, 'NChannel')) {
       const process = this.attempt(attributes.entries.get(PROCESS));
       if (process === 'unreadable' || (process !== undefined && process.kind !== 'dictionary')) {
@@ -1566,15 +1569,16 @@ export class RenderColours {
         }
       }
     }
-    // ISO 32000-1:2008, 7.10.1: an input outside the Domain is clipped to it, so a component whose minimum is above 0 never takes 0; only the minimum of each named component is read, and a Domain that cannot be read is left to the function's build.
+    // ISO 32000-1:2008, 7.10.1: an input outside the Domain is clipped to it, so a component whose Domain does not contain 0, its minimum above 0 or its maximum below 0, never takes 0; only the bounds of each named component are read, and a Domain that cannot be read is left to the function's build.
     const transform = this.attempt(items[3]);
     const domain = transform === 'unreadable' ? undefined : this.attempt(dictionaryOf(transform)?.get(DOMAIN));
     if (domain !== 'unreadable' && domain?.kind === 'array' && domain.items.length >= colorants.length * 2) {
       for (const index of named) {
         const minimum = numberOf(this.uncounted(domain.items[index * 2]));
+        const maximum = numberOf(this.uncounted(domain.items[index * 2 + 1]));
         const colorant = colorants[index];
-        if (minimum !== undefined && minimum > 0 && colorant?.kind === 'name') {
-          return `its tint transform's Domain starts ${quotedName(colorant.bytes)} above 0`;
+        if (((minimum !== undefined && minimum > 0) || (maximum !== undefined && maximum < 0)) && colorant?.kind === 'name') {
+          return `its tint transform's Domain for ${quotedName(colorant.bytes)} does not contain 0`;
         }
       }
     }

@@ -153,6 +153,7 @@ describe('DeviceN spaces only some of whose components are named', () => {
 
     it.each([
       ['its attributes are an object that cannot be parsed', '101 0 R', /attributes dictionary cannot be read/u],
+      ['its Subtype is an object that cannot be parsed', '<</Subtype 101 0 R/Process<</ColorSpace/DeviceCMYK/Components[/Cyan]>>>>', /Subtype cannot be read/u],
       ['its Process is a number', '<</Subtype/NChannel/Process 5>>', /Process dictionary cannot be read/u],
       ['its Process is an object that cannot be parsed', '<</Subtype/NChannel/Process 101 0 R>>', /Process dictionary cannot be read/u],
       ['its Components is a name', '<</Subtype/NChannel/Process<</ColorSpace/DeviceCMYK/Components/Cyan>>>>', /no Components of at most 4 names/u],
@@ -259,5 +260,16 @@ describe('DeviceN spaces only some of whose components are named', () => {
     const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]', [name], [{ number: 100, body: two('0.2 1 0 1') }]);
     expect(page.rgba).toStrictEqual(rgba);
     expect(page.warnings.map(warning => warning.kind)).toStrictEqual(kinds);
+  });
+
+  it.each([
+    ['the maximum is 0', '-1 0 0 1', [255, 153, 153], []],
+    ['the maximum is below 0', '-1 -0.5 0 1', [255, 153, 153], ['colorant-not-omitted']],
+  ] as const)("decides by the tint transform's Domain for a named Spot when %s", (_case, domain, rgb, kinds) => {
+    // Spot's tint of 0.6 is clipped to the Domain's maximum of 0 or -0.5 (ISO 32000-1:2008, 7.10.1), so its output 1 - t passes 1 and is clipped to the Range, as it is at 0: the pixels are those drawn without the option either way, and only a Domain that does not contain 0 is warned of.
+    const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]', ['Spot'], [{ number: 100, body: two(domain) }]);
+    expect(page.rgba).toStrictEqual(uniform(rgb));
+    expect(page.warnings.map(warning => warning.kind)).toStrictEqual(kinds);
+    expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]', undefined, [{ number: 100, body: two(domain) }]).rgba).toStrictEqual(uniform(rgb));
   });
 });
