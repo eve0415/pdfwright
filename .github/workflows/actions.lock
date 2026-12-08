@@ -7,7 +7,7 @@ workflows:
         - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1'
-        - 'taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c'
+        - 'taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a'
     '.github/workflows/update.yaml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
@@ -39,8 +39,8 @@ dependencies:
         commit: 'sha1-731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1'
         owner_id: 21320719
         repo_id: 1235693694
-    'taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c':
-        ref: 'v2.90.8'
-        commit: 'sha1-fe3acb53a98b62c772db35de75ce0e4595e7ca8c'
+    'taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a':
+        ref: 'v2.90.12'
+        commit: 'sha1-43dc658ea8a4fa76c68a84c0acd17c34169b6e2a'
         owner_id: 43724913
         repo_id: 442947557
