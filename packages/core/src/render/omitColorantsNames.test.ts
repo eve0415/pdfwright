@@ -43,8 +43,8 @@ const pixels = (bytes: Uint8Array, omitColorants: ReadonlyArray<ColorantName>): 
 const ascii = (text: string): Uint8Array => Uint8Array.from(text, character => character.charCodeAt(0));
 
 describe('colorant names', () => {
-  // Spot; spot, which differs in case; Spou, which differs in its last byte; Sp ot written with a #20 escape; Sp, 0xE9, t, which is not UTF-8; and Spét written as its UTF-8 bytes.
-  const written = ['Spot', 'spot', 'Spou', 'Sp#20ot', 'Sp#e9t', 'Sp#c3#a9t'];
+  // Spot; spot, which differs in case; Spou, which differs in its last byte; Sp ot written with a #20 escape; Sp, 0xE9, t, which is not UTF-8; Spét written as its UTF-8 bytes; and Sp, 0xE8, t, which is not UTF-8 either and differs from Sp, 0xE9, t in one byte.
+  const written = ['Spot', 'spot', 'Spou', 'Sp#20ot', 'Sp#e9t', 'Sp#c3#a9t', 'Sp#e8t'];
   const page = pageOf(written);
 
   it.each([
