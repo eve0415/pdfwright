@@ -88,6 +88,77 @@ const commentRun = (): [Uint8Array, Uint8Array<ArrayBuffer>, Uint8Array] => [
 ];
 
 describe('endstream index', () => {
+  it('keeps keyword entries at the byte bound and searches again when an entry would go past it', () => {
+    // Both deciding keywords are in the same block, so even an uncached search reads that block only once.
+    const source = new ByteSource(encode('endstream x endstream endobj'));
+    const at = new EndstreamIndex(source, 'charged', 324);
+    const past = new EndstreamIndex(source, 'charged', 323);
+    expect([searches(source, [0, 0], at), at.keptBytes, searches(source, [0, 0], past), past.keptBytes]).toStrictEqual([
+      [
+        [12, 28],
+        [12, 0],
+      ],
+      324,
+      [
+        [12, 28],
+        [12, 28],
+      ],
+      0,
+    ]);
+  });
+
+  it('charges an uncached keyword block before reading its bytes, including on a repeated search', () => {
+    const data = encode('a endstream endobj');
+    const tail = encode('endstream');
+    const source = new ByteSource([data, tail]);
+    const index = new EndstreamIndex(source, 'charged', 0);
+    expect(searches(source, [0], index)).toStrictEqual([[2, 27]]);
+    const search = (): number | undefined => index.search(0, processedBytesBudget(26));
+    const reads = segmentReads([data, tail], () => {
+      expect(search).toThrow(ResourceLimitError);
+      expect(search).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    });
+    expect(reads).toStrictEqual([0, 0]);
+  });
+
+  it('keeps a page of block links at the byte bound and charges the unkept blocks again one byte below it', () => {
+    const source = new ByteSource(encode(`${' '.repeat(2 * BLOCK_BYTES)}x`));
+    const at = new EndstreamIndex(source, 'charged', 576);
+    const past = new EndstreamIndex(source, 'charged', 575);
+    expect([[10, 20].map(start => at.blankEnd(start, unlimited())), [10, 20].map(start => past.blankEnd(start, unlimited()))]).toStrictEqual([
+      [
+        { end: 2048, read: 2049 },
+        { end: 2048, read: 0 },
+      ],
+      [
+        { end: 2048, read: 2049 },
+        { end: 2048, read: 2049 },
+      ],
+    ]);
+  });
+
+  it('keeps a refused comment read at the byte bound and charges it again one byte below it', () => {
+    const source = new ByteSource(encode('endstream % note\nendobj'));
+    const at = new EndstreamIndex(source, 'charged', 128);
+    const past = new EndstreamIndex(source, 'charged', 127);
+    for (const index of [at, past]) {
+      const read = (): BlankReach => index.commentEnd(9, processedBytesBudget(2));
+      expect(read).toThrow(ResourceLimitError);
+      const fresh = new EndstreamIndex(source, 'charged', index === at ? 128 : 127);
+      expect(() => fresh.commentEnd(9, processedBytesBudget(2))).toThrow(expect.objectContaining({ reason: 'max-processed-bytes' }));
+    }
+    expect([at, past].map(index => [index.commentEnd(9, unlimited()), index.commentEnd(9, unlimited())])).toStrictEqual([
+      [
+        { end: 17, read: 5 },
+        { end: 17, read: 0 },
+      ],
+      [
+        { end: 17, read: 8 },
+        { end: 17, read: 8 },
+      ],
+    ]);
+  });
+
   it('prefers the second of two keywords when endobj follows only it, and else takes the first', () => {
     // Keywords at 2, 15, 33 and 43, and endobj after the second only.
     const source = new ByteSource(encode('x endstream y\n endstream\n endobj endstream endstream'));
@@ -302,23 +373,19 @@ describe('endstream index', () => {
   });
 });
 
-// `length` blocks that each link to the next, then a block that holds keywords, read through a view that counts the entries read.
+// `length` blocks that each link to the next, then a block that holds keywords, with a count of the entries read.
 const chain = (length: number) => {
-  const target = Int32Array.from({ length: length + 1 }, (_, block) => (block < length ? block + 1 : -1));
+  const links = Int32Array.from({ length: length + 1 }, (_, block) => (block < length ? block + 1 : -1));
   let reads = 0;
-  const blocks = new Proxy(target, {
-    get: (array, key) => {
-      if (key === 'length') {
-        return array.length;
-      }
+  const blocks = {
+    get: (block: number): number => {
       reads++;
-      return typeof key === 'string' ? array[Number(key)] : undefined;
+      return links[block] ?? 0;
     },
-    set: (array, key, value: number) => {
-      array[Number(key.toString())] = value;
-      return true;
+    set: (block: number, next: number): void => {
+      links[block] = next;
     },
-  });
+  };
   return { blocks, reads: () => reads };
 };
 

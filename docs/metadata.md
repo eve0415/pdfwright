@@ -40,7 +40,7 @@ The default, `'all'`, reads everything above, which means parsing every object r
 - the metadata stream's Length, Filter and DecodeParms and the objects they name
 - each object stream that holds one of these, with its own Filter and DecodeParms and the objects they name
 
-A stream among these whose Length is wrong is recovered by finding its endstream keyword in the loaded document's index of them. The index reads backward from the end of the file for the last keyword once, without a charge, and forward from the stream's data to the keyword that decides it, never a block that an earlier search read. As in every read, the bytes it reads forward count against `maxProcessedBytes`.
+A stream among these whose Length is wrong is recovered by finding its endstream keyword in the loaded document's index of them. The index reads backward from the end of the file for the last keyword once, without a charge, and forward from the stream's data to the keyword that decides it, reusing blocks already kept in the document's index. As in every read, the bytes it reads forward count against `maxProcessedBytes`.
 
 So the cost of a `'catalog'` read grows with those objects, the object streams that hold them and, when a Length is wrong, the length of the file, but not with the file's other objects.
 

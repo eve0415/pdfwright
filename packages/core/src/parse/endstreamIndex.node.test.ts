@@ -1,0 +1,49 @@
+import { expect, it } from 'vitest';
+
+import charges from '../chargeRevisionCharges.json';
+import { processedBytesBudget } from '../error/workBudget.ts';
+
+import { ByteSource } from './byteSource.ts';
+import { BLOCK_BYTES, EndstreamIndex } from './endstreamIndex.ts';
+
+const denseKeywords = (): Uint8Array => {
+  const block = new TextEncoder().encode('endstream'.repeat(113).padEnd(BLOCK_BYTES, 'x'));
+  const bytes = new Uint8Array(50_000 * BLOCK_BYTES);
+  for (let start = 0; start < bytes.length; start += BLOCK_BYTES) {
+    bytes.set(block, start);
+  }
+  return bytes;
+};
+
+it('bounds the index of 50,000 blocks filled with endstream keywords', () => {
+  const bytes = denseKeywords();
+  const index = new EndstreamIndex(new ByteSource(bytes));
+  const scan = processedBytesBudget(bytes.length);
+  for (let start = 0; start < bytes.length; start += BLOCK_BYTES) {
+    index.search(start, scan);
+  }
+  // Each block holds 113 two-byte offsets and reserves another 320 bytes for the array and map entry.
+  const keptBlocks = Math.floor((16 * 1024 * 1024) / 546);
+  const again = processedBytesBudget(BLOCK_BYTES);
+  const at = (keptBlocks - 1) * BLOCK_BYTES;
+  const past = keptBlocks * BLOCK_BYTES;
+  expect([scan.used, index.keptBytes, index.search(at, again), again.used, index.search(past, again), again.used]).toStrictEqual([
+    51_200_000,
+    16_776_942,
+    at,
+    0,
+    past,
+    charges.nodeCharges['searchEndstream.unkeptBlock'],
+  ]);
+});
+
+it('keeps the keyword blocks for a reconstruction past the document index bound', () => {
+  const bytes = denseKeywords();
+  const index = new EndstreamIndex(new ByteSource(bytes), 'uncharged');
+  const meter = processedBytesBudget(0);
+  for (let start = 0; start < bytes.length; start += BLOCK_BYTES) {
+    index.search(start, meter);
+  }
+  const tail = bytes.length - BLOCK_BYTES;
+  expect([index.search(tail, meter), index.keptBytes, meter.used]).toStrictEqual([tail, 27_300_000, 0]);
+});
