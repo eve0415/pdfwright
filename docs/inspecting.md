@@ -150,6 +150,7 @@ It is not read that way where it is the alternate space of a Separation or Devic
 
 Each glyph has its code, font key, CID and GID where known, and three layers of text: `toUnicode`, `encodingText` (from the glyph name or CID collection) and the ActualText span it lies in.
 `text` is the glyph's own text, its ToUnicode text else its encoding text, never ActualText; when it is null, `reason` says why.
+A ToUnicode destination longer than 512 UTF-16 code units, twice the 512 bytes ISO 32000-1:2008, 9.10.3 allows, is cut to its first 512 code units, or 511 where a surrogate pair would be split, every code of a `bfrange` with such a destination maps to that text, and the page's warnings carry one `to-unicode-unreadable` for the font that counts the destinations cut.
 ActualText is a text string, decoded as the Info values `readMetadata` reports are, and a span's `language` is its first language escape, else its `Lang` entry.
 
 Positions are in the page's default user space, before `/Rotate` and `UserUnit`, and boxes are advance boxes, not ink bounds.
