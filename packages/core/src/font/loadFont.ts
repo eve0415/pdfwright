@@ -198,7 +198,7 @@ const extentWithMetrics = (extent: VerticalExtent, metrics: Standard14Metrics | 
   extent.estimated && metrics !== undefined ? { descent: metrics.bbox[1], ascent: metrics.bbox[3], estimated: false } : extent;
 
 // The processed bytes building one code's ToUnicode text charges: 2 for each UTF-16 code unit of the text and 96 for the string's headers and the entry that keeps it.
-// Measured in Node 26 over 8,192 to 65,536 distinct codes, a text of one two-byte code unit held 53 to 84 bytes with its entry, and a text of 512, flattened, 1,091 to 1,113 bytes: at most 0.86 and 0.99 bytes held for each byte charged.
+// Measured in Node 26 over 8,192 to 65,536 distinct codes of one bfrange, and over 16,384 codes mapped one bfchar each or by bfranges of two codes, a text of one two-byte code unit held at most 84 bytes with its entry and a text of 512, flattened or not, at most 1,113 bytes: at most 0.86 and 0.99 bytes held for each byte charged.
 const TEXT_UNIT_BYTES = 2;
 const TEXT_ENTRY_BYTES = 96;
 
