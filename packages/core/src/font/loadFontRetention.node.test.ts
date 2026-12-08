@@ -148,6 +148,17 @@ const glyphOf = (font: FontModel, string: Uint8Array): WeakRef<object> | undefin
   return glyph === undefined ? undefined : new WeakRef(glyph);
 };
 
+// Font `number` of `cache`, read inside an operation.
+const readFont = (cache: FontCache, number: number): FontModel => inOperation(() => cache.font(pdfReference(number, 0), `${String(number)}.0`));
+
+// The processed bytes `run` charges.
+const charged = (run: () => void): number =>
+  inOperation(() => {
+    const before = currentMeter().used;
+    run();
+    return currentMeter().used - before;
+  });
+
 // The bytes held for each of `count` copies of the font `body`, read through one cache that keeps them all and used by `use`, with the parsed-object cache off so that each font holds its own dictionaries; and the bytes the cache counts for one copy, as a least-recently-used cache charges them when it reads the font again after another font, counting MAX_FONT_CACHE_BYTES, dropped it.
 const heldAndCounted = (body: string, count: number, use: (font: FontModel) => void): readonly [number, number] => {
   const pad = { number: 999, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(Math.ceil(MAX_FONT_CACHE_BYTES / 72))}]>>` };
@@ -156,23 +167,16 @@ const heldAndCounted = (body: string, count: number, use: (font: FontModel) => v
   if (source === undefined) {
     throw new Error('the document has no internals');
   }
-  const read = (cache: FontCache, number: number): FontModel => inOperation(() => cache.font(pdfReference(number, 0), `${String(number)}.0`));
-  const charged = (run: () => void): number =>
-    inOperation(() => {
-      const before = currentMeter().used;
-      run();
-      return currentMeter().used - before;
-    });
   const dropping = new FontCache(source, undefined, 'least-recently-used');
-  use(read(dropping, 1000));
-  read(dropping, 999);
-  const reread = charged(() => read(dropping, 1000));
+  use(readFont(dropping, 1000));
+  readFont(dropping, 999);
+  const reread = charged(() => readFont(dropping, 1000));
   const fresh = new FontCache(source, undefined, 'whole-call');
-  read(fresh, 999);
-  const counted = reread - charged(() => read(fresh, 1000));
+  readFont(fresh, 999);
+  const counted = reread - charged(() => readFont(fresh, 1000));
   const before = heldBytes();
   const cache = new FontCache(source, undefined, 'whole-call');
-  const models = Array.from({ length: count }, (_, index) => read(cache, 1000 + index));
+  const models = Array.from({ length: count }, (_, index) => readFont(cache, 1000 + index));
   for (const model of models) {
     use(model);
   }
