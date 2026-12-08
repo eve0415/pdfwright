@@ -158,8 +158,8 @@ describe("a named colorant inside a soft mask's group", () => {
   });
 
   it("is drawn under a soft mask set inside the mask group, in that mask's own group and after a mask set there that fails, and left out under a mask set on the page that fails", () => {
-    // Inner's group, object 123, fills columns 0 to 4 in Spot; inside the mask group Spot fills columns 0 to 6 under Inner, then columns 0 to 4 under Bad, which fails and is not applied, and after both columns 7 to 9.
-    const group = 'q /Inner gs /S cs 1 scn 0 0 7 6 re f Q q /Bad gs /S cs 1 scn 0 0 5 6 re f Q /S cs 1 scn 7 0 3 6 re f';
+    // Inner's group, object 123, fills columns 0 to 4 in Spot; inside the mask group Spot fills columns 0 to 6 under Inner, whose mask is 0 in columns 5 and 6, then columns 5 and 6 under Bad, which fails and is not applied, and after both columns 7 to 9.
+    const group = 'q /Inner gs /S cs 1 scn 0 0 7 6 re f Q q /Bad gs /S cs 1 scn 5 0 2 6 re f Q /S cs 1 scn 7 0 3 6 re f';
     const nested = maskCase(
       'Lum',
       { group, objects: [inner('/S cs 1 scn 0 0 5 6 re f')] },
