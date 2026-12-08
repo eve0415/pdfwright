@@ -1,4 +1,5 @@
 import type { ColorSource, ColorTransformOptions } from '../../color/createColorTransform.ts';
+import type { Counted } from '../../content/tintTransform.ts';
 import type { DocumentInternals } from '../../document/documentInternals.ts';
 import type { FontSource } from '../../font/fontValues.ts';
 import type { FunctionResolver, PdfFunction } from '../../function/pdfFunction.ts';
@@ -356,7 +357,8 @@ interface Resolved {
 
 // What building one space has read: the objects counted, and the bytes they are counted as holding, with the decoded bytes of each stream read; and `chain`, what the kept space being built and every part of it has read so far, which each part adds to as it reads and which the kept space's own reading reaches once its parts are built.
 interface Reading {
-  readonly objects: Set<PdfObject>;
+  // Each object counted, with its count, which a build that reads the object reuses rather than counting it again.
+  readonly objects: Map<PdfObject, Counted>;
   bytes: number;
   readonly chain: { bytes: number };
 }
@@ -696,9 +698,15 @@ export class RenderColours {
   private note(object: PdfObject): void {
     const reading = this.reading;
     if (reading !== undefined && !reading.objects.has(object)) {
-      reading.objects.add(object);
-      this.count(countedObject(object).bytes);
+      const counted = countedObject(object);
+      reading.objects.set(object, counted);
+      this.count(counted.bytes);
     }
+  }
+
+  // What `object` is counted as holding (`countedObject`), as the reading of the kept space being built counted it if it did.
+  private countOf(object: PdfObject): Counted {
+    return this.reading?.objects.get(object) ?? countedObject(object);
   }
 
   // Runs `work` with `reading` in place of the reading of the kept space being built, if any.
@@ -909,7 +917,7 @@ export class RenderColours {
       return built;
     }
     // Every object a kept space reads, the space itself among them unless it is a name, and every stream it decodes is counted in its reading.
-    const reading: Reading = { objects: new Set(), bytes: 0, chain: { bytes: 0 } };
+    const reading: Reading = { objects: new Map(), bytes: 0, chain: { bytes: 0 } };
     const keyed: KeyFound = { key: undefined };
     let found: { readonly known: Resolved } | { readonly built: Resolved } | undefined;
     try {
@@ -959,7 +967,7 @@ export class RenderColours {
   // Reads and builds, through `work`, a part of the kept space being built, in a reading of its own, which counts each object the part reads once for itself, though another part read it too: parts nested in one another each build arrays of their own from what they read, such as the tints of each DeviceN space in a chain naming one array of colorants. What the part read is added to the reading around it once it is built; a part refused because what has been read or built passes KEPT_BYTES holds nothing, so what it read leaves the count of the space it belongs to, and it is unreadable. Undefined when `work` finds nothing to read.
   private part(work: () => Resolved | undefined): Resolved | undefined {
     const outer = this.reading;
-    const part: Reading = { objects: new Set(), bytes: 0, chain: outer?.chain ?? { bytes: 0 } };
+    const part: Reading = { objects: new Map(), bytes: 0, chain: outer?.chain ?? { bytes: 0 } };
     let built: Resolved | undefined;
     try {
       built = this.within(part, work);
@@ -1333,6 +1341,7 @@ export class RenderColours {
       if (transform !== undefined) {
         ({ fn: tint, cost } = builtFunction(transform, {
           read: value => this.read(value),
+          counted: object => this.countOf(object),
           decoded: stream => ({ data: this.decoded(stream), written: 0 }),
           charges: this.builds === 'charged' ? 'values' : 'none',
           held: functionBytes,
@@ -1399,9 +1408,10 @@ export interface ChargedFunction {
   readonly cost: number;
 }
 
-// How building a function reads its objects: `read` gives the object a value names, undefined for none; `decoded` a stream's data, with the bytes its filters wrote where it meters them and 0 where it does not; `charges` what the build charges the running operation for what it reads (`BuildCharges`); `held` gains what the built function is counted as holding, and `check` is called each time it grows.
+// How building a function reads its objects: `read` gives the object a value names, undefined for none; `counted` what an object read is counted as holding (`countedObject`); `decoded` a stream's data, with the bytes its filters wrote where it meters them and 0 where it does not; `charges` what the build charges the running operation for what it reads (`BuildCharges`); `held` gains what the built function is counted as holding, and `check` is called each time it grows.
 interface FunctionSource {
   readonly read: (value: PdfObject) => PdfObject | undefined;
+  readonly counted: (object: PdfObject) => Counted;
   readonly decoded: (stream: PdfObject & { readonly kind: 'stream' }) => DecodedStream;
   readonly charges: BuildCharges;
   readonly held: { bytes: number };
@@ -1449,6 +1459,7 @@ export const chargedFunction = (document: FontSource, value: PdfObject): Charged
       const read = object.kind === 'reference' ? document.objects.deref(object) : object;
       return read?.kind === 'null' ? undefined : read;
     },
+    counted: countedObject,
     decoded: stream => meteredFunctionStream(document, stream, FUNCTION_BUILD_BYTES - held.bytes),
     charges: 'counted',
     held,
@@ -1469,7 +1480,7 @@ const functionReads = (source: FunctionSource, streams: WeakMap<PdfObject, Uint8
     if (object === undefined) {
       throw new ParseError('a function object cannot be read', 0);
     }
-    const counted = key === undefined ? undefined : countedObject(object);
+    const counted = key === undefined ? undefined : source.counted(object);
     const bytes = counted?.bytes ?? 0;
     // An object read through a reference is charged as `source.charges` says before the function reader, which builds each such object once, builds from it; a direct object is its holder's.
     if (counted !== undefined && source.charges !== 'none') {
