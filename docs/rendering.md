@@ -316,6 +316,7 @@ The built-in CMYK profile is an assumption made for rendering only. It is a corr
 | `thinStrokes`    | Strokes thinner than a pixel: a line of 0.001 point, a rectangle of width 0, a dashed round-capped circle, and lines under an uneven matrix. |
 | `clips`          | Fills inside a rectangular clip, a curved clip and the clip of two TrueType glyphs in render mode 7.                                         |
 | `trueTypeText`   | Simple and composite glyphs of an embedded TrueType font under a skewing text matrix, filled, stroked, and filled and stroked.               |
+| `pastCidWidths`  | Glyphs selected by CID through an embedded CMap, one past 65,535 that a `c [w1 … wn]` group of `W` lists, advanced by `DW`.                  |
 | `cffText`        | Glyphs of an embedded CFF font with horizontal scaling and character spacing.                                                                |
 | `type3Text`      | A Type 3 glyph set with `d0` that paints in its own colour and one set with `d1` that paints in the fill colour with an even-odd hole.       |
 | `colourSpaces`   | Fills in DeviceCMYK, an Indexed space, a Separation space with a Type 2 tint transform, DeviceGray and DeviceRGB.                            |
