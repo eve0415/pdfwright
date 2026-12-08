@@ -20,8 +20,8 @@ import { readSectionChain, searchOrder } from '../xref/sectionChain.ts';
 import { ObjectStore } from './objectStore.ts';
 
 /**
- * How the file's structure was read. `intact`: as written, with no load warnings other than `dangling-reference`, `resources-missing`, `generation-mismatch`, `page-count-mismatch` and `xref-entry-length` for 19-byte entries.
- * `tolerated`: as written, with at least one other load warning. `reconstructed`: the cross-reference data was rebuilt by scanning the file.
+ * How the file's structure was read. `intact`: as written, with no load warnings other than `dangling-reference`, `resources-missing`, `generation-mismatch`, `page-count-mismatch` and `xref-entry-length` for 19-byte entries, and `warnings-truncated` when there are more than 1,024 of them.
+ * `tolerated`: as written, with at least one other load warning, whether or not it is among the 1,024 kept. `reconstructed`: the cross-reference data was rebuilt by scanning the file.
  * It describes the cross-reference data and the objects read while loading, the catalog and the page tree; a deviation found in an object read later is added to the warnings without changing it.
  */
 export type StructureStatus = 'intact' | 'tolerated' | 'reconstructed';

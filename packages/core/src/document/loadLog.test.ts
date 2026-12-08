@@ -8,6 +8,17 @@ const warning = (code: LoadWarningCode, detail: string = code): LoadWarning => (
 
 const details = (log: LoadLog): Array<string> => log.warnings.map(entry => entry.detail);
 
+// Warnings with distinct details, so that the kept ones show their order.
+const logged = (count: number, code: LoadWarningCode = 'dangling-reference'): LoadLog => {
+  const log = new LoadLog();
+  for (let index = 0; index < count; index++) {
+    log.warn(warning(code, String(index)));
+  }
+  return log;
+};
+
+const numbered = (count: number): Array<string> => Array.from({ length: count }, (_, index) => String(index));
+
 describe('load log', () => {
   it.each(['dangling-reference', 'resources-missing', 'generation-mismatch', 'page-count-mismatch'] as const)(
     'records %s without making the structure tolerated',
@@ -66,5 +77,84 @@ describe('load log', () => {
     const before = log.tolerated;
     retained?.(warning('startxref-corrected', 'late'));
     expect([before, details(log), log.tolerated]).toStrictEqual([false, ['late'], true]);
+  });
+
+  it.each([
+    { count: 1023, kept: 1023, truncated: [] },
+    { count: 1024, kept: 1024, truncated: [] },
+    { count: 1025, kept: 1024, truncated: ['1 further warnings were not kept past the first 1024'] },
+    { count: 1027, kept: 1024, truncated: ['3 further warnings were not kept past the first 1024'] },
+  ])('keeps the first 1,024 of $count warnings in order and counts the rest in one final warning', ({ count, kept, truncated }) => {
+    const { warnings } = logged(count);
+    expect([warnings.slice(0, kept).map(entry => entry.detail), warnings.slice(kept)]).toStrictEqual([
+      numbered(kept),
+      truncated.map(detail => ({ code: 'warnings-truncated', detail })),
+    ]);
+  });
+
+  it('counts a repeated warning past the first 1,024 each time it is given', () => {
+    const log = logged(1024);
+    const repeated = warning('dangling-reference', 'repeated');
+    log.warn(repeated);
+    log.note(repeated);
+    expect(log.warnings.at(-1)).toStrictEqual({ code: 'warnings-truncated', detail: '2 further warnings were not kept past the first 1024' });
+  });
+
+  it.each([
+    { code: 'startxref-corrected', given: 'warn', tolerated: true },
+    { code: 'dangling-reference', given: 'warn', tolerated: false },
+    { code: 'startxref-corrected', given: 'note', tolerated: false },
+  ] as const)('applies the tolerated rule to $code given to $given past the first 1,024', ({ code, given, tolerated }) => {
+    const log = logged(1024);
+    log[given](warning(code));
+    expect([log.warnings.length, log.tolerated]).toStrictEqual([1025, tolerated]);
+  });
+
+  it('names every unreadable object, kept or not, in the order reported', () => {
+    const log = logged(1023);
+    log.warn({ code: 'recovery-unreadable-object', detail: 'kept', objectNumber: 8 });
+    log.warn({ code: 'recovery-unreadable-object', detail: 'not kept', objectNumber: 5 });
+    log.note({ code: 'recovery-unreadable-object', detail: 'not kept either', objectNumber: 9 });
+    log.warn({ code: 'recovery-unreadable-object', detail: 'no object' });
+    expect([log.unreadableObjects, log.warnings.at(-2)?.detail, log.warnings.at(-1)?.detail]).toStrictEqual([
+      [8, 5, 9],
+      'kept',
+      '3 further warnings were not kept past the first 1024',
+    ]);
+  });
+
+  // Each warning keeps its position in the log as its detail, the attempt's last being an unreadable object, so that the kept details show the order and the count of those past the first 1,024.
+  it.each([
+    { before: 0, held: 1024, truncated: [] },
+    { before: 0, held: 1025, truncated: ['1 further warnings were not kept past the first 1024'] },
+    { before: 1, held: 1024, truncated: ['1 further warnings were not kept past the first 1024'] },
+    { before: 1, held: 1025, truncated: ['2 further warnings were not kept past the first 1024'] },
+  ])('keeps the first 1,024 of $before earlier warnings and $held an attempt holds, and counts the rest with their effects', ({ before, held, truncated }) => {
+    const log = logged(before);
+    log.attempt(warn => {
+      for (let index = before; index < before + held - 1; index++) {
+        warn(warning('dangling-reference', String(index)));
+      }
+      warn({ code: 'recovery-unreadable-object', detail: String(before + held - 1), objectNumber: 4 });
+    });
+    expect([log.warnings.slice(0, 1024).map(entry => entry.detail), log.warnings.slice(1024), log.tolerated, log.unreadableObjects]).toStrictEqual([
+      numbered(1024),
+      truncated.map(detail => ({ code: 'warnings-truncated', detail })),
+      true,
+      [4],
+    ]);
+  });
+
+  it('discards every warning of an attempt that throws, counted ones included', () => {
+    const log = logged(1);
+    expect(() =>
+      log.attempt(warn => {
+        for (let index = 0; index < 1100; index++) {
+          warn({ code: 'recovery-unreadable-object', detail: 'held', objectNumber: index });
+        }
+        throw new RangeError('failed attempt');
+      }),
+    ).toThrow(RangeError);
+    expect([details(log), log.tolerated, log.unreadableObjects]).toStrictEqual([['0'], false, []]);
   });
 });

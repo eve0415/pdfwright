@@ -1548,3 +1548,71 @@ describe('object locations', () => {
     expect(document.objectLocation(pdfReference(3, 0))).toStrictEqual({ kind: 'object-stream', stream: 4, index });
   });
 });
+
+// A page with Resources, so that loading it reports nothing.
+const quiet = (): LoadedDocument =>
+  loadDocument(
+    buildPdf([
+      {
+        xref: 'classic',
+        objects: [
+          { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+          { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+          { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<<>>>>' },
+        ],
+        trailer: '/Root 1 0 R',
+      },
+    ]).bytes,
+  );
+
+// Objects 10 to 1,109, each with the value given.
+const copies = (value: number): Array<TestObject> => Array.from({ length: 1100 }, (_, index) => ({ number: 10 + index, body: String(value) }));
+
+describe('the warnings of a loaded document', () => {
+  it.each([
+    { count: 1024, truncated: [] },
+    { count: 1025, truncated: ['1 further warnings were not kept past the first 1024'] },
+  ])('keeps the first 1,024 of $count object numbers read dangling, then counts each read past them', ({ count, truncated }) => {
+    const document = quiet();
+    for (let index = 0; index < count; index++) {
+      document.get({ kind: 'reference', objectNumber: 100 + index, generation: 0 });
+    }
+    const { warnings } = document;
+    expect([warnings.slice(0, 1024).map(warning => warning.objectNumber), warnings.slice(1024)]).toStrictEqual([
+      Array.from({ length: 1024 }, (_, index) => 100 + index),
+      truncated.map(detail => ({ code: 'warnings-truncated', detail })),
+    ]);
+  });
+
+  // The 1,100 objects written twice with different values are each reported ambiguous, which fills the warnings before object 5 is reported unreadable; the save still reports it, and writes the bytes it wrote when every warning was kept.
+  it('saves a reconstructed document whose warnings were cut short as it did with all of them, reporting every unreadable object', async () => {
+    const structure = [
+      { number: 1, body: '<</Type/Catalog/Pages 2 0 R>>' },
+      { number: 2, body: '<</Type/Pages/Kids[3 0 R]/Count 1>>' },
+      { number: 3, body: '<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>' },
+      { number: 5, body: '<zz>' },
+    ];
+    const source = buildPdf([
+      { xref: 'classic', objects: [...structure, ...copies(1)], trailer: '/Root 1 0 R' },
+      { xref: 'classic', objects: copies(2), trailer: '/Root 1 0 R' },
+    ]);
+    const document = loadDocument(latin1Bytes(source.text.replace(/startxref\n\d+\n%%EOF\n$/u, 'startxref\n3\n%%EOF\n')), { recovery: 'latest' });
+    const saved = document.save();
+    const bytes = saved.toBytes();
+    expect([
+      document.structure.status,
+      document.warnings.length,
+      document.warnings.at(-1),
+      saved.mode,
+      new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex(),
+      saved.warnings.map(warning => [warning.code, warning.objectNumber]),
+    ]).toStrictEqual([
+      'reconstructed',
+      1025,
+      { code: 'warnings-truncated', detail: '79 further warnings were not kept past the first 1024' },
+      'full',
+      '73a71e3d708fe3ba670f8adabaef1215eea27d65f68f04790831c7d564f0ae2b',
+      [['recovery-object-dropped', 5]],
+    ]);
+  });
+});

@@ -1,4 +1,4 @@
-/** Typed codes for tolerated or reconstructed PDF damage, from header and cross-reference repairs to stream and page problems under ISO 32000-1:2008, 7.5. */
+/** Typed codes for tolerated or reconstructed PDF damage, from header and cross-reference repairs to stream and page problems under ISO 32000-1:2008, 7.5, and `warnings-truncated`, the last warning of a document that kept only its first 1,024, whose detail counts the rest. */
 export type LoadWarningCode =
   | 'junk-before-header'
   | 'startxref-corrected'
@@ -32,7 +32,8 @@ export type LoadWarningCode =
   | 'xref-entry-offset-zero'
   | 'mixed-xref-chain'
   | 'recovery-ambiguous-object'
-  | 'recovery-unreadable-object';
+  | 'recovery-unreadable-object'
+  | 'warnings-truncated';
 
 /** A nonfatal load finding with optional byte offset and object number; parsing continues when the damaged construct can be handled under ISO 32000-1:2008, 7.5. */
 export interface LoadWarning {
