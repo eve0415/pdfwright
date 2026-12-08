@@ -166,7 +166,7 @@ export interface ExtractTextOptions {
   readonly annotations?: 'printable' | 'none' | 'all';
   /** Supplies predefined CMaps other than Identity-H and Identity-V, and registry–ordering–UCS2 maps. */
   readonly cmapProvider?: CMapProvider;
-  /** The glyphs the page may show, counting those of a form each time it is drawn; past it ResourceLimitError is thrown. Default 1,000,000. */
+  /** The glyphs the page may show, counting those of a form each time it is drawn and those a Type 3 glyph procedure shows each time it runs, which are not extracted; past it ResourceLimitError is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /** The content operations a page may execute, counting each operator and counting a form's operators each time it is drawn, as for every form, tiling pattern cell, Type 3 glyph procedure, soft-mask group and annotation appearance; the limit applies to each page, and past it ResourceLimitError is thrown. Default 10,000,000, also when `null`. */
   readonly maxOperations?: number;

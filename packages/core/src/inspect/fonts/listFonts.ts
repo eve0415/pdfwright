@@ -118,7 +118,7 @@ export interface FontInventory {
   readonly unreadable: ReadonlyArray<{ readonly page: number; readonly reason: string }>;
 }
 
-/** Controls font inventory: `shownOn` defaults true, `cmapProvider` supplies non-Identity predefined CMaps when available under ISO 32000-1:2008, 9.7.5, and `maxOperations` and `maxContentBytes` bound the content read of each page for `shownOn`. */
+/** Controls font inventory: `shownOn` defaults true, `cmapProvider` supplies non-Identity predefined CMaps when available under ISO 32000-1:2008, 9.7.5, and `maxOperations` and `maxContentBytes` bound the content read of each page for `shownOn`. No option sets the glyphs a page may show: `shownOn` counts them, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
 export interface ListFontsOptions {
   /** Whether to interpret every page's content to fill `shownOn`; default true. False gives an inventory of resources alone. */
   readonly shownOn?: boolean;
@@ -508,7 +508,7 @@ const showPage = (listing: Listing, index: number): void => {
 
 /**
  * Lists every font dictionary the document's pages reach through their resources, one entry per font dictionary object, with its type, embedding, subset tag, encoding, ToUnicode state, the pages that reach it and the pages that show text with it.
- * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations`, `maxContentBytes` or `maxProcessedBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits or `maxProcessedBytes` and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits throw ResourceLimitError.
+ * Damaged fonts and objects never throw: they become problems and unreadable entries. A value that loadDocument did not return, a `shownOn` that is not a boolean, or a `maxOperations`, `maxContentBytes` or `maxProcessedBytes` that is not a non-negative safe integer throws InvalidArgumentError; decoded data past the document's limits or `maxProcessedBytes` and content past `maxOperations`, `maxContentBytes` or the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, throw ResourceLimitError.
  */
 export const listFonts = (document: LoadedDocument, options: ListFontsOptions = {}): FontInventory =>
   withCappedDocumentOperation(document, processedBytesCap('listFonts', options), () => {

@@ -4,6 +4,7 @@ import type { ColorSelectEvent, CoverEvent, GlyphDrawnEvent, InterpretOptions, I
 
 import { describe, expect, it } from 'vitest';
 
+import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { inOperationOf } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdf } from '../testing/textPdf.ts';
@@ -121,6 +122,16 @@ describe('optional content in marked content', () => {
       [false, [6.67]],
     ]);
     expect(paints.map(paint => paint.hidden)).toStrictEqual([true, false]);
+  });
+
+  it('counts hidden text against maxGlyphs, since its glyphs still move the text position', () => {
+    const hidden = page('BT /F1 10 Tf /OC /Off BDC (AA) Tj (A) Tj EMC ET');
+    expect(run(hidden, [], { maxGlyphs: 3 }).texts.map(text => [text.hidden, text.glyphs.length])).toStrictEqual([
+      [true, 2],
+      [true, 1],
+    ]);
+    expect(() => run(hidden, [], { maxGlyphs: 2 })).toThrow(ResourceLimitError);
+    expect(() => run(hidden, [], { maxGlyphs: 2 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   it('keeps the graphics state that hidden content sets', () => {

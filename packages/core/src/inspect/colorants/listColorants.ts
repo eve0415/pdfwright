@@ -84,7 +84,7 @@ export interface PageColorants {
   readonly warnings: ReadonlyArray<InspectWarning>;
 }
 
-/** Selects zero-based pages to inspect, omission inspecting every page, and bounds the content read of each page with `maxOperations` and `maxContentBytes`; an invalid index or limit raises InvalidArgumentError without a reason. */
+/** Selects zero-based pages to inspect, omission inspecting every page, and bounds the content read of each page with `maxOperations` and `maxContentBytes`; an invalid index or limit raises InvalidArgumentError without a reason. No option sets the glyphs a page may show: they count, text inside Type 3 glyph procedures included, against the fixed limit of 1,000,000 per page. */
 export interface ListColorantsOptions {
   /** 0-based indexes of the pages to inspect; all pages when absent. */
   readonly pages?: ReadonlyArray<number>;
@@ -632,7 +632,7 @@ const pagesOf = (document: DocumentInternals, pages: unknown): Array<number> => 
 /**
  * Lists the colorants of each page: those painting operators reach in content, forms, patterns, Type 3 glyphs, images, shadings and annotation appearances (`painted`), those executed content selects without a visible mark (`selected`), and those named without being executed (`declared`), each with every reason that applies.
  * Optional content is read under the document's default configuration: a paint it hides counts as `hidden-optional-content`, not painted, while a colour space selected in hidden marked content is still selected, since it is still set, unless the selection is in a form, image, annotation, tiling cell or Type 3 glyph procedure that optional content hides whole; `optionalContent: 'ignore'` reads the page as a reader without optional content support draws it.
- * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations`, `maxContentBytes` or `maxProcessedBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxProcessedBytes`, the interpreter's fixed limits or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError.
+ * Tints and geometry are not considered: a colorant painted at tint 0, outside the crop box or wholly clipped away is painted. Damaged content becomes warnings and `complete: false`; a page index that is not a page, a `pages` that is not an array, an `optionalContent` outside its type, or a `maxOperations`, `maxContentBytes` or `maxProcessedBytes` that is not a non-negative safe integer throws InvalidArgumentError, and content past `maxOperations`, `maxContentBytes`, `maxProcessedBytes`, the interpreter's fixed limits, among them 1,000,000 glyphs shown per page, text inside Type 3 glyph procedures included, or the limits on reading optional content, or more than 65,536 reads of Colorants entries for a page, throws ResourceLimitError.
  */
 export const listColorants = (document: LoadedDocument, options: ListColorantsOptions = {}): ReadonlyArray<PageColorants> =>
   withCappedDocumentOperation(document, processedBytesCap('listColorants', options), () => {
