@@ -1542,19 +1542,44 @@ describe('glyph procedures of Type 3 fonts', () => {
     expect(paints.filter(paint => paint.kind === 'fill').map(paint => paint.state.ctm.map(value => round(value)))).toStrictEqual([[0.005, 0, 0, 0.01, 0, 3]]);
   });
 
-  it('does not count text a glyph procedure shows against maxGlyphs', () => {
+  it('counts text a glyph procedure shows against maxGlyphs with the text of the page', () => {
     const page = { content: 'BT /T3 10 Tf (b) Tj ET', resources: `/Font<</T3 110 0 R/F1 101 0 R>>/ColorSpace<</CS1/DeviceCMYK>>` };
-    // The procedure of b shows A with F1, which is painting of the glyph, not text of the page.
-    expect(run(page, TYPE3, { maxGlyphs: 1 }).paints.map(paint => paint.kind)).toStrictEqual(['text', 'fill', 'text']);
-    expect(() => run(page, TYPE3, { maxGlyphs: 0 })).toThrow(ResourceLimitError);
-    expect(() => run(page, TYPE3, { maxGlyphs: 0 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
-    // Page text shown after the procedure has the budget the procedure's own text left untouched.
-    expect(run({ ...page, content: 'BT /T3 10 Tf (b) Tj /F1 10 Tf (A) Tj ET' }, TYPE3, { maxGlyphs: 2 }).paints.map(paint => paint.kind)).toStrictEqual([
-      'text',
-      'fill',
-      'text',
-      'text',
+    // The page shows b and the procedure of b shows A with F1: 2 glyphs.
+    expect(run(page, TYPE3, { maxGlyphs: 2 }).paints.map(paint => paint.kind)).toStrictEqual(['text', 'fill', 'text']);
+    expect(() => run(page, TYPE3, { maxGlyphs: 1 })).toThrow(ResourceLimitError);
+    expect(() => run(page, TYPE3, { maxGlyphs: 1 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+    // Page text shown after the procedure has the budget the procedure's text left.
+    const after = { ...page, content: 'BT /T3 10 Tf (b) Tj /F1 10 Tf (A) Tj ET' };
+    expect(run(after, TYPE3, { maxGlyphs: 3 }).paints.map(paint => paint.kind)).toStrictEqual(['text', 'fill', 'text', 'text']);
+    expect(() => run(after, TYPE3, { maxGlyphs: 2 })).toThrow(ResourceLimitError);
+    expect(() => run(after, TYPE3, { maxGlyphs: 2 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+  });
+
+  // Font 120 is a Type 3 font whose procedure for a shows aa in Type 3 font 122, whose procedure for a shows AAA in F1.
+  const NESTED: ReadonlyArray<TestObject> = [
+    {
+      number: 120,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 121 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</I 122 0 R>>>>>>',
+    },
+    { number: 121, body: streamBody('', '1000 0 d0 BT /I 10 Tf (aa) Tj ET') },
+    {
+      number: 122,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 123 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</F1 101 0 R>>>>>>',
+    },
+    { number: 123, body: streamBody('', '1000 0 d0 BT /F1 10 Tf (AAA) Tj ET') },
+  ];
+
+  it('counts the glyphs of nested glyph procedures each time a procedure runs, on one budget with the page text', () => {
+    // The page shows a in font 120 and AAAA in F1: 5 glyphs; the procedure of a shows aa: 2 glyphs; each of those runs the procedure that shows AAA: 6 glyphs. 13 in all.
+    const page = { content: 'BT /O 10 Tf (a) Tj /F1 10 Tf (AAAA) Tj ET', resources: '/Font<</O 120 0 R/F1 101 0 R>>' };
+    const { paints, texts } = run(page, NESTED, { maxGlyphs: 13 });
+    // Each Type 3 glyph is a text paint, 3 in all, and each F1 string one more, 3 in all; only the page's strings are text of the page.
+    expect([paints.map(paint => paint.kind), texts.map(text => latin1Text(text.string))]).toStrictEqual([
+      ['text', 'text', 'text', 'text', 'text', 'text'],
+      ['a', 'AAAA'],
     ]);
+    expect(() => run(page, NESTED, { maxGlyphs: 12 })).toThrow(ResourceLimitError);
+    expect(() => run(page, NESTED, { maxGlyphs: 12 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   it('does not enter a glyph procedure that shows its own glyph', () => {
