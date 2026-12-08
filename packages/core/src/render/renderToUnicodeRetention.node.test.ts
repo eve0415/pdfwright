@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { loadDocument } from '../document/loadDocument.ts';
+import { CMap } from '../font/cmap/cmap.ts';
+import { extractText } from '../inspect/text/extractText.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
@@ -75,5 +77,25 @@ describe('what rendering holds of ToUnicode text', () => {
     // Each code's text would hold at least 256 KiB, so the 12 codes more would hold at least 3 MiB.
     const growth = heldWhileDrawing(131_072, 16) - heldWhileDrawing(131_072, 4);
     expect(growth < MEBIBYTE).toBe(true);
+  });
+
+  it('looks up no code in the ToUnicode CMap while rendering, where text extraction looks up each distinct code once', () => {
+    // A two-unit destination is far under the 512-unit cut, so only building text when it is read keeps rendering from looking codes up.
+    const shown = Array.from({ length: 16 }, (_, code) => code.toString(16).padStart(4, '0')).join('');
+    const document = loadDocument(
+      textPdfBytes({
+        pages: [{ content: `BT /F 1 Tf 3 Tr <${shown}${shown}> Tj ET`, resources: '/Font<</F 100 0 R>>' }],
+        objects: [
+          { number: 100, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[101 0 R]/ToUnicode 102 0 R>>' },
+          { number: 101, body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 0>>' },
+          { number: 102, body: streamBody('', '1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfrange <0000> <ffff> <4e004e00> endbfrange') },
+        ],
+      }),
+    );
+    const lookups = vi.spyOn(CMap.prototype, 'unicodeText');
+    renderPage(document, 0, { size: { kind: 'fit', width: 16, height: 16 } });
+    const rendering = lookups.mock.calls.length;
+    extractText(document, 0);
+    expect([rendering, lookups.mock.calls.map(([code]) => code.value)]).toStrictEqual([0, Array.from({ length: 16 }, (_, code) => code)]);
   });
 });
