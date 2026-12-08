@@ -1376,3 +1376,133 @@ describe('the bound on the font cache', () => {
     ]);
   });
 });
+
+// A font, object 20, with the objects it refers to, and what is done with it before its count is read.
+interface CountedShape {
+  readonly font: string;
+  readonly objects?: ReadonlyArray<TestObject>;
+  readonly use?: (font: FontModel) => void;
+}
+
+// The counted bytes of font 20 of `shape` after its use: what reading it again after font 22 dropped it charges, less what loading it then charges.
+const countedOf = ({ font, objects = [], use }: CountedShape): number => {
+  const document = uncached([{ number: 20, body: font }, ...objects, counting(22, MAX_FONT_CACHE_BYTES)]);
+  const cache = new FontCache(document, undefined, 'least-recently-used');
+  const model = read(cache, 20);
+  use?.(model);
+  read(cache, 22);
+  const reread = charged(() => read(cache, 20));
+  const fresh = new FontCache(document, undefined, 'whole-call');
+  read(fresh, 22);
+  return reread - charged(() => read(fresh, 20));
+};
+
+const MINIMAL_CID_FONT = '/Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
+const HELVETICA = '/Type/Font/Subtype/Type1/BaseFont/Helvetica';
+const range = (count: number): Array<number> => Array.from({ length: count }, (_, index) => index);
+
+describe('what the font cache counts', () => {
+  it('counts each part of a font at its own literal', () => {
+    const shapes: ReadonlyArray<readonly [string, CountedShape]> = [
+      ['bare Helvetica', { font: `<<${HELVETICA}>>` }],
+      ['200 Widths', { font: `<<${HELVETICA}/FirstChar 0/LastChar 199/Widths[${'500 '.repeat(200)}]>>` }],
+      ['two null entries', { font: `<<${HELVETICA}/X null/Y null>>` }],
+      ['two invalid values', { font: `<<${HELVETICA}/X 1.2.3/Y foo>>` }],
+      ['nested dictionaries', { font: `<<${HELVETICA}/X<</A<</B 1>>>>>>` }],
+      ['a string and nested arrays', { font: `<<${HELVETICA}/X(abcdefghij)/Y[1[2 3]]>>` }],
+      ['not a dictionary', { font: '5' }],
+      ['minimal CIDFontType2, direct descendant', { font: type0Font('/Identity-H', MINIMAL_CID_FONT) }],
+      [
+        'minimal CIDFontType2, indirect descendant',
+        {
+          font: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[30 0 R]>>',
+          objects: [{ number: 30, body: `<<${MINIMAL_CID_FONT}>>` }],
+        },
+      ],
+      [
+        'W of 50 single CIDs',
+        {
+          font: type0Font(
+            '/Identity-H',
+            `${MINIMAL_CID_FONT}/W[${range(50)
+              .map(cid => `${String(2 * cid)} [500]`)
+              .join(' ')}]`,
+          ),
+        },
+      ],
+      [
+        'W of 50 ranges',
+        {
+          font: type0Font(
+            '/Identity-H',
+            `${MINIMAL_CID_FONT}/W[${range(50)
+              .map(cid => `${String(2 * cid)} ${String(2 * cid + 1)} 500`)
+              .join(' ')}]`,
+          ),
+        },
+      ],
+      [
+        'W2 of 50 groups',
+        {
+          font: type0Font(
+            '/Identity-V',
+            `${MINIMAL_CID_FONT}/W2[${range(50)
+              .map(cid => `${String(2 * cid)} [-1000 500 880]`)
+              .join(' ')}]`,
+          ),
+        },
+      ],
+      ['100 distinct codes kept', { font: type0Font('/Identity-H', MINIMAL_CID_FONT), use: font => glyphsOf(font, codes(...range(100))) }],
+      [
+        'CIDToGIDMap of 1,000 bytes',
+        { font: type0Font('/Identity-H', `${MINIMAL_CID_FONT}/CIDToGIDMap 30 0 R`), objects: [{ number: 30, body: streamBody('', '\u0000'.repeat(1000)) }] },
+      ],
+      ['Type 3, nothing shown', { font: type3Font(''), objects: PROCEDURES }],
+      ['Type 3, one glyph shown', { font: type3Font(''), objects: PROCEDURES, use: font => glyphsOf(font, 'a') }],
+      [
+        'Type 3, CharProcs indirect',
+        {
+          font: type3Font('').replace('/CharProcs<</a 12 0 R/g0 12 0 R/blank 13 0 R>>', '/CharProcs 30 0 R'),
+          objects: [...PROCEDURES, { number: 30, body: '<</a 12 0 R/g0 12 0 R/blank 13 0 R>>' }],
+        },
+      ],
+      ['TrueType, descriptor direct', { font: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor<</Type/FontDescriptor/FontName/Test/Flags 4>>>>' }],
+      [
+        'TrueType, descriptor indirect',
+        {
+          font: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 30 0 R>>',
+          objects: [{ number: 30, body: '<</Type/FontDescriptor/FontName/Test/Flags 4>>' }],
+        },
+      ],
+      [
+        'Type 1, descriptor indirect',
+        {
+          font: '<</Type/Font/Subtype/Type1/BaseFont/Test/FontDescriptor 30 0 R>>',
+          objects: [{ number: 30, body: '<</Type/FontDescriptor/FontName/Test/Flags 4>>' }],
+        },
+      ],
+    ];
+    expect(shapes.map(([label, shape]) => [label, countedOf(shape)])).toStrictEqual([
+      ['bare Helvetica', 4891],
+      ['200 Widths', 22_490],
+      ['two null entries', 5259],
+      ['two invalid values', 5717],
+      ['nested dictionaries', 5894],
+      ['a string and nested arrays', 6231],
+      ['not a dictionary', 4096],
+      ['minimal CIDFontType2, direct descendant', 5785],
+      ['minimal CIDFontType2, indirect descendant', 5785],
+      ['W of 50 single CIDs', 35_394],
+      ['W of 50 ranges', 24_194],
+      ['W2 of 50 groups', 44_995],
+      ['100 distinct codes kept', 63_385],
+      ['CIDToGIDMap of 1,000 bytes', 6980],
+      ['Type 3, nothing shown', 9404],
+      ['Type 3, one glyph shown', 10_108],
+      ['Type 3, CharProcs indirect', 9404],
+      ['TrueType, descriptor direct', 5882],
+      ['TrueType, descriptor indirect', 5882],
+      ['Type 1, descriptor indirect', 5089],
+    ]);
+  });
+});
