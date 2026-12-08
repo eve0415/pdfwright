@@ -1036,6 +1036,9 @@ const uncached = (objects: ReadonlyArray<TestObject>): ReturnType<typeof fontDoc
 // The bytes of 2-byte codes, high byte first.
 const codes = (...values: ReadonlyArray<number>): Uint8Array => Uint8Array.from(values.flatMap(value => [Math.floor(value / 256), value % 256]));
 
+// The width of CID 1 in `font`.
+const widthOf = (font: FontModel): number | undefined => glyphsOf(font, codes(1))[0]?.width;
+
 // The glyphs of the string a reload test shows in `font`.
 const shown = (font: FontModel): ReadonlyArray<FontGlyph> => (font.subtype === 'Type0' ? glyphsOf(font, codes(1, 65, 2)) : glyphsOf(font, 'ABC'));
 
@@ -1403,10 +1406,13 @@ interface CountedShape {
   readonly use?: (font: FontModel) => void;
 }
 
-// A document whose cache of parsed objects keeps nothing, as `uncached` makes, and the processed bytes reading font 20 again in `cache` charges in all and before it reads the first object of the font.
-const reloadCharges = (
-  objects: ReadonlyArray<TestObject>,
-): { readonly document: ReturnType<typeof fontDocument>; reload: (cache: FontCache) => [number, number] } => {
+// A document whose cache of parsed objects keeps nothing, as `uncached` makes, and what reading font 20 again in a cache of it charges: in all, and before it reads the first object of the font.
+interface ReloadCharges {
+  readonly document: ReturnType<typeof fontDocument>;
+  readonly reload: (cache: FontCache) => readonly [number, number];
+}
+
+const reloadCharges = (objects: ReadonlyArray<TestObject>): ReloadCharges => {
   let first: number | undefined;
   let watching = false;
   const document = fontDocument(objects, {
@@ -1418,6 +1424,7 @@ const reloadCharges = (
       }
     },
   });
+  const firstRead = (): number => first ?? Number.NaN;
   return {
     document,
     reload: cache =>
@@ -1427,7 +1434,7 @@ const reloadCharges = (
         watching = true;
         read(cache, 20);
         watching = false;
-        return [currentMeter().used - before, (first ?? Number.NaN) - before];
+        return [currentMeter().used - before, firstRead() - before] as const;
       }),
   };
 };
@@ -1588,7 +1595,6 @@ describe('what the font cache counts', () => {
       { number: 31, body: '1' },
       counting(22, MAX_FONT_CACHE_BYTES),
     ]);
-    const widthOf = (font: FontModel): number | undefined => glyphsOf(font, codes(1))[0]?.width;
     const cache = new FontCache(document, undefined, 'least-recently-used');
     const first = widthOf(read(cache, 20));
     // What reading font 20 again after `edit` charges beyond its count, and the width of CID 1 in the font read again.
