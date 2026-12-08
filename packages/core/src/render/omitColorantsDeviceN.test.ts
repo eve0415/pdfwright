@@ -118,6 +118,7 @@ describe('DeviceN spaces only some of whose components are named', () => {
       ['an array of DeviceCMYK and more', '[/DeviceCMYK/DeviceCMYK]', []],
       ['an array of DeviceRGB alone', '[/DeviceRGB]', []],
       ['an ICCBased space whose N is 3', '[/ICCBased 101 0 R]', [icc(101, 3)]],
+      ['a CalCMYK space whose second item is a stream with N 4', '[/CalCMYK 101 0 R]', [icc(101, 4)]],
     ] as const)('draws a space as written, with a warning, when its Process ColorSpace listing the named component is %s', (_name, space, extra) => {
       const spaceList = `/N[/DeviceN[/Cyan/Spot]/DeviceRGB 100 0 R ${process(space, CMYK)}]`;
       const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Cyan'], [{ number: 100, body: two() }, ...extra]);
