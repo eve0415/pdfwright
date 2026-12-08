@@ -6,6 +6,7 @@ import { loadDocument } from '../document/loadDocument.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
+import { MAX_COLORANT_NAME_BYTES } from './colour/omittedColorants.ts';
 import { renderPage } from './renderPage.ts';
 
 const PPI_72 = { kind: 'resolution', pixelsPerInch: 72 } as const;
@@ -147,6 +148,38 @@ describe('the omitColorants option', () => {
     ['a string with a surrogate pair', 'Sp😀t'],
   ])('accepts %s', (_name, item) => {
     expect([...draw(fourth(item)).rgba]).toStrictEqual([255, 0, 0, 255, 0, 0, 255, 255]);
+  });
+
+  describe('the message of a refused string', () => {
+    // The message of the refusal `value` meets.
+    const message = (value: unknown): string => {
+      try {
+        draw(value);
+      } catch (error: unknown) {
+        if (error instanceof InvalidArgumentError) {
+          return error.message;
+        }
+        throw error;
+      }
+      throw new Error('the value was accepted');
+    };
+
+    it.each([
+      ['the option', 'x'.repeat(100_000)],
+      ['an item', ['x'.repeat(100_000)]],
+    ])('names a string of 100,000 code units given as %s by its length, not its text', (_name, value) => {
+      const text = message(value);
+      expect(text).toContain('100000');
+      expect(text).not.toContain('x'.repeat(MAX_COLORANT_NAME_BYTES + 1));
+      expect(text.length).toBeLessThan(200);
+    });
+
+    it('quotes a string option of 127 code units and names one of 128 by its length', () => {
+      expect(message('A'.repeat(127))).toContain(`"${'A'.repeat(127)}"`);
+      const longer = message('A'.repeat(128));
+      expect(longer).toContain('128');
+      expect(longer).not.toContain('A'.repeat(128));
+    });
   });
 
   it('draws the page for an empty list as without the option', () => {
