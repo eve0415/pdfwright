@@ -3,6 +3,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { TestObject, TestPdf } from '../testing/pdfBuilder.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { XrefEntry } from '../xref/xrefSection.ts';
+import type { SourceRead } from './loadDocument.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { renderPage } from '../render/renderPage.ts';
 import { originalValue } from '../save/originalValue.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
@@ -27,6 +29,7 @@ import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
 import { EditedObjects } from './editedObjects.ts';
+import { loadDocument } from './loadDocument.ts';
 import { heapEstimate, ObjectStore as ObjectStoreOutsideOperation, syntaxLength } from './objectStore.ts';
 import { currentMeter, withOperation } from './operation.ts';
 
@@ -254,6 +257,9 @@ const readStreams = (
   });
   return { data: read, charged };
 };
+
+// Five bytes of `value` in two spans, which a join copies into one array.
+const fiveSplitBytes = (value: number) => streamBytesFromSpans([Uint8Array.of(value, value), Uint8Array.of(value, value, value)], 5);
 
 describe('object store', () => {
   it('releases the resolution depth of a load without data that fails, as load does', () => {
@@ -506,6 +512,36 @@ describe('object store', () => {
       { values: [literal('a'), literal('bc')], reused: true },
       { values: [literal('a'), literal('bc')], reused: false },
     ]);
+  });
+
+  it('promotes a cached object loaded again before evicting the least recently read object', () => {
+    const { store } = storeOf(
+      [
+        { number: 1, body: '(aa)' },
+        { number: 2, body: '(bb)' },
+        { number: 3, body: '(cc)' },
+      ],
+      { parsedObjectCacheBytes: 576 },
+    );
+    const first = store.load(1);
+    const second = store.load(2);
+    const visited = store.load(1);
+    store.load(3);
+    expect([visited === first, store.load(1) === first, store.load(2) === second]).toStrictEqual([true, true, false]);
+  });
+
+  it('promotes a joined stream joined again before evicting the least recently joined one', () => {
+    const { store } = storeOf([], { parsedObjectCacheBytes: 600 });
+    const [one, two, three] = [fiveSplitBytes(2), fiveSplitBytes(3), fiveSplitBytes(5)];
+    const reused = inOperation(() => {
+      const first = store.joinStream(one);
+      const second = store.joinStream(two);
+      const again = store.joinStream(one);
+      // Two joins of five bytes cost 261 bytes each and fit the budget; a third evicts the one joined least recently.
+      store.joinStream(three);
+      return [again === first, store.joinStream(one) === first, store.joinStream(two) === second];
+    });
+    expect(reused).toStrictEqual([true, true, false]);
   });
 
   it('promotes a cached object read without stream data before evicting the least recently read object', () => {
@@ -1143,6 +1179,59 @@ describe('object store', () => {
     store.resolve(201, 0);
     store.resolve(202, 0);
     expect(store.resolve(200, 0)).toBe(first);
+  });
+
+  it('keeps an object that its own parse added again at its earlier place, so that it is evicted before the objects its parse read', () => {
+    // Resolving in-file stream 3 reads its Length 26 from stream 102, whose DecodeParms 23 in stream 101 names stream 3 again, so the parse of 3 parses it a second time and adds it to the cache before 23 and 26.
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [
+          { number: 3, body: '<< /Length 26 0 R >>\nstream\nabc endstream xyz\nendstream' },
+          { number: 200, body: '(filler)' },
+        ],
+        objectStreams: [
+          {
+            number: 101,
+            members: [
+              { number: 23, body: '<< >>' },
+              { number: 24, body: '(a)' },
+            ],
+            dictionary: '/DecodeParms 3 0 R',
+          },
+          {
+            number: 102,
+            members: [
+              { number: 26, body: '17' },
+              { number: 27, body: '(b)' },
+            ],
+            dictionary: '/DecodeParms 23 0 R',
+          },
+        ],
+      },
+    ]);
+    const parsed: Array<string> = [];
+    const context = {
+      ...contextOf([], { parsedObjectCacheBytes: 1500 }),
+      beforeRead: (read: SourceRead): undefined => {
+        parsed.push(`${read.kind} ${String(read.objectNumber)}`);
+      },
+    };
+    const source = new ByteSource(pdf.bytes);
+    const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+    const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
+    const reads = [3, 200, 3, 23, 26].map(number => {
+      store.resolve(number, 0);
+      return parsed.splice(0);
+    });
+    // Object 200 evicts 3 alone, the oldest; parsing 3 again then evicts 23, and 26 stays cached.
+    expect(reads).toStrictEqual([
+      ['object 3', 'object 26', 'object 102', 'object-stream 102', 'object 23', 'object 101', 'object-stream 101', 'object 3'],
+      ['object 200'],
+      ['object 3'],
+      ['object 23'],
+      [],
+    ]);
   });
 
   it('refuses an object stream whose in-use entry has a generation other than 0', () => {
@@ -1954,5 +2043,80 @@ describe('reads from inside beforeRead', () => {
     state.armed = true;
     inOperation(() => store.parse(2));
     expect(outcomes).toStrictEqual(['read-observer-reentry']);
+  });
+});
+
+// The Map entries added and deleted while a store caching `objects` objects serves nine hits of parsed objects and one of a joined stream, the number of hits that found their object, and whether the joined stream was reused.
+const mapChangesOnCacheHits = (objects: number): ReadonlyArray<number> => {
+  const { store } = storeOf(
+    Array.from({ length: objects }, (_, index) => ({ number: index + 1, body: `[${String(index)}]` })),
+    { parsedObjectCacheBytes: 16_777_216 },
+  );
+  const data = streamBytesFromSpans([Uint8Array.of(2, 3), Uint8Array.of(5, 7, 11)], 5);
+  for (let number = 1; number <= objects; number++) {
+    store.resolve(number, 0);
+  }
+  return inOperation(() => {
+    const joined = store.joinStream(data);
+    using set = vi.spyOn(Map.prototype, 'set');
+    using deleted = vi.spyOn(Map.prototype, 'delete');
+    const hits = [1, Math.ceil(objects / 2), objects].flatMap(number => [store.load(number), store.loadWithoutData(number), store.load(number)]);
+    const join = store.joinStream(data);
+    return [set.mock.calls.length, deleted.mock.calls.length, hits.filter(hit => hit?.value.kind === 'array').length, join === joined ? 1 : 0];
+  });
+};
+
+describe('cache hits', () => {
+  // Moving an entry to the end of a Map by deleting and setting it costs time that grows with the Map; a hit only relinks the entry, so it adds and deletes no Map entry at any size.
+  it('adds and deletes no Map entry on a hit of a parsed object or a joined stream, whatever the cache holds', () => {
+    expect([mapChangesOnCacheHits(3), mapChangesOnCacheHits(4000)]).toStrictEqual([
+      [0, 0, 9, 1],
+      [0, 0, 9, 1],
+    ]);
+  });
+});
+
+describe('cache order through a public entry', () => {
+  // Shadings 100 and 102 share sampled function 101, whose Crypt filter takes its parameters from object 300 (ISO 32000-1:2008, 7.4.10), so drawing the second shading reads 101 from the cache, then 300, then joins the data of 101 again from the cache.
+  const pdf = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+        { number: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+        { number: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 3] /Resources << /Shading << /S1 100 0 R /S2 102 0 R >> >> /Contents 4 0 R >>' },
+        { number: 4, body: streamBody('', '1 1 2 1 re W n /S1 sh /S2 sh') },
+        { number: 100, body: '<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 4 0] /Function 101 0 R >>' },
+        { number: 102, body: '<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 3 0] /Function 101 0 R >>' },
+        {
+          number: 101,
+          body: streamBody('/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [8] /BitsPerSample 8 /Filter [/Crypt] /DecodeParms [300 0 R]', 'ABCDEFGH'),
+        },
+        { number: 300, body: `<< /Name /Identity /Padding (${'x'.repeat(100)}) >>` },
+        { number: 400, body: `(${'y'.repeat(100)})` },
+      ],
+    },
+  ]);
+  // Chunks of five bytes, so that the data of every stream spans several of them and is joined to be read whole.
+  const chunks = Array.from({ length: Math.ceil(pdf.bytes.length / 5) }, (_, index) => pdf.bytes.slice(index * 5, index * 5 + 5));
+
+  it('makes a joined stream joined again the most recently used, after the objects its filters read', () => {
+    const parsed: Array<number> = [];
+    const document = loadDocument(chunks, {
+      parsedObjectCacheBytes: 17_500,
+      beforeRead: read => {
+        parsed.push(read.objectNumber);
+      },
+    });
+    renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+    const rendering = parsed.splice(0);
+    // Adding object 400 evicts the least recently used objects until the cache fits its budget again.
+    document.read(pdfReference(400, 0));
+    const adding = parsed.splice(0);
+    document.read(pdfReference(101, 0));
+    document.read(pdfReference(300, 0));
+    // The second shading parses neither 101 nor 300 again; 101, used after 300, outlives 400's evictions, and 300 does not.
+    expect([rendering, adding, parsed]).toStrictEqual([[1, 2, 3, 4, 100, 101, 300, 102, 3], [400], [300]]);
   });
 });
