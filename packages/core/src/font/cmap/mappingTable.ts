@@ -62,11 +62,6 @@ export class MappingTable<T extends CodeRange> {
     this.tree = hasOverlap(ranges) ? buildTree(ranges) : undefined;
   }
 
-  /** The number of mappings the table keeps. */
-  get size(): number {
-    return this.singles.size + this.ranges.length;
-  }
-
   /** If supplied, work counts each range or subtree checked by the lookup. */
   find(code: CMapCode, work?: { steps: number }): T | undefined {
     const key = keyOf(code.length, code.value);

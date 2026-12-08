@@ -184,6 +184,33 @@ const heldAndCounted = (body: string, count: number, use: (font: FontModel) => v
   return [models.length === count ? held : 0, counted];
 };
 
+const WIDE_FONTS = 4;
+
+// A page that selects WIDE_FONTS Type 0 fonts, each showing CID 1, whose descendants name one W of 66 groups, 1,000 CIDs apart, over one array of 1,000 widths, so that each font builds 65,536 entries of its own; then draws image SENTINEL.
+const wideFontsPage = (): Uint8Array => {
+  const widths = Array.from({ length: 1000 }, (_, index) => String(500 + (index % 400))).join(' ');
+  const objects = [
+    { number: SENTINEL, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '\u0080') },
+    { number: 301, body: `[${widths}]` },
+    { number: 300, body: `[${Array.from({ length: 66 }, (_, group) => `${String(group * 1000)} 301 0 R`).join(' ')}]` },
+    {
+      number: 102,
+      body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000/W 300 0 R>>',
+    },
+  ];
+  let fonts = '';
+  let content = 'BT ';
+  for (let font = 0; font < WIDE_FONTS; font++) {
+    objects.push({ number: 200 + font, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[102 0 R]>>' });
+    fonts += `/F${String(font)} ${String(200 + font)} 0 R`;
+    content += `/F${String(font)} 1 Tf <0001> Tj `;
+  }
+  return textPdfBytes({
+    pages: [{ content: `${content}ET /S Do`, resources: `/Font<<${fonts}>>/XObject<</S ${String(SENTINEL)} 0 R>>`, mediaBox: '0 0 10 10' }],
+    objects,
+  });
+};
+
 describe('the fonts the content interpreter keeps', () => {
   it('lets the glyphs a dropped font kept be collected while the font is still held', async () => {
     // A Type 3 font (20), a simple font (21) and a Type 0 font (22), shown first, then Type 0 fonts 30 and 31, whose glyphs of MAX_CACHED_CODES codes each take the cache past its bound.
@@ -314,5 +341,26 @@ describe('the fonts the content interpreter keeps', () => {
     const mapped = inOperation(() => glyphs.filter(glyph => font.toUnicodeText(glyph) !== undefined).length);
     // 65,536 entries of at least 28 bytes each would hold 1.8 MB.
     expect([glyphs.length, mapped, heldBytes() - before < 500_000]).toStrictEqual([65_536, 1, true]);
+  });
+
+  it('keeps the W entries it builds for the call and lets them be collected once the call returns', () => {
+    let during: number | undefined;
+    const loaded = loadDocument(wideFontsPage(), {
+      parsedObjectCacheBytes: 0,
+      beforeRead: read => {
+        if (read.kind === 'object' && read.objectNumber === SENTINEL) {
+          during ??= heldBytes();
+        }
+      },
+    });
+    const source = internalsOf(loaded);
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const before = heldBytes();
+    const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined, 'least-recently-used') }).complete);
+    const after = heldBytes() - before;
+    // The four fonts' 262,144 entries held about 27 MB while the page was interpreted.
+    expect([complete, during === undefined ? undefined : during - before > 20_000_000, after < 2_000_000]).toStrictEqual([true, true, true]);
   });
 });

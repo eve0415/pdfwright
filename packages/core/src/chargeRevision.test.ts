@@ -256,7 +256,7 @@ const reloadedFontSource = (): Uint8Array<ArrayBuffer> => {
   ]);
 };
 
-// A page whose text shows a glyph of a CIDFontType2 font that embeds a TrueType program, maps the glyph's code through a ToUnicode CMap and has a W array of three entries, then selects six fonts of 90,000 values each, so that the content interpreter's font cache drops the first font, and shows the glyph again, so that the cache reads the font again, charges its counted bytes but the W entries its load charges, and builds its text again, while its program, kept by the cache, is not decoded again.
+// A page whose text shows a glyph of a CIDFontType2 font that embeds a TrueType program, maps the glyph's code through a ToUnicode CMap and has a W array of three entries, then selects six fonts of 90,000 values each, so that the content interpreter's font cache drops the first font, and shows the glyph again, so that the cache reads the font again, charges its counted bytes and builds its text again, while its W entries and its program, kept by the cache, are not built or decoded again.
 const reloadedProgramSource = (): Uint8Array<ArrayBuffer> => {
   const pads = [21, 22, 23, 24, 25, 26];
   const resources = `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`;

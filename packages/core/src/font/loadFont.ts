@@ -35,7 +35,7 @@ import { pdfName } from '../object/pdfObject.ts';
 
 import { CMapResolver } from './cmap/cmapResolver.ts';
 import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
-import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf, W2_ENTRY_BYTES, W_ENTRY_BYTES } from './compositeFont.ts';
+import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
 import { readDescriptor, verticalExtent } from './fontDescriptor.ts';
 import { decodedData, dictionaryOf, latin1, nameOf, numbersOf, withoutSubsetTag } from './fontValues.ts';
@@ -131,15 +131,26 @@ interface LoadContext {
   readonly warnings: Array<FontWarning>;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
-  // Reports bytes, already reported to `held`, that every load of the font charges itself, so that a load after the cache dropped the font is not charged them again.
-  readonly charged: (bytes: number) => void;
   readonly retention: Retention;
   // The embedded tables of the fonts the cache has read, by font key and object revision, and this model's key there.
   readonly tables: Map<string, EmbeddedTables>;
   readonly tablesKey: string;
+  readonly metrics: MetricsSlot;
 }
 
 type EmbeddedTables = Pick<FontModel, 'embeddedCmap' | 'embeddedGlyphBounds'>;
+
+// A CIDFont's widths from W and DW, and its writing mode 1 metrics from W2 and DW2.
+interface CidMetrics {
+  readonly widths: (cid: number) => number;
+  readonly vertical: (cid: number, w0: number) => VerticalMetrics;
+}
+
+// The W and W2 lookups the cache kept for the font from an earlier load at the same object revision, if any, and those this load built, which the cache keeps once the load succeeds.
+interface MetricsSlot {
+  readonly kept: CidMetrics | undefined;
+  built: CidMetrics | undefined;
+}
 
 // Whether the model's FontCache keeps it. When the cache drops the model it sets `kept` to false and calls each function in `onDrop`, which empties a store of glyphs the model keeps for reuse; the model then keeps no glyph beyond the string that shows it.
 interface Retention {
@@ -621,6 +632,16 @@ const splitComposite = (
   return shown;
 };
 
+// The W and W2 lookups of `descendant`: those the cache kept from an earlier load of the font at the same object revision, so that a model read again after its cache dropped it builds and charges neither again, else built, each entry charged as it is built.
+const metricsOf = (context: LoadContext, descendant: PdfDictionaryEntries): CidMetrics => {
+  if (context.metrics.kept !== undefined) {
+    return context.metrics.kept;
+  }
+  const built = { widths: cidWidths(context.source, descendant), vertical: cidVertical(context.source, descendant) };
+  context.metrics.built = built;
+  return built;
+};
+
 const gidsOf = (context: LoadContext, descendant: DescendantFont | undefined): ((cid: number) => number) | undefined => {
   if (descendant?.subtype !== 'CIDFontType2') {
     return undefined;
@@ -689,13 +710,8 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
   const ucs2 = mapName === undefined ? undefined : unicodeMapOf(context, mapName, loaded.toUnicodeState);
   let parts: CompositeParts | undefined;
   if (result.kind === 'cmap') {
-    const widths = descendant === undefined ? undefined : cidWidths(source, descendant.dictionary);
-    const vertical = descendant === undefined ? undefined : cidVertical(source, descendant.dictionary);
-    // Counted at the bytes each entry kept is charged as it is built, which every load of the font charges again.
-    const tables = (widths?.entries ?? 0) * W_ENTRY_BYTES + (vertical?.entries ?? 0) * W2_ENTRY_BYTES;
-    context.held(tables);
-    context.charged(tables);
-    parts = { cmap: result.cmap, widths: widths?.width, vertical: vertical?.vertical, gids, ucs2 };
+    const metrics = descendant === undefined ? undefined : metricsOf(context, descendant.dictionary);
+    parts = { cmap: result.cmap, widths: metrics?.widths, vertical: metrics?.vertical, gids, ucs2 };
   }
   const cache = { cache: new Map<string, FontGlyph>(), held: context.held, retention: context.retention };
   context.retention.onDrop.push(() => {
@@ -791,8 +807,6 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, { key, identity 
 // The counted bytes of one model, reported at load and as it grows.
 interface Counted {
   bytes: number;
-  // The part of `bytes` that loading the font charges.
-  charged: number;
 }
 
 /**
@@ -800,11 +814,11 @@ interface Counted {
  * Damage in a font becomes a warning on its model, never an exception; decoded streams past the document's `maxDecodedBytes` and CMaps past their entry limit throw ResourceLimitError.
  *
  * With `least-recently-used` retention the cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, dropping the least recently read first; a read of a kept font makes it the most recent. With `whole-call` retention it counts the same way and drops nothing.
- * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus what the model keeps of the dictionaries it holds (the font dictionary, the descendant CIDFont, the CharProcs dictionary and a TrueType descriptor, walked once without following references), the glyph names its Differences give, its Widths, its W and W2 entries at the bytes each is charged as it is built, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A TrueType program a model reads is decoded once for its key and object revision and kept by the cache, outside the count, as are the CMaps the resolver parses, which are charged as they are parsed.
- * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 0.97 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, 0.95 with one glyph kept and 0.90 with 256; 0.81 for one whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes; 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read; 0.77 for a Type 3 font with 256 procedures summarised, 0.89 for one of 32,769 CharProcs entries; 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program; 0.90 for W2, 0.87 for W and 0.93 for Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
- * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; the W and W2 entries that `cidMetrics` builds, at most 13.6 and 15.7 MiB at the default `maxObjectValues`; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
+ * A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus what the model keeps of the dictionaries it holds (the font dictionary, the descendant CIDFont, the CharProcs dictionary and a TrueType descriptor, walked once without following references), the glyph names its Differences give, its Widths, a CIDToGIDMap's decoded bytes, and as it grows the glyphs it keeps, each Type 3 procedure it summarises and the ToUnicode text of each code read. A composite font's W and W2 lookups are built once for its key and object revision, each entry charged as it is built, and a TrueType program a model reads is decoded once for its key and object revision, its decoding charged; the cache keeps both for the call, outside the count, so that only those charges bound them, as it keeps the CMaps the resolver parses, which are charged as they are parsed.
+ * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 0.97 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, 0.95 with one glyph kept and 0.90 with 256; 0.81 for one whose Encoding has 256 Differences beside 256 Widths, and 0.87 for 256 Differences names of 127 bytes; 0.89 for a Type 0 font, 0.85 with 16,384 codes kept and a ToUnicode CMap, and 0.84 with the text of each code read; 0.77 for a Type 3 font with 256 procedures summarised, 0.89 for one of 32,769 CharProcs entries; 0.83 for a simple TrueType font and 0.89 for a CIDFontType2 font, each with its program read, which the cache's store holds at about 1.07 bytes for each byte of the program; 0.93 for Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries and strings up to 1,000,000 bytes. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
+ * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model, which the document's limits bound: at most MAX_CACHED_CODES glyphs, about 9 MiB; a CIDToGIDMap of at most `maxDecodedBytes`; the values of its dictionaries, each parsed object of at most `maxObjectValues` values; and in `extractText` the texts it reads, which are charged.
  * A model dropped while the content still draws with it, from a saved graphics state, an enclosing content stream or a text clip, empties the glyphs and texts it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string, and builds and charges each text it reads again; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes.
- * A dropped font read again is loaded again, its counted bytes from when it was dropped, less those of the W and W2 entries its load charges, charged to the running operation first; a first read charges only what loading charges. Its glyphs, widths and warnings are those of the first load unless the document's objects changed in between, in which case it reads the changed objects, as every read of an object does, while the CMaps it uses stay as first resolved. With no edit in between, it shares the identity of the model it replaces and the program that model decoded.
+ * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first; a first read charges only what loading charges. Its glyphs, widths and warnings are those of the first load unless the document's objects changed in between, in which case it reads the changed objects, as every read of an object does, while the CMaps it uses stay as first resolved. With no edit in between, it shares the identity of the model it replaces, the W and W2 lookups that model built and the program it decoded.
  */
 export class FontCache {
   private readonly source: FontSource;
@@ -815,9 +829,11 @@ export class FontCache {
     string,
     { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention; readonly revision: number }
   >();
-  // Each dropped font's counted bytes when it was dropped, less those its load charges, charged if it is read again, with the identity and object revision of its model.
+  // Each dropped font's counted bytes when it was dropped, charged if it is read again, with the identity and object revision of its model.
   private readonly dropped = new Map<string, { readonly bytes: number; readonly identity: object; readonly revision: number }>();
   private readonly tables = new Map<string, EmbeddedTables>();
+  // The W and W2 lookups of each composite font the cache has loaded, built at its last successful load, with the object revision of that load.
+  private readonly metrics = new Map<string, { readonly revision: number; readonly metrics: CidMetrics }>();
   private bytes = 0;
 
   constructor(source: FontSource, provider: CMapProvider | undefined, retention: FontRetention) {
@@ -841,7 +857,7 @@ export class FontCache {
       currentMeter().charge(dropped.bytes);
       this.dropped.delete(key);
     }
-    const counted: Counted = { bytes: 0, charged: 0 };
+    const counted: Counted = { bytes: 0 };
     const held = (bytes: number): void => {
       counted.bytes += bytes;
       if (this.fonts.get(key)?.counted === counted) {
@@ -851,22 +867,25 @@ export class FontCache {
     };
     const retention: Retention = { kept: true, onDrop: [] };
     const identity = dropped?.revision === revision ? dropped.identity : {};
+    const earlier = this.metrics.get(key);
+    const metrics: MetricsSlot = { kept: earlier?.revision === revision ? earlier.metrics : undefined, built: undefined };
     const model = loadFont(
       {
         source: this.source,
         cmaps: this.cmaps,
         warnings: [],
         held,
-        charged: bytes => {
-          counted.charged += bytes;
-        },
         retention,
         tables: this.tables,
         tablesKey: `${key}@${String(revision)}`,
+        metrics,
       },
       value,
       { key, identity },
     );
+    if (metrics.built !== undefined) {
+      this.metrics.set(key, { revision, metrics: metrics.built });
+    }
     this.fonts.set(key, { model, counted, retention, revision });
     this.bytes += counted.bytes;
     this.drop(key);
@@ -885,7 +904,7 @@ export class FontCache {
       if (oldest !== key) {
         this.fonts.delete(oldest);
         this.bytes -= counted.bytes;
-        this.dropped.set(oldest, { bytes: counted.bytes - counted.charged, identity: model.identity, revision });
+        this.dropped.set(oldest, { bytes: counted.bytes, identity: model.identity, revision });
         retention.kept = false;
         for (const empty of retention.onDrop) {
           empty();

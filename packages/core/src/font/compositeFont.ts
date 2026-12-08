@@ -60,10 +60,8 @@ export interface MetricFormat<T> {
 }
 
 // About the bytes one built entry of W holds, and one of W2, while the lookup table is built: the entry with its numbers, its slot in the list of entries, and its place in the table. On Node 26, measured by slope over tables of 16,385 to 65,536 entries with integer and real metrics, a single held about 100 to 176 bytes in W and 176 to 256 in W2, and a range less, so between about 0.5 and 1.4 bytes are held for each byte charged.
-/** The processed bytes a built entry of W is charged, about what it holds (see `cidMetrics`). */
-export const W_ENTRY_BYTES: number = 144;
-/** The processed bytes a built entry of W2 is charged. */
-export const W2_ENTRY_BYTES: number = 192;
+const W_ENTRY_BYTES = 144;
+const W2_ENTRY_BYTES = 192;
 
 // ISO 32000-1:2008, Annex C, Table C.1: 65,535 is the "Maximum value of a CID (character identifier)".
 const MAX_CID = 65_535;
@@ -128,17 +126,11 @@ export const cidMetrics = <T>(
   return new MappingTable(metrics);
 };
 
-/** A CIDFont's widths, and the number of ranges kept from W. */
-export interface CidWidths {
-  readonly width: (cid: number) => number;
-  readonly entries: number;
-}
-
 /** A CIDFont's width for a CID in glyph space: from W, else DW, whose "Default value: 1000" (Table 117). */
-export const cidWidths = (source: FontSource, descendant: PdfDictionaryEntries): CidWidths => {
+export const cidWidths = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number) => number) => {
   const table = cidMetrics(source, descendant.get(WIDTH_ARRAY), { size: 1, make: ([width = 0]) => width, entryBytes: W_ENTRY_BYTES });
   const fallback = numberOf(source.objects.deref(descendant.get(DEFAULT_WIDTH))) ?? 1000;
-  return { width: cid => table.find({ value: cid, length: 2 })?.metric ?? fallback, entries: table.size };
+  return cid => table.find({ value: cid, length: 2 })?.metric ?? fallback;
 };
 
 /** A CIDFontType2 font's glyph indexes, and the decoded bytes of the stream they are read from. */
@@ -166,16 +158,10 @@ export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): 
   return { gid: cid => (data[2 * cid] ?? 0) * 256 + (data[2 * cid + 1] ?? 0), bytes: data.byteLength };
 };
 
-/** A CIDFont's writing mode 1 metrics, and the number of ranges kept from W2. */
-export interface CidVertical {
-  readonly vertical: (cid: number, w0: number) => VerticalMetrics;
-  readonly entries: number;
-}
-
 /**
  * A CIDFont's writing mode 1 metrics for a CID with horizontal width `w0`, in glyph space (ISO 32000-1:2008, 9.7.4.3): from W2, whose groups are "the vertical component of the vertical displacement vector w1 … followed by the horizontal and vertical components for the position vector v", else from DW2, "Default value: [ 880 −1000 ]" (Table 117), whose position vector's horizontal component "shall be half the glyph width".
  */
-export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries): CidVertical => {
+export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number, w0: number) => VerticalMetrics) => {
   const table = cidMetrics(source, descendant.get(VERTICAL_ARRAY), {
     size: 3,
     make: ([w1 = 0, vx = 0, vy = 0]): VerticalMetrics => ({ w1, vx, vy }),
@@ -183,5 +169,5 @@ export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries
   });
   const defaults = numbersOf(source, descendant.get(DEFAULT_VERTICAL));
   const [vy, w1] = defaults?.length === 2 ? defaults : [880, -1000];
-  return { vertical: (cid, w0) => table.find({ value: cid, length: 2 })?.metric ?? { w1: w1 ?? -1000, vx: w0 / 2, vy: vy ?? 880 }, entries: table.size };
+  return (cid, w0) => table.find({ value: cid, length: 2 })?.metric ?? { w1: w1 ?? -1000, vx: w0 / 2, vy: vy ?? 880 };
 };

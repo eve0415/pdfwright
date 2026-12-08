@@ -27,7 +27,7 @@ const cidFont = (body: string): Parameters<typeof readWidths> => {
 describe('CIDFont metrics', () => {
   it('reads both W forms, a range of one CID and DW', () => {
     // ISO 32000-1:2008, 9.7.4.3: "c [ w1 w2 … wn ]" and "cfirst clast w"; DW applies to the CIDs W does not list.
-    const widths = cidWidths(...cidFont('<</W[120[400 325 500] 7080 8032 1000 9000 9000 900]/DW 600>>')).width;
+    const widths = cidWidths(...cidFont('<</W[120[400 325 500] 7080 8032 1000 9000 9000 900]/DW 600>>'));
     expect([119, 120, 121, 122, 123, 7079, 7080, 8032, 8033, 9000, 9001].map(cid => widths(cid))).toStrictEqual([
       600, 400, 325, 500, 600, 600, 1000, 1000, 600, 900, 600,
     ]);
@@ -35,7 +35,7 @@ describe('CIDFont metrics', () => {
 
   it('reads both W2 forms, each metric as w1, then the position vector', () => {
     // 9.7.4.3: W2 gives "the vertical component of the vertical displacement vector w1 … followed by the horizontal and vertical components for the position vector v".
-    const vertical = cidVertical(...cidFont('<</W2[1[-1000 250 772 -900 300 800] 10 20 -950 500 880]>>')).vertical;
+    const vertical = cidVertical(...cidFont('<</W2[1[-1000 250 772 -900 300 800] 10 20 -950 500 880]>>'));
     expect([vertical(1, 600), vertical(2, 600), vertical(3, 600), vertical(15, 600)]).toStrictEqual([
       { w1: -1000, vx: 250, vy: 772 },
       { w1: -900, vx: 300, vy: 800 },
@@ -46,13 +46,13 @@ describe('CIDFont metrics', () => {
 
   it('drops the rest of a c [ … ] array at a value that is not a number and reads on, but ends the reading at a malformed range', () => {
     // 9.7.4.3 gives the two group forms and says nothing of malformed ones: 600 is dropped rather than given to CID 2 or 3, 700 is read, and nothing after the range 20 21 /y is.
-    const widths = cidWidths(...cidFont('<</W[1[500 /x 600] 10[700] 20 21 /y 30[800]]/DW 1>>')).width;
+    const widths = cidWidths(...cidFont('<</W[1[500 /x 600] 10[700] 20 21 /y 30[800]]/DW 1>>'));
     expect([1, 2, 3, 10, 20, 30].map(cid => widths(cid))).toStrictEqual([500, 1, 1, 700, 1, 1]);
   });
 
   it('reads a starting CID given as a real with an integer value, and ends the reading of W at one whose value is negative or fractional', () => {
     // 9.7.4.3: "c shall be an integer"; 7.3.3 makes 2.0 a real object, which is read here by its value.
-    const starts = ['2.0', '-1', '2.5'].map(start => cidWidths(...cidFont(`<</W[1[500] ${start}[600] 10[700]]/DW 1>>`)).width);
+    const starts = ['2.0', '-1', '2.5'].map(start => cidWidths(...cidFont(`<</W[1[500] ${start}[600] 10[700]]/DW 1>>`)));
     expect(starts.map(widths => [1, 2, 10].map(cid => widths(cid)))).toStrictEqual([
       [500, 600, 700],
       [500, 1, 1],
@@ -61,7 +61,7 @@ describe('CIDFont metrics', () => {
   });
 
   it('reads a range whose ends are reals with integer values, and ends the reading of W at a range whose last CID is fractional or below its first', () => {
-    const ranges = ['10.0 12.0', '10 12.5', '12 10'].map(range => cidWidths(...cidFont(`<</W[1[500] ${range} 700 20[800]]/DW 1>>`)).width);
+    const ranges = ['10.0 12.0', '10 12.5', '12 10'].map(range => cidWidths(...cidFont(`<</W[1[500] ${range} 700 20[800]]/DW 1>>`)));
     expect(ranges.map(widths => [1, 10, 12, 20].map(cid => widths(cid)))).toStrictEqual([
       [500, 700, 700, 800],
       [500, 1, 1, 1],
@@ -70,7 +70,7 @@ describe('CIDFont metrics', () => {
   });
 
   it('drops an incomplete last W2 metric and the rest of an array at a value that is not a number, and reads on', () => {
-    const vertical = cidVertical(...cidFont('<</W2[1[-1000 250 772 -900 300] 5[-800 /x 2 -700 3 4] 8[-600 5 6]]>>')).vertical;
+    const vertical = cidVertical(...cidFont('<</W2[1[-1000 250 772 -900 300] 5[-800 /x 2 -700 3 4] 8[-600 5 6]]>>'));
     expect([1, 2, 5, 6, 8].map(cid => vertical(cid, 600))).toStrictEqual([
       { w1: -1000, vx: 250, vy: 772 },
       { w1: -1000, vx: 300, vy: 880 },
@@ -81,7 +81,7 @@ describe('CIDFont metrics', () => {
   });
 
   it('keeps the W2 groups before a cfirst clast range that ends with fewer than three numbers, and gives that range DW2', () => {
-    const vertical = cidVertical(...cidFont('<</W2[1 2 -800 3 4 5 6 -700 7]/DW2[900 -1100]>>')).vertical;
+    const vertical = cidVertical(...cidFont('<</W2[1 2 -800 3 4 5 6 -700 7]/DW2[900 -1100]>>'));
     expect([1, 2, 5, 6].map(cid => vertical(cid, 600))).toStrictEqual([
       { w1: -800, vx: 3, vy: 4 },
       { w1: -800, vx: 3, vy: 4 },
@@ -94,20 +94,20 @@ describe('CIDFont metrics', () => {
 describe('CIDs past 65,535', () => {
   it('builds a c [ … ] group up to CID 65,535 and none from past it, and reads on with the next group', () => {
     // ISO 32000-1:2008, Annex C, Table C.1: 65,535 is the "Maximum value of a CID".
-    const widths = cidWidths(...cidFont('<</W[65534[2 3 4] 65536[7] 10[8]]/DW 1>>')).width;
+    const widths = cidWidths(...cidFont('<</W[65534[2 3 4] 65536[7] 10[8]]/DW 1>>'));
     expect([65_534, 65_535, 65_536, 65_537, 10].map(cid => widths(cid))).toStrictEqual([2, 3, 1, 1, 8]);
   });
 
   it('keeps a range that reaches past 65,535, and the rules that end the reading at a range', () => {
-    const reaching = cidWidths(...cidFont('<</W[65530 70000 5]/DW 1>>')).width;
+    const reaching = cidWidths(...cidFont('<</W[65530 70000 5]/DW 1>>'));
     // A range beats no single, and a range whose clast is below its cfirst ends the reading, however far past 65,535 its CIDs lie.
-    const overridden = cidWidths(...cidFont('<</W[65535[2] 65535 70000 1]/DW 9>>')).width;
-    const ended = cidWidths(...cidFont('<</W[70000 60000 5 0[500]]/DW 9>>')).width;
+    const overridden = cidWidths(...cidFont('<</W[65535[2] 65535 70000 1]/DW 9>>'));
+    const ended = cidWidths(...cidFont('<</W[70000 60000 5 0[500]]/DW 9>>'));
     expect([reaching(65_535), reaching(65_536), reaching(70_001), overridden(65_535), overridden(65_536), ended(0)]).toStrictEqual([5, 5, 1, 2, 1, 9]);
   });
 
   it('builds a W2 c [ … ] group up to CID 65,535 and keeps a W2 range past it', () => {
-    const vertical = cidVertical(...cidFont('<</W2[65535[-900 1 2 -800 3 4] 65536[-700 5 6] 10[-600 7 8] 65530 70000 -500 9 10]/DW2[880 -1000]>>')).vertical;
+    const vertical = cidVertical(...cidFont('<</W2[65535[-900 1 2 -800 3 4] 65536[-700 5 6] 10[-600 7 8] 65530 70000 -500 9 10]/DW2[880 -1000]>>'));
     expect([10, 65_535, 65_536, 70_000].map(cid => vertical(cid, 600))).toStrictEqual([
       { w1: -600, vx: 7, vy: 8 },
       { w1: -900, vx: 1, vy: 2 },
@@ -139,7 +139,7 @@ const parsedFont = (body: string, parsed: ReadonlyArray<TestObject>, unparsed: R
 // The processed bytes reading the font's W and W2 charges, and the width and vertical metrics it reads for `cid`.
 const read = ([document, font]: Parameters<typeof readWidths>, cid: number, maxProcessedBytes = MAX): [number, number, unknown] => {
   const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: MAX });
-  const [width, vertical] = withBudgets(budgets, () => [readWidths(document, font).width(cid), readVertical(document, font).vertical(cid, 1000)]);
+  const [width, vertical] = withBudgets(budgets, () => [readWidths(document, font)(cid), readVertical(document, font)(cid, 1000)]);
   return [budgets.meter.used, width, vertical];
 };
 
@@ -297,7 +297,7 @@ describe('properties', () => {
           written.push(range ? `${String(first)} ${String(first + widths.length - 1)} ${String(width)}` : `${String(first)}[${widths.join(' ')}]`);
           next = first + widths.length;
         }
-        const read = cidWidths(...cidFont(`<</W[${written.join(' ')}]/DW ${String(dw)}>>`)).width;
+        const read = cidWidths(...cidFont(`<</W[${written.join(' ')}]/DW ${String(dw)}>>`));
         const cids = Array.from({ length: next + 2 }, (_, cid) => cid);
         expect(cids.map(cid => read(cid))).toStrictEqual(cids.map(cid => expected.get(cid) ?? dw));
       }),
@@ -310,7 +310,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(overlapping(1), groups => {
         const { written, find } = reference(groups);
-        const read = cidWidths(...cidFont(`<</W[${written}]/DW 3333>>`)).width;
+        const read = cidWidths(...cidFont(`<</W[${written}]/DW 3333>>`));
         expect(CIDS.map(cid => read(cid))).toStrictEqual(CIDS.map(cid => find(cid)?.[0] ?? 3333));
       }),
     );
@@ -320,7 +320,7 @@ describe('properties', () => {
     fc.assert(
       fc.property(overlapping(3), groups => {
         const { written, find } = reference(groups);
-        const read = cidVertical(...cidFont(`<</W2[${written}]/DW2[880 -1000]>>`)).vertical;
+        const read = cidVertical(...cidFont(`<</W2[${written}]/DW2[880 -1000]>>`));
         expect(CIDS.map(cid => read(cid, 600))).toStrictEqual(
           CIDS.map(cid => {
             const [w1 = -1000, vx = 300, vy = 880] = find(cid) ?? [];
