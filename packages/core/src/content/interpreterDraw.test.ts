@@ -729,7 +729,7 @@ describe('limits and charges', () => {
     expect(() => drawRun(page, [], { maxPathPoints: 4.5 })).toThrow(InvalidArgumentError);
   });
 
-  // The glyphs a page adds to clips, across text objects and in glyph procedures, which glyph procedure text does not take from the page's maxGlyphs.
+  // The glyphs a page adds to clips, across text objects and in glyph procedures.
   it('keeps maxClipGlyphs glyphs in clips over a page and throws ResourceLimitError clip-glyphs at one more, only for a draw handler', () => {
     const page = { content: 'BT /F1 10 Tf 7 Tr (AA) Tj ET BT /F1 10 Tf 7 Tr (AAA) Tj ET', resources: '/Font<</F1 101 0 R>>' };
     expect(drawRun(page, [], { maxClipGlyphs: 5 }).events.filter(event => event.kind === 'clip')).toHaveLength(2);
@@ -751,8 +751,9 @@ describe('limits and charges', () => {
       { number: 115, body: streamBody('', procedure) },
     ];
     const page = { content: 'BT /T3 10 Tf (a) Tj ET', resources: '/Font<</T3 114 0 R>>' };
-    expect(drawRun(page, objects, { maxClipGlyphs: 10, maxGlyphs: 2 }).events.filter(event => event.kind === 'clip')).toHaveLength(5);
-    expect(() => drawRun(page, objects, { maxClipGlyphs: 9, maxGlyphs: 2 })).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
+    // The page shows a and its procedure 10 glyphs, so 11 is the least maxGlyphs that lets the procedure run whole.
+    expect(drawRun(page, objects, { maxClipGlyphs: 10, maxGlyphs: 11 }).events.filter(event => event.kind === 'clip')).toHaveLength(5);
+    expect(() => drawRun(page, objects, { maxClipGlyphs: 9, maxGlyphs: 11 })).toThrow(expect.objectContaining({ reason: 'clip-glyphs' }));
   });
 
   // The count runs over the page and nested streams alike: a glyph procedure neither starts it afresh nor restores it when it ends.

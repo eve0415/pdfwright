@@ -61,7 +61,7 @@ export interface WalkPaintsOptions {
   readonly maxOperations?: number;
   /** The decoded content bytes the page may lex, counting a form's stream each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 268,435,456 (256 MiB). */
   readonly maxContentBytes?: number;
-  /** The glyphs the page's text may show, counting a form's glyphs each time it is drawn and walked (see `forms`); past it ResourceLimitError is thrown. Default 1,000,000. */
+  /** The glyphs the page's text may show, counting a form's glyphs each time it is drawn and walked (see `forms`) and a Type 3 glyph procedure's each time it runs; past it ResourceLimitError is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /**
    * The bytes the whole call may process, the objects and streams it parses and decodes and the tint transforms it evaluates, counted as `LoadOptions.maxProcessedBytes` counts them for one operation; past it ResourceLimitError with reason `max-processed-bytes` is thrown.

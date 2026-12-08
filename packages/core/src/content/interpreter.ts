@@ -535,7 +535,7 @@ export interface InterpretOptions extends InterpretHandlers {
    * The decoded bytes of form, pattern cell and annotation content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. Absent, kept content is bounded by `maxContentBytes` alone.
    */
   readonly maxKeptContentBytes?: number;
-  /** Maximum glyphs text-show events may deliver for a page; default 1,000,000. */
+  /** The glyphs the page may show, counting the text of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it runs, although text-show events do not deliver the text of a glyph procedure; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';
@@ -1063,6 +1063,7 @@ class Interpreter {
   private readonly maxOperations: number;
   private readonly maxContentBytes: number;
   private readonly maxGlyphs: number;
+  // The glyphs shown so far on the page, in every stream, Type 3 glyph procedures included, each time a stream runs; one budget for the whole page, so that nesting does not multiply it.
   private shownGlyphs = 0;
   // One count for every string the page shows, in every font and every nested stream, so that many short strings cannot each spend a budget of their own.
   private readonly codespace: CodespaceBudget = { checks: 0 };
@@ -1085,7 +1086,7 @@ class Interpreter {
   private readonly draw: ((event: DrawEvent) => InterpretControl) | undefined;
   private readonly maxPathPoints: number;
   private readonly maxClipGlyphs: number;
-  // The glyphs added to clips so far on the page, in every stream, which nothing resets; unlike shownGlyphs, it counts text in glyph procedures too.
+  // The glyphs added to clips so far on the page, in every stream, which nothing resets.
   private clipGlyphCount = 0;
   private readonly maxClipPaths: number;
   // The clip nodes kept on the page, in the current state, the states q saved and the states of the streams drawing the current one; and, for each state q saved, the count when it was saved, which Q restores.
@@ -2608,14 +2609,12 @@ class Interpreter {
     }
   }
 
-  private glyphBudget(pageText: boolean): number {
-    return pageText ? this.maxGlyphs - this.shownGlyphs : 1_000_000;
+  private glyphBudget(): number {
+    return this.maxGlyphs - this.shownGlyphs;
   }
 
-  private claimGlyphs(count: number, pageText: boolean): void {
-    if (pageText) {
-      this.shownGlyphs += count;
-    }
+  private claimGlyphs(count: number): void {
+    this.shownGlyphs += count;
   }
 
   private show(step: Step, value: PdfDirectObject | undefined, adjustment?: number): void {
@@ -2633,13 +2632,13 @@ class Interpreter {
     const drawGlyphs = font.type3 !== undefined && renderMode !== 3;
     const drawn = this.draw !== undefined && font.type3 === undefined;
     const glyphs: Array<ShownGlyph> | undefined = drawGlyphs || drawn || (scope.pageText && this.handlers.text !== undefined) ? [] : undefined;
-    const remaining = this.glyphBudget(scope.pageText);
+    const remaining = this.glyphBudget();
     const split: FontString = this.font(font.key, () => font.glyphs(string, remaining, this.codespace)) ?? {
       kind: 'undecodable',
       reason: 'the font cannot be read',
     };
     if (split.kind === 'glyphs') {
-      this.claimGlyphs(split.glyphs.length, scope.pageText);
+      this.claimGlyphs(split.glyphs.length);
       for (const glyph of split.glyphs) {
         glyphs?.push({ glyph, textMatrix: this.textMatrix, positionKnown: this.positionKnown });
         const displacement = glyphDisplacement(glyph, font.writingMode, this.state);

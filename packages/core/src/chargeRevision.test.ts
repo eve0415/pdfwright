@@ -54,6 +54,7 @@ const expectedInputs = {
   compareSourceA: '08f9f98126954536708b6f04fc8c6d8237e120ab49899c1e1545ba984bb3b59f',
   compareSourceB: 'f7ab18264584e49c3b6998061b91e2776f0ac43f21eb6f878532fd9c05ca4573',
   inlineSource: 'd4757a30f01bf14a6fbc5dc9fac85c3ec65a73733f91b651017bd75ccb33c958',
+  glyphProcedureTextSource: '496b2bee2da37f169d950dad88c9700f826af5110d86fbd1999204b01108c00a',
   jpeg: '4c060bc2a78897bd1f68a98ee5bbd683c73df80e34ec4453a8e3124bbdf763f1',
   placeSource: 'f19045baab1042fe2d9381779e101d700f93765142979e73e82f30fbc46e4ba9',
   indirectContentsSource: '8285e8384e78e353f1e242a27d13bf20a163dc961df8275d12ef5a75c21e0228',
@@ -400,6 +401,18 @@ const recoveryOptions = { maxNesting: RECOVERY_DEPTH + 10 } as const satisfies L
 
 // A page that shows an inline image whose ASCIIHexDecode filter decides where its data ends (ISO 32000-1:2008, 8.9.7).
 const inlineSource = (): Uint8Array<ArrayBuffer> => onePage('', 'q 8 0 0 4 60 60 cm BI /W 2 /H 1 /CS /G /BPC 8 /F /AHx ID 10f0> EI Q', []);
+
+// A page that shows a in Type 3 font 10, whose glyph procedure shows A in Helvetica, then draws form 13 and shows A: three glyphs, the second of them the procedure's.
+const glyphProcedureTextSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</T3 10 0 R/F1 12 0 R>>/XObject<</Fm 13 0 R>>', 'BT /T3 10 Tf (a) Tj ET /Fm Do BT /F1 10 Tf (A) Tj ET', [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 11 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</F1 12 0 R>>>>>>',
+    },
+    { number: 11, body: streamBody('', '1000 0 d0 BT /F1 10 Tf (A) Tj ET') },
+    { number: 12, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    { number: 13, body: streamBody('/Type/XObject/Subtype/Form/BBox[0 0 10 10]', '0 g 0 0 5 5 re f') },
+  ]);
 
 // A page that paints an RGB image of 4 by 4 samples, which conversion replaces with data it generates when the image is read.
 const imageSource = (): Uint8Array<ArrayBuffer> =>
@@ -1583,6 +1596,19 @@ const refusedForBytes = (run: () => void): boolean => {
   }
 };
 
+// Whether `run` is refused with max-glyphs; any other error is thrown on.
+const refusedForGlyphs = (run: () => void): boolean => {
+  try {
+    run();
+    return false;
+  } catch (error: unknown) {
+    if (error instanceof ResourceLimitError && error.reason === 'max-glyphs') {
+      return true;
+    }
+    throw error;
+  }
+};
+
 // The smallest maxProcessedBytes `run` is not refused under, by bisection.
 const smallestLimit = (run: (maxProcessedBytes: number) => void): number => {
   let low = 0;
@@ -1741,6 +1767,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     xrefLengthSource: xrefLengthSource(),
     recoverySource: recoverySource(),
     inlineSource: inlineSource(),
+    glyphProcedureTextSource: glyphProcedureTextSource(),
     imageSource: imageSource(),
     placeSource: placeSource(),
     indirectContentsSource: indirectContentsSource(),
@@ -1962,6 +1989,13 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'walkPaints.stitchingRange': charged(inputs.rangeSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.wrongLength': charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.inlineFilter': charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
+    // At maxGlyphs 1 the walk is refused at the glyph the procedure shows, before it reads the form.
+    'walkPaints.glyphsRefused': charged(inputs.glyphProcedureTextSource, document => {
+      expect(
+        refusedForGlyphs(() => walkPaints(document, 0, () => undefined, { maxGlyphs: 1 })),
+        'The walk must be refused with max-glyphs.',
+      ).toBe(true);
+    }),
     'extractText.clips': charged(text, document => extractText(document, 0)),
     'extractText.cidWidths': charged(inputs.cidWidthsSource, document => extractText(document, 0)),
     'listColorants.paints': charged(paints, document => listColorants(document)),
