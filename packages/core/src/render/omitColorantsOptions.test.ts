@@ -33,6 +33,19 @@ const draw = (omitColorants: unknown): RenderedPage => {
 // Three valid names before `item`, so that a refusal names the item at index 3.
 const fourth = (item: unknown): Array<unknown> => ['Other', new Uint8Array(0), 'Third', item];
 
+// The message of the refusal `value` meets.
+const message = (value: unknown): string => {
+  try {
+    draw(value);
+  } catch (error: unknown) {
+    if (error instanceof InvalidArgumentError) {
+      return error.message;
+    }
+    throw error;
+  }
+  throw new Error('the value was accepted');
+};
+
 // A call that draws the page with `value` as the option.
 const drawing = (value: unknown) => (): void => {
   draw(value);
@@ -103,11 +116,11 @@ describe('the omitColorants option', () => {
     expect(tooLong.copies).toBe(0);
   });
 
-  it("reads a subclass with a species constructor by its own bytes, never constructing the species, and refuses one of 128 bytes", () => {
+  it('reads a subclass with a species constructor by its own bytes, never constructing the species, and refuses one of 128 bytes', () => {
     let constructed = 0;
     // Its species gives 200 bytes of another name wherever a method copies it.
     class Species extends Uint8Array {
-      static override get [Symbol.species](): Uint8ArrayConstructor {
+      static get [Symbol.species](): Uint8ArrayConstructor {
         constructed++;
         return Uint8Array;
       }
@@ -151,19 +164,6 @@ describe('the omitColorants option', () => {
   });
 
   describe('the message of a refused string', () => {
-    // The message of the refusal `value` meets.
-    const message = (value: unknown): string => {
-      try {
-        draw(value);
-      } catch (error: unknown) {
-        if (error instanceof InvalidArgumentError) {
-          return error.message;
-        }
-        throw error;
-      }
-      throw new Error('the value was accepted');
-    };
-
     it.each([
       ['the option', 'x'.repeat(100_000)],
       ['an item', ['x'.repeat(100_000)]],

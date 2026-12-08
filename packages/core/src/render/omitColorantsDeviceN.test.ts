@@ -270,6 +270,8 @@ describe('DeviceN spaces only some of whose components are named', () => {
     const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]', ['Spot'], [{ number: 100, body: two(domain) }]);
     expect(page.rgba).toStrictEqual(uniform(rgb));
     expect(page.warnings.map(warning => warning.kind)).toStrictEqual(kinds);
-    expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]', undefined, [{ number: 100, body: two(domain) }]).rgba).toStrictEqual(uniform(rgb));
+    expect(
+      outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]', undefined, [{ number: 100, body: two(domain) }]).rgba,
+    ).toStrictEqual(uniform(rgb));
   });
 });
