@@ -4,13 +4,14 @@ import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfDictionary, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
-import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner } from './loadFont.ts';
+import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
 // A FontCache whose reads run inside an operation, as they do when a page's fonts are loaded.
@@ -867,6 +868,129 @@ describe('font resource owners', () => {
       { owner: '7.0', name },
       { owner: '3.0', name },
       { owner: '3.0', name },
+    ]);
+  });
+});
+
+// A Helvetica font, object `number`, whose dictionary also holds an array of `items` zeros and a string of `length` bytes, which the font keeps: the cache counts PADDED_BYTES for the font with neither, ITEM_BYTES for each item and one byte for each byte of the string.
+const PADDED_BYTES = 5714;
+const ITEM_BYTES = 72;
+const padded = (number: number, items: number, length = 0): TestObject => ({
+  number,
+  body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(items)}]/Rest(${'x'.repeat(length)})>>`,
+});
+// A padded font that counts `bytes`.
+const counting = (number: number, bytes: number): TestObject =>
+  padded(number, Math.floor((bytes - PADDED_BYTES) / ITEM_BYTES), (bytes - PADDED_BYTES) % ITEM_BYTES);
+const read = (cache: FontCache, number: number): FontModel => cache.font(pdfReference(number, 0), `${String(number)}.0`);
+// The processed bytes `run` charges.
+const charged = (run: () => FontModel): number =>
+  inOperation(() => {
+    const before = currentMeter().used;
+    run();
+    return currentMeter().used - before;
+  });
+// Documents whose cache of parsed objects keeps nothing, so that every read of a font parses it again and charges the same, and that read a font of up to 1,000,000 values.
+const uncached = (objects: ReadonlyArray<TestObject>): ReturnType<typeof fontDocument> =>
+  fontDocument(objects, { parsedObjectCacheBytes: 0, maxObjectValues: 1_000_000 });
+
+// The bytes of 2-byte codes, high byte first.
+const codes = (...values: ReadonlyArray<number>): Uint8Array => Uint8Array.from(values.flatMap(value => [Math.floor(value / 256), value % 256]));
+
+// The glyphs of the string a reload test shows in `font`.
+const shown = (font: FontModel): ReadonlyArray<FontGlyph> => (font.subtype === 'Type0' ? glyphsOf(font, codes(1, 65, 2)) : glyphsOf(font, 'ABC'));
+
+describe('the bound on the font cache', () => {
+  it('charges a font read again after it was dropped its counted bytes beside what loading it charges', () => {
+    const document = uncached([padded(20, 0), padded(21, 1000, 7), counting(22, MAX_FONT_CACHE_BYTES)]);
+    const cache = new FontCache(document, undefined);
+    const loads = [20, 21].map(number => charged(() => read(new FontCache(document, undefined), number)));
+    const first = [20, 21].map(number => read(cache, number));
+    read(cache, 22);
+    const again = [20, 21].map(number => charged(() => read(cache, number)));
+    expect([first.map((font, index) => read(cache, [20, 21][index] ?? 0) === font), again.map((charge, index) => charge - (loads[index] ?? 0))]).toStrictEqual([
+      [false, false],
+      [PADDED_BYTES, PADDED_BYTES + 1000 * ITEM_BYTES + 7],
+    ]);
+  });
+
+  it('keeps fonts that count MAX_FONT_CACHE_BYTES together and drops the least recent when they count one byte more', () => {
+    const document = uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES), counting(22, MAX_FONT_CACHE_BYTES - PADDED_BYTES + 1)]);
+    const kept = (other: number): boolean => {
+      const cache = new FontCache(document, undefined);
+      const font = read(cache, 20);
+      read(cache, other);
+      return read(cache, 20) === font;
+    };
+    expect([kept(21), kept(22)]).toStrictEqual([true, false]);
+  });
+
+  it('drops the font read least recently, a read of a kept font making it the most recent', () => {
+    const quarter = Math.floor(MAX_FONT_CACHE_BYTES / 3) - 1;
+    const cache = new FontCache(uncached([20, 21, 22, 23].map(number => counting(number, quarter))), undefined);
+    const [a, b, c] = [20, 21, 22].map(number => read(cache, number));
+    read(cache, 20);
+    read(cache, 23);
+    expect([read(cache, 20) === a, read(cache, 22) === c, read(cache, 21) === b]).toStrictEqual([true, true, false]);
+  });
+
+  it('drops other fonts, never the font itself, when the glyphs a font keeps take the cache past its bound', () => {
+    const cache = new FontCache(uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES - 100)]), undefined);
+    const other = read(cache, 20);
+    const growing = read(cache, 21);
+    // 26 glyphs count 11,648 bytes, more than dropping the other font frees.
+    glyphsOf(growing, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+    expect([read(cache, 21) === growing, read(cache, 20) === other]).toStrictEqual([true, false]);
+  });
+
+  it('counts nothing for a dropped model that grows after its font was read again', () => {
+    const document = uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES + 1), counting(22, MAX_FONT_CACHE_BYTES - PADDED_BYTES - 100)]);
+    const cache = new FontCache(document, undefined);
+    const dropped = read(cache, 20);
+    read(cache, 21);
+    // Reading font 20 again drops font 21, so the cache holds the new model of font 20 and font 22, 100 bytes short of its bound.
+    read(cache, 20);
+    const kept = read(cache, 22);
+    glyphsOf(dropped, 'A');
+    expect(read(cache, 22)).toBe(kept);
+  });
+
+  it('keeps the glyphs of MAX_CACHED_CODES codes of a composite font for reuse, and makes a glyph past them again for each string that shows it', () => {
+    const font = fontOf(type0Font('/Identity-H', CID_FONT_TYPE2));
+    const cached = glyphsOf(font, codes(...Array.from({ length: MAX_CACHED_CODES }, (_, index) => index))).at(-1);
+    const [atLimit] = glyphsOf(font, codes(MAX_CACHED_CODES - 1));
+    const pair = glyphsOf(font, codes(MAX_CACHED_CODES, MAX_CACHED_CODES));
+    const [past] = glyphsOf(font, codes(MAX_CACHED_CODES));
+    expect([atLimit === cached, pair[0] === pair[1], past === pair[0], past]).toStrictEqual([true, true, false, pair[0]]);
+  });
+
+  it('reads a dropped font again to the same glyphs, widths, text and warnings', () => {
+    const simple =
+      '<</Type/Font/Subtype/Type1/BaseFont/Test/Encoding<</Differences[65/B/C 66/x (bad)]>>/FirstChar 65/LastChar 67/Widths[400 500 600]/ToUnicode 30 0 R>>';
+    const toUnicode = streamBody(
+      '',
+      '/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <0062> <43> <0063> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end',
+    );
+    const map = streamBody('', '\u0000\u0007\u0000\u0005\u0000\u0003');
+    const document = uncached([
+      { number: 20, body: simple },
+      { number: 30, body: toUnicode },
+      { number: 21, body: type0Font('/Identity-H', `${CID_FONT_TYPE2}/CIDToGIDMap 31 0 R`) },
+      { number: 31, body: map },
+      counting(22, MAX_FONT_CACHE_BYTES),
+    ]);
+    const cache = new FontCache(document, undefined);
+    const first = [20, 21].map(number => read(cache, number));
+    const before = first.map(font => ({ glyphs: shown(font), warnings: font.warnings }));
+    read(cache, 22);
+    const again = [20, 21].map(number => read(cache, number));
+    expect([again.map((font, index) => font === first[index]), again.map(font => ({ glyphs: shown(font), warnings: font.warnings }))]).toStrictEqual([
+      [false, false],
+      before,
+    ]);
+    expect(before.map(({ glyphs, warnings }) => [pick(glyphs, 'gid'), pick(glyphs, 'width'), pick(glyphs, 'toUnicode'), warnings.length])).toStrictEqual([
+      [[undefined, undefined, undefined], [0.4, 0.5, 0.6], ['b', undefined, 'c'], 1],
+      [[5, 0, 3], [0.9, 0.5, 0.9], [undefined, undefined, undefined], 0],
     ]);
   });
 });
