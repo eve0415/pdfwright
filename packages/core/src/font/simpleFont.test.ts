@@ -37,6 +37,15 @@ describe('Widths', () => {
     expect([0, 1, 255].map(code => read?.(code))).toStrictEqual([1003, 1004, 1258]);
   });
 
+  it('gives every code MissingWidth when FirstChar is not an integer', () => {
+    // Table 111, Widths: the first element is "the width of the glyph for the character code that equals FirstChar", which no code equals.
+    const reads = ['-0.5', '0.5'].map(first => widthsOf(`<</FirstChar ${first}/Widths[${widths300.join(' ')}]/FontDescriptor<</MissingWidth 7>>>>`, 'Type1'));
+    expect(reads.map(read => [0, 1, 255].map(code => read?.(code)))).toStrictEqual([
+      [7, 7, 7],
+      [7, 7, 7],
+    ]);
+  });
+
   it('gives no widths when one item of Widths is not a number, however far past the codes it lies', () => {
     const damaged = [...widths300.slice(0, 299), '/x'].join(' ');
     expect(widthsOf(`<</FirstChar 0/Widths[${damaged}]>>`, 'Type1')).toBeUndefined();
