@@ -113,6 +113,23 @@ describe('the soft masks of two images in one named Separation', () => {
   });
 });
 
+describe('a soft mask in a named Separation whose alternate is a Separation of another colorant', () => {
+  it('keeps the alternate for an image drawn in it later, and is read, warned of and charged as without the option', () => {
+    // The soft mask of the first image is in object 107, a Separation of Spot whose alternate is object 106, a Separation of Other, in which the second image is drawn; the alternate names no colorant the option names, so the image finds it kept and its tint transform is built and charged once.
+    const objects = [
+      { number: 106, body: '[/Separation/Other/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0 0 1]/N 1>>]' },
+      { number: 107, body: '[/Separation/Spot 106 0 R<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]' },
+      ...masked(110, '107 0 R'),
+      { number: 114, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 106 0 R/BitsPerComponent 8', 'ÿ') },
+    ];
+    const content = 'q 3 0 0 4 1 1 cm /I0 Do Q q 3 0 0 4 6 1 cm /I1 Do Q';
+    const resources = '/XObject<</I0 110 0 R/I1 114 0 R>>';
+    const unset = charged(content, resources, objects);
+    expect(unset.warnings.map(kindOf)).toStrictEqual(['image-damaged read-as-grey']);
+    expect(charged(content, resources, objects, ['Spot'])).toStrictEqual(unset);
+  });
+});
+
 describe('names the page does not use', () => {
   it('draws, warns of and charges a Separation that is both a fill and a soft mask as without the option', () => {
     // The fill resolves Spot, object 100, and the soft mask finds it kept, so that its tint transform is built and charged once.
