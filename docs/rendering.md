@@ -340,5 +340,6 @@ The built-in CMYK profile is an assumption made for rendering only. It is a corr
 | `2`      | Images drawn from their samples, with their masks, instead of as placeholders.                                                                                                                                                                   |
 | `3`      | Transparency groups below alpha 1 composited as a unit, soft masks applied, and alpha constants clamped to 0 to 1, instead of drawn directly, unmasked and as written.                                                                           |
 | `4`      | Strokes whose pen is less than a device pixel across drawn with it widened to a pixel across, and a stroke's cull reach counting its widened pen, instead of drawn at their true width and culled at their true reach, half a pixel for width 0. |
+| `5`      | A glyph whose CID is past 65,535 and that a `c [w1 … wn]` group of `W` or `W2` lists advanced by `DW`, `DW2` or a range that covers it, instead of by the metrics that group gives.                                                              |
 
 The revision is raised whenever identical input and options produce different pixels or PNG bytes, including when a fix corrects the output.
