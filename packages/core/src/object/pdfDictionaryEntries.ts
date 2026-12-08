@@ -25,6 +25,19 @@ let valueNamed: (entries: PdfDictionaryEntries, name: string) => PdfDirectObject
 // Calls `visit` with each name an instance stores with a value other than null, uncopied, and with the value, in the order entries() yields them.
 let visitEntries: (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void) => void = () => undefined;
 
+// Whether a value is an instance of the class, proxies excepted, found without running any code of the value's own.
+let isEntries: (value: unknown) => boolean = () => false;
+
+// The methods of an instance that the helpers below read, typed as functions called with an instance for `this`.
+interface EntryMethods {
+  readonly get: (this: PdfDictionaryEntries, nameBytes: Uint8Array) => PdfDirectObject | undefined;
+  readonly entries: (this: PdfDictionaryEntries) => Iterable<readonly [Uint8Array, PdfDirectObject]>;
+}
+
+// The class's own get and entries, as the class defined them, so that a change made later to the prototype is not mistaken for them.
+let ownGet: EntryMethods['get'] | undefined;
+let ownEntries: EntryMethods['entries'] | undefined;
+
 // Parsed dictionaries that repeated a key, of which the last value is kept.
 const repeated = new WeakSet<PdfDictionaryEntries>();
 
@@ -52,6 +65,10 @@ export class PdfDictionaryEntries {
         }
       }
     };
+    isEntries = value => typeof value === 'object' && value !== null && #nulls in value;
+    const methods: EntryMethods = this.prototype;
+    ownGet = methods.get;
+    ownEntries = methods.entries;
   }
 
   constructor(entries: Iterable<readonly [Uint8Array, PdfDirectObject]> = []) {
@@ -143,10 +160,31 @@ export const cloneDictionaryShallow = (entries: PdfDictionaryEntries): PdfDictio
   return copy;
 };
 
-/** The value `get` reads under a name of ASCII characters, given as the string those characters spell rather than as its bytes, so that the name needs no encoding. Internal: not exported from the package. */
-export const entryNamed = (entries: PdfDictionaryEntries, asciiName: string): PdfDirectObject | undefined => valueNamed(entries, asciiName);
+/** The value `entries.get` gives for a name of ASCII characters, given as the string those characters spell. An instance whose `get` is the class's own is read without encoding the name; anything else, a subclass that overrides `get` or a proxy among them, has its `get` read once and called with the name freshly encoded, as `entries.get(name)` would. Internal: not exported from the package. */
+export const entryNamed = (entries: PdfDictionaryEntries, asciiName: string): PdfDirectObject | undefined => {
+  if (!isEntries(entries)) {
+    return entries.get(new TextEncoder().encode(asciiName));
+  }
+  const methods: EntryMethods = entries;
+  const get = methods.get;
+  return get === ownGet ? valueNamed(entries, asciiName) : get.call(entries, new TextEncoder().encode(asciiName));
+};
 
-/** Calls `visit` with each entry `entries()` yields, in the same order, the name given as the stored bytes rather than a copy, which `visit` must not change. Internal: not exported from the package. */
+/** Calls `visit` with each entry `entries.entries()` yields, in the same order. An instance whose `entries` is the class's own gives each name as its stored bytes rather than a copy, which `visit` must not change; anything else has its `entries` read once and called, and what it yields is visited as it is yielded. Internal: not exported from the package. */
 export const forEachEntry = (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void): void => {
-  visitEntries(entries, visit);
+  if (!isEntries(entries)) {
+    for (const [name, value] of entries.entries()) {
+      visit(name, value);
+    }
+    return;
+  }
+  const methods: EntryMethods = entries;
+  const iterate = methods.entries;
+  if (iterate === ownEntries) {
+    visitEntries(entries, visit);
+    return;
+  }
+  for (const [name, value] of iterate.call(entries)) {
+    visit(name, value);
+  }
 };

@@ -14,6 +14,7 @@ import { PdfDictionaryEntries, pdfArray, pdfDictionary, pdfInteger, pdfReal, pdf
 import { createPdfFunction, createPdfFunctionReader, pdfFunctionReferences } from './pdfFunction.ts';
 
 const key = (name: string): Uint8Array => new TextEncoder().encode(name);
+const decode = (name: Uint8Array): string => new TextDecoder().decode(name);
 const numbers = (values: Array<number>): ReturnType<typeof pdfArray> => pdfArray(values.map(value => pdfReal(value)));
 const functionObject = (type: number, extra: Record<string, PdfDirectObject>): ReturnType<typeof pdfDictionary> => {
   const entries = new PdfDictionaryEntries();
@@ -684,5 +685,117 @@ describe('properties', () => {
         },
       ),
     );
+  });
+});
+
+// A function's outputs at 0.5 and at 1.
+const atHalfAndOne = (evaluate: (inputs: ReadonlyArray<number>) => ReadonlyArray<number>): Array<ReadonlyArray<number>> => [evaluate([0.5]), evaluate([1])];
+
+// /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1, which gives its input.
+const LINEAR = new Map<string, PdfDirectObject>([
+  ['FunctionType', pdfInteger(2)],
+  ['Domain', numbers([0, 1])],
+  ['C0', numbers([0])],
+  ['C1', numbers([1])],
+  ['N', pdfInteger(1)],
+]);
+// `entries` with LINEAR's entries set in it.
+const linear = <T extends PdfDictionaryEntries>(entries: T): T => {
+  for (const [name, value] of LINEAR) {
+    entries.set(key(name), value);
+  }
+  return entries;
+};
+
+// The function a dictionary is, at 0.5 and 1, built three times, each by a reader of its own: alone, by a reader, and named through a reference by a stitching function.
+const builtEach = (dictionary: PdfObject): Array<Array<ReadonlyArray<number>>> => [
+  atHalfAndOne(createPdfFunction(dictionary)),
+  atHalfAndOne(createPdfFunctionReader()(dictionary)),
+  atHalfAndOne(createPdfFunction(evenStitching([pdfReference(1, 0)]), value => (value.kind === 'reference' ? dictionary : value))),
+];
+
+// Gives C1 as [0.25] whatever it stores, and zeroes each name it is given once it has read it, so that a name given again to a later lookup would name nothing.
+class OverridesGet extends PdfDictionaryEntries {
+  override get(nameBytes: Uint8Array): PdfDirectObject | undefined {
+    const name = decode(nameBytes);
+    nameBytes.fill(0);
+    return name === 'C1' ? numbers([0.25]) : super.get(key(name));
+  }
+}
+
+// Stores its entries in a map of its own, which the class's own get and entries never see.
+class StoresItself extends PdfDictionaryEntries {
+  readonly #own = new Map<string, PdfDirectObject>();
+  override set(nameBytes: Uint8Array, value: PdfDirectObject): this {
+    this.#own.set(decode(nameBytes), value);
+    return this;
+  }
+  override get(nameBytes: Uint8Array): PdfDirectObject | undefined {
+    return this.#own.get(decode(nameBytes));
+  }
+  override *entries(): IterableIterator<[Uint8Array<ArrayBuffer>, PdfDirectObject]> {
+    for (const [name, value] of this.#own) {
+      yield [new TextEncoder().encode(name), value];
+    }
+  }
+}
+
+describe('function dictionaries whose entries a caller made', () => {
+  it('reads the entries of a subclass that overrides get through that get, a name newly spelled each time', () => {
+    expect(builtEach(pdfDictionary(linear(new OverridesGet())))).toStrictEqual([
+      [[0.125], [0.25]],
+      [[0.125], [0.25]],
+      [[0.125], [0.25]],
+    ]);
+  });
+
+  it('reads the entries of a subclass that stores them itself through its own get', () => {
+    expect(builtEach(pdfDictionary(linear(new StoresItself())))).toStrictEqual([
+      [[0.5], [1]],
+      [[0.5], [1]],
+      [[0.5], [1]],
+    ]);
+  });
+
+  it('reads get once for each entry it looks up, from an accessor an instance defines', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    const entries = linear(new PdfDictionaryEntries());
+    let reads = 0;
+    Object.defineProperty(entries, 'get', {
+      get: () => {
+        reads++;
+        return (nameBytes: Uint8Array) => quarter.get(nameBytes);
+      },
+    });
+    expect([builtEach(pdfDictionary(entries)), reads]).toStrictEqual([
+      [
+        [[0.125], [0.25]],
+        [[0.125], [0.25]],
+        [[0.125], [0.25]],
+      ],
+      18,
+    ]);
+  });
+
+  it('reads the entries through get when the get of the class is replaced after it is loaded', () => {
+    using get = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(linear(new PdfDictionaryEntries())))), get.mock.calls.length]).toStrictEqual([[[0.5], [1]], 6]);
+  });
+
+  it('reads a proxy of entries through its get, each name encoded', () => {
+    const entries = new Proxy(linear(new PdfDictionaryEntries()), {});
+    using encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(entries))), encode.mock.calls.length]).toStrictEqual([[[0.5], [1]], 6]);
+  });
+
+  it('reads an object of entries that only has a get, from a caller without type checking, through that get', () => {
+    const entries = { get: (nameBytes: Uint8Array) => LINEAR.get(decode(nameBytes)) };
+    // @ts-expect-error -- a caller without type checking can pass any object with a get method as the entries.
+    const dictionary = pdfDictionary(entries);
+    expect(builtEach(dictionary)).toStrictEqual([
+      [[0.5], [1]],
+      [[0.5], [1]],
+      [[0.5], [1]],
+    ]);
   });
 });
