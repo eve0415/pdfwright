@@ -151,7 +151,7 @@ interface Retention {
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
 
 /**
- * What a FontCache keeps (see `FontCache`): `least-recently-used` keeps fonts up to MAX_FONT_CACHE_BYTES counted bytes and drops the least recently read first; `whole-call` keeps every font it reads, for a caller that keeps the models it reads anyway.
+ * What a FontCache keeps (see `FontCache`): `least-recently-used` keeps fonts up to MAX_FONT_CACHE_BYTES counted bytes and drops the least recently read first; `whole-call` keeps every font it reads, for a caller that reads the same fonts across the pages of a document, or keeps the models it reads to the end of the call.
  */
 export type FontRetention = 'least-recently-used' | 'whole-call';
 
@@ -829,8 +829,10 @@ export class FontCache {
   font(value: PdfDirectObject, key: string): FontModel {
     const kept = this.fonts.get(key);
     if (kept !== undefined) {
-      this.fonts.delete(key);
-      this.fonts.set(key, kept);
+      if (this.retention === 'least-recently-used') {
+        this.fonts.delete(key);
+        this.fonts.set(key, kept);
+      }
       return kept.model;
     }
     const revision = this.source.objects.objectRevision;
