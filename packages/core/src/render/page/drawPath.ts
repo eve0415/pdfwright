@@ -154,6 +154,8 @@ export const mapSubpaths = (subpaths: ReadonlyArray<PathSubpath>, matrix: Matrix
 const CAPS = ['butt', 'round', 'square'] as const;
 const JOINS = ['miter', 'round', 'bevel'] as const;
 const SQRT2 = Math.sqrt(2);
+// The singular values are computed through a difference that cancels for a similarity, so a pen exactly a pixel across can come out up to about 1e-8 short of it; a pen within a millionth of a pixel of one pixel is taken as one pixel.
+const PIXEL_SLACK = 1e-6;
 
 // The unit vector along a nonzero vector, scaled by its largest coordinate first so that neither square overflows or underflows.
 const unitOf = ({ x, y }: Point): Point => {
@@ -275,8 +277,8 @@ interface DeviceOutline {
 
 /**
  * The device-space outline of a stroke of a path given in user space, mapped to device space by `toDevice`, with the line parameters of the graphics state (ISO 32000-1:2008, 8.4.3), and the coverage mode its overlaps need, or undefined when it draws nothing.
- * The pen is round in user space (8.4.3.2), so in device space it is an ellipse whose diameters are w × s and w × t, where s ≥ t are the singular values of the matrix's 2 × 2 part A. A pen whose smaller diameter w × t is at least one pixel is used as it is: the path is stroked in user space scaled by s, and the outline mapped by A / s and the translation as each of its points is kept; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
- * Any thinner pen, a width of 0 included, which is the thinnest line the device can render (8.4.3.2), has each diameter raised to at least one pixel on the same axes, max(w × s, 1) along the larger and 1 along the smaller, a deliberate departure from the true width of every other such pen, and the stroke is otherwise not adjusted (10.6.5): its centre line keeps its position. When w × s is at most 1 the pen is a circle one pixel across in device space, and the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at width 1. Otherwise, with A = U Σ Vᵀ, the path is stroked at width k = w × s in the space that x ↦ (s V₁·x, k t V₂·x) maps user space into, a dashed line's runs being cut in scaled user space and mapped there, and the outline is mapped back by p ↦ U₁ p.x + U₂ p.y / k, which stretches nothing, and the translation.
+ * The pen is round in user space (8.4.3.2), so in device space it is an ellipse whose diameters are w × s and w × t, where s ≥ t are the singular values of the matrix's 2 × 2 part A. A pen whose smaller diameter w × t is at least one pixel, less a millionth (PIXEL_SLACK), is used as it is: the path is stroked in user space scaled by s, and the outline mapped by A / s and the translation as each of its points is kept; A / s stretches nothing, so the tenth-of-a-pixel tolerance holds in device space. Dash lengths and phase are in user space (8.4.3.6) and scale by s too.
+ * Any thinner pen, a width of 0 included, which is the thinnest line the device can render (8.4.3.2), has each diameter raised to at least one pixel on the same axes, max(w × s, 1) along the larger and 1 along the smaller, a deliberate departure from the true width of every other such pen, and the stroke is otherwise not adjusted (10.6.5): its centre line keeps its position. When w × s is at most 1, plus a millionth, the pen is a circle one pixel across in device space, and the path, or for a dashed line the dash runs cut in scaled user space and mapped by A / s, is stroked in device space at width 1. Otherwise, with A = U Σ Vᵀ, the path is stroked at width k = w × s in the space that x ↦ (s V₁·x, k t V₂·x) maps user space into, a dashed line's runs being cut in scaled user space and mapped there, and the outline is mapped back by p ↦ U₁ p.x + U₂ p.y / k, which stretches nothing, and the translation.
  * A singular A draws nothing. A stroke whose control box, widened by its reach in device space, (max(w × s, 1) / 2) × max(miter limit, √2) for miter joins and (max(w × s, 1) / 2) × √2 otherwise, misses the guard box draws and charges nothing; the control box is read from the path without mapping it into records.
  * A miter limit below 1 reads as 1, which changes no join, since the miter ratio is never below 1.
  * The segments flattening and stroking emit and the dash steps taken are added to `work`, which the caller charges at 16 bytes each, a throw of a limit included; the flattened path, the lines and dash runs of the subpath being stroked and the outline are taken through `work.held` as strokePath and the source make them.
@@ -384,7 +386,7 @@ const strokeCentre = (
   work: GeometryWork,
 ): ReturnType<typeof strokePath> => {
   const [a, b, c, d, e, f] = toDevice;
-  if (width * t >= 1) {
+  if (width * t >= 1 - PIXEL_SLACK) {
     const scaled = flatten([s, 0, 0, s, 0, 0]);
     const unscale: Matrix = [a / s, b / s, c / s, d / s, e, f];
     const toPixels = ({ x, y }: Point): Point => mapPoint(unscale, { x, y });
@@ -393,7 +395,7 @@ const strokeCentre = (
   }
   // A pen less than a pixel across is widened to a pixel across, a deliberate departure from true widths for every width but 0, which ISO 32000-1:2008, 8.4.3.2 makes the thinnest line the device can render.
   const k = width * s;
-  if (k <= 1) {
+  if (k <= 1 + PIXEL_SLACK) {
     if (!dashed) {
       return strokePath(flatten(toDevice), { width: 1, cap, join, miterLimit: limit }, work);
     }
