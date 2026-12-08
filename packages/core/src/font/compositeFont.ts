@@ -59,7 +59,7 @@ export interface MetricFormat<T> {
   readonly entryBytes: number;
 }
 
-// The bytes one built entry of W holds, and one of W2, as measured on Node 26 while the lookup table is built: the entry with its numbers, its slot in the list of entries, and its place in the table.
+// About the bytes one built entry of W holds, and one of W2, while the lookup table is built: the entry with its numbers, its slot in the list of entries, and its place in the table. On Node 26 a single held 110 to 160 bytes in W and 185 to 260 in W2, with integer or real metrics and the table more or less full, and a range less.
 const W_ENTRY_BYTES = 144;
 const W2_ENTRY_BYTES = 192;
 
