@@ -453,7 +453,7 @@ export interface RenderColoursOptions {
   /** A parsed CMYK profile that converts DeviceCMYK where neither a DefaultCMYK space nor an honoured output intent applies, in place of the built-in default CMYK profile; what building its transform throws propagates from the first DeviceCMYK conversion, which renderPage never reaches, since it builds that transform when it checks its options. */
   readonly defaultCmykProfile?: IccProfile | undefined;
   /**
-   * The colorants left out, by which a space where Default spaces apply, as a paint or an image's soft mask names it, the base of an Indexed space, the underlying space of a Pattern space or the alternate of a Separation or DeviceN space among them, resolves to `omitted` when `OmittedColorants.classify` leaves it out whole, an Indexed space on an omitted base and a Separation or DeviceN space on an omitted alternate included; a Default space and an ICCBased space's Alternate are never left out.
+   * The colorants left out, by which a space where Default spaces apply, as a paint or an image's soft mask names it, the base of an Indexed space, the underlying space of a Pattern space or the alternate of a Separation or DeviceN space among them, resolves to `omitted` when `OmittedColorants.omission` leaves it out whole, an Indexed space on an omitted base and a Separation or DeviceN space on an omitted alternate included; a Default space and an ICCBased space's Alternate are never left out.
    * A DeviceN space left out in part converts its colours with each named component's tint taken as 0, the minimum amount of that colorant (ISO 32000-1:2008, 8.6.6.5), before its tint transform, so that the transform gives the file's own colour of the other colorants; it is drawn as written instead, with one `colorant-not-omitted` warning naming the space, where its attributes dictionary is present and not a dictionary, its Subtype is NChannel and its Process dictionary is present and not a dictionary, has Components that are not an array of at most 4 names, or lists a named component while its ColorSpace cannot be read or is not a CMYK space (DeviceCMYK, as a name or an array of that name alone, or an ICCBased space whose N is 4), since 8.6.6.5 gives process components of any other space in "their natural form", or where its tint transform's Domain gives a named component a minimum above 0, to which the 0 would be clipped (7.10.1). Those entries are read only for a space left out in part.
    */
   readonly omitColorants?: OmittedColorants | undefined;
@@ -1322,10 +1322,10 @@ export class RenderColours {
     }
     // The colorants left out apply where Default spaces do, so never inside a Default space or an ICCBased space's Alternate.
     const omitting = scope.defaults ? this.options.omitColorants : undefined;
-    const omission = omitting?.classify(
-      family,
-      (nameObjects ?? []).flatMap(item => (item?.kind === 'name' ? [item.bytes] : [])),
-    );
+    const omission =
+      names === undefined
+        ? undefined
+        : omitting?.omission(family, names, () => (nameObjects ?? []).flatMap(item => (item?.kind === 'name' ? [item.bytes] : [])));
     if (family === 'Separation') {
       // ISO 32000-1:2008, 8.6.6.4: None "shall never produce any visible output", and All applies the tint "to all available colorants at once", the alternate space and tint transform ignored for both; on sRGB, every colorant at the tint is the grey 1 − tint, as Ghostscript 10.05.1 draws it.
       if (colorants[0] === 'None') {

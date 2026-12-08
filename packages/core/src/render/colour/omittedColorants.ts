@@ -27,15 +27,29 @@ export type Omission = { readonly kind: 'whole' } | { readonly kind: 'partly'; r
 const WHOLE: Omission = { kind: 'whole' };
 const UNTOUCHED: Omission = { kind: 'untouched' };
 
+// What a Separation or DeviceN space's colorant names decide: what the named colorants do to it, and whether the resolver reads its alternate, which it does not for Separation None or All or a DeviceN space of None components alone; `refused` where the names are not names, as the resolver refuses them.
+type Verdict = { readonly omission: Omission; readonly readsAlternate: boolean } | 'refused';
+
+// Whether a colour space is left out whole, as `walk` found it, and how many levels below the space the walk followed to find it, so that a space reached again deeper is not taken as decided past the depth the walk may follow.
+interface Walked {
+  readonly leftOut: boolean;
+  readonly levels: number;
+}
+
+const NOT_LEFT_OUT: Walked = { leftOut: false, levels: 0 };
+const LEFT_OUT: Walked = { leftOut: true, levels: 0 };
+
 /**
- * The colorants one renderPage call leaves out, by their names' bytes, and the one rule that decides from a Separation or DeviceN space's colorant names whether the space is left out whole, in part or not at all (`classify`), which both the colour resolver and the decision of each paint (`useLeftOut`) apply.
+ * The colorants one renderPage call leaves out, by their names' bytes, and the one rule that decides from a Separation or DeviceN space's colorant names whether the space is left out whole, in part or not at all (`classify`), which both the colour resolver (`omission`) and the decision of each paint (`useLeftOut`) apply.
  * A name is compared with the named colorants by its bytes, exactly; a name longer than 127 bytes is rejected by its length before any byte of it is compared.
  */
 export class OmittedColorants {
   private readonly names: ReadonlySet<string>;
   private readonly objects: FontSource['objects'];
-  // Whether each colour space object a paint names is left out whole, held weakly, as `spaceLeftOut` found it at the document's object revision then.
-  private decided = new WeakMap<PdfObject, boolean>();
+  // Whether each colour space object a paint names, and each base and alternate below it, is left out whole, held weakly, as `walk` found it at the document's object revision then.
+  private decided = new WeakMap<PdfObject, Walked>();
+  // What each DeviceN space's array of component names decides, held weakly, at the same revision, so that names that several spaces share, or that a space built again reads again, are classified once.
+  private verdicts = new WeakMap<PdfObject, Verdict>();
   private revision: number;
 
   /** `names` holds the colorant names' bytes, each at most 127 bytes; `document` gives the objects the spaces of paints are read from. */
@@ -51,11 +65,29 @@ export class OmittedColorants {
   }
 
   /**
+   * What the named colorants do to a space of `family` whose colorant names, as the resolver read them, are `names`, a Separation space's name or a DeviceN space's array, all of them names; `colorants` gives their bytes, and is called only where a DeviceN space's array is not classified yet, since what an array decides is kept as the decision of each paint keeps it.
+   */
+  omission(family: 'Separation' | 'DeviceN', names: PdfObject, colorants: () => ReadonlyArray<Uint8Array>): Omission {
+    if (family === 'Separation') {
+      return this.classify(family, colorants());
+    }
+    this.refresh();
+    const known = this.verdicts.get(names);
+    if (known !== undefined && known !== 'refused') {
+      return known.omission;
+    }
+    const bytes = colorants();
+    const omission = this.classify(family, bytes);
+    this.verdicts.set(names, { omission, readsAlternate: !bytes.every(colorant => nameIs(colorant, 'None')) });
+    return omission;
+  }
+
+  /**
    * What the named colorants do to a space of `family` whose colorant names are `colorants`, each as its bytes.
    * A Separation space is left out whole when its colorant is named, All included, and never when it is None, which already paints nothing (ISO 32000-1:2008, 8.6.6.4).
    * A DeviceN space's components other than None are counted, and one named All, which 8.6.6.5 forbids in a DeviceN space, is never named: the space is untouched when none of them is named, left out whole when every one is, and otherwise left out in part.
    */
-  classify(family: 'Separation' | 'DeviceN', colorants: ReadonlyArray<Uint8Array>): Omission {
+  private classify(family: 'Separation' | 'DeviceN', colorants: ReadonlyArray<Uint8Array>): Omission {
     if (family === 'Separation') {
       const [colorant] = colorants;
       return colorant !== undefined && !nameIs(colorant, 'None') && this.named(colorant) ? WHOLE : UNTOUCHED;
@@ -120,84 +152,107 @@ export class OmittedColorants {
 
   /**
    * Whether a colour space, as a paint names it, is left out whole: a Separation or DeviceN space that `classify` leaves out whole, an Indexed space whose base is left out, and a Separation or DeviceN space that is not left out but whose alternate is, which 8.6.6.4 and 8.6.6.5 forbid. Names are read in the order the colour resolver reads them, so that a space the resolver gives up on, or paints nothing in without its alternate, such as Separation None or All, is never left out for its alternate.
-   * Only the objects the resolver would read are read; one that cannot be read, or a nesting past 32 levels, leaves the space as not left out, so that drawing it meets and reports what it meets. The answer is kept for each space object, held weakly, until the document's objects are edited, so that a space named again costs one lookup.
+   * Only the objects the resolver would read are read; one that cannot be read, or a nesting past 32 levels, leaves the space as not left out, so that drawing it meets and reports what it meets. The answer is kept for each space object at each level of the walk, and what each DeviceN space's component names decide for each array of them, held weakly, until the document's objects are edited, so that a space named again costs one lookup and a base, an alternate or names that many spaces share are read once.
    */
   spaceLeftOut(space: PdfObject | undefined): boolean {
     if (space?.kind !== 'array') {
       return false;
     }
-    if (this.objects.objectRevision !== this.revision) {
-      this.revision = this.objects.objectRevision;
-      this.decided = new WeakMap();
-    }
-    const known = this.decided.get(space);
-    if (known !== undefined) {
-      return known;
-    }
-    let leftOut: boolean;
+    this.refresh();
     try {
-      leftOut = this.walk(space, 0);
+      return this.walk(space, 0)?.leftOut ?? false;
     } catch (error: unknown) {
       if (!unreadable(error)) {
         throw error;
       }
-      leftOut = false;
+      this.decided.set(space, NOT_LEFT_OUT);
+      return false;
     }
-    this.decided.set(space, leftOut);
-    return leftOut;
   }
 
-  private walk(space: PdfObject | undefined, depth: number): boolean {
-    if (space?.kind !== 'array' || depth > MAX_SPACE_DEPTH) {
-      return false;
+  // Drops what was kept once the document's objects are edited.
+  private refresh(): void {
+    if (this.objects.objectRevision !== this.revision) {
+      this.revision = this.objects.objectRevision;
+      this.decided = new WeakMap();
+      this.verdicts = new WeakMap();
     }
+  }
+
+  // Whether `space`, reached `depth` levels below the space a paint names, is left out whole, or undefined where the walk would follow more than 32 levels to decide it; a kept answer is used where the levels it followed fit below `depth`, so that it is the answer the walk would find.
+  private walk(space: PdfObject | undefined, depth: number): Walked | undefined {
+    if (space?.kind !== 'array') {
+      return NOT_LEFT_OUT;
+    }
+    if (depth > MAX_SPACE_DEPTH) {
+      return undefined;
+    }
+    const known = this.decided.get(space);
+    if (known !== undefined && depth + known.levels <= MAX_SPACE_DEPTH) {
+      return known;
+    }
+    const walked = this.step(space, depth);
+    if (walked !== undefined) {
+      this.decided.set(space, walked);
+    }
+    return walked;
+  }
+
+  private step(space: Extract<PdfObject, { kind: 'array' }>, depth: number): Walked | undefined {
     const family = this.read(space.items[0]);
     if (family?.kind !== 'name') {
-      return false;
+      return NOT_LEFT_OUT;
     }
     // ISO 32000-1:2008, 8.6.6.3: [/Indexed base hival lookup].
     if (nameIs(family.bytes, 'Indexed')) {
-      return this.walk(this.read(space.items[1]), depth + 1);
+      return below(this.walk(this.read(space.items[1]), depth + 1));
     }
     const separation = nameIs(family.bytes, 'Separation');
     if (!separation && !nameIs(family.bytes, 'DeviceN')) {
-      return false;
+      return NOT_LEFT_OUT;
     }
-    const colorants = this.colorants(separation, this.read(space.items[1]));
-    if (colorants === undefined) {
-      return false;
+    const verdict = this.verdict(separation, this.read(space.items[1]));
+    if (verdict === 'refused') {
+      return NOT_LEFT_OUT;
     }
-    const [first] = colorants;
+    if (verdict.omission.kind === 'whole') {
+      return LEFT_OUT;
+    }
     // The resolver paints Separation None and All, and a DeviceN space of None components alone, without reading the alternate.
-    if (separation && first !== undefined && (nameIs(first, 'None') || nameIs(first, 'All'))) {
-      return this.classify('Separation', colorants).kind === 'whole';
+    if (!verdict.readsAlternate) {
+      return NOT_LEFT_OUT;
     }
-    if (!separation && colorants.every(colorant => nameIs(colorant, 'None'))) {
-      return false;
-    }
-    if (this.classify(separation ? 'Separation' : 'DeviceN', colorants).kind === 'whole') {
-      return true;
-    }
-    return this.walk(this.read(space.items[2]), depth + 1);
+    return below(this.walk(this.read(space.items[2]), depth + 1));
   }
 
-  // A Separation space's colorant or a DeviceN space's components as bytes, or undefined when they are not names, as the resolver refuses them.
-  private colorants(separation: boolean, names: PdfObject | undefined): ReadonlyArray<Uint8Array> | undefined {
+  // What a Separation space's colorant or a DeviceN space's components decide, a DeviceN space's kept for its array of names.
+  private verdict(separation: boolean, names: PdfObject | undefined): Verdict {
     if (separation) {
-      return names?.kind === 'name' ? [names.bytes] : undefined;
+      if (names?.kind !== 'name') {
+        return 'refused';
+      }
+      return { omission: this.classify('Separation', [names.bytes]), readsAlternate: !nameIs(names.bytes, 'None') && !nameIs(names.bytes, 'All') };
     }
     if (names?.kind !== 'array' || names.items.length === 0) {
-      return undefined;
+      return 'refused';
+    }
+    const known = this.verdicts.get(names);
+    if (known !== undefined) {
+      return known;
     }
     const colorants: Array<Uint8Array> = [];
+    let verdict: Verdict | undefined;
     for (const item of names.items) {
       const name = this.read(item);
       if (name?.kind !== 'name') {
-        return undefined;
+        verdict = 'refused';
+        break;
       }
       colorants.push(name.bytes);
     }
-    return colorants;
+    verdict ??= { omission: this.classify('DeviceN', colorants), readsAlternate: !colorants.every(colorant => nameIs(colorant, 'None')) };
+    this.verdicts.set(names, verdict);
+    return verdict;
   }
 
   private read(value: PdfObject | undefined): PdfObject | undefined {
@@ -205,3 +260,6 @@ export class OmittedColorants {
     return object?.kind === 'null' ? undefined : object;
   }
 }
+
+// A space's answer as the space above it, an Indexed space over it or a space whose alternate it is, takes it, one level further from what decided it.
+const below = (walked: Walked | undefined): Walked | undefined => (walked === undefined ? undefined : { leftOut: walked.leftOut, levels: walked.levels + 1 });
