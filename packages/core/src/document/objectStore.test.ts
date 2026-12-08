@@ -3,6 +3,7 @@ import type { LoadWarning } from '../parse/loadWarning.ts';
 import type { TestObject, TestPdf } from '../testing/pdfBuilder.ts';
 import type { DecodedObjectStream } from '../xref/objectStream.ts';
 import type { XrefEntry } from '../xref/xrefSection.ts';
+import type { SourceRead } from './loadDocument.ts';
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,7 @@ import { ByteSource } from '../parse/byteSource.ts';
 import { BLOCK_BYTES } from '../parse/endstreamIndex.ts';
 import { DEFAULT_MAX_TOKEN_BYTES } from '../parse/lexer.ts';
 import { DEFAULT_MAX_OBJECT_VALUES } from '../parse/parseObject.ts';
+import { renderPage } from '../render/renderPage.ts';
 import { originalValue } from '../save/originalValue.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
@@ -27,6 +29,7 @@ import { ObjectIndex } from '../xref/objectIndex.ts';
 import { readSectionChain as readSectionChainRaw, searchOrder } from '../xref/sectionChain.ts';
 
 import { EditedObjects } from './editedObjects.ts';
+import { loadDocument } from './loadDocument.ts';
 import { heapEstimate, ObjectStore as ObjectStoreOutsideOperation, syntaxLength } from './objectStore.ts';
 import { currentMeter, withOperation } from './operation.ts';
 
@@ -1178,6 +1181,59 @@ describe('object store', () => {
     expect(store.resolve(200, 0)).toBe(first);
   });
 
+  it('keeps an object that its own parse added again at its earlier place, so that it is evicted before the objects its parse read', () => {
+    // Resolving in-file stream 3 reads its Length 26 from stream 102, whose DecodeParms 23 in stream 101 names stream 3 again, so the parse of 3 parses it a second time and adds it to the cache before 23 and 26.
+    const pdf = buildPdf([
+      {
+        xref: 'stream',
+        objects: [
+          { number: 3, body: '<< /Length 26 0 R >>\nstream\nabc endstream xyz\nendstream' },
+          { number: 200, body: '(filler)' },
+        ],
+        objectStreams: [
+          {
+            number: 101,
+            members: [
+              { number: 23, body: '<< >>' },
+              { number: 24, body: '(a)' },
+            ],
+            dictionary: '/DecodeParms 3 0 R',
+          },
+          {
+            number: 102,
+            members: [
+              { number: 26, body: '17' },
+              { number: 27, body: '(b)' },
+            ],
+            dictionary: '/DecodeParms 23 0 R',
+          },
+        ],
+      },
+    ]);
+    const parsed: Array<string> = [];
+    const context = {
+      ...contextOf([], { parsedObjectCacheBytes: 1500 }),
+      beforeRead: (read: SourceRead): undefined => {
+        parsed.push(`${read.kind} ${String(read.objectNumber)}`);
+      },
+    };
+    const source = new ByteSource(pdf.bytes);
+    const chain = readSectionChain(source, { startxref: lastSection(pdf.sections), shift: 0 }, context);
+    const store = new ObjectStore(source, ObjectIndex.fromSections(searchOrder(chain)), context);
+    const reads = [3, 200, 3, 23, 26].map(number => {
+      store.resolve(number, 0);
+      return parsed.splice(0);
+    });
+    // Object 200 evicts 3 alone, the oldest; parsing 3 again then evicts 23, and 26 stays cached.
+    expect(reads).toStrictEqual([
+      ['object 3', 'object 26', 'object 102', 'object-stream 102', 'object 23', 'object 101', 'object-stream 101', 'object 3'],
+      ['object 200'],
+      ['object 3'],
+      ['object 23'],
+      [],
+    ]);
+  });
+
   it('refuses an object stream whose in-use entry has a generation other than 0', () => {
     const pdf = buildPdf([{ xref: 'stream', objects: [], objectStreams: [{ number: 5, members: [{ number: 2, body: '(member)' }] }] }]);
     const location = pdf.offsets.get(5) ?? 0;
@@ -2017,5 +2073,50 @@ describe('cache hits', () => {
       [0, 0, 9, 1],
       [0, 0, 9, 1],
     ]);
+  });
+});
+
+describe('cache order through a public entry', () => {
+  // Shadings 100 and 102 share sampled function 101, whose Crypt filter takes its parameters from object 300 (ISO 32000-1:2008, 7.4.10), so drawing the second shading reads 101 from the cache, then 300, then joins the data of 101 again from the cache.
+  const pdf = buildPdf([
+    {
+      xref: 'classic',
+      trailer: '/Root 1 0 R',
+      objects: [
+        { number: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+        { number: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+        { number: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 3] /Resources << /Shading << /S1 100 0 R /S2 102 0 R >> >> /Contents 4 0 R >>' },
+        { number: 4, body: streamBody('', '1 1 2 1 re W n /S1 sh /S2 sh') },
+        { number: 100, body: '<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 4 0] /Function 101 0 R >>' },
+        { number: 102, body: '<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 3 0] /Function 101 0 R >>' },
+        {
+          number: 101,
+          body: streamBody('/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [8] /BitsPerSample 8 /Filter [/Crypt] /DecodeParms [300 0 R]', 'ABCDEFGH'),
+        },
+        { number: 300, body: `<< /Name /Identity /Padding (${'x'.repeat(100)}) >>` },
+        { number: 400, body: `(${'y'.repeat(100)})` },
+      ],
+    },
+  ]);
+  // Chunks of five bytes, so that the data of every stream spans several of them and is joined to be read whole.
+  const chunks = Array.from({ length: Math.ceil(pdf.bytes.length / 5) }, (_, index) => pdf.bytes.slice(index * 5, index * 5 + 5));
+
+  it('makes a joined stream joined again the most recently used, after the objects its filters read', () => {
+    const parsed: Array<number> = [];
+    const document = loadDocument(chunks, {
+      parsedObjectCacheBytes: 17_500,
+      beforeRead: read => {
+        parsed.push(read.objectNumber);
+      },
+    });
+    renderPage(document, 0, { size: { kind: 'resolution', pixelsPerInch: 72 } });
+    const rendering = parsed.splice(0);
+    // Adding object 400 evicts the least recently used objects until the cache fits its budget again.
+    document.read(pdfReference(400, 0));
+    const adding = parsed.splice(0);
+    document.read(pdfReference(101, 0));
+    document.read(pdfReference(300, 0));
+    // The second shading parses neither 101 nor 300 again; 101, used after 300, outlives 400's evictions, and 300 does not.
+    expect([rendering, adding, parsed]).toStrictEqual([[1, 2, 3, 4, 100, 101, 300, 102, 3], [400], [300]]);
   });
 });
