@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 
-import { PdfDictionaryEntries, nullEntriesOf, parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
+import { PdfDictionaryEntries, entryNamed, forEachEntry, nullEntriesOf, parsedDictionaryEntries } from './pdfDictionaryEntries.ts';
 import { pdfInteger } from './pdfObject.ts';
 
 const bytes = (name: string): Uint8Array => new TextEncoder().encode(name);
@@ -119,6 +119,22 @@ describe('properties', () => {
   const byName = (observation: Observation): Observation => ({
     ...observation,
     entries: observation.entries.toSorted(([left], [right]) => left.localeCompare(right)),
+  });
+
+  it('reads an entry by the spelling of its name as get reads it by its bytes, and visits the entries entries() yields in its order', () => {
+    fc.assert(
+      fc.property(fc.array(fc.oneof(set, remove, setNull), { maxLength: 12 }), operations => {
+        const entries = apply(operations);
+        const visited: Array<[string, PdfDirectObject]> = [];
+        forEachEntry(entries, (name, value) => {
+          visited.push([new TextDecoder().decode(name), value]);
+        });
+        expect([names.map(name => entryNamed(entries, name)), visited]).toStrictEqual([
+          names.map(name => entries.get(bytes(name))),
+          [...entries.entries()].map(([name, value]) => [new TextDecoder().decode(name), value]),
+        ]);
+      }),
+    );
   });
 
   // A Map keeps first-insertion order, keeps a replaced key in place and forgets a deleted key's position, which is the order a rewritten dictionary keeps.

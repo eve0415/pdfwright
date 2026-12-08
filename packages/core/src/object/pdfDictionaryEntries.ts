@@ -19,6 +19,12 @@ let nullAt: (entries: PdfDictionaryEntries, nameBytes: Uint8Array) => boolean = 
 // Reads an instance's count of stored keys, null entries included.
 let storedCount: (entries: PdfDictionaryEntries) => number = () => 0;
 
+// Reads the value an instance stores under the name whose bytes are the code units of a string, each from U+0000 to U+00FF.
+let valueNamed: (entries: PdfDictionaryEntries, name: string) => PdfDirectObject | undefined = () => undefined;
+
+// Calls `visit` with each name an instance stores with a value other than null, uncopied, and with the value, in the order entries() yields them.
+let visitEntries: (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void) => void = () => undefined;
+
 // Parsed dictionaries that repeated a key, of which the last value is kept.
 const repeated = new WeakSet<PdfDictionaryEntries>();
 
@@ -35,6 +41,17 @@ export class PdfDictionaryEntries {
     nullCount = entries => entries.#nulls;
     nullAt = (entries, nameBytes) => entries.#nulls > 0 && entries.values.get(byteKey(nameBytes))?.value.kind === 'null';
     storedCount = entries => entries.values.size;
+    valueNamed = (entries, name) => {
+      const value = entries.values.get(name)?.value;
+      return value?.kind === 'null' ? undefined : value;
+    };
+    visitEntries = (entries, visit) => {
+      for (const { key, value } of entries.values.values()) {
+        if (value.kind !== 'null') {
+          visit(key, value);
+        }
+      }
+    };
   }
 
   constructor(entries: Iterable<readonly [Uint8Array, PdfDirectObject]> = []) {
@@ -124,4 +141,12 @@ export const cloneDictionaryShallow = (entries: PdfDictionaryEntries): PdfDictio
     repeated.add(copy);
   }
   return copy;
+};
+
+/** The value `get` reads under a name of ASCII characters, given as the string those characters spell rather than as its bytes, so that the name needs no encoding. Internal: not exported from the package. */
+export const entryNamed = (entries: PdfDictionaryEntries, asciiName: string): PdfDirectObject | undefined => valueNamed(entries, asciiName);
+
+/** Calls `visit` with each entry `entries()` yields, in the same order, the name given as the stored bytes rather than a copy, which `visit` must not change. Internal: not exported from the package. */
+export const forEachEntry = (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void): void => {
+  visitEntries(entries, visit);
 };
