@@ -144,7 +144,7 @@ export interface FontModel {
   readonly warnings: ReadonlyArray<FontWarning>;
   /**
    * The Unicode `cmap` subtable of the font's embedded TrueType program (FontFile2, ISO 32000-1:2008, Table 122), read on the first call; undefined for a font that embeds no such program.
-   * For a simple TrueType font the descriptor is the font's own, for a Type 0 font its CIDFontType2 descendant's.
+   * For a simple TrueType font the descriptor is the font's own, for a Type 0 font its CIDFontType2 descendant's. The program and its tables are kept by the font's cache, so the models of one key read at one object revision decode the program once between them.
    */
   readonly embeddedCmap: () => CmapReading | undefined;
   /** The glyph bounding boxes of the same embedded TrueType program, read on the first call; undefined for a font that embeds no such program. */
