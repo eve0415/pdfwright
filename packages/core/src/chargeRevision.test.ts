@@ -134,6 +134,7 @@ const expectedInputs = {
   evictedClipProgramSource: '7c6622058290c07e64bf9c43bf62f2252dfddac5d899dda9b5779235458acab0',
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
+  reloadedFontSource: '1c7228f4afdbddbaf5e0b1e49d1b52ec50b77c597af1ed18c9bcb2772422b9d4',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
   longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
   rowCacheMissesSource: 'b66fc483b4b60fde3d7a943ce0839e9ea67dd833a76fa2cc111583be1d00e78d',
@@ -237,6 +238,17 @@ const paintsSource = (): Uint8Array<ArrayBuffer> => {
     },
     { number: 17, body: streamBody('', glyphA) },
     { number: 18, body: streamBody('', glyphB) },
+  ]);
+};
+
+// A page whose text selects a font, then six fonts of 90,000 values each, which together count more than the content interpreter's font cache keeps, so that the cache drops the first font, and then the first font again, which the cache reads again and charges its counted bytes.
+const reloadedFontSource = (): Uint8Array<ArrayBuffer> => {
+  const pads = [11, 12, 13, 14, 15, 16];
+  const resources = `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`;
+  const content = `BT /A 10 Tf 10 10 Td (a) Tj ${pads.map(number => `/P${String(number)} 10 Tf (a) Tj`).join(' ')} /A 10 Tf (a) Tj ET`;
+  return onePage(resources, content, [
+    { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+    ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
   ]);
 };
 
@@ -1853,6 +1865,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     refusedShadingBuildSource: refusedShadingBuildSource(),
     clippedFillLimitSource: clippedFillLimitSource(),
     forwardedWarningsSource: forwardedWarningsSource(),
+    reloadedFontSource: reloadedFontSource(),
   };
   assert.deepEqual(
     await hashBytes(inputs),
@@ -1951,6 +1964,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     'walkPaints.wrongLength': charged(inputs.wrongLengthSource, document => walkPaints(document, 0, () => undefined)),
     'walkPaints.inlineFilter': charged(inputs.inlineSource, document => walkPaints(document, 0, () => undefined)),
     'extractText.clips': charged(text, document => extractText(document, 0)),
+    'extractText.reloadedFont': charged(inputs.reloadedFontSource, document => extractText(document, 0)),
     'listColorants.paints': charged(paints, document => listColorants(document)),
     'listFonts.text': charged(text, document => listFonts(document)),
     'placePage.paints': charged(paints, document => {

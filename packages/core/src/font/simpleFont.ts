@@ -157,8 +157,8 @@ export const simpleGlyphNames = ({ source, font, subtype, descriptor }: SimpleFo
   return { names, differences, glyphIndexNames, problems };
 };
 
-/** A simple font's width for each code in glyph space, undefined for a code whose width is unknown; the whole is undefined when the font gives no widths. */
-export type SimpleWidths = ((code: number) => number | undefined) | undefined;
+/** A simple font's width for each code in glyph space, undefined for a code whose width is unknown, and the number of Widths entries it keeps; the whole is undefined when the font gives no widths. */
+export type SimpleWidths = { readonly width: (code: number) => number | undefined; readonly entries: number } | undefined;
 
 /**
  * Widths from FirstChar, LastChar and Widths (Table 111): "For character codes outside the range FirstChar to LastChar, the value of MissingWidth from the FontDescriptor entry for this font shall be used"; for a Type 3 font "the width shall be 0" there (Table 112).
@@ -172,5 +172,5 @@ export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontIn
   const lastChar = numberOf(source.objects.deref(font.get(LAST_CHAR))) ?? Number.POSITIVE_INFINITY;
   const last = Math.min(lastChar, first + widths.length - 1);
   const outside = subtype === 'Type3' ? 0 : descriptor.missingWidth;
-  return code => (code >= first && code <= last ? (widths[code - first] ?? outside) : outside);
+  return { width: code => (code >= first && code <= last ? (widths[code - first] ?? outside) : outside), entries: widths.length };
 };

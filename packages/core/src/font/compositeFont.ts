@@ -98,21 +98,33 @@ export const cidMetrics = <T>(source: FontSource, value: PdfDirectObject | undef
   return new MappingTable(metrics);
 };
 
+/** A CIDFont's widths, and the number of ranges kept from W. */
+export interface CidWidths {
+  readonly width: (cid: number) => number;
+  readonly entries: number;
+}
+
 /** A CIDFont's width for a CID in glyph space: from W, else DW, whose "Default value: 1000" (Table 117). */
-export const cidWidths = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number) => number) => {
+export const cidWidths = (source: FontSource, descendant: PdfDictionaryEntries): CidWidths => {
   const table = cidMetrics(source, descendant.get(WIDTH_ARRAY), { size: 1, make: ([width = 0]) => width });
   const fallback = numberOf(source.objects.deref(descendant.get(DEFAULT_WIDTH))) ?? 1000;
-  return cid => table.find({ value: cid, length: 2 })?.metric ?? fallback;
+  return { width: cid => table.find({ value: cid, length: 2 })?.metric ?? fallback, entries: table.size };
 };
+
+/** A CIDFontType2 font's glyph indexes, and the decoded bytes of the stream they are read from. */
+export interface CidToGid {
+  readonly gid: (cid: number) => number;
+  readonly bytes: number;
+}
 
 /**
  * A CIDFontType2 font's glyph index for a CID (Table 117, CIDToGIDMap): the identity when the entry is absent or the name Identity; from a stream, "the glyph index for a particular CID value c shall be a 2-byte value stored in bytes 2 × c and 2 × c + 1, where the first byte shall be the high-order byte".
  * A CID past the end of the stream selects glyph 0. A map that cannot be read is returned as the reason.
  */
-export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number) => number) | string => {
+export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): CidToGid | string => {
   const value = source.objects.deref(descendant.get(CID_TO_GID_MAP));
   if (value === undefined || nameOf(value) === 'Identity') {
-    return cid => cid;
+    return { gid: cid => cid, bytes: 0 };
   }
   if (value.kind !== 'stream') {
     return 'the CIDToGIDMap entry is not the name Identity or a stream';
@@ -121,15 +133,21 @@ export const cidToGid = (source: FontSource, descendant: PdfDictionaryEntries): 
   if (typeof data === 'string') {
     return `the CIDToGIDMap stream cannot be decoded: ${data}`;
   }
-  return cid => (data[2 * cid] ?? 0) * 256 + (data[2 * cid + 1] ?? 0);
+  return { gid: cid => (data[2 * cid] ?? 0) * 256 + (data[2 * cid + 1] ?? 0), bytes: data.byteLength };
 };
+
+/** A CIDFont's writing mode 1 metrics, and the number of ranges kept from W2. */
+export interface CidVertical {
+  readonly vertical: (cid: number, w0: number) => VerticalMetrics;
+  readonly entries: number;
+}
 
 /**
  * A CIDFont's writing mode 1 metrics for a CID with horizontal width `w0`, in glyph space (ISO 32000-1:2008, 9.7.4.3): from W2, whose groups are "the vertical component of the vertical displacement vector w1 … followed by the horizontal and vertical components for the position vector v", else from DW2, "Default value: [ 880 −1000 ]" (Table 117), whose position vector's horizontal component "shall be half the glyph width".
  */
-export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries): ((cid: number, w0: number) => VerticalMetrics) => {
+export const cidVertical = (source: FontSource, descendant: PdfDictionaryEntries): CidVertical => {
   const table = cidMetrics(source, descendant.get(VERTICAL_ARRAY), { size: 3, make: ([w1 = 0, vx = 0, vy = 0]): VerticalMetrics => ({ w1, vx, vy }) });
   const defaults = numbersOf(source, descendant.get(DEFAULT_VERTICAL));
   const [vy, w1] = defaults?.length === 2 ? defaults : [880, -1000];
-  return (cid, w0) => table.find({ value: cid, length: 2 })?.metric ?? { w1: w1 ?? -1000, vx: w0 / 2, vy: vy ?? 880 };
+  return { vertical: (cid, w0) => table.find({ value: cid, length: 2 })?.metric ?? { w1: w1 ?? -1000, vx: w0 / 2, vy: vy ?? 880 }, entries: table.size };
 };

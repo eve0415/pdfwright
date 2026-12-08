@@ -40,7 +40,7 @@ describe('properties', () => {
         const read = widthsOf(`<<${entries}>>`, subtype);
         const outside = subtype === 'Type3' ? 0 : 250;
         const codes = Array.from({ length: 256 }, (_, code) => code);
-        expect(codes.map(code => read?.(code))).toStrictEqual(codes.map(code => (code >= first && code <= last ? widths[code - first] : outside)));
+        expect(codes.map(code => read?.width(code))).toStrictEqual(codes.map(code => (code >= first && code <= last ? widths[code - first] : outside)));
       }),
     );
   });
