@@ -75,6 +75,7 @@
     "renderPage.stroke": 1106,
     "renderPage.dashedStroke": 4347,
     "renderPage.thinStroke": 1440,
+    "renderPage.unevenThinStroke": 20469,
     "renderPage.segmentLimit": 1049165,
     "renderPage.flateRgbImage": 3892,
     "renderPage.reducedGrayImage": 10827,
