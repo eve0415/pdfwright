@@ -80,21 +80,21 @@ it.each([
     content: 'q 0.25 -1 1 0.1 50 90 cm BT /H 13 Tf [<002a> -35 <002a>] TJ ET Q BT /F 10 Tf 1 0.02 0.1 1 100 200 Tm [(AB) 24 (BA)] TJ ET',
     intended: '山山 ABBA',
     split: undefined,
-    expected: '73c960a1c489660b2e5fdd85a2284425b53d1691bf43005bf723d8fe2e945ca9',
+    expected: 'e72164618f6d4bd90af5a09e8c05058dda3a8d6c27cdcfc1dc7a95ca72a355bb',
   },
   {
     name: 'covers, clips and hidden optional content',
     content: 'q 10 18 9 13 re W n BT /F 10 Tf 10 20 Td (ABC) Tj ET Q 9 17 8 14 re f /OC /Hidden BDC BT /F 12 Tf 30 60 Td (Hidden) Tj ET EMC Mystery',
     intended: 'BC',
     split: undefined,
-    expected: '6713f00bda855b8eec842988abfc8f63fe1239df4ea2523f53d50435eb8a4c13',
+    expected: 'b6508643dc63a6040fb886dd5b467a56976e9cb42460461e30cc81fe013f7ef5',
   },
   {
     name: 'skewed and rotated vertical text with fractional offsets',
     content: 'BT /V 1 Tf 0.69 -0.79 -10 0.001 139.56 170.53 Tm <002a> Tj /V 11.7 Tf 0.6 0.8 -0.8 0.6 253.17 384.93 Tm <002a> Tj ET',
     intended: '山山',
     split: undefined,
-    expected: '44809db65331c1f0b959e5af4307dc7ab3b6de1000b42d0b35a21a4421cb9651',
+    expected: 'fbfac0002fbd86828944fd3c2a483d20acd88e88dd5c9b4d43725b2208fcb5bf',
   },
   {
     name: 'plain, escaped, nested and split literal strings',
@@ -104,7 +104,7 @@ it.each([
       ' (A\\\rB\\\r\nC\\\nD\rE\r\nF\nG)] TJ ET EMC',
     intended: 'Literal text',
     split: '(Across',
-    expected: 'ea3fbab63cab8b139ef964a8e4185dcbad5261d73097ebf1b5ac82cc456cb882',
+    expected: '30737b909d8915a4af34b2a4942e2c06b8e1870150a19899b7f003e3b2df1cab',
   },
 ])('preserves complete inspection results and charges for $name', async ({ content, intended, split, expected }) => {
   const document = fixture(content, split);

@@ -110,6 +110,13 @@ describe('simple fonts', () => {
     expect(font.warnings.map(warning => warning.code)).toStrictEqual(['widths-unknown']);
   });
 
+  it('reports unknown widths for a font whose Widths has an item that is not a number past the codes it can reach', () => {
+    const widths = [...Array.from({ length: 299 }, () => '500'), '/x'].join(' ');
+    const font = fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/FirstChar 0/Widths[${widths}]/FontDescriptor 11 0 R>>`, [descriptorObject(32)]);
+    expect(pick(glyphsOf(font, 'A'), 'width')).toStrictEqual([undefined]);
+    expect(font.warnings.map(warning => warning.code)).toStrictEqual(['widths-unknown']);
+  });
+
   it('takes the widths of a standard 14 font without Widths from its bundled metrics, by glyph name', () => {
     const helvetica = fontOf('<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[66/a1]>>>>');
     const symbol = fontOf('<</Type/Font/Subtype/Type1/BaseFont/Symbol>>');

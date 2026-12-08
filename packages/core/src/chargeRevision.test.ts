@@ -136,6 +136,7 @@ const expectedInputs = {
   evictedClipProvided: 'cc6606869778be90bcb6d775ecc16e793f5ca70081392aa34173cb5175a50252',
   forwardedWarningsSource: '10ee8a1364a343451a64e1f2e4af957af72bd98f2630867a589b09ec5d694136',
   keptFontEntriesSource: 'e63f7f225c9ef6ffed6bebec4291d346a337f0c23b94c47adc7f9488f39fcc8d',
+  cidWidthsSource: 'f7826f7265678b6b7a469cc3b707e940dd2d2ba5abcee3c7008ec3f554bf743d',
   longFilterNameSource: 'b909b117a8dbdf2fd7688c94ae0a725fd26b4d79e632cadfc14251955085c21e',
   rowCacheMissesSource: 'b66fc483b4b60fde3d7a943ce0839e9ea67dd833a76fa2cc111583be1d00e78d',
   nonNumberDecodeSource: 'fb565e8b3e7cd5f52f1cd6145e13ba145fd7a84a9c950cccdd7fd897e47cabfd',
@@ -1562,6 +1563,16 @@ const keptFontEntriesSource = (): Uint8Array<ArrayBuffer> => {
   );
 };
 
+// A Type 0 font with no program whose W has a c [ … ] group, a duplicate single for CID 2, two overlapping ranges and a group whose second entry is CID 65,536, which is not built, and whose W2 has a group of two entries and a range: 7 W entries and 3 W2 entries.
+const cidWidthsSource = (): Uint8Array<ArrayBuffer> =>
+  onePage('/Font<</F1 10 0 R>>', 'BT /F1 10 Tf 10 100 Td <0001000200030019FFFF> Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/Test/Encoding/Identity-H/DescendantFonts[11 0 R]>>' },
+    {
+      number: 11,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 1000/W[1[500 600 700] 2[650] 10 30 400 20 40 450 65535[800 900]]/W2[1[-1000 250 880 -900 300 800] 5 9 -950 500 880]>>',
+    },
+  ]);
+
 // An axial shading painted with sh inside a rectangular clip, whose Function is evaluated once for the one colour it is drawn in.
 const shadingSource = (): Uint8Array<ArrayBuffer> =>
   renderSource(
@@ -1782,6 +1793,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
     shadingSource: shadingSource(),
     repeatedShadingSource: repeatedShadingSource(),
     keptFontEntriesSource: keptFontEntriesSource(),
+    cidWidthsSource: cidWidthsSource(),
     longFilterNameSource: longFilterNameSource(),
     rowCacheMissesSource: rowCacheMissesSource(),
     nonNumberDecodeSource: nonNumberDecodeSource(),
@@ -1985,6 +1997,7 @@ it('pins the charge revision and the processed bytes of fixed inspections', asyn
       ).toBe(true);
     }),
     'extractText.clips': charged(text, document => extractText(document, 0)),
+    'extractText.cidWidths': charged(inputs.cidWidthsSource, document => extractText(document, 0)),
     'listColorants.paints': charged(paints, document => listColorants(document)),
     'listFonts.text': charged(text, document => listFonts(document)),
     'placePage.paints': charged(paints, document => {
