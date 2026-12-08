@@ -130,6 +130,13 @@ interface LoadContext {
   readonly warnings: Array<FontWarning>;
   // Reports bytes the model keeps, counted as FontCache describes: at load, and as the model grows.
   readonly held: (bytes: number) => void;
+  readonly retention: Retention;
+}
+
+// Whether the model's FontCache keeps it. When the cache drops the model it sets `kept` to false and calls each function in `onDrop`, which empties a store of glyphs the model keeps for reuse; the model then keeps no glyph beyond the string that shows it.
+interface Retention {
+  kept: boolean;
+  readonly onDrop: Array<() => void>;
 }
 
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
@@ -376,12 +383,17 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
     };
   };
   const glyphs: Array<FontGlyph | undefined> = [];
-  const glyphFor = (code: number): FontGlyph => {
-    let glyph = glyphs[code];
+  context.retention.onDrop.push(() => {
+    glyphs.length = 0;
+  });
+  const glyphFor = (store: Array<FontGlyph | undefined>, code: number): FontGlyph => {
+    let glyph = store[code];
     if (glyph === undefined) {
       glyph = glyphOf(code);
-      glyphs[code] = glyph;
-      context.held(SIMPLE_GLYPH_BYTES);
+      store[code] = glyph;
+      if (store === glyphs) {
+        context.held(SIMPLE_GLYPH_BYTES);
+      }
     }
     return glyph;
   };
@@ -401,7 +413,8 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
         if (string.length > maxGlyphs) {
           throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
         }
-        return { kind: 'glyphs', glyphs: [...string].map(code => glyphFor(code)) };
+        const store = context.retention.kept ? glyphs : [];
+        return { kind: 'glyphs', glyphs: [...string].map(code => glyphFor(store, code)) };
       },
     },
   };
@@ -498,10 +511,10 @@ const compositeGlyph = (parts: CompositeParts, code: CMapCode, valid: boolean): 
   };
 };
 
-// A glyph is kept in `cache` for reuse while it holds fewer than MAX_CACHED_CODES codes, each reported to `held`; past them a glyph is kept for the string alone.
+// A glyph is kept in `cache` for reuse while the model is kept and the cache holds fewer than MAX_CACHED_CODES codes, each reported to `held`; otherwise a glyph is kept for the string alone.
 const splitComposite = (
   parts: CompositeParts,
-  { cache, held }: { readonly cache: Map<string, FontGlyph>; readonly held: (bytes: number) => void },
+  { cache, held, retention }: { readonly cache: Map<string, FontGlyph>; readonly held: (bytes: number) => void; readonly retention: Retention },
   input: { readonly string: Uint8Array; readonly codespace: CodespaceBudget; readonly maxGlyphs: number },
 ): Array<FontGlyph> => {
   const { string, codespace, maxGlyphs } = input;
@@ -516,7 +529,7 @@ const splitComposite = (
     let glyph = cache.get(key) ?? uncached?.get(key);
     if (glyph === undefined) {
       glyph = compositeGlyph(parts, code, valid);
-      if (cache.size < MAX_CACHED_CODES) {
+      if (retention.kept && cache.size < MAX_CACHED_CODES) {
         cache.set(key, glyph);
         held(COMPOSITE_GLYPH_BYTES);
       } else {
@@ -603,7 +616,10 @@ const compositeModel = (context: LoadContext, loaded: Loaded): ModelParts => {
     context.held((widths?.entries ?? 0) * METRIC_BYTES + (vertical?.entries ?? 0) * VERTICAL_METRIC_BYTES);
     parts = { cmap: result.cmap, toUnicode: loaded.toUnicode, widths: widths?.width, vertical: vertical?.vertical, gids, ucs2 };
   }
-  const cache = { cache: new Map<string, FontGlyph>(), held: context.held };
+  const cache = { cache: new Map<string, FontGlyph>(), held: context.held, retention: context.retention };
+  context.retention.onDrop.push(() => {
+    cache.cache.clear();
+  });
   const descriptorDictionary = descendant === undefined ? undefined : readDescriptor(source, descendant.dictionary).dictionary;
   const kept = descendant?.subtype === 'CIDFontType2' ? descriptorDictionary : undefined;
   const writingMode = writingModeOf(result, encodingName);
@@ -698,14 +714,14 @@ interface Counted {
  *
  * The cache keeps models up to MAX_FONT_CACHE_BYTES counted bytes, dropping the least recently read first; a read of a kept font makes it the most recent. A model's counted bytes are a fixed amount for its kind, 4,096 for a simple font and 2,048 for a Type 0 font, plus what the model keeps of the dictionaries it holds (the font dictionary, the descendant CIDFont, the CharProcs dictionary and a TrueType descriptor, walked once without following references), its Widths and W and W2 entries, a CIDToGIDMap's decoded bytes, and as it grows each glyph it keeps, each Type 3 procedure it summarises and a TrueType program it decodes and keeps.
  * Measured on Node 26 with the document's cache of parsed objects off, the bytes a model holds for each byte counted were at most: 0.95 for a simple font with Type, Subtype and BaseFont, which counts 4,891 bytes, so 3,430 such fonts fit, and 0.88 with its 256 glyphs kept; 0.84 for one whose Encoding has 256 Differences beside 256 Widths; 0.74 for a Type 0 font, 0.90 with 16,384 codes kept and a ToUnicode CMap; 0.77 for a Type 3 font with 256 procedures summarised, 0.92 for one of 32,769 CharProcs entries; 1.02 for a CIDFontType2 font whose program is kept with its glyph boxes and cmap read, 1.00 for a simple TrueType font; 0.88 for W2 and 0.76 for W and Widths entries; and 1.00 for a font dictionary holding unread entries: arrays of up to 99,000 values, 10,000 entries, strings up to 1,000,000 bytes, and empty or small arrays and dictionaries nested in it. A cmap's index from glyph to characters, which only text matching builds, after the call, is not counted.
- * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model; a model dropped while the content still draws with it is no longer counted as it grows.
+ * A model that grows past the bound drops other models, least recent first, and never itself, so the cache holds at most MAX_FONT_CACHE_BYTES plus its largest model. A model dropped while the content still draws with it, from a saved graphics state, an enclosing content stream or a text clip, empties the glyphs it kept and from then on keeps a glyph for the string that shows it alone, making it again, at no charge, for each string; it keeps the Type 3 procedure summaries it read, since reading a procedure again is charged, and grows uncounted only by a summary for each further glyph name it shows, at most one for each of its 256 codes, and by a TrueType program it decodes.
  * A dropped font read again is loaded again, its counted bytes from when it was dropped charged to the running operation first; a first read charges only what loading charges. Its glyphs, widths and warnings are those of the first load unless the document's objects changed in between, in which case it reads the changed objects, as every read of an object does, while the CMaps it uses stay as first resolved.
  */
 export class FontCache {
   private readonly source: FontSource;
   private readonly cmaps: CMapResolver;
   // In order of use, least recent first.
-  private readonly fonts = new Map<string, { readonly model: FontModel; readonly counted: Counted }>();
+  private readonly fonts = new Map<string, { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention }>();
   // The counted bytes of each dropped font when it was dropped, charged if it is read again.
   private readonly dropped = new Map<string, number>();
   private bytes = 0;
@@ -735,8 +751,9 @@ export class FontCache {
         this.drop(key);
       }
     };
-    const model = loadFont({ source: this.source, cmaps: this.cmaps, warnings: [], held }, value, key);
-    this.fonts.set(key, { model, counted });
+    const retention: Retention = { kept: true, onDrop: [] };
+    const model = loadFont({ source: this.source, cmaps: this.cmaps, warnings: [], held, retention }, value, key);
+    this.fonts.set(key, { model, counted, retention });
     this.bytes += counted.bytes;
     this.drop(key);
     return model;
@@ -744,7 +761,7 @@ export class FontCache {
 
   // Drops the least recently read models other than `key` until the counted bytes are within the bound.
   private drop(key: string): void {
-    for (const [oldest, { counted }] of this.fonts) {
+    for (const [oldest, { counted, retention }] of this.fonts) {
       if (this.bytes <= MAX_FONT_CACHE_BYTES) {
         return;
       }
@@ -752,6 +769,10 @@ export class FontCache {
         this.fonts.delete(oldest);
         this.bytes -= counted.bytes;
         this.dropped.set(oldest, counted.bytes);
+        retention.kept = false;
+        for (const empty of retention.onDrop) {
+          empty();
+        }
       }
     }
   }
