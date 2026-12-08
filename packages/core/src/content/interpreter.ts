@@ -535,7 +535,7 @@ export interface InterpretOptions extends InterpretHandlers {
    * The decoded bytes of form, pattern cell and annotation content the page keeps at once for later draws of the same stream, from its second decode until the call ends or an edit of the document's objects drops it; content that would take the kept bytes past it is decoded again at each draw instead. Such a draw charges what a draw of kept content charges, and beside it what parsing the objects its Filter and DecodeParms name costs when the document's cache has dropped them. Absent, kept content is bounded by `maxContentBytes` alone.
    */
   readonly maxKeptContentBytes?: number;
-  /** Maximum glyphs text-show events may deliver for a page; default 1,000,000. */
+  /** The glyphs the page may show, counting the text of a form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance each time it runs, although text-show events do not deliver the text of a glyph procedure; past it ResourceLimitError `max-glyphs` is thrown. Default 1,000,000. */
   readonly maxGlyphs?: number;
   /** The reader that decides which optional content is hidden, shared between the pages of one inspection; `ignore`, the default, hides nothing, as a reader without optional content support draws everything (ISO 32000-1:2008, 8.11.3.1, NOTE 5). */
   readonly optionalContent?: OptionalContent | 'ignore';

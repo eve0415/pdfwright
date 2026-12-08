@@ -31,6 +31,7 @@ See [a cap on one call](../packages/core/README.md#a-cap-on-one-call).
 The inspection functions bound content interpretation as follows.
 
 - A form, tiling pattern cell, Type 3 glyph procedure, soft-mask group or annotation appearance counts against `maxOperations` and `maxContentBytes` each time it is drawn, except a draw of a form that `walkPaints` with `forms: 'once-per-state'` skips, which counts only its `Do` operation.
+- The glyphs a page shows count against `maxGlyphs` in the same way, those a Type 3 glyph procedure shows included, although `extractText` does not extract them.
 - A form, soft-mask group or annotation appearance also counts against `maxProcessedBytes` what decoding its data charges each time it is drawn, although a page usually decodes it for its first two draws only ([processed bytes](../packages/core/README.md#processed-bytes) lists the exceptions).
 
 | Limit                                               |      Value | Configurable by   | Error                |
@@ -45,7 +46,7 @@ The inspection functions bound content interpretation as follows.
 | CMap definitions and array destinations             |     65,536 | Fixed             | `ResourceLimitError` |
 | Definitions across a resolved `usecmap` chain       |     65,536 | Fixed             | `ResourceLimitError` |
 | CMap codespace checks per page                      | 10,000,000 | Fixed             | `ResourceLimitError` |
-| Glyphs extracted per page                           |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
+| Glyphs shown per page                               |  1,000,000 | `maxGlyphs`       | `ResourceLimitError` |
 | `matchText` comparisons and search steps            |  2,000,000 | Fixed             | `ResourceLimitError` |
 | Opaque-rectangle comparisons per page               |  4,000,000 | Fixed             | `ResourceLimitError` |
 | TrueType format 14 variation entries                |     16,384 | Fixed             | `ResourceLimitError` |
