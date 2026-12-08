@@ -3,6 +3,7 @@
  *
  * - `fillRules` fills a star and two nested squares wound the same way under the nonzero and even-odd rules.
  * - `strokes` strokes open polylines with each cap and join, a dashed curve with round caps, and a filled and stroked rectangle.
+ * - `thinStrokes` strokes a line of 0.001 point, a rectangle of width 0, a dashed circle of 0.001 point with round caps, and two lines of width 0.05 under a matrix that scales x by 100 and y by 0.1.
  * - `clips` fills inside a rectangular clip, a curved clip and the clip of two TrueType glyphs in render mode 7.
  * - `trueTypeText`, `cffText` and `type3Text` show glyphs of an embedded TrueType font, an embedded CFF font, and Type 3 glyph sets with `d0` and `d1`.
  * - `colourSpaces` fills in DeviceCMYK, an Indexed space, a Separation space, DeviceGray and DeviceRGB.
@@ -21,4 +22,4 @@
  *
  * Raise this revision whenever identical input and options produce different pixels or PNG bytes, including when correcting the output.
  */
-export const RENDER_REVISION: number = 3;
+export const RENDER_REVISION: number = 4;

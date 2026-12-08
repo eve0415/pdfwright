@@ -15,6 +15,7 @@ const revisionMessage = 'Raise RENDER_REVISION and record the new hashes when a 
 const expectedInputs = {
   fillRules: '8487a68e566ed519535437b9ad17f98ec448b0e3926ccf53459546de62dd1b81',
   strokes: 'c4b1cf936a592ba48d92e5bce96eaa8fa839d4eb3d65e58310c3e20696d765a9',
+  thinStrokes: '8d923ae6b2d482ca048f796262ff45db8cd0bd5375979fd3a63bfc3955dbf7a7',
   clips: '8f77221744a48409aa659451091671efac6a9dceb13be05daa9b1c5115d3382a',
   trueTypeText: 'c1022f88cefc348dad4d3956acaf27c8a70c389eb24fba0b326ece7610150a7b',
   cffText: '635351b58ac581e77e56febdb793106e8fbeb99bb43419d2ad67cd00f5789300',
@@ -75,6 +76,19 @@ const strokes = (): Uint8Array<ArrayBuffer> =>
       ),
       '1.5 w 1 J 0 j [4 2 1 2] 1.5 d 0.7 0.1 0.3 RG 4 28 m 20 46 36 22 56 40 c S',
       '[] 0 d 0 j 2 w 0.9 0.8 0.1 rg 0.2 0.5 0.2 RG 40 26 14 9 re B',
+    ].join(' '),
+  );
+
+// Strokes thinner than a device pixel, each drawn one pixel across at least: a slanted line of 0.001 point, a rectangle of width 0, a dashed circle of 0.001 point with round caps, and under a matrix that scales x by 100 and y by 0.1 two lines of width 0.05, whose pen is 5 points across along x and 0.005 along y, so that it is widened along y only: the line running along x is one pixel thick and the line running along y 5 points thick.
+const thinStrokes = (): Uint8Array<ArrayBuffer> =>
+  pagePdf(
+    '/MediaBox[0 0 60 44]',
+    '',
+    [
+      '0.1 0.2 0.7 RG 0.001 w 4 4 m 56 8 l S',
+      '0 w 0.7 0.1 0.3 RG 4 12 20 8 re S',
+      '0.001 w 1 J [3 2] 0 d 0.1 0.5 0.2 RG 51 18 m 51 21.9 47.9 25 44 25 c 40.1 25 37 21.9 37 18 c 37 14.1 40.1 11 44 11 c 47.9 11 51 14.1 51 18 c S',
+      'q 100 0 0 0.1 0 0 cm [] 0 d 0 J 0.05 w 0.9 0.5 0.1 RG 0.06 300 m 0.4 300 l S 0.5 320 m 0.5 400 l S Q',
     ].join(' '),
   );
 
@@ -382,6 +396,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
   const inputs = {
     fillRules: fillRules(),
     strokes: strokes(),
+    thinStrokes: thinStrokes(),
     clips: clips(),
     trueTypeText: trueTypeText(),
     cffText: cffText(),
