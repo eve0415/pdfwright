@@ -68,9 +68,10 @@ const symbols = new Map([
   ['R', [255, 0, 0, 255]],
   ['B', [0, 0, 255, 255]],
   ['Y', [255, 255, 0, 255]],
+  ['p', [128, 128, 128, 255]],
 ]);
 
-// One letter for each pixel, rows top to bottom: `g` the green ground, `R` red, `B` blue and `Y` yellow, each opaque.
+// One letter for each pixel, rows top to bottom: `g` the green ground, `R` red, `B` blue, `Y` yellow and `p` the flat grey of a coloured tiling pattern, each opaque.
 const grid = (...rows: ReadonlyArray<string>): Array<number> =>
   rows.flatMap(row =>
     Array.from(row).flatMap(symbol => {
@@ -417,6 +418,72 @@ describe('the warnings of a paint left out', () => {
       );
     }
   });
+});
+
+describe('paints decided from their pattern, their own space or the text they are shown in', () => {
+  // M sets Multiply, a blend mode the renderer approximates, which a paint drawn, or decided only as its space is resolved, warns of with transparency-approximated; a paint whose every part is left out before it is drawn warns of nothing. U is a Pattern space over Spot written in it.
+  const resources = `/ColorSpace<<${COLOUR_SPACES}/U[/Pattern ${SPOT}]>>/ExtGState<</M<</BM/Multiply>>>>/Font<</T0 160 0 R>>/Pattern<</T 110 0 R/H 111 0 R>>`;
+  const objects = [
+    ...type3(160, '400 0 0 0 400 400 d1 0 0 400 400 re f', ''),
+    tiling(110),
+    {
+      number: 111,
+      body: `<</PatternType 2/Shading<</ShadingType 2/ColorSpace ${SPOT}/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[0.4]/C1[1]/N 1>>/Extend[true true]>>>>`,
+    },
+  ];
+  const NOTHING = { rgba: grid('gggggggggg', 'gggggggggg', 'gggggggggg', 'gggggggggg', 'gggggggggg', 'gggggggggg'), warnings: [] };
+
+  it.each([
+    ['a stroke in a named Separation', '/S CS 1 SCN 1 w 1 1 3 4 re S'],
+    ['a fill in an uncoloured tiling pattern painted in a named Separation', '/U cs 1 /T scn 1 1 3 4 re f'],
+    ["a d1 glyph shown in a shading pattern whose shading's ColorSpace is a named Separation", shownType3('T0', '/Pattern cs /H scn', 1)],
+  ] as const)('leaves out %s before it is drawn, warning of nothing under a blend mode', (_paint, paint) => {
+    expect(outcome({ content: `${GROUND} /M gs ${paint}`, resources, objects }, ['Spot'])).toStrictEqual(NOTHING);
+    expect(outcome({ content: `${GROUND} /M gs ${paint}`, resources, objects }).warnings.map(warning => warning.kind)).toContain('transparency-approximated');
+  });
+
+  it('draws a d1 glyph shown in a coloured tiling pattern in a Pattern space over a named Separation in its flat grey, as without the option', () => {
+    // A coloured tiling pattern paints in no colorant, whatever the Pattern space's underlying space; the glyph covers columns 1 to 4 of rows 1 to 4.
+    const spec = {
+      content: `${GROUND} ${shownType3('T0', '/U cs 1 /T scn', 1)}`,
+      resources,
+      objects: [...type3(160, '400 0 0 0 400 400 d1 0 0 400 400 re f', ''), colouredTiling(110)],
+    };
+    const expected = { rgba: grid('gggggggggg', 'gppppggggg', 'gppppggggg', 'gppppggggg', 'gppppggggg', 'gggggggggg'), kinds: ['pattern-approximated'] };
+    for (const names of [['Spot'], undefined]) {
+      const { rgba, warnings } = outcome(spec, names);
+      expect({ rgba, kinds: warnings.map(warning => warning.kind) }).toStrictEqual(expected);
+    }
+  });
+
+  it.each([
+    ['0, fill', 0],
+    ['1, stroke', 1],
+    ['2, fill and stroke', 2],
+  ])(
+    'leaves out text in render mode %s inside a d1 glyph shown in a colour whose colorant name is an indirect object, without reading its font',
+    (_mode, mode) => {
+      // X, object 102, is a Separation space whose colorant name is object 125, Spot, so the glyph is decided as its procedure's paints resolve the text's fill colour; drawn, the Helvetica text inside it, which embeds no program, raises font-not-drawn.
+      const spec = {
+        content: `${GROUND} ${shownType3('T0', '/X cs 1 scn', 1)}`,
+        resources: '/ColorSpace<</X 102 0 R>>/Font<</T0 160 0 R>>',
+        objects: [
+          ...type3(
+            160,
+            `400 0 0 0 400 400 d1 BT /F2 400 Tf ${String(mode)} Tr 0 0 Td (A) Tj ET`,
+            '/Font<</F2<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>',
+          ),
+          { number: 102, body: '[/Separation 125 0 R/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]' },
+          { number: 125, body: '/Spot' },
+        ],
+      };
+      expect(outcome(spec, ['Spot'])).toStrictEqual({
+        rgba: grid('gggggggggg', 'gggggggggg', 'gggggggggg', 'gggggggggg', 'gggggggggg', 'gggggggggg'),
+        warnings: [],
+      });
+      expect(outcome(spec).warnings.map(warning => warning.kind)).toStrictEqual(['font-not-drawn']);
+    },
+  );
 });
 
 describe('coloured tiling patterns in a Pattern space over a named space', () => {
