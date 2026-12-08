@@ -151,7 +151,7 @@ export interface FontModel {
   readonly embeddedGlyphBounds: () => GlyphBoundsReading | undefined;
   /**
    * The text the font's ToUnicode CMap maps a glyph's code to, or undefined when it maps none (ISO 32000-1:2008, 9.10.3).
-   * The text is built on the first call for each distinct code and kept with the model, which is read for one call, so the glyphs hold none and a caller that never asks builds none; the first call charges the running operation's meter before building it, and throws OperationScopeError outside one.
+   * The text is looked up on the first call for each distinct code and kept with the model, which is read for one call, so the glyphs hold none; the text of a string destination is built then, so a caller that never asks builds none, while the strings of a bfrange array destination are decoded when the CMap is parsed. The first call for a mapped code charges the running operation's meter before building its text, and throws OperationScopeError outside one.
    */
   readonly toUnicodeText: (glyph: FontGlyph) => string | undefined;
   /** Splits a shown string into its codes, checking maxGlyphs before each glyph is appended and counting a composite font's codespace checks in `codespace`, the count of the page. */
