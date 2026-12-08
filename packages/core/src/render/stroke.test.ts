@@ -111,9 +111,16 @@ it('draws zero-length dashes using the direction of the underlying segment', () 
   expect(stroke(line, { width: 2, cap: 'butt', dash: [0, 2] })).toStrictEqual(draw(path()));
 });
 
-it('renders a one-pixel hairline and ignores coincident points along a stroke', () => {
+it('renders a line one pixel wide and ignores coincident points along a stroke', () => {
   const line = subpath(p(2, 3), p(2, 3), p(6, 3), p(6, 3));
-  expect(stroke(line, { width: 0 })).toStrictEqual(draw(path(box(2, 2.5, 6, 3.5))));
+  expect(stroke(line, { width: 1 })).toStrictEqual(draw(path(box(2, 2.5, 6, 3.5))));
+});
+
+// The stroker takes the width it is given: widening a pen thinner than a pixel is decided where the stroke is mapped to the page.
+it('strokes a width of 0 as a pen of no width, which covers nothing', () => {
+  const line = subpath(p(2, 3), p(6, 3));
+  expect(stroke(line, { width: 0 })).toStrictEqual(draw(path()));
+  expect(stroke(line, { width: 0, cap: 'square', dash: [1, 1] })).toStrictEqual(draw(path()));
 });
 
 it('paints a degenerate subpath as a circle for round caps and skips a lone move', () => {

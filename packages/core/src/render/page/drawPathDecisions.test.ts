@@ -90,9 +90,11 @@ describe('the cull of strokes beyond the guard box', () => {
     { side: 'top', at: (value: string) => `2 ${value} m 4 ${value} l` },
     { side: 'bottom', at: (value: string) => `2 ${value} m 4 ${value} l` },
   ] as const;
-  // How far past the guard side the line lies, with the stroke's line state, in a distance that is drawn and in one that is culled: a hairline reaches 0.5, so a line exactly 0.5 past the side is drawn; a 2 wide line with the default miter limit 10 reaches 10; a 2 wide line with a round join, or a miter limit under √2, reaches √2 = 1.4142, which 1.4 is inside and 1.5 beyond.
+  // How far past the guard side the line lies, with the stroke's line state, in a distance that is drawn and in one that is culled: a pen thinner than a pixel reaches as a pen one pixel across does, 0.5 × 10 = 5 with the default miter join and limit 10, and 0.5 × √2 = 0.7071 with a round join, which 0.6875 is inside and 0.75 beyond; a 2 wide line with the default miter limit 10 reaches 10; a 2 wide line with a round join, or a miter limit under √2, reaches √2 = 1.4142, which 1.4 is inside and 1.5 beyond.
   const KINDS = [
-    { kind: 'a hairline', state: '0 w', drawn: 0.5, culled: 0.5625 },
+    { kind: 'a hairline', state: '0 w', drawn: 5, culled: 5.0625 },
+    { kind: 'a line 0.001 wide', state: '0.001 w', drawn: 5, culled: 5.0625 },
+    { kind: 'a hairline with a round join', state: '0 w 1 j', drawn: 0.6875, culled: 0.75 },
     { kind: 'a 2 wide miter join under the default limit', state: '2 w', drawn: 10, culled: 10.0625 },
     { kind: 'a 2 wide round join', state: '2 w 1 j', drawn: 1.4, culled: 1.5 },
     { kind: 'a 2 wide miter join under a limit of 1', state: '2 w 1 M', drawn: 1.4, culled: 1.5 },
