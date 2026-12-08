@@ -3,12 +3,15 @@ import type { TestPage } from '../testing/textPdf.ts';
 import type { DrawClip, DrawEvent, DrawShape, InterpretOptions, PaintEvent, TextShowEvent } from './interpreter.ts';
 import type { RawPath } from './rawPath.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { internalsOf } from '../document/documentInternals.ts';
 import { loadDocument } from '../document/loadDocument.ts';
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { InvalidArgumentError } from '../error/invalidArgumentError.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
+import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
+import { pdfArray, pdfDictionary, pdfInteger, pdfName, pdfReference } from '../object/pdfObject.ts';
 import { renderPage } from '../render/renderPage.ts';
 import { inOperation } from '../testing/inOperation.ts';
 import { latin1Text, streamBody } from '../testing/pdfBuilder.ts';
@@ -277,7 +280,163 @@ describe('paths', () => {
   });
 });
 
+const strokeAt = (y: number): string => `0 ${String(y)} m 19 ${String(y)} l S`;
+
 describe('stroke state', () => {
+  it('reads each direct dash pattern once and shares it across saved states and resource aliases', () => {
+    using entries = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+    const stroke = '0 0 m 16 0 l S';
+    const { events } = drawRun(
+      {
+        content: `q /A gs ${stroke} q /A gs ${stroke} /B gs ${stroke} /Alias gs ${stroke} Q ${stroke} /C gs ${stroke} /C gs ${stroke} Q`,
+        resources: '/ExtGState<</A<</D[[2 5]1]>>/B 110 0 R/Alias 110 0 R/C<</D[[4 111 0 R]3]>>>>',
+      },
+      [
+        { number: 110, body: '<</D[[3 7]2]>>' },
+        { number: 111, body: '9' },
+      ],
+    );
+    const lines = paints(events).map(({ event }) => event.state.line);
+    const [first, second, third, fourth, , sixth, seventh] = lines;
+    expect(lines.map(({ dash, dashPhase }) => [dash, dashPhase])).toStrictEqual([
+      [[2, 5], 1],
+      [[2, 5], 1],
+      [[3, 7], 2],
+      [[3, 7], 2],
+      [[2, 5], 1],
+      [[4, 9], 3],
+      [[4, 9], 3],
+    ]);
+    expect([first?.dash === second?.dash, third?.dash === fourth?.dash, Object.isFrozen(first?.dash), Object.isFrozen(third?.dash)]).toStrictEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(sixth?.dash).toBe(seventh?.dash);
+    expect(entries.mock.calls.filter(([name]) => latin1Text(name) === 'D')).toHaveLength(4);
+  });
+
+  it('shares the dash array when an indirect ExtGState is parsed again', () => {
+    const bytes = textPdfBytes({
+      pages: [{ content: '/A Do /B Do /A Do', resources: '/XObject<</A 110 0 R/B 111 0 R>>' }],
+      objects: [
+        form(110, '/BBox[0 0 30 20]/Resources<</ExtGState<</D 112 0 R>>>>', '/D gs 0 5 m 15 5 l S'),
+        form(111, '/BBox[0 0 30 20]/Resources<</ExtGState<</D 113 0 R>>>>', '/D gs 0 10 m 15 10 l S'),
+        { number: 112, body: '<</D[[2 5]1]>>' },
+        { number: 113, body: '<</D[[3 7]2]>>' },
+      ],
+    });
+    const reads: Array<number> = [];
+    const document = loadDocument(bytes, {
+      parsedObjectCacheBytes: 0,
+      beforeRead: read => {
+        if (read.kind === 'object' && (read.objectNumber === 112 || read.objectNumber === 113)) {
+          reads.push(read.objectNumber);
+        }
+      },
+    });
+    const parts = internalsOf(document);
+    if (parts === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const events: Array<DrawEvent> = [];
+    withOperation([document], parts, () =>
+      interpretPage(parts, 0, {
+        draw: event => {
+          events.push(event);
+        },
+      }),
+    );
+    const lines = paints(events).map(({ event }) => event.state.line);
+    const [first, , last] = lines;
+    expect({ reads, lines: lines.map(({ dash, dashPhase }) => [dash, dashPhase]), shared: first?.dash === last?.dash }).toStrictEqual({
+      reads: [112, 113, 112],
+      lines: [
+        [[2, 5], 1],
+        [[3, 7], 2],
+        [[2, 5], 1],
+      ],
+      shared: true,
+    });
+  });
+
+  it('keeps the previous dash for malformed arrays and phases, and applies a later valid selection', () => {
+    const stroke = '0 0 m 16 0 l S';
+    const { events, result } = drawRun(
+      {
+        content: `/Good gs ${stroke} /Scalar gs ${stroke} /Lengths gs ${stroke} /Nonnumeric gs ${stroke} /Negative gs ${stroke} /Phase gs ${stroke} /OutOfRange gs ${stroke} /Extra gs ${stroke} /Zero gs ${stroke} /Solid gs ${stroke} /Good gs ${stroke}`,
+        resources:
+          '/ExtGState<</Good<</D[[2 5]1]>>/Scalar<</D 1>>/Lengths<</D[[-2 110 1 R]1]>>/Nonnumeric<</D[[3 /N]0]>>/Negative<</D[[3 -1]0]>>/Phase<</D[[2 5]/N]>>/OutOfRange<</D[[2 5]2147483648]>>/Extra<</D[[2 5]1 110 1 R]>>/Zero<</D[[0 0]1]>>/Solid<</D[[]3]>>>>',
+      },
+      [{ number: 110, body: '4' }],
+    );
+    const lines = paints(events).map(({ event }) => event.state.line);
+    const dashed = { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [2, 5], dashPhase: 1 };
+    expect({ lines, result }).toStrictEqual({
+      lines: [dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, { ...dashed, dash: [], dashPhase: 3 }, dashed],
+      result: {
+        complete: false,
+        warnings: Array.from({ length: 2 }, () => ({
+          code: 'content-unreadable',
+          detail: 'an object cannot be read: reference 110 1 R names generation 1, but the in-use entry has generation 0',
+        })),
+        operations: 44,
+        stopped: false,
+      },
+    });
+    expect(lines.at(-1)?.dash).toBe(lines[0]?.dash);
+  });
+
+  it.each([
+    { part: 'length', number: 111, replacement: pdfInteger(7), pattern: '[5 7] 1' },
+    { part: 'array', number: 112, replacement: pdfArray([pdfInteger(5)]), pattern: '[5] 1' },
+    { part: 'phase', number: 113, replacement: pdfInteger(3), pattern: '[5 2] 3' },
+    { part: 'entry', number: 114, replacement: pdfArray([pdfArray([pdfInteger(1), pdfInteger(4)]), pdfInteger(0)]), pattern: '[1 4] 0' },
+  ])('draws new dash values after editing the $part during rendering and sees a replaced ExtGState on the next render', ({ number, replacement, pattern }) => {
+    const font = 'BT /F 1 Tf 0 16 Td (A) Tj ET';
+    const resources = '/ExtGState<</Dash 110 0 R>>/Font<</F 101 0 R>>';
+    const content = `/Dash gs ${strokeAt(3)} ${font} /Dash gs ${strokeAt(9)} /Dash gs ${strokeAt(13)}`;
+    const bytes = textPdfBytes({
+      pages: [{ content, resources, mediaBox: '0 0 20 20' }],
+      objects: [
+        SIMPLE_FONT,
+        { number: 110, body: '<</D 114 0 R>>' },
+        { number: 111, body: '2' },
+        { number: 112, body: '[5 111 0 R]' },
+        { number: 113, body: '1' },
+        { number: 114, body: '[112 0 R 113 0 R]' },
+      ],
+    });
+    const document = loadDocument(bytes);
+    const size = { kind: 'fit', width: 20, height: 20 } as const;
+    const expected = (first: string, second: string, withProvider = false) =>
+      renderPage(
+        loadDocument(
+          textPdfBytes({
+            pages: [{ content: `${first} d ${strokeAt(3)} ${font} ${second} d ${strokeAt(9)} ${strokeAt(13)}`, resources, mediaBox: '0 0 20 20' }],
+            objects: [SIMPLE_FONT],
+          }),
+        ),
+        0,
+        withProvider ? { size, fontProvider: () => undefined } : { size },
+      );
+    const before = renderPage(document, 0, { size });
+    using entries = vi.spyOn(PdfDictionaryEntries.prototype, 'get');
+    const edited = renderPage(document, 0, {
+      size,
+      fontProvider: () => {
+        document.set(pdfReference(number, 0), replacement);
+        return undefined;
+      },
+    });
+    const next = pdfDictionary(new PdfDictionaryEntries([[pdfName('D').bytes, pdfArray([pdfArray([pdfInteger(3), pdfInteger(8)]), pdfInteger(0)])]]));
+    document.set(pdfReference(110, 0), next);
+    const after = renderPage(document, 0, { size });
+    expect([before, edited, after]).toStrictEqual([expected('[5 2] 1', '[5 2] 1'), expected('[5 2] 1', pattern, true), expected('[3 8] 0', '[3 8] 0')]);
+    expect(entries.mock.calls.filter(([name]) => latin1Text(name) === 'D')).toHaveLength(4);
+  });
+
   // 8.4.3 and Table 52; Table 58 for LW, LC, LJ, ML and D.
   it('carries w, J, j, M and d into each paint, ignores values outside their range, and restores them with Q', () => {
     const { events } = drawRun({ content: '0 0 m 1 0 l S 3 w 1 J 2 j 4.5 M [3 1] 0.5 d 0 0 m 1 0 l S q -1 w 5 J 3 j 0 M 0 0 m 1 0 l S Q 0 0 m 1 0 l S' });
