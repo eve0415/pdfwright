@@ -45,6 +45,8 @@ export class OmittedColorants {
   private revision: number;
   // Whether each colour space object a paint names, as it is written, is left out whole, held weakly; a parsed object is never changed in place, so an answer stays true for its object.
   private readonly settled = new WeakMap<PdfObject, boolean>();
+  // The same for each underlying space of a Pattern space an uncoloured tiling pattern paints in, read from the pattern, one level below the space the paint names.
+  private readonly settledBelow = new WeakMap<PdfObject, boolean>();
 
   /** `names` holds the colorant names' bytes, each at most 127 bytes; `document` gives the objects whose revision the resolver's names are read at. */
   constructor(names: ReadonlyArray<Uint8Array>, document: FontSource) {
@@ -123,7 +125,7 @@ export class OmittedColorants {
     const type = numberOf(inHand(pattern?.get(PATTERN_TYPE)));
     // ISO 32000-1:2008, 8.7.3.3: an uncoloured tiling pattern paints in the Pattern space's underlying space; 8.7.4.1: a shading pattern in its shading's ColorSpace; a coloured tiling pattern is drawn in a flat grey, in no colorant.
     if (type === 1) {
-      return numberOf(inHand(pattern?.get(PAINT_TYPE))) === 2 && space?.kind === 'array' && this.leftOutAt(inHand(space.items[1]), 1);
+      return numberOf(inHand(pattern?.get(PAINT_TYPE))) === 2 && space?.kind === 'array' && this.spaceLeftOut(inHand(space.items[1]), 1);
     }
     if (type === 2) {
       const shading = entriesOf(inHand(pattern?.get(SHADING)));
@@ -132,15 +134,16 @@ export class OmittedColorants {
     return false;
   }
 
-  // Whether a space a paint names is left out whole, kept for its object.
-  private spaceLeftOut(space: PdfObject | undefined): boolean {
+  // Whether a space a paint names, or, at `depth` 1, the underlying space of the Pattern space it names, is left out whole, kept for its object.
+  private spaceLeftOut(space: PdfObject | undefined, depth: 0 | 1 = 0): boolean {
     if (space?.kind !== 'array') {
       return false;
     }
-    let leftOut = this.settled.get(space);
+    const settled = depth === 0 ? this.settled : this.settledBelow;
+    let leftOut = settled.get(space);
     if (leftOut === undefined) {
-      leftOut = this.leftOutAt(space, 0);
-      this.settled.set(space, leftOut);
+      leftOut = this.leftOutAt(space, depth);
+      settled.set(space, leftOut);
     }
     return leftOut;
   }

@@ -247,17 +247,20 @@ describe('text', () => {
   });
 
   describe('in a Type 3 font', () => {
-    it('draws nothing of a d1 glyph shown in a named colour, and warns of the image it may not paint as without the option', () => {
-      // A d1 glyph is painted in the text's fill colour (ISO 32000-1:2008, 9.6.5), and an image that is not a mask is not drawn in one, with an image-damaged warning, in no colour, so it is never left out; each text has its own font and image, so that each warns of its own image.
-      const glyph = '400 0 0 0 400 400 d1 0 0 400 400 re f /Im Do';
-      const objects = [...type3(160, glyph, '/XObject<</Im 162 0 R>>'), ...type3(170, glyph, '/XObject<</Im 172 0 R>>')];
+    it('draws and warns of nothing in a d1 glyph shown in a named colour, the image it may not paint and a shading it paints in another colour included', () => {
+      // A d1 glyph is painted in the text's fill colour (ISO 32000-1:2008, 9.6.5), and an image that is not a mask is not drawn in one, with an image-damaged warning; each text has its own font and image, so that each warns of its own image. The shading Sh, object 112, is in Other.
+      const glyph = '400 0 0 0 400 400 d1 0 0 400 400 re f /Im Do q 0 0 100 100 re W n /Sh sh Q';
+      const objects = [
+        ...type3(160, glyph, '/XObject<</Im 162 0 R>>/Shading<</Sh 112 0 R>>'),
+        ...type3(170, glyph, '/XObject<</Im 172 0 R>>/Shading<</Sh 112 0 R>>'),
+        shading(112, '101 0 R'),
+      ];
       const resources = '/Font<</T0 160 0 R/T1 170 0 R>>';
       const spec = { content: `${GROUND} ${shownType3('T0', '/S cs 1 scn', 1)} ${shownType3('T1', '/O cs 1 scn', 6)}`, resources, objects };
       const twin = { content: `${GROUND} ${shownType3('T1', '/O cs 1 scn', 6)}`, resources, objects };
-      expect(outcome(spec).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (162 0 R)', 'image-damaged (172 0 R)']);
-      expect(outcome(twin).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (172 0 R)']);
-      expect(outcome(spec, ['Spot'])).toStrictEqual({ rgba: outcome(twin).rgba, warnings: outcome(spec).warnings });
-      expect(outcome(spec).rgba).not.toStrictEqual(outcome(twin).rgba);
+      expect(outcome(spec).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (162 0 R)', 'shading-approximated (112 0 R)', 'image-damaged (172 0 R)']);
+      expect(outcome(twin).warnings.map(kindAndObject)).toStrictEqual(['image-damaged (172 0 R)', 'shading-approximated (112 0 R)']);
+      expect(drawnBoth(spec, ['Spot'])).toStrictEqual(asTwin(twin));
     });
 
     it("decides each paint of a d0 glyph by its own colour, not the text's", () => {
@@ -612,8 +615,8 @@ describe('paints decided as their colour space is resolved', () => {
     expect(outcome(spec, ['Spot'])).toStrictEqual(unset);
   });
 
-  it("decides a shading that sh paints in a d1 glyph by the shading's own space, in which it is drawn", () => {
-    // The text is shown in Other, so the glyph's fill is drawn; the shading inside it is in Spot, and is left out.
+  it("decides a shading that sh paints in a d1 glyph shown in a colour not left out by the shading's own space, in which it is drawn", () => {
+    // The text is shown in Other, so the glyph's fill is drawn; the shading inside it is in X, whose colorant name Spot is an indirect object, and is left out as its space is resolved.
     const glyph = '400 0 0 0 400 400 d1 0 0 200 400 re f /Sh sh';
     const glyphResources = '/Shading<</Sh 112 0 R>>';
     const objects = [...indirect, ...type3(160, glyph, glyphResources)];

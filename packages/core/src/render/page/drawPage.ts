@@ -643,13 +643,15 @@ export class PageDrawer {
     }
   }
 
-  // Whether the colorants `omitColorants` names leave out every part a paint draws, decided from what the paint event holds alone (OmittedColorants.paintLeftOut), reading no object; false while a soft mask's group is drawn, whose frame draws the colorants (BufferFrame.colorants), since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. Each part is decided by the colour space the paint is drawn in: a path's or text's fill by its fill space and its stroke by its stroke space, or in a d1 glyph procedure, and the forms and glyph procedures it runs, by the text's fill colour, in which 9.6.5, Table 113 paints the glyph; a stencil mask by its fill space; an image by its own space, except in a d1 glyph procedure, which does not draw it; and a shading by its ColorSpace.
+  // Whether the colorants `omitColorants` names leave out every part a paint draws, decided from what the paint event holds alone (OmittedColorants.paintLeftOut), reading no object; false while a soft mask's group is drawn, whose frame draws the colorants (BufferFrame.colorants), since ISO 32000-1:2008, 11.7.3 makes no spot colorant available there. A path's or text's fill is decided by its fill space and its stroke by its stroke space, a stencil mask by its fill space, an image by its own space and a shading by its ColorSpace; in a d1 glyph procedure, and the forms and glyph procedures it runs, every paint is decided by the text's fill colour, in which 9.6.5, Table 113 paints the glyph.
   private leftOutAhead(event: PaintEvent, shape: DrawShape): boolean {
     const omit = this.parts.omitColorants;
     if (omit === undefined || this.parts.frames.frame.colorants === 'drawn') {
       return false;
     }
-    const d1 = event.context.colour === 'd1-glyph';
+    if (event.context.colour === 'd1-glyph') {
+      return omit.paintLeftOut(event.state.fill, 'unlisted');
+    }
     // A pattern's own space is decided by the space the content interpreter appended for it, which is the space it paints in.
     const listed = (index: number): boolean => {
       const use = event.colorSpaces[index];
@@ -668,16 +670,13 @@ export class PageDrawer {
       fills = FILLING_MODES.has(event.state.renderMode);
       strokeIndex = STROKING_MODES.has(event.state.renderMode) ? (fills ? 1 : 0) : undefined;
     } else {
-      return !(d1 && (event.kind === 'image' || event.kind === 'inline-image')) && listed(0);
+      return listed(0);
     }
     const fill = fills && listed(0);
     if (strokeIndex === undefined) {
       return fill;
     }
-    if (fills && !fill) {
-      return false;
-    }
-    return d1 ? fill || omit.paintLeftOut(event.state.fill, 'unlisted') : listed(strokeIndex);
+    return (!fills || fill) && listed(strokeIndex);
   }
 
   private dispatch(event: PaintEvent, shape: DrawShape, sequence: number): void {
