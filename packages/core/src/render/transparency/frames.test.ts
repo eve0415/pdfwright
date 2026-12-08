@@ -813,13 +813,16 @@ describe('paint colorants', () => {
     expect({ pushed, popped: scene.colours.paintColorants }).toStrictEqual({ pushed: 'drawn', popped: 'drawn' });
   });
 
-  it("restores the page's paint colorants when the frames are released", () => {
-    const scene = sceneOf({ paintColorants: 'drawn' });
+  it.each([
+    ['drawn', 'left-out'],
+    ['left-out', 'drawn'],
+  ] as const)("restores the page's paint colorants, %s, when the frames are released with %s set", (page, set) => {
+    const scene = sceneOf({ paintColorants: page });
     scene.begin(PAGE, 255);
     scene.begin(PAGE, 255);
-    scene.colours.paintColorants = 'left-out';
+    scene.colours.paintColorants = set;
     scene.frames.release();
-    expect(scene.colours.paintColorants).toBe('drawn');
+    expect(scene.colours.paintColorants).toBe(page);
   });
 });
 
