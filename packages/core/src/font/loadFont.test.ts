@@ -446,6 +446,23 @@ const bfcharStream = (...counts: ReadonlyArray<number>): string =>
 const IDENTITY_ORDERING = '/Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
 const identityType0 = (entries: string): string => `<</Type/Font/Subtype/Type0/BaseFont/Test${entries}/DescendantFonts[<<${IDENTITY_ORDERING}>>]>>`;
 
+// A Type 0 font whose Encoding and ToUnicode CMaps share the codespace ranges, the Encoding mapping by cidrange and the ToUnicode by two bfchar entries.
+const codeLengthsFont = (codespaces: string, encodingRanges: string, toUnicodeChars: string): FontModel =>
+  fontOf(identityType0('/Encoding 13 0 R/ToUnicode 12 0 R'), [
+    { number: 12, body: streamBody('', `${codespaces} 2 beginbfchar ${toUnicodeChars} endbfchar`) },
+    { number: 13, body: streamBody('', `${codespaces} 2 begincidrange ${encodingRanges} endcidrange`) },
+  ]);
+
+// Each glyph's ToUnicode text as its font gives it, read in order in one operation, with the processed bytes that read charged.
+const chargedReads = (...reads: ReadonlyArray<readonly [FontModel, FontGlyph | undefined]>): Array<[string | undefined, number]> =>
+  inOperation(() =>
+    reads.map(([font, glyph]) => {
+      const before = currentMeter().used;
+      const text = glyph === undefined ? 'no glyph' : font.toUnicodeText(glyph);
+      return [text, currentMeter().used - before];
+    }),
+  );
+
 const SIMPLE_WIDTHS = `${HELVETICA_WIDTHS}/FontDescriptor 11 0 R`;
 const JAPAN1 = '/Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>';
 const CODESPACE_2 = '1 begincodespacerange <0000> <FFFF> endcodespacerange';
@@ -626,6 +643,42 @@ describe('simple font encodings and widths', () => {
         [undefined, 0],
       ],
       [5, 0, 6],
+    ]);
+  });
+
+  it('charges each code of a bfrange array destination for the code units of its own string, and an empty text once', () => {
+    const arrayStream = streamBody('', `${CODESPACE_2} 1 beginbfrange <0000> <0001> [<${'4e00'.repeat(5)}> <4e01>] endbfrange`);
+    const array = fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: arrayStream }]);
+    const empty = fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(0) }]);
+    const [five, one] = glyphsOf(array, Uint8Array.of(0x00, 0x00, 0x00, 0x01));
+    const [nothing] = glyphsOf(empty, Uint8Array.of(0x00, 0x00));
+    expect(chargedReads([array, five], [array, one], [array, five], [empty, nothing], [empty, nothing])).toStrictEqual([
+      ['\u4E00'.repeat(5), 106],
+      ['\u4E01', 98],
+      ['\u4E00'.repeat(5), 0],
+      ['', 96],
+      ['', 0],
+    ]);
+  });
+
+  it('keeps apart the ToUnicode texts of codes of different lengths whose bytes give one value or would collide in a narrower key', () => {
+    const oneAndTwo = codeLengthsFont(
+      '2 begincodespacerange <20> <7F> <0020> <007F> endcodespacerange',
+      '<20> <7F> 0 <0020> <007F> 100',
+      '<41> <0058> <0041> <0059>',
+    );
+    const fourAndOne = codeLengthsFont(
+      '2 begincodespacerange <20> <7F> <00000020> <0000007F> endcodespacerange',
+      '<20> <7F> 0 <00000020> <0000007F> 100',
+      '<00000041> <0058> <42> <0059>',
+    );
+    const [oneByte, twoBytes] = glyphsOf(oneAndTwo, Uint8Array.of(0x41, 0x00, 0x41));
+    const [fourBytes, oneByteNext] = glyphsOf(fourAndOne, Uint8Array.of(0x00, 0x00, 0x00, 0x41, 0x42));
+    expect(chargedReads([oneAndTwo, oneByte], [oneAndTwo, twoBytes], [fourAndOne, fourBytes], [fourAndOne, oneByteNext])).toStrictEqual([
+      ['X', 98],
+      ['Y', 98],
+      ['X', 98],
+      ['Y', 98],
     ]);
   });
 
