@@ -137,6 +137,24 @@ describe("a named colorant inside a soft mask's group", () => {
     expect(actual).toStrictEqual(expected);
   });
 
+  it('is drawn inside a transparency group drawn directly into the mask group, and after the group ends', () => {
+    // Gr, a group at alpha 1 with no soft mask and so drawn without a buffer of its own, fills columns 0 to 2 in Spot, and after it the mask group fills columns 3 to 5.
+    const { actual, expected } = maskCase(
+      'Lum',
+      { group: '/Gr Do /S cs 1 scn 3 0 3 6 re f', objects: forms('', '/S cs 1 scn 0 0 3 6 re f') },
+      { group: '/Gr Do', objects: forms('', '') },
+    );
+    expect(actual).toStrictEqual(expected);
+  });
+
+  it('is drawn as the underlying colour of an uncoloured tiling pattern the mask group paints', () => {
+    // Fm fills the page with pattern 127, whose cell paints one square of four, in a Pattern space whose underlying space is Spot.
+    const cell = { number: 127, body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 2 2]/XStep 2/YStep 2/Resources<<>>', '0 0 1 1 re f') };
+    const patterned = form(121, '/Resources<</ColorSpace<</P[/Pattern 100 0 R]>>/Pattern<</T 127 0 R>>>>', '/P cs 1 /T scn 0 0 10 6 re f');
+    const { actual, expected } = maskCase('Lum', { group: '/Fm Do', objects: [patterned, cell] }, { group: '', objects: [] });
+    expect(actual).toStrictEqual(expected);
+  });
+
   it('is drawn in an image, a shading and a d1 glyph the mask group paints', () => {
     const objects: ReadonlyArray<TestObject> = [
       { number: 124, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 100 0 R/BitsPerComponent 8', 'ÿ') },
