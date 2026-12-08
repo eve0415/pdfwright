@@ -269,28 +269,38 @@ const extentWithMetrics = (extent: VerticalExtent, metrics: Standard14Metrics | 
 const TEXT_UNIT_BYTES = 2;
 const TEXT_ENTRY_BYTES = 96;
 
-// Each distinct code's ToUnicode text, charged when first asked for, built then from a string destination, and kept for the model's life.
-// A code the CMap does not map is looked up once and kept as null, uncharged: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, an entry held at most 73 bytes, and there is one for each distinct code read, as there is a glyph.
-const toUnicodeTextOf = (cmap: CMap | undefined): FontModel['toUnicodeText'] => {
+// Each distinct code's ToUnicode text, charged when first asked for and built then from a string destination. While the model is kept, the text is kept with it and reported to `held` at the bytes it was charged; a code the CMap does not map is kept as null, uncharged, and reported at MISS_BYTES: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, such an entry held at most 73 bytes. Once the model is dropped, the texts are emptied and each read builds and charges its text again.
+const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontModel['toUnicodeText'] => {
   const kept = new Map<number, string | null>();
   return glyph => {
     if (cmap === undefined) {
       return undefined;
     }
     // Codes of different lengths are different codes (9.7.6.2), so the key carries the length, 1 to 4, below the value.
+const MISS_BYTES = 80;
     const key = glyph.code * 4 + glyph.bytes.length - 1;
     const found = kept.get(key);
     if (found !== undefined) {
       return found ?? undefined;
     }
+  context.retention.onDrop.push(() => {
+    kept.clear();
+  });
     const mapped = cmap.unicodeText({ value: glyph.code, length: glyph.bytes.length });
     if (mapped === undefined) {
-      kept.set(key, null);
+      if (context.retention.kept) {
+        kept.set(key, null);
+        context.held(MISS_BYTES);
+      }
       return undefined;
     }
-    currentMeter().charge(TEXT_UNIT_BYTES * mapped.units + TEXT_ENTRY_BYTES);
+    const charge = TEXT_UNIT_BYTES * mapped.units + TEXT_ENTRY_BYTES;
+    currentMeter().charge(charge);
     const text = mapped.text();
-    kept.set(key, text);
+    if (context.retention.kept) {
+      kept.set(key, text);
+      context.held(charge);
+    }
     return text;
   };
 };
@@ -735,7 +745,7 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
     subtype,
     baseFont: loaded.baseFont,
     toUnicode: loaded.toUnicodeState,
-    toUnicodeText: toUnicodeTextOf(loaded.toUnicode),
+    toUnicodeText: toUnicodeTextOf(context, loaded.toUnicode),
     warnings: context.warnings,
     ...parts,
   };

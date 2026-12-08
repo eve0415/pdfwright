@@ -1055,6 +1055,25 @@ const droppingDocument = uncached([
   counting(22, MAX_FONT_CACHE_BYTES),
 ]);
 
+// Font 20 maps A to "fi" through its ToUnicode CMap, 31, and leaves B unmapped; font 22 drops it.
+const TEXT_DOCUMENT = uncached([
+  { number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 31 0 R>>' },
+  { number: 31, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
+  counting(22, MAX_FONT_CACHE_BYTES),
+]);
+
+// The processed bytes reading the ToUnicode text of each glyph of `string` in `font` charges.
+const textCharge = (font: FontModel, string: string): number => {
+  const glyphs = glyphsOf(font, string);
+  return inOperation(() => {
+    const before = currentMeter().used;
+    for (const glyph of glyphs) {
+      font.toUnicodeText(glyph);
+    }
+    return currentMeter().used - before;
+  });
+};
+
 describe('the bound on the font cache', () => {
   it('charges a font read again after it was dropped its counted bytes beside what loading it charges', () => {
     const document = uncached([padded(20, 0), padded(21, 1000, 7), counting(22, MAX_FONT_CACHE_BYTES)]);
@@ -1206,6 +1225,37 @@ describe('the bound on the font cache', () => {
     expect(before.map(({ glyphs, texts, warnings }) => [pick(glyphs, 'gid'), pick(glyphs, 'width'), texts, warnings.length])).toStrictEqual([
       [[undefined, undefined, undefined], [0.4, 0.5, 0.6], ['b', undefined, 'c'], 1],
       [[5, 0, 3], [0.9, 0.5, 0.9], [undefined, undefined, undefined], 0],
+    ]);
+  });
+
+  it('counts the ToUnicode text a kept font keeps at the bytes reading it charges, and a code its CMap leaves unmapped at 80 bytes', () => {
+    // The counted bytes of font 20 once it has shown `string`, with the text of each glyph read or not.
+    const countedAfter = (string: string, readText: boolean): number => {
+      const cache = new FontCache(TEXT_DOCUMENT, undefined);
+      const font = read(cache, 20);
+      if (readText) {
+        textCharge(font, string);
+      } else {
+        glyphsOf(font, string);
+      }
+      read(cache, 22);
+      return charged(() => read(cache, 20));
+    };
+    // "fi" is two code units: 2 bytes each and 96 for its entry.
+    expect(['A', 'AA', 'B', 'BB', 'AB'].map(string => countedAfter(string, true) - countedAfter(string, false))).toStrictEqual([100, 100, 80, 80, 180]);
+  });
+
+  it('empties the ToUnicode texts of a dropped font and charges each later read of a text again', () => {
+    const cache = new FontCache(TEXT_DOCUMENT, undefined);
+    const font = read(cache, 20);
+    const kept = [textCharge(font, 'A'), textCharge(font, 'A')];
+    read(cache, 22);
+    const dropped = [textCharge(font, 'A'), textCharge(font, 'A'), textCharge(font, 'B')];
+    const texts = glyphsOf(font, 'AB').map(glyph => inOperation(() => font.toUnicodeText(glyph)));
+    expect([kept, dropped, texts]).toStrictEqual([
+      [100, 0],
+      [100, 100, 0],
+      ['fi', undefined],
     ]);
   });
 });
