@@ -45,6 +45,15 @@ const extract = (page: TestPage, objects: ReadonlyArray<TestObject> = [], option
 const glyphs = (content: string, objects: ReadonlyArray<TestObject> = [], resources = FONT_RESOURCES): ReadonlyArray<PageGlyph> =>
   extract({ content, resources }, objects).glyphs;
 
+// A Type 3 font, object `number`, whose procedure for a, object `number` + 1, runs `procedure` with the fonts `font` names.
+const type3 = (number: number, procedure: string, font: string): Array<TestObject> => [
+  {
+    number,
+    body: `<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a ${String(number + 1)} 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<<${font}>>>>>>`,
+  },
+  { number: number + 1, body: streamBody('', `1000 0 d0 ${procedure}`) },
+];
+
 // A catalog whose Version lies in an object stream of two members, which a maxObjectStreamMembers of 1 refuses to read.
 const versionInObjectStream = (content: string): Uint8Array =>
   buildPdf([
@@ -543,6 +552,21 @@ describe('text extraction', () => {
     expect(extract(page, [form], { maxGlyphs: 6 }).glyphs).toHaveLength(6);
     expect(() => extract(page, [form], { maxGlyphs: 5 })).toThrow(ResourceLimitError);
     expect(() => extract(page, [form], { maxGlyphs: 5 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+  });
+
+  it('refuses a page whose text and Type 3 glyph procedures together show more glyphs than maxGlyphs, counting each run of a procedure', () => {
+    // Type 3 font 130 shows aa in Type 3 font 132 for a, which shows AAA in F1 for a. The page shows a and AAAA: 5 glyphs, which are its text; the procedures show 2 and 2 × 3: 13 in all.
+    const objects = [...type3(130, 'BT /I 10 Tf (aa) Tj ET', '/I 132 0 R'), ...type3(132, 'BT /F1 10 Tf (AAA) Tj ET', '/F1 101 0 R')];
+    const page = { content: 'BT /O 10 Tf (a) Tj /F1 10 Tf (AAAA) Tj ET', resources: '/Font<</O 130 0 R/F1 101 0 R>>' };
+    expect(extract(page, objects, { maxGlyphs: 13 }).glyphs.map(glyph => [glyph.font, glyph.text])).toStrictEqual([
+      ['130.0', 'a'],
+      ['101.0', 'A'],
+      ['101.0', 'A'],
+      ['101.0', 'A'],
+      ['101.0', 'A'],
+    ]);
+    expect(() => extract(page, objects, { maxGlyphs: 12 })).toThrow(ResourceLimitError);
+    expect(() => extract(page, objects, { maxGlyphs: 12 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
   });
 
   describe('interpreter limits', () => {
