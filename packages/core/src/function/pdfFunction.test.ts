@@ -2,7 +2,7 @@ import type { PdfDirectObject, PdfObject } from '../object/pdfObject.ts';
 import type { StreamBytes } from '../object/streamBytes.ts';
 
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter, withOperation } from '../document/operation.ts';
 import { ParseError } from '../error/parseError.ts';
@@ -76,7 +76,25 @@ const countingResolver = (objects: ReadonlyMap<number, PdfDirectObject>) => {
   return { resolved, resolve };
 };
 
+// The calls to TextEncoder's encode while a stitching function of `count` exponential subfunctions is built, and its output at 0.
+const encodesWhileBuilding = (count: number): ReadonlyArray<number> => {
+  const stitched = evenStitching(
+    Array.from({ length: count }, (_, index) => functionObject(2, { C0: numbers([index / count]), C1: numbers([1]), N: pdfInteger(1) })),
+  );
+  using encode = vi.spyOn(TextEncoder.prototype, 'encode');
+  const output = createPdfFunction(stitched)([0]);
+  return [encode.mock.calls.length, ...output];
+};
+
 describe('pdf functions', () => {
+  // A build looks each key up by its spelling, so it encodes no key however many subfunctions it reads.
+  it('encodes no dictionary key while it builds a function, whatever the number of subfunctions', () => {
+    expect([encodesWhileBuilding(2), encodesWhileBuilding(300)]).toStrictEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+  });
+
   it('interpolates packed samples with the first input varying fastest and clips domain and range', () => {
     const sampled = streamFunction(0, { Size: numbers([2]), BitsPerSample: pdfInteger(8), Range: numbers([0, 1]) }, Uint8Array.of(0, 255));
     const evaluate = createPdfFunction(sampled);
