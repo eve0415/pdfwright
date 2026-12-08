@@ -233,7 +233,7 @@ const glyphText = (font: FontModel, glyph: FontGlyph): Pick<PageGlyph, 'text' | 
   if (glyph.cmapUnavailable !== undefined) {
     return { text: null, reason: 'predefined-cmap-unavailable' };
   }
-  const text = glyph.toUnicode ?? glyph.encodingText ?? null;
+  const text = font.toUnicodeText(glyph) ?? glyph.encodingText ?? null;
   if (glyph.notdef) {
     return { text, reason: 'notdef' };
   }
@@ -416,7 +416,7 @@ class TextCollector {
         font: font.key,
         text: layers.text,
         reason: layers.reason,
-        toUnicode: glyph?.toUnicode ?? null,
+        toUnicode: (glyph === undefined ? undefined : font.toUnicodeText(glyph)) ?? null,
         encodingText: glyph?.encodingText ?? null,
         notdef: glyph?.notdef ?? false,
         empty,

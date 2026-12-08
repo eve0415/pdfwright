@@ -78,8 +78,6 @@ export interface FontGlyph {
   readonly empty: boolean;
   /** The bounding box a Type 3 glyph procedure's d1 operator gives, normalised, in glyph space; undefined for d0, for an unreadable procedure and for other fonts, where the font's FontBBox stands in. */
   readonly type3Box: Rectangle | undefined;
-  /** The text the font's ToUnicode CMap maps the code to. */
-  readonly toUnicode: string | undefined;
   /** The text the code's glyph name or CID collection stands for. */
   readonly encodingText: string | undefined;
   /** The horizontal displacement w0 in text space, or undefined when the font gives no width for the code. */
@@ -151,6 +149,11 @@ export interface FontModel {
   readonly embeddedCmap: () => CmapReading | undefined;
   /** The glyph bounding boxes of the same embedded TrueType program, read on the first call; undefined for a font that embeds no such program. */
   readonly embeddedGlyphBounds: () => GlyphBoundsReading | undefined;
+  /**
+   * The text the font's ToUnicode CMap maps a glyph's code to, or undefined when it maps none (ISO 32000-1:2008, 9.10.3).
+   * The text is built on the first call for each distinct code and kept with the model, which is read for one call, so the glyphs hold none and a caller that never asks builds none; the first call charges the running operation's meter before building it, and throws OperationScopeError outside one.
+   */
+  readonly toUnicodeText: (glyph: FontGlyph) => string | undefined;
   /** Splits a shown string into its codes, checking maxGlyphs before each glyph is appended and counting a composite font's codespace checks in `codespace`, the count of the page. */
   readonly glyphs: (string: Uint8Array, maxGlyphs: number, codespace: CodespaceBudget) => FontString;
 }

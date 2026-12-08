@@ -28,6 +28,7 @@ import type { GlyphBoundsReading } from './trueType/glyphBounds.ts';
 import type { ProcedureSummary } from './type3Procedures.ts';
 
 import { unreadable } from '../content/unreadable.ts';
+import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
@@ -196,6 +197,35 @@ const standardWidths = (metrics: Standard14Metrics | undefined, names: EncodingT
 const extentWithMetrics = (extent: VerticalExtent, metrics: Standard14Metrics | undefined): VerticalExtent =>
   extent.estimated && metrics !== undefined ? { descent: metrics.bbox[1], ascent: metrics.bbox[3], estimated: false } : extent;
 
+// The processed bytes building one code's ToUnicode text charges: 2 for each UTF-16 code unit of the text and 96 for the string's headers and the entry that keeps it.
+// Measured in Node 26 over 8,192 to 65,536 distinct codes, a text of one two-byte code unit held 53 to 84 bytes with its entry, and a text of 512, flattened, 1,091 to 1,113 bytes: at most 0.86 and 0.99 bytes held for each byte charged.
+const TEXT_UNIT_BYTES = 2;
+const TEXT_ENTRY_BYTES = 96;
+
+// Each distinct code's ToUnicode text, built and charged when first asked for and kept for the model's life; a code the CMap does not map builds and keeps nothing.
+const toUnicodeTextOf = (cmap: CMap | undefined): FontModel['toUnicodeText'] => {
+  const kept = new Map<number, string>();
+  return glyph => {
+    if (cmap === undefined) {
+      return undefined;
+    }
+    // Codes of different lengths are different codes (9.7.6.2), so the key carries the length, 1 to 4, below the value.
+    const key = glyph.code * 4 + glyph.bytes.length - 1;
+    const found = kept.get(key);
+    if (found !== undefined) {
+      return found;
+    }
+    const mapped = cmap.unicodeText({ value: glyph.code, length: glyph.bytes.length });
+    if (mapped === undefined) {
+      return undefined;
+    }
+    currentMeter().charge(TEXT_UNIT_BYTES * mapped.units + TEXT_ENTRY_BYTES);
+    const text = mapped.text();
+    kept.set(key, text);
+    return text;
+  };
+};
+
 // A value computed on the first call and kept.
 const once = <T>(compute: () => T): (() => T) => {
   let kept: { readonly value: T } | undefined;
@@ -248,7 +278,7 @@ const simpleEncoding = (source: FontSource, value: PdfDirectObject | undefined, 
   return { kind: 'differences', base: base?.kind === 'name' ? base.bytes : undefined, differences };
 };
 
-const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'warnings'> => {
+const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings'> => {
   const { source } = context;
   const { dictionary, subtype } = loaded;
   const descriptor = readDescriptor(source, dictionary);
@@ -300,7 +330,6 @@ const simpleModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyo
       notdef: name === '.notdef' || missing,
       empty: summary?.paints === false,
       type3Box: summary?.box,
-      toUnicode: loaded.toUnicode?.unicode({ value: code, length: 1 }),
       encodingText: name === undefined ? undefined : glyphNameText(name, fontName),
       // Table 112: Type 3 widths "shall be interpreted in glyph space as specified by FontMatrix"; "If FontMatrix specifies a rotation, only the horizontal component of the transformed width shall be used."
       width: width === undefined ? undefined : width * glyphMatrix[0],
@@ -380,7 +409,6 @@ const collectionMapName = (source: FontSource, { result, encodingName, descendan
 
 interface CompositeParts {
   readonly cmap: CMap;
-  readonly toUnicode: CMap | undefined;
   readonly widths: ((cid: number) => number) | undefined;
   readonly vertical: ((cid: number, w0: number) => VerticalMetrics) | undefined;
   readonly gids: ((cid: number) => number) | undefined;
@@ -415,7 +443,6 @@ const compositeGlyph = (parts: CompositeParts, code: CMapCode, valid: boolean): 
     // 9.7.6.3: "the glyph for CID 0 (which shall be present)" is the substitute; in a CIDFontType2 font glyph index 0 is the TrueType .notdef glyph.
     notdef: cid === 0 || gid === 0,
     empty: false,
-    toUnicode: parts.toUnicode?.unicode(code),
     encodingText: cid === undefined ? undefined : parts.ucs2?.unicode({ value: cid, length: 2 }),
     width: width === undefined ? undefined : width / 1000,
     vertical: vertical === undefined ? undefined : { w1: vertical.w1 / 1000, vx: vertical.vx / 1000, vy: vertical.vy / 1000 },
@@ -500,7 +527,7 @@ const compositeEncoding = (
   return { kind: 'cmap', name, predefined: false, embedded: true, writingMode, available };
 };
 
-const compositeModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'warnings'> => {
+const compositeModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, keyof Loaded | 'toUnicode' | 'toUnicodeText' | 'warnings'> => {
   const { source } = context;
   const encodingValue = loaded.dictionary.get(ENCODING);
   const encodingName = nameOf(source.objects.deref(encodingValue));
@@ -518,7 +545,6 @@ const compositeModel = (context: LoadContext, loaded: Loaded): Omit<FontModel, k
     result.kind === 'cmap'
       ? {
           cmap: result.cmap,
-          toUnicode: loaded.toUnicode,
           widths: descendant === undefined ? undefined : cidWidths(source, descendant.dictionary),
           vertical: descendant === undefined ? undefined : cidVertical(source, descendant.dictionary),
           gids,
@@ -574,6 +600,7 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
       type3: undefined,
       ...embeddedTablesOf(source),
       warnings: [{ code: 'font-unreadable', detail: reason }],
+      toUnicodeText: () => undefined,
       glyphs: () => ({ kind: 'undecodable', reason }),
     };
   }
@@ -596,6 +623,7 @@ const loadFont = (context: LoadContext, value: PdfDirectObject, key: string): Fo
     subtype,
     baseFont: loaded.baseFont,
     toUnicode: loaded.toUnicodeState,
+    toUnicodeText: toUnicodeTextOf(loaded.toUnicode),
     warnings: context.warnings,
     ...model,
   };

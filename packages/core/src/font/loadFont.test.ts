@@ -4,6 +4,7 @@ import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
 
 import { describe, expect, it } from 'vitest';
 
+import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
 import { pdfDictionary, pdfReference } from '../object/pdfObject.ts';
 import { inOperation } from '../testing/inOperation.ts';
@@ -127,7 +128,11 @@ describe('simple fonts', () => {
       descriptorObject(32),
       { number: 12, body: toUnicode },
     ]);
-    expect([mapped.toUnicode, ...pick(glyphsOf(mapped, 'AB'), 'toUnicode')]).toStrictEqual(['present', 'fi', undefined]);
+    expect([mapped.toUnicode, ...glyphsOf(mapped, 'AB').map(glyph => inOperation(() => mapped.toUnicodeText(glyph)))]).toStrictEqual([
+      'present',
+      'fi',
+      undefined,
+    ]);
     const named = fontOf(`<</Type/Font/Subtype/Type1/BaseFont/Test/ToUnicode/Identity-H${HELVETICA_WIDTHS}/FontDescriptor 11 0 R>>`, [descriptorObject(32)]);
     expect([named.toUnicode, ...named.warnings.map(warning => warning.code)]).toStrictEqual(['unreadable', 'to-unicode-unreadable']);
   });
@@ -576,6 +581,25 @@ describe('simple font encodings and widths', () => {
     expect(fonts.map(font => [font.toUnicode, warningCodes(font)])).toStrictEqual([
       ['present', ['to-unicode-range-overflow']],
       ['present', ['to-unicode-unreadable']],
+    ]);
+  });
+
+  it("builds a code's ToUnicode text when it is first read, charging 2 bytes a code unit and 96 more, and nothing to read it again or for a code it does not map", () => {
+    const font = fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(3, 1) }]);
+    const [three, one, unmapped] = glyphsOf(font, Uint8Array.of(0x00, 0x00, 0x00, 0x01, 0x00, 0x02));
+    const reads = inOperation(() =>
+      [three, one, three, unmapped, one].map(glyph => {
+        const before = currentMeter().used;
+        const text = glyph === undefined ? 'no glyph' : font.toUnicodeText(glyph);
+        return [text, currentMeter().used - before];
+      }),
+    );
+    expect(reads).toStrictEqual([
+      ['\u4E00\u4E00\u4E00', 102],
+      ['\u4E00', 98],
+      ['\u4E00\u4E00\u4E00', 0],
+      [undefined, 0],
+      ['\u4E00', 0],
     ]);
   });
 
