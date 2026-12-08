@@ -18,6 +18,7 @@ const expectedInputs = {
   thinStrokes: '8d923ae6b2d482ca048f796262ff45db8cd0bd5375979fd3a63bfc3955dbf7a7',
   clips: '8f77221744a48409aa659451091671efac6a9dceb13be05daa9b1c5115d3382a',
   trueTypeText: 'c1022f88cefc348dad4d3956acaf27c8a70c389eb24fba0b326ece7610150a7b',
+  pastCidWidths: '235ec6942b6f3655d28c0bad62e4bdf7fd5caefb38b390ea6430970db35a09a5',
   cffText: '635351b58ac581e77e56febdb793106e8fbeb99bb43419d2ad67cd00f5789300',
   type3Text: 'b276a52b1574ffc0835d755b5dd03e4a8e2891fc50d54bccfa6d5e3a2636c9a8',
   colourSpaces: 'cd71ca689e59cd801005a8aa175c68a71f36f20831885f47a29cdaa7add2379c',
@@ -157,6 +158,25 @@ const trueTypeText = (): Uint8Array<ArrayBuffer> =>
     'BT 0.1 0.2 0.7 rg 0.7 0.1 0.2 RG 0.6 w /F1 14 Tf 1 0 0.3 1 3 13 Tm (ABC) Tj 1 Tr 0 -11 Td (A) Tj 2 Tr (B) Tj ET',
     trueTypeFontObjects(),
   );
+
+// A Type 0 font whose embedded CMap selects CID 1, glyph 1, a rectangle, with <0002>, CID 65,535 with <0003> and CID 65,536 with <0001>; CIDToGIDMap Identity gives the last two glyph 0, which is empty.
+// W lists CIDs 65,535 and 65,536 in one c [ … ] group, but 65,535 is the largest CID (ISO 32000-1:2008, Annex C, Table C.1), so CID 65,536 advances by DW, 500, rather than by 1800, and the third rectangle lands one em after the second.
+const pastCidWidths = (): Uint8Array<ArrayBuffer> => {
+  const program = syntheticTrueType({ name: 'PastCid', glyphs: [{ advance: 500 }, { advance: 500, box: [40, 0, 460, 700] }], characters: [[0x41, 1]] });
+  return pagePdf('/MediaBox[0 0 64 16]', '/Font<</F1 10 0 R>>', 'BT 0.1 0.2 0.7 rg /F1 14 Tf 3 3 Td <00020003000200010002> Tj ET', [
+    { number: 10, body: '<</Type/Font/Subtype/Type0/BaseFont/PastCid/Encoding 14 0 R/DescendantFonts[11 0 R]>>' },
+    {
+      number: 11,
+      body: '<</Type/Font/Subtype/CIDFontType2/BaseFont/PastCid/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 12 0 R/DW 500/W[65535[700 1800]]/CIDToGIDMap/Identity>>',
+    },
+    { number: 12, body: '<</Type/FontDescriptor/FontName/PastCid/Flags 4/Ascent 800/Descent -200/FontFile2 13 0 R>>' },
+    { number: 13, body: streamBody('', latin1Text(program)) },
+    {
+      number: 14,
+      body: streamBody('/Type/CMap', '1 begincodespacerange <0000> <FFFF> endcodespacerange 3 begincidchar <0001> 65536 <0002> 1 <0003> 65535 endcidchar'),
+    },
+  ]);
+};
 
 // A CFF font whose glyphs A (SID 34) and B (SID 35) are rectangles, embedded as FontFile3 with Subtype Type1C, shown with horizontal scaling and character spacing.
 const cffText = (): Uint8Array<ArrayBuffer> => {
@@ -399,6 +419,7 @@ it('pins the render revision and the pixels and PNG bytes of fixed pages', async
     thinStrokes: thinStrokes(),
     clips: clips(),
     trueTypeText: trueTypeText(),
+    pastCidWidths: pastCidWidths(),
     cffText: cffText(),
     type3Text: type3Text(),
     colourSpaces: colourSpaces(),

@@ -1326,6 +1326,6 @@ describe('the fonts a document selects', () => {
   });
 
   it('reads the twelve fonts that thirty pages select once each, though they count more than the cache keeps for a page', () => {
-    expect(wideWidthsCharge()).toBe(11_346_544);
+    expect(wideWidthsCharge()).toBe(23_442_544);
   });
 });

@@ -173,6 +173,7 @@ export type SimpleWidths = { readonly width: (code: number) => number | undefine
 
 /**
  * Widths from FirstChar, LastChar and Widths (Table 111): "For character codes outside the range FirstChar to LastChar, the value of MissingWidth from the FontDescriptor entry for this font shall be used"; for a Type 3 font "the width shall be 0" there (Table 112).
+ * Only the widths of codes 0 to 255, the "single-byte character codes" that select a simple font's glyphs (9.6.1), are kept, none when FirstChar is not an integer, although every item of Widths must be a number for the font to have widths.
  */
 export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontInput): SimpleWidths => {
   const widths = numbersOf(source, font.get(WIDTHS));
@@ -183,5 +184,7 @@ export const simpleWidths = ({ source, font, subtype, descriptor }: SimpleFontIn
   const lastChar = numberOf(source.objects.deref(font.get(LAST_CHAR))) ?? Number.POSITIVE_INFINITY;
   const last = Math.min(lastChar, first + widths.length - 1);
   const outside = subtype === 'Type3' ? 0 : descriptor.missingWidth;
-  return { width: code => (code >= first && code <= last ? (widths[code - first] ?? outside) : outside), entries: widths.length };
+  const start = Math.max(0, -first);
+  const kept = Number.isInteger(first) ? widths.slice(start, Math.max(start, 256 - first)) : [];
+  return { width: code => (code >= first && code <= last ? (kept[code - first - start] ?? outside) : outside), entries: kept.length };
 };

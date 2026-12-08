@@ -1,5 +1,5 @@
 {
-  "revision": 10,
+  "revision": 11,
   "charges": {
     "loadDocument.paints": 26238,
     "loadDocument.objectStreams": 12606,
@@ -39,6 +39,7 @@
     "extractText.clips": 102398,
     "extractText.reloadedFont": 70220633,
     "extractText.reloadedProgram": 70236580,
+    "extractText.cidWidths": 10599,
     "listColorants.paints": 19469,
     "listColorants.keptFonts": 128721028,
     "listFonts.text": 14228,
