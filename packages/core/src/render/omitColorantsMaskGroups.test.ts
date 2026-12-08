@@ -22,7 +22,7 @@ interface Outcome {
   readonly processed: number;
 }
 
-// Spot paints red at tint 1 and Other blue, each through DeviceRGB. Broken names Spot with a tint transform of a FunctionType no function has, so that drawing it raises colour-space-unreadable. N is a DeviceN space of Spot and Other through a function of two inputs (a, b) giving (1 − a, 1 − b, 1 − b): at tints 0.6 and 0.4 it is (0.4, 0.6, 0.6) drawn whole and (1, 0.6, 0.6) with Spot's tint taken as 0. I is an Indexed space over N whose one entry, <9966>, is those tints.
+// Spot paints red at tint 1 and Other blue, each through DeviceRGB. Broken names Spot with a tint transform of a FunctionType no function has, so that drawing it raises colour-space-unreadable. N is a DeviceN space of Spot and Other through a function of two inputs (a, b) giving (1 − a, 1 − b, 1 − b): at tints 0.6 and 0.4 it is (0.4, 0.6, 0.6) drawn whole and (1, 0.6, 0.6) with Spot's tint taken as 0. I is an Indexed space over N whose one entry, <9966>, is those tints. C is a Separation of Spot through DeviceCMYK, cyan at tint 1, whose colour the device-luminosity mode and the page's mode convert differently.
 const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 100, body: '[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]' },
   { number: 101, body: '[/Separation/Other/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[0 0 1]/N 1>>]' },
@@ -30,8 +30,9 @@ const OBJECTS: ReadonlyArray<TestObject> = [
   { number: 103, body: '[/DeviceN[/Spot/Other]/DeviceRGB 102 0 R]' },
   { number: 104, body: '[/Separation/Spot/DeviceRGB<</FunctionType 99>>]' },
   { number: 105, body: '[/Indexed 103 0 R 0<9966>]' },
+  { number: 106, body: '[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/C0[0 0 0 0]/C1[1 0 0 0]/N 1>>]' },
 ];
-const COLOUR_SPACES = '/ColorSpace<</S 100 0 R/O 101 0 R/N 103 0 R/X 104 0 R/I 105 0 R>>';
+const COLOUR_SPACES = '/ColorSpace<</S 100 0 R/O 101 0 R/N 103 0 R/X 104 0 R/I 105 0 R/C 106 0 R>>';
 // Lum and Alp set a luminosity and an alpha soft mask whose group is object 120, Bad one whose S is neither, which fails, its group object 126 filling the page in Spot, Inner a luminosity soft mask whose group is object 123, and Half the alpha 0.5.
 const STATES =
   '/ExtGState<</Lum<</SMask<</S/Luminosity/G 120 0 R>>>>/Alp<</SMask<</S/Alpha/G 120 0 R>>>>/Bad<</SMask<</S/Other/G 126 0 R>>>>/Inner<</SMask<</S/Luminosity/G 123 0 R>>>>/Half<</ca 0.5>>>>';
@@ -239,6 +240,22 @@ describe("spaces only some of whose colorants are named, painted before, inside 
     expect([named.rgba.slice(0, 40), named.rgba.slice(200, 240)]).toStrictEqual([row, row]);
     expect(drawn(aroundLum(inNAndI), [calMaskGroup(GROUP_FILL)])).not.toStrictEqual(twin);
     expect(drawn(aroundLum(inZeroed), [calMaskGroup('1 0.6 0.6 rg 0 0 10 6 re f')])).not.toStrictEqual(twin);
+  });
+});
+
+describe("a named colorant in soft masks' groups of both colour modes", () => {
+  it.each([
+    ['the device-luminosity group first', 'q /Lum gs 1 1 0 rg 0 0 5 6 re f Q q /Inner gs 1 1 0 rg 5 0 5 6 re f Q'],
+    ["the page's mode group first", 'q /Inner gs 1 1 0 rg 5 0 5 6 re f Q q /Lum gs 1 1 0 rg 0 0 5 6 re f Q'],
+  ] as const)('is drawn in each group in its own mode, %s, as without the option', (_order, content) => {
+    // Lum's group, in DeviceRGB, is drawn in the device-luminosity mode and Inner's, in CalRGB, in the page's mode; each fills the page in C, so that each mask comes from cyan converted in its group's mode, and the yellow fill under Lum differs from the one under Inner.
+    const objects = [
+      maskGroup('/C cs 1 scn 0 0 10 6 re f'),
+      form(123, '/Group<</S/Transparency/CS[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]>>', '/C cs 1 scn 0 0 10 6 re f'),
+    ];
+    const unset = drawn(content, objects);
+    expect(unset.rgba.slice(0, 4)).not.toStrictEqual(unset.rgba.slice(36, 40));
+    expect(drawn(content, objects, ['Spot'])).toStrictEqual(unset);
   });
 });
 
