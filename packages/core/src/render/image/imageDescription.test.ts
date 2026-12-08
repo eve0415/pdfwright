@@ -395,3 +395,30 @@ describe('readImageEntries and describeImage', () => {
     expect(readNumberFilter).toThrow(expect.objectContaining({ reason: 'stream-filter' }));
   });
 });
+
+// Whether reading image 100 again, after `count` images, 100 first, have been read through one ImageReads made with keptBytes 4,194,304, gives the reading kept for its first read: at 2^25 / 8 it keeps 128 readings (1,024 / 8).
+const firstKept = (count: number): boolean =>
+  inOperation(() => {
+    const internals = internalsWith(
+      Array.from({ length: count }, (_, index) => image('/Width 2/Height 3/ColorSpace/DeviceRGB/BitsPerComponent 8', 100 + index)),
+    );
+    const reads = new ImageReads(internals, 4_194_304);
+    const read = (number: number) => {
+      const object = internals.objects.deref(pdfReference(number, 0));
+      if (object?.kind !== 'stream') {
+        throw new Error(`object ${String(number)} is not a stream`);
+      }
+      return reads.read(pdfReference(number, 0), object.dictionary, object.data, false, false);
+    };
+    const first = read(100);
+    for (let index = 1; index < count; index++) {
+      read(100 + index);
+    }
+    return read(100) === first;
+  });
+
+describe('the image readings ImageReads keeps under a scaled keptBytes', () => {
+  it('keeps the readings of the scaled count of images, reading the first again once one more has been read after it', () => {
+    expect([firstKept(128), firstKept(129)]).toStrictEqual([true, false]);
+  });
+});

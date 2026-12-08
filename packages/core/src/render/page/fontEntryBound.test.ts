@@ -84,31 +84,34 @@ const documentOf = (fillers: number, objects: ReadonlyArray<TestObject>): Opened
   return { document, source };
 };
 
-// Draws A in fonts read from one document through one TextDrawer, which a test drives through `draw`, each font named by its object number; the fonts are read before the first draw.
+// Draws A, or another of the one-byte `characters`, in fonts read from one document through one TextDrawer made with renderPage's maxKeptBytes `keptBytes`, the default when undefined, which a test drives through `draw`, each font named by its object number; the fonts are read before the first draw.
 const drawing = <T>(
   source: DocumentInternals,
   numbers: ReadonlyArray<number>,
   provider: FontProvider | undefined,
-  run: (draw: (number: number) => GlyphShape['kind'], drawer: TextDrawer) => T,
+  run: (draw: (number: number, character?: string) => GlyphShape['kind'], drawer: TextDrawer) => T,
+  { keptBytes, characters = ['A'] }: { readonly keptBytes?: number; readonly characters?: ReadonlyArray<string> } = {},
 ): T =>
   inOperation(() => {
     const fonts = new FontCache(source, undefined);
     const glyphs = new Map(
-      numbers.map(number => {
+      numbers.flatMap(number => {
         const font: FontModel = fonts.font(pdfReference(number, 0), `${String(number)}.0`);
-        const split = font.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 });
-        const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
-        if (glyph === undefined) {
-          throw new Error(`A does not split in font ${String(number)}`);
-        }
-        return [number, { font, glyph }] as const;
+        return characters.map(character => {
+          const split = font.glyphs(latin1Bytes(character), Number.POSITIVE_INFINITY, { checks: 0 });
+          const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
+          if (glyph === undefined) {
+            throw new Error(`${character} does not split in font ${String(number)}`);
+          }
+          return [`${String(number)}${character}`, { font, glyph }] as const;
+        });
       }),
     );
-    const drawer = new TextDrawer(source, provider, () => undefined);
-    const draw = (number: number): GlyphShape['kind'] => {
-      const shown = glyphs.get(number);
+    const drawer = new TextDrawer(source, provider, () => undefined, undefined, keptBytes);
+    const draw = (number: number, character = 'A'): GlyphShape['kind'] => {
+      const shown = glyphs.get(`${String(number)}${character}`);
       if (shown === undefined) {
-        throw new Error(`font ${String(number)} was not read`);
+        throw new Error(`${character} of font ${String(number)} was not read`);
       }
       return drawer.shape({ ...shown, matrix: [1, 0, 0, 1, 0, 0], positionKnown: true }).kind;
     };
@@ -230,5 +233,66 @@ describe('the font programs a TextDrawer keeps across a change of object revisio
     );
     // Each program counts its 1,024 bytes, its data and its lookups; the provider's Uint8Array has a buffer of its own, counted as the data.
     expect(sizes).toStrictEqual([2 * WITH_LOOKUPS, WITH_LOOKUPS]);
+  });
+});
+
+describe('the bounds keptBytes scales', () => {
+  it('keeps the entries of the scaled count of fonts, and drops the one used least recently for one more', () => {
+    // At keptBytes 4,194,304, 2^25 / 8, the entries of 128 fonts are kept (1,024 / 8).
+    const { source } = documentOf(129, []);
+    const kept = drawing(
+      source,
+      range(0, 129).map(index => 100 + index),
+      undefined,
+      (draw, drawer) => {
+        for (const index of range(0, 128)) {
+          draw(100 + index);
+        }
+        const full = drawer.keptFonts;
+        draw(100);
+        draw(100 + 128);
+        return [full, drawer.keptFonts];
+      },
+      { keptBytes: 4_194_304 },
+    );
+    expect(kept).toStrictEqual([range(0, 128).map(fillerKey), [...range(2, 128), 0, 128].map(fillerKey)]);
+  });
+
+  // A TrueType program whose glyphs for A and B are boxes, each outline a move, three lines and a close over 4 points: counted in the outline cache at 96 bytes, 2 for each of the 6 characters of its key, 10.0#1 or 10.0#2, 512 and its arrays, 5 verbs and 4 points of 16 bytes, 689 in all.
+  const twoBoxes = syntheticTrueType({
+    name: 'Boxes',
+    glyphs: [{ advance: 500 }, { advance: 500, box: [0, 0, 500, 700] }, { advance: 500, box: [0, 0, 400, 600] }],
+    characters: [
+      [0x41, 1],
+      [0x42, 2],
+    ],
+  });
+  const boxes: ReadonlyArray<TestObject> = [
+    {
+      number: 10,
+      body: '<</Type/Font/Subtype/TrueType/BaseFont/Boxes/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[500 500]/FontDescriptor 11 0 R>>',
+    },
+    { number: 11, body: '<</Type/FontDescriptor/FontName/Boxes/Flags 32/Ascent 800/Descent -200/FontFile2 12 0 R>>' },
+    { number: 12, body: streamBody('', latin1Text(twoBoxes)) },
+  ];
+
+  it('keeps outlines that count the scaled bound of the outline cache, and reads again, charged again, one evicted for an outline a byte past it', () => {
+    // The outline cache holds keptBytes / 8 bytes: 1,378, the two outlines, at keptBytes 11,024, and 1,377 at 11,016. A, B and A again: reading a box outline charges 137 bytes, recorded from the implementation, as B's first draw shows, and the third draw charges it again only where B evicted A.
+    const { source } = documentOf(0, boxes);
+    const drawn = (keptBytes: number): Array<number> =>
+      drawing(
+        source,
+        [10],
+        undefined,
+        draw => {
+          draw(10, 'A');
+          return [chargeOf(() => draw(10, 'B')), chargeOf(() => draw(10, 'A'))];
+        },
+        { keptBytes, characters: ['A', 'B'] },
+      );
+    expect([drawn(11_024), drawn(11_016)]).toStrictEqual([
+      [137, 0],
+      [137, 137],
+    ]);
   });
 });

@@ -513,3 +513,26 @@ describe('the charge for a Parent chain', () => {
     expect(charges).toStrictEqual([16, 48, 0]);
   });
 });
+
+describe('the field types kept for parent fields under a scaled keptBytes', () => {
+  // At keptBytes 4,194,304, 2^25 / 8, the field types of 128 parent fields are kept (1,024 / 8). Widgets 0 to 128 each have their own parent field, objects 2,000 to 2,128; widget 129 has the parent of widget 127, the 128th parent read, and widget 130 the parent of widget 128, the 129th.
+  const parents = [...Array.from({ length: 129 }, (_, index) => 2000 + index), 2127, 2128];
+  const document = textPdf({
+    pages: [{ content: '', entries: `/Annots[${parents.map((_, index) => `${String(100 + index)} 0 R`).join(' ')}]` }],
+    objects: [
+      ...parents.map((parent, index) => noViewWidget(100 + index, `/Parent ${String(parent)} 0 R`)),
+      ...Array.from({ length: 129 }, (_, index) => ({ number: 2000 + index, body: '<</FT/Tx>>' })),
+    ],
+  });
+
+  it('keeps the field types of the scaled count of parent fields, and reads a parent past them again for each widget that has it', () => {
+    const appearances = new MissingAppearances(document, 0, 4_194_304);
+    const reads = inOperation(() =>
+      parents.map((_, index) => {
+        appearances.add(missing(index));
+        return appearances.parentsRead;
+      }),
+    );
+    expect(reads.slice(127)).toStrictEqual([128, 129, 129, 130]);
+  });
+});
