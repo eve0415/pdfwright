@@ -541,7 +541,7 @@ describe('codespace checks', () => {
     // Each page shows 1500 misses, 6,000,000 checks: the two pages together pass the limit of 10,000,000 and each alone does not.
     const page = { content: `BT /W1 1 Tf <${'FFFF'.repeat(750)}> Tj /W2 1 Tf <${'FFFF'.repeat(750)}> Tj ET`, resources: SHARING_RESOURCES };
     const document = textPdf({ pages: [page, page], objects: sharing(WIDE_CMAP) });
-    const fonts = new FontCache(document, undefined);
+    const fonts = new FontCache(document, undefined, 'least-recently-used');
     const shown = [0, 1].map(index => {
       const glyphs: Array<number> = [];
       interpretPage(document, index, {

@@ -565,7 +565,7 @@ export const extractText = (document: LoadedDocument, pageIndex: number, options
     const collector = new TextCollector(parts, maxGlyphs);
     const covers: Array<CoverEvent> = [];
     const result = interpretPage(parts, pageIndex, {
-      fonts: new FontCache(parts, options.cmapProvider),
+      fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
       maxGlyphs,
       ...limits,
       annotations: options.annotations ?? 'none',

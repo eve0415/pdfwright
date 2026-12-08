@@ -148,6 +148,11 @@ interface Retention {
 /** The counted bytes of fonts a FontCache keeps (see `FontCache`). */
 export const MAX_FONT_CACHE_BYTES: number = 16 * 1024 * 1024;
 
+/**
+ * What a FontCache keeps (see `FontCache`): `least-recently-used` keeps fonts up to MAX_FONT_CACHE_BYTES counted bytes and drops the least recently read first; `whole-call` keeps every font it reads, for a caller that keeps the models it reads anyway.
+ */
+export type FontRetention = 'least-recently-used' | 'whole-call';
+
 /** The codes whose glyphs a composite font keeps for reuse; a code shown past them is split again at each string that shows it. */
 export const MAX_CACHED_CODES: number = 16_384;
 
@@ -786,6 +791,7 @@ interface Counted {
 export class FontCache {
   private readonly source: FontSource;
   private readonly cmaps: CMapResolver;
+  private readonly retention: FontRetention;
   // In order of use, least recent first.
   private readonly fonts = new Map<string, { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention }>();
   // The counted bytes of each dropped font when it was dropped, charged if it is read again.
@@ -793,9 +799,10 @@ export class FontCache {
   private readonly tables = new Map<string, EmbeddedTables>();
   private bytes = 0;
 
-  constructor(source: FontSource, provider: CMapProvider | undefined) {
+  constructor(source: FontSource, provider: CMapProvider | undefined, retention: FontRetention) {
     this.source = source;
     this.cmaps = new CMapResolver(source, provider);
+    this.retention = retention;
   }
 
   font(value: PdfDirectObject, key: string): FontModel {
@@ -833,6 +840,9 @@ export class FontCache {
 
   // Drops the least recently read models other than `key` until the counted bytes are within the bound.
   private drop(key: string): void {
+    if (this.retention === 'whole-call') {
+      return;
+    }
     for (const [oldest, { counted, retention }] of this.fonts) {
       if (this.bytes <= MAX_FONT_CACHE_BYTES) {
         return;

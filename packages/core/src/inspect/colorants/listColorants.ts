@@ -648,6 +648,6 @@ export const listColorants = (document: LoadedDocument, options: ListColorantsOp
       throw new InvalidArgumentError(`listColorants: optionalContent ${shownValue(mode)} is not one of default, ignore`);
     }
     const optionalContent = mode === 'ignore' ? 'ignore' : new OptionalContent(parts);
-    const context: Scan = { document: parts, fonts: new FontCache(parts, undefined), cache: createInheritedCache(), limits, optionalContent };
+    const context: Scan = { document: parts, fonts: new FontCache(parts, undefined, 'whole-call'), cache: createInheritedCache(), limits, optionalContent };
     return pages.map(index => scanPage(context, index));
   });

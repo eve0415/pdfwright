@@ -53,7 +53,7 @@ interface Loaded {
 
 const load = (font: string, objects: ReadonlyArray<TestObject>, options: LoadOptions = {}): Loaded => {
   const source = fontDocument([{ number: 10, body: font }, ...objects], options);
-  return { source, font: inOperation(() => new FontCache(source, undefined).font(pdfReference(10, 0), '10.0')) };
+  return { source, font: inOperation(() => new FontCache(source, undefined, 'least-recently-used').font(pdfReference(10, 0), '10.0')) };
 };
 
 const glyphsOf = (font: FontModel, shown: Uint8Array): ReadonlyArray<FontGlyph> => {

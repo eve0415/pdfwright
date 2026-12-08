@@ -520,7 +520,7 @@ export const listFonts = (document: LoadedDocument, options: ListFontsOptions = 
     const limits = interpreterLimits('listFonts', options);
     const listing: Listing = {
       document: parts,
-      fonts: new FontCache(parts, options.cmapProvider),
+      fonts: new FontCache(parts, options.cmapProvider, 'whole-call'),
       cache: createInheritedCache(),
       limits,
       found: new Map(),

@@ -24,7 +24,7 @@ class FontCache extends FontCacheOutsideOperation {
 
 // Object 10 is the font; the other objects are what it refers to.
 const fontOf = (font: string, objects: ReadonlyArray<TestObject> = [], provider?: CMapProvider): FontModel =>
-  new FontCache(fontDocument([{ number: 10, body: font }, ...objects]), provider).font(pdfReference(10, 0), '10.0');
+  new FontCache(fontDocument([{ number: 10, body: font }, ...objects]), provider, 'least-recently-used').font(pdfReference(10, 0), '10.0');
 
 // A string shown with no glyph limit and a codespace check count of its own.
 const shownBy = (font: FontModel, string: Uint8Array): FontString => inOperation(() => font.glyphs(string, Number.POSITIVE_INFINITY, { checks: 0 }));
@@ -154,7 +154,7 @@ describe('simple fonts', () => {
   });
 
   it('reads a font value that is not a dictionary as an unreadable font', () => {
-    const font = new FontCache(fontDocument([]), undefined).font({ kind: 'integer', value: 3 }, 'direct:1.0:4631');
+    const font = new FontCache(fontDocument([]), undefined, 'least-recently-used').font({ kind: 'integer', value: 3 }, 'direct:1.0:4631');
     expect([font.subtype, shownBy(font, latin1Bytes('A')).kind, ...font.warnings.map(warning => warning.code)]).toStrictEqual([
       'other',
       'undecodable',
@@ -192,7 +192,7 @@ describe('composite fonts', () => {
         { number: 10, body: type0Font('/Wide', CID_FONT_TYPE2) },
         { number: 11, body: type0Font('/Wide', CID_FONT_TYPE2) },
       ]),
-      providerOf({ Wide: wide }),
+      providerOf({ Wide: wide }), 'least-recently-used',
     );
     const [first, second] = [cache.font(pdfReference(10, 0), '10.0'), cache.font(pdfReference(11, 0), '11.0')];
     const codespace = { checks: 9_992_000 };
@@ -423,7 +423,7 @@ describe('embedded TrueType programs', () => {
 
 describe('the font cache', () => {
   it('loads each font once per key', () => {
-    const cache = new FontCache(fontDocument([{ number: 10, body: type0Font('/Identity-H', CID_FONT_TYPE2) }]), undefined);
+    const cache = new FontCache(fontDocument([{ number: 10, body: type0Font('/Identity-H', CID_FONT_TYPE2) }]), undefined, 'least-recently-used');
     expect(cache.font(pdfReference(10, 0), '10.0')).toBe(cache.font(pdfReference(10, 0), '10.0'));
   });
 
@@ -978,7 +978,7 @@ describe('embedded TrueType programs, by font type', () => {
         fontDocument([{ number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>' }, descriptor, fontFile2(program)], {
           maxDecodedBytes,
         }),
-        undefined,
+        undefined, 'least-recently-used',
       ).font(pdfReference(10, 0), '10.0');
     expect(inOperation(() => load(program.length).embeddedCmap())?.kind).toBe('cmap');
     expect(() => inOperation(() => load(program.length - 1).embeddedCmap())).toThrow(ResourceLimitError);
@@ -1105,8 +1105,8 @@ const boxOf = (bounds: ReturnType<FontModel['embeddedGlyphBounds']>): unknown =>
 describe('the bound on the font cache', () => {
   it('charges a font read again after it was dropped its counted bytes beside what loading it charges', () => {
     const document = uncached([padded(20, 0), padded(21, 1000, 7), counting(22, MAX_FONT_CACHE_BYTES)]);
-    const cache = new FontCache(document, undefined);
-    const loads = [20, 21].map(number => charged(() => read(new FontCache(document, undefined), number)));
+    const cache = new FontCache(document, undefined, 'least-recently-used');
+    const loads = [20, 21].map(number => charged(() => read(new FontCache(document, undefined, 'least-recently-used'), number)));
     const first = [20, 21].map(number => read(cache, number));
     read(cache, 22);
     const again = [20, 21].map(number => charged(() => read(cache, number)));
@@ -1119,7 +1119,7 @@ describe('the bound on the font cache', () => {
   it('keeps fonts that count MAX_FONT_CACHE_BYTES together and drops the least recent when they count one byte more', () => {
     const document = uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES), counting(22, MAX_FONT_CACHE_BYTES - PADDED_BYTES + 1)]);
     const kept = (other: number): boolean => {
-      const cache = new FontCache(document, undefined);
+      const cache = new FontCache(document, undefined, 'least-recently-used');
       const font = read(cache, 20);
       read(cache, other);
       return read(cache, 20) === font;
@@ -1129,7 +1129,7 @@ describe('the bound on the font cache', () => {
 
   it('drops the font read least recently, a read of a kept font making it the most recent', () => {
     const quarter = Math.floor(MAX_FONT_CACHE_BYTES / 3) - 1;
-    const cache = new FontCache(uncached([20, 21, 22, 23].map(number => counting(number, quarter))), undefined);
+    const cache = new FontCache(uncached([20, 21, 22, 23].map(number => counting(number, quarter))), undefined, 'least-recently-used');
     const [a, b, c] = [20, 21, 22].map(number => read(cache, number));
     read(cache, 20);
     read(cache, 23);
@@ -1137,7 +1137,7 @@ describe('the bound on the font cache', () => {
   });
 
   it('drops other fonts, never the font itself, when the glyphs a font keeps take the cache past its bound', () => {
-    const cache = new FontCache(uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES - 100)]), undefined);
+    const cache = new FontCache(uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES - 100)]), undefined, 'least-recently-used');
     const other = read(cache, 20);
     const growing = read(cache, 21);
     // 26 glyphs count 11,648 bytes, more than dropping the other font frees.
@@ -1147,7 +1147,7 @@ describe('the bound on the font cache', () => {
 
   it('counts nothing for a dropped model that grows after its font was read again', () => {
     const document = uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES + 1), counting(22, MAX_FONT_CACHE_BYTES - PADDED_BYTES - 100)]);
-    const cache = new FontCache(document, undefined);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
     const dropped = read(cache, 20);
     read(cache, 21);
     // Reading font 20 again drops font 21, so the cache holds the new model of font 20 and font 22, 100 bytes short of its bound.
@@ -1167,7 +1167,7 @@ describe('the bound on the font cache', () => {
   });
 
   it('makes the glyphs of a dropped model again, equal to those it kept and charged alike', () => {
-    const cache = new FontCache(droppingDocument, undefined);
+    const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
     const fonts = DROPPED.map(number => read(cache, number));
     const before = fonts.map((font, index) => glyphsOf(font, DROPPED_STRINGS[index] ?? ''));
     const keptCharges = fonts.map((font, index) => glyphCharge(font, DROPPED_STRINGS[index] ?? ''));
@@ -1191,7 +1191,7 @@ describe('the bound on the font cache', () => {
   });
 
   it('keeps no glyph of a dropped model beyond the string that shows it', () => {
-    const cache = new FontCache(droppingDocument, undefined);
+    const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
     const fonts = DROPPED.map(number => read(cache, number));
     const reuse = (): Array<[boolean, boolean]> =>
       fonts.map((font, index) => {
@@ -1217,9 +1217,9 @@ describe('the bound on the font cache', () => {
   });
 
   it('reads no glyph procedure of a dropped Type 3 font again, and charges a procedure it has not read as a kept font does', () => {
-    const font = read(new FontCache(droppingDocument, undefined), 20);
+    const font = read(new FontCache(droppingDocument, undefined, 'least-recently-used'), 20);
     const keptFirst = glyphCharge(font, 'c');
-    const cache = new FontCache(droppingDocument, undefined);
+    const cache = new FontCache(droppingDocument, undefined, 'least-recently-used');
     const dropped = read(cache, 20);
     glyphsOf(dropped, 'a');
     read(cache, 22);
@@ -1241,7 +1241,7 @@ describe('the bound on the font cache', () => {
       { number: 31, body: map },
       counting(22, MAX_FONT_CACHE_BYTES),
     ]);
-    const cache = new FontCache(document, undefined);
+    const cache = new FontCache(document, undefined, 'least-recently-used');
     const first = [20, 21].map(number => read(cache, number));
     const before = first.map(observed);
     read(cache, 22);
@@ -1259,7 +1259,7 @@ describe('the bound on the font cache', () => {
   it('counts the ToUnicode text a kept font keeps at the bytes reading it charges, and a code its CMap leaves unmapped at 80 bytes', () => {
     // The counted bytes of font 20 once it has shown `string`, with the text of each glyph read or not.
     const countedAfter = (string: string, readText: boolean): number => {
-      const cache = new FontCache(TEXT_DOCUMENT, undefined);
+      const cache = new FontCache(TEXT_DOCUMENT, undefined, 'least-recently-used');
       const font = read(cache, 20);
       if (readText) {
         textCharge(font, string);
@@ -1274,7 +1274,7 @@ describe('the bound on the font cache', () => {
   });
 
   it('empties the ToUnicode texts of a dropped font and charges each later read of a text again', () => {
-    const cache = new FontCache(TEXT_DOCUMENT, undefined);
+    const cache = new FontCache(TEXT_DOCUMENT, undefined, 'least-recently-used');
     const font = read(cache, 20);
     const kept = [textCharge(font, 'A'), textCharge(font, 'A')];
     read(cache, 22);
@@ -1289,7 +1289,7 @@ describe('the bound on the font cache', () => {
 
   it('decodes the TrueType program of a font once for its key and object revision, however often the cache drops the font, and counts none of it', () => {
     const counted = (readProgram: boolean): number => {
-      const cache = new FontCache(PROGRAM_DOCUMENT, undefined);
+      const cache = new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used');
       const font = read(cache, 20);
       if (readProgram) {
         inOperation(() => font.embeddedGlyphBounds());
@@ -1297,7 +1297,7 @@ describe('the bound on the font cache', () => {
       read(cache, 22);
       return charged(() => read(cache, 20));
     };
-    const cache = new FontCache(PROGRAM_DOCUMENT, undefined);
+    const cache = new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used');
     const first = read(cache, 20);
     const [decoded, bounds] = boundsCharge(first);
     read(cache, 22);
@@ -1313,12 +1313,12 @@ describe('the bound on the font cache', () => {
   });
 
   it('decodes the TrueType program of a font read again after an edit, and of a font read by another cache', () => {
-    const cache = new FontCache(PROGRAM_DOCUMENT, undefined);
+    const cache = new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used');
     const [, bounds] = boundsCharge(read(cache, 20));
     read(cache, 22);
     PROGRAM_DOCUMENT.objects.set(pdfReference(30, 0), { kind: 'integer', value: 2 });
     const [edited, editedBounds] = boundsCharge(read(cache, 20));
-    const [other, otherBounds] = boundsCharge(read(new FontCache(PROGRAM_DOCUMENT, undefined), 20));
+    const [other, otherBounds] = boundsCharge(read(new FontCache(PROGRAM_DOCUMENT, undefined, 'least-recently-used'), 20));
     expect([edited > LARGE_PROGRAM.length, editedBounds === bounds, boxOf(editedBounds), other > LARGE_PROGRAM.length, otherBounds === bounds]).toStrictEqual([
       true,
       false,
@@ -1326,5 +1326,33 @@ describe('the bound on the font cache', () => {
       true,
       false,
     ]);
+  });
+
+  it('keeps every font a whole-call cache reads, past MAX_FONT_CACHE_BYTES, and charges nothing to read one again', () => {
+    const document = uncached([padded(20, 0), counting(21, MAX_FONT_CACHE_BYTES - PADDED_BYTES + 1)]);
+    const reread = (retention: 'least-recently-used' | 'whole-call'): [number, boolean] => {
+      const cache = new FontCache(document, undefined, retention);
+      const font = read(cache, 20);
+      read(cache, 21);
+      const charge = charged(() => read(cache, 20));
+      return [charge, read(cache, 20) === font];
+    };
+    // What loading font 20 charges after font 21 was read, as a reload in the least-recently-used cache loads it.
+    const fresh = new FontCache(document, undefined, 'whole-call');
+    read(fresh, 21);
+    const load = charged(() => read(fresh, 20));
+    expect([reread('whole-call'), reread('least-recently-used')]).toStrictEqual([
+      [0, true],
+      [PADDED_BYTES + load, false],
+    ]);
+  });
+
+  it('keeps the glyphs of MAX_CACHED_CODES codes of a composite font in a whole-call cache, and makes a glyph past them again for each string', () => {
+    const font = read(new FontCache(fontDocument([{ number: 20, body: type0Font('/Identity-H', CID_FONT_TYPE2) }]), undefined, 'whole-call'), 20);
+    const cached = glyphsOf(font, codes(...Array.from({ length: MAX_CACHED_CODES }, (_, index) => index))).at(-1);
+    const [atLimit] = glyphsOf(font, codes(MAX_CACHED_CODES - 1));
+    const [past] = glyphsOf(font, codes(MAX_CACHED_CODES));
+    const [later] = glyphsOf(font, codes(MAX_CACHED_CODES));
+    expect([atLimit === cached, past === later, past]).toStrictEqual([true, false, later]);
   });
 });

@@ -938,7 +938,7 @@ export const walkPaints = (
       objectNumber => read.add(objectNumber),
       () => {
         const interpreted = interpretPage(parts, pageIndex, {
-          fonts: new FontCache(parts, options.cmapProvider),
+          fonts: new FontCache(parts, options.cmapProvider, 'least-recently-used'),
           ...limits,
           maxGlyphs: options.maxGlyphs ?? MAX_GLYPHS,
           annotations: options.annotations ?? 'none',

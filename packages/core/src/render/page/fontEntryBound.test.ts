@@ -92,7 +92,7 @@ const drawing = <T>(
   run: (draw: (number: number) => GlyphShape['kind'], drawer: TextDrawer) => T,
 ): T =>
   inOperation(() => {
-    const fonts = new FontCache(source, undefined);
+    const fonts = new FontCache(source, undefined, 'least-recently-used');
     const glyphs = new Map(
       numbers.map(number => {
         const font: FontModel = fonts.font(pdfReference(number, 0), `${String(number)}.0`);

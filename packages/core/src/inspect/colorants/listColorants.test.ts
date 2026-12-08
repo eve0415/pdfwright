@@ -6,6 +6,7 @@ import fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { internalsOf } from '../../document/documentInternals.ts';
+import { createBudget } from '../../document/budget.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -1270,5 +1271,31 @@ describe('properties', () => {
         expect(listColorants(document, { pages: indexes })).toStrictEqual(indexes.map(index => whole[index]));
       }),
     );
+  });
+});
+
+// Two pages, each showing text in a Helvetica font and then in six fonts whose dictionaries hold 90,000 values each, which together count more than the content interpreter's font cache keeps for one page.
+const PAD_FONTS = [11, 12, 13, 14, 15, 16];
+const MANY_VALUES_PAGE: TestPage = {
+  resources: `/Font<</A 10 0 R${PAD_FONTS.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`,
+  content: `BT /A 10 Tf 10 10 Td (a) Tj ${PAD_FONTS.map(number => `/P${String(number)} 10 Tf (a) Tj`).join(' ')} ET`,
+};
+const MANY_VALUES_OBJECTS: ReadonlyArray<TestObject> = [
+  { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+  ...PAD_FONTS.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+];
+
+describe('the fonts a document selects', () => {
+  it('keeps every font it reads for the whole call, however much the fonts count, so that a font a later page selects again is not loaded again', () => {
+    const charge = (pages: number): number => {
+      const document = loadDocument(textPdfBytes({ pages: Array.from({ length: pages }, () => MANY_VALUES_PAGE), objects: MANY_VALUES_OBJECTS }));
+      const budget = createBudget([document]);
+      budget.run(() => {
+        listColorants(document);
+        return undefined;
+      });
+      return budget.processedBytes.spent;
+    };
+    expect([charge(1), charge(2)]).toStrictEqual([128_720_182, 245_744_350]);
   });
 });

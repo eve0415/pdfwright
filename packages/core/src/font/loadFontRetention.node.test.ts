@@ -164,7 +164,7 @@ describe('the fonts the content interpreter keeps', () => {
     if (source === undefined) {
       throw new Error('the document has no internals');
     }
-    const cache = new FontCache(source, undefined);
+    const cache = new FontCache(source, undefined, 'least-recently-used');
     const read = (number: number): FontModel => inOperation(() => cache.font(pdfReference(number, 0), `${String(number)}.0`));
     const type3 = read(20);
     const simple = read(21);
@@ -196,7 +196,7 @@ describe('the fonts the content interpreter keeps', () => {
       throw new Error('the document has no internals');
     }
     const before = heldBytes();
-    const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined) }).complete);
+    const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined, 'least-recently-used') }).complete);
     // The cache keeps at most MAX_FONT_CACHE_BYTES counted beside the font that grows past it, about 8 MiB with its glyphs, where the glyphs of all the fonts take about 190 MiB.
     expect([complete, held === undefined ? undefined : held - before < 2 * MAX_FONT_CACHE_BYTES]).toStrictEqual([true, true]);
   });
@@ -206,7 +206,7 @@ describe('the fonts the content interpreter keeps', () => {
     if (source === undefined) {
       throw new Error('the document has no internals');
     }
-    const fonts = new WatchedFontCache(source, undefined);
+    const fonts = new WatchedFontCache(source, undefined, 'least-recently-used');
     const complete = inOperation(() => interpretPage(source, 0, { fonts }).complete);
     await collect();
     const live = fonts.models.map(model => model.deref() !== undefined);

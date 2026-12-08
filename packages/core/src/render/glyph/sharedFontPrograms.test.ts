@@ -56,7 +56,7 @@ const missingFont = (number: number): TestObject => ({
 const missingDescriptor = (number: number): TestObject => ({ number, body: '<</Type/FontDescriptor/FontName/Missing/Flags 32/Ascent 800/Descent -200>>' });
 
 const fontAt = (source: DocumentInternals, number: number): FontModel =>
-  inOperation(() => new FontCache(source, undefined).font(pdfReference(number, 0), `${String(number)}.0`));
+  inOperation(() => new FontCache(source, undefined, 'least-recently-used').font(pdfReference(number, 0), `${String(number)}.0`));
 
 const glyphA = (font: FontModel): FontGlyph => {
   const result = inOperation(() => font.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 }));

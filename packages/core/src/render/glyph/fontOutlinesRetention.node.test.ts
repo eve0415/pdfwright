@@ -70,7 +70,7 @@ describe('what a font read for its outlines keeps of its font descriptor', () =>
     // Only a weak reference to the dictionary leaves this function. Reading object 13 drops the descriptor the font model was built from, so that the descriptor is parsed again, last, before fontOutlines reads it, and fontOutlines reads that copy; reading the program and object 13 again then drops it from the document's cache.
     const read = () =>
       inOperation(() => {
-        const font = new FontCache(source, undefined).font(pdfReference(10, 0), '10.0');
+        const font = new FontCache(source, undefined, 'least-recently-used').font(pdfReference(10, 0), '10.0');
         const split = font.glyphs(latin1Bytes('A'), Number.POSITIVE_INFINITY, { checks: 0 });
         const [glyph] = split.kind === 'glyphs' ? split.glyphs : [];
         if (glyph === undefined) {
