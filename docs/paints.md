@@ -124,6 +124,8 @@ It is compared by value, except for the following, which are compared by identit
 - the content streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters
 - a colour or set of content streams whose description passes 1,024 characters or the bound below
 
+A font the page's font cache dropped and read again, once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), is a new font, so a draw after it is in a new state.
+
 The transformation matrix and the clip are left out because a paint reports them only as its position: a paint the clip hides is reported all the same, and a soft mask or a pattern positioned by the matrix paints the same colours wherever it lies.
 
 ### What is walked at every draw
