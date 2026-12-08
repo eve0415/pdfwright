@@ -84,6 +84,23 @@ describe('the omitColorants option', () => {
     expect(drawing(fourth(item))).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.omitColorants[3]' }));
   });
 
+  it('refuses a Uint8Array of 128 bytes before copying it, and copies one of 127 bytes once', () => {
+    // A subclass is a Uint8Array to the option, and counts the copies made of it.
+    class Counted extends Uint8Array {
+      copies = 0;
+      override slice(start?: number, end?: number): Uint8Array<ArrayBuffer> {
+        this.copies++;
+        return super.slice(start, end);
+      }
+    }
+    const tooLong = new Counted(128);
+    expect(drawing(fourth(tooLong))).toThrow(InvalidArgumentError);
+    expect(drawing(fourth(tooLong))).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.omitColorants[3]' }));
+    const longest = new Counted(127);
+    draw(fourth(longest));
+    expect([tooLong.copies, longest.copies]).toStrictEqual([0, 1]);
+  });
+
   it.each([
     ['a string of 127 code units', 'A'.repeat(127)],
     ['a string of 64 code units and 127 UTF-8 bytes', `${'é'.repeat(63)}A`],

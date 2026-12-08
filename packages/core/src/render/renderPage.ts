@@ -194,13 +194,25 @@ const sizeOf = (value: unknown): RenderSize => {
   throw refused('size.kind', value.kind, 'one of resolution, fit');
 };
 
+// An option refused whose value is a string, quoted where it has at most 127 code units and otherwise shown by its length alone, so that the message does not grow with the string.
+const refusedString = (name: string, value: string, expected: string): InvalidArgumentError =>
+  value.length > MAX_COLORANT_NAME_BYTES
+    ? new InvalidArgumentError(
+        `renderPage: ${name}, a string of ${String(value.length)} UTF-16 code units, is not ${expected}`,
+        'render-options',
+        `options.${name}`,
+      )
+    : refused(name, value, expected);
+
 // The colorant names `omitColorants` holds, each as its bytes, copied, or undefined when it names none; each item is read once, and none before its length is checked.
 const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
   if (value === undefined) {
     return undefined;
   }
   if (!Array.isArray(value)) {
-    throw refused('omitColorants', value, 'an array of colorant names');
+    throw typeof value === 'string'
+      ? refusedString('omitColorants', value, 'an array of colorant names')
+      : refused('omitColorants', value, 'an array of colorant names');
   }
   const { length } = value;
   if (length > MAX_OMITTED_COLORANTS) {
@@ -214,13 +226,16 @@ const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
     if (typeof item === 'string') {
       // UTF-8 has at least one byte for each UTF-16 code unit, so a longer string is refused before it is encoded.
       if (item.length > MAX_COLORANT_NAME_BYTES) {
-        throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+        throw refusedString(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
       }
       if (!item.isWellFormed()) {
         throw refused(name, item, 'a well-formed string');
       }
       bytes = new TextEncoder().encode(item);
     } else if (isUint8Array(item)) {
+      if (item.length > MAX_COLORANT_NAME_BYTES) {
+        throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
+      }
       bytes = item.slice();
     } else {
       throw refused(name, item, 'a string or a Uint8Array');
