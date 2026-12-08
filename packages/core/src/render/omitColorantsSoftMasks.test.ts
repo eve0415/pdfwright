@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createBudget } from '../document/budget.ts';
 import { loadDocument } from '../document/loadDocument.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
@@ -132,5 +133,50 @@ describe('names the page does not use', () => {
     const extra = (names?: ReadonlyArray<ColorantName>): number =>
       charged(content, resources, copied, names).processed - charged(content, resources, shared, names).processed;
     expect([extra(['Third']), extra()]).toStrictEqual([3059, 3059]);
+  });
+});
+
+describe('a soft mask in a named colorant, in a document edited while the page is drawn', () => {
+  it('is read again once an object its ColorSpace reads is edited', () => {
+    // Object 120 is a Separation space of Spot whose family name is object 125. A font with no program makes renderPage ask fontProvider for it between the two images, and fontProvider makes object 125 DeviceN, of which Spot is not an array of names, so that the second image's soft mask cannot be read and the image draws its placeholder.
+    const bytes = textPdfBytes({
+      pages: [
+        {
+          content: `${GROUND} q 3 0 0 4 1 1 cm /I0 Do Q BT /F 1 Tf 0 g 0 0 Td (A) Tj ET q 3 0 0 4 6 1 cm /I1 Do Q`,
+          resources: '/XObject<</I0 110 0 R/I1 112 0 R>>/Font<</F 140 0 R>>',
+          entries: '/CropBox[0 0 10 6]',
+        },
+      ],
+      objects: [
+        { number: 120, body: '[125 0 R/Spot/DeviceGray<</FunctionType 2/Domain[0 1]/C0[0]/C1[1]/N 1>>]' },
+        { number: 125, body: '/Separation' },
+        ...masked(110, '120 0 R'),
+        ...masked(112, '120 0 R'),
+        { number: 140, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>' },
+      ],
+    });
+    const document = loadDocument(bytes);
+    const page = renderPage(document, 0, {
+      size: PPI_72,
+      omitColorants: ['Spot'],
+      fontProvider: () => {
+        document.set(pdfReference(125, 0), pdfName('DeviceN'));
+        return undefined;
+      },
+    });
+    // The first image is red at the mask's 128 over the green ground, the second the grey placeholder, and the text's grey box covers a part of the bottom left pixel.
+    const symbols = new Map([
+      ['g', [0, 255, 0, 255]],
+      ['h', [128, 127, 0, 255]],
+      ['p', [128, 128, 128, 255]],
+      ['b', [126, 223, 126, 255]],
+    ]);
+    const rgba = ['gggggggggg', 'ghhhggpppg', 'ghhhggpppg', 'ghhhggpppg', 'ghhhggpppg', 'bggggggggg'].flatMap(row =>
+      Array.from(row).flatMap(symbol => symbols.get(symbol) ?? []),
+    );
+    expect({ rgba: [...page.rgba], warnings: page.warnings.map(kindOf) }).toStrictEqual({
+      rgba,
+      warnings: ['image-damaged read-as-grey', 'font-not-drawn', 'colour-space-unreadable', 'image-damaged image-invalid'],
+    });
   });
 });
