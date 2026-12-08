@@ -1569,6 +1569,22 @@ const quiet = (): LoadedDocument =>
 const copies = (value: number): Array<TestObject> => Array.from({ length: 1100 }, (_, index) => ({ number: 10 + index, body: String(value) }));
 
 describe('the warnings of a loaded document', () => {
+  it('keeps one warning for each object number read dangling, whatever its generation, in the order first read', () => {
+    const document = quiet();
+    for (const [objectNumber, generation] of [
+      [9, 2],
+      [8, 0],
+      [9, 0],
+      [8, 5],
+    ] as const) {
+      document.get({ kind: 'reference', objectNumber, generation });
+    }
+    expect(document.warnings.map(warning => warning.detail)).toStrictEqual([
+      'reference 9 2 R has no in-use object and reads as null',
+      'reference 8 0 R has no in-use object and reads as null',
+    ]);
+  });
+
   it.each([
     { count: 1024, truncated: [] },
     { count: 1025, truncated: ['1 further warnings were not kept past the first 1024'] },
@@ -1581,6 +1597,20 @@ describe('the warnings of a loaded document', () => {
     expect([warnings.slice(0, 1024).map(warning => warning.objectNumber), warnings.slice(1024)]).toStrictEqual([
       Array.from({ length: 1024 }, (_, index) => 100 + index),
       truncated.map(detail => ({ code: 'warnings-truncated', detail })),
+    ]);
+  });
+
+  it('holds one warning for 400,000 dangling references to one object with distinct generations, and 1,025 for 400,000 distinct object numbers', () => {
+    const generations = quiet();
+    const numbers = quiet();
+    for (let index = 0; index < 400_000; index++) {
+      generations.get({ kind: 'reference', objectNumber: 7, generation: index });
+      numbers.get({ kind: 'reference', objectNumber: 100 + index, generation: 0 });
+    }
+    expect([generations.warnings.length, numbers.warnings.length, numbers.warnings.at(-1)]).toStrictEqual([
+      1,
+      1025,
+      { code: 'warnings-truncated', detail: '398976 further warnings were not kept past the first 1024' },
     ]);
   });
 
