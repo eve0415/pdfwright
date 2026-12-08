@@ -208,6 +208,11 @@ describe('Indexed bases 32 levels deep', () => {
     expect(limitMet(deeper, ['Spot'])).toBe('color-space-depth');
     expect(limitMet(deeper)).toBe('color-space-depth');
   });
+
+  it('leaves out a JPXDecode image whose named Separation, written in the space, is 32 levels below its space, before its placeholder is drawn', () => {
+    expect(drawn(jpxPage(indexed(32, SPOT)), ['Spot'])).toStrictEqual(NOTHING);
+    expect(drawn(jpxPage(indexed(32, SPOT)))).toStrictEqual(PLACEHOLDER);
+  });
 });
 
 // An uncoloured tiling pattern, object `number`, whose cell paints one square of four, drawn in one flat colour.
@@ -289,6 +294,30 @@ describe('Pattern spaces whose underlying space nests Indexed bases', () => {
     };
     expect(drawn({ ...spec, content: '/S cs 1 scn 0 0 10 6 re f' }, ['Spot'])).toStrictEqual(NOTHING);
     expect(limitMet(spec, ['Spot'])).toBe('color-space-depth');
+  });
+});
+
+describe('images drawn as a placeholder before their colour space is read', () => {
+  // An image that draws its placeholder before its space is resolved is left out only when its colorant names are written in its space, as the space a ColorSpace resource or an indirect ColorSpace names; a name behind a reference inside the space is never read for it, so it draws the placeholder as without the option.
+  it.each([
+    ['whose ColorSpace is an indirect object holding the Indexed space over a named Separation written in it', '120 0 R', NOTHING],
+    ['in an Indexed space whose named Separation base is an indirect object', '[/Indexed 100 0 R 1<00ff>]', PLACEHOLDER],
+  ])('draws a JPXDecode image %s', (_name, space, expected) => {
+    const spec = jpxPage(space, [{ number: 120, body: `[/Indexed ${SPOT} 1<00ff>]` }]);
+    expect(drawn(spec, ['Spot'])).toStrictEqual(expected);
+    expect(drawn(spec)).toStrictEqual(PLACEHOLDER);
+  });
+
+  it('draws an image whose dictionary is damaged, in an Indexed space whose named Separation base is an indirect object, as its placeholder, as without the option', () => {
+    // The image has no Width, so reading its dictionary draws the placeholder with image-damaged.
+    const spec: Spec = {
+      content: 'q 3 0 0 4 1 1 cm /Im Do Q',
+      resources: '/XObject<</Im 110 0 R>>',
+      objects: [{ number: 110, body: streamBody('/Type/XObject/Subtype/Image/Height 1/ColorSpace[/Indexed 100 0 R 1<00ff>]/BitsPerComponent 8', '\u0001') }],
+    };
+    const unset = drawn(spec);
+    expect({ rgba: unset.rgba, kinds: unset.warnings.map(warning => warning.kind) }).toStrictEqual({ rgba: PLACEHOLDER.rgba, kinds: ['image-damaged'] });
+    expect(drawn(spec, ['Spot'])).toStrictEqual(unset);
   });
 });
 
