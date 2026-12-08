@@ -55,6 +55,8 @@ const RGB = '/Red/Green/Blue';
 const CMYK = '/Cyan/Magenta/Yellow/Black';
 // An ICCBased stream of `n` components with no profile data, which only its N describes here.
 const icc = (number: number, n: number): TestObject => ({ number, body: streamBody(`/N ${String(n)}`, '') });
+// An object whose body cannot be parsed, so that reading it fails.
+const unparseable = (number: number): TestObject => ({ number, body: '<< garbage' });
 
 describe('DeviceN spaces whose components are all named', () => {
   it('leaves out a space whose every component is named and draws one whose components are not', () => {
@@ -92,6 +94,12 @@ describe('DeviceN spaces only some of whose components are named', () => {
     expect(outcome('/N cs 0.6 0.4 0.2 scn 0 0 4 2 re f', spaces, undefined, objects)).toStrictEqual({ rgba: uniform(DRAWN_THREE), warnings: [] });
   });
 
+  it('sets the tint of every named component to 0 and keeps the unnamed one', () => {
+    // Spot and Other at 0 and Third at 0.2 give (1, 1, 0.8).
+    const three = '/N[/DeviceN[/Spot/Other/Third]/DeviceRGB 100 0 R]';
+    expect(outcome('/N cs 0.6 0.4 0.2 scn 0 0 4 2 re f', three, ['Spot', 'Other'], objects)).toStrictEqual({ rgba: uniform([255, 255, 204]), warnings: [] });
+  });
+
   describe('NChannel spaces', () => {
     it('draws a space whose RGB Process lists the named component as written, with one warning naming it, and zeroes a named component the Process does not list', () => {
       // N1 lists Red as a component of DeviceRGB, whose values are in their natural form (ISO 32000-1:2008, 8.6.6.5), so 0 would be full red; N2's Varnish is a spot colorant, which 0 leaves out.
@@ -108,6 +116,7 @@ describe('DeviceN spaces only some of whose components are named', () => {
       ['DeviceRGB as a name', '/DeviceRGB', []],
       ['DeviceGray as a name', '/DeviceGray', []],
       ['an array of DeviceCMYK and more', '[/DeviceCMYK/DeviceCMYK]', []],
+      ['an array of DeviceRGB alone', '[/DeviceRGB]', []],
       ['an ICCBased space whose N is 3', '[/ICCBased 101 0 R]', [icc(101, 3)]],
     ] as const)('draws a space as written, with a warning, when its Process ColorSpace listing the named component is %s', (_name, space, extra) => {
       const spaceList = `/N[/DeviceN[/Cyan/Spot]/DeviceRGB 100 0 R ${process(space, CMYK)}]`;
@@ -125,6 +134,70 @@ describe('DeviceN spaces only some of whose components are named', () => {
       expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Cyan'], [{ number: 100, body: two() }, ...extra])).toStrictEqual({
         rgba: uniform([255, 153, 153]),
         warnings: [],
+      });
+    });
+
+    it.each([
+      ['four names, which it reads', CMYK, [255, 153, 153], 0],
+      ['five names, which it does not', `${CMYK}/Orange`, DRAWN_TWO, 1],
+    ] as const)('decides by a CMYK Process whose Components has %s', (_case, components, rgb, warned) => {
+      // With four names Cyan is a CMYK process component, which 0 leaves out; Components longer than 4 is not read.
+      const spaceList = `/N[/DeviceN[/Cyan/Spot]/DeviceRGB 100 0 R ${process('/DeviceCMYK', components)}]`;
+      const detail: unknown = expect.stringMatching(/no Components of at most 4 names/u);
+      expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Cyan'], [{ number: 100, body: two() }])).toStrictEqual({
+        rgba: uniform(rgb),
+        warnings: Array.from({ length: warned }, () => ({ kind: 'colorant-not-omitted', detail })),
+      });
+    });
+
+    it.each([
+      ['its attributes are an object that cannot be parsed', '101 0 R', /attributes dictionary cannot be read/u],
+      ['its Process is a number', '<</Subtype/NChannel/Process 5>>', /Process dictionary cannot be read/u],
+      ['its Process is an object that cannot be parsed', '<</Subtype/NChannel/Process 101 0 R>>', /Process dictionary cannot be read/u],
+      ['its Components is a name', '<</Subtype/NChannel/Process<</ColorSpace/DeviceCMYK/Components/Cyan>>>>', /no Components of at most 4 names/u],
+      ['its Components holds a number', process('/DeviceCMYK', '/Cyan 5'), /no Components of at most 4 names/u],
+      ['its Process has no ColorSpace', '<</Subtype/NChannel/Process<</Components[/Cyan]>>>>', /ColorSpace cannot be read/u],
+      ['its Process ColorSpace is an object that cannot be parsed', process('101 0 R', CMYK), /ColorSpace cannot be read/u],
+    ] as const)('draws a space as written, with a warning saying why, when %s', (_case, attributes, reason) => {
+      // Object 101 cannot be parsed, and each Process ColorSpace that is given and readable is DeviceCMYK, in which Cyan at 0 would be left out.
+      const spaceList = `/N[/DeviceN[/Cyan/Spot]/DeviceRGB 100 0 R ${attributes}]`;
+      const objects = [{ number: 100, body: two() }, unparseable(101)];
+      const detail: unknown = expect.stringMatching(reason);
+      expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Cyan'], objects)).toStrictEqual({
+        rgba: uniform(DRAWN_TWO),
+        warnings: [{ kind: 'colorant-not-omitted', detail }],
+      });
+      // The attributes are read only for a space left out in part.
+      expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, undefined, objects)).toStrictEqual({ rgba: uniform(DRAWN_TWO), warnings: [] });
+    });
+
+    it.each([
+      ['DeviceN', '/Subtype/DeviceN'],
+      ['absent', ''],
+    ] as const)('zeroes a named component that the Process lists when the Subtype is %s, since only NChannel gives process components', (_case, subtype) => {
+      const spaceList = `/N[/DeviceN[/Red/Spot]/DeviceRGB 100 0 R<<${subtype}/Process<</ColorSpace/DeviceRGB/Components[${RGB}]>>>>]`;
+      expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Red'], [{ number: 100, body: two() }])).toStrictEqual({
+        rgba: uniform([255, 153, 153]),
+        warnings: [],
+      });
+    });
+
+    it('zeroes a named spot component of a space whose RGB Process lists a component that is not named', () => {
+      // Red is a process component but is not named, so only Spot is set to 0: (0.4, 1, 1).
+      const spaceList = `/N[/DeviceN[/Red/Spot]/DeviceRGB 100 0 R ${process('/DeviceRGB', RGB)}]`;
+      expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, ['Spot'], [{ number: 100, body: two() }])).toStrictEqual({
+        rgba: uniform([102, 255, 255]),
+        warnings: [],
+      });
+    });
+
+    it('draws a space as written, with a warning, when its RGB Process lists a named component of 127 bytes, the longest name', () => {
+      const long = 'L'.repeat(127);
+      const spaceList = `/N[/DeviceN[/${long}/Spot]/DeviceRGB 100 0 R ${process('/DeviceRGB', `/${long}/Green/Blue`)}]`;
+      const detail: unknown = expect.stringMatching(/Process dictionary lists L/u);
+      expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaceList, [long], [{ number: 100, body: two() }])).toStrictEqual({
+        rgba: uniform(DRAWN_TWO),
+        warnings: [{ kind: 'colorant-not-omitted', detail }],
       });
     });
 
@@ -158,10 +231,23 @@ describe('DeviceN spaces only some of whose components are named', () => {
     });
   });
 
-  it('draws a space whose attributes are not a dictionary as written, with a warning', () => {
-    const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R[1]]', ['Spot'], [{ number: 100, body: two() }]);
+  it.each([
+    [['Spot'], 'a space one of whose components is named', ['colorant-not-omitted']],
+    [['Third'], 'a space none of whose components is named', []],
+  ] as const)('reads attributes that are not a dictionary, and so draws as written with a warning, for %j only in %s', (names, _case, kinds) => {
+    const page = outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R[1]]', names, [{ number: 100, body: two() }]);
     expect(page.rgba).toStrictEqual(uniform(DRAWN_TWO));
-    expect(page.warnings.map(warning => warning.kind)).toStrictEqual(['colorant-not-omitted']);
+    expect(page.warnings.map(warning => warning.kind)).toStrictEqual(kinds);
+  });
+
+  it("leaves a tint transform's Domain of fewer than two numbers for each component to the function, drawn as without the option", () => {
+    // A Domain of two numbers gives the function one input, so evaluating it with two fails and paints black, whether or not Spot's minimum of 0.2 is read; a Domain of an odd count of numbers builds no function at all.
+    const spaces = '/N[/DeviceN[/Spot/Other]/DeviceRGB 100 0 R]';
+    const objects = [{ number: 100, body: two('0.2 1') }];
+    const detail: unknown = expect.stringMatching(/input dimension mismatch/u);
+    const drawn = { rgba: uniform([0, 0, 0]), warnings: [{ kind: 'tint-transform-failed', detail }] };
+    expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaces, ['Spot'], objects)).toStrictEqual(drawn);
+    expect(outcome('/N cs 0.6 0.4 scn 0 0 4 2 re f', spaces, undefined, objects)).toStrictEqual(drawn);
   });
 
   it.each([
