@@ -395,8 +395,7 @@ export const strokePath = (
   if (!Number.isFinite(width) || width < 0 || !Number.isFinite(miterLimit) || miterLimit < 1) {
     throw new RangeError('Invalid stroke width or miter limit.');
   }
-  // ISO 32000-1:2008, 8.4.3.2 defines a device hairline for zero width.
-  const pen = { radius: width === 0 ? 0.5 : width / 2, cap, join, miterLimit };
+  const pen = { radius: width / 2, cap, join, miterLimit };
   const pattern = dash.length === 0 ? undefined : new DashPattern(dash, phase, work);
   const subpathHeld = new HeldTally(work?.held);
   const mapRun =
