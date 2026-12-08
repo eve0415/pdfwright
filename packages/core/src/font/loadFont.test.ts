@@ -900,6 +900,26 @@ const codes = (...values: ReadonlyArray<number>): Uint8Array => Uint8Array.from(
 // The glyphs of the string a reload test shows in `font`.
 const shown = (font: FontModel): ReadonlyArray<FontGlyph> => (font.subtype === 'Type0' ? glyphsOf(font, codes(1, 65, 2)) : glyphsOf(font, 'ABC'));
 
+// The processed bytes showing `string` in `font` charges.
+const glyphCharge = (font: FontModel, string: Uint8Array | string): number =>
+  inOperation(() => {
+    const before = currentMeter().used;
+    font.glyphs(typeof string === 'string' ? latin1Bytes(string) : string, Number.POSITIVE_INFINITY, { checks: 0 });
+    return currentMeter().used - before;
+  });
+
+// A Type 3 font (20), a composite font (21) and a simple font (23), which a read of font 22 drops; the strings shown in each, the composite one ending in an invalid code, and strings that show one code twice.
+const DROPPED = [20, 21, 23];
+const DROPPED_STRINGS: ReadonlyArray<Uint8Array | string> = ['abce', Uint8Array.of(0, 65, 0, 100, 7), 'A B'];
+const REPEATED: ReadonlyArray<Uint8Array | string> = ['aa', codes(65, 65), 'BB'];
+const droppingDocument = uncached([
+  { number: 20, body: type3Font('') },
+  ...PROCEDURES,
+  { number: 21, body: type0Font('/Identity-H', CID_FONT_TYPE2) },
+  { number: 23, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[66/a1]>>>>' },
+  counting(22, MAX_FONT_CACHE_BYTES),
+]);
+
 describe('the bound on the font cache', () => {
   it('charges a font read again after it was dropped its counted bytes beside what loading it charges', () => {
     const document = uncached([padded(20, 0), padded(21, 1000, 7), counting(22, MAX_FONT_CACHE_BYTES)]);
@@ -962,6 +982,66 @@ describe('the bound on the font cache', () => {
     const pair = glyphsOf(font, codes(MAX_CACHED_CODES, MAX_CACHED_CODES));
     const [past] = glyphsOf(font, codes(MAX_CACHED_CODES));
     expect([atLimit === cached, pair[0] === pair[1], past === pair[0], past]).toStrictEqual([true, true, false, pair[0]]);
+  });
+
+  it('makes the glyphs of a dropped model again, equal to those it kept and charged alike', () => {
+    const cache = new FontCache(droppingDocument, undefined);
+    const fonts = DROPPED.map(number => read(cache, number));
+    const before = fonts.map((font, index) => glyphsOf(font, DROPPED_STRINGS[index] ?? ''));
+    const keptCharges = fonts.map((font, index) => glyphCharge(font, DROPPED_STRINGS[index] ?? ''));
+    read(cache, 22);
+    const after = fonts.map((font, index) => glyphsOf(font, DROPPED_STRINGS[index] ?? ''));
+    const droppedCharges = fonts.map((font, index) => glyphCharge(font, DROPPED_STRINGS[index] ?? ''));
+    expect([after.map((glyphs, index) => glyphs.map((glyph, position) => glyph === before[index]?.[position])), after, droppedCharges]).toStrictEqual([
+      [
+        [false, false, false, false],
+        [false, false, false],
+        [false, false, false],
+      ],
+      before,
+      keptCharges,
+    ]);
+    expect([pick(before[0] ?? [], 'empty'), pick(before[1] ?? [], 'valid'), pick(before[2] ?? [], 'glyphName')]).toStrictEqual([
+      [false, false, true, false],
+      [true, true, false],
+      ['A', 'space', 'a1'],
+    ]);
+  });
+
+  it('keeps no glyph of a dropped model beyond the string that shows it', () => {
+    const cache = new FontCache(droppingDocument, undefined);
+    const fonts = DROPPED.map(number => read(cache, number));
+    const reuse = (): Array<[boolean, boolean]> =>
+      fonts.map((font, index) => {
+        const string = REPEATED[index] ?? '';
+        const [first, second] = glyphsOf(font, string);
+        const [later] = glyphsOf(font, string);
+        return [first === second, first === later];
+      });
+    const kept = reuse();
+    read(cache, 22);
+    expect([kept, reuse()]).toStrictEqual([
+      [
+        [true, true],
+        [true, true],
+        [true, true],
+      ],
+      [
+        [true, false],
+        [true, false],
+        [true, false],
+      ],
+    ]);
+  });
+
+  it('reads no glyph procedure of a dropped Type 3 font again, and charges a procedure it has not read as a kept font does', () => {
+    const font = read(new FontCache(droppingDocument, undefined), 20);
+    const keptFirst = glyphCharge(font, 'c');
+    const cache = new FontCache(droppingDocument, undefined);
+    const dropped = read(cache, 20);
+    glyphsOf(dropped, 'a');
+    read(cache, 22);
+    expect([glyphCharge(dropped, 'a'), glyphCharge(dropped, 'c') === keptFirst, keptFirst > 0]).toStrictEqual([0, true, true]);
   });
 
   it('reads a dropped font again to the same glyphs, widths, text and warnings', () => {

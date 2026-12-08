@@ -9,7 +9,7 @@ import { inOperation } from '../testing/inOperation.ts';
 import { streamBody } from '../testing/pdfBuilder.ts';
 import { textPdfBytes } from '../testing/textPdf.ts';
 
-import { FontCache } from './loadFont.ts';
+import { FontCache, MAX_CACHED_CODES, MAX_FONT_CACHE_BYTES } from './loadFont.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
 
@@ -26,6 +26,30 @@ const collect = async (): Promise<void> => {
     });
     gc();
   }
+};
+
+// Node's process.memoryUsage takes no arguments and returns an object.
+const isMemoryUsage = (value: unknown): value is () => object => typeof value === 'function';
+
+// The bytes of the heap and of ArrayBuffers in use after two collections, which only the node project can count.
+const heldBytes = (): number => {
+  const gc: unknown = Object.getOwnPropertyDescriptor(globalThis, 'gc')?.value;
+  if (!isCollector(gc)) {
+    throw new Error('the node project must expose gc');
+  }
+  gc();
+  gc();
+  // Node defines globalThis.process with a getter.
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'process');
+  const node: unknown = descriptor?.get === undefined ? descriptor?.value : descriptor.get.call(globalThis);
+  if (typeof node !== 'object' || node === null || !('memoryUsage' in node) || !isMemoryUsage(node.memoryUsage)) {
+    throw new Error('process.memoryUsage is not available');
+  }
+  const usage = node.memoryUsage();
+  if (!('heapUsed' in usage) || typeof usage.heapUsed !== 'number' || !('arrayBuffers' in usage) || typeof usage.arrayBuffers !== 'number') {
+    throw new Error('process.memoryUsage gives no heapUsed or arrayBuffers');
+  }
+  return usage.heapUsed + usage.arrayBuffers;
 };
 
 // A FontCache that keeps a weak reference to each model it returns, in the order it returns them.
@@ -84,7 +108,50 @@ const manyFontsPage = (): Uint8Array => {
   return textPdfBytes({ pages: [{ content: page.content, resources: `/XObject<<${page.names}>>`, mediaBox: '0 0 10 10' }], objects });
 };
 
+const COMPOSITE_FONTS = 24;
+const SENTINEL = 9999;
+
+// A page whose content saves the graphics state with q COMPOSITE_FONTS times, each time selecting its own Type 0 font and showing MAX_CACHED_CODES distinct codes in it, and then draws image SENTINEL, so that every font is held by a saved state while the image is read.
+const compositeFontsPage = (): Uint8Array => {
+  let codes = '';
+  for (let code = 0; code < MAX_CACHED_CODES; code++) {
+    codes += code.toString(16).padStart(4, '0');
+  }
+  const objects = [
+    { number: SENTINEL, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray', '\u0080') },
+    { number: 101, body: '<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/DW 500>>' },
+  ];
+  let fonts = '';
+  let content = '';
+  for (let font = 0; font < COMPOSITE_FONTS; font++) {
+    objects.push({ number: 200 + font, body: '<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[101 0 R]>>' });
+    fonts += `/F${String(font)} ${String(200 + font)} 0 R`;
+    content += `q BT /F${String(font)} 1 Tf <${codes}> Tj ET\n`;
+  }
+  content += `/S Do\n${'Q\n'.repeat(COMPOSITE_FONTS)}`;
+  return textPdfBytes({ pages: [{ content, resources: `/Font<<${fonts}>>/XObject<</S ${String(SENTINEL)} 0 R>>`, mediaBox: '0 0 10 10' }], objects });
+};
+
 describe('the fonts the content interpreter keeps', () => {
+  it('keeps no glyphs of the fonts it dropped while graphics states saved by q still hold them', () => {
+    let held: number | undefined;
+    const loaded = loadDocument(compositeFontsPage(), {
+      beforeRead: read => {
+        if (read.kind === 'object' && read.objectNumber === SENTINEL) {
+          held ??= heldBytes();
+        }
+      },
+    });
+    const source = internalsOf(loaded);
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const before = heldBytes();
+    const complete = inOperation(() => interpretPage(source, 0, { fonts: new FontCache(source, undefined) }).complete);
+    // The cache keeps at most MAX_FONT_CACHE_BYTES counted beside the font that grows past it, about 8 MiB with its glyphs, where the glyphs of all the fonts take about 190 MiB.
+    expect([complete, held === undefined ? undefined : held - before < 2 * MAX_FONT_CACHE_BYTES]).toStrictEqual([true, true]);
+  });
+
   it('keeps the fonts of a page that selects many only up to the counted bytes of its cache, the most recently selected', async () => {
     const source = internalsOf(loadDocument(manyFontsPage(), { parsedObjectCacheBytes: 0 }));
     if (source === undefined) {
