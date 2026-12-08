@@ -116,7 +116,7 @@ The state holds everything a form inherits that can change a paint it reports:
 - the resource dictionaries
 - the document's revision, so a draw after an edit from the callback is walked again
 
-It is compared by value, except for the following, which are compared by identity, as the font and the resource dictionaries are, so that an object parsed again makes a new state rather than a wrong match:
+It is compared by value, except for the following, which are compared by identity, as the resource dictionaries are, so that an object parsed again makes a new state rather than a wrong match:
 
 - a pattern
 - a colour of more than 32 components
@@ -124,7 +124,7 @@ It is compared by value, except for the following, which are compared by identit
 - the content streams a draw is in when one is a Type 3 glyph whose font and name together pass 1,024 characters
 - a colour or set of content streams whose description passes 1,024 characters or the bound below
 
-A font the page's font cache dropped and read again, once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), is a new font, so a draw after it is in a new state.
+The font is compared by its key and by the document's revision when it was read, so a font the page's font cache dropped and read again, once the fonts the page selects count past 16 MiB ([Memory](rendering.md#memory)), is the same font unless the document was edited after the font was last read.
 
 The transformation matrix and the clip are left out because a paint reports them only as its position: a paint the clip hides is reported all the same, and a soft mask or a pattern positioned by the matrix paints the same colours wherever it lies.
 
