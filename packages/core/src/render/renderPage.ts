@@ -28,6 +28,8 @@ import { pdfName } from '../object/pdfObject.ts';
 
 import { MAX_COLORANT_NAME_BYTES, MAX_OMITTED_COLORANTS, OmittedColorants } from './colour/omittedColorants.ts';
 import { RenderColours } from './colour/renderColour.ts';
+import { ImageReads } from './image/imageReads.ts';
+import { DEFAULT_KEPT_BYTES, scaledBound, scaledCount } from './keptBytes.ts';
 import { ClipChain } from './page/clipChain.ts';
 import { deviceSpace } from './page/deviceSpace.ts';
 import { PageDrawer } from './page/drawPage.ts';
@@ -94,6 +96,11 @@ export interface RenderPageOptions {
    * An image's samples are read row by row and never held whole, so their size is not bounded by an option: its declared size counts against the document's `maxImageBytes`, which ends the page past it. Its filters are decoded as a stream as the rows are read, the buffers of a chain other than a lone FlateDecode counted against `maxRenderBytes`, except the filters before a DCTDecode filter, whose output the JPEG decoder reads whole: that output is decoded whole within the document's `maxDecodedBytes`, past which the image is drawn as a grey placeholder with an `image-over-limit` warning.
    */
   readonly maxCoefficientBytes?: number;
+  /**
+   * What the state a call keeps across paints may hold, by default 33,554,432 (32 MiB), a non-negative safe integer: each of its fixed bounds is scaled by `maxKeptBytes / 33,554,432` and rounded down, a count of entries kept at least 1, so that at the default every bound is the one docs/rendering.md gives. It scales the colour resolver's 16 MiB of kept spaces, which is also the most one colour space may count before it is refused with a `colour-space-unreadable` warning whose reason is `color-space-bytes`, and its 256 spaces, 1,024 converted colours and 32,768 key characters; the 4 MiB of kept shading colours in 64 shadings, which is also the most building one shading's Functions or one soft mask's transfer function may count before it is refused with `shading-function-bytes`; the 4 MiB of kept transfer tables in 256; the 4 MiB glyph outline cache; the 4 MiB of decoded form, pattern cell and annotation content kept for later draws; the entries of 1,024 fonts, the readings of 1,024 image dictionaries and the field types of 1,024 parent fields kept; and the 8,192 clipping paths a page keeps at once and the 4,718,592 bytes their paths and text clip glyphs may count, past which ResourceLimitError `clip-paths` ends the page.
+   * A lower value makes the caches drop and read again sooner, at their charge, and refuses a colour space, a shading's Functions or a transfer function that counts more than its scaled bound, and ends a page that keeps more clipping paths than their scaled bounds, as each does past its default; at 0 every byte bound is 0, so that no colour space but a device space without a Default space is drawn, no shading Function or transfer function is built, nothing is kept in the byte-bounded caches, and a page that keeps a clipping path ends with `clip-paths`.
+   */
+  readonly maxKeptBytes?: number;
 }
 
 /** A rendered page: `width` by `height` pixels of 8-bit sRGB with straight alpha, four bytes a pixel, rows top to bottom, and what was drawn otherwise than the page describes. */
@@ -105,15 +112,15 @@ export interface RenderedPage {
 }
 
 /**
- * The bytes the paths and text clip glyphs of the clipping paths a page keeps may hold at once, `maxClipPathBytes` of the interpretation: 4.5 MiB, past which ResourceLimitError `clip-paths` ends the page.
+ * The bytes the paths and text clip glyphs of the clipping paths a page keeps may hold at once, `maxClipPathBytes` of the interpretation, at the default maxKeptBytes, which scales it: 4.5 MiB, past which ResourceLimitError `clip-paths` ends the page.
  * It exceeds the largest clipping path the renderer draws, 4,325,393 bytes: MAX_PATH_SEGMENTS curves, each in a subpath of its own, two verb bytes and four points of 16 bytes each, and a last move of 17 bytes, so that no clipping path that can be drawn ends a page alone; text clips count 164 bytes a glyph, so that more than 28,771 glyphs kept in clips at once end the page.
  */
 const RENDER_CLIP_PATH_BYTES = 4_718_592;
 
-/** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation: 8,192: measured on Node 26, the clipping paths kept hold up to about 10.2 MiB of records between the interpreter's nodes and the renderer's records, as 8,191 triangle clips do, and 8,191 clipping rectangles about 7.5 MiB with their paths, about 960 bytes each, beside a mask for a node that is not a rectangle, which maxRenderBytes reserves; past it ResourceLimitError `clip-paths` ends the page. */
+/** The clipping paths a page keeps at once, `maxClipPaths` of the interpretation, at the default maxKeptBytes, which scales it: 8,192: measured on Node 26, the clipping paths kept hold up to about 10.2 MiB of records between the interpreter's nodes and the renderer's records, as 8,191 triangle clips do, and 8,191 clipping rectangles about 7.5 MiB with their paths, about 960 bytes each, beside a mask for a node that is not a rectangle, which maxRenderBytes reserves; past it ResourceLimitError `clip-paths` ends the page. */
 const RENDER_CLIP_PATHS = 8192;
 
-/** The decoded form, pattern cell and annotation content a page keeps for later draws, `maxKeptContentBytes` of the interpretation: 4 MiB; content past it is decoded again at each draw, charged as a draw of kept content is, beside parsing again the objects its Filter and DecodeParms name when the document's cache has dropped them. */
+/** The decoded form, pattern cell and annotation content a page keeps for later draws, `maxKeptContentBytes` of the interpretation, at the default maxKeptBytes, which scales it: 4 MiB; content past it is decoded again at each draw, charged as a draw of kept content is, beside parsing again the objects its Filter and DecodeParms name when the document's cache has dropped them. */
 const RENDER_KEPT_CONTENT_BYTES = 4_194_304;
 
 /** The limits a render gives the content interpretation beside the document's own. */
@@ -122,13 +129,14 @@ export type RenderInterpretation = Pick<
   'maxClipPaths' | 'maxClipPathBytes' | 'maxDrawnClipSegments' | 'maxDrawnPathSegments' | 'maxKeptContentBytes'
 >;
 
-const RENDER_INTERPRETATION = {
-  maxClipPaths: RENDER_CLIP_PATHS,
-  maxClipPathBytes: RENDER_CLIP_PATH_BYTES,
+// The limits renderPage gives the content interpretation under `maxKeptBytes`, which scales the clipping paths kept, their bytes and the content kept.
+const renderInterpretation = (keptBytes: number): RenderInterpretation => ({
+  maxClipPaths: scaledCount(RENDER_CLIP_PATHS, keptBytes),
+  maxClipPathBytes: scaledBound(RENDER_CLIP_PATH_BYTES, keptBytes),
   maxDrawnClipSegments: MAX_PATH_SEGMENTS,
   maxDrawnPathSegments: MAX_PATH_SEGMENTS,
-  maxKeptContentBytes: RENDER_KEPT_CONTENT_BYTES,
-} as const satisfies RenderInterpretation;
+  maxKeptContentBytes: scaledBound(RENDER_KEPT_CONTENT_BYTES, keptBytes),
+});
 
 const BOXES: ReadonlySet<unknown> = new Set<RenderBox>(['CropBox', 'MediaBox', 'BleedBox', 'TrimBox', 'ArtBox']);
 const OPTIONAL_CONTENT: ReadonlySet<unknown> = new Set(['default', 'ignore']);
@@ -315,6 +323,7 @@ interface Checked {
   readonly maxRenderBytes: number | undefined;
   readonly maxFontBytes: number | undefined;
   readonly maxCoefficientBytes: number;
+  readonly keptBytes: number;
   readonly content: ContentLimits;
   readonly omitColorants: ReadonlyArray<Uint8Array> | undefined;
 }
@@ -376,6 +385,7 @@ const checked = (options: RenderPageOptions): Checked => {
     maxFontBytes: count('maxFontBytes', options.maxFontBytes),
     maxCoefficientBytes:
       options.maxCoefficientBytes === undefined ? DEFAULT_COEFFICIENT_BYTES : positiveCount('maxCoefficientBytes', options.maxCoefficientBytes),
+    keptBytes: count('maxKeptBytes', options.maxKeptBytes) ?? DEFAULT_KEPT_BYTES,
     content: contentLimits(options),
     omitColorants: omittedNames(options.omitColorants),
     defaultCmykProfile: undefined,
@@ -467,9 +477,11 @@ const render = (
   pageIndex: number,
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
-  interpretation: RenderInterpretation,
+  given: RenderInterpretation | undefined,
 ): RenderedPage => {
   const settings = checked(options);
+  const { keptBytes } = settings;
+  const interpretation = given ?? renderInterpretation(keptBytes);
   if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= parts.pages.length) {
     throw new InvalidArgumentError(
       `renderPage: pageIndex ${shownValue(pageIndex)} is not a page index from 0 to ${String(parts.pages.length - 1)}`,
@@ -491,7 +503,7 @@ const render = (
   const warn = warnings.add.bind(warnings);
   const { outputIntent, defaultCmykProfile } = settings;
   const omitColorants = settings.omitColorants === undefined ? undefined : new OmittedColorants(settings.omitColorants, parts);
-  const colours = new RenderColours(parts, { outputIntent, defaultCmykProfile, omitColorants });
+  const colours = new RenderColours(parts, { outputIntent, defaultCmykProfile, omitColorants, keptBytes });
   const charges = new RenderCharges();
   const frames = new Frames({ rgba, width, height, memory, charges, colours, masks: new SoftMasks(memory) });
   const surface = {
@@ -501,9 +513,9 @@ const render = (
     guard: { left: -1, top: -1, right: width + 1, bottom: height + 1 },
   };
   const root = { rect: device.page };
-  const text = new TextDrawer(parts, settings.fontProvider, warn, settings.maxFontBytes);
+  const text = new TextDrawer(parts, settings.fontProvider, warn, settings.maxFontBytes, keptBytes);
   const chain = new ClipChain(surface, root, device.matrix, text, warn);
-  const paints = new PaintColours(colours, parts, warn);
+  const paints = new PaintColours(colours, parts, warn, keptBytes);
   const drawer = new PageDrawer({
     surface,
     frames,
@@ -516,12 +528,13 @@ const render = (
     document: parts,
     warn,
     maxCoefficientBytes: settings.maxCoefficientBytes,
+    images: new ImageReads(parts, keptBytes),
     masks: frames.masks,
-    transfers: new TransferTables(parts),
+    transfers: new TransferTables(parts, keptBytes),
     pageResources: pageResourcesOnce(parts, pageIndex),
     omitColorants,
   });
-  const missing = new MissingAppearances(parts, pageIndex);
+  const missing = new MissingAppearances(parts, pageIndex, keptBytes);
   const pending = new PendingWarnings();
   try {
     interpretPage(parts, pageIndex, {
@@ -578,15 +591,15 @@ export const renderPageObserved = (
   pageIndex: number,
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
-): RenderedPage => renderPageInterpreted(document, pageIndex, options, observe, RENDER_INTERPRETATION);
+): RenderedPage => renderPageInterpreted(document, pageIndex, options, observe, undefined);
 
-/** renderPageObserved with `interpretation` in place of the limits renderPage gives the content interpretation, so that a test can compare a render with and without one of them. */
+/** renderPageObserved with `interpretation` in place of the limits renderPage gives the content interpretation, which `maxKeptBytes` scales when it is undefined, so that a test can compare a render with and without one of them. */
 export const renderPageInterpreted = (
   document: LoadedDocument,
   pageIndex: number,
   options: RenderPageOptions,
   observe: (memory: RenderMemory) => void,
-  interpretation: RenderInterpretation,
+  interpretation: RenderInterpretation | undefined,
 ): RenderedPage => {
   const given: unknown = options;
   if (typeof given !== 'object' || given === null || Array.isArray(given)) {

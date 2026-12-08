@@ -170,7 +170,7 @@ describe('renderPage option domains', () => {
     expect(refusals(providers, option('fontProvider'))).toStrictEqual(refusedWith(providers.length, 'render-options', 'options.fontProvider'));
   });
 
-  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs'])(
+  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'maxKeptBytes'])(
     'refuses a %s that is not a non-negative safe integer, naming it',
     name => {
       const values = [-1, -MAX, 0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53, Number.MAX_VALUE, '10', [10], true];
@@ -184,12 +184,20 @@ describe('renderPage option domains', () => {
     expect([pixels({ maxCoefficientBytes: 1 }), pixels({ maxCoefficientBytes: MAX })]).toStrictEqual([RED_SQUARE, RED_SQUARE]);
   });
 
-  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxFontBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'maxCoefficientBytes'])(
+  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxFontBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'maxCoefficientBytes', 'maxKeptBytes'])(
     'refuses a %s of null, which is not an absent limit, naming it',
     name => {
       expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));
     },
   );
+
+  it('draws a device colour at a maxKeptBytes of 0, which keeps nothing, and of the largest safe integer', () => {
+    const at = (maxKeptBytes: number): RenderedPage => renderPage(document, 0, { size: PPI_72, maxKeptBytes });
+    expect([at(0), at(MAX)].map(page => [[...page.rgba], page.warnings])).toStrictEqual([
+      [RED_SQUARE, []],
+      [RED_SQUARE, []],
+    ]);
+  });
 
   it('refuses options that are not an object, an array among them, naming them', () => {
     const given = [null, 5, 'size', true, () => undefined, Symbol('options'), [], [PPI_72]];
