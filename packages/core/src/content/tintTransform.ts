@@ -11,6 +11,7 @@ import { decodedData, numberOf } from '../font/fontValues.ts';
 import { boundedReal, createBoundedFunctionReader } from '../function/boundedFunction.ts';
 import { readCalculatorProgram } from '../function/calculatorFunction.ts';
 import { createPdfFunctionReader } from '../function/pdfFunction.ts';
+import { forEachEntry } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { colorSpaceFamily, componentRanges } from './defaultColorSpace.ts';
@@ -45,7 +46,7 @@ interface Slot {
 }
 
 /** What an object a transform read is counted as holding (`countedObject`), and the values in it. */
-interface Counted {
+export interface Counted {
   readonly bytes: number;
   readonly values: number;
 }
@@ -131,10 +132,10 @@ export const countedObject = (object: PdfObject): Counted => {
         pending.push(entry);
       }
     } else if (item.kind === 'dictionary' || item.kind === 'stream') {
-      for (const [name, value] of (item.kind === 'stream' ? item.dictionary : item.entries).entries()) {
+      forEachEntry(item.kind === 'stream' ? item.dictionary : item.entries, (name, value) => {
         bytes += KEPT_KEY_BYTES + name.byteLength;
         pending.push(value);
-      }
+      });
     }
   }
   return { bytes, values };
