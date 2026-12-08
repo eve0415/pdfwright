@@ -208,17 +208,16 @@ describe('charges', () => {
         withBudgets(budgets, () => cidMetrics(document, font.get(pdfName('W').bytes), format));
         return [made, undefined];
       } catch (error) {
-        return [made, error];
+        // A ResourceLimitError gives its reason; anything else is returned as it is, which the assertion below rejects.
+        return [made, error instanceof ResourceLimitError ? error.reason : error];
       }
     };
-    const refused = expect.objectContaining({ reason: 'max-processed-bytes' });
     // One byte short of the first group's charge builds nothing; exactly its charge builds its three entries and none of the second group's.
     expect([built(3 * 144 - 1), built(3 * 144), built(4 * 144)]).toStrictEqual([
-      [0, refused],
-      [3, refused],
+      [0, 'max-processed-bytes'],
+      [3, 'max-processed-bytes'],
       [4, undefined],
     ]);
-    expect(built(3 * 144)[1]).toBeInstanceOf(ResourceLimitError);
   });
 });
 
