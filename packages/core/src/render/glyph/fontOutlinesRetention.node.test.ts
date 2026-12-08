@@ -8,7 +8,7 @@ import { inOperation } from '../../testing/inOperation.ts';
 import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
-import { fontOutlines } from './fontOutlines.ts';
+import { fontOutlines, outlineFont } from './fontOutlines.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 
 const isCollector = (value: unknown): value is () => void => typeof value === 'function';
@@ -82,7 +82,7 @@ describe('what a font read for its outlines keeps of its font descriptor', () =>
           throw new Error('object 11 is not a dictionary');
         }
         const weak = new WeakRef(descriptor.entries);
-        const outlines = fontOutlines(source, font, new GlyphOutlineCache());
+        const outlines = fontOutlines(source, outlineFont(font), new GlyphOutlineCache());
         const drawn = outlines.outline(glyph).kind;
         source.objects.deref(pdfReference(13, 0));
         return { weak, outlines, drawn };

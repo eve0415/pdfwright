@@ -330,9 +330,16 @@ const hiddenPart = (covers: CoverIndex, { core, inner, clip }: { core: Quad; inn
   return samples(inner).some(point => hidden(point)) ? 'partly' : 'none';
 };
 
+// What `fonts()` reports of a shown font, kept in place of its model: its key, whether it is a simple TrueType font, and for a CIDFontType2 font the function that reads its embedded cmap when the fonts are listed, which keeps the font's decoded program once read.
+interface ShownFont {
+  readonly key: string;
+  readonly simpleTrueType: boolean;
+  readonly embeddedCmap: FontModel['embeddedCmap'] | undefined;
+}
+
 // The embedded cmap of a CIDFontType2 font, and whether it embeds a TrueType program without a usable one; a program that cannot be read has none.
-const embeddedCmapOf = (font: FontModel): Pick<TextFont, 'cmap' | 'cmapMissing'> => {
-  if (font.descendant?.subtype !== 'CIDFontType2') {
+const embeddedCmapOf = (font: ShownFont): Pick<TextFont, 'cmap' | 'cmapMissing'> => {
+  if (font.embeddedCmap === undefined) {
     return { cmap: undefined, cmapMissing: false };
   }
   try {
@@ -351,7 +358,7 @@ const embeddedCmapOf = (font: FontModel): Pick<TextFont, 'cmap' | 'cmapMissing'>
 
 class TextCollector {
   readonly glyphs: Array<PageGlyph> = [];
-  private readonly fontModels = new Map<string, FontModel>();
+  private readonly shownFonts = new Map<string, ShownFont>();
   // The interpreter's event sequence of each glyph's text-show event, so that only fills after it can cover it.
   readonly sequences: Array<number> = [];
   // The clip each glyph was painted under, so that only the part of its box the clip shows needs covering.
@@ -376,8 +383,12 @@ class TextCollector {
     if (this.glyphs.length + event.glyphs.length + (event.unsplit === undefined ? 0 : 1) > this.maxGlyphs) {
       throw new ResourceLimitError('max-glyphs', `the page shows more than maxGlyphs (${String(this.maxGlyphs)}) glyphs`);
     }
-    if (!this.fontModels.has(font.key)) {
-      this.fontModels.set(font.key, font);
+    if (!this.shownFonts.has(font.key)) {
+      this.shownFonts.set(font.key, {
+        key: font.key,
+        simpleTrueType: font.subtype === 'TrueType',
+        embeddedCmap: font.descendant?.subtype === 'CIDFontType2' ? font.embeddedCmap : undefined,
+      });
     }
     const source = sourceOf(event.context.sources);
     const markedContent = markedContentOf(this.document, event.markedContent);
@@ -468,9 +479,9 @@ class TextCollector {
   }
 
   fonts(): Array<TextFont> {
-    return [...this.fontModels.values()].map(font => {
+    return [...this.shownFonts.values()].map(font => {
       const { cmap, cmapMissing } = embeddedCmapOf(font);
-      return { key: font.key, cmap, cmapMissing, simpleTrueType: font.subtype === 'TrueType' };
+      return { key: font.key, cmap, cmapMissing, simpleTrueType: font.simpleTrueType };
     });
   }
 

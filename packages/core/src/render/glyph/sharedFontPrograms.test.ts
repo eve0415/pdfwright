@@ -19,7 +19,7 @@ import { buildPdf, latin1Bytes, latin1Text, streamBody } from '../../testing/pdf
 import { syntheticCffTable } from '../../testing/syntheticCff.ts';
 import { syntheticTrueType } from '../../testing/syntheticTrueType.ts';
 
-import { fontOutlines } from './fontOutlines.ts';
+import { fontOutlines, outlineFont } from './fontOutlines.ts';
 import { FontPrograms } from './fontPrograms.ts';
 import { GlyphOutlineCache } from './glyphOutlineCache.ts';
 
@@ -88,10 +88,10 @@ describe('font programs shared through one store', () => {
     const source = fontDocument([...trueTypeFont(10, 100), ...trueTypeFont(20, 100), ...trueTypeFont(30, 100), streamObject(100, data)]);
     const programs = new FontPrograms<KeptProgram>();
     const cache = new GlyphOutlineCache();
-    const outlines = [10, 20, 30].map(number => fontOutlines(source, fontAt(source, number), cache, undefined, undefined, programs));
+    const outlines = [10, 20, 30].map(number => fontOutlines(source, outlineFont(fontAt(source, number)), cache, undefined, undefined, programs));
     // The first font is charged what one font alone is, reading the stream object and its data; the others share what it read.
     const alone = fontDocument([...trueTypeFont(10, 100), streamObject(100, data)]);
-    const single = fontOutlines(alone, fontAt(alone, 10), new GlyphOutlineCache());
+    const single = fontOutlines(alone, outlineFont(fontAt(alone, 10)), new GlyphOutlineCache());
     const once = charged(() => single.program());
     expect(once).toBeGreaterThan(data.length);
     expect(outlines.map(each => charged(() => each.program()))).toStrictEqual([once, 0, 0]);
@@ -118,7 +118,7 @@ describe('font programs shared through one store', () => {
     // Room for two programs and a byte less than a third.
     const programs = new FontPrograms<KeptProgram>(3 * KEPT_BYTES(data) - 1);
     const cache = new GlyphOutlineCache();
-    const [a, b, c] = [10, 20, 30].map(number => fontOutlines(source, fontAt(source, number), cache, undefined, undefined, programs));
+    const [a, b, c] = [10, 20, 30].map(number => fontOutlines(source, outlineFont(fontAt(source, number)), cache, undefined, undefined, programs));
     // A, B, A again from the store, C dropping B, which A's use made the least recently used, B read again dropping A, and C still kept.
     // A first read is charged the stream object and its data; B read again is charged its data, the document having kept the object.
     const reads = [a, b, a, c, b, c].map(outlines => programCharge(outlines));
@@ -150,7 +150,7 @@ describe('font programs shared through one store', () => {
     }
     const programs = new FontPrograms<KeptProgram>();
     const read = (): number => {
-      const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+      const outlines = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, programs);
       return charged(() => outlines.program());
     };
     const first = read();
@@ -167,12 +167,12 @@ describe('font programs shared through one store', () => {
     const data = program(0);
     const objects = [...trueTypeFont(10, 100), streamObject(100, data)];
     const at = fontDocument(objects);
-    const fits = fontOutlines(at, fontAt(at, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms(KEPT_BYTES(data)));
+    const fits = fontOutlines(at, outlineFont(fontAt(at, 10)), new GlyphOutlineCache(), undefined, undefined, new FontPrograms(KEPT_BYTES(data)));
     expect(inOperation(() => fits.program())).toStrictEqual({ kind: 'drawable' });
 
     const past = fontDocument(objects);
     const programs = new FontPrograms<KeptProgram>(KEPT_BYTES(data) - 1);
-    const refused = fontOutlines(past, fontAt(past, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+    const refused = fontOutlines(past, outlineFont(fontAt(past, 10)), new GlyphOutlineCache(), undefined, undefined, programs);
     const detail = `the font program counts ${String(KEPT_BYTES(data))} bytes, which does not fit the ${String(KEPT_BYTES(data) - 1)} bytes held for font programs`;
     expect(inOperation(() => refused.program())).toStrictEqual({ kind: 'not-kept', detail });
     // The store holds the verdict alone, counted 1,024 bytes and 2 for each character of its detail, and not the program.
@@ -185,11 +185,25 @@ describe('font programs shared through one store', () => {
     const data = program(0);
     const objects = [...trueTypeFont(10, 100), streamObject(100, data)];
     const at = fontDocument(objects);
-    const fits = fontOutlines(at, fontAt(at, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms(KEPT_BYTES(data) + LOOKUP_BYTES));
+    const fits = fontOutlines(
+      at,
+      outlineFont(fontAt(at, 10)),
+      new GlyphOutlineCache(),
+      undefined,
+      undefined,
+      new FontPrograms(KEPT_BYTES(data) + LOOKUP_BYTES),
+    );
     expect(inOperation(() => kindOf(fits.outline(glyphA(fontAt(at, 10)))))).toBe('outline');
 
     const past = fontDocument(objects);
-    const refused = fontOutlines(past, fontAt(past, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms(KEPT_BYTES(data) + LOOKUP_BYTES - 1));
+    const refused = fontOutlines(
+      past,
+      outlineFont(fontAt(past, 10)),
+      new GlyphOutlineCache(),
+      undefined,
+      undefined,
+      new FontPrograms(KEPT_BYTES(data) + LOOKUP_BYTES - 1),
+    );
     expect(inOperation(() => refused.program())).toStrictEqual({ kind: 'drawable' });
     expect(inOperation(() => kindOf(refused.outline(glyphA(fontAt(past, 10)))))).toBe(
       `not-kept: the font program with its cmap subtable lookups counts ${String(KEPT_BYTES(data) + LOOKUP_BYTES)} bytes, which does not fit the ${String(KEPT_BYTES(data) + LOOKUP_BYTES - 1)} bytes held for font programs`,
@@ -203,7 +217,14 @@ describe('a compressed program decoding past the store', () => {
     const objects = [...trueTypeFont(10, 100), { number: 100, body: streamBody('/Filter/FlateDecode', latin1Text(deflateZlib(data))) }];
     const status = (maxBytes: number): ProgramStatus => {
       const source = fontDocument(objects);
-      const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(maxBytes));
+      const outlines = fontOutlines(
+        source,
+        outlineFont(fontAt(source, 10)),
+        new GlyphOutlineCache(),
+        undefined,
+        undefined,
+        new FontPrograms<KeptProgram>(maxBytes),
+      );
       return inOperation(() => outlines.program());
     };
     // At the data's length the decode fits and the count does not; a byte less and the inflate passes the bound.
@@ -249,7 +270,14 @@ const statusWith = (padding: number, maxDecodedBytes: number): ProgramStatus => 
   if (source === undefined) {
     throw new Error('the document has no internals');
   }
-  const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(data.length - 1));
+  const outlines = fontOutlines(
+    source,
+    outlineFont(fontAt(source, 10)),
+    new GlyphOutlineCache(),
+    undefined,
+    undefined,
+    new FontPrograms<KeptProgram>(data.length - 1),
+  );
   return inOperation(() => outlines.program());
 };
 
@@ -262,7 +290,7 @@ describe('a decode limit met outside the decoded output of the program', () => {
     ]);
     const outlines = fontOutlines(
       source,
-      fontAt(source, 10),
+      outlineFont(fontAt(source, 10)),
       new GlyphOutlineCache(),
       undefined,
       undefined,
@@ -298,7 +326,9 @@ describe('the Filter objects of a program read before its decode', () => {
     },
   );
   const charge = (maxBytes: number): number =>
-    programCharge(fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(maxBytes)));
+    programCharge(
+      fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, new FontPrograms<KeptProgram>(maxBytes)),
+    );
 
   it('parses the Filter and DecodeParms objects once when the store holds maxDecodedBytes, and twice, first under the document limits, when it holds a byte less', () => {
     const filter = charged(() => {
@@ -309,7 +339,9 @@ describe('the Filter objects of a program read before its decode', () => {
     const wide = charge(limit);
     expect(charge(limit - 1) - wide).toBe(filter);
     expect(
-      inOperation(() => fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, new FontPrograms(limit - 1)).program()),
+      inOperation(() =>
+        fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, new FontPrograms(limit - 1)).program(),
+      ),
     ).toStrictEqual({
       kind: 'drawable',
     });
@@ -320,9 +352,9 @@ describe('replacement programs in the store', () => {
   it('pins a replacement program filling the store exactly, and refuses one counted a byte more', () => {
     const data = program(0);
     const source = fontDocument([missingFont(10), missingDescriptor(11)]);
-    const fits = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, data, new FontPrograms(KEPT_BYTES(data)));
+    const fits = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, data, new FontPrograms(KEPT_BYTES(data)));
     expect(inOperation(() => fits.program())).toStrictEqual({ kind: 'drawable' });
-    const refused = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, data, new FontPrograms(KEPT_BYTES(data) - 1));
+    const refused = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, data, new FontPrograms(KEPT_BYTES(data) - 1));
     expect(inOperation(() => refused.program())).toStrictEqual({
       kind: 'not-kept',
       detail: `the program fontProvider gave counts ${String(KEPT_BYTES(data))} bytes, which does not fit the ${String(KEPT_BYTES(data) - 1)} bytes held for font programs`,
@@ -335,7 +367,7 @@ describe('replacement programs in the store', () => {
     // Room for one program, its lookups and a byte less than a second program.
     const programs = new FontPrograms<KeptProgram>(2 * KEPT_BYTES(data) + LOOKUP_BYTES - 1);
     const statusOf = (number: number, given: Uint8Array): string => {
-      const outlines = fontOutlines(source, fontAt(source, number), new GlyphOutlineCache(), undefined, given, programs);
+      const outlines = fontOutlines(source, outlineFont(fontAt(source, number)), new GlyphOutlineCache(), undefined, given, programs);
       const status = inOperation(() => outlines.program());
       return status.kind === 'drawable' ? kindOf(inOperation(() => outlines.outline(glyphA(fontAt(source, number))))) : status.kind;
     };
@@ -353,7 +385,7 @@ describe('replacement programs in the store', () => {
     const source = fontDocument([missingFont(10), missingDescriptor(11)]);
     const pinnedIn = (maxBytes: number) => {
       const programs = new FontPrograms<KeptProgram>(maxBytes);
-      const status = inOperation(() => fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, view, programs).program());
+      const status = inOperation(() => fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, view, programs).program());
       return { status, size: programs.size };
     };
     expect([pinnedIn(counted), pinnedIn(counted - 1)]).toStrictEqual([
@@ -376,7 +408,9 @@ describe('replacement programs in the store', () => {
     const source = fontDocument([missingFont(10), missingDescriptor(11), missingFont(20), missingDescriptor(21), missingFont(30), missingDescriptor(31)]);
     const programs = new FontPrograms<KeptProgram>();
     const sizeAfter = (number: number, given: Uint8Array) => {
-      const status = inOperation(() => fontOutlines(source, fontAt(source, number), new GlyphOutlineCache(), undefined, given, programs).program());
+      const status = inOperation(() =>
+        fontOutlines(source, outlineFont(fontAt(source, number)), new GlyphOutlineCache(), undefined, given, programs).program(),
+      );
       return { status: status.kind, size: programs.size };
     };
     expect([
@@ -396,9 +430,9 @@ describe('replacement programs in the store', () => {
     const source = fontDocument([missingFont(10), missingDescriptor(11), ...trueTypeFont(20, 100), streamObject(100, embedded)]);
     // Room for either program alone, and for the replacement with its lookups, not for both programs.
     const programs = new FontPrograms<KeptProgram>(KEPT_BYTES(embedded) + LOOKUP_BYTES);
-    const replaced = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, given, programs);
+    const replaced = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, given, programs);
     expect(inOperation(() => replaced.program())).toStrictEqual({ kind: 'drawable' });
-    const own = fontOutlines(source, fontAt(source, 20), new GlyphOutlineCache(), undefined, undefined, programs);
+    const own = fontOutlines(source, outlineFont(fontAt(source, 20)), new GlyphOutlineCache(), undefined, undefined, programs);
     expect(inOperation(() => own.program())).toStrictEqual({
       kind: 'not-kept',
       detail: `the font program counts ${String(KEPT_BYTES(embedded))} bytes, which does not fit the ${String(KEPT_BYTES(embedded) + LOOKUP_BYTES)} bytes held for font programs beside the ${String(KEPT_BYTES(given))} bytes of the programs fontProvider gave`,
@@ -447,7 +481,7 @@ interface Counted {
 
 const countWith = (source: DocumentInternals, number: number, data: Uint8Array): Counted => {
   const programs = new FontPrograms<KeptProgram>();
-  const outlines = fontOutlines(source, fontAt(source, number), new GlyphOutlineCache(), undefined, data, programs);
+  const outlines = fontOutlines(source, outlineFont(fontAt(source, number)), new GlyphOutlineCache(), undefined, data, programs);
   return { kind: inOperation(() => outlines.program()).kind, size: programs.size };
 };
 
@@ -496,7 +530,7 @@ describe('what a kept program is counted for', () => {
     const read = (maxBytes: number): Counted => {
       const source = fontDocument([...trueTypeFont(10, 100), streamObject(100, data)]);
       const programs = new FontPrograms<KeptProgram>(maxBytes);
-      const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+      const outlines = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, programs);
       return { kind: inOperation(() => kindOf(outlines.outline(glyphA(fontAt(source, 10))))), size: programs.size };
     };
     expect(read(KEPT_BYTES(data) + names)).toStrictEqual({ kind: 'outline', size: KEPT_BYTES(data) + names });
@@ -514,7 +548,7 @@ describe('what a kept program is counted for', () => {
     const reads = (maxBytes: number): Charges => {
       const source = fontDocument([...trueTypeFont(10, 100), streamObject(100, data)]);
       const programs = new FontPrograms<KeptProgram>(maxBytes);
-      const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+      const outlines = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, programs);
       inOperation(() => outlines.program());
       const charges = [0, 1].map(() => charged(() => outlines.outline(glyphA(fontAt(source, 10)))));
       return { charges, size: programs.size };
@@ -527,7 +561,7 @@ describe('what a kept program is counted for', () => {
     const data = program(0);
     const source = fontDocument([...trueTypeFont(10, 100), streamObject(100, data)]);
     const programs = new FontPrograms<KeptProgram>(data.length - 1);
-    const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+    const outlines = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, programs);
     expect(inOperation(() => outlines.program())).toStrictEqual({
       kind: 'not-kept',
       detail: `the decoded font program passes the ${String(data.length - 1)} bytes held for font programs`,
@@ -558,12 +592,12 @@ const rereads = (kind: 'truetype' | 'cff', entries: (kept: number) => string, op
   const stream = (number: number, extra: string): TestObject => ({ number, body: streamBody(`${dictionary}${extra}`, latin1Text(bytes)) });
   const one = new FontPrograms<KeptProgram>();
   const alone = fontDocument([...font(10, 100), stream(100, '')], options);
-  inOperation(() => fontOutlines(alone, fontAt(alone, 10), new GlyphOutlineCache(), undefined, undefined, one).program());
+  inOperation(() => fontOutlines(alone, outlineFont(fontAt(alone, 10)), new GlyphOutlineCache(), undefined, undefined, one).program());
   const objects = [...font(10, 100), ...font(20, 200), ...font(30, 300), stream(100, ''), stream(200, ''), stream(300, entries(one.size))];
   const source = fontDocument(objects, options);
   const programs = new FontPrograms<KeptProgram>(3 * one.size - 1);
   const cache = new GlyphOutlineCache();
-  const [a, b, c] = [10, 20, 30].map(number => fontOutlines(source, fontAt(source, number), cache, undefined, undefined, programs));
+  const [a, b, c] = [10, 20, 30].map(number => fontOutlines(source, outlineFont(fontAt(source, number)), cache, undefined, undefined, programs));
   const charges = [a, b].map(outlines => programCharge(outlines));
   expect(programCharge(c)).toBeGreaterThan(bytes.length);
   return { charges: [...charges, programCharge(b)], size: programs.size };
@@ -647,7 +681,7 @@ const reuse = (points: number, twice: boolean) => {
   // The bytes the store counts after C, then after `drawn`, with the charges of `drawn`.
   const counts = (maxBytes: number, drawn: ReadonlyArray<string> = ['A', 'B']) => {
     const programs = new FontPrograms<KeptProgram>(maxBytes);
-    const outlines = fontOutlines(source, fontAt(source, 10), new GlyphOutlineCache(), undefined, undefined, programs);
+    const outlines = fontOutlines(source, outlineFont(fontAt(source, 10)), new GlyphOutlineCache(), undefined, undefined, programs);
     expect(inOperation(() => outlines.outline(glyphOf('C')).kind)).toBe('outline');
     const before = programs.size;
     const charges = drawn.map(character =>
