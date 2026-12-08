@@ -275,6 +275,13 @@ describe('the fonts the content interpreter keeps', () => {
     expect([texts, heldBytes() - before < 1_000_000]).toStrictEqual([new Set(['fi']), true]);
   });
 
+  it('holds no more than it counts for a simple font that keeps the glyph of code 255 alone', () => {
+    const [held, counted] = heldAndCounted('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', 4000, font => {
+      inOperation(() => font.glyphs(Uint8Array.of(255), 1, { checks: 0 }));
+    });
+    expect([counted, held < counted]).toStrictEqual([5595, true]);
+  });
+
   it('holds no more than it counts for a font whose Encoding names 256 glyphs of 127 bytes each, none of them shown', () => {
     const names = Array.from({ length: 256 }, (_, index) => `/u${index.toString(16).padStart(126, '0')}`).join('');
     const [held, counted] = heldAndCounted(`<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding<</Differences[0${names}]>>>>`, 1000, () => undefined);

@@ -168,6 +168,7 @@ const NAME_BYTES = 32;
 const METRIC_BYTES = 144;
 const VERTICAL_METRIC_BYTES = 192;
 const SIMPLE_GLYPH_BYTES = 448;
+const GLYPH_STORE_BYTES = 256;
 const COMPOSITE_GLYPH_BYTES = 576;
 const PROCEDURE_BYTES = 256;
 
@@ -455,15 +456,16 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
       cmapUnavailable: undefined,
     };
   };
-  const glyphs: Array<FontGlyph | undefined> = [];
+  // A map rather than an array indexed by code, whose storage would follow the highest code shown rather than the glyphs kept, made when the first glyph is kept.
+  let glyphs: Map<number, FontGlyph> | undefined;
   context.retention.onDrop.push(() => {
-    glyphs.length = 0;
+    glyphs = undefined;
   });
-  const glyphFor = (store: Array<FontGlyph | undefined>, code: number): FontGlyph => {
-    let glyph = store[code];
+  const glyphFor = (store: Map<number, FontGlyph>, code: number): FontGlyph => {
+    let glyph = store.get(code);
     if (glyph === undefined) {
       glyph = glyphOf(code);
-      store[code] = glyph;
+      store.set(code, glyph);
       if (store === glyphs) {
         context.held(SIMPLE_GLYPH_BYTES);
       }
@@ -486,7 +488,12 @@ const simpleModel = (context: LoadContext, loaded: Loaded): ModelParts => {
         if (string.length > maxGlyphs) {
           throw new ResourceLimitError('max-glyphs', `the shown string exceeds its remaining glyph budget (${String(maxGlyphs)})`);
         }
-        const store = context.retention.kept ? glyphs : [];
+        let store = context.retention.kept ? glyphs : new Map<number, FontGlyph>();
+        if (store === undefined) {
+          store = new Map();
+          glyphs = store;
+          context.held(GLYPH_STORE_BYTES);
+        }
         return { kind: 'glyphs', glyphs: [...string].map(code => glyphFor(store, code)) };
       },
     },

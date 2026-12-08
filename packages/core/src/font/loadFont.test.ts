@@ -1498,7 +1498,7 @@ describe('what the font cache counts', () => {
       ['100 distinct codes kept', 63_385],
       ['CIDToGIDMap of 1,000 bytes', 6980],
       ['Type 3, nothing shown', 9507],
-      ['Type 3, one glyph shown', 10_211],
+      ['Type 3, one glyph shown', 10_467],
       ['Type 3, CharProcs indirect', 9507],
       ['TrueType, descriptor direct', 5882],
       ['TrueType, descriptor indirect', 5882],
