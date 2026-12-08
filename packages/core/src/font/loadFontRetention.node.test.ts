@@ -234,8 +234,7 @@ describe('the fonts the content interpreter keeps', () => {
     if (glyph === undefined) {
       throw new Error('the font shows no glyph for A');
     }
-    const readTexts = (count: number): Set<string | undefined> =>
-      inOperation(() => new Set(Array.from({ length: count }, () => font.toUnicodeText(glyph))));
+    const readTexts = (count: number): Set<string | undefined> => inOperation(() => new Set(Array.from({ length: count }, () => font.toUnicodeText(glyph))));
     readTexts(1000);
     const before = heldBytes();
     const texts = readTexts(200_000);

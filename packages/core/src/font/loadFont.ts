@@ -795,7 +795,10 @@ export class FontCache {
   private readonly cmaps: CMapResolver;
   private readonly retention: FontRetention;
   // In order of use, least recent first.
-  private readonly fonts = new Map<string, { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention; readonly revision: number }>();
+  private readonly fonts = new Map<
+    string,
+    { readonly model: FontModel; readonly counted: Counted; readonly retention: Retention; readonly revision: number }
+  >();
   // Each dropped font's counted bytes when it was dropped, charged if it is read again, with the identity and object revision of its model.
   private readonly dropped = new Map<string, { readonly bytes: number; readonly identity: object; readonly revision: number }>();
   private readonly tables = new Map<string, EmbeddedTables>();

@@ -839,17 +839,19 @@ const MANY_VALUES_OBJECTS: ReadonlyArray<TestObject> = [
   ...PAD_FONTS.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
 ];
 
+// The processed bytes listFonts charges on a document of `pages` such pages.
+const manyValuesCharge = (pages: number): number => {
+  const document = loadDocument(textPdfBytes({ pages: Array.from({ length: pages }, () => MANY_VALUES_PAGE), objects: MANY_VALUES_OBJECTS }));
+  const budget = createBudget([document]);
+  budget.run(() => {
+    listFonts(document);
+    return undefined;
+  });
+  return budget.processedBytes.spent;
+};
+
 describe('the fonts a document selects', () => {
   it('keeps every font it reads for the whole call, however much the fonts count, so that a font a later page selects again is not loaded again', () => {
-    const charge = (pages: number): number => {
-      const document = loadDocument(textPdfBytes({ pages: Array.from({ length: pages }, () => MANY_VALUES_PAGE), objects: MANY_VALUES_OBJECTS }));
-      const budget = createBudget([document]);
-      budget.run(() => {
-        listFonts(document);
-        return undefined;
-      });
-      return budget.processedBytes.spent;
-    };
-    expect([charge(1), charge(2)]).toStrictEqual([128_725_255, 269_157_232]);
+    expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_725_255, 269_157_232]);
   });
 });

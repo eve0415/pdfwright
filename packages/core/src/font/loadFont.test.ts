@@ -1,6 +1,7 @@
 import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
+import type { TrueTypeGlyphBounds } from './trueType/glyphBounds.ts';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -192,7 +193,8 @@ describe('composite fonts', () => {
         { number: 10, body: type0Font('/Wide', CID_FONT_TYPE2) },
         { number: 11, body: type0Font('/Wide', CID_FONT_TYPE2) },
       ]),
-      providerOf({ Wide: wide }), 'least-recently-used',
+      providerOf({ Wide: wide }),
+      'least-recently-used',
     );
     const [first, second] = [cache.font(pdfReference(10, 0), '10.0'), cache.font(pdfReference(11, 0), '11.0')];
     const codespace = { checks: 9_992_000 };
@@ -978,7 +980,8 @@ describe('embedded TrueType programs, by font type', () => {
         fontDocument([{ number: 10, body: '<</Type/Font/Subtype/TrueType/BaseFont/Test/FontDescriptor 12 0 R>>' }, descriptor, fontFile2(program)], {
           maxDecodedBytes,
         }),
-        undefined, 'least-recently-used',
+        undefined,
+        'least-recently-used',
       ).font(pdfReference(10, 0), '10.0');
     expect(inOperation(() => load(program.length).embeddedCmap())?.kind).toBe('cmap');
     expect(() => inOperation(() => load(program.length - 1).embeddedCmap())).toThrow(ResourceLimitError);
@@ -1031,7 +1034,7 @@ const shown = (font: FontModel): ReadonlyArray<FontGlyph> => (font.subtype === '
 
 // The processed bytes showing `string` in `font` charges.
 // A font's shown glyphs with the ToUnicode text of each, and its warnings.
-const observed = (font: FontModel): { glyphs: ReadonlyArray<FontGlyph>; texts: Array<string | undefined>; warnings: FontModel['warnings'] } => {
+const observed = (font: FontModel) => {
   const glyphs = shown(font);
   return { glyphs, texts: glyphs.map(glyph => inOperation(() => font.toUnicodeText(glyph))), warnings: font.warnings };
 };
@@ -1099,8 +1102,22 @@ const boundsCharge = (font: FontModel): [number, ReturnType<FontModel['embeddedG
     return [currentMeter().used - before, bounds];
   });
 
+// The counted bytes of font 20 once it has shown `string`, with the text of each glyph read or not.
+const countedAfterText = (string: string, readText: boolean): number => {
+  const cache = new FontCache(TEXT_DOCUMENT, undefined, 'least-recently-used');
+  const font = read(cache, 20);
+  if (readText) {
+    textCharge(font, string);
+  } else {
+    glyphsOf(font, string);
+  }
+  read(cache, 22);
+  return charged(() => read(cache, 20));
+};
+
 // The box of the glyph for A in boxes read from LARGE_PROGRAM.
-const boxOf = (bounds: ReturnType<FontModel['embeddedGlyphBounds']>): unknown => (bounds?.kind === 'bounds' ? bounds.bounds.bounds(1) : bounds?.kind);
+const boxOf = (bounds: ReturnType<FontModel['embeddedGlyphBounds']>): ReturnType<TrueTypeGlyphBounds['bounds']> =>
+  bounds?.kind === 'bounds' ? bounds.bounds.bounds(1) : undefined;
 
 describe('the bound on the font cache', () => {
   it('charges a font read again after it was dropped its counted bytes beside what loading it charges', () => {
@@ -1246,10 +1263,7 @@ describe('the bound on the font cache', () => {
     const before = first.map(observed);
     read(cache, 22);
     const again = [20, 21].map(number => read(cache, number));
-    expect([again.map((font, index) => font === first[index]), again.map(observed)]).toStrictEqual([
-      [false, false],
-      before,
-    ]);
+    expect([again.map((font, index) => font === first[index]), again.map(observed)]).toStrictEqual([[false, false], before]);
     expect(before.map(({ glyphs, texts, warnings }) => [pick(glyphs, 'gid'), pick(glyphs, 'width'), texts, warnings.length])).toStrictEqual([
       [[undefined, undefined, undefined], [0.4, 0.5, 0.6], ['b', undefined, 'c'], 1],
       [[5, 0, 3], [0.9, 0.5, 0.9], [undefined, undefined, undefined], 0],
@@ -1257,20 +1271,8 @@ describe('the bound on the font cache', () => {
   });
 
   it('counts the ToUnicode text a kept font keeps at the bytes reading it charges, and a code its CMap leaves unmapped at 80 bytes', () => {
-    // The counted bytes of font 20 once it has shown `string`, with the text of each glyph read or not.
-    const countedAfter = (string: string, readText: boolean): number => {
-      const cache = new FontCache(TEXT_DOCUMENT, undefined, 'least-recently-used');
-      const font = read(cache, 20);
-      if (readText) {
-        textCharge(font, string);
-      } else {
-        glyphsOf(font, string);
-      }
-      read(cache, 22);
-      return charged(() => read(cache, 20));
-    };
     // "fi" is two code units: 2 bytes each and 96 for its entry.
-    expect(['A', 'AA', 'B', 'BB', 'AB'].map(string => countedAfter(string, true) - countedAfter(string, false))).toStrictEqual([100, 100, 80, 80, 180]);
+    expect(['A', 'AA', 'B', 'BB', 'AB'].map(string => countedAfterText(string, true) - countedAfterText(string, false))).toStrictEqual([100, 100, 80, 80, 180]);
   });
 
   it('empties the ToUnicode texts of a dropped font and charges each later read of a text again', () => {

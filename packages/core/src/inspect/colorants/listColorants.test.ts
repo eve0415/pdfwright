@@ -5,8 +5,8 @@ import type { ColorantUse, ListColorantsOptions, PageColorants } from './listCol
 import fc from 'fast-check';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { internalsOf } from '../../document/documentInternals.ts';
 import { createBudget } from '../../document/budget.ts';
+import { internalsOf } from '../../document/documentInternals.ts';
 import { loadDocument } from '../../document/loadDocument.ts';
 import { ObjectStore } from '../../document/objectStore.ts';
 import { InvalidArgumentError } from '../../error/invalidArgumentError.ts';
@@ -1285,17 +1285,19 @@ const MANY_VALUES_OBJECTS: ReadonlyArray<TestObject> = [
   ...PAD_FONTS.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
 ];
 
+// The processed bytes listColorants charges on a document of `pages` such pages.
+const manyValuesCharge = (pages: number): number => {
+  const document = loadDocument(textPdfBytes({ pages: Array.from({ length: pages }, () => MANY_VALUES_PAGE), objects: MANY_VALUES_OBJECTS }));
+  const budget = createBudget([document]);
+  budget.run(() => {
+    listColorants(document);
+    return undefined;
+  });
+  return budget.processedBytes.spent;
+};
+
 describe('the fonts a document selects', () => {
   it('keeps every font it reads for the whole call, however much the fonts count, so that a font a later page selects again is not loaded again', () => {
-    const charge = (pages: number): number => {
-      const document = loadDocument(textPdfBytes({ pages: Array.from({ length: pages }, () => MANY_VALUES_PAGE), objects: MANY_VALUES_OBJECTS }));
-      const budget = createBudget([document]);
-      budget.run(() => {
-        listColorants(document);
-        return undefined;
-      });
-      return budget.processedBytes.spent;
-    };
-    expect([charge(1), charge(2)]).toStrictEqual([128_720_182, 245_744_350]);
+    expect([manyValuesCharge(1), manyValuesCharge(2)]).toStrictEqual([128_720_182, 245_744_350]);
   });
 });
