@@ -365,23 +365,27 @@ describe('stroke state', () => {
     const stroke = '0 0 m 16 0 l S';
     const { events, result } = drawRun(
       {
-        content: `/Good gs ${stroke} /Scalar gs ${stroke} /Lengths gs ${stroke} /Nonnumeric gs ${stroke} /Negative gs ${stroke} /Phase gs ${stroke} /OutOfRange gs ${stroke} /Extra gs ${stroke} /Zero gs ${stroke} /Solid gs ${stroke} /Good gs ${stroke}`,
+        content: `/Good gs ${stroke} /Scalar gs ${stroke} /Lengths gs ${stroke} /Nonnumeric gs ${stroke} /Negative gs ${stroke} /Phase gs ${stroke} /OutOfRange gs ${stroke} /Extra gs ${stroke} /Both gs ${stroke} /Zero gs ${stroke} /Solid gs ${stroke} /Good gs ${stroke}`,
         resources:
-          '/ExtGState<</Good<</D[[2 5]1]>>/Scalar<</D 1>>/Lengths<</D[[-2 110 1 R]1]>>/Nonnumeric<</D[[3 /N]0]>>/Negative<</D[[3 -1]0]>>/Phase<</D[[2 5]/N]>>/OutOfRange<</D[[2 5]2147483648]>>/Extra<</D[[2 5]1 110 1 R]>>/Zero<</D[[0 0]1]>>/Solid<</D[[]3]>>>>',
+          '/ExtGState<</Good<</D[[2 5]1]>>/Scalar<</D 1>>/Lengths<</D[[-2 110 1 R]1]>>/Nonnumeric<</D[[3 /N]0]>>/Negative<</D[[3 -1]0]>>/Phase<</D[[2 5]/N]>>/OutOfRange<</D[[2 5]2147483648]>>/Extra<</D[[2 5]1 110 1 R]>>/Both<</D[300 1 R 301 1 R]>>/Zero<</D[[0 0]1]>>/Solid<</D[[]3]>>>>',
       },
-      [{ number: 110, body: '4' }],
+      [
+        { number: 110, body: '4' },
+        { number: 300, body: '[3 4]' },
+        { number: 301, body: '2' },
+      ],
     );
     const lines = paints(events).map(({ event }) => event.state.line);
     const dashed = { width: 1, cap: 0, join: 0, miterLimit: 10, dash: [2, 5], dashPhase: 1 };
     expect({ lines, result }).toStrictEqual({
-      lines: [dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, { ...dashed, dash: [], dashPhase: 3 }, dashed],
+      lines: [dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, dashed, { ...dashed, dash: [], dashPhase: 3 }, dashed],
       result: {
         complete: false,
-        warnings: Array.from({ length: 2 }, () => ({
+        warnings: [110, 110, 300, 301].map(number => ({
           code: 'content-unreadable',
-          detail: 'an object cannot be read: reference 110 1 R names generation 1, but the in-use entry has generation 0',
+          detail: `an object cannot be read: reference ${String(number)} 1 R names generation 1, but the in-use entry has generation 0`,
         })),
-        operations: 44,
+        operations: 48,
         stopped: false,
       },
     });
