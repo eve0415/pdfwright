@@ -19,6 +19,29 @@ let nullAt: (entries: PdfDictionaryEntries, nameBytes: Uint8Array) => boolean = 
 // Reads an instance's count of stored keys, null entries included.
 let storedCount: (entries: PdfDictionaryEntries) => number = () => 0;
 
+// Reads the value an instance stores under the name whose bytes are the code units of a string, each from U+0000 to U+00FF.
+let valueNamed: (entries: PdfDictionaryEntries, name: string) => PdfDirectObject | undefined = () => undefined;
+
+// Calls `visit` with each name an instance stores with a value other than null, uncopied, and with the value, in the order entries() yields them.
+let visitEntries: (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void) => void = () => undefined;
+
+// Whether a value is an instance of the class, proxies excepted, found without running any code of the value's own.
+let isEntries: (value: unknown) => boolean = () => false;
+
+// The class's prototype and its own get and entries, as the class defined them, so that a change made later to the prototype is not mistaken for them.
+let ownPrototype: object | undefined;
+let ownGet: unknown;
+let ownEntries: unknown;
+
+// Whether an instance reads `name` as the class's own method `own`: the instance holds no property of that name and its prototype is the class's, which holds `own` there as a data property. Only property descriptors of the instance and of the class's prototype are read, both ordinary objects, so no getter, proxy trap or other code of a caller runs, and a subclass's prototype, which could be a proxy, is not read at all.
+const readsOwn = (instance: PdfDictionaryEntries, name: 'get' | 'entries', own: unknown): boolean => {
+  if (Object.hasOwn(instance, name) || Object.getPrototypeOf(instance) !== ownPrototype || ownPrototype === undefined) {
+    return false;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(ownPrototype, name);
+  return descriptor !== undefined && 'value' in descriptor && descriptor.value === own;
+};
+
 // Parsed dictionaries that repeated a key, of which the last value is kept.
 const repeated = new WeakSet<PdfDictionaryEntries>();
 
@@ -35,6 +58,21 @@ export class PdfDictionaryEntries {
     nullCount = entries => entries.#nulls;
     nullAt = (entries, nameBytes) => entries.#nulls > 0 && entries.values.get(byteKey(nameBytes))?.value.kind === 'null';
     storedCount = entries => entries.values.size;
+    valueNamed = (entries, name) => {
+      const value = entries.values.get(name)?.value;
+      return value?.kind === 'null' ? undefined : value;
+    };
+    visitEntries = (entries, visit) => {
+      for (const { key, value } of entries.values.values()) {
+        if (value.kind !== 'null') {
+          visit(key, value);
+        }
+      }
+    };
+    isEntries = value => typeof value === 'object' && value !== null && #nulls in value;
+    ownPrototype = this.prototype;
+    ownGet = Object.getOwnPropertyDescriptor(this.prototype, 'get')?.value;
+    ownEntries = Object.getOwnPropertyDescriptor(this.prototype, 'entries')?.value;
   }
 
   constructor(entries: Iterable<readonly [Uint8Array, PdfDirectObject]> = []) {
@@ -124,4 +162,19 @@ export const cloneDictionaryShallow = (entries: PdfDictionaryEntries): PdfDictio
     repeated.add(copy);
   }
   return copy;
+};
+
+/** The value `entries.get(name)` gives for a name of ASCII characters, given as the string those characters spell. An instance of the class that reads `get` as the class's own method is read without encoding the name; anything else, a subclass, an instance with a `get` of its own, a proxy or an object that only looks like one among them, is read by `entries.get(name)` itself, with the name freshly encoded. Which of the two applies is decided from property descriptors alone, so `get` is read once, by that call, or not at all. Internal: not exported from the package. */
+export const entryNamed = (entries: PdfDictionaryEntries, asciiName: string): PdfDirectObject | undefined =>
+  isEntries(entries) && readsOwn(entries, 'get', ownGet) ? valueNamed(entries, asciiName) : entries.get(new TextEncoder().encode(asciiName));
+
+/** Calls `visit` with each entry `entries.entries()` yields, in the same order. An instance of the class that reads `entries` as the class's own method gives each name as its stored bytes rather than a copy, which `visit` must not change; anything else is iterated through `entries.entries()` itself. Which of the two applies is decided as `entryNamed` decides it. Internal: not exported from the package. */
+export const forEachEntry = (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void): void => {
+  if (isEntries(entries) && readsOwn(entries, 'entries', ownEntries)) {
+    visitEntries(entries, visit);
+    return;
+  }
+  for (const [name, value] of entries.entries()) {
+    visit(name, value);
+  }
 };
