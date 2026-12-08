@@ -5,10 +5,10 @@ import { describe, expect, it } from 'vitest';
 
 import { operationBudgets, withBudgets } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
-import { pdfReference } from '../object/pdfObject.ts';
+import { pdfName, pdfReference } from '../object/pdfObject.ts';
 import { inOperation, inOperationOf } from '../testing/inOperation.ts';
 
-import { cidVertical as readVertical, cidWidths as readWidths } from './compositeFont.ts';
+import { cidMetrics, cidVertical as readVertical, cidWidths as readWidths } from './compositeFont.ts';
 import { fontDocument, objectIn } from './testing/fontDocument.ts';
 
 // The readers, each call made inside an operation, as loading a font makes it.
@@ -180,6 +180,45 @@ describe('charges', () => {
     const array = { number: 11, body: `[/x ${references}]` };
     const [bare] = read(parsedFont('<</DW 1>>', [array], numbers), 0);
     expect(read(parsedFont(`<</W[${'0 11 0 R '.repeat(2000)}]/DW 1>>`, [array], numbers), 0)).toStrictEqual([bare, 1, { w1: -1000, vx: 500, vy: 880 }]);
+  });
+
+  it('reads no item of a c [ … ] array past the one that gives CID 65,535', () => {
+    // The group's array gives CID 65,535 the width 7 and goes on with references to objects 100 to 199, which reading them would parse and charge.
+    const references = Array.from({ length: 100 }, (_, index) => `${String(100 + index)} 0 R`).join(' ');
+    const numbers = Array.from({ length: 100 }, (_, index) => ({ number: 100 + index, body: String(index) }));
+    const [bare] = read(parsedFont('<</DW 1>>', [], numbers), 0);
+    expect(read(parsedFont(`<</W[65535[7 ${references}]]/DW 1>>`, [], numbers), 65_535)).toStrictEqual([bare + 144, 7, { w1: -1000, vx: 500, vy: 880 }]);
+  });
+
+  it('charges a group before it builds any of its entries', () => {
+    // Two groups: three entries from CID 0, then one from CID 10.
+    const [document, font] = parsedFont('<</W[0[500 600 700] 10[800]]>>', []);
+    const built = (maxProcessedBytes: number): [number, unknown] => {
+      let made = 0;
+      const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: MAX });
+      const format = {
+        size: 1,
+        make: ([width = 0]: ReadonlyArray<number>) => {
+          made += 1;
+          return width;
+        },
+        entryBytes: 144,
+      };
+      try {
+        withBudgets(budgets, () => cidMetrics(document, font.get(pdfName('W').bytes), format));
+        return [made, undefined];
+      } catch (error) {
+        return [made, error];
+      }
+    };
+    const refused = expect.objectContaining({ reason: 'max-processed-bytes' });
+    // One byte short of the first group's charge builds nothing; exactly its charge builds its three entries and none of the second group's.
+    expect([built(3 * 144 - 1), built(3 * 144), built(4 * 144)]).toStrictEqual([
+      [0, refused],
+      [3, refused],
+      [4, undefined],
+    ]);
+    expect(built(3 * 144)[1]).toBeInstanceOf(ResourceLimitError);
   });
 });
 
