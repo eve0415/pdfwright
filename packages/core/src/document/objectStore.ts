@@ -28,6 +28,7 @@ import { decodeObjectStream, parseMember } from '../xref/objectStream.ts';
 
 import { absorbRejection, deferred } from './deferredResult.ts';
 import { currentMeter } from './operation.ts';
+import { RecencyMap } from './recencyMap.ts';
 
 /** Runs a read that one object's parse makes of other objects, so that a caller can count it apart from the parse. */
 export type Aside = <R>(read: () => R) => R;
@@ -95,17 +96,28 @@ const PINNED_STREAMS = 4;
 // House limit, not a PDF rule: parses of in-file objects and decodes of object streams nested in one another, as resolving a stream's Length, Filter or DecodeParms nests them, at most this many deep, so that a chain of such references cannot exhaust the call stack.
 const MAX_RESOLUTION_DEPTH = 32;
 
-// A parsed object, including any contiguous copy of its stream data.
+// An entry of the cache of parsed objects, linked to the entries used just before and just after it.
+type Cached = CachedObject | CachedJoin;
+
+// A parsed object, including any contiguous copy of its stream data, cached under its object number.
 interface CachedObject {
   readonly object: StoredObject;
   cost: number;
   joined?: Uint8Array;
+  older: Cached | undefined;
+  newer: Cached | undefined;
 }
 
+// A contiguous copy of stream data that no cached parsed object holds, cached under a key of its own.
 interface CachedJoin {
+  readonly key: symbol;
   readonly joined: Uint8Array;
   readonly cost: number;
+  older: Cached | undefined;
+  newer: Cached | undefined;
 }
+
+const cacheKey = (entry: Cached): number | symbol => ('object' in entry ? entry.object.objectNumber : entry.key);
 
 // A decoded object stream with the span of the stream data it was decoded from.
 interface Decoded {
@@ -153,7 +165,7 @@ export class ObjectStore {
   readonly index: ObjectIndex;
   private readonly context: StoreContext;
   // Parsed objects and joined stream data, least recently used first, costing at most parsedObjectCacheBytes apart from the object added last, and, after an object is added again by a parse nested in its own parse, apart from those added after its earlier place until the next add.
-  private readonly cache = new Map<number | symbol, CachedObject | CachedJoin>();
+  private readonly cache = new RecencyMap<number | symbol, Cached>(cacheKey);
   private readonly streamKeys = new WeakMap<SegmentedStreamBytes, number | symbol>();
   private cached = 0;
   // Decoded object streams that left the pinned ones, least recently used first, in a pool of their own that costs at most parsedObjectCacheBytes; parsed objects and spare streams never evict each other.
@@ -250,7 +262,7 @@ export class ObjectStore {
       this.cached -= earlier.cost;
     }
     const cost = objectCost(object, this.source);
-    this.cache.set(object.objectNumber, { object, cost });
+    this.cache.set({ object, cost, older: undefined, newer: undefined });
     if (object.value.kind === 'stream' && !isUint8Array(object.value.data)) {
       this.streamKeys.set(object.value.data, object.objectNumber);
     }
@@ -260,11 +272,12 @@ export class ObjectStore {
 
   // Evicts entries other than `kept`, least recently used first, until the cache is within its budget; each eviction removes one entry, so the work is constant per entry added.
   private trim(kept: number | symbol): void {
-    for (const [number, oldest] of this.cache) {
-      if (this.cached <= this.context.parsedObjectCacheBytes || number === kept) {
+    for (let oldest = this.cache.oldest(); oldest !== undefined; oldest = this.cache.oldest()) {
+      const key = cacheKey(oldest);
+      if (this.cached <= this.context.parsedObjectCacheBytes || key === kept) {
         return;
       }
-      this.cache.delete(number);
+      this.cache.delete(key);
       this.cached -= oldest.cost;
     }
   }
@@ -282,31 +295,34 @@ export class ObjectStore {
     if (isUint8Array(data)) {
       return data;
     }
-    const key = this.streamKeys.get(data) ?? Symbol();
-    const entry = this.cache.get(key);
+    const known = this.streamKeys.get(data);
+    const entry = known === undefined ? undefined : this.cache.get(known);
     // Resolving a filter parameter can evict the object or replace it with a fresh parse before its data is needed.
     const parsed = entry !== undefined && 'object' in entry ? entry : undefined;
-    if (typeof key === 'number' && (parsed?.object.value.kind !== 'stream' || parsed.object.value.data !== data)) {
+    if (typeof known === 'number' && (parsed?.object.value.kind !== 'stream' || parsed.object.value.data !== data)) {
       return contiguousStreamBytes(data, currentMeter());
     }
     if (entry?.joined !== undefined) {
-      this.cache.delete(key);
-      this.cache.set(key, entry);
+      this.cache.setNewest(entry);
       return entry.joined;
     }
     const joined = contiguousStreamBytes(data, currentMeter());
     const cost = joined.byteLength + (parsed === undefined ? BYTES_PER_JOIN : 0);
     if ((entry?.cost ?? 0) + cost <= this.context.parsedObjectCacheBytes) {
+      let added: Cached;
       if (parsed === undefined) {
+        // Data that no parsed object holds keeps the key of its evicted join, or takes a new one.
+        const key = typeof known === 'symbol' ? known : Symbol();
         this.streamKeys.set(data, key);
+        added = { key, joined, cost, older: undefined, newer: undefined };
       } else {
         parsed.cost += cost;
         parsed.joined = joined;
+        added = parsed;
       }
       this.cached += cost;
-      this.cache.delete(key);
-      this.cache.set(key, parsed ?? { joined, cost });
-      this.trim(key);
+      this.cache.setNewest(added);
+      this.trim(cacheKey(added));
     }
     return joined;
   };
@@ -571,8 +587,7 @@ export class ObjectStore {
     this.watcher?.(objectNumber);
     const hit = this.cachedObject(objectNumber);
     if (hit !== undefined) {
-      this.cache.delete(objectNumber);
-      this.cache.set(objectNumber, hit);
+      this.cache.setNewest(hit);
       return hit.object;
     }
     const object = this.parse(objectNumber, 'skip', aside);
@@ -889,8 +904,7 @@ export class ObjectStore {
     this.watcher?.(objectNumber);
     const hit = this.cachedObject(objectNumber);
     if (hit !== undefined) {
-      this.cache.delete(objectNumber);
-      this.cache.set(objectNumber, hit);
+      this.cache.setNewest(hit);
       return hit.object;
     }
     const object = this.parse(objectNumber);
