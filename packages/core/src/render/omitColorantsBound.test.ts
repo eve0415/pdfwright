@@ -182,3 +182,28 @@ describe('names the page does not use, under a cache of parsed objects that evic
     expect(charged(spec, UNUSED, {}, SMALL_CACHE)).toStrictEqual(unset);
   });
 });
+
+describe('names the page does not use, for a pattern whose space warns or fails after its pattern warning', () => {
+  // The pattern's shading-approximated warning comes first, then what resolving the shading's space or building its Function raises: an ICCBased profile that cannot be parsed, or a Function of FunctionType 99, which cannot be built.
+  it.each([
+    [
+      'a shading whose ICCBased profile cannot be parsed',
+      '[/ICCBased 131 0 R]',
+      '<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 1 1]/N 1>>',
+      ['shading-approximated', 'icc-profile-unusable'],
+    ],
+    ['a shading whose Function cannot be built', '/DeviceGray', '<</FunctionType 99>>', ['shading-approximated', 'paint-not-drawn']],
+  ] as const)('warns of %s in the order and with the charge it has without the option', (_name, space, fn, kinds) => {
+    const spec: Spec = {
+      content: '/Pattern cs /H scn 1 1 3 4 re f',
+      resources: '/Pattern<</H 132 0 R>>',
+      objects: [
+        { number: 131, body: streamBody('/N 3', 'not a profile') },
+        { number: 132, body: `<</PatternType 2/Shading<</ShadingType 2/ColorSpace ${space}/Coords[0 0 10 0]/Function ${fn}>>>>` },
+      ],
+    };
+    const unset = charged(spec, undefined);
+    expect(typeof unset === 'string' ? unset : unset.warnings.map(warning => warning.kind)).toStrictEqual(kinds);
+    expect(charged(spec, UNUSED)).toStrictEqual(unset);
+  });
+});
