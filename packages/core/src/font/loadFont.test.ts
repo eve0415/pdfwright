@@ -2,7 +2,7 @@ import type { TestObject } from '../testing/pdfBuilder.ts';
 import type { CMapProvider } from './cmap/cmapProvider.ts';
 import type { FontGlyph, FontModel, FontString } from './fontModel.ts';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { currentMeter } from '../document/operation.ts';
 import { ResourceLimitError } from '../error/resourceLimitError.ts';
@@ -11,6 +11,7 @@ import { inOperation } from '../testing/inOperation.ts';
 import { latin1Bytes, streamBody } from '../testing/pdfBuilder.ts';
 import { syntheticTrueType } from '../testing/syntheticTrueType.ts';
 
+import { CMap } from './cmap/cmap.ts';
 import { FontCache as FontCacheOutsideOperation, fontKey, fontResourceOwner } from './loadFont.ts';
 import { fontDocument } from './testing/fontDocument.ts';
 
@@ -600,6 +601,31 @@ describe('simple font encodings and widths', () => {
       ['\u4E00\u4E00\u4E00', 0],
       [undefined, 0],
       ['\u4E00', 0],
+    ]);
+  });
+
+  it('looks up each distinct code in the ToUnicode CMap once, however often its text is read, whether the CMap maps it or not', () => {
+    const font = fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(2) }]);
+    const [mapped, unmapped, other] = glyphsOf(font, Uint8Array.of(0x00, 0x00, 0x00, 0x05, 0x00, 0x06));
+    const lookups = vi.spyOn(CMap.prototype, 'unicodeText');
+    const reads = inOperation(() =>
+      [unmapped, mapped, unmapped, other, mapped, unmapped, other].map(glyph => {
+        const before = currentMeter().used;
+        const text = glyph === undefined ? 'no glyph' : font.toUnicodeText(glyph);
+        return [text, currentMeter().used - before];
+      }),
+    );
+    expect([reads, lookups.mock.calls.map(([code]) => code.value)]).toStrictEqual([
+      [
+        [undefined, 0],
+        ['\u4E00\u4E00', 100],
+        [undefined, 0],
+        [undefined, 0],
+        ['\u4E00\u4E00', 0],
+        [undefined, 0],
+        [undefined, 0],
+      ],
+      [5, 0, 6],
     ]);
   });
 

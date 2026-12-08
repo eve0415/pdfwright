@@ -202,9 +202,10 @@ const extentWithMetrics = (extent: VerticalExtent, metrics: Standard14Metrics | 
 const TEXT_UNIT_BYTES = 2;
 const TEXT_ENTRY_BYTES = 96;
 
-// Each distinct code's ToUnicode text, built and charged when first asked for and kept for the model's life; a code the CMap does not map builds and keeps nothing.
+// Each distinct code's ToUnicode text, built and charged when first asked for and kept for the model's life.
+// A code the CMap does not map is looked up once and kept as null, uncharged: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, an entry held at most 73 bytes, and there is one for each distinct code read, as there is a glyph.
 const toUnicodeTextOf = (cmap: CMap | undefined): FontModel['toUnicodeText'] => {
-  const kept = new Map<number, string>();
+  const kept = new Map<number, string | null>();
   return glyph => {
     if (cmap === undefined) {
       return undefined;
@@ -213,10 +214,11 @@ const toUnicodeTextOf = (cmap: CMap | undefined): FontModel['toUnicodeText'] => 
     const key = glyph.code * 4 + glyph.bytes.length - 1;
     const found = kept.get(key);
     if (found !== undefined) {
-      return found;
+      return found ?? undefined;
     }
     const mapped = cmap.unicodeText({ value: glyph.code, length: glyph.bytes.length });
     if (mapped === undefined) {
+      kept.set(key, null);
       return undefined;
     }
     currentMeter().charge(TEXT_UNIT_BYTES * mapped.units + TEXT_ENTRY_BYTES);
