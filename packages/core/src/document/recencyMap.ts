@@ -1,112 +1,127 @@
-// An entry of a RecencyMap, linked to the entries used just before and just after it.
-interface Node<K, V> {
-  readonly key: K;
-  value: V;
-  older: Node<K, V> | undefined;
-  newer: Node<K, V> | undefined;
-}
-
-/** An entry of a RecencyMap as its oldest() returns it. */
-export interface RecencyEntry<K, V> {
-  readonly key: K;
-  readonly value: V;
+/** The links a value of a RecencyMap carries to the values used just before and just after it; both are undefined while the value is in no RecencyMap. */
+export interface RecencyLinks<V> {
+  older: V | undefined;
+  newer: V | undefined;
 }
 
 /**
- * A map whose entries are kept in order of use, oldest first, as a Map keeps its keys in order of insertion, where making an entry the newest costs constant time however many entries the map holds.
- * Each method leaves the same entries in the same order as the Map operations its comment names would leave in a Map.
+ * A map whose values are kept in order of use, oldest first, as a Map keeps its keys in order of insertion, where making a value the newest costs constant time however many values the map holds.
+ * Each value carries its own links, so that keeping it allocates nothing, and its own key, which the function given to the constructor reads; a value is in at most one RecencyMap at a time, and its key does not change while it is in one.
+ * Each method leaves the same keys in the same order, with the same values, as the Map operations its comment names would leave in a Map.
  */
-export class RecencyMap<K, V> {
-  // Invariant: `nodes` holds exactly the nodes of the list that runs from `first` through each node's `newer` to `last`, each node's `older` naming the node before it, and the list's order is the order in which a Map given the same operations would iterate its keys.
-  private readonly nodes = new Map<K, Node<K, V>>();
-  private first: Node<K, V> | undefined = undefined;
-  private last: Node<K, V> | undefined = undefined;
+export class RecencyMap<K, V extends RecencyLinks<V>> {
+  // Invariant: `index` holds exactly the values of the list that runs from `first` through each value's `newer` to `last`, each under the key `keyOf` reads from it, and each value's `older` names the value before it; the list's order is the order in which a Map given the same operations would iterate its keys; a value that leaves the list has both links cleared, so that nothing it held stays reachable through it.
+  private readonly index = new Map<K, V>();
+  private first: V | undefined = undefined;
+  private last: V | undefined = undefined;
+  private readonly keyOf: (value: V) => K;
 
-  get size(): number {
-    return this.nodes.size;
+  constructor(keyOf: (value: V) => K) {
+    this.keyOf = keyOf;
   }
 
   /** As Map.get. */
   get(key: K): V | undefined {
-    return this.nodes.get(key)?.value;
+    return this.index.get(key);
   }
 
-  /** As Map.set: a new key becomes the newest entry, and a key already present keeps its place and takes the value. */
-  set(key: K, value: V): void {
-    const node = this.nodes.get(key);
-    if (node === undefined) {
-      this.append({ key, value, older: undefined, newer: undefined });
-    } else {
-      node.value = value;
+  /** As Map.set under the value's key: a new key becomes the newest, and a key already present keeps its place and takes the value, which takes the links of the value it replaces. */
+  set(value: V): void {
+    const key = this.keyOf(value);
+    const present = this.index.get(key);
+    if (present === undefined) {
+      this.index.set(key, value);
+      this.link(value);
+    } else if (present !== value) {
+      this.index.set(key, value);
+      this.replace(present, value);
     }
   }
 
-  /** As Map.delete followed by Map.set: the key becomes the newest entry, with the value. */
-  setNewest(key: K, value: V): void {
-    const node = this.nodes.get(key);
-    if (node === undefined) {
-      this.append({ key, value, older: undefined, newer: undefined });
-      return;
-    }
-    node.value = value;
-    if (node !== this.last) {
-      this.unlink(node);
-      this.link(node);
+  /** As Map.delete followed by Map.set under the value's key: the key becomes the newest, with the value. */
+  setNewest(value: V): void {
+    const key = this.keyOf(value);
+    const present = this.index.get(key);
+    if (present === undefined) {
+      this.index.set(key, value);
+      this.link(value);
+    } else if (present !== value) {
+      this.index.set(key, value);
+      this.unlink(present);
+      this.link(value);
+    } else if (value !== this.last) {
+      this.unlink(value);
+      this.link(value);
     }
   }
 
   /** As Map.delete. */
   delete(key: K): boolean {
-    const node = this.nodes.get(key);
-    if (node === undefined) {
+    const present = this.index.get(key);
+    if (present === undefined) {
       return false;
     }
-    this.nodes.delete(key);
-    this.unlink(node);
+    this.index.delete(key);
+    this.unlink(present);
     return true;
   }
 
-  /** The oldest entry, the first a Map would iterate; undefined when the map is empty. */
-  oldest(): RecencyEntry<K, V> | undefined {
+  /** The oldest value, the one whose key a Map would iterate first; undefined when the map is empty. */
+  oldest(): V | undefined {
     return this.first;
   }
 
-  /** The keys, oldest first, as Map.keys iterates them; the map must not change during the iteration. */
+  /** The keys, oldest first; the map must not change during the iteration. */
   *keys(): Generator<K, void, undefined> {
-    for (let node = this.first; node !== undefined; node = node.newer) {
-      yield node.key;
+    for (let value = this.first; value !== undefined; value = value.newer) {
+      yield this.keyOf(value);
     }
   }
 
-  private append(node: Node<K, V>): void {
-    this.nodes.set(node.key, node);
-    this.link(node);
-  }
-
-  // Links a node that is in no list after the newest one.
-  private link(node: Node<K, V>): void {
-    node.older = this.last;
-    node.newer = undefined;
+  // Links a value that is in no list after the newest one.
+  private link(value: V): void {
+    value.older = this.last;
+    value.newer = undefined;
     if (this.last === undefined) {
-      this.first = node;
+      this.first = value;
     } else {
-      this.last.newer = node;
+      this.last.newer = value;
     }
-    this.last = node;
+    this.last = value;
   }
 
-  private unlink(node: Node<K, V>): void {
-    if (node.older === undefined) {
-      this.first = node.newer;
+  // Puts a value that is in no list in the place of one that is, and clears the links of the one it replaces.
+  private replace(present: V, value: V): void {
+    const { older, newer } = present;
+    value.older = older;
+    value.newer = newer;
+    if (older === undefined) {
+      this.first = value;
     } else {
-      node.older.newer = node.newer;
+      older.newer = value;
     }
-    if (node.newer === undefined) {
-      this.last = node.older;
+    if (newer === undefined) {
+      this.last = value;
     } else {
-      node.newer.older = node.older;
+      newer.older = value;
     }
-    node.older = undefined;
-    node.newer = undefined;
+    present.older = undefined;
+    present.newer = undefined;
+  }
+
+  private unlink(value: V): void {
+    const { older, newer } = value;
+    if (older === undefined) {
+      this.first = newer;
+    } else {
+      older.newer = newer;
+    }
+    if (newer === undefined) {
+      this.last = older;
+    } else {
+      newer.older = older;
+    }
+    value.older = undefined;
+    value.newer = undefined;
   }
 }
