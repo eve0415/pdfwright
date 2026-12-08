@@ -9,6 +9,7 @@ import type { RenderSize } from './page/deviceSpace.ts';
 import type { FontProvider } from './page/drawText.ts';
 import type { RenderWarning, RenderWarningKind } from './page/renderWarnings.ts';
 
+import { borrowBytes } from '../bytes/fixedBytes.ts';
 import { isUint8Array } from '../bytes/isUint8Array.ts';
 import { createColorTransform } from '../color/createColorTransform.ts';
 import { srgbColorSource } from '../color/srgbSource.ts';
@@ -204,6 +205,18 @@ const refusedString = (name: string, value: string, expected: string): InvalidAr
       )
     : refused(name, value, expected);
 
+// A plain view of the bytes a Uint8Array item holds, refused with `detached-input` naming the item where its buffer is detached or the view is out of bounds of a shrunk resizable buffer.
+const borrowedName = (name: string, item: Uint8Array): Uint8Array => {
+  try {
+    return borrowBytes(item);
+  } catch (error: unknown) {
+    if (error instanceof InvalidArgumentError && error.reason === 'detached-input') {
+      throw new InvalidArgumentError(`renderPage: ${name} ${error.message}`, 'detached-input', `options.${name}`);
+    }
+    throw error;
+  }
+};
+
 // The colorant names `omitColorants` holds, each as its bytes, copied, or undefined when it names none; each item is read once, and none before its length is checked.
 const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
   if (value === undefined) {
@@ -233,10 +246,12 @@ const omittedNames = (value: unknown): Array<Uint8Array> | undefined => {
       }
       bytes = new TextEncoder().encode(item);
     } else if (isUint8Array(item)) {
-      if (item.length > MAX_COLORANT_NAME_BYTES) {
+      // The bytes are read through the intrinsic typed array getters, so that a subclass or an overridden property cannot change the length checked or what is copied.
+      const view = borrowedName(name, item);
+      if (view.length > MAX_COLORANT_NAME_BYTES) {
         throw refused(name, item, `a colorant name of at most ${String(MAX_COLORANT_NAME_BYTES)} bytes`);
       }
-      bytes = item.slice();
+      bytes = view.slice();
     } else {
       throw refused(name, item, 'a string or a Uint8Array');
     }

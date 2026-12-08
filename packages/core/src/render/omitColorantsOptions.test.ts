@@ -84,21 +84,60 @@ describe('the omitColorants option', () => {
     expect(drawing(fourth(item))).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.omitColorants[3]' }));
   });
 
-  it('refuses a Uint8Array of 128 bytes before copying it, and copies one of 127 bytes once', () => {
-    // A subclass is a Uint8Array to the option, and counts the copies made of it.
-    class Counted extends Uint8Array {
+  it('refuses a Uint8Array of 128 bytes without copying it, whatever length its own getter reports', () => {
+    // A subclass is a Uint8Array to the option; this one reports 4 as its length and counts the copies made through its own slice.
+    class Misreported extends Uint8Array {
       copies = 0;
+      override get length(): number {
+        return 4;
+      }
       override slice(start?: number, end?: number): Uint8Array<ArrayBuffer> {
         this.copies++;
         return super.slice(start, end);
       }
     }
-    const tooLong = new Counted(128);
+    const tooLong = new Misreported(128);
     expect(drawing(fourth(tooLong))).toThrow(InvalidArgumentError);
     expect(drawing(fourth(tooLong))).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.omitColorants[3]' }));
-    const longest = new Counted(127);
-    draw(fourth(longest));
-    expect([tooLong.copies, longest.copies]).toStrictEqual([0, 1]);
+    expect(tooLong.copies).toBe(0);
+  });
+
+  it("reads a subclass with a species constructor by its own bytes, never constructing the species, and refuses one of 128 bytes", () => {
+    let constructed = 0;
+    // Its species gives 200 bytes of another name wherever a method copies it.
+    class Species extends Uint8Array {
+      static override get [Symbol.species](): Uint8ArrayConstructor {
+        constructed++;
+        return Uint8Array;
+      }
+      override slice(): Uint8Array<ArrayBuffer> {
+        constructed++;
+        return new Uint8Array(200).fill(0x41);
+      }
+    }
+    const spot = new Species(4);
+    spot.set([0x53, 0x70, 0x6f, 0x74]);
+    expect([...draw(['Other', spot]).rgba]).toStrictEqual([255, 255, 255, 255, 0, 0, 255, 255]);
+    const tooLong = new Species(128);
+    expect(drawing(fourth(tooLong))).toThrow(InvalidArgumentError);
+    expect(drawing(fourth(tooLong))).toThrow(expect.objectContaining({ reason: 'render-options', argument: 'options.omitColorants[3]' }));
+    expect(constructed).toBe(0);
+  });
+
+  it('refuses a Uint8Array whose buffer is detached, naming the item, rather than reading it as the empty name', () => {
+    const name = Uint8Array.of(0x53, 0x70, 0x6f, 0x74);
+    structuredClone(name.buffer, { transfer: [name.buffer] });
+    expect(drawing(fourth(name))).toThrow(InvalidArgumentError);
+    expect(drawing(fourth(name))).toThrow(expect.objectContaining({ reason: 'detached-input', argument: 'options.omitColorants[3]' }));
+  });
+
+  it('refuses a view out of bounds of a resizable buffer shrunk below it, naming the item', () => {
+    const buffer = new ArrayBuffer(4, { maxByteLength: 8 });
+    const name = new Uint8Array(buffer, 0, 4);
+    name.set([0x53, 0x70, 0x6f, 0x74]);
+    buffer.resize(2);
+    expect(drawing(fourth(name))).toThrow(InvalidArgumentError);
+    expect(drawing(fourth(name))).toThrow(expect.objectContaining({ reason: 'detached-input', argument: 'options.omitColorants[3]' }));
   });
 
   it.each([
