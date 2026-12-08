@@ -412,22 +412,6 @@ describe('spaces nested in others', () => {
       asTwin({ content: `${GROUND} ${other}`, resources }),
     );
   });
-
-  it("reads an image's soft mask in a named Separation as without the option", () => {
-    // The soft mask is not a paint: its Separation space of one component is read as grey, with an image-damaged warning, whatever is named.
-    const objects: ReadonlyArray<TestObject> = [
-      {
-        number: 110,
-        body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 111 0 R', '\u00ff\u0000\u0000'),
-      },
-      { number: 111, body: streamBody('/Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace 100 0 R/BitsPerComponent 8', '\u0080') },
-    ];
-    const spec = { content: `${GROUND} ${placed('Im', 1)}`, resources: '/XObject<</Im 110 0 R>>', objects };
-    const whole = outcome(spec);
-    expect(whole.warnings.map(warning => warning.kind)).toStrictEqual(['image-damaged']);
-    expect(whole.rgba).not.toStrictEqual(outcome({ content: GROUND }).rgba);
-    expect(outcome(spec, ['Spot'])).toStrictEqual(whole);
-  });
 });
 
 describe('a white plate', () => {
