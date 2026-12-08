@@ -4,7 +4,7 @@ import type { CidMapping, CidSystemInfo, CodespaceRange, ParsedCMap, UnicodeMapp
 import { ResourceLimitError } from '../../error/resourceLimitError.ts';
 
 import { MappingTable } from './mappingTable.ts';
-import { MAX_CMAP_ENTRIES, utf16Slice } from './parseCMap.ts';
+import { MAX_CMAP_ENTRIES, utf16Text } from './parseCMap.ts';
 
 // One operation can show many strings, and one code can be compared with every codespace range, so neither the operation limit nor the glyph limit bounds this work.
 const MAX_CODESPACE_CHECKS = 10_000_000;
@@ -188,7 +188,7 @@ export class CMap {
   private truncatedText(mapping: Extract<UnicodeMapping, { units: unknown }>): string {
     let text = this.truncatedTexts.get(mapping);
     if (text === undefined) {
-      text = utf16Slice(mapping.units, 0, mapping.units.length).text;
+      text = utf16Text(mapping.units).text;
       this.truncatedTexts.set(mapping, text);
     }
     return text;
@@ -218,11 +218,11 @@ export class CMap {
           return this.truncatedText(mapping);
         }
         if (offset === 0) {
-          return utf16Slice(units, 0, units.length).text;
+          return utf16Text(units).text;
         }
         const incremented = [...units];
         incremented[incremented.length - 1] = (incremented.at(-1) ?? 0) + offset;
-        return utf16Slice(incremented, 0, incremented.length).text;
+        return utf16Text(incremented).text;
       },
     };
   }

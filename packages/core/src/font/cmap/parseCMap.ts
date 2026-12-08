@@ -121,20 +121,18 @@ export interface Utf16Text {
   readonly unpaired: boolean;
 }
 
-// One call per chunk keeps each argument list well under every engine's limit.
-const CHUNK_UNITS = 4096;
-
 /**
- * Text of UTF-16 code units from `start` to `end` with surrogate pairs joined, each lone surrogate and each unit past U+FFFF read as U+FFFD.
- * Each unit gives one code unit of the text, so the text is built from them directly, flat for up to CHUNK_UNITS units, rather than one code point at a time.
+ * Text of UTF-16 code units with surrogate pairs joined, each lone surrogate and each unit past U+FFFF read as U+FFFD.
+ * Each unit gives one code unit of the text, so the text is built from them in one call rather than one code point at a time; every destination a CMap keeps has at most MAX_TO_UNICODE_UNITS units, well under every engine's argument limit.
  */
-export const utf16Slice = (units: ReadonlyArray<number>, start: number, end: number): Utf16Text => {
+export const utf16Text = (units: ReadonlyArray<number>): Utf16Text => {
   const codes: Array<number> = [];
   let unpaired = false;
-  for (let index = start; index < end; index++) {
+  for (let index = 0; index < units.length; index++) {
     const unit = units[index] ?? 0;
-    if (isHigh(unit) && isLow(units[index + 1]) && index + 1 < end) {
-      codes.push(unit, units[index + 1] ?? 0);
+    const next = units[index + 1];
+    if (isHigh(unit) && isLow(next)) {
+      codes.push(unit, next ?? 0);
       index++;
     } else if (isHigh(unit) || isLow(unit)) {
       codes.push(0xff_fd);
@@ -143,14 +141,8 @@ export const utf16Slice = (units: ReadonlyArray<number>, start: number, end: num
       codes.push(unit > 0xff_ff ? 0xff_fd : unit);
     }
   }
-  let text = '';
-  for (let offset = 0; offset < codes.length; offset += CHUNK_UNITS) {
-    text += String.fromCharCode(...codes.slice(offset, offset + CHUNK_UNITS));
-  }
-  return { text, unpaired };
+  return { text: String.fromCharCode(...codes), unpaired };
 };
-
-export const utf16Text = (units: ReadonlyArray<number>): Utf16Text => utf16Slice(units, 0, units.length);
 
 // Whether the code units of a big-endian byte string hold a lone surrogate, read without building them.
 const hasUnpaired = (bytes: Uint8Array): boolean => {
