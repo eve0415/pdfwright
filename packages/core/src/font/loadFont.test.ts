@@ -431,6 +431,15 @@ describe('the font cache', () => {
 
 const warningCodes = (font: FontModel): Array<string> => font.warnings.map(warning => warning.code);
 
+// A ToUnicode or Encoding CMap stream with one bfchar for each count, mapping codes 0000 onwards to destinations of that many code units.
+const bfcharStream = (...counts: ReadonlyArray<number>): string =>
+  streamBody(
+    '',
+    `1 begincodespacerange <0000> <FFFF> endcodespacerange ${String(counts.length)} beginbfchar ${counts.map((count, index) => `<${String(index).padStart(4, '0')}> <${'4e00'.repeat(count)}>`).join(' ')} endbfchar`,
+  );
+const IDENTITY_ORDERING = '/Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>';
+const identityType0 = (entries: string): string => `<</Type/Font/Subtype/Type0/BaseFont/Test${entries}/DescendantFonts[<<${IDENTITY_ORDERING}>>]>>`;
+
 const SIMPLE_WIDTHS = `${HELVETICA_WIDTHS}/FontDescriptor 11 0 R`;
 const JAPAN1 = '/Type/Font/Subtype/CIDFontType0/BaseFont/Test/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 6>>';
 const CODESPACE_2 = '1 begincodespacerange <0000> <FFFF> endcodespacerange';
@@ -567,6 +576,24 @@ describe('simple font encodings and widths', () => {
     expect(fonts.map(font => [font.toUnicode, warningCodes(font)])).toStrictEqual([
       ['present', ['to-unicode-range-overflow']],
       ['present', ['to-unicode-unreadable']],
+    ]);
+  });
+
+  // 513 and 600 code units are past MAX_TO_UNICODE_UNITS, and 512 is at it.
+  it('warns once for a ToUnicode CMap whose destinations it cut, counting them, and not for one cut nowhere or for an Encoding CMap', () => {
+    const fonts = [
+      fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(513, 512, 600) }]),
+      fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(513) }]),
+      fontOf(identityType0('/Encoding/Identity-H/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(512) }]),
+      fontOf(identityType0('/Encoding 12 0 R'), [{ number: 12, body: bfcharStream(513) }]),
+      fontOf(identityType0('/Encoding 12 0 R/ToUnicode 12 0 R'), [{ number: 12, body: bfcharStream(513) }]),
+    ];
+    expect(fonts.map(font => font.warnings)).toStrictEqual([
+      [{ code: 'to-unicode-unreadable', detail: '2 destinations are longer than 512 code units and cut to their first 512' }],
+      [{ code: 'to-unicode-unreadable', detail: '1 destination is longer than 512 code units and cut to its first 512' }],
+      [],
+      [],
+      [{ code: 'to-unicode-unreadable', detail: '1 destination is longer than 512 code units and cut to its first 512' }],
     ]);
   });
 });

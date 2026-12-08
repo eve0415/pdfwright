@@ -33,6 +33,7 @@ import { PdfDictionaryEntries } from '../object/pdfDictionaryEntries.ts';
 import { pdfName } from '../object/pdfObject.ts';
 
 import { CMapResolver } from './cmap/cmapResolver.ts';
+import { MAX_TO_UNICODE_UNITS } from './cmap/parseCMap.ts';
 import { cidToGid, cidVertical, cidWidths, collectionOf, descendantOf } from './compositeFont.ts';
 import { glyphNameText } from './encoding/glyphNames.ts';
 import { readDescriptor, verticalExtent } from './fontDescriptor.ts';
@@ -152,6 +153,13 @@ const readToUnicode = (context: LoadContext, dictionary: PdfDictionaryEntries): 
   }
   for (const problem of result.problems) {
     context.warnings.push({ code: problem.kind === 'range-overflow' ? 'to-unicode-range-overflow' : 'to-unicode-unreadable', detail: problem.detail });
+  }
+  const { truncated } = result.cmap;
+  if (truncated > 0) {
+    context.warnings.push({
+      code: 'to-unicode-unreadable',
+      detail: `${String(truncated)} ${truncated === 1 ? 'destination is' : 'destinations are'} longer than ${String(MAX_TO_UNICODE_UNITS)} code units and cut to ${truncated === 1 ? 'its' : 'their'} first ${String(MAX_TO_UNICODE_UNITS)}`,
+    });
   }
   return { toUnicode: result.cmap, toUnicodeState: 'present' };
 };
