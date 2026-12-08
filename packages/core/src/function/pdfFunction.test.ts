@@ -782,6 +782,74 @@ describe('function dictionaries whose entries a caller made', () => {
     expect([atHalfAndOne(createPdfFunction(pdfDictionary(linear(new PdfDictionaryEntries())))), get.mock.calls.length]).toStrictEqual([[[0.5], [1]], 6]);
   });
 
+  it('calls an overriding get that carries a call method of its own, never that call', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    const entries = linear(new PdfDictionaryEntries());
+    const names: Array<string> = [];
+    let calls = 0;
+    const get = (nameBytes: Uint8Array): PdfDirectObject | undefined => {
+      names.push(decode(nameBytes));
+      return quarter.get(nameBytes);
+    };
+    entries.get = Object.assign(get, {
+      call: () => {
+        calls++;
+        return undefined;
+      },
+    });
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(entries))), names, calls]).toStrictEqual([
+      [[0.125], [0.25]],
+      ['FunctionType', 'Domain', 'Range', 'C0', 'C1', 'N'],
+      0,
+    ]);
+  });
+
+  it('calls an overriding get whose call is not a function', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    const entries = linear(new PdfDictionaryEntries());
+    entries.get = Object.assign((nameBytes: Uint8Array) => quarter.get(nameBytes), { call: 42 });
+    expect(atHalfAndOne(createPdfFunction(pdfDictionary(entries)))).toStrictEqual([[0.125], [0.25]]);
+  });
+
+  it('calls a proxy of a function given as get through its apply trap alone, reading nothing from it', () => {
+    const quarter = linear(new PdfDictionaryEntries()).set(key('C1'), numbers([0.25]));
+    const entries = linear(new PdfDictionaryEntries());
+    const traps: Array<string> = [];
+    type Get = (nameBytes: Uint8Array) => PdfDirectObject | undefined;
+    // Records the name of each trap the engine looks up on the handler, and the property a get trap is asked for, which it answers with undefined; it gives no other trap, so that the target performs every other operation.
+    const handler = new Proxy<ProxyHandler<Get>>(
+      {},
+      {
+        get: (_handler, trap) => {
+          traps.push(String(trap));
+          return trap === 'get'
+            ? (_target: Get, property: string | symbol): undefined => {
+                traps.push(`get ${String(property)}`);
+                return undefined;
+              }
+            : undefined;
+        },
+      },
+    );
+    entries.get = new Proxy<Get>((nameBytes: Uint8Array) => quarter.get(nameBytes), handler);
+    expect([atHalfAndOne(createPdfFunction(pdfDictionary(entries))), traps]).toStrictEqual([[[0.125], [0.25]], Array(6).fill('apply')]);
+  });
+
+  it('refuses a get that is not a function, though it has a call method', () => {
+    const entries = linear(new PdfDictionaryEntries());
+    let calls = 0;
+    Object.defineProperty(entries, 'get', {
+      value: {
+        call: () => {
+          calls++;
+          return undefined;
+        },
+      },
+    });
+    expect(() => createPdfFunction(pdfDictionary(entries))).toThrow(TypeError);
+    expect(calls).toBe(0);
+  });
+
   it('reads a proxy of entries through its get, each name encoded', () => {
     const entries = new Proxy(linear(new PdfDictionaryEntries()), {});
     using encode = vi.spyOn(TextEncoder.prototype, 'encode');

@@ -38,6 +38,9 @@ interface EntryMethods {
 let ownGet: EntryMethods['get'] | undefined;
 let ownEntries: EntryMethods['entries'] | undefined;
 
+// Calls a function with a receiver and arguments, read once at load so that a call looks up nothing on the function it calls.
+const apply = Reflect.apply;
+
 // Parsed dictionaries that repeated a key, of which the last value is kept.
 const repeated = new WeakSet<PdfDictionaryEntries>();
 
@@ -167,7 +170,7 @@ export const entryNamed = (entries: PdfDictionaryEntries, asciiName: string): Pd
   }
   const methods: EntryMethods = entries;
   const get = methods.get;
-  return get === ownGet ? valueNamed(entries, asciiName) : get.call(entries, new TextEncoder().encode(asciiName));
+  return get === ownGet ? valueNamed(entries, asciiName) : apply(get, entries, [new TextEncoder().encode(asciiName)]);
 };
 
 /** Calls `visit` with each entry `entries.entries()` yields, in the same order. An instance whose `entries` is the class's own gives each name as its stored bytes rather than a copy, which `visit` must not change; anything else has its `entries` read once and called, and what it yields is visited as it is yielded. Internal: not exported from the package. */
@@ -184,7 +187,7 @@ export const forEachEntry = (entries: PdfDictionaryEntries, visit: (nameBytes: U
     visitEntries(entries, visit);
     return;
   }
-  for (const [name, value] of iterate.call(entries)) {
+  for (const [name, value] of apply(iterate, entries, [])) {
     visit(name, value);
   }
 };
