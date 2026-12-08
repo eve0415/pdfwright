@@ -148,6 +148,12 @@ const tiling = (number: number): TestObject => ({
   body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 2 2]/XStep 2/YStep 2/Resources<<>>', '0 0 1 1 re f'),
 });
 
+// A coloured tiling pattern whose cell paints one square of four.
+const colouredTiling = (number: number): TestObject => ({
+  number,
+  body: streamBody('/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 2 2]/XStep 2/YStep 2/Resources<<>>', '0 0 1 1 re f'),
+});
+
 // An opaque pixel of the red `red` whose green and blue are `rest`.
 const pixel = (red: number, rest: number): Array<number> => [red, rest, rest, 255];
 
@@ -325,6 +331,117 @@ describe('shadings and patterns', () => {
     expect(drawnBoth({ content: `${GROUND} /U0 cs 1 /T0 scn 1 1 3 4 re f /U1 cs 1 /T1 scn 6 1 3 4 re f`, resources, objects }, ['Spot'])).toStrictEqual(
       asTwin({ content: `${GROUND} /U1 cs 1 /T1 scn 6 1 3 4 re f`, resources, objects }),
     );
+  });
+});
+
+describe('the parts of a paint in a pattern', () => {
+  // A shading pattern whose shading is in Spot, which drawn raises a shading-approximated warning.
+  const resources = `/ColorSpace<<${COLOUR_SPACES}>>/Pattern<</P<</PatternType 2/Shading 110 0 R>>>>/Font<</F1 140 0 R>>`;
+  const objects = [shading(110, '100 0 R'), ...SQUARE_FONT];
+
+  it.each([
+    ['the fill of B', '1 w /Pattern cs /P scn /O CS 1 SCN 1 1 3 4 re B', '1 w /O CS 1 SCN 1 1 3 4 re S'],
+    ['the stroke of B', '1 w /Pattern CS /P SCN /O cs 1 scn 1 1 3 4 re B', '1 w /O cs 1 scn 1 1 3 4 re f'],
+    [
+      'the fill of text in render mode 2',
+      'BT /F1 8 Tf 1 w 2 Tr /Pattern cs /P scn /O CS 1 SCN 1 1 Td (A) Tj ET',
+      'BT /F1 8 Tf 1 w 1 Tr /O CS 1 SCN 1 1 Td (A) Tj ET',
+    ],
+    [
+      'the stroke of text in render mode 2',
+      'BT /F1 8 Tf 1 w 2 Tr /Pattern CS /P SCN /O cs 1 scn 1 1 Td (A) Tj ET',
+      'BT /F1 8 Tf 1 w 0 Tr /O cs 1 scn 1 1 Td (A) Tj ET',
+    ],
+  ] as const)('leaves out %s in a shading pattern whose shading is in a named Separation, and draws the other part alone', (_part, content, twin) => {
+    expect(drawnBoth({ content: `${GROUND} ${content}`, resources, objects }, ['Spot'])).toStrictEqual(
+      asTwin({ content: `${GROUND} ${twin}`, resources, objects }),
+    );
+  });
+});
+
+describe('paints in a d1 glyph shown in a pattern', () => {
+  // The glyph fills its square and paints an image that is not a mask, which a d1 procedure may not paint, so that drawing it raises an image-damaged warning; U is a Pattern space over Spot.
+  const glyph = '400 0 0 0 400 400 d1 0 0 400 400 re f /Im Do';
+  const resources = `/ColorSpace<<${COLOUR_SPACES}/U[/Pattern 100 0 R]>>/Font<</T0 160 0 R>>/Pattern<</T 110 0 R>>`;
+
+  it.each([
+    ['an uncoloured tiling pattern painted in a named Separation', '/U cs 1 /T scn', tiling(110)],
+    ['a shading pattern whose shading is in a named Separation', '/Pattern cs /T scn', { number: 110, body: '<</PatternType 2/Shading 111 0 R>>' }],
+  ] as const)('leaves out every paint of a d1 glyph shown in %s', (_name, colour, pattern) => {
+    const objects = [...type3(160, glyph, '/XObject<</Im 162 0 R>>'), pattern, shading(111, '100 0 R')];
+    expect(drawnBoth({ content: `${GROUND} ${shownType3('T0', colour, 1)}`, resources, objects }, ['Spot'])).toStrictEqual(
+      asTwin({ content: GROUND, resources, objects }),
+    );
+  });
+
+  it.each([
+    ['a coloured tiling pattern, which paints in no colorant', colouredTiling(110)],
+    [
+      'a pattern whose PatternType cannot be read',
+      { number: 110, body: streamBody('/PatternType 111 0 R/PaintType 2/TilingType 1/BBox[0 0 2 2]/XStep 2/YStep 2/Resources<<>>', '0 0 1 1 re f') },
+    ],
+  ] as const)('draws a d1 glyph shown in %s as without the option', (_name, pattern) => {
+    const objects = [...type3(160, glyph, '/XObject<</Im 162 0 R>>'), pattern, { number: 111, body: '<< garbage' }];
+    const spec = { content: `${GROUND} ${shownType3('T0', '/U cs 1 /T scn', 1)}`, resources, objects };
+    const unset = outcome(spec);
+    expect(unset.warnings.map(kindAndObject)).toContain('image-damaged (162 0 R)');
+    expect(outcome(spec, ['Spot'])).toStrictEqual(unset);
+  });
+});
+
+describe('the warnings of a paint left out', () => {
+  // M is a blend mode the renderer approximates, and K a soft mask with no group, which cannot be applied; drawn, each raises a transparency-approximated warning.
+  const states = '/ExtGState<</M<</BM/Multiply>>/K<</SMask<</S/Luminosity>>>>>>';
+  const resources = `/ColorSpace<<${COLOUR_SPACES}>>${states}/Font<</F1 140 0 R>>/XObject<</I 110 0 R/K 111 0 R>>/Shading<</Sh 112 0 R>>`;
+  const objects = [
+    image(110, '100 0 R'),
+    { number: 111, body: streamBody('/Type/XObject/Subtype/Image/ImageMask true/Width 1/Height 1', '\u0000') },
+    shading(112, '100 0 R'),
+    ...SQUARE_FONT,
+  ];
+
+  it.each([
+    ['a fill', '/S cs 1 scn 1 1 3 4 re f'],
+    ['text', 'BT /F1 8 Tf /S cs 1 scn 1 1 Td (A) Tj ET'],
+    ['a stencil mask', `/S cs 1 scn ${placed('K', 1)}`],
+    ['an image', placed('I', 1)],
+    ['a shading', '/Sh sh'],
+  ] as const)('raises none for %s under a blend mode or a soft mask that cannot be applied', (_paint, paint) => {
+    for (const state of ['/M gs', '/K gs']) {
+      expect(drawnBoth({ content: `${GROUND} ${state} ${paint}`, resources, objects }, ['Spot'])).toStrictEqual(
+        asTwin({ content: `${GROUND} ${state}`, resources, objects }),
+      );
+    }
+  });
+});
+
+describe('coloured tiling patterns in a Pattern space over a named space', () => {
+  // A coloured tiling pattern is drawn in a flat grey, whatever the Pattern space's underlying space, with a pattern-approximated warning; the underlying space is resolved all the same, and the tint transforms of FunctionType 99 cannot be built, which drawn whole raises colour-space-unreadable.
+  const twin = { content: `${GROUND} /Pattern cs /C scn 1 1 3 4 re f`, resources: '/ColorSpace<<>>/Pattern<</C 110 0 R>>', objects: [colouredTiling(110)] };
+
+  it.each([
+    ['a named Separation whose tint transform cannot be built', '[/Separation/Spot/DeviceRGB<</FunctionType 99>>]', 'Spot'],
+    ['an Indexed space over a named Separation', '[/Indexed 100 0 R 1<00ff>]', 'Spot'],
+    ['a DeviceN space of a named colorant whose tint transform cannot be built', '[/DeviceN[/Spot]/DeviceRGB<</FunctionType 99>>]', 'Spot'],
+    [
+      'a Separation space whose alternate is a named Separation and whose tint transform cannot be built',
+      '[/Separation/Outer 100 0 R<</FunctionType 99>>]',
+      'Spot',
+    ],
+    [
+      'a Separation space whose alternate is Separation All, with All named, and whose tint transform cannot be built',
+      '[/Separation/Outer[/Separation/All/DeviceRGB<</FunctionType 2/Domain[0 1]/C0[1 1 1]/C1[1 0 0]/N 1>>]<</FunctionType 99>>]',
+      'All',
+    ],
+  ] as const)('resolves %s as left out, raising no colour warning', (_name, space, name) => {
+    const spec = {
+      content: `${GROUND} /V cs /C scn 1 1 3 4 re f`,
+      resources: `/ColorSpace<</V[/Pattern ${space}]>>/Pattern<</C 110 0 R>>`,
+      objects: [colouredTiling(110)],
+    };
+    const drawnTwin = outcome(twin);
+    expect(drawnTwin.warnings.map(warning => warning.kind)).toStrictEqual(['pattern-approximated']);
+    expect(outcome(spec, [name])).toStrictEqual(drawnTwin);
   });
 });
 
