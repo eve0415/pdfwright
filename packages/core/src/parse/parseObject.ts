@@ -96,7 +96,7 @@ type OpenContainer =
       readonly start: number;
       readonly key: NameToken | undefined;
       readonly entries: Array<SourceEntry>;
-      readonly seen: Set<Uint8Array>;
+      readonly seen: Set<string>;
     };
 
 const openContainer = (kind: 'array' | 'dictionary', start: number, key: NameToken | undefined): OpenContainer =>
@@ -237,7 +237,7 @@ class DirectObjectParser {
 
   private entries(read: (key: Extract<Token, { kind: 'name' }>, token: Token) => void): void {
     const { lexer } = this;
-    const seen = new Set<Uint8Array>();
+    const seen = new Set<string>();
     for (let key = lexer.next(); key.kind !== 'dictionaryClose'; key = lexer.next()) {
       if (key.kind === 'eof') {
         fail(lexer, 'unexpected end of data', key);
@@ -254,10 +254,12 @@ class DirectObjectParser {
       if (token.kind === 'dictionaryClose') {
         fail(lexer, 'a dictionary key has no value', token);
       }
-      if (seen.has(key.bytes)) {
-        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}`, key: key.bytes.slice() }, key.start);
+      // Equal keys are compared by their bytes: a name the lexer does not share is an array of its own.
+      const spelling = latin1(key.bytes);
+      if (seen.has(spelling)) {
+        lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${spelling}`, key: key.bytes.slice() }, key.start);
       }
-      seen.add(key.bytes);
+      seen.add(spelling);
       read(key, token);
     }
   }
@@ -323,10 +325,11 @@ class DirectObjectParser {
         if (token.kind === 'dictionaryClose') {
           fail(lexer, 'a dictionary key has no value', token);
         }
-        if (open.seen.has(key.bytes)) {
-          lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${latin1(key.bytes)}`, key: key.bytes.slice() }, key.start);
+        const spelling = latin1(key.bytes);
+        if (open.seen.has(spelling)) {
+          lexer.warn({ code: 'duplicate-key', detail: `duplicate dictionary key /${spelling}`, key: key.bytes.slice() }, key.start);
         }
-        open.seen.add(key.bytes);
+        open.seen.add(spelling);
       }
       const childDepth = depth + parents.length + 1;
       if (token.kind === 'arrayOpen' || token.kind === 'dictionaryOpen') {

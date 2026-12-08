@@ -19,6 +19,11 @@ import { WindowEndError } from './windowEndError.ts';
 
 const encode = (text: string): Uint8Array => Uint8Array.from(text, character => character.codePointAt(0) ?? 0);
 
+const latin1 = (bytes: Uint8Array): string => String.fromCodePoint(...bytes);
+
+// A name of `length` bytes.
+const long = (length: number): string => `L${'x'.repeat(length - 1)}`;
+
 const ignore = (): void => {
   // Warnings are not under test here.
 };
@@ -108,6 +113,46 @@ describe('direct object parser', () => {
         ['duplicate-key', 12],
       ],
     ]);
+  });
+
+  // With maxNames 1 the lexer shares only /A, so each later /B, the 127-byte key and the 128-byte key is an array of its own; with no table at all, every name is.
+  describe.each([
+    { sharing: 'one shared name', names: (): Map<string, Uint8Array> => new Map(), maxNames: 1 },
+    { sharing: 'no shared names', names: (): undefined => undefined, maxNames: undefined },
+  ])('a repeated key the lexer does not share ($sharing)', ({ names, maxNames }) => {
+    // Inside an array, so that the dictionary lies past a recursion depth of 0 and is read without recursion on that path.
+    const source = `[<</A 1/B 2/${long(127)} 3/${long(128)} 4/B 5/${long(127)} 6/${long(128)} 7>>]`;
+    const repeats = [source.indexOf('/B 5'), source.indexOf(`/${long(127)} 6`), source.indexOf(`/${long(128)} 7`)];
+
+    it.each([
+      { path: 'direct', read: (lexer: Lexer): PdfDirectObject => parseObject(lexer, 256) },
+      { path: 'annotated', read: (lexer: Lexer): PdfDirectObject => parseAnnotated(lexer, 256).value },
+      { path: 'without recursion', read: (lexer: Lexer): PdfDirectObject => parseObject(lexer, 256, undefined, 0) },
+    ])('is compared by its bytes and warned at each repeat ($path)', ({ read }) => {
+      const warnings: Array<LoadWarning> = [];
+      const warn = (warning: LoadWarning): void => {
+        warnings.push(warning);
+      };
+      const lexer = new Lexer({ bytes: encode(source), base: 0, final: true }, 0, { warn, maxTokenBytes: DEFAULT_MAX_TOKEN_BYTES, names: names(), maxNames });
+      const value = read(lexer);
+      const dictionary = value.kind === 'array' ? value.items[0] : undefined;
+      expect([
+        dictionary?.kind === 'dictionary' ? [...dictionary.entries.entries()].map(([key, entry]) => [latin1(key), entry]) : dictionary,
+        warnings.flatMap(warning => (warning.code === 'duplicate-key' ? [[warning.offset, warning.key === undefined ? undefined : latin1(warning.key)]] : [])),
+      ]).toStrictEqual([
+        [
+          ['A', { kind: 'integer', value: 1 }],
+          ['B', { kind: 'integer', value: 5 }],
+          [long(127), { kind: 'integer', value: 6 }],
+          [long(128), { kind: 'integer', value: 7 }],
+        ],
+        [
+          [repeats[0], 'B'],
+          [repeats[1], long(127)],
+          [repeats[2], long(128)],
+        ],
+      ]);
+    });
   });
 
   it('treats null-valued entries as absent', () => {
