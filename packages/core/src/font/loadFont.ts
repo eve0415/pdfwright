@@ -278,24 +278,24 @@ const extentWithMetrics = (extent: VerticalExtent, metrics: Standard14Metrics | 
 // Measured in Node 26 over 8,192 to 65,536 distinct codes of one bfrange, and over 16,384 codes mapped one bfchar each or by bfranges of two codes, a text of one two-byte code unit held at most 84 bytes with its entry and a text of 512, flattened or not, at most 1,113 bytes: at most 0.86 and 0.99 bytes held for each byte charged.
 const TEXT_UNIT_BYTES = 2;
 const TEXT_ENTRY_BYTES = 96;
+const MISS_BYTES = 80;
 
 // Each distinct code's ToUnicode text, charged when first asked for and built then from a string destination. While the model is kept, the text is kept with it and reported to `held` at the bytes it was charged; a code the CMap does not map is kept as null, uncharged, and reported at MISS_BYTES: measured in Node 26 over 1,000 to 1,000,000 distinct codes of one to four bytes, such an entry held at most 73 bytes. Once the model is dropped, the texts are emptied and each read builds and charges its text again.
 const toUnicodeTextOf = (context: LoadContext, cmap: CMap | undefined): FontModel['toUnicodeText'] => {
   const kept = new Map<number, string | null>();
+  context.retention.onDrop.push(() => {
+    kept.clear();
+  });
   return glyph => {
     if (cmap === undefined) {
       return undefined;
     }
     // Codes of different lengths are different codes (9.7.6.2), so the key carries the length, 1 to 4, below the value.
-const MISS_BYTES = 80;
     const key = glyph.code * 4 + glyph.bytes.length - 1;
     const found = kept.get(key);
     if (found !== undefined) {
       return found ?? undefined;
     }
-  context.retention.onDrop.push(() => {
-    kept.clear();
-  });
     const mapped = cmap.unicodeText({ value: glyph.code, length: glyph.bytes.length });
     if (mapped === undefined) {
       if (context.retention.kept) {

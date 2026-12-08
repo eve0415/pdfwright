@@ -214,4 +214,32 @@ describe('the fonts the content interpreter keeps', () => {
     // Each font counts 4,703 bytes, 4,096 for a simple font and 607 for its dictionary of two names, so MAX_FONT_CACHE_BYTES keeps the last 3,567 of them.
     expect([complete, live.length, live.length - kept, live.slice(kept).every(Boolean)]).toStrictEqual([true, FORMS * FONTS_PER_FORM, 3567, true]);
   });
+
+  it('keeps nothing more for each ToUnicode text a dropped font reads again', () => {
+    const objects = [
+      { number: 20, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 22 0 R>>' },
+      { number: 22, body: streamBody('', '1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
+      // 240,000 values count more than MAX_FONT_CACHE_BYTES, so that reading this font drops font 20.
+      { number: 21, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(240_000)}]>>` },
+    ];
+    const source = internalsOf(loadDocument(textPdfBytes({ pages: [{ content: '' }], objects }), { maxObjectValues: 1_000_000 }));
+    if (source === undefined) {
+      throw new Error('the document has no internals');
+    }
+    const cache = new FontCache(source, undefined, 'least-recently-used');
+    const font = inOperation(() => cache.font(pdfReference(20, 0), '20.0'));
+    inOperation(() => cache.font(pdfReference(21, 0), '21.0'));
+    const shown = inOperation(() => font.glyphs(latin1Bytes('A'), 1, { checks: 0 }));
+    const [glyph] = shown.kind === 'glyphs' ? shown.glyphs : [];
+    if (glyph === undefined) {
+      throw new Error('the font shows no glyph for A');
+    }
+    const readTexts = (count: number): Set<string | undefined> =>
+      inOperation(() => new Set(Array.from({ length: count }, () => font.toUnicodeText(glyph))));
+    readTexts(1000);
+    const before = heldBytes();
+    const texts = readTexts(200_000);
+    // Each read builds a text of 2 code units, kept only while it is read; 200,000 reads that each kept even a pointer more would hold 1.6 MB.
+    expect([texts, heldBytes() - before < 1_000_000]).toStrictEqual([new Set(['fi']), true]);
+  });
 });
