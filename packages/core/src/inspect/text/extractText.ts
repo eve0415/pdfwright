@@ -228,25 +228,28 @@ const markedContentOf = (document: DocumentInternals, sequences: ReadonlyArray<M
  * A glyph's own text and why it has none, by the order of ISO 32000-1:2008, 9.10.2: the ToUnicode CMap; then, for a simple font, the Unicode value of the glyph name its encoding gives the code, and for a composite font the CID mapped through the registry–ordering–UCS2 map, both of which the font model reads as the encoding text.
  * 9.10.2: "If these methods fail to produce a Unicode value, there is no way to determine what the character code represents".
  */
-const glyphText = (font: FontModel, glyph: FontGlyph): Pick<PageGlyph, 'text' | 'reason'> => {
+const glyphText = (font: FontModel, glyph: FontGlyph): Pick<PageGlyph, 'text' | 'reason' | 'toUnicode'> => {
+  // Read once for the glyph, since a font its cache dropped builds and charges the text again at each read.
+  const toUnicode = font.toUnicodeText(glyph) ?? null;
   // ISO 32000-1:2008, 9.7.6.2 and Table 120, UseCMap: a code the Encoding CMap leaves to a CMap no provider supplied selects a glyph that is not known, whatever its ToUnicode text.
   if (glyph.cmapUnavailable !== undefined) {
-    return { text: null, reason: 'predefined-cmap-unavailable' };
+    return { text: null, reason: 'predefined-cmap-unavailable', toUnicode };
   }
-  const text = font.toUnicodeText(glyph) ?? glyph.encodingText ?? null;
+  const text = toUnicode ?? glyph.encodingText ?? null;
   if (glyph.notdef) {
-    return { text, reason: 'notdef' };
+    return { text, reason: 'notdef', toUnicode };
   }
   if (text !== null) {
-    return { text, reason: undefined };
+    return { text, reason: undefined, toUnicode };
   }
-  return { text, reason: font.collectionMap?.available === false ? 'predefined-cmap-unavailable' : 'no-mapping' };
+  return { text, reason: font.collectionMap?.available === false ? 'predefined-cmap-unavailable' : 'no-mapping', toUnicode };
 };
 
 // A string the font cannot split has no text: its CMap was not supplied, or it cannot be decoded.
-const unsplitText = (unsplit: NonNullable<TextShowEvent['unsplit']>): Pick<PageGlyph, 'text' | 'reason'> => ({
+const unsplitText = (unsplit: NonNullable<TextShowEvent['unsplit']>): Pick<PageGlyph, 'text' | 'reason' | 'toUnicode'> => ({
   text: null,
   reason: unsplit.kind === 'cmap-unavailable' ? 'predefined-cmap-unavailable' : 'undecodable',
+  toUnicode: null,
 });
 
 interface Visibility {
@@ -399,7 +402,7 @@ class TextCollector {
     const push = (
       glyph: FontGlyph | undefined,
       place: { textMatrix: TextShowEvent['textMatrix']; positionKnown: boolean },
-      layers: Pick<PageGlyph, 'text' | 'reason'>,
+      layers: Pick<PageGlyph, 'text' | 'reason' | 'toUnicode'>,
     ): void => {
       const geometry = glyphGeometry(font, glyph, { state, textMatrix: place.textMatrix });
       const index = this.glyphs.length;
@@ -427,7 +430,7 @@ class TextCollector {
         font: font.key,
         text: layers.text,
         reason: layers.reason,
-        toUnicode: (glyph === undefined ? undefined : font.toUnicodeText(glyph)) ?? null,
+        toUnicode: layers.toUnicode,
         encodingText: glyph?.encodingText ?? null,
         notdef: glyph?.notdef ?? false,
         empty,

@@ -73,3 +73,39 @@ describe('ToUnicode text', () => {
     ]);
   });
 });
+
+// A page that selects font A, whose ToUnicode CMap maps A to "fi", then six fonts of 90,000 values in a saved graphics state, which drop A from the font cache, and then shows `count` As in A, the font the restored state holds, or in A selected again.
+const droppedTextPage = (count: number, selectAgain: boolean): ReturnType<typeof loadDocument> => {
+  const pads = [11, 12, 13, 14, 15, 16];
+  return loadDocument(
+    textPdfBytes({
+      pages: [
+        {
+          content: `BT /A 10 Tf ET q BT ${pads.map(number => `/P${String(number)} 10 Tf`).join(' ')} ET Q BT ${selectAgain ? '/A 10 Tf ' : ''}10 10 Td (${'A'.repeat(count)}) Tj ET`,
+          resources: `/Font<</A 10 0 R${pads.map(number => `/P${String(number)} ${String(number)} 0 R`).join('')}>>`,
+        },
+      ],
+      objects: [
+        { number: 10, body: '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 20 0 R>>' },
+        { number: 20, body: streamBody('', '1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <41> <00660069> endbfchar') },
+        ...pads.map(number => ({ number, body: `<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Pad[${'0 '.repeat(90_000)}]>>` })),
+      ],
+    }),
+  );
+};
+
+// The processed bytes extractText charges for 100 As on that page beyond what it charges for none.
+const droppedTextCharge = (selectAgain: boolean): number =>
+  [100, 0]
+    .map(count => {
+      const document = droppedTextPage(count, selectAgain);
+      return spent(document, budget => budget.run(() => extractText(document, 0)));
+    })
+    .reduce((more, fewer) => more - fewer);
+
+describe('ToUnicode text of a font the font cache dropped', () => {
+  it("builds and charges the text of each glyph once, where a font selected again builds each code's text once", () => {
+    // "fi" is 2 code units: 2 × 2 + 96 bytes a text, for each of the 100 glyphs against once.
+    expect(droppedTextCharge(false) - droppedTextCharge(true)).toBe(99 * 100);
+  });
+});
