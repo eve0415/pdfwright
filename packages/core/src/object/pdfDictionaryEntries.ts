@@ -28,18 +28,19 @@ let visitEntries: (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array,
 // Whether a value is an instance of the class, proxies excepted, found without running any code of the value's own.
 let isEntries: (value: unknown) => boolean = () => false;
 
-// The methods of an instance that the helpers below read, typed as functions called with an instance for `this`.
-interface EntryMethods {
-  readonly get: (this: PdfDictionaryEntries, nameBytes: Uint8Array) => PdfDirectObject | undefined;
-  readonly entries: (this: PdfDictionaryEntries) => Iterable<readonly [Uint8Array, PdfDirectObject]>;
-}
+// The class's prototype and its own get and entries, as the class defined them, so that a change made later to the prototype is not mistaken for them.
+let ownPrototype: object | undefined;
+let ownGet: unknown;
+let ownEntries: unknown;
 
-// The class's own get and entries, as the class defined them, so that a change made later to the prototype is not mistaken for them.
-let ownGet: EntryMethods['get'] | undefined;
-let ownEntries: EntryMethods['entries'] | undefined;
-
-// Calls a function with a receiver and arguments, read once at load so that a call looks up nothing on the function it calls.
-const apply = Reflect.apply;
+// Whether an instance reads `name` as the class's own method `own`: the instance holds no property of that name and its prototype is the class's, which holds `own` there as a data property. Only property descriptors of the instance and of the class's prototype are read, both ordinary objects, so no getter, proxy trap or other code of a caller runs, and a subclass's prototype, which could be a proxy, is not read at all.
+const readsOwn = (instance: object, name: 'get' | 'entries', own: unknown): boolean => {
+  if (Object.hasOwn(instance, name) || Object.getPrototypeOf(instance) !== ownPrototype || ownPrototype === undefined) {
+    return false;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(ownPrototype, name);
+  return descriptor !== undefined && 'value' in descriptor && descriptor.value === own;
+};
 
 // Parsed dictionaries that repeated a key, of which the last value is kept.
 const repeated = new WeakSet<PdfDictionaryEntries>();
@@ -69,9 +70,9 @@ export class PdfDictionaryEntries {
       }
     };
     isEntries = value => typeof value === 'object' && value !== null && #nulls in value;
-    const methods: EntryMethods = this.prototype;
-    ownGet = methods.get;
-    ownEntries = methods.entries;
+    ownPrototype = this.prototype;
+    ownGet = Object.getOwnPropertyDescriptor(this.prototype, 'get')?.value;
+    ownEntries = Object.getOwnPropertyDescriptor(this.prototype, 'entries')?.value;
   }
 
   constructor(entries: Iterable<readonly [Uint8Array, PdfDirectObject]> = []) {
@@ -163,31 +164,17 @@ export const cloneDictionaryShallow = (entries: PdfDictionaryEntries): PdfDictio
   return copy;
 };
 
-/** The value `entries.get` gives for a name of ASCII characters, given as the string those characters spell. An instance whose `get` is the class's own is read without encoding the name; anything else, a subclass that overrides `get` or a proxy among them, has its `get` read once and called with the name freshly encoded, as `entries.get(name)` would. Internal: not exported from the package. */
-export const entryNamed = (entries: PdfDictionaryEntries, asciiName: string): PdfDirectObject | undefined => {
-  if (!isEntries(entries)) {
-    return entries.get(new TextEncoder().encode(asciiName));
-  }
-  const methods: EntryMethods = entries;
-  const get = methods.get;
-  return get === ownGet ? valueNamed(entries, asciiName) : apply(get, entries, [new TextEncoder().encode(asciiName)]);
-};
+/** The value `entries.get(name)` gives for a name of ASCII characters, given as the string those characters spell. An instance of the class that reads `get` as the class's own method is read without encoding the name; anything else, a subclass, an instance with a `get` of its own, a proxy or an object that only looks like one among them, is read by `entries.get(name)` itself, with the name freshly encoded. Which of the two applies is decided from property descriptors alone, so `get` is read once, by that call, or not at all. Internal: not exported from the package. */
+export const entryNamed = (entries: PdfDictionaryEntries, asciiName: string): PdfDirectObject | undefined =>
+  isEntries(entries) && readsOwn(entries, 'get', ownGet) ? valueNamed(entries, asciiName) : entries.get(new TextEncoder().encode(asciiName));
 
-/** Calls `visit` with each entry `entries.entries()` yields, in the same order. An instance whose `entries` is the class's own gives each name as its stored bytes rather than a copy, which `visit` must not change; anything else has its `entries` read once and called, and what it yields is visited as it is yielded. Internal: not exported from the package. */
+/** Calls `visit` with each entry `entries.entries()` yields, in the same order. An instance of the class that reads `entries` as the class's own method gives each name as its stored bytes rather than a copy, which `visit` must not change; anything else is iterated through `entries.entries()` itself. Which of the two applies is decided as `entryNamed` decides it. Internal: not exported from the package. */
 export const forEachEntry = (entries: PdfDictionaryEntries, visit: (nameBytes: Uint8Array, value: PdfDirectObject) => void): void => {
-  if (!isEntries(entries)) {
-    for (const [name, value] of entries.entries()) {
-      visit(name, value);
-    }
-    return;
-  }
-  const methods: EntryMethods = entries;
-  const iterate = methods.entries;
-  if (iterate === ownEntries) {
+  if (isEntries(entries) && readsOwn(entries, 'entries', ownEntries)) {
     visitEntries(entries, visit);
     return;
   }
-  for (const [name, value] of apply(iterate, entries, [])) {
+  for (const [name, value] of entries.entries()) {
     visit(name, value);
   }
 };
