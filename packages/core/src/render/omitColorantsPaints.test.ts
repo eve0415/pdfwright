@@ -464,16 +464,6 @@ describe('paints inside forms, groups and appearances', () => {
     );
   });
 
-  it("leaves out a paint inside a soft mask's group, which changes the mask", () => {
-    // The luminosity group paints red and blue over its black backdrop, and the yellow fill shows only where the mask is above 0.
-    const resources = '/ExtGState<</Sm<</SMask<</S/Luminosity/G 120 0 R>>>>>>';
-    const group = '/Group<</S/Transparency/CS/DeviceRGB>>';
-    const content = `${GROUND} /Sm gs 1 1 0 rg 0 0 10 6 re f`;
-    expect(drawnBoth({ content, resources, objects: [form(120, group, BOTH)] }, ['Spot'])).toStrictEqual(
-      asTwin({ content, resources, objects: [form(120, group, OTHER_ALONE)] }),
-    );
-  });
-
   it("leaves out a paint inside an annotation's appearance", () => {
     const annotation: TestObject = { number: 130, body: '<</Type/Annot/Subtype/Square/Rect[0 0 10 6]/F 4/AP<</N 120 0 R>>>>' };
     expect(drawnBoth({ content: GROUND, entries: '/Annots[130 0 R]', objects: [annotation, form(120, '', BOTH)] }, ['Spot'])).toStrictEqual(

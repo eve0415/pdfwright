@@ -3,7 +3,7 @@ import type { ColourMode } from '../colour/renderColour.ts';
 import type { CoverageMask } from '../composite.ts';
 import type { Bounds } from '../path.ts';
 import type { RenderedPage } from '../renderPage.ts';
-import type { FrameEntry } from './frames.ts';
+import type { FrameEntry, FrameParts } from './frames.ts';
 
 import { describe, expect, it } from 'vitest';
 
@@ -55,7 +55,7 @@ interface SceneOptions {
 const sceneOf = ({ paper = WHITE, maxRenderBytes, maxProcessedBytes = UNLIMITED, mode = 'page' }: SceneOptions = {}) => {
   const rgba = Uint8ClampedArray.from(pixels([], paper));
   const memory = new RenderMemory({ maxRenderBytes });
-  const colours = { mode };
+  const colours = { mode, paintColorants: 'left-out' } satisfies FrameParts['colours'];
   const budgets = operationBudgets({ maxProcessedBytes, maxImageBytes: UNLIMITED });
   const frames = new Frames({ rgba, width: WIDTH, height: HEIGHT, memory, charges: new RenderCharges(), colours, masks: new SoftMasks(memory) });
   const run = <T>(work: () => T): T => withBudgets(budgets, work);
@@ -650,6 +650,7 @@ describe('render memory', () => {
         alpha: 77,
         reserved: 1040,
         colourMode: 'page',
+        colorants: 'left-out',
         mask: undefined,
         build: undefined,
       },

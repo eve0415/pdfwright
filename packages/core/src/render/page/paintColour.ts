@@ -248,14 +248,14 @@ export class PaintColours {
 
   /**
    * The space of `use` resolved, its warnings named as `spaceName` names it, those raised since forwarded.
-   * `event` is the paint that names the space, if any, whose content stream names a space, or a Default space replacing it, that is not an indirect object; `builds` says whether the tint transforms built for it charge their build, and `colorants` whether the colorants `omitColorants` names are left out.
+   * `event` is the paint that names the space, if any, whose content stream names a space, or a Default space replacing it, that is not an indirect object; `builds` says whether the tint transforms built for it charge their build, and `colorants` whether the colorants `omitColorants` names are left out, by default as the resolver's `paintColorants` says for a paint.
    */
   private resolve(
     use: ColorSpaceUse,
     resources: PdfDictionaryEntries | undefined,
     event?: PaintEvent,
     builds: TintBuilds = 'free',
-    colorants: NamedColorants = 'left-out',
+    colorants?: NamedColorants,
   ): ReturnType<RenderColours['resolve']> {
     const name = this.spaceName(use, event);
     const space = this.colours.resolve(
