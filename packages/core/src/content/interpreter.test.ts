@@ -2004,3 +2004,68 @@ describe('names a content stream shares', () => {
     expect(selectedNames({ draw: () => undefined })).toStrictEqual(['CS0', 'CS0', 'apart']);
   });
 });
+
+// A page that shows `content` in F1.
+const shows = (content: string): DocumentInternals =>
+  textPdf({ pages: [{ content: `BT /F1 10 Tf ${content} ET`, resources: FONT_RESOURCES }], objects: FONTS });
+
+describe('glyphs counted against maxGlyphs', () => {
+  // The page shows AA, 2 glyphs, before a nested stream that shows A is run twice: 4 glyphs in all.
+  const PAGE_TEXT = 'BT /F1 10 Tf (AA) Tj ET';
+  const SHOWS_A = 'BT /F1 1 Tf (A) Tj ET';
+
+  it.each([
+    [
+      'tiling pattern cell',
+      { content: `${PAGE_TEXT} /Pattern cs /P scn 0 0 1 1 re f 0 0 1 1 re f`, resources: `${FONT_RESOURCES}/Pattern<</P 140 0 R>>` },
+      [{ number: 140, body: streamBody(`/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5/Resources<<${FONT_RESOURCES}>>`, SHOWS_A) }],
+      {},
+    ],
+    [
+      'annotation appearance',
+      { content: PAGE_TEXT, resources: FONT_RESOURCES, entries: '/Annots[120 0 R 121 0 R]' },
+      [annotation(120, '/F 4/AP<</N 130 0 R>>'), annotation(121, '/F 4/AP<</N 130 0 R>>'), appearance(130, '')],
+      { annotations: 'all' },
+    ],
+    [
+      'soft-mask group',
+      { content: `${PAGE_TEXT} /M gs /M gs`, resources: `${FONT_RESOURCES}/ExtGState<</M<</SMask<</S/Alpha/G 131 0 R>>>>>>` },
+      [form(131, `/BBox[0 0 10 10]/Group<</S/Transparency>>/Resources<<${FONT_RESOURCES}>>`, SHOWS_A)],
+      {},
+    ],
+  ] as const)('counts the glyphs of a %s each time it is run, on one budget with the page text', (_, page, objects, options) => {
+    expect([run(page, objects, { ...options, maxGlyphs: 4 }).result.complete]).toStrictEqual([true]);
+    expect(() => run(page, objects, { ...options, maxGlyphs: 3 })).toThrow(ResourceLimitError);
+    expect(() => run(page, objects, { ...options, maxGlyphs: 3 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+  });
+
+  it('counts the glyphs of text shown in render mode 3, which paints nothing', () => {
+    const page = { content: 'BT /F1 10 Tf 3 Tr (AA) Tj (A) Tj ET', resources: FONT_RESOURCES };
+    const { paints, texts } = run(page, [], { maxGlyphs: 3 });
+    expect([paints.length, texts.map(text => text.glyphs.length)]).toStrictEqual([0, [2, 1]]);
+    expect(() => run(page, [], { maxGlyphs: 2 })).toThrow(ResourceLimitError);
+    expect(() => run(page, [], { maxGlyphs: 2 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+  });
+
+  it('counts a two-byte code of a composite font as one glyph, on the page and in a Type 3 glyph procedure', () => {
+    // The page shows the codes 0041 and 0042 in an Identity-H font, a in Type 3 font 140, whose procedure shows 0043 and 0044 in that font, and then 0045: 6 glyphs from 11 bytes of strings.
+    const objects: ReadonlyArray<TestObject> = [
+      {
+        number: 140,
+        body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 1000 1000]/FontMatrix[0.001 0 0 0.001 0 0]/CharProcs<</a 141 0 R>>/Encoding<</Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[1000]/Resources<</Font<</H 102 0 R>>>>>>',
+      },
+      { number: 141, body: streamBody('', '1000 0 d0 BT /H 10 Tf <00430044> Tj ET') },
+    ];
+    const page = { content: 'BT /H 10 Tf <00410042> Tj /T3 10 Tf (a) Tj /H 10 Tf <0045> Tj ET', resources: '/Font<</H 102 0 R/T3 140 0 R>>' };
+    expect(run(page, objects, { maxGlyphs: 6 }).texts.map(text => text.glyphs.length)).toStrictEqual([2, 1, 1]);
+    expect(() => run(page, objects, { maxGlyphs: 5 })).toThrow(ResourceLimitError);
+    expect(() => run(page, objects, { maxGlyphs: 5 })).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+  });
+
+  it('shows 1,000,000 glyphs without maxGlyphs and refuses one more', () => {
+    const string = `(${'A'.repeat(999_999)}) Tj (A) Tj`;
+    expect(interpretPage(shows(string), 0).complete).toBe(true);
+    expect(() => interpretPage(shows(`${string} (A) Tj`), 0)).toThrow(ResourceLimitError);
+    expect(() => interpretPage(shows(`${string} (A) Tj`), 0)).toThrow(expect.objectContaining({ reason: 'max-glyphs' }));
+  });
+});
