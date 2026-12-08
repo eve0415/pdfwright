@@ -188,6 +188,58 @@ describe('a pen thinner than a pixel under a rotation', () => {
     const page = render(`${ROTATED} 1.5 3.5 cm 0.001 w 2 J [0 2] 0 d 0 0 m 5.196152422706632 -3 l S`, 8, 6);
     expect(drawn(page)).toStrictEqual(clean(inked(8, 6, block(1, 3, 2, 4), block(3, 3, 4, 4), block(5, 3, 6, 4), block(7, 3, 8, 4))));
   });
+
+  // [0.28 0.96 −0.96 0.28] is a rotation, since 0.28² + 0.96² = 1, but in doubles its singular values come out as 1 + 9.7e-9 and 1 − 9.7e-9, so a pen 1 wide is over a pixel across along one and under it along the other. Every direction of a rotation is a singular direction, and the line, 4 long from (3.44, 1.08) to (4.56, 4.92) on the page and 1 across, is drawn with an area of 1,022 / 255 = 4.008.
+  it('draws a line of width 1 under a rotation whose singular values differ in their last digits', () => {
+    const page = render('0.28 0.96 -0.96 0.28 4 3 cm 1 w -2 0 m 2 0 l S', 8, 6);
+    expect(drawn(page)).toStrictEqual(
+      clean([
+        [0, 0, 0, 2, 0, 0, 0, 0],
+        [0, 0, 1, 219, 23, 0, 0, 0],
+        [0, 0, 0, 170, 96, 0, 0, 0],
+        [0, 0, 0, 96, 170, 0, 0, 0],
+        [0, 0, 0, 23, 219, 1, 0, 0],
+        [0, 0, 0, 0, 2, 0, 0, 0],
+      ]),
+    );
+  });
+});
+
+// Zero-length dashes with round caps 1.1 apart along a line 6 long through (4, 3), under the reflected rotation [0.96 0.28 0.28 −0.96], with a pen `width` wide.
+const reflectedDots = (width: string): RenderedPage => render(`0.96 0.28 0.28 -0.96 4 3 cm ${width} w 1 J [0 1.1] 0 d -3 0 m 3 0 l S`, 8, 6);
+
+// Round dots of a pen 1 wide, from zero-length dashes with round caps 1.1 apart, at the two limits of widening: a pen whose smaller diameter is a pixel is kept as it is, and one whose larger diameter is a pixel is drawn as the pen of width 0.
+describe('round dots of a pen one pixel across at the limits of widening', () => {
+  // Under [0.6 0.8 −0.8 0.6] both singular values are exactly 1, so the smaller diameter of a pen 1 wide is a pixel and the pen is kept.
+  it('draws the dots of a pen whose smaller diameter is exactly a pixel with that pen', () => {
+    const page = render('0.6 0.8 -0.8 0.6 4 3 cm 1 w 1 J 1 j [0 1.1] 0 d -3 -2 m 2 -1 l -1 2 l 3 2 l S', 8, 6);
+    expect(drawn(page)).toStrictEqual(
+      clean([
+        [0, 0, 0, 31, 161, 0, 0, 0],
+        [0, 0, 0, 0, 145, 47, 0, 0],
+        [0, 0, 0, 0, 41, 151, 0, 0],
+        [0, 52, 188, 172, 147, 201, 31, 0],
+        [0, 18, 159, 55, 44, 78, 3, 0],
+        [0, 0, 28, 185, 0, 0, 0, 0],
+      ]),
+    );
+  });
+
+  // Under [0.96 0.28 0.28 −0.96] the larger singular value is exactly 1 and the smaller 1 − 2⁻⁵², so a pen 1 wide is a pixel across along one and raised to a pixel along the other: a circle a pixel across, the pen of width 0.
+  it('draws the dots of a pen whose larger diameter is exactly a pixel as the pen of width 0 draws them', () => {
+    const one = reflectedDots('1');
+    expect([drawn(one), [...one.rgba]]).toStrictEqual([
+      clean([
+        [0, 0, 0, 0, 0, 0, 0, 0],
+        [18, 38, 1, 0, 0, 0, 0, 0],
+        [48, 140, 171, 125, 65, 10, 0, 0],
+        [0, 0, 6, 54, 116, 172, 157, 0],
+        [0, 0, 0, 0, 0, 0, 26, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0],
+      ]),
+      [...reflectedDots('0').rgba],
+    ]);
+  });
 });
 
 // Under x' = x + 0.5 y, y' = y, A Aᵀ = [[1.25, 0.5], [0.5, 1]], whose eigenvalues give s² = (2.25 + √1.0625) / 2 = 1.6404 and t² = 0.6096, so s = 1.2808 and t = 0.7808; its eigenvector for s² is U₁ ∝ (1, 0.7808), so for the vertical n = (0, 1), (n·U₁)² = 0.3787 and (n·U₂)² = 0.6213.
@@ -209,6 +261,32 @@ describe('a pen thinner than a pixel under a shear', () => {
   // At w = 2 the diameter along U₂ is 1.56, so the pen keeps its own width, 2 across the line.
   it('draws a line of width 2 at its own width', () => {
     expect(drawn(sheared('2'))).toStrictEqual(clean(inked(10, 8, block(0, 2, 10, 3, HALF), block(0, 3, 10, 4), block(0, 4, 10, 5, HALF))));
+  });
+});
+
+// x' = x, y' = 0.5 x + y is the shear above with x and y exchanged, so the line along y at x = 3.5, which it keeps along y, is drawn as the line along x is under that shear: at w = 1, 1.1147 across, column 3 at full ink and 15 in each of columns 2 and 4. On a page 8 by 10 the line runs from y −5 to 15 in user space, at y + 1.75 on the page.
+const transposed = (content: string): RenderedPage => render(`1 0.5 0 1 0 0 cm 1 w ${content} 3.5 -5 m 3.5 15 l S`, 8, 10);
+
+describe('a pen thinner than a pixel under a shear with x and y exchanged', () => {
+  const FULL = [0, 0, 15, 255, 15, 0, 0, 0];
+  const NONE = [0, 0, 0, 0, 0, 0, 0, 0];
+
+  it('draws a line of width 1 as wide as the widened pen is across it', () => {
+    expect(drawn(transposed(''))).toStrictEqual(clean(Array.from({ length: 10 }, () => FULL)));
+  });
+
+  // [2 1] is on from y −5 to −3, −2 to 0, 1 to 3, 4 to 6 and 7 to 9, on the page from −3.25 to −1.25, −0.25 to 1.75, 2.75 to 4.75, 5.75 to 7.75 and 8.75 to 10.75: each dash ends 0.75 into rows 1, 4 and 7 and the next starts 0.75 into rows 2, 5 and 8. A butt cap is square to the line in user space, which the shear slants by 0.5 a pixel across, so the columns beside the line take unequal parts of each end.
+  it('draws each dash of a line of width 1 its own length along the line, with butt caps square to it in user space', () => {
+    const END = [0, 0, 9, 191, 13, 0, 0, 0];
+    const START = [0, 0, 6, 64, 2, 0, 0, 0];
+    expect(drawn(transposed('[2 1] 0 d'))).toStrictEqual(clean([FULL, END, START, FULL, END, START, FULL, END, START, FULL]));
+  });
+
+  // ISO 32000-1:2008, 8.4.3.6: [0 3] from a phase of 2.5 puts a zero-length dash every 3 from y −4.5, on the page at −2.75, 0.25, 3.25, 6.25 and 9.25, each a square cap oriented along the line in user space and as wide as the widened pen across it, a quarter of it in the row above its centre.
+  it('draws the square cap of each zero-length dash oriented along the line in user space', () => {
+    const CENTRE = [0, 0, 10, 210, 14, 0, 0, 0];
+    const ABOVE = [0, 0, 7, 83, 3, 0, 0, 0];
+    expect(drawn(transposed('2 J [0 3] 2.5 d'))).toStrictEqual(clean([CENTRE, NONE, ABOVE, CENTRE, NONE, ABOVE, CENTRE, NONE, ABOVE, CENTRE]));
   });
 });
 
@@ -254,6 +332,12 @@ describe('dashes and caps of a pen thinner than a pixel', () => {
       clean(inked(30, 16, block(8, 2, 13, 3), block(8, 7, 13, 8), block(8, 12, 13, 13))),
     ]);
   });
+
+  // ISO 32000-1:2008, 8.4.3.6: dash lengths and phase are in user space. Under x by 2 and y by 0.5 a pen 0.75 wide is 1.5 across along x and raised to 1 along y, and [1 1] from a phase of 0.5 along x is on for 2 pixels and off for 2, starting 1 pixel into the first dash: on from x 0 to 1, 3 to 5 and 7 to 8.
+  it('starts the dashes of a widened pen at the phase in user space', () => {
+    const page = render('2 0 0 0.5 0 0 cm 0.75 w [1 1] 0.5 d 0 7 m 4 7 l S', 8, 6);
+    expect(drawn(page)).toStrictEqual(clean(inked(8, 6, block(0, 3, 1, 4), block(3, 3, 5, 4), block(7, 3, 8, 4))));
+  });
 });
 
 // Two lines meeting at (x, 3.5) from (x − 20, 1.4) and (x − 20, 5.6): each leaves the apex at tan(θ / 2) = 2.1 / 20 = 0.105 to the x axis, sin(θ / 2) = 0.105 / √1.011025 = 0.104426, a miter ratio of 9.576 under the limit 10. The miter of a pen one pixel across reaches 0.5 / 0.104426 = 4.7881 past the apex.
@@ -276,6 +360,11 @@ describe('the cull of a pen thinner than a pixel', () => {
   // At x −6 the control box reaches the guard box at its reach of 5, and the stroke is built; at x −6.01 it falls a hundredth short and charges what the path ended by n charges.
   it('builds the stroke whose apex lies its reach beyond the guard box, and culls it a hundredth further out', () => {
     expect([apexCharge(-6, 'S') > apexCharge(-6, 'n'), apexCharge(-6.01, 'S') === apexCharge(-6.01, 'n')]).toStrictEqual([true, true]);
+  });
+
+  // Under x by 4 and y by 0.25 a pen 3 wide is 12 pixels across along x and 0.75 along y, raised to 1. The line along y at x −3 on the page, 2 beyond the guard box, reaches 6 to either side, over columns 0 to 2 of rows 1 to 4: the reach of the pen's larger diameter, 6 × √2 under round joins, takes it in, where that of its smaller, 0.5 × √2, would not.
+  it('draws a stroke beyond the guard box that the reach of its pen along its larger diameter takes in', () => {
+    expect(drawn(render('4 0 0 0.25 0 0 cm 3 w 1 j -0.75 4 m -0.75 20 l S', 8, 6))).toStrictEqual(clean(inked(8, 6, block(0, 1, 3, 5))));
   });
 });
 
@@ -362,8 +451,10 @@ describe('a pen thinner than a pixel along one axis under scales near the ends o
   // Under x by 1e300 and y by 1e-10 a pen 1e9 wide is 0.1 across along y, under a pixel, and 1e309 along x, past the largest double: the stroke is skipped and the fill after it drawn.
   it('skips a stroke whose widened pen is wider than any double along its other axis and draws the paint after it', () => {
     const page = render(`q ${decimal('1', 300)} 0 0 0.0000000001 0 0 cm 1000000000 w 0 30000000000 m 0 40000000000 l S Q 1 1 2 2 re f`, 8, 6);
-    const detail: unknown = expect.stringContaining('paint 0 is not drawn');
-    expect(drawn(page)).toStrictEqual({ warnings: [{ kind: 'paint-not-drawn', detail }], ink: inked(8, 6, block(1, 1, 3, 3)) });
+    expect(drawn(page)).toStrictEqual({
+      warnings: [{ kind: 'paint-not-drawn', detail: 'paint 0 is not drawn: Invalid stroke width or miter limit.' }],
+      ink: inked(8, 6, block(1, 1, 3, 3)),
+    });
   });
 });
 
