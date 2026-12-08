@@ -75,6 +75,9 @@ const pixelsOf = (options: unknown): Array<number> => {
 
 const pixels = (options: RenderPageOptions): Array<number> => [...renderPage(document, 0, { size: PPI_72, ...options }).rgba];
 
+// The page drawn at 72 pixels per inch under `maxKeptBytes`.
+const keptAt = (maxKeptBytes: number): RenderedPage => renderPage(document, 0, { size: PPI_72, maxKeptBytes });
+
 // Paper with one pixel of another colour, at a column and a row counted from the top left.
 const withSquare = (column: number, row: number, colour: ReadonlyArray<number>): Array<number> => {
   const expected = Array.from({ length: 48 }, () => 255);
@@ -184,16 +187,22 @@ describe('renderPage option domains', () => {
     expect([pixels({ maxCoefficientBytes: 1 }), pixels({ maxCoefficientBytes: MAX })]).toStrictEqual([RED_SQUARE, RED_SQUARE]);
   });
 
-  it.each(['maxPixels', 'maxRenderBytes', 'maxProcessedBytes', 'maxFontBytes', 'maxOperations', 'maxContentBytes', 'maxGlyphs', 'maxCoefficientBytes', 'maxKeptBytes'])(
-    'refuses a %s of null, which is not an absent limit, naming it',
-    name => {
-      expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));
-    },
-  );
+  it.each([
+    'maxPixels',
+    'maxRenderBytes',
+    'maxProcessedBytes',
+    'maxFontBytes',
+    'maxOperations',
+    'maxContentBytes',
+    'maxGlyphs',
+    'maxCoefficientBytes',
+    'maxKeptBytes',
+  ])('refuses a %s of null, which is not an absent limit, naming it', name => {
+    expect(refusals([null], option(name))).toStrictEqual(refusedWith(1, 'render-options', `options.${name}`));
+  });
 
   it('draws a device colour at a maxKeptBytes of 0, which keeps nothing, and of the largest safe integer', () => {
-    const at = (maxKeptBytes: number): RenderedPage => renderPage(document, 0, { size: PPI_72, maxKeptBytes });
-    expect([at(0), at(MAX)].map(page => [[...page.rgba], page.warnings])).toStrictEqual([
+    expect([keptAt(0), keptAt(MAX)].map(page => [[...page.rgba], page.warnings])).toStrictEqual([
       [RED_SQUARE, []],
       [RED_SQUARE, []],
     ]);
