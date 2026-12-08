@@ -210,6 +210,88 @@ describe('Indexed bases 32 levels deep', () => {
   });
 });
 
+// An uncoloured tiling pattern, object `number`, whose cell paints one square of four, drawn in one flat colour.
+const tiling = (number: number): TestObject => ({
+  number,
+  body: streamBody('/PatternType 1/PaintType 2/TilingType 1/BBox[0 0 2 2]/XStep 2/YStep 2/Resources<<>>', '0 0 1 1 re f'),
+});
+
+// A Type 3 font, object 160, whose glyph a, object 161, is set with d1 and fills its square, 4 by 4 points from the origin under FontMatrix 0.01 at size 1.
+const D1_FONT: ReadonlyArray<TestObject> = [
+  {
+    number: 160,
+    body: '<</Type/Font/Subtype/Type3/FontBBox[0 0 400 400]/FontMatrix[0.01 0 0 0.01 0 0]/CharProcs<</a 161 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/FirstChar 97/LastChar 97/Widths[400]/Resources<<>>>>',
+  },
+  { number: 161, body: streamBody('', '400 0 0 0 400 400 d1 0 0 400 400 re f') },
+];
+
+// The fill of an uncoloured tiling pattern in a Pattern space whose underlying space nests `inner` `levels` Indexed levels below it.
+const tilingPage = (inner: string, levels: number): Spec => ({
+  content: '/V cs 1 /T scn 0 0 10 6 re f',
+  resources: `/ColorSpace<</V[/Pattern ${indexed(levels, inner)}]>>/Pattern<</T 110 0 R>>`,
+  objects: [tiling(110)],
+});
+
+// The d1 glyph shown in that pattern, over a Pattern space whose underlying space nests Spot `levels` Indexed levels below it.
+const glyphPage = (levels: number): Spec => ({
+  content: 'BT /T0 1 Tf /V cs 1 /T scn 1 1 Td (a) Tj ET',
+  resources: `/ColorSpace<</V[/Pattern ${indexed(levels, SPOT)}]>>/Font<</T0 160 0 R>>/Pattern<</T 110 0 R>>`,
+  objects: [tiling(110), ...D1_FONT],
+});
+
+// A fill under the blend mode Multiply in a shading pattern whose shading's ColorSpace nests Spot `levels` Indexed levels below it.
+const shadingPage = (levels: number): Spec => ({
+  content: '/M gs /Pattern cs /H scn 0 0 10 6 re f',
+  resources: '/Pattern<</H 110 0 R>>/ExtGState<</M<</BM/Multiply>>>>',
+  objects: [
+    {
+      number: 110,
+      body: `<</PatternType 2/Shading<</ShadingType 2/ColorSpace ${indexed(levels, SPOT)}/Coords[0 0 10 0]/Function<</FunctionType 2/Domain[0 1]/C0[1]/C1[1]/N 1>>>>>>`,
+    },
+  ],
+});
+
+describe('Pattern spaces whose underlying space nests Indexed bases', () => {
+  // The colour resolver counts a Pattern space's underlying space as one level below it, so a named Separation 31 levels below the underlying space is 32 levels down and leaves an uncoloured tiling pattern's paint out, and one 32 levels below it ends the call with ResourceLimitError color-space-depth, with the option as without it. Without the option, 31 levels end the call too, since the Separation's alternate DeviceRGB is one level further down.
+  it.each([
+    ['written in the space', SPOT],
+    ['that is an indirect object', '100 0 R'],
+  ])(
+    'leaves out a fill in an uncoloured tiling pattern whose named Separation, %s, is 31 levels below the underlying space, and not one 32 levels below',
+    (_name, inner) => {
+      expect(drawn(tilingPage(inner, 31), ['Spot'])).toStrictEqual(NOTHING);
+      expect(limitMet(tilingPage(inner, 31))).toBe('color-space-depth');
+      expect(limitMet(tilingPage(inner, 32), ['Spot'])).toBe('color-space-depth');
+      expect(limitMet(tilingPage(inner, 32))).toBe('color-space-depth');
+    },
+  );
+
+  it('leaves out a d1 glyph shown in an uncoloured tiling pattern whose named Separation is 31 levels below the underlying space, and not one 32 levels below', () => {
+    expect(drawn(glyphPage(31), ['Spot'])).toStrictEqual(NOTHING);
+    expect(limitMet(glyphPage(31))).toBe('color-space-depth');
+    expect(limitMet(glyphPage(32), ['Spot'])).toBe('color-space-depth');
+    expect(limitMet(glyphPage(32))).toBe('color-space-depth');
+  });
+
+  it("decides a shading pattern by its shading's ColorSpace at the level of a paint's own space, before the paint is drawn", () => {
+    // The shading's ColorSpace is resolved as a space of its own, so a named Separation 32 levels below it leaves the fill out, before the blend mode Multiply is warned of; 33 levels end the call with the option as without it.
+    expect(drawn(shadingPage(32), ['Spot'])).toStrictEqual(NOTHING);
+    expect(limitMet(shadingPage(32))).toBe('color-space-depth');
+    expect(limitMet(shadingPage(33), ['Spot'])).toBe('color-space-depth');
+  });
+
+  it("decides one space object at its own level as a paint's space and as a Pattern space's underlying space", () => {
+    // Object 120 nests a named Separation 32 levels below it: the fill in it is left out, and the fill of the uncoloured tiling pattern over it, where the Separation is 33 levels down, ends the call.
+    const spec: Spec = {
+      content: '/S cs 1 scn 0 0 10 6 re f /V cs 1 /T scn 0 0 10 6 re f',
+      resources: '/ColorSpace<</S 120 0 R/V[/Pattern 120 0 R]>>/Pattern<</T 110 0 R>>',
+      objects: [{ number: 120, body: indexed(32, SPOT) }, tiling(110)],
+    };
+    expect(drawn({ ...spec, content: '/S cs 1 scn 0 0 10 6 re f' }, ['Spot'])).toStrictEqual(NOTHING);
+    expect(limitMet(spec, ['Spot'])).toBe('color-space-depth');
+  });
+});
+
 interface Reads {
   readonly reads: number;
   readonly processed: number;

@@ -119,7 +119,7 @@ export class OmittedColorants {
       return this.spaceLeftOut(space);
     }
     if (painted !== 'unlisted') {
-      return painted !== undefined && this.spaceLeftOut(painted.space);
+      return this.spaceLeftOut(painted?.space, numberOf(inHand(entriesOf(inHand(use.pattern?.value))?.get(PATTERN_TYPE))) === 2 ? 0 : 1);
     }
     const pattern = entriesOf(inHand(use.pattern?.value));
     const type = numberOf(inHand(pattern?.get(PATTERN_TYPE)));
