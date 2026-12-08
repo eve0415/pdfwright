@@ -1382,6 +1382,18 @@ describe('the bound on the font cache', () => {
       false,
     ]);
   });
+
+  it('gives a font value that is not a dictionary, read again after it was dropped, the identity of the model it replaces', () => {
+    const cache = new FontCache(uncached([{ number: 20, body: '5' }, counting(22, MAX_FONT_CACHE_BYTES)]), undefined, 'least-recently-used');
+    const first = read(cache, 20);
+    read(cache, 22);
+    const again = read(cache, 20);
+    expect([again === first, again.identity === first.identity, again.encoding]).toStrictEqual([
+      false,
+      true,
+      { kind: 'unreadable', reason: 'the font is not a dictionary' },
+    ]);
+  });
 });
 
 // A font, object 20, with the objects it refers to, and what is done with it before its count is read.
