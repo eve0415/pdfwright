@@ -93,6 +93,26 @@ describe('CMaps', () => {
     const cmap = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <02> <FFFF> endbfrange');
     expect([0, 1, 2].map(value => cmap.unicode({ value, length: 1 }))).toStrictEqual(['\uFFFF', '\uFFFD', '\uFFFD']);
   });
+
+  it('increments the last code unit of a destination that ends in a surrogate pair after other text', () => {
+    const cmap = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <01> <0041D83DDE00> endbfrange');
+    expect([0, 1].map(value => cmap.unicode({ value, length: 1 }))).toStrictEqual(['A\u{1F600}', 'A\u{1F601}']);
+  });
+
+  it('gives U+FFFD for the high surrogate an increment leaves unpaired by taking the last unit past the low surrogates', () => {
+    const cmap = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <02> <0041D83DDFFF> endbfrange');
+    expect([0, 1, 2].map(value => cmap.unicode({ value, length: 1 }))).toStrictEqual(['A\u{1F7FF}', 'A\uFFFD\uE000', 'A\uFFFD\uE001']);
+  });
+
+  it('pairs a second-to-last high surrogate with a last unit an increment takes into the low surrogates', () => {
+    const cmap = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <01> <0041D83DDBFF> endbfrange');
+    expect([0, 1].map(value => cmap.unicode({ value, length: 1 }))).toStrictEqual(['A\uFFFD\uFFFD', 'A\u{1F400}']);
+  });
+
+  it('gives U+FFFD where incrementing a destination after other text passes U+FFFF', () => {
+    const cmap = cmapOf('1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <00> <01> <0041FFFF> endbfrange');
+    expect([0, 1].map(value => cmap.unicode({ value, length: 1 }))).toStrictEqual(['A\uFFFF', 'A\uFFFD']);
+  });
 });
 
 const hexOf = (bytes: ReadonlyArray<number>): string => `<${bytes.map(byte => byte.toString(16).padStart(2, '0')).join('')}>`;

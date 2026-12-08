@@ -9,6 +9,12 @@ import { pdfName } from '../../object/pdfObject.ts';
 /** The most codespace ranges, character mappings and notdef mappings one CMap may define; more throws ResourceLimitError. */
 export const MAX_CMAP_ENTRIES = 65_536;
 
+/**
+ * The most UTF-16 code units of a bfchar or bfrange destination a CMap keeps; a longer destination is cut to its first 512, or 511 where a surrogate pair straddles the cut, and counted in `truncated`.
+ * ISO 32000-1:2008, 9.10.3 bounds a destination at 512 bytes, 256 code units, so the cap is twice what the clause allows.
+ */
+export const MAX_TO_UNICODE_UNITS = 512;
+
 /** A codespace range: codes of the bounds' length whose every byte lies between the corresponding bytes of the bounds (ISO 32000-1:2008, 9.7.6.2). */
 export interface CodespaceRange {
   readonly low: Uint8Array;
@@ -29,9 +35,11 @@ export interface CidMapping extends CodeRange {
 
 /**
  * A bfchar or bfrange mapping to text (ISO 32000-1:2008, 9.10.3).
- * `units` is the UTF-16 destination of a bfchar or of a bfrange with a string destination, whose last code unit is incremented for each code after `low`; `strings` is the decoded array destination of a bfrange.
+ * `units` is the UTF-16 destination of a bfchar or of a bfrange with a string destination, whose last code unit is incremented for each code after `low` unless the destination was `truncated` to MAX_TO_UNICODE_UNITS, when every code maps to the units kept; `strings` is the decoded array destination of a bfrange.
  */
-export type UnicodeMapping = (CodeRange & { readonly units: ReadonlyArray<number> }) | (CodeRange & { readonly strings: ReadonlyArray<string | undefined> });
+export type UnicodeMapping =
+  | (CodeRange & { readonly units: ReadonlyArray<number>; readonly truncated: boolean })
+  | (CodeRange & { readonly strings: ReadonlyArray<string | undefined> });
 
 export interface CidSystemInfo {
   readonly registry: Uint8Array | undefined;
@@ -57,6 +65,8 @@ export interface ParsedCMap {
   readonly notdefs: ReadonlyArray<CidMapping>;
   readonly unicode: ReadonlyArray<UnicodeMapping>;
   readonly problems: ReadonlyArray<CMapProblem>;
+  /** How many bfchar and bfrange destinations were longer than MAX_TO_UNICODE_UNITS and were cut. */
+  readonly truncated: number;
 }
 
 const REGISTRY = pdfName('Registry').bytes;
@@ -87,47 +97,80 @@ const codeBytes = (operand: ContentOperand | undefined): Uint8Array | undefined 
 
 const integerOf = (operand: ContentOperand | undefined): number | undefined => (operand?.kind === 'integer' && operand.value >= 0 ? operand.value : undefined);
 
-/** UTF-16 code units of a big-endian byte string; an odd leading byte is read as a unit of its own, as a 1-byte destination such as `<41>` means U+0041. */
-const utf16Units = (bytes: Uint8Array): Array<number> => {
-  const units: Array<number> = [];
+// A big-endian byte string read as UTF-16 code units: an odd leading byte is read as a unit of its own, as a 1-byte destination such as `<41>` means U+0041.
+const unitCount = (bytes: Uint8Array): number => Math.ceil(bytes.length / 2);
+
+const unitAt = (bytes: Uint8Array, index: number): number => {
   const start = bytes.length % 2;
-  if (start === 1) {
-    units.push(bytes[0] ?? 0);
+  if (start === 1 && index === 0) {
+    return bytes[0] ?? 0;
   }
-  for (let index = start; index + 1 < bytes.length; index += 2) {
-    units.push((bytes[index] ?? 0) * 256 + (bytes[index + 1] ?? 0));
-  }
-  return units;
+  const offset = start + (index - start) * 2;
+  return (bytes[offset] ?? 0) * 256 + (bytes[offset + 1] ?? 0);
 };
+
+// The bytes that hold the first `units` code units.
+const unitBytes = (bytes: Uint8Array, units: number): Uint8Array => bytes.subarray(0, Math.min(bytes.length, units * 2 - (bytes.length % 2)));
 
 const isHigh = (unit: number | undefined): boolean => unit !== undefined && unit >= 0xd8_00 && unit <= 0xdb_ff;
 const isLow = (unit: number | undefined): boolean => unit !== undefined && unit >= 0xdc_00 && unit <= 0xdf_ff;
 
-/** Text of UTF-16 code units with surrogate pairs joined. */
 /** Text decoded from UTF-16, and whether a lone surrogate in it became U+FFFD. */
 export interface Utf16Text {
   readonly text: string;
   readonly unpaired: boolean;
 }
 
+/**
+ * Text of UTF-16 code units with surrogate pairs joined, each lone surrogate and each unit past U+FFFF read as U+FFFD.
+ * Each unit gives one code unit of the text, so the text is built from them in one call rather than one code point at a time; every destination a CMap keeps has at most MAX_TO_UNICODE_UNITS units, well under every engine's argument limit.
+ */
 export const utf16Text = (units: ReadonlyArray<number>): Utf16Text => {
-  let text = '';
+  const codes: Array<number> = [];
   let unpaired = false;
   for (let index = 0; index < units.length; index++) {
     const unit = units[index] ?? 0;
     const next = units[index + 1];
     if (isHigh(unit) && isLow(next)) {
-      text += String.fromCodePoint(0x1_00_00 + (unit - 0xd8_00) * 1024 + ((next ?? 0) - 0xdc_00));
+      codes.push(unit, next ?? 0);
       index++;
     } else if (isHigh(unit) || isLow(unit)) {
-      text += '�';
+      codes.push(0xff_fd);
       unpaired = true;
     } else {
-      text += String.fromCodePoint(unit);
+      codes.push(unit > 0xff_ff ? 0xff_fd : unit);
     }
   }
-  return { text, unpaired };
+  return { text: String.fromCharCode(...codes), unpaired };
 };
+
+// Whether the code units of a big-endian byte string hold a lone surrogate, read without building them.
+const hasUnpaired = (bytes: Uint8Array): boolean => {
+  const count = unitCount(bytes);
+  for (let index = 0; index < count; index++) {
+    const unit = unitAt(bytes, index);
+    if (isHigh(unit) && index + 1 < count && isLow(unitAt(bytes, index + 1))) {
+      index++;
+    } else if (isHigh(unit) || isLow(unit)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+// A destination in a problem's detail: its bytes in hexadecimal, or for one past MAX_TO_UNICODE_UNITS those of its first 512 code units and its length.
+const destinationHex = (bytes: Uint8Array): string => {
+  const count = unitCount(bytes);
+  return count <= MAX_TO_UNICODE_UNITS
+    ? hexOf(bytes)
+    : `${hexOf(unitBytes(bytes, MAX_TO_UNICODE_UNITS))} (the first ${String(MAX_TO_UNICODE_UNITS)} of ${String(count)} code units)`;
+};
+
+// The code units a destination keeps, and whether it was cut to keep them.
+interface Destination {
+  readonly units: ReadonlyArray<number>;
+  readonly truncated: boolean;
+}
 
 class CMapReader {
   name: string | undefined = undefined;
@@ -142,6 +185,7 @@ class CMapReader {
   readonly notdefs: Array<CidMapping> = [];
   readonly unicode: Array<UnicodeMapping> = [];
   readonly problems: Array<CMapProblem> = [];
+  truncated = 0;
   private entries = 0;
 
   private count(): void {
@@ -232,13 +276,21 @@ class CMapReader {
     }
   }
 
-  private destination(bytes: Uint8Array): Utf16Text & { readonly units: ReadonlyArray<number> } {
-    const units = utf16Units(bytes);
-    const decoded = utf16Text(units);
-    if (decoded.unpaired) {
-      this.damaged(`the destination ${hexOf(bytes)} has an unpaired surrogate`);
+  // The code units of a destination, at most MAX_TO_UNICODE_UNITS of them, cut one short where the unit after the cut is the low half of a pair, so that no pair is split; the checks read the whole destination.
+  private destination(bytes: Uint8Array): Destination {
+    if (hasUnpaired(bytes)) {
+      this.damaged(`the destination ${destinationHex(bytes)} has an unpaired surrogate`);
     }
-    return { ...decoded, units };
+    const count = unitCount(bytes);
+    let kept = Math.min(count, MAX_TO_UNICODE_UNITS);
+    const truncated = kept < count;
+    if (truncated) {
+      this.truncated++;
+      if (isHigh(unitAt(bytes, kept - 1)) && isLow(unitAt(bytes, kept))) {
+        kept--;
+      }
+    }
+    return { units: Array.from({ length: kept }, (_, index) => unitAt(bytes, index)), truncated };
   }
 
   bfChars(operands: ReadonlyArray<ContentOperand>): void {
@@ -250,7 +302,7 @@ class CMapReader {
         this.damaged('a bfchar entry is not a code and a string');
       } else {
         const value = codeValue(source);
-        this.unicode.push({ length: source.length, low: value, high: value, units: this.destination(target.bytes).units });
+        this.unicode.push({ length: source.length, low: value, high: value, ...this.destination(target.bytes) });
       }
     }
     if (operands.length % 2 !== 0) {
@@ -260,13 +312,13 @@ class CMapReader {
 
   // ISO 32000-1:2008, 9.10.3: "the value of the last byte in the string shall be less than or equal to 255 − (srcCode2 − srcCode1)"; "otherwise, the result of mapping is undefined."
   private stringRange(range: CodeRange, bytes: Uint8Array): void {
-    const { units } = this.destination(bytes);
+    const destination = this.destination(bytes);
     const last = bytes.at(-1) ?? 0;
     const span = range.high - range.low;
     if (last + span > 255) {
-      this.problems.push({ kind: 'range-overflow', detail: `the bfrange ${hexOf(bytes)} passes byte 255 over ${String(span + 1)} codes` });
+      this.problems.push({ kind: 'range-overflow', detail: `the bfrange ${destinationHex(bytes)} passes byte 255 over ${String(span + 1)} codes` });
     }
-    this.unicode.push({ ...range, units });
+    this.unicode.push({ ...range, ...destination });
   }
 
   // "Consecutive codes starting with srcCode1 and ending with srcCode2 shall be mapped to the destination strings in the array starting with dstString1 and ending with dstStringm."
@@ -279,7 +331,7 @@ class CMapReader {
     const strings: Array<string | undefined> = [];
     for (let index = 0; index < Math.min(items.length, count); index++) {
       const item = items[index];
-      strings.push(item?.kind === 'string' ? this.destination(item.bytes).text : undefined);
+      strings.push(item?.kind === 'string' ? utf16Text(this.destination(item.bytes).units).text : undefined);
     }
     if (strings.includes(undefined)) {
       this.damaged('a bfrange array holds a value that is not a string');
@@ -374,6 +426,7 @@ class CMapReader {
       notdefs: this.notdefs,
       unicode: this.unicode,
       problems: this.problems,
+      truncated: this.truncated,
     };
   }
 }

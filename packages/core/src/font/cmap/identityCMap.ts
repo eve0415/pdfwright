@@ -19,4 +19,5 @@ export const identityCMap = (name: 'Identity-H' | 'Identity-V'): CMap =>
     notdefs: [],
     unicode: [],
     problems: [],
+    truncated: 0,
   });
